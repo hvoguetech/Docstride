@@ -1,0 +1,464 @@
+"""Workspace-scoped API routes for cross-repo projects, releases, and milestones."""
+
+from typing import Optional
+from fastapi import APIRouter, Depends, HTTPException, status, Query
+from sqlalchemy.orm import Session, joinedload
+from sqlalchemy import func, or_
+
+from ..core.database import get_db
+from ..middleware.auth import get_current_user
+from ..models.user import User
+from ..models.workspace import Workspace
+from ..models.repository import Repository
+from ..models.project import Project, ProjectColumn, ProjectState
+from ..models.release import Release, ReleaseState
+from ..models.issue import Issue, IssueState, Milestone
+from ..models.document import Document, DocumentRevision
+from ..schemas.document import (
+    DocumentCreate,
+    DocumentResponse,
+    DocumentListResponse,
+    DocumentRevisionResponse,
+)
+from ..schemas.project import (
+    ProjectCreate,
+    ProjectResponse,
+    ProjectListResponse,
+)
+from ..schemas.release import (
+    ReleaseCreate,
+    ReleaseResponse,
+    ReleaseListResponse,
+)
+from ..schemas.issue import (
+    MilestoneCreate,
+    MilestoneResponse,
+)
+from ..schemas.workspace import WorkspaceResponse
+
+router = APIRouter()
+
+
+def get_workspace_or_404(slug: str, db: Session, current_user: User) -> Workspace:
+    """Get workspace by slug and verify access."""
+    workspace = db.query(Workspace).filter(Workspace.slug == slug).first()
+    if not workspace:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Workspace not found",
+        )
+    # Check access (owner only for now)
+    if workspace.owner_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied",
+        )
+    return workspace
+
+
+# ── Workspace Projects ────────────────────────────────────────
+
+
+@router.get("/projects", response_model=ProjectListResponse)
+async def list_workspace_projects(
+    slug: str,
+    state: Optional[str] = Query(None, pattern="^(open|closed|all)$"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List all projects in a workspace (cross-repo)."""
+    workspace = get_workspace_or_404(slug, db, current_user)
+
+    repo_ids = [
+        r.id
+        for r in db.query(Repository.id)
+        .filter(Repository.workspace_id == workspace.id)
+        .all()
+    ]
+
+    query = db.query(Project).filter(
+        or_(
+            Project.workspace_id == workspace.id,
+            Project.repository_id.in_(repo_ids),
+        )
+    )
+
+    if state and state != "all":
+        query = query.filter(Project.state == state)
+
+    projects = query.order_by(Project.created_at.desc()).all()
+
+    return ProjectListResponse(
+        projects=[ProjectResponse.from_orm(p) for p in projects],
+        total=len(projects),
+    )
+
+
+@router.post("/projects", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
+async def create_workspace_project(
+    slug: str,
+    project_data: ProjectCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Create a workspace-level project (not tied to a single repo)."""
+    workspace = get_workspace_or_404(slug, db, current_user)
+
+    project = Project(
+        name=project_data.name,
+        description=project_data.description,
+        workspace_id=workspace.id,
+        repository_id=None,
+    )
+    db.add(project)
+    db.flush()
+
+    # Create default columns
+    default_columns = [
+        {"name": "To Do", "position": 0},
+        {"name": "In Progress", "position": 1},
+        {"name": "Done", "position": 2},
+    ]
+    for col_data in default_columns:
+        column = ProjectColumn(**col_data, project_id=project.id)
+        db.add(column)
+
+    db.commit()
+
+    # Reload with columns
+    project = (
+        db.query(Project)
+        .options(joinedload(Project.columns))
+        .filter(Project.id == project.id)
+        .first()
+    )
+
+    return ProjectResponse.from_orm(project)
+
+
+# ── Workspace Releases ────────────────────────────────────────
+
+
+@router.get("/releases", response_model=ReleaseListResponse)
+async def list_workspace_releases(
+    slug: str,
+    state: Optional[str] = Query(None, pattern="^(planned|in_progress|released|cancelled|all)$"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List all releases in a workspace (cross-repo)."""
+    workspace = get_workspace_or_404(slug, db, current_user)
+
+    repo_ids = [
+        r.id
+        for r in db.query(Repository.id)
+        .filter(Repository.workspace_id == workspace.id)
+        .all()
+    ]
+
+    query = db.query(Release).filter(
+        or_(
+            Release.workspace_id == workspace.id,
+            Release.repository_id.in_(repo_ids),
+        )
+    )
+
+    if state and state != "all":
+        query = query.filter(Release.state == state)
+
+    releases = query.order_by(Release.created_at.desc()).all()
+
+    # Add computed issue counts for each release
+    release_responses = []
+    for release in releases:
+        issue_counts = (
+            db.query(Issue.state, func.count(Issue.id).label("count"))
+            .filter(Issue.release_id == release.id)
+            .group_by(Issue.state)
+            .all()
+        )
+
+        counts_dict = {str(s): c for s, c in issue_counts}
+        open_count = counts_dict.get("open", 0)
+        closed_count = counts_dict.get("closed", 0)
+        total_count = open_count + closed_count
+        progress = (closed_count / total_count * 100) if total_count > 0 else 0.0
+
+        release_data = ReleaseResponse.from_orm(release)
+        release_data.issue_count_open = open_count
+        release_data.issue_count_closed = closed_count
+        release_data.issue_count_total = total_count
+        release_data.progress_percentage = round(progress, 2)
+
+        release_responses.append(release_data)
+
+    return ReleaseListResponse(
+        releases=release_responses,
+        total=len(release_responses),
+    )
+
+
+@router.post("/releases", response_model=ReleaseResponse, status_code=status.HTTP_201_CREATED)
+async def create_workspace_release(
+    slug: str,
+    release_data: ReleaseCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Create a workspace-level release (spans multiple repos)."""
+    workspace = get_workspace_or_404(slug, db, current_user)
+
+    release = Release(
+        name=release_data.name,
+        description=release_data.description,
+        target_date=release_data.target_date,
+        workspace_id=workspace.id,
+        repository_id=None,
+    )
+    db.add(release)
+    db.commit()
+    db.refresh(release)
+
+    return ReleaseResponse.from_orm(release)
+
+
+# ── Workspace Milestones ──────────────────────────────────────
+
+
+@router.get("/milestones")
+async def list_workspace_milestones(
+    slug: str,
+    state: Optional[str] = Query(None, pattern="^(open|closed|all)$"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List all milestones in a workspace (cross-repo)."""
+    workspace = get_workspace_or_404(slug, db, current_user)
+
+    repo_ids = [
+        r.id
+        for r in db.query(Repository.id)
+        .filter(Repository.workspace_id == workspace.id)
+        .all()
+    ]
+
+    query = db.query(Milestone).filter(
+        or_(
+            Milestone.workspace_id == workspace.id,
+            Milestone.repository_id.in_(repo_ids),
+        )
+    )
+
+    if state and state != "all":
+        query = query.filter(Milestone.state == state)
+
+    milestones = query.order_by(Milestone.created_at.desc()).all()
+
+    # Add issue counts per milestone
+    milestone_responses = []
+    for milestone in milestones:
+        issue_counts = (
+            db.query(Issue.state, func.count(Issue.id).label("count"))
+            .filter(Issue.milestone_id == milestone.id)
+            .group_by(Issue.state)
+            .all()
+        )
+
+        counts_dict = {str(s): c for s, c in issue_counts}
+        open_count = counts_dict.get("open", 0)
+        closed_count = counts_dict.get("closed", 0)
+
+        ms_data = MilestoneResponse.from_orm(milestone)
+        milestone_responses.append({
+            **ms_data.model_dump(mode="json"),
+            "issue_count_open": open_count,
+            "issue_count_closed": closed_count,
+            "issue_count_total": open_count + closed_count,
+        })
+
+    return {
+        "milestones": milestone_responses,
+        "total": len(milestone_responses),
+    }
+
+
+@router.post("/milestones", status_code=status.HTTP_201_CREATED)
+async def create_workspace_milestone(
+    slug: str,
+    milestone_data: MilestoneCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Create a workspace-level milestone (spans multiple repos)."""
+    workspace = get_workspace_or_404(slug, db, current_user)
+
+    milestone = Milestone(
+        title=milestone_data.title,
+        description=milestone_data.description,
+        due_date=milestone_data.due_date,
+        release_id=milestone_data.release_id,
+        workspace_id=workspace.id,
+        repository_id=None,
+    )
+    db.add(milestone)
+    db.commit()
+    db.refresh(milestone)
+
+    return MilestoneResponse.from_orm(milestone)
+
+
+# ── Workspace Documents ──────────────────────────────────────
+
+
+@router.get("/documents", response_model=DocumentListResponse)
+async def list_workspace_documents(
+    slug: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List all documents in a workspace."""
+    workspace = get_workspace_or_404(slug, db, current_user)
+    docs = (
+        db.query(Document)
+        .filter(Document.workspace_id == workspace.id)
+        .order_by(Document.updated_at.desc())
+        .all()
+    )
+    return DocumentListResponse(
+        documents=[DocumentResponse.model_validate(d) for d in docs],
+        total=len(docs),
+    )
+
+
+@router.post("/documents", response_model=DocumentResponse, status_code=status.HTTP_201_CREATED)
+async def create_workspace_document(
+    slug: str,
+    data: DocumentCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Create a workspace-level document (not tied to a repo)."""
+    workspace = get_workspace_or_404(slug, db, current_user)
+
+    document = Document(
+        title=data.title,
+        workspace_id=workspace.id,
+        repository_id=None,
+        author_id=current_user.id,
+        folder_id=data.folder_id,
+    )
+    db.add(document)
+    db.flush()
+
+    # Create first revision if content provided
+    if data.content_json is not None:
+        revision = DocumentRevision(
+            document_id=document.id,
+            revision_number=1,
+            editor_id=current_user.id,
+            title=data.title,
+            content_json=data.content_json,
+            content_html=data.content_html,
+            content_text=data.content_text,
+            summary=data.summary or "Initial revision",
+        )
+        db.add(revision)
+        db.flush()
+        document.current_revision_id = revision.id
+
+    db.commit()
+    db.refresh(document)
+
+    return DocumentResponse.model_validate(document)
+
+
+# ── Workspace Dashboard ──────────────────────────────────────
+
+
+@router.get("/dashboard")
+async def workspace_dashboard(
+    slug: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Aggregate stats across all repos in a workspace."""
+    workspace = get_workspace_or_404(slug, db, current_user)
+
+    repos = (
+        db.query(Repository)
+        .filter(Repository.workspace_id == workspace.id)
+        .all()
+    )
+    repo_ids = [r.id for r in repos]
+
+    total_issues = (
+        db.query(func.count(Issue.id))
+        .filter(Issue.repository_id.in_(repo_ids))
+        .scalar()
+        if repo_ids
+        else 0
+    )
+    open_issues = (
+        db.query(func.count(Issue.id))
+        .filter(
+            Issue.repository_id.in_(repo_ids),
+            Issue.state == "open",
+        )
+        .scalar()
+        if repo_ids
+        else 0
+    )
+
+    total_projects = (
+        db.query(func.count(Project.id))
+        .filter(
+            or_(
+                Project.workspace_id == workspace.id,
+                Project.repository_id.in_(repo_ids) if repo_ids else False,
+            )
+        )
+        .scalar()
+    )
+
+    total_releases = (
+        db.query(func.count(Release.id))
+        .filter(
+            or_(
+                Release.workspace_id == workspace.id,
+                Release.repository_id.in_(repo_ids) if repo_ids else False,
+            )
+        )
+        .scalar()
+    )
+
+    total_milestones = (
+        db.query(func.count(Milestone.id))
+        .filter(
+            or_(
+                Milestone.workspace_id == workspace.id,
+                Milestone.repository_id.in_(repo_ids) if repo_ids else False,
+            )
+        )
+        .scalar()
+    )
+
+    return {
+        "workspace": WorkspaceResponse.from_orm(workspace).model_dump(mode="json"),
+        "stats": {
+            "repositories": len(repos),
+            "total_issues": total_issues,
+            "open_issues": open_issues,
+            "closed_issues": total_issues - open_issues,
+            "projects": total_projects,
+            "releases": total_releases,
+            "milestones": total_milestones,
+        },
+        "repositories": [
+            {
+                "id": str(r.id),
+                "name": r.name,
+                "description": r.description,
+            }
+            for r in repos
+        ],
+    }

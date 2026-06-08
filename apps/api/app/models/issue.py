@@ -1,0 +1,322 @@
+"""Issue and related models."""
+
+from sqlalchemy import Column, String, DateTime, Text, Enum, ForeignKey, Integer, Boolean, Table
+from sqlalchemy.dialects.postgresql import UUID
+
+from sqlalchemy.sql import func
+from sqlalchemy.orm import relationship
+import uuid
+import enum
+
+from ..core.database import Base
+
+
+class IssueState(str, enum.Enum):
+    """Issue state options."""
+    OPEN = "open"
+    CLOSED = "closed"
+
+
+class IssuePriority(str, enum.Enum):
+    """Issue priority options."""
+    LOW = "low"
+    NORMAL = "normal"
+    HIGH = "high"
+    CRITICAL = "critical"
+
+
+class LabelColor(str, enum.Enum):
+    """Predefined label colors."""
+    RED = "#EF4444"
+    ORANGE = "#F59E0B"
+    AMBER = "#F59E0B"
+    YELLOW = "#EAB308"
+    LIME = "#84CC16"
+    GREEN = "#10B981"
+    EMERALD = "#10B981"
+    TEAL = "#14B8A6"
+    CYAN = "#06B6D4"
+    SKY = "#0EA5E9"
+    BLUE = "#3B82F6"
+    INDIGO = "#6366F1"
+    VIOLET = "#8B5CF6"
+    PURPLE = "#A855F7"
+    FUCHSIA = "#D946EF"
+    PINK = "#EC4899"
+    ROSE = "#F43F5E"
+    GRAY = "#64748B"
+
+
+# Junction tables for many-to-many relationships
+issue_label_table = Table(
+    'issue_labels',
+    Base.metadata,
+    Column('issue_id', UUID(as_uuid=True), ForeignKey('issues.id', ondelete='CASCADE'), primary_key=True),
+    Column('label_id', UUID(as_uuid=True), ForeignKey('labels.id', ondelete='CASCADE'), primary_key=True)
+)
+
+issue_assignee_table = Table(
+    'issue_assignees',
+    Base.metadata,
+    Column('issue_id', UUID(as_uuid=True), ForeignKey('issues.id', ondelete='CASCADE'), primary_key=True),
+    Column('assignee_id', UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+)
+
+issue_group_table = Table(
+    'issue_groups',
+    Base.metadata,
+    Column('issue_id', UUID(as_uuid=True), ForeignKey('issues.id', ondelete='CASCADE'), primary_key=True),
+    Column('group_id', UUID(as_uuid=True), ForeignKey('groups.id', ondelete='CASCADE'), primary_key=True)
+)
+
+
+class Issue(Base):
+    """Issue model for tracking bugs, features, tasks, etc."""
+
+    __tablename__ = "issues"
+
+    id = Column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        index=True
+    )
+    repository_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("repositories.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True
+    )
+    number = Column(
+        Integer,
+        nullable=False,
+        index=True
+    )
+    title = Column(
+        String(255),
+        nullable=False,
+        index=True
+    )
+    body = Column(
+        Text,
+        nullable=True
+    )
+    state = Column(
+        Enum(IssueState),
+        default=IssueState.OPEN,
+        nullable=False,
+        index=True
+    )
+    priority = Column(
+        Enum(IssuePriority),
+        default=IssuePriority.NORMAL,
+        nullable=False,
+        index=True
+    )
+    author_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id"),
+        nullable=False,
+        index=True
+    )
+    milestone_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("milestones.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True
+    )
+    release_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("releases.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True
+    )
+    closed_at = Column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+    created_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False
+    )
+    updated_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False
+    )
+
+    # Relationships
+    repository = relationship("Repository", backref="issues")
+    author = relationship("User", backref="authored_issues")
+    milestone = relationship("Milestone", backref="issues")
+    release = relationship("Release", backref="issues")
+
+    # Many-to-many relationships
+    labels = relationship("Label", secondary=issue_label_table, back_populates="issues")
+    assignees = relationship("User", secondary=issue_assignee_table, backref="assigned_issues")
+    groups = relationship("Group", secondary=issue_group_table, back_populates="issues")
+
+    def __repr__(self) -> str:
+        return f"<Issue(id={self.id}, number={self.number}, title={self.title})>"
+
+
+class Label(Base):
+    """Label model for categorizing issues."""
+
+    __tablename__ = "labels"
+
+    id = Column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        index=True
+    )
+    repository_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("repositories.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True
+    )
+    name = Column(
+        String(50),
+        nullable=False,
+        index=True
+    )
+    description = Column(
+        Text,
+        nullable=True
+    )
+    color = Column(
+        String(7),  # Hex color code
+        nullable=False,
+        default=LabelColor.GRAY
+    )
+    created_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False
+    )
+
+    # Relationships
+    repository = relationship("Repository", backref="labels")
+    issues = relationship("Issue", secondary=issue_label_table, back_populates="labels")
+
+    def __repr__(self) -> str:
+        return f"<Label(id={self.id}, name={self.name}, color={self.color})>"
+
+
+class Milestone(Base):
+    """Milestone model for grouping issues by delivery targets."""
+
+    __tablename__ = "milestones"
+
+    id = Column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        index=True
+    )
+    repository_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("repositories.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True
+    )
+    title = Column(
+        String(255),
+        nullable=False
+    )
+    description = Column(
+        Text,
+        nullable=True
+    )
+    state = Column(
+        Enum(IssueState),
+        default=IssueState.OPEN,
+        nullable=False,
+        index=True
+    )
+    workspace_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True
+    )
+    release_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("releases.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True
+    )
+    due_date = Column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+    created_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False
+    )
+    updated_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False
+    )
+
+    # Relationships
+    repository = relationship("Repository", backref="milestones")
+    workspace = relationship("Workspace", backref="milestones")
+    release = relationship("Release", backref="milestones")
+
+    def __repr__(self) -> str:
+        return f"<Milestone(id={self.id}, title={self.title}, state={self.state})>"
+
+
+class Comment(Base):
+    """Comment model for issue discussions."""
+
+    __tablename__ = "comments"
+
+    id = Column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        index=True
+    )
+    issue_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("issues.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True
+    )
+    author_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id"),
+        nullable=False,
+        index=True
+    )
+    body = Column(
+        Text,
+        nullable=False
+    )
+    created_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False
+    )
+    updated_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False
+    )
+
+    # Relationships
+    issue = relationship("Issue", backref="comments")
+    author = relationship("User", backref="comments")
+
+    def __repr__(self) -> str:
+        return f"<Comment(id={self.id}, issue_id={self.issue_id}, author_id={self.author_id})>"

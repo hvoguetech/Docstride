@@ -1,0 +1,456 @@
+"""Agent Context API — single endpoint for full task context, claim issues, update sections."""
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
+from typing import Optional
+from sqlalchemy.orm import Session
+
+from ..core.database import get_db
+from ..middleware.auth import get_current_user, get_current_user_or_api_key
+from ..models.user import User
+from ..models.repository import Repository
+from ..models.issue import Issue, issue_assignee_table
+from ..models.document import Document, DocumentComment, DocumentReview, SpecSection
+from ..models.linked_pr import LinkedPullRequest
+from ..models.gate import TransitionGate
+from ..models.reference import issue_document_table
+
+VALID_SECTION_STATUSES = ["not_started", "in_progress", "implemented", "reviewed"]
+
+
+class ClaimIssueRequest(BaseModel):
+    agent_name: Optional[str] = None  # optional agent identifier
+
+
+class UpdateSectionStatusRequest(BaseModel):
+    status: str = Field(..., description="One of: not_started, in_progress, implemented, reviewed")
+    linked_pr_url: Optional[str] = None
+
+router = APIRouter()
+
+
+def get_repository_or_404(owner: str, repo: str, db: Session, current_user: User) -> Repository:
+    """Get repository and check permissions."""
+    repository = db.query(Repository)\
+        .join(User, Repository.owner_id == User.id)\
+        .filter(User.username == owner, Repository.name == repo)\
+        .first()
+
+    if not repository:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Repository not found"
+        )
+
+    if repository.owner_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied"
+        )
+
+    return repository
+
+
+@router.get("/context")
+async def get_agent_context(
+    owner: str,
+    repo: str,
+    issue_number: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Get full context for an agent working on an issue. One API call = everything."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    # Get the issue
+    issue = db.query(Issue).filter(
+        Issue.repository_id == repository.id,
+        Issue.number == issue_number,
+    ).first()
+    if not issue:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Issue not found"
+        )
+
+    # Get linked documents with their sections
+    docs = db.query(Document).join(issue_document_table).filter(
+        issue_document_table.c.issue_id == issue.id,
+    ).all()
+
+    spec_data = []
+    for doc in docs:
+        # Get sections for this document
+        sections = db.query(SpecSection).filter(
+            SpecSection.document_id == doc.id,
+        ).order_by(SpecSection.position).all()
+
+        # Get comments for each section
+        section_data = []
+        for sec in sections:
+            comments = db.query(DocumentComment).filter(
+                DocumentComment.document_id == doc.id,
+                DocumentComment.section_ref == sec.title,
+                DocumentComment.resolved == False,
+            ).all()
+
+            section_data.append({
+                "id": str(sec.id),
+                "title": sec.title,
+                "content": sec.content,
+                "status": sec.status,
+                "assigned_agent": sec.assigned_agent,
+                "linked_issue_id": str(sec.linked_issue_id) if sec.linked_issue_id else None,
+                "linked_pr_url": sec.linked_pr_url,
+                "feedback": [{
+                    "from": c.author.username if c.author else "unknown",
+                    "comment": c.body,
+                    "resolved": c.resolved,
+                    "section_ref": c.section_ref,
+                } for c in comments],
+            })
+
+        # Get all unresolved comments on this doc
+        all_feedback = db.query(DocumentComment).filter(
+            DocumentComment.document_id == doc.id,
+            DocumentComment.resolved == False,
+        ).all()
+
+        # Get reviews
+        reviews = db.query(DocumentReview).filter(
+            DocumentReview.document_id == doc.id,
+        ).order_by(DocumentReview.created_at.desc()).all()
+
+        spec_data.append({
+            "id": str(doc.id),
+            "title": doc.title,
+            "is_locked": doc.is_locked,
+            "review_status": doc.review_status,
+            "sections": section_data,
+            "unresolved_feedback": [{
+                "from": c.author.username if c.author else "unknown",
+                "comment": c.body,
+                "section_ref": c.section_ref,
+            } for c in all_feedback],
+            "reviews": [{
+                "reviewer": r.reviewer.username if r.reviewer else "unknown",
+                "status": str(r.status.value) if hasattr(r.status, 'value') else str(r.status),
+                "body": r.body,
+            } for r in reviews[:5]],
+        })
+
+    # Get linked PRs
+    linked_prs = db.query(LinkedPullRequest).filter(
+        LinkedPullRequest.issue_id == issue.id,
+    ).all()
+
+    # Get related issues (same milestone or same labels)
+    related = []
+    if issue.milestone_id:
+        siblings = db.query(Issue).filter(
+            Issue.milestone_id == issue.milestone_id,
+            Issue.id != issue.id,
+        ).limit(10).all()
+        related = [{
+            "number": i.number,
+            "title": i.title,
+            "state": str(i.state.value) if hasattr(i.state, 'value') else str(i.state),
+        } for i in siblings]
+
+    # Get transition constraints
+    gates = db.query(TransitionGate).filter(
+        TransitionGate.repository_id == repository.id,
+        TransitionGate.enabled == True,
+    ).all()
+    constraints = []
+    for gate in gates:
+        for cond in (gate.conditions or []):
+            constraints.append(
+                f"{gate.name}: {cond.get('type', '')} required for {gate.from_state}\u2192{gate.to_state}"
+            )
+
+    # Find linked beads for this issue
+    from ..services.beads import beads_service
+    beads_info = []
+    for sec in db.query(SpecSection).filter(SpecSection.linked_issue_id == issue.id).all():
+        bead = beads_service.find_by_external_ref(str(sec.id))
+        if bead:
+            beads_info.append({
+                "bead_id": bead.get("id"),
+                "title": bead.get("title"),
+                "status": bead.get("status"),
+                "type": bead.get("issue_type"),
+            })
+    # Also try finding by issue ID
+    bead_by_issue = beads_service.find_by_external_ref(str(issue.id))
+    if bead_by_issue:
+        beads_info.append({
+            "bead_id": bead_by_issue.get("id"),
+            "title": bead_by_issue.get("title"),
+            "status": bead_by_issue.get("status"),
+            "type": bead_by_issue.get("issue_type"),
+        })
+
+    return {
+        "task": {
+            "id": str(issue.id),
+            "number": issue.number,
+            "title": issue.title,
+            "body": issue.body,
+            "state": str(issue.state.value) if hasattr(issue.state, 'value') else str(issue.state),
+            "priority": str(issue.priority.value) if hasattr(issue.priority, 'value') else str(issue.priority),
+            "labels": [l.name for l in issue.labels] if issue.labels else [],
+            "assignees": [a.username for a in issue.assignees] if issue.assignees else [],
+        },
+        "specs": spec_data,
+        "beads": beads_info,
+        "linked_prs": [{
+            "number": pr.github_pr_number,
+            "title": pr.title,
+            "state": pr.state,
+            "url": pr.github_pr_url,
+            "branch": pr.branch,
+        } for pr in linked_prs],
+        "related_issues": related,
+        "constraints": constraints,
+        "agent_instructions": {
+            "planning": "Read the spec sections above. Use `bd create --parent <bead_id> -p <priority>` to decompose into subtasks. Use `bd dep add <child> <parent>` for ordering. Run `bd ready` to find unblocked work.",
+            "working": "Run `bd update <id> --claim` to claim a task. Write code, run tests. Use `bd close <id> --reason='description'` when done.",
+            "blocked": "If stuck, run `bd update <id> --status blocked`. Call POST /beads/report-blocker with the reason.",
+            "review": "After implementing, call POST /documents/{doc_id}/request-review to get human feedback.",
+        },
+    }
+
+
+@router.get("/work-tree")
+async def get_work_tree(
+    owner: str,
+    repo: str,
+    issue_number: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Get the Beads work tree for an issue — shows agent's decomposed tasks, dependencies, activity."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    issue = db.query(Issue).filter(
+        Issue.repository_id == repository.id,
+        Issue.number == issue_number,
+    ).first()
+    if not issue:
+        raise HTTPException(status_code=404, detail="Issue not found")
+
+    from ..services.beads import beads_service, dolt_query
+
+    # Find beads linked to this issue (via external_ref matching section IDs or issue ID)
+    section_ids = [str(s.id) for s in db.query(SpecSection).filter(
+        SpecSection.linked_issue_id == issue.id
+    ).all()]
+
+    # Also check by issue ID directly
+    search_refs = section_ids + [str(issue.id)]
+
+    root_beads = []
+    for ref in search_refs:
+        bead = beads_service.find_by_external_ref(ref)
+        if bead and bead.get("id") not in [b.get("id") for b in root_beads]:
+            root_beads.append(bead)
+
+    # Also search by title match as fallback
+    if not root_beads:
+        all_beads = beads_service.list_all()
+        for b in all_beads:
+            if issue.title and issue.title.lower() in (b.get("title", "")).lower():
+                root_beads.append(b)
+
+    # For each root bead, get its children via hierarchical IDs
+    visited = set()
+
+    def build_tree(bead_id: str, depth: int = 0) -> dict:
+        if bead_id in visited or depth > 5:
+            return None
+        visited.add(bead_id)
+
+        bead = beads_service.get_bead(bead_id)
+        if not bead:
+            return None
+
+        # Find direct children via hierarchical IDs (parent.1, parent.2 — not parent.1.1)
+        children_rows = dolt_query(
+            "SELECT id as issue_id FROM issues WHERE id LIKE :prefix AND id NOT LIKE :deeper",
+            {"prefix": bead_id + ".%", "deeper": bead_id + ".%.%"}
+        )
+        children = []
+        if depth < 5:  # prevent infinite recursion
+            for row in children_rows:
+                child_tree = build_tree(row["issue_id"], depth + 1)
+                if child_tree:
+                    children.append(child_tree)
+
+        # Get activity for this bead
+        activity = beads_service.get_activity_log(bead_id=bead_id, limit=10)
+
+        return {
+            "id": bead.get("id"),
+            "title": bead.get("title"),
+            "status": bead.get("status"),
+            "assignee": bead.get("assignee"),
+            "priority": bead.get("priority"),
+            "created_at": str(bead.get("created_at", "")),
+            "closed_at": str(bead.get("closed_at", "")) if bead.get("closed_at") else None,
+            "close_reason": bead.get("close_reason"),
+            "external_ref": bead.get("external_ref"),
+            "children": children,
+            "activity": [{
+                "event_type": e.get("event_type"),
+                "actor": e.get("actor"),
+                "old_value": e.get("old_value"),
+                "new_value": e.get("new_value"),
+                "comment": e.get("comment"),
+                "created_at": str(e.get("created_at", "")),
+            } for e in activity],
+        }
+
+    tree = []
+    for root in root_beads:
+        node = build_tree(root["id"])
+        if node:
+            tree.append(node)
+
+    # Get all activity across all beads for this issue
+    all_bead_ids = []
+    def collect_ids(node):
+        if node:
+            all_bead_ids.append(node["id"])
+            for c in node.get("children", []):
+                collect_ids(c)
+    for t in tree:
+        collect_ids(t)
+
+    all_activity = []
+    for bid in all_bead_ids:
+        all_activity.extend(beads_service.get_activity_log(bead_id=bid, limit=50))
+    all_activity.sort(key=lambda x: str(x.get("created_at", "")), reverse=True)
+
+    return {
+        "issue_number": issue.number,
+        "issue_title": issue.title,
+        "tree": tree,
+        "total_beads": len(all_bead_ids),
+        "activity": [{
+            "bead_id": e.get("issue_id"),
+            "bead_title": e.get("issue_title"),
+            "event_type": e.get("event_type"),
+            "actor": e.get("actor"),
+            "comment": e.get("comment"),
+            "created_at": str(e.get("created_at", "")),
+        } for e in all_activity[:30]],
+    }
+
+
+@router.post("/claim-issue")
+async def claim_issue(
+    owner: str,
+    repo: str,
+    issue_number: int,
+    data: ClaimIssueRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Agent claims an issue — assigns itself and sets state to in_progress."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    issue = db.query(Issue).filter(
+        Issue.repository_id == repository.id,
+        Issue.number == issue_number,
+    ).first()
+    if not issue:
+        raise HTTPException(status_code=404, detail="Issue not found")
+
+    # Assign the current user (agent) to the issue
+    existing = db.execute(
+        issue_assignee_table.select().where(
+            issue_assignee_table.c.issue_id == issue.id,
+            issue_assignee_table.c.assignee_id == current_user.id,
+        )
+    ).first()
+    if not existing:
+        db.execute(issue_assignee_table.insert().values(
+            issue_id=issue.id, assignee_id=current_user.id,
+        ))
+
+    # Set state to open if not already
+    if str(issue.state.value if hasattr(issue.state, 'value') else issue.state) == "closed":
+        issue.state = "open"
+
+    # If there are linked spec sections, assign the agent name to them
+    if data.agent_name:
+        sections = db.query(SpecSection).join(
+            issue_document_table, SpecSection.document_id == issue_document_table.c.document_id
+        ).filter(
+            issue_document_table.c.issue_id == issue.id,
+            SpecSection.linked_issue_id == issue.id,
+        ).all()
+        for section in sections:
+            section.assigned_agent = data.agent_name
+            if section.status == "not_started":
+                section.status = "in_progress"
+
+    db.commit()
+
+    return {
+        "status": "claimed",
+        "issue_number": issue.number,
+        "assigned_to": current_user.username,
+        "agent_name": data.agent_name,
+    }
+
+
+@router.patch("/sections/{section_id}/status")
+async def update_section_status(
+    owner: str,
+    repo: str,
+    section_id: str,
+    data: UpdateSectionStatusRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Update a spec section's status with validation."""
+    get_repository_or_404(owner, repo, db, current_user)
+
+    if data.status not in VALID_SECTION_STATUSES:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Invalid status '{data.status}'. Must be one of: {VALID_SECTION_STATUSES}",
+        )
+
+    section = db.query(SpecSection).filter(SpecSection.id == section_id).first()
+    if not section:
+        raise HTTPException(status_code=404, detail="Section not found")
+
+    # Validate status transitions
+    valid_transitions = {
+        "not_started": ["in_progress"],
+        "in_progress": ["implemented", "not_started"],
+        "implemented": ["reviewed", "in_progress"],
+        "reviewed": ["in_progress"],  # can revert if issues found
+    }
+    current = section.status
+    if current in valid_transitions and data.status not in valid_transitions[current]:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot transition from '{current}' to '{data.status}'. Valid transitions: {valid_transitions[current]}",
+        )
+
+    section.status = data.status
+    if data.linked_pr_url:
+        section.linked_pr_url = data.linked_pr_url
+
+    db.commit()
+
+    return {
+        "id": str(section.id),
+        "title": section.title,
+        "status": section.status,
+        "linked_pr_url": section.linked_pr_url,
+    }

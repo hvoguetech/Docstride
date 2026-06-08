@@ -1,0 +1,73 @@
+"""Release related Pydantic schemas."""
+
+from datetime import datetime
+from typing import Optional, List
+from pydantic import BaseModel, Field
+import uuid
+
+from ..models.release import ReleaseState
+
+
+class ReleaseBase(BaseModel):
+    """Base schema for releases."""
+    name: str = Field(..., min_length=1, max_length=100)
+    description: Optional[str] = None
+    target_date: Optional[datetime] = None
+
+
+class ReleaseCreate(ReleaseBase):
+    """Schema for release creation."""
+    pass
+
+
+class ReleaseUpdate(BaseModel):
+    """Schema for release updates."""
+    name: Optional[str] = Field(None, min_length=1, max_length=100)
+    description: Optional[str] = None
+    state: Optional[ReleaseState] = None
+    target_date: Optional[datetime] = None
+
+
+class ReleaseShip(BaseModel):
+    """Schema for shipping a release."""
+    pass  # No additional fields needed
+
+
+class ReleaseMilestoneResponse(BaseModel):
+    """Minimal milestone schema for release responses."""
+    id: uuid.UUID
+    title: str
+    state: str
+    due_date: Optional[datetime] = None
+
+    class Config:
+        from_attributes = True
+
+
+class ReleaseResponse(ReleaseBase):
+    """Schema for release response."""
+    id: uuid.UUID
+    repository_id: Optional[uuid.UUID] = None
+    workspace_id: Optional[uuid.UUID] = None
+    state: ReleaseState
+    released_at: Optional[datetime] = None
+    created_at: datetime
+    updated_at: datetime
+
+    # Associated milestones
+    milestones: List[ReleaseMilestoneResponse] = []
+
+    # Computed fields
+    issue_count_open: int = 0
+    issue_count_closed: int = 0
+    issue_count_total: int = 0
+    progress_percentage: float = 0.0
+
+    class Config:
+        from_attributes = True
+
+
+class ReleaseListResponse(BaseModel):
+    """Schema for release list response."""
+    releases: List[ReleaseResponse]
+    total: int

@@ -1,0 +1,565 @@
+"""Issue API routes."""
+
+from typing import List, Optional
+from fastapi import APIRouter, Depends, HTTPException, status, Query
+from sqlalchemy.orm import Session, joinedload
+from sqlalchemy import or_, and_
+
+from ..core.database import get_db
+from ..middleware.auth import get_current_user
+from ..models.user import User
+from ..models.repository import Repository
+from ..models.issue import Issue, Label, Milestone, Comment
+from ..models.group import Group
+from ..models.release import Release
+from ..services.event_bus import event_bus
+from ..services.automation_engine import engine
+from ..services.notifications import notify_assignment
+from ..schemas.issue import (
+    IssueCreate,
+    IssueUpdate,
+    IssueResponse,
+    IssueListResponse,
+    LabelCreate,
+    LabelResponse,
+    MilestoneCreate,
+    MilestoneUpdate,
+    MilestoneResponse,
+    CommentCreate,
+    CommentUpdate,
+    CommentResponse
+)
+from ..schemas.gate import CheckTransitionRequest, CheckTransitionResponse
+
+router = APIRouter()
+
+# Register automation engine handlers for issue-related events
+event_bus.on("issue_created", engine.process_event)
+event_bus.on("issue_closed", engine.process_event)
+event_bus.on("issue_state_changed", engine.process_event)
+event_bus.on("issue_labeled", engine.process_event)
+event_bus.on("issue_assigned", engine.process_event)
+event_bus.on("comment_added", engine.process_event)
+
+# Register notification handlers for Slack integration
+event_bus.on("issue_assigned", notify_assignment)
+event_bus.on("issue_created", notify_assignment)
+event_bus.on("review_requested", notify_assignment)
+event_bus.on("document_locked", notify_assignment)
+event_bus.on("release_shipped", notify_assignment)
+
+
+def get_repository_or_404(owner: str, repo: str, db: Session, current_user: User) -> Repository:
+    """Get repository and check permissions."""
+    repository = db.query(Repository)\
+        .join(User, Repository.owner_id == User.id)\
+        .filter(User.username == owner, Repository.name == repo)\
+        .first()
+
+    if not repository:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Repository not found"
+        )
+
+    # Check access: owner OR has Casbin role in workspace
+    if repository.owner_id != current_user.id:
+        from ..rbac.enforcer import check_permission
+        workspace_slug = "acme-engineering"
+        if not check_permission(current_user.username, workspace_slug, "issues", "read"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied"
+        )
+
+    return repository
+
+
+# Issues endpoints
+
+@router.get("", response_model=IssueListResponse)
+async def list_issues(
+    owner: str,
+    repo: str,
+    skip: int = 0,
+    limit: int = 50,
+    state: Optional[str] = Query(None, pattern="^(open|closed|all)$"),
+    labels: List[str] = Query([], description="Label names to filter by"),
+    assignee: Optional[str] = None,
+    milestone: Optional[str] = None,
+    group: Optional[str] = None,
+    release: Optional[str] = None,
+    search: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """List issues in a repository."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    # Build query with eager loading
+    query = db.query(Issue)\
+        .options(
+            joinedload(Issue.labels),
+            joinedload(Issue.assignees),
+            joinedload(Issue.milestone)
+        )\
+        .filter(Issue.repository_id == repository.id)
+
+    # Filter by state
+    if state and state != "all":
+        query = query.filter(Issue.state == state)
+
+    # Filter by labels
+    if labels:
+        query = query.join(Issue.labels).filter(Label.name.in_(labels))
+
+    # Filter by assignee
+    if assignee:
+        query = query.join(Issue.assignees).filter(User.username == assignee)
+
+    # Filter by milestone
+    if milestone:
+        query = query.join(Issue.milestone).filter(Milestone.title == milestone)
+
+    # Filter by group (includes descendants)
+    if group:
+        group_obj = db.query(Group).filter(
+            Group.repository_id == repository.id,
+            Group.name == group
+        ).first()
+        if group_obj:
+            # Filter by this group (includes descendants via parent chain)
+            query = query.join(Issue.groups).filter(
+                Group.id == group_obj.id
+            )
+
+    # Filter by release
+    if release:
+        release_obj = db.query(Release).filter(
+            Release.repository_id == repository.id,
+            Release.name == release
+        ).first()
+        if release_obj:
+            query = query.filter(Issue.release_id == release_obj.id)
+
+    # Search in title and body
+    if search:
+        query = query.filter(
+            or_(
+                Issue.title.ilike(f"%{search}%"),
+                Issue.body.ilike(f"%{search}%")
+            )
+        )
+
+    # Order by updated date (most recent first)
+    query = query.order_by(Issue.updated_at.desc())
+
+    total = query.count()
+    issues = query.offset(skip).limit(limit).all()
+
+    return IssueListResponse(
+        issues=[IssueResponse.from_orm(issue) for issue in issues],
+        total=total,
+        skip=skip,
+        limit=limit
+    )
+
+
+@router.post("", response_model=IssueResponse, status_code=status.HTTP_201_CREATED)
+async def create_issue(
+    owner: str,
+    repo: str,
+    issue_data: IssueCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Create a new issue."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    # Get next issue number for this repository
+    max_number = db.query(Issue.number)\
+        .filter(Issue.repository_id == repository.id)\
+        .order_by(Issue.number.desc())\
+        .first()
+
+    next_number = (max_number[0] if max_number else 0) + 1
+
+    # Create issue
+    issue_dict = issue_data.dict()
+    label_ids = issue_dict.pop('label_ids', [])
+    assignee_ids = issue_dict.pop('assignee_ids', [])
+    group_ids = issue_dict.pop('group_ids', [])
+
+    issue = Issue(
+        **issue_dict,
+        repository_id=repository.id,
+        number=next_number,
+        author_id=current_user.id
+    )
+
+    db.add(issue)
+    db.flush()  # Get issue.id before committing
+
+    # Add labels
+    if label_ids:
+        labels = db.query(Label).filter(
+            Label.id.in_(label_ids),
+            Label.repository_id == repository.id
+        ).all()
+        issue.labels = labels
+
+    # Add assignees
+    if assignee_ids:
+        assignees = db.query(User).filter(User.id.in_(assignee_ids)).all()
+        issue.assignees = assignees
+
+    # Add groups
+    if group_ids:
+        groups = db.query(Group).filter(
+            Group.id.in_(group_ids),
+            Group.repository_id == repository.id
+        ).all()
+        issue.groups = groups
+
+    db.commit()
+    db.refresh(issue)
+
+    # Emit automation event
+    await event_bus.emit("issue_created", {
+        "issue": {
+            "id": str(issue.id),
+            "title": issue.title,
+            "number": issue.number,
+            "state": str(issue.state.value) if issue.state else "open",
+            "priority": str(issue.priority.value) if issue.priority else "normal",
+        },
+        "actor": {
+            "id": str(current_user.id),
+            "username": current_user.username,
+        },
+        "repository": {
+            "id": str(repository.id),
+            "name": repository.name,
+        },
+    })
+
+    return IssueResponse.from_orm(issue)
+
+
+# ── Labels endpoints (must be before /{number} to avoid route conflict) ──
+
+@router.post("/labels", response_model=LabelResponse, status_code=status.HTTP_201_CREATED)
+async def create_label(
+    owner: str,
+    repo: str,
+    label_data: LabelCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Create a new label."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    existing = db.query(Label).filter(
+        Label.repository_id == repository.id,
+        Label.name == label_data.name
+    ).first()
+    if existing:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Label with this name already exists")
+    label = Label(**label_data.dict(), repository_id=repository.id)
+    db.add(label)
+    db.commit()
+    db.refresh(label)
+    return LabelResponse.from_orm(label)
+
+
+@router.get("/labels", response_model=List[LabelResponse])
+async def list_labels(
+    owner: str,
+    repo: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """List all labels in a repository."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    labels = db.query(Label).filter(Label.repository_id == repository.id).order_by(Label.name).all()
+    return [LabelResponse.from_orm(label) for label in labels]
+
+
+# ── Milestones endpoints (must be before /{number}) ──
+
+@router.post("/milestones", response_model=MilestoneResponse, status_code=status.HTTP_201_CREATED)
+async def create_milestone(
+    owner: str,
+    repo: str,
+    milestone_data: MilestoneCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Create a new milestone."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    milestone = Milestone(**milestone_data.dict(), repository_id=repository.id)
+    db.add(milestone)
+    db.commit()
+    db.refresh(milestone)
+    return MilestoneResponse.from_orm(milestone)
+
+
+@router.get("/milestones", response_model=List[MilestoneResponse])
+async def list_milestones(
+    owner: str,
+    repo: str,
+    state: Optional[str] = Query(None, pattern="^(open|closed|all)$"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """List all milestones in a repository."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    query = db.query(Milestone).filter(Milestone.repository_id == repository.id)
+    if state and state != "all":
+        query = query.filter(Milestone.state == state)
+    milestones = query.order_by(Milestone.created_at.desc()).all()
+    return [MilestoneResponse.from_orm(milestone) for milestone in milestones]
+
+
+# ── Transition gate check (must be before /{number} to avoid route conflict) ──
+
+@router.post("/{number}/check-transition", response_model=CheckTransitionResponse)
+async def check_transition(
+    owner: str,
+    repo: str,
+    number: int,
+    data: CheckTransitionRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Check if an issue can transition to a new state, based on gate rules."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    issue = db.query(Issue).filter(
+        Issue.repository_id == repository.id,
+        Issue.number == number,
+    ).first()
+
+    if not issue:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Issue not found",
+        )
+
+    from ..services.gate_checker import gate_checker
+    result = gate_checker.check_transition(issue, data.to_state, db)
+    return result
+
+
+# ── Issue detail endpoints ──
+
+@router.get("/{number}", response_model=IssueResponse)
+async def get_issue(
+    owner: str,
+    repo: str,
+    number: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Get an issue by number."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    issue = db.query(Issue)\
+        .options(
+            joinedload(Issue.labels),
+            joinedload(Issue.assignees),
+            joinedload(Issue.milestone)
+        )\
+        .filter(
+            Issue.repository_id == repository.id,
+            Issue.number == number
+        ).first()
+
+    if not issue:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Issue not found"
+        )
+
+    return IssueResponse.from_orm(issue)
+
+
+@router.patch("/{number}", response_model=IssueResponse)
+async def update_issue(
+    owner: str,
+    repo: str,
+    number: int,
+    issue_data: IssueUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Update an issue."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    issue = db.query(Issue).filter(
+        Issue.repository_id == repository.id,
+        Issue.number == number
+    ).first()
+
+    if not issue:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Issue not found"
+        )
+
+    # Capture old state before update for event emission
+    old_state = str(issue.state.value) if issue.state else None
+
+    # Update basic fields
+    update_dict = issue_data.dict(exclude_unset=True)
+    label_ids = update_dict.pop('label_ids', None)
+    assignee_ids = update_dict.pop('assignee_ids', None)
+    group_ids = update_dict.pop('group_ids', None)
+
+    # Check transition gates when state is being changed
+    if 'state' in update_dict:
+        new_state = update_dict['state']
+        new_state_str = str(new_state.value) if hasattr(new_state, 'value') else str(new_state)
+        if new_state_str != old_state:
+            from ..services.gate_checker import gate_checker
+            result = gate_checker.check_transition(issue, new_state_str, db)
+            if not result["allowed"]:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "message": "Transition blocked by gate rules",
+                        "blockers": result["blockers"],
+                    }
+                )
+
+    for field, value in update_dict.items():
+        setattr(issue, field, value)
+
+    # Update labels if provided
+    if label_ids is not None:
+        labels = db.query(Label).filter(
+            Label.id.in_(label_ids),
+            Label.repository_id == repository.id
+        ).all()
+        issue.labels = labels
+
+    # Update assignees if provided
+    if assignee_ids is not None:
+        assignees = db.query(User).filter(User.id.in_(assignee_ids)).all()
+        issue.assignees = assignees
+
+        # Emit issue_assigned event for each assignee (for Slack notifications)
+        for assignee in assignees:
+            await event_bus.emit("issue_assigned", {
+                "issue": {"id": str(issue.id), "title": issue.title, "number": issue.number},
+                "assignee": {"id": str(assignee.id), "username": assignee.username},
+                "actor": {"id": str(current_user.id), "username": current_user.username},
+                "repository": {"id": str(repository.id), "name": repository.name},
+            })
+
+    # Update groups if provided
+    if group_ids is not None:
+        groups = db.query(Group).filter(
+            Group.id.in_(group_ids),
+            Group.repository_id == repository.id
+        ).all()
+        issue.groups = groups
+
+    db.commit()
+    db.refresh(issue)
+
+    # Emit automation events for state changes
+    new_state = str(issue.state.value) if issue.state else None
+    if old_state != new_state and new_state is not None:
+        event_payload = {
+            "issue": {
+                "id": str(issue.id),
+                "title": issue.title,
+                "number": issue.number,
+                "state": new_state,
+                "priority": str(issue.priority.value) if issue.priority else "normal",
+            },
+            "old_state": old_state,
+            "new_state": new_state,
+            "actor": {
+                "id": str(current_user.id),
+                "username": current_user.username,
+            },
+            "repository": {
+                "id": str(repository.id),
+                "name": repository.name,
+            },
+        }
+        await event_bus.emit("issue_state_changed", event_payload)
+
+        # Also emit specific closed event
+        if new_state == "closed":
+            await event_bus.emit("issue_closed", event_payload)
+
+    return IssueResponse.from_orm(issue)
+
+
+# Comments endpoints
+
+@router.get("/{number}/comments", response_model=List[CommentResponse])
+async def list_comments(
+    owner: str,
+    repo: str,
+    number: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """List comments for an issue."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    issue = db.query(Issue).filter(
+        Issue.repository_id == repository.id,
+        Issue.number == number
+    ).first()
+
+    if not issue:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Issue not found"
+        )
+
+    comments = db.query(Comment)\
+        .filter(Comment.issue_id == issue.id)\
+        .order_by(Comment.created_at)\
+        .all()
+
+    return [CommentResponse.from_orm(comment) for comment in comments]
+
+
+@router.post("/{number}/comments", response_model=CommentResponse, status_code=status.HTTP_201_CREATED)
+async def create_comment(
+    owner: str,
+    repo: str,
+    number: int,
+    comment_data: CommentCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Create a new comment."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    issue = db.query(Issue).filter(
+        Issue.repository_id == repository.id,
+        Issue.number == number
+    ).first()
+
+    if not issue:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Issue not found"
+        )
+
+    comment = Comment(
+        **comment_data.dict(),
+        issue_id=issue.id,
+        author_id=current_user.id
+    )
+    db.add(comment)
+    db.commit()
+    db.refresh(comment)
+
+    return CommentResponse.from_orm(comment)

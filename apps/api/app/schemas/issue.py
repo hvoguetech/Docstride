@@ -1,0 +1,163 @@
+"""Issue related Pydantic schemas."""
+
+from datetime import datetime
+from typing import Optional, List
+from pydantic import BaseModel, Field
+import uuid
+
+from ..models.issue import IssueState, IssuePriority
+
+
+class LabelBase(BaseModel):
+    """Base schema for labels."""
+    name: str = Field(..., min_length=1, max_length=50)
+    description: Optional[str] = None
+    color: str = Field(..., pattern="^#[0-9A-Fa-f]{6}$")
+
+
+class LabelCreate(LabelBase):
+    """Schema for label creation."""
+    pass
+
+
+class LabelResponse(LabelBase):
+    """Schema for label response."""
+    id: uuid.UUID
+    repository_id: uuid.UUID
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class MilestoneBase(BaseModel):
+    """Base schema for milestones."""
+    title: str = Field(..., min_length=1, max_length=255)
+    description: Optional[str] = None
+    due_date: Optional[datetime] = None
+
+
+class MilestoneCreate(MilestoneBase):
+    """Schema for milestone creation."""
+    release_id: Optional[uuid.UUID] = None
+    workspace_id: Optional[uuid.UUID] = None
+
+
+class MilestoneUpdate(BaseModel):
+    """Schema for milestone updates."""
+    title: Optional[str] = Field(None, min_length=1, max_length=255)
+    description: Optional[str] = None
+    state: Optional[IssueState] = None
+    due_date: Optional[datetime] = None
+    release_id: Optional[uuid.UUID] = None
+
+
+class MilestoneResponse(MilestoneBase):
+    """Schema for milestone response."""
+    id: uuid.UUID
+    repository_id: Optional[uuid.UUID] = None
+    workspace_id: Optional[uuid.UUID] = None
+    release_id: Optional[uuid.UUID] = None
+    state: IssueState
+    created_at: datetime
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class IssueBase(BaseModel):
+    """Base schema for issues."""
+    title: str = Field(..., min_length=1, max_length=255)
+    body: Optional[str] = None
+    priority: IssuePriority = IssuePriority.NORMAL
+
+
+class IssueCreate(IssueBase):
+    """Schema for issue creation."""
+    label_ids: List[uuid.UUID] = []
+    assignee_ids: List[uuid.UUID] = []
+    milestone_id: Optional[uuid.UUID] = None
+    release_id: Optional[uuid.UUID] = None
+    group_ids: List[uuid.UUID] = []
+
+
+class IssueUpdate(BaseModel):
+    """Schema for issue updates."""
+    title: Optional[str] = Field(None, min_length=1, max_length=255)
+    body: Optional[str] = None
+    state: Optional[IssueState] = None
+    priority: Optional[IssuePriority] = None
+    label_ids: Optional[List[uuid.UUID]] = None
+    assignee_ids: Optional[List[uuid.UUID]] = None
+    milestone_id: Optional[uuid.UUID] = None
+    release_id: Optional[uuid.UUID] = None
+    group_ids: Optional[List[uuid.UUID]] = None
+
+
+class AssigneeResponse(BaseModel):
+    """Minimal user schema for issue assignees."""
+    id: uuid.UUID
+    username: str
+    email: str
+    avatar_url: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+
+class IssueResponse(IssueBase):
+    """Schema for issue response."""
+    id: uuid.UUID
+    repository_id: uuid.UUID
+    number: int
+    state: IssueState
+    author_id: uuid.UUID
+    milestone_id: Optional[uuid.UUID] = None
+    release_id: Optional[uuid.UUID] = None
+    closed_at: Optional[datetime] = None
+    created_at: datetime
+    updated_at: datetime
+
+    # Nested relationships
+    labels: List[LabelResponse] = []
+    assignees: List[AssigneeResponse] = []
+    milestone: Optional[MilestoneResponse] = None
+
+    class Config:
+        from_attributes = True
+
+
+class IssueListResponse(BaseModel):
+    """Schema for issue list response."""
+    issues: List[IssueResponse]
+    total: int
+    skip: int
+    limit: int
+
+
+class CommentBase(BaseModel):
+    """Base schema for comments."""
+    body: str = Field(..., min_length=1)
+
+
+class CommentCreate(CommentBase):
+    """Schema for comment creation."""
+    pass
+
+
+class CommentUpdate(BaseModel):
+    """Schema for comment updates."""
+    body: str = Field(..., min_length=1)
+
+
+class CommentResponse(CommentBase):
+    """Schema for comment response."""
+    id: uuid.UUID
+    issue_id: uuid.UUID
+    author_id: uuid.UUID
+    created_at: datetime
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True

@@ -1,0 +1,233 @@
+"""Workspace API routes."""
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.orm import Session
+from sqlalchemy import func as sa_func
+
+from ..core.database import get_db
+from ..middleware.auth import get_current_user
+from ..models.user import User
+from ..models.workspace import Workspace
+from ..models.repository import Repository
+from ..schemas.workspace import (
+    WorkspaceCreate,
+    WorkspaceUpdate,
+    WorkspaceResponse,
+    WorkspaceListResponse,
+)
+
+router = APIRouter()
+
+
+@router.get("", response_model=WorkspaceListResponse)
+async def list_workspaces(
+    skip: int = 0,
+    limit: int = 50,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List workspaces owned by the current user."""
+    query = db.query(Workspace).filter(Workspace.owner_id == current_user.id)
+
+    total = query.count()
+    workspaces = query.order_by(Workspace.created_at.desc()).offset(skip).limit(limit).all()
+
+    return WorkspaceListResponse(
+        workspaces=[WorkspaceResponse.from_orm(ws) for ws in workspaces],
+        total=total,
+        skip=skip,
+        limit=limit,
+    )
+
+
+@router.post("", response_model=WorkspaceResponse, status_code=status.HTTP_201_CREATED)
+async def create_workspace(
+    workspace_data: WorkspaceCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Create a new workspace."""
+    # Check if workspace name already exists
+    existing_name = db.query(Workspace).filter(
+        Workspace.name == workspace_data.name
+    ).first()
+    if existing_name:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Workspace with this name already exists",
+        )
+
+    # Check if workspace slug already exists
+    existing_slug = db.query(Workspace).filter(
+        Workspace.slug == workspace_data.slug
+    ).first()
+    if existing_slug:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Workspace with this slug already exists",
+        )
+
+    workspace = Workspace(
+        **workspace_data.dict(),
+        owner_id=current_user.id,
+    )
+    db.add(workspace)
+    db.commit()
+    db.refresh(workspace)
+
+    return WorkspaceResponse.from_orm(workspace)
+
+
+@router.get("/{slug}", response_model=WorkspaceResponse)
+async def get_workspace(
+    slug: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Get a workspace by slug, including repository count."""
+    workspace = db.query(Workspace).filter(Workspace.slug == slug).first()
+
+    if not workspace:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Workspace not found",
+        )
+
+    # Check access permissions (only owner for now)
+    if workspace.owner_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied",
+        )
+
+    return WorkspaceResponse.from_orm(workspace)
+
+
+@router.patch("/{slug}", response_model=WorkspaceResponse)
+async def update_workspace(
+    slug: str,
+    workspace_data: WorkspaceUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Update a workspace."""
+    workspace = db.query(Workspace).filter(Workspace.slug == slug).first()
+
+    if not workspace:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Workspace not found",
+        )
+
+    # Check permissions
+    if workspace.owner_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only workspace owner can update",
+        )
+
+    # Update fields
+    update_data = workspace_data.dict(exclude_unset=True)
+    for field, value in update_data.items():
+        setattr(workspace, field, value)
+
+    db.commit()
+    db.refresh(workspace)
+
+    return WorkspaceResponse.from_orm(workspace)
+
+
+@router.get("/{slug}/slack")
+async def get_slack_settings(
+    slug: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Get Slack integration settings for a workspace."""
+    workspace = db.query(Workspace).filter(Workspace.slug == slug).first()
+    if not workspace:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found")
+    if workspace.owner_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+    return {
+        "webhook_url": workspace.slack_webhook_url or "",
+        "channel": workspace.slack_channel or "",
+        "enabled": workspace.notifications_enabled if workspace.notifications_enabled is not None else True,
+    }
+
+
+@router.patch("/{slug}/slack")
+async def update_slack_settings(
+    slug: str,
+    data: dict,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Update Slack integration settings for a workspace."""
+    workspace = db.query(Workspace).filter(Workspace.slug == slug).first()
+    if not workspace:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found")
+    if workspace.owner_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+    if "webhook_url" in data:
+        workspace.slack_webhook_url = data["webhook_url"]
+    if "channel" in data:
+        workspace.slack_channel = data["channel"]
+    if "enabled" in data:
+        workspace.notifications_enabled = data["enabled"]
+    db.commit()
+    return {"status": "updated"}
+
+
+@router.post("/{slug}/slack/test")
+async def test_slack(
+    slug: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Send a test notification to the configured Slack webhook."""
+    workspace = db.query(Workspace).filter(Workspace.slug == slug).first()
+    if not workspace:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found")
+    if workspace.owner_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    if not workspace.slack_webhook_url:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No Slack webhook URL configured")
+
+    from ..services.notifications import send_slack_notification
+    await send_slack_notification(
+        workspace.slack_webhook_url,
+        "Test notification from GitHub Projects Clone!",
+        workspace.slack_channel,
+    )
+    return {"status": "sent"}
+
+
+@router.delete("/{slug}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_workspace(
+    slug: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Delete a workspace."""
+    workspace = db.query(Workspace).filter(Workspace.slug == slug).first()
+
+    if not workspace:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Workspace not found",
+        )
+
+    # Check permissions
+    if workspace.owner_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only workspace owner can delete",
+        )
+
+    db.delete(workspace)
+    db.commit()
+
+    return

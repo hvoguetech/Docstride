@@ -1,0 +1,283 @@
+'use client';
+
+import { useParams } from 'next/navigation';
+import { useApi } from '@/lib/use-api';
+import { Breadcrumb } from '@/components/navigation/breadcrumb';
+import { DocumentEditor } from './document-editor';
+import { Loader2 } from 'lucide-react';
+
+interface ApiRevision {
+  id: string;
+  revision_number: number;
+  editor_id: string;
+  title: string;
+  content_text?: string;
+  content?: string;
+  summary: string;
+  created_at: string;
+}
+
+interface ApiDocument {
+  id: string;
+  title: string;
+  folder_id: string | null;
+  folder_name?: string | null;
+  author_id: string;
+  current_revision?: ApiRevision | null;
+  revisions?: ApiRevision[];
+  is_locked?: boolean;
+  locked_by_username?: string | null;
+  locked_at?: string | null;
+  lock_reason?: string | null;
+  review_status?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+// Mock document data (fallback)
+const mockDocument = {
+  id: 'doc-1',
+  title: 'Getting Started Guide',
+  folderId: 'folder-4',
+  folderName: 'User Guides',
+  author: { username: 'alice', avatarUrl: null },
+  currentRevision: {
+    id: 'rev-5',
+    revisionNumber: 5,
+    editorId: 'alice',
+    title: 'Getting Started Guide',
+    contentText: `# Getting Started
+
+Welcome to our project! This guide will help you get up and running quickly.
+
+## Prerequisites
+
+Before you begin, make sure you have the following installed:
+
+- **Node.js** (v18 or higher)
+- **npm** or **yarn** package manager
+- **Git** for version control
+- A code editor (we recommend VS Code)
+
+## Installation
+
+Clone the repository and install dependencies:
+
+\`\`\`bash
+git clone https://github.com/example/project.git
+cd project
+npm install
+\`\`\`
+
+## Configuration
+
+Create a \`.env.local\` file in the root of your project:
+
+\`\`\`bash
+DATABASE_URL=postgresql://localhost:5432/mydb
+API_KEY=your-api-key-here
+\`\`\`
+
+## Running the Development Server
+
+Start the development server with:
+
+\`\`\`bash
+npm run dev
+\`\`\`
+
+Open [http://localhost:3000](http://localhost:3000) in your browser to see the application.
+
+## Project Structure
+
+The project is organized as follows:
+
+1. \`/app\` - Next.js app router pages
+2. \`/components\` - Reusable React components
+3. \`/lib\` - Utility functions and shared code
+4. \`/public\` - Static assets
+
+## Troubleshooting
+
+If you encounter issues:
+
+- Make sure all dependencies are installed: \`npm install\`
+- Clear the Next.js cache: \`rm -rf .next\`
+- Check that your environment variables are set correctly
+- Ensure your Node.js version is compatible
+
+> If problems persist, please open an issue on GitHub or reach out in the team Slack channel.
+
+## Next Steps
+
+Once you have the project running, check out the [API Reference](/docs/doc-3) and the [Contributing Guidelines](/docs/doc-5) to learn how to contribute.
+
+---
+
+*Last updated by alice - January 20, 2024*`,
+    summary: 'Added troubleshooting section and project structure overview',
+    createdAt: '2024-01-20T14:30:00Z',
+  },
+  createdAt: '2024-01-08T10:00:00Z',
+  updatedAt: '2024-01-20T14:30:00Z',
+  revisions: [
+    {
+      id: 'rev-5',
+      revisionNumber: 5,
+      editorId: 'alice',
+      editor: { username: 'alice', avatarUrl: null },
+      title: 'Getting Started Guide',
+      content: `# Getting Started\n\nWelcome to our project! This guide covers prerequisites, installation, configuration, and troubleshooting.\n\n## Prerequisites\n\n- **Node.js** (v18 or higher)\n- **npm** or **yarn**\n- **Git**\n\n## Installation\n\n\`\`\`bash\ngit clone https://github.com/example/project.git\ncd project\nnpm install\n\`\`\`\n\n## Troubleshooting\n\n- Clear the cache: \`rm -rf .next\`\n- Reinstall dependencies: \`npm install\``,
+      summary: 'Added troubleshooting section and project structure overview',
+      createdAt: '2024-01-20T14:30:00Z',
+    },
+    {
+      id: 'rev-4',
+      revisionNumber: 4,
+      editorId: 'charlie',
+      editor: { username: 'charlie', avatarUrl: null },
+      title: 'Getting Started Guide',
+      content: `# Getting Started\n\nWelcome to our project! This guide will help you get up and running.\n\n## Prerequisites\n\n- Node.js (v18+)\n- npm or yarn\n- Git\n\n## Installation\n\n\`\`\`bash\ngit clone https://github.com/example/project.git\nnpm install\n\`\`\`\n\n## Configuration\n\nCreate a \`.env.local\` file with your database URL and API key.`,
+      summary: 'Updated configuration section with environment variables',
+      createdAt: '2024-01-19T11:00:00Z',
+    },
+    {
+      id: 'rev-3',
+      revisionNumber: 3,
+      editorId: 'bob',
+      editor: { username: 'bob', avatarUrl: null },
+      title: 'Getting Started Guide',
+      content: `# Getting Started\n\nWelcome to the project.\n\n## Installation\n\n\`\`\`bash\ngit clone https://github.com/example/project.git\nnpm install\n\`\`\`\n\n## Running the Dev Server\n\n\`\`\`bash\nnpm run dev\n\`\`\``,
+      summary: 'Added development server instructions',
+      createdAt: '2024-01-16T16:20:00Z',
+    },
+    {
+      id: 'rev-2',
+      revisionNumber: 2,
+      editorId: 'alice',
+      editor: { username: 'alice', avatarUrl: null },
+      title: 'Getting Started Guide',
+      content: `# Getting Started\n\nWelcome to the project.\n\n## Installation\n\nClone the repo and run \`npm install\`.`,
+      summary: 'Expanded installation instructions with code example',
+      createdAt: '2024-01-12T09:45:00Z',
+    },
+    {
+      id: 'rev-1',
+      revisionNumber: 1,
+      editorId: 'alice',
+      editor: { username: 'alice', avatarUrl: null },
+      title: 'Getting Started Guide',
+      content: `# Getting Started\n\nWelcome to the project. More content coming soon.`,
+      summary: 'Initial version',
+      createdAt: '2024-01-08T10:00:00Z',
+    },
+  ],
+};
+
+function mapApiDocument(d: ApiDocument, docId: string): typeof mockDocument {
+  const currentRevision = d.current_revision
+    ? {
+        id: d.current_revision.id,
+        revisionNumber: d.current_revision.revision_number,
+        editorId: d.current_revision.editor_id,
+        title: d.current_revision.title || d.title,
+        contentText: d.current_revision.content_text || d.current_revision.content || '',
+        summary: d.current_revision.summary || '',
+        createdAt: d.current_revision.created_at,
+      }
+    : mockDocument.currentRevision;
+
+  const revisions = (d.revisions || []).map((r) => ({
+    id: r.id,
+    revisionNumber: r.revision_number,
+    editorId: r.editor_id,
+    editor: { username: r.editor_id || 'unknown', avatarUrl: null },
+    title: r.title || d.title,
+    content: r.content_text || r.content || '',
+    summary: r.summary || '',
+    createdAt: r.created_at,
+  }));
+
+  return {
+    id: d.id || docId,
+    title: d.title,
+    folderId: d.folder_id || null,
+    folderName: d.folder_name || null,
+    author: { username: d.author_id || 'unknown', avatarUrl: null },
+    currentRevision,
+    isLocked: d.is_locked ?? false,
+    lockedByUsername: d.locked_by_username ?? null,
+    lockedAt: d.locked_at ?? null,
+    lockReason: d.lock_reason ?? null,
+    reviewStatus: d.review_status ?? null,
+    createdAt: d.created_at,
+    updatedAt: d.updated_at,
+    revisions: revisions.length > 0 ? revisions : mockDocument.revisions,
+  };
+}
+
+export default function DocumentPage() {
+  const params = useParams<{ owner: string; repo: string; docId: string }>();
+  const owner = params.owner;
+  const repo = params.repo;
+  const docId = params.docId;
+
+  const { data: apiDoc, loading, error } = useApi<ApiDocument>(
+    `/repos/${owner}/${repo}/documents/${docId}`
+  );
+
+  const user = {
+    id: 'demo-user-id',
+    username: 'alice',
+    email: 'alice@example.com',
+    createdAt: '2024-01-01T00:00:00Z',
+    updatedAt: '2024-01-20T00:00:00Z'
+  };
+
+  // Use API data when available, fall back to mock
+  const document = apiDoc
+    ? mapApiDocument(apiDoc, docId)
+    : (loading ? null : { ...mockDocument, id: docId });
+
+  const breadcrumbs = [
+    { title: owner, href: `/${owner}` },
+    { title: repo, href: `/${owner}/${repo}` },
+    { title: 'Documents', href: `/${owner}/${repo}/docs` },
+    { title: document?.title || 'Loading...', isCurrentPage: true },
+  ];
+
+  return (
+    <div className="min-h-screen bg-background">
+      <div className="container mx-auto px-4 py-4">
+        <Breadcrumb items={breadcrumbs} />
+      </div>
+
+      {/* Loading state */}
+      {loading && (
+        <div className="flex items-center justify-center py-12">
+          <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+        </div>
+      )}
+
+      {/* Error banner (non-blocking, mock data shown) */}
+      {error && !loading && (
+        <div className="container mx-auto px-4">
+          <div className="rounded-md bg-yellow-50 p-3 mb-4">
+            <p className="text-sm text-yellow-700">
+              Could not load from API, showing cached data. {error}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {!loading && document && (
+        <DocumentEditor
+          document={document}
+          owner={owner}
+          repo={repo}
+          user={user}
+        />
+      )}
+    </div>
+  );
+}

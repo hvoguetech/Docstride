@@ -1,0 +1,65 @@
+"""SQLAlchemy models."""
+
+from .user import User
+from .workspace import Workspace
+from .repository import Repository
+from .issue import Issue, Label, Milestone, Comment
+from .group import Group
+from .release import Release
+from .project import Project, ProjectColumn, ProjectCard
+from .document import Folder, Document, DocumentRevision, DocumentLockLog, DocumentReview, DocumentComment, ReviewStatus, SpecSection
+from .file import FileAsset, FileVersion
+from .reference import (
+    issue_document_table,
+    issue_file_table,
+    document_reference_table,
+    project_document_table,
+    release_document_table,
+    milestone_document_table,
+    group_document_table,
+)
+from .automation import AutomationRule, AutomationExecution
+from .linked_pr import LinkedPullRequest
+from .gate import TransitionGate
+# BeadMapping import removed — mappings now live in Dolt via external_ref on the issues table.
+# The bead_mappings table still exists in the DB but is no longer used.
+
+# Configure relationships after all models are loaded
+from .group import _configure_group_relationships
+_configure_group_relationships()
+
+__all__ = [
+    "User",
+    "Workspace",
+    "Repository",
+    "Issue",
+    "Label",
+    "Milestone",
+    "Comment",
+    "Group",
+    "Release",
+    "Project",
+    "ProjectColumn",
+    "ProjectCard",
+    "Folder",
+    "Document",
+    "DocumentRevision",
+    "DocumentLockLog",
+    "DocumentReview",
+    "DocumentComment",
+    "ReviewStatus",
+    "SpecSection",
+    "FileAsset",
+    "FileVersion",
+    "issue_document_table",
+    "issue_file_table",
+    "document_reference_table",
+    "project_document_table",
+    "release_document_table",
+    "milestone_document_table",
+    "group_document_table",
+    "AutomationRule",
+    "AutomationExecution",
+    "LinkedPullRequest",
+    "TransitionGate",
+]

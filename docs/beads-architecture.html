@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Beads Integration — Architecture Overview</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0d1117; color: #c9d1d9; line-height: 1.6; padding: 40px 20px; }
+    .container { max-width: 960px; margin: 0 auto; }
+    h1 { font-size: 2rem; color: #f0f6fc; margin-bottom: 8px; }
+    h1 span { color: #58a6ff; }
+    .subtitle { color: #8b949e; font-size: 1rem; margin-bottom: 40px; }
+    h2 { font-size: 1.3rem; color: #f0f6fc; margin: 40px 0 16px; padding-bottom: 8px; border-bottom: 1px solid #21262d; }
+    h3 { font-size: 1rem; color: #58a6ff; margin: 24px 0 12px; }
+
+    /* Flow diagram */
+    .flow { background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 32px; margin: 24px 0; }
+    .flow-step { display: flex; align-items: flex-start; gap: 16px; margin-bottom: 4px; }
+    .flow-icon { width: 36px; height: 36px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 16px; flex-shrink: 0; }
+    .flow-icon.human { background: #1f6feb33; border: 2px solid #1f6feb; }
+    .flow-icon.sync { background: #f0883e33; border: 2px solid #f0883e; }
+    .flow-icon.agent { background: #3fb95033; border: 2px solid #3fb950; }
+    .flow-icon.log { background: #a371f733; border: 2px solid #a371f7; }
+    .flow-content { flex: 1; }
+    .flow-content strong { color: #f0f6fc; }
+    .flow-content .methods { margin-top: 4px; display: flex; gap: 8px; flex-wrap: wrap; }
+    .flow-content .methods code { background: #21262d; border: 1px solid #30363d; padding: 2px 8px; border-radius: 4px; font-size: 12px; color: #79c0ff; }
+    .flow-arrow { text-align: center; color: #484f58; font-size: 20px; margin: 2px 0 2px 10px; }
+
+    /* Architecture diagram */
+    .arch { display: grid; grid-template-columns: 1fr 60px 1fr; gap: 0; margin: 24px 0; align-items: stretch; }
+    .arch-box { background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 24px; }
+    .arch-box h4 { color: #f0f6fc; font-size: 0.95rem; margin-bottom: 12px; display: flex; align-items: center; gap: 8px; }
+    .arch-box h4 .dot { width: 10px; height: 10px; border-radius: 50%; }
+    .arch-box ul { list-style: none; }
+    .arch-box ul li { padding: 4px 0; font-size: 0.85rem; color: #8b949e; display: flex; align-items: center; gap: 6px; }
+    .arch-box ul li::before { content: '→'; color: #484f58; }
+    .arch-box ul li.owned::before { content: '●'; font-size: 8px; }
+    .arch-box.pg { border-color: #1f6feb; }
+    .arch-box.pg h4 .dot { background: #1f6feb; }
+    .arch-box.dolt { border-color: #3fb950; }
+    .arch-box.dolt h4 .dot { background: #3fb950; }
+    .arch-mid { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 4px; color: #484f58; font-size: 12px; }
+    .arch-mid .arrow-line { width: 40px; height: 2px; background: #30363d; }
+
+    /* Table */
+    table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+    th { text-align: left; padding: 10px 12px; background: #161b22; color: #f0f6fc; font-size: 0.85rem; border-bottom: 2px solid #30363d; }
+    td { padding: 10px 12px; border-bottom: 1px solid #21262d; font-size: 0.85rem; }
+    tr:hover td { background: #161b2288; }
+    td:first-child { color: #f0f6fc; font-weight: 600; }
+    td code { background: #21262d; padding: 1px 6px; border-radius: 3px; font-size: 12px; color: #79c0ff; }
+
+    /* Badge */
+    .badge { display: inline-block; padding: 2px 10px; border-radius: 12px; font-size: 11px; font-weight: 600; }
+    .badge.green { background: #23863633; color: #3fb950; border: 1px solid #23863655; }
+    .badge.blue { background: #1f6feb33; color: #58a6ff; border: 1px solid #1f6feb55; }
+    .badge.purple { background: #a371f733; color: #bc8cff; border: 1px solid #a371f755; }
+    .badge.orange { background: #f0883e33; color: #f0883e; border: 1px solid #f0883e55; }
+
+    /* Summary box */
+    .summary { background: #161b22; border: 1px solid #3fb95055; border-left: 4px solid #3fb950; border-radius: 8px; padding: 20px 24px; margin: 32px 0; }
+    .summary p { font-size: 1.05rem; color: #c9d1d9; }
+    .summary strong { color: #3fb950; }
+
+    /* Endpoint list */
+    .endpoints { display: grid; gap: 8px; margin: 16px 0; }
+    .endpoint { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 12px 16px; display: flex; align-items: center; gap: 12px; }
+    .endpoint .method { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 4px; min-width: 50px; text-align: center; }
+    .endpoint .method.get { background: #23863633; color: #3fb950; }
+    .endpoint .method.post { background: #1f6feb33; color: #58a6ff; }
+    .endpoint .method.patch { background: #f0883e33; color: #f0883e; }
+    .endpoint .path { font-family: monospace; font-size: 13px; color: #79c0ff; flex: 1; }
+    .endpoint .desc { font-size: 12px; color: #8b949e; }
+
+    @media (max-width: 700px) {
+      .arch { grid-template-columns: 1fr; }
+      .arch-mid { flex-direction: row; padding: 8px 0; }
+      .arch-mid .arrow-line { width: 2px; height: 20px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+
+    <h1>🔗 <span>Beads</span> Integration Architecture</h1>
+    <p class="subtitle">How Beads (Dolt) and our platform work together for agentic spec-driven development</p>
+
+    <!-- What Beads Does -->
+    <h2>What does Beads do?</h2>
+
+    <div class="summary">
+      <p><strong>Beads is the task queue and audit trail for AI agents</strong>, so we don't have to build that infrastructure ourselves. It handles work assignment, dependency tracking, atomic claiming, and activity logging — all stored in a version-controlled Dolt database.</p>
+    </div>
+
+    <!-- Architecture -->
+    <h2>Data Ownership</h2>
+
+    <div class="arch">
+      <div class="arch-box pg">
+        <h4><span class="dot"></span> PostgreSQL <span class="badge blue">Our Platform</span></h4>
+        <ul>
+          <li class="owned">Specs &amp; documents</li>
+          <li class="owned">Document reviews &amp; locking</li>
+          <li class="owned">Issues &amp; labels</li>
+          <li class="owned">Releases &amp; milestones</li>
+          <li class="owned">Transition gates</li>
+          <li class="owned">Automations</li>
+          <li class="owned">Users &amp; RBAC</li>
+          <li class="owned">Workspaces</li>
+        </ul>
+      </div>
+
+      <div class="arch-mid">
+        <div class="arrow-line"></div>
+        <span>API</span>
+        <div class="arrow-line"></div>
+      </div>
+
+      <div class="arch-box dolt">
+        <h4><span class="dot"></span> Dolt (Beads) <span class="badge green">Agent Layer</span></h4>
+        <ul>
+          <li class="owned">Agent tasks (beads)</li>
+          <li class="owned">Activity log (events table)</li>
+          <li class="owned">Dependencies</li>
+          <li class="owned">Work queue (ready_issues view)</li>
+          <li class="owned">Atomic task claiming</li>
+          <li class="owned">Agent memory</li>
+          <li class="owned">external_ref → our spec sections</li>
+        </ul>
+      </div>
+    </div>
+
+    <p style="text-align: center; color: #8b949e; font-size: 0.85rem;">Zero sync — each database is the source of truth for its domain.</p>
+
+    <!-- Agent Workflow -->
+    <h2>Agent Workflow</h2>
+
+    <div class="flow">
+      <div class="flow-step">
+        <div class="flow-icon human">👤</div>
+        <div class="flow-content">
+          <strong>Human creates spec in our platform</strong>
+          <p style="color:#8b949e; font-size:0.85rem;">Writes spec document, adds structured sections, locks for review</p>
+        </div>
+      </div>
+
+      <div class="flow-arrow">↓</div>
+
+      <div class="flow-step">
+        <div class="flow-icon sync">🔄</div>
+        <div class="flow-content">
+          <strong>"Sync to Beads" button</strong>
+          <p style="color:#8b949e; font-size:0.85rem;">Creates atomic tasks in Dolt with <code>external_ref</code> linking back to spec sections</p>
+        </div>
+      </div>
+
+      <div class="flow-arrow">↓</div>
+
+      <div class="flow-step">
+        <div class="flow-icon agent">🤖</div>
+        <div class="flow-content">
+          <strong>Agent asks: "What should I work on?"</strong>
+          <div class="methods">
+            <code>bd ready</code>
+            <code>GET /beads/queue</code>
+          </div>
+          <p style="color:#8b949e; font-size:0.85rem; margin-top:4px;">Reads Dolt's <code>ready_issues</code> view — tasks with no blocking dependencies</p>
+        </div>
+      </div>
+
+      <div class="flow-arrow">↓</div>
+
+      <div class="flow-step">
+        <div class="flow-icon agent">✋</div>
+        <div class="flow-content">
+          <strong>Agent claims a task</strong>
+          <div class="methods">
+            <code>bd update ID --claim</code>
+            <code>POST /agent/claim-issue</code>
+          </div>
+          <p style="color:#8b949e; font-size:0.85rem; margin-top:4px;">Atomic operation: sets assignee + status in one write</p>
+        </div>
+      </div>
+
+      <div class="flow-arrow">↓</div>
+
+      <div class="flow-step">
+        <div class="flow-icon agent">⚙️</div>
+        <div class="flow-content">
+          <strong>Agent works, updates progress</strong>
+          <div class="methods">
+            <code>bd update ID --status in_progress</code>
+            <code>PATCH /agent/sections/ID/status</code>
+          </div>
+        </div>
+      </div>
+
+      <div class="flow-arrow">↓</div>
+
+      <div class="flow-step">
+        <div class="flow-icon agent" style="border-color:#f85149; background:#f8514933;">🚫</div>
+        <div class="flow-content">
+          <strong>Agent gets stuck</strong>
+          <div class="methods">
+            <code>bd update ID --status blocked</code>
+            <code>POST /beads/report-blocker</code>
+          </div>
+          <p style="color:#8b949e; font-size:0.85rem; margin-top:4px;">Sends Slack notification to humans, unassigns agent</p>
+        </div>
+      </div>
+
+      <div class="flow-arrow">↓</div>
+
+      <div class="flow-step">
+        <div class="flow-icon agent">✅</div>
+        <div class="flow-content">
+          <strong>Agent finishes</strong>
+          <div class="methods">
+            <code>bd close ID "done"</code>
+            <code>PATCH section → implemented</code>
+          </div>
+        </div>
+      </div>
+
+      <div class="flow-arrow">↓</div>
+
+      <div class="flow-step">
+        <div class="flow-icon log">📋</div>
+        <div class="flow-content">
+          <strong>Everything logged in Dolt's <code>events</code> table</strong>
+          <div class="methods">
+            <code>GET /beads/activity</code>
+          </div>
+          <p style="color:#8b949e; font-size:0.85rem; margin-top:4px;">Shows in our web UI — no separate activity log needed</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- What Beads gives us for free -->
+    <h2>What Beads gives us for free</h2>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Capability</th>
+          <th>How (in Beads/Dolt)</th>
+          <th>Without Beads we'd need</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>🎯 Work queue</td>
+          <td><code>ready_issues</code> view — tasks with no blocking deps</td>
+          <td>Custom query + dependency resolution</td>
+        </tr>
+        <tr>
+          <td>📋 Activity log</td>
+          <td><code>events</code> table — every status change, claim, close</td>
+          <td>Separate <code>agent_activity_log</code> table</td>
+        </tr>
+        <tr>
+          <td>🔗 Dependencies</td>
+          <td><code>dependencies</code> table — Section 2 blocked by Section 1</td>
+          <td>Custom dependency graph</td>
+        </tr>
+        <tr>
+          <td>⚡ Atomic claiming</td>
+          <td><code>bd update --claim</code> — assignee + status in one op</td>
+          <td>Race condition handling</td>
+        </tr>
+        <tr>
+          <td>📴 Offline-capable</td>
+          <td>Dolt works locally, syncs later via git-like remotes</td>
+          <td>Always-online requirement</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <!-- API Endpoints -->
+    <h2>API Endpoints</h2>
+
+    <h3>Agent Endpoints <span class="badge purple">API key auth</span></h3>
+    <div class="endpoints">
+      <div class="endpoint">
+        <span class="method get">GET</span>
+        <span class="path">/agent/context?issue_number=N</span>
+        <span class="desc">Full task context in one call</span>
+      </div>
+      <div class="endpoint">
+        <span class="method post">POST</span>
+        <span class="path">/agent/claim-issue?issue_number=N</span>
+        <span class="desc">Claim an issue + assign spec sections</span>
+      </div>
+      <div class="endpoint">
+        <span class="method patch">PATCH</span>
+        <span class="path">/agent/sections/{id}/status</span>
+        <span class="desc">Update section status (validated state machine)</span>
+      </div>
+    </div>
+
+    <h3>Beads Endpoints <span class="badge green">Dolt-backed</span></h3>
+    <div class="endpoints">
+      <div class="endpoint">
+        <span class="method get">GET</span>
+        <span class="path">/beads/status</span>
+        <span class="desc">Check Dolt database availability</span>
+      </div>
+      <div class="endpoint">
+        <span class="method get">GET</span>
+        <span class="path">/beads/queue</span>
+        <span class="desc">Ready tasks from Dolt's ready_issues view</span>
+      </div>
+      <div class="endpoint">
+        <span class="method get">GET</span>
+        <span class="path">/beads/activity</span>
+        <span class="desc">Activity log from Dolt's events table</span>
+      </div>
+      <div class="endpoint">
+        <span class="method post">POST</span>
+        <span class="path">/beads/sync-sections</span>
+        <span class="desc">Sync spec sections → Beads tasks</span>
+      </div>
+      <div class="endpoint">
+        <span class="method post">POST</span>
+        <span class="path">/beads/report-blocker</span>
+        <span class="desc">Agent reports being stuck</span>
+      </div>
+      <div class="endpoint">
+        <span class="method post">POST</span>
+        <span class="path">/beads/api-key</span>
+        <span class="desc">Generate API key for agent access</span>
+      </div>
+    </div>
+
+    <!-- Section Status State Machine -->
+    <h2>Section Status State Machine</h2>
+
+    <div class="flow" style="text-align: center;">
+      <div style="display: flex; justify-content: center; gap: 12px; flex-wrap: wrap; align-items: center;">
+        <span class="badge" style="background:#94a3b833; color:#94a3b8; border:1px solid #94a3b855; font-size:14px; padding:6px 16px;">not_started</span>
+        <span style="color:#484f58; font-size:20px;">→</span>
+        <span class="badge" style="background:#3b82f633; color:#60a5fa; border:1px solid #3b82f655; font-size:14px; padding:6px 16px;">in_progress</span>
+        <span style="color:#484f58; font-size:20px;">→</span>
+        <span class="badge" style="background:#10b98133; color:#34d399; border:1px solid #10b98155; font-size:14px; padding:6px 16px;">implemented</span>
+        <span style="color:#484f58; font-size:20px;">→</span>
+        <span class="badge" style="background:#8b5cf633; color:#a78bfa; border:1px solid #8b5cf655; font-size:14px; padding:6px 16px;">reviewed</span>
+      </div>
+      <p style="color:#8b949e; font-size:0.8rem; margin-top:12px;">Each transition is validated server-side. Invalid transitions return 409 Conflict.</p>
+    </div>
+
+    <!-- How agent uses it -->
+    <h2>Agent Quick Start</h2>
+
+    <div class="flow">
+      <pre style="color:#79c0ff; font-size:13px; line-height:1.8; overflow-x:auto;"><span style="color:#8b949e;"># 1. Generate API key (one-time)</span>
+<span style="color:#f0883e;">API_KEY</span>=<span style="color:#a5d6ff;">"gpc_tOGQoytcTuSIpBs9..."</span>
+
+<span style="color:#8b949e;"># 2. Check what's available</span>
+curl -H <span style="color:#a5d6ff;">"X-Api-Key: $API_KEY"</span> localhost:4000/api/v1/repos/alice/demo-project/beads/queue
+
+<span style="color:#8b949e;"># 3. Claim a task</span>
+curl -X POST -H <span style="color:#a5d6ff;">"X-Api-Key: $API_KEY"</span> \
+  localhost:4000/api/v1/repos/alice/demo-project/agent/claim-issue?issue_number=11
+
+<span style="color:#8b949e;"># 4. Get full context</span>
+curl -H <span style="color:#a5d6ff;">"X-Api-Key: $API_KEY"</span> \
+  localhost:4000/api/v1/repos/alice/demo-project/agent/context?issue_number=11
+
+<span style="color:#8b949e;"># 5. Update progress</span>
+curl -X PATCH -H <span style="color:#a5d6ff;">"X-Api-Key: $API_KEY"</span> \
+  -d <span style="color:#a5d6ff;">'{"status":"implemented","linked_pr_url":"github.com/..."}'</span> \
+  localhost:4000/api/v1/repos/alice/demo-project/agent/sections/{id}/status
+
+<span style="color:#8b949e;"># 6. Report blocker if stuck</span>
+curl -X POST -H <span style="color:#a5d6ff;">"X-Api-Key: $API_KEY"</span> \
+  <span style="color:#a5d6ff;">"localhost:4000/api/v1/repos/alice/demo-project/beads/report-blocker?reason=spec+ambiguous"</span>
+
+<span style="color:#8b949e;"># Or use bd CLI directly (same Dolt DB)</span>
+bd ready
+bd update ai-enalbed-git-project-management-a3f2 --claim
+bd close ai-enalbed-git-project-management-a3f2 <span style="color:#a5d6ff;">"implemented OAuth flow"</span></pre>
+    </div>
+
+    <div class="summary" style="border-color:#58a6ff55; border-left-color:#58a6ff;">
+      <p><strong style="color:#58a6ff;">Key insight:</strong> Agents can use either our REST API (with API key) or the <code>bd</code> CLI — both read/write the same Dolt database. No sync needed.</p>
+    </div>
+
+  </div>
+</body>
+</html>

@@ -1,0 +1,518 @@
+"""Beads integration API — direct Dolt database connection, no duplication."""
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
+from typing import Optional
+from sqlalchemy.orm import Session
+import secrets
+
+from ..core.database import get_db
+from ..middleware.auth import get_current_user, get_current_user_or_api_key
+from ..models.user import User
+from ..models.document import SpecSection, Document
+from ..models.issue import Issue
+from ..models.repository import Repository
+from ..services.beads import beads_service
+
+router = APIRouter()
+
+
+class SyncSectionsRequest(BaseModel):
+    document_id: str
+
+
+class BeadStatusUpdate(BaseModel):
+    bead_id: str
+    status: str  # open, in_progress, closed, blocked
+    reason: Optional[str] = None
+
+
+class GenerateApiKeyResponse(BaseModel):
+    api_key: str
+    username: str
+
+
+class CreateBeadRequest(BaseModel):
+    title: str
+    description: str = ""
+    priority: int = 2  # 0=urgent, 1=high, 2=normal, 3=low, 4=backlog
+    bead_type: str = "task"  # task, bug, epic, message
+    parent_bead_id: Optional[str] = None  # discovered-from / child-of
+    external_ref: Optional[str] = None  # link to our spec section or issue
+    spec_id: Optional[str] = None
+
+
+class AddDependencyRequest(BaseModel):
+    depends_on: str  # bead ID that must be done first
+
+
+class NudgeRequest(BaseModel):
+    target_bead_id: str
+    message: str
+
+
+# Check if Beads Dolt DB is available
+@router.get("/status")
+async def beads_status(current_user: User = Depends(get_current_user_or_api_key)):
+    """Check if Beads Dolt database is accessible."""
+    available = beads_service.is_available()
+    return {
+        "available": available,
+        "message": "Beads Dolt database is connected" if available else "Beads Dolt database not reachable. Ensure dolt sql-server is running or dolt CLI is available.",
+    }
+
+
+# Sync spec sections to Beads
+@router.post("/sync-sections")
+async def sync_sections_to_beads(
+    owner: str,
+    repo: str,
+    data: SyncSectionsRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Create Beads tasks from spec sections. Uses external_ref in Dolt for linking."""
+    sections = (
+        db.query(SpecSection)
+        .filter(SpecSection.document_id == data.document_id)
+        .order_by(SpecSection.position)
+        .all()
+    )
+
+    if not sections:
+        return {"synced": 0, "message": "No sections found"}
+
+    results = []
+    prev_bead_id = None
+
+    for section in sections:
+        section_ref = str(section.id)
+
+        # Check if already mapped via external_ref in Dolt
+        existing = beads_service.find_by_external_ref(section_ref)
+        if existing:
+            bead_id = existing.get("id")
+            results.append(
+                {"section": section.title, "bead_id": bead_id, "status": "already_synced"}
+            )
+            prev_bead_id = bead_id
+            continue
+
+        # Create bead with external_ref set to our section ID
+        bead_result = beads_service.create_bead(
+            title=section.title,
+            description=section.content[:500] if section.content else "",
+            priority=2,
+            external_ref=section_ref,
+            spec_id=section_ref,
+        )
+
+        if bead_result.get("ok"):
+            bead_id = bead_result.get("bead_id")
+
+            # Add dependency on previous section (sequential order)
+            if prev_bead_id and bead_id:
+                beads_service.add_dependency(bead_id, prev_bead_id)
+
+            results.append(
+                {"section": section.title, "bead_id": bead_id, "status": "created"}
+            )
+            prev_bead_id = bead_id
+        else:
+            results.append(
+                {
+                    "section": section.title,
+                    "bead_id": None,
+                    "status": "failed",
+                    "error": bead_result.get("error", "Unknown error"),
+                }
+            )
+
+    return {"synced": len([r for r in results if r["status"] != "failed"]), "beads": results}
+
+
+# Get agent work queue (from Beads Dolt ready_issues view)
+@router.get("/queue")
+async def get_agent_queue(
+    owner: str,
+    repo: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Get the agent's work queue -- tasks ready to be worked on."""
+    # Try Dolt ready_issues view first
+    ready = beads_service.get_ready_tasks()
+    if ready:
+        return {"source": "dolt", "tasks": ready}
+
+    # Fallback: get unclaimed open sections from our DB
+    repository = (
+        db.query(Repository)
+        .join(User, Repository.owner_id == User.id)
+        .filter(User.username == owner, Repository.name == repo)
+        .first()
+    )
+
+    if not repository:
+        raise HTTPException(404, "Repository not found")
+
+    # Find sections that are not_started with no agent assigned
+    sections = (
+        db.query(SpecSection)
+        .join(Document)
+        .filter(
+            Document.repository_id == repository.id,
+            SpecSection.status.in_(["not_started"]),
+            (SpecSection.assigned_agent == None) | (SpecSection.assigned_agent == ""),
+        )
+        .order_by(SpecSection.position)
+        .all()
+    )
+
+    tasks = []
+    for s in sections:
+        # Check if this section has dependencies (previous sections) that aren't done
+        earlier = (
+            db.query(SpecSection)
+            .filter(
+                SpecSection.document_id == s.document_id,
+                SpecSection.position < s.position,
+                SpecSection.status.notin_(["implemented", "reviewed"]),
+            )
+            .count()
+        )
+
+        if earlier == 0:  # No blocking dependencies
+            # Look up bead by external_ref in Dolt
+            bead = beads_service.find_by_external_ref(str(s.id))
+            tasks.append(
+                {
+                    "id": str(s.id),
+                    "bead_id": bead.get("id") if bead else None,
+                    "title": s.title,
+                    "content": s.content[:200] if s.content else "",
+                    "status": s.status,
+                    "linked_issue_number": None,
+                    "position": s.position,
+                }
+            )
+
+    return {"source": "local", "tasks": tasks}
+
+
+# Get activity log directly from Beads Dolt events table
+@router.get("/activity")
+async def get_activity_log(
+    owner: str,
+    repo: str,
+    bead_id: Optional[str] = Query(None),
+    limit: int = Query(50, ge=1, le=500),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Get agent activity log directly from Beads Dolt database."""
+    logs = beads_service.get_activity_log(bead_id=bead_id, limit=limit)
+    return {"source": "dolt", "entries": logs}
+
+
+# Sync bead status back to our section
+@router.post("/sync-status")
+async def sync_bead_status(
+    owner: str,
+    repo: str,
+    data: BeadStatusUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Update our section status based on Beads status change. Looks up via external_ref in Dolt."""
+    # Find the bead in Dolt to get its external_ref (our section ID)
+    bead = beads_service.get_bead(data.bead_id)
+    if not bead:
+        raise HTTPException(404, f"Bead {data.bead_id} not found in Dolt")
+
+    external_ref = bead.get("external_ref")
+    if not external_ref:
+        raise HTTPException(404, f"Bead {data.bead_id} has no external_ref (not linked to a section)")
+
+    # Map Beads status to our status
+    status_map = {
+        "open": "not_started",
+        "in_progress": "in_progress",
+        "closed": "implemented",
+        "blocked": "not_started",  # blocked reverts to not_started in our system
+    }
+    our_status = status_map.get(data.status, data.status)
+
+    # Update the section in our DB
+    section = db.query(SpecSection).filter(SpecSection.id == external_ref).first()
+    if section:
+        section.status = our_status
+        db.commit()
+
+    return {"status": "synced", "bead_id": data.bead_id, "our_status": our_status}
+
+
+# Report blocker
+@router.post("/report-blocker")
+async def report_blocker(
+    owner: str,
+    repo: str,
+    bead_id: Optional[str] = Query(None),
+    section_id: Optional[str] = Query(None),
+    issue_number: Optional[int] = Query(None),
+    reason: str = Query(default=""),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Agent reports being blocked on a task."""
+    # Update bead status in Dolt
+    if bead_id:
+        beads_service.update_bead(bead_id, status="blocked")
+
+    # Update our section
+    if section_id:
+        section = db.query(SpecSection).filter(SpecSection.id == section_id).first()
+        if section:
+            section.status = "not_started"  # Reset to not_started when blocked
+            section.assigned_agent = None  # Unassign
+            db.commit()
+
+    # Create a notification
+    from ..services.notifications import notify_assignment
+
+    await notify_assignment(
+        "agent_blocked",
+        {
+            "agent": {"username": current_user.username},
+            "bead_id": bead_id,
+            "section_id": section_id,
+            "reason": reason,
+        },
+    )
+
+    return {"status": "blocked", "reason": reason}
+
+
+# Generate API key for agent
+@router.post("/api-key")
+async def generate_api_key(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Generate an API key for the current user (for agent access)."""
+    key = f"gpc_{secrets.token_urlsafe(32)}"
+    current_user.api_key = key
+    db.commit()
+    return {"api_key": key, "username": current_user.username}
+
+
+# List bead mappings (from Dolt external_ref, not our bead_mappings table)
+@router.get("/mappings")
+async def list_mappings(
+    owner: str,
+    repo: str,
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """List all bead-to-section mappings (from Dolt external_ref field)."""
+    mappings = beads_service.get_mappings()
+    return [
+        {
+            "bead_id": m.get("id"),
+            "title": m.get("title"),
+            "external_ref": m.get("external_ref"),
+            "spec_id": m.get("spec_id"),
+            "status": m.get("status"),
+        }
+        for m in mappings
+    ]
+
+
+# ── Agent-initiated bead operations ──
+
+@router.post("/create")
+async def create_bead(
+    owner: str,
+    repo: str,
+    data: CreateBeadRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Agent creates a new bead — for sub-tasks, discovered bugs, decomposed work.
+    Uses Beads native --parent for hierarchical IDs (parent.1, parent.2, etc.)."""
+    result = beads_service.create_bead(
+        title=data.title,
+        description=data.description,
+        priority=data.priority,
+        external_ref=data.external_ref,
+        spec_id=data.spec_id,
+        parent_id=data.parent_bead_id,
+        bead_type=data.bead_type,
+    )
+
+    if not result.get("ok"):
+        raise HTTPException(500, f"Failed to create bead: {result.get('error', 'unknown')}")
+
+    bead_id = result.get("bead_id")
+
+    # Emit notification
+    try:
+        from ..services.notifications import notify_assignment
+        await notify_assignment("bead_created", {
+            "bead": {"id": bead_id, "title": data.title, "type": data.bead_type},
+            "parent": data.parent_bead_id,
+            "actor": {"username": current_user.username},
+        })
+    except:
+        pass
+
+    return {
+        "bead_id": bead_id,
+        "title": data.title,
+        "type": data.bead_type,
+        "priority": data.priority,
+        "parent": data.parent_bead_id,
+    }
+
+
+@router.post("/{bead_id}/dependency")
+async def add_bead_dependency(
+    owner: str,
+    repo: str,
+    bead_id: str,
+    data: AddDependencyRequest,
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Add a dependency — this bead is blocked by another."""
+    success = beads_service.add_dependency(bead_id, data.depends_on)
+    if not success:
+        raise HTTPException(500, "Failed to add dependency")
+    return {"status": "dependency_added", "bead_id": bead_id, "depends_on": data.depends_on}
+
+
+@router.get("/{bead_id}")
+async def get_bead(
+    owner: str,
+    repo: str,
+    bead_id: str,
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Get full details of a bead including dependencies and activity."""
+    bead = beads_service.get_bead(bead_id)
+    if not bead:
+        raise HTTPException(404, f"Bead {bead_id} not found")
+
+    deps = beads_service.get_dependencies(bead_id)
+    activity = beads_service.get_activity_log(bead_id=bead_id, limit=20)
+
+    return {
+        "bead": bead,
+        "dependencies": deps,
+        "activity": activity,
+    }
+
+
+@router.patch("/{bead_id}")
+async def update_bead(
+    owner: str,
+    repo: str,
+    bead_id: str,
+    status: Optional[str] = None,
+    assignee: Optional[str] = None,
+    priority: Optional[int] = None,
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Update a bead's status, assignee, or priority."""
+    updates = {}
+    if status:
+        updates["status"] = status
+    if assignee:
+        updates["assignee"] = assignee
+    if priority is not None:
+        updates["priority"] = str(priority)
+
+    if not updates:
+        raise HTTPException(400, "No updates provided")
+
+    success = beads_service.update_bead(bead_id, **updates)
+    if not success:
+        raise HTTPException(500, "Failed to update bead")
+
+    return {"status": "updated", "bead_id": bead_id, "updates": updates}
+
+
+@router.post("/{bead_id}/close")
+async def close_bead(
+    owner: str,
+    repo: str,
+    bead_id: str,
+    reason: str = "",
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Close a bead with a reason. Also updates linked spec section if exists."""
+    # Close in Dolt
+    from ..services.beads import dolt_execute
+    success = dolt_execute(
+        f"UPDATE issues SET status = 'closed', close_reason = :reason, closed_at = NOW() WHERE id = :id",
+        {"reason": reason, "id": bead_id}
+    )
+
+    if not success:
+        raise HTTPException(500, "Failed to close bead")
+
+    # Sync to our spec section if linked
+    bead = beads_service.get_bead(bead_id)
+    if bead and bead.get("external_ref"):
+        section = db.query(SpecSection).filter(
+            SpecSection.id == bead["external_ref"]
+        ).first()
+        if section:
+            section.status = "implemented"
+            db.commit()
+
+    return {"status": "closed", "bead_id": bead_id, "reason": reason}
+
+
+class DecomposeRequest(BaseModel):
+    subtasks: list[dict]
+
+
+@router.post("/{bead_id}/decompose")
+async def decompose_bead(
+    owner: str,
+    repo: str,
+    bead_id: str,
+    data: DecomposeRequest,
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Agent decomposes a bead into sub-tasks using Beads native --parent hierarchy.
+
+    subtasks: [{"title": "...", "description": "...", "priority": 2}, ...]
+    Each subtask gets a hierarchical ID: parent.1, parent.2, etc.
+    """
+    parent = beads_service.get_bead(bead_id)
+    if not parent:
+        raise HTTPException(404, f"Bead {bead_id} not found")
+
+    created = []
+    prev_id = None
+
+    for i, task in enumerate(data.subtasks):
+        result = beads_service.create_bead(
+            title=task.get("title", f"Subtask {i+1}"),
+            description=task.get("description", ""),
+            priority=task.get("priority", parent.get("priority", 2)),
+            parent_id=bead_id,  # Native Beads hierarchy
+        )
+        if result.get("ok"):
+            child_id = result["bead_id"]
+            # Sequential dependency between subtasks
+            if prev_id:
+                beads_service.add_dependency(child_id, prev_id)
+            created.append({"bead_id": child_id, "title": task.get("title")})
+            prev_id = child_id
+
+    return {
+        "parent_bead_id": bead_id,
+        "subtasks_created": len(created),
+        "subtasks": created,
+    }

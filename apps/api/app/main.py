@@ -1,0 +1,93 @@
+"""Main FastAPI application."""
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+
+from .core.config import settings
+from .auth.routes import router as auth_router
+from .middleware.rate_limit import limiter
+
+app = FastAPI(
+    title=settings.PROJECT_NAME,
+    description=settings.DESCRIPTION,
+    version=settings.VERSION,
+    openapi_url=f"{settings.API_V1_STR}/openapi.json",
+    docs_url="/docs",
+    redoc_url="/redoc"
+)
+
+# Rate limiting
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+# CORS middleware
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# TrustedHostMiddleware removed — was blocking CORS preflight requests
+
+
+@app.get("/")
+async def root():
+    """Root endpoint."""
+    return {
+        "message": "GitHub Projects Clone API",
+        "version": settings.VERSION,
+        "docs": "/docs"
+    }
+
+
+@app.get("/health")
+async def health_check():
+    """Health check endpoint."""
+    return {"status": "healthy", "version": settings.VERSION}
+
+
+# Import all API routers
+from .api.repositories import router as repositories_router
+from .api.issues import router as issues_router
+from .api.groups import router as groups_router
+from .api.releases import router as releases_router
+from .api.projects import router as projects_router
+from .api.documents import router as documents_router
+from .api.folders import router as folders_router
+from .api.automations import router as automations_router
+from .api.workspaces import router as workspaces_router
+from .api.workspace_scoped import router as workspace_scoped_router
+from .api.linked_prs import router as linked_prs_router
+from .api.document_links import router as document_links_router
+from .api.notifications import router as notifications_router
+from .api.gates import router as gates_router
+from .api.agent import router as agent_router
+from .api.members import router as members_router
+from .api.beads_api import router as beads_router
+
+# API routes
+app.include_router(auth_router, prefix=f"{settings.API_V1_STR}/auth", tags=["auth"])
+app.include_router(repositories_router, prefix=f"{settings.API_V1_STR}/repos", tags=["repositories"])
+app.include_router(workspaces_router, prefix=f"{settings.API_V1_STR}/workspaces", tags=["workspaces"])
+app.include_router(notifications_router, prefix=f"{settings.API_V1_STR}/notifications", tags=["notifications"])
+app.include_router(members_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/members", tags=["members"])
+app.include_router(workspace_scoped_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}", tags=["workspace"])
+
+# Repository-scoped routes
+app.include_router(issues_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues", tags=["issues"])
+app.include_router(groups_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/groups", tags=["groups"])
+app.include_router(releases_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/releases", tags=["releases"])
+app.include_router(projects_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/projects", tags=["projects"])
+app.include_router(documents_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/documents", tags=["documents"])
+app.include_router(folders_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/folders", tags=["folders"])
+app.include_router(automations_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/automations", tags=["automations"])
+app.include_router(linked_prs_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues/{{number}}/prs", tags=["linked-prs"])
+app.include_router(document_links_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}", tags=["document-links"])
+app.include_router(gates_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/gates", tags=["gates"])
+app.include_router(agent_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/agent", tags=["agent"])
+app.include_router(beads_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/beads", tags=["beads"])

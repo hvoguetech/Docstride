@@ -1,0 +1,1127 @@
+"""Document API routes."""
+
+from typing import Optional
+from fastapi import APIRouter, Depends, HTTPException, status, Query
+from sqlalchemy.orm import Session
+from sqlalchemy import func
+
+from ..core.database import get_db
+from ..middleware.auth import get_current_user
+from ..models.user import User
+from ..models.repository import Repository
+from ..models.document import Document, DocumentRevision, DocumentLockLog, Folder, DocumentReview, DocumentComment, SpecSection
+from ..schemas.document import (
+    DocumentCreate,
+    DocumentUpdate,
+    DocumentResponse,
+    DocumentDetailResponse,
+    DocumentListResponse,
+    DocumentRevisionCreate,
+    DocumentRevisionResponse,
+    DocumentRevisionSummaryResponse,
+    DocumentRevertRequest,
+    DocumentLockRequest,
+    DocumentUnlockRequest,
+    DocumentReviewCreate,
+    DocumentReviewResponse,
+    DocumentCommentCreate,
+    RequestReviewInput,
+    SpecSectionCreate,
+    SpecSectionUpdate,
+)
+from ..models.issue import Issue
+from ..models.reference import issue_document_table
+from ..services.event_bus import event_bus
+
+router = APIRouter()
+
+
+def get_repository_or_404(owner: str, repo: str, db: Session, current_user: User) -> Repository:
+    """Get repository and check permissions."""
+    repository = db.query(Repository)\
+        .join(User, Repository.owner_id == User.id)\
+        .filter(User.username == owner, Repository.name == repo)\
+        .first()
+
+    if not repository:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Repository not found"
+        )
+
+    if repository.owner_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied"
+        )
+
+    return repository
+
+
+# ── Document CRUD ──────────────────────────────────────────────────────────
+
+
+@router.get("", response_model=DocumentListResponse)
+async def list_documents(
+    owner: str,
+    repo: str,
+    folderId: Optional[str] = Query(None, description="Filter by folder id"),
+    q: Optional[str] = Query(None, description="Search documents by title or content"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List documents in a repository, optionally filtered by folder or search query."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    query = db.query(Document).filter(Document.repository_id == repository.id)
+
+    # Filter by folder
+    if folderId is not None:
+        if folderId == "":
+            # Root-level documents (no folder)
+            query = query.filter(Document.folder_id.is_(None))
+        else:
+            query = query.filter(Document.folder_id == folderId)
+
+    # Search by title or revision content_text
+    if q:
+        search_term = f"%{q}%"
+        query = query.filter(
+            Document.title.ilike(search_term)
+            | Document.id.in_(
+                db.query(DocumentRevision.document_id)
+                .filter(DocumentRevision.content_text.ilike(search_term))
+                .distinct()
+            )
+        )
+
+    documents = query.order_by(Document.updated_at.desc()).all()
+
+    return DocumentListResponse(
+        documents=[DocumentResponse.model_validate(d) for d in documents],
+        total=len(documents),
+    )
+
+
+@router.post("", response_model=DocumentDetailResponse, status_code=status.HTTP_201_CREATED)
+async def create_document(
+    owner: str,
+    repo: str,
+    doc_data: DocumentCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Create a new document together with its first revision."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    # Validate folder belongs to this repository (if provided)
+    if doc_data.folder_id is not None:
+        folder = db.query(Folder).filter(
+            Folder.id == doc_data.folder_id,
+            Folder.repository_id == repository.id,
+        ).first()
+        if not folder:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Folder not found in this repository",
+            )
+
+    # Create the document
+    document = Document(
+        repository_id=repository.id,
+        folder_id=doc_data.folder_id,
+        title=doc_data.title,
+        author_id=current_user.id,
+    )
+    db.add(document)
+    db.flush()  # get document.id
+
+    # Create the first revision
+    revision = DocumentRevision(
+        document_id=document.id,
+        revision_number=1,
+        editor_id=current_user.id,
+        title=doc_data.title,
+        content_json=doc_data.content_json,
+        content_html=doc_data.content_html,
+        content_text=doc_data.content_text,
+        summary=doc_data.summary or "Initial revision",
+    )
+    db.add(revision)
+    db.flush()
+
+    # Point document to current revision
+    document.current_revision_id = revision.id
+    db.commit()
+    db.refresh(document)
+    db.refresh(revision)
+
+    resp = DocumentDetailResponse.model_validate(document)
+    resp.current_revision = DocumentRevisionResponse.model_validate(revision)
+    return resp
+
+
+@router.get("/{doc_id}", response_model=DocumentDetailResponse)
+async def get_document(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Get a document with its current revision content."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+
+    if not document:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+
+    resp = DocumentDetailResponse.model_validate(document)
+
+    # Attach current revision content
+    if document.current_revision_id:
+        revision = db.query(DocumentRevision).filter(
+            DocumentRevision.id == document.current_revision_id,
+        ).first()
+        if revision:
+            resp.current_revision = DocumentRevisionResponse.model_validate(revision)
+
+    return resp
+
+
+@router.patch("/{doc_id}", response_model=DocumentResponse)
+async def update_document(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    doc_data: DocumentUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Update document metadata (title and/or folder)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+
+    if not document:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+
+    # Validate folder if changing
+    update_dict = doc_data.model_dump(exclude_unset=True)
+    if "folder_id" in update_dict and update_dict["folder_id"] is not None:
+        folder = db.query(Folder).filter(
+            Folder.id == update_dict["folder_id"],
+            Folder.repository_id == repository.id,
+        ).first()
+        if not folder:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Folder not found in this repository",
+            )
+
+    for field, value in update_dict.items():
+        setattr(document, field, value)
+
+    db.commit()
+    db.refresh(document)
+
+    return DocumentResponse.model_validate(document)
+
+
+@router.delete("/{doc_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_document(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Delete a document and all its revisions."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+
+    if not document:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+
+    # Delete all revisions first (cascade should handle, but be explicit)
+    db.query(DocumentRevision).filter(
+        DocumentRevision.document_id == document.id,
+    ).delete()
+
+    db.delete(document)
+    db.commit()
+
+
+# ── Revision endpoints ────────────────────────────────────────────────────
+
+
+@router.post("/{doc_id}/revisions", response_model=DocumentRevisionResponse, status_code=status.HTTP_201_CREATED)
+async def create_revision(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    rev_data: DocumentRevisionCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Create a new revision for a document."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+
+    if not document:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+
+    # Check if document is locked
+    if document.is_locked:
+        locked_username = document.locked_by.username if document.locked_by else "unknown"
+        raise HTTPException(
+            status_code=423,
+            detail=f"Document is locked by {locked_username}. Unlock it first to make changes.",
+        )
+
+    # Determine next revision number
+    max_rev = db.query(func.max(DocumentRevision.revision_number)).filter(
+        DocumentRevision.document_id == document.id,
+    ).scalar() or 0
+
+    revision = DocumentRevision(
+        document_id=document.id,
+        revision_number=max_rev + 1,
+        editor_id=current_user.id,
+        title=document.title,
+        content_json=rev_data.content_json,
+        content_html=rev_data.content_html,
+        content_text=rev_data.content_text,
+        summary=rev_data.summary,
+    )
+    db.add(revision)
+    db.flush()
+
+    # Update document pointer
+    document.current_revision_id = revision.id
+    db.commit()
+    db.refresh(revision)
+
+    return DocumentRevisionResponse.model_validate(revision)
+
+
+@router.get("/{doc_id}/revisions", response_model=list[DocumentRevisionSummaryResponse])
+async def list_revisions(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List revision history for a document (newest first, without content)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+
+    if not document:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+
+    revisions = db.query(DocumentRevision).filter(
+        DocumentRevision.document_id == document.id,
+    ).order_by(DocumentRevision.revision_number.desc()).all()
+
+    return [DocumentRevisionSummaryResponse.model_validate(r) for r in revisions]
+
+
+@router.post("/{doc_id}/revert", response_model=DocumentRevisionResponse)
+async def revert_document(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    revert_data: DocumentRevertRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Revert a document to a specific revision number (creates a new revision)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+
+    if not document:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+
+    # Check if document is locked
+    if document.is_locked:
+        locked_username = document.locked_by.username if document.locked_by else "unknown"
+        raise HTTPException(
+            status_code=423,
+            detail=f"Document is locked by {locked_username}. Unlock it first to make changes.",
+        )
+
+    # Find the target revision
+    target_revision = db.query(DocumentRevision).filter(
+        DocumentRevision.document_id == document.id,
+        DocumentRevision.revision_number == revert_data.revision_number,
+    ).first()
+
+    if not target_revision:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Revision #{revert_data.revision_number} not found",
+        )
+
+    # Determine next revision number
+    max_rev = db.query(func.max(DocumentRevision.revision_number)).filter(
+        DocumentRevision.document_id == document.id,
+    ).scalar() or 0
+
+    summary = revert_data.summary or f"Reverted to revision #{revert_data.revision_number}"
+
+    # Create a new revision with the target revision's content
+    new_revision = DocumentRevision(
+        document_id=document.id,
+        revision_number=max_rev + 1,
+        editor_id=current_user.id,
+        title=target_revision.title,
+        content_json=target_revision.content_json,
+        content_html=target_revision.content_html,
+        content_text=target_revision.content_text,
+        summary=summary,
+    )
+    db.add(new_revision)
+    db.flush()
+
+    # Update document pointer
+    document.current_revision_id = new_revision.id
+    db.commit()
+    db.refresh(new_revision)
+
+    return DocumentRevisionResponse.model_validate(new_revision)
+
+
+# ── Lock / Unlock endpoints ─────────────────────────────────────────────
+
+
+@router.post("/{doc_id}/lock")
+async def lock_document(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: DocumentLockRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Lock a document to prevent edits."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+
+    if not document:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+
+    if document.is_locked:
+        locked_username = document.locked_by.username if document.locked_by else "unknown"
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Document already locked by {locked_username}",
+        )
+
+    document.is_locked = True
+    document.locked_by_id = current_user.id
+    document.locked_at = func.now()
+    document.lock_reason = data.reason
+
+    # Create lock log entry
+    log = DocumentLockLog(
+        document_id=document.id,
+        action="locked",
+        user_id=current_user.id,
+        reason=data.reason,
+    )
+    db.add(log)
+    db.commit()
+    db.refresh(document)
+
+    # Emit automation event
+    await event_bus.emit("document_locked", {
+        "document": {"id": str(document.id), "title": document.title},
+        "actor": {"id": str(current_user.id), "username": current_user.username},
+        "reason": data.reason,
+        "repository": {"id": str(repository.id)},
+    })
+
+    return {
+        "status": "locked",
+        "locked_by": current_user.username,
+        "locked_at": str(document.locked_at),
+    }
+
+
+@router.post("/{doc_id}/unlock")
+async def unlock_document(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: DocumentUnlockRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Unlock a document to allow edits."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+
+    if not document:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+
+    if not document.is_locked:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Document is not locked",
+        )
+
+    document.is_locked = False
+    document.locked_by_id = None
+    document.locked_at = None
+    document.lock_reason = None
+
+    # Create unlock log entry
+    log = DocumentLockLog(
+        document_id=document.id,
+        action="unlocked",
+        user_id=current_user.id,
+        reason=data.reason,
+    )
+    db.add(log)
+    db.commit()
+
+    # Emit automation event
+    await event_bus.emit("document_unlocked", {
+        "document": {"id": str(document.id), "title": document.title},
+        "actor": {"id": str(current_user.id), "username": current_user.username},
+        "reason": data.reason,
+        "repository": {"id": str(repository.id)},
+    })
+
+    return {"status": "unlocked"}
+
+
+@router.get("/{doc_id}/lock-history")
+async def get_lock_history(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Get lock/unlock history for a document."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+
+    if not document:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+
+    logs = db.query(DocumentLockLog).filter(
+        DocumentLockLog.document_id == doc_id,
+    ).order_by(DocumentLockLog.created_at.desc()).all()
+
+    return [
+        {
+            "id": str(log.id),
+            "action": log.action,
+            "user": log.user.username,
+            "reason": log.reason,
+            "created_at": str(log.created_at),
+        }
+        for log in logs
+    ]
+
+
+# ── Review workflow endpoints ──────────────────────────────────────────
+
+
+@router.post("/{doc_id}/request-review")
+async def request_review(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: RequestReviewInput,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Request review on a document from specific users."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+
+    if not document:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+
+    # Determine current revision number
+    current_revision_number = None
+    if document.current_revision_id:
+        revision = db.query(DocumentRevision).filter(
+            DocumentRevision.id == document.current_revision_id,
+        ).first()
+        if revision:
+            current_revision_number = revision.revision_number
+
+    document.review_status = "pending_review"
+
+    reviews = []
+    for username in data.reviewer_usernames:
+        user = db.query(User).filter(User.username == username).first()
+        if user:
+            review = DocumentReview(
+                document_id=document.id,
+                issue_id=data.issue_id,
+                reviewer_id=user.id,
+                status="pending",
+                revision_number=current_revision_number,
+            )
+            db.add(review)
+            reviews.append(review)
+
+    db.commit()
+    return {"status": "review_requested", "reviewers": len(reviews)}
+
+
+@router.post("/{doc_id}/reviews", response_model=DocumentReviewResponse)
+async def submit_review(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: DocumentReviewCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Submit a review for a document."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+
+    if not document:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+
+    # Check if this user already has a pending review and update it
+    existing_review = db.query(DocumentReview).filter(
+        DocumentReview.document_id == document.id,
+        DocumentReview.reviewer_id == current_user.id,
+        DocumentReview.status == "pending",
+    ).first()
+
+    if existing_review:
+        existing_review.status = data.status
+        existing_review.body = data.body
+        if data.revision_number is not None:
+            existing_review.revision_number = data.revision_number
+        review = existing_review
+    else:
+        review = DocumentReview(
+            document_id=document.id,
+            issue_id=data.issue_id,
+            reviewer_id=current_user.id,
+            status=data.status,
+            body=data.body,
+            revision_number=data.revision_number,
+        )
+        db.add(review)
+
+    # Update document review_status based on all reviews
+    if data.status == "approved":
+        pending = db.query(DocumentReview).filter(
+            DocumentReview.document_id == document.id,
+            DocumentReview.status == "pending",
+        ).count()
+        # Exclude the one we just updated if it was pending
+        if existing_review:
+            pending = max(0, pending)
+        if pending == 0:
+            document.review_status = "approved"
+        else:
+            document.review_status = "partially_approved"
+    elif data.status == "changes_requested":
+        document.review_status = "changes_requested"
+
+    db.commit()
+    db.refresh(review)
+
+    return DocumentReviewResponse(
+        id=review.id,
+        document_id=review.document_id,
+        issue_id=review.issue_id,
+        reviewer_id=review.reviewer_id,
+        reviewer_username=current_user.username,
+        status=str(review.status.value) if hasattr(review.status, "value") else str(review.status),
+        body=review.body,
+        revision_number=review.revision_number,
+        created_at=review.created_at,
+        updated_at=review.updated_at,
+        comments=[],
+    )
+
+
+@router.get("/{doc_id}/reviews")
+async def list_reviews(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List all reviews for a document."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+
+    if not document:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+
+    reviews = db.query(DocumentReview).filter(
+        DocumentReview.document_id == doc_id,
+    ).order_by(DocumentReview.created_at.desc()).all()
+
+    return [
+        {
+            "id": str(r.id),
+            "document_id": str(r.document_id),
+            "issue_id": str(r.issue_id) if r.issue_id else None,
+            "reviewer_id": str(r.reviewer_id),
+            "reviewer_username": r.reviewer.username,
+            "status": str(r.status.value) if hasattr(r.status, "value") else str(r.status),
+            "body": r.body,
+            "revision_number": r.revision_number,
+            "created_at": str(r.created_at),
+            "updated_at": str(r.updated_at),
+            "comments": [
+                {
+                    "id": str(c.id),
+                    "body": c.body,
+                    "section_ref": c.section_ref,
+                    "author_username": c.author.username,
+                    "resolved": c.resolved,
+                    "created_at": str(c.created_at),
+                }
+                for c in r.comments
+            ],
+        }
+        for r in reviews
+    ]
+
+
+@router.post("/{doc_id}/comments")
+async def add_document_comment(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: DocumentCommentCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Add a comment on a document (optionally tied to a review and section)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+
+    if not document:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+
+    comment = DocumentComment(
+        document_id=doc_id,
+        review_id=data.review_id,
+        author_id=current_user.id,
+        body=data.body,
+        section_ref=data.section_ref,
+        revision_number=data.revision_number,
+    )
+    db.add(comment)
+    db.commit()
+    db.refresh(comment)
+
+    return {
+        "id": str(comment.id),
+        "body": comment.body,
+        "section_ref": comment.section_ref,
+        "author_username": current_user.username,
+        "resolved": comment.resolved,
+        "revision_number": comment.revision_number,
+        "created_at": str(comment.created_at),
+    }
+
+
+@router.get("/{doc_id}/comments")
+async def list_document_comments(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List all comments on a document."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+
+    if not document:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+
+    comments = db.query(DocumentComment).filter(
+        DocumentComment.document_id == doc_id,
+    ).order_by(DocumentComment.created_at).all()
+
+    return [
+        {
+            "id": str(c.id),
+            "document_id": str(c.document_id),
+            "review_id": str(c.review_id) if c.review_id else None,
+            "author_id": str(c.author_id),
+            "body": c.body,
+            "section_ref": c.section_ref,
+            "author_username": c.author.username,
+            "resolved": c.resolved,
+            "revision_number": c.revision_number,
+            "created_at": str(c.created_at),
+        }
+        for c in comments
+    ]
+
+
+@router.patch("/{doc_id}/comments/{comment_id}/resolve")
+async def resolve_comment(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    comment_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Toggle resolved status of a document comment."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+
+    if not document:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+
+    comment = db.query(DocumentComment).filter(
+        DocumentComment.id == comment_id,
+        DocumentComment.document_id == doc_id,
+    ).first()
+
+    if not comment:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Comment not found",
+        )
+
+    comment.resolved = not comment.resolved
+    db.commit()
+
+    return {"resolved": comment.resolved}
+
+
+# ── Spec Sections ────────────────────────────────────────────────────────
+
+
+@router.get("/{doc_id}/sections")
+async def list_sections(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List all sections of a spec document."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    sections = db.query(SpecSection).filter(
+        SpecSection.document_id == doc_id,
+    ).order_by(SpecSection.position).all()
+
+    result = []
+    for sec in sections:
+        comments = db.query(DocumentComment).filter(
+            DocumentComment.document_id == doc_id,
+            DocumentComment.section_ref == sec.title,
+            DocumentComment.resolved == False,
+        ).all()
+        result.append({
+            "id": str(sec.id),
+            "title": sec.title,
+            "content": sec.content,
+            "position": sec.position,
+            "status": sec.status,
+            "assigned_agent": sec.assigned_agent,
+            "linked_issue_id": str(sec.linked_issue_id) if sec.linked_issue_id else None,
+            "linked_pr_url": sec.linked_pr_url,
+            "feedback": [
+                {"from": c.author.username, "comment": c.body, "resolved": c.resolved}
+                for c in comments
+            ],
+            "created_at": str(sec.created_at),
+            "updated_at": str(sec.updated_at),
+        })
+    return result
+
+
+@router.post("/{doc_id}/sections")
+async def create_section(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: SpecSectionCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Add a section to a spec document."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+
+    if not document:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+
+    section = SpecSection(
+        document_id=doc_id,
+        title=data.title,
+        content=data.content,
+        position=data.position,
+        assigned_agent=data.assigned_agent,
+    )
+    db.add(section)
+    db.commit()
+    db.refresh(section)
+    return {"id": str(section.id), "title": section.title, "status": section.status}
+
+
+@router.patch("/{doc_id}/sections/{section_id}")
+async def update_section(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    section_id: str,
+    data: SpecSectionUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Update a spec section (status, content, assignment, linked issue/PR)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    section = db.query(SpecSection).filter(
+        SpecSection.id == section_id,
+        SpecSection.document_id == doc_id,
+    ).first()
+
+    if not section:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Section not found",
+        )
+
+    update_data = data.model_dump(exclude_unset=True)
+
+    # Validate status if being updated
+    valid_statuses = ["not_started", "in_progress", "implemented", "reviewed"]
+    if "status" in update_data and update_data["status"] not in valid_statuses:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Invalid status. Must be one of: {valid_statuses}",
+        )
+
+    for field, value in update_data.items():
+        setattr(section, field, value)
+
+    db.commit()
+    db.refresh(section)
+    return {"id": str(section.id), "title": section.title, "status": section.status}
+
+
+@router.delete("/{doc_id}/sections/{section_id}")
+async def delete_section(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    section_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Delete a spec section."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    section = db.query(SpecSection).filter(
+        SpecSection.id == section_id,
+        SpecSection.document_id == doc_id,
+    ).first()
+
+    if not section:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Section not found",
+        )
+
+    db.delete(section)
+    db.commit()
+    return {"status": "deleted"}
+
+
+@router.post("/{doc_id}/generate-issues")
+async def generate_issues_from_spec(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Generate issues from spec sections. Creates one issue per section and links them."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    doc = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+
+    if not doc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+
+    sections = db.query(SpecSection).filter(
+        SpecSection.document_id == doc_id,
+        SpecSection.linked_issue_id == None,  # Only for sections without issues
+    ).order_by(SpecSection.position).all()
+
+    if not sections:
+        return {"created": 0, "message": "No unlinked sections found"}
+
+    # Get next issue number
+    max_num = db.query(Issue.number).filter(
+        Issue.repository_id == repository.id,
+    ).order_by(Issue.number.desc()).first()
+    next_number = (max_num[0] if max_num else 0) + 1
+
+    created = []
+    for i, section in enumerate(sections):
+        issue = Issue(
+            repository_id=repository.id,
+            number=next_number + i,
+            title=f"{section.title}",
+            body=f"Implement as specified in: {doc.title}\n\n## Spec Section\n\n{section.content[:500]}",
+            state="open",
+            priority="normal",
+            author_id=current_user.id,
+        )
+        db.add(issue)
+        db.flush()
+
+        # Link issue to section
+        section.linked_issue_id = issue.id
+
+        # Link issue to document
+        db.execute(issue_document_table.insert().values(
+            issue_id=issue.id, document_id=doc.id,
+        ))
+
+        created.append({
+            "number": issue.number,
+            "title": issue.title,
+            "section": section.title,
+        })
+
+    db.commit()
+    return {"created": len(created), "issues": created}
