@@ -1,9 +1,9 @@
 'use client';
 import { formatDate, formatDateTime } from '@/lib/format-date';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useParams } from 'next/navigation';
-import { useApi } from '@/lib/use-api';
+import { doltQuery } from '@/lib/dolt';
 
 type ReleaseFilter = 'all' | 'planned' | 'in_progress' | 'released' | 'cancelled';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
@@ -145,48 +145,54 @@ const mockReleases = [
   },
 ];
 
-interface ApiRelease {
+interface DoltRelease {
   id: string;
-  name: string;
+  title: string;
   description: string | null;
-  state: string;
-  target_date: string | null;
-  released_at: string | null;
-  created_at: string;
-  updated_at: string;
-  issue_count_open?: number;
-  issue_count_closed?: number;
-  issue_count_total?: number;
-  milestones?: any[];
-  assignees?: any[];
+  status: string;
+  due_at: string | null;
+  tasks_total: number;
+  tasks_done: number;
+  progress: number;
 }
 
-interface ReleasesApiResponse {
-  releases: ApiRelease[];
+interface DoltReleasesResponse {
+  releases: DoltRelease[];
   total: number;
 }
 
-// Map API release to the shape the existing UI expects
-function mapApiRelease(r: ApiRelease): any {
-  const totalIssues = r.issue_count_total ?? ((r.issue_count_open ?? 0) + (r.issue_count_closed ?? 0));
-  const closedIssues = r.issue_count_closed ?? 0;
-  const openIssues = r.issue_count_open ?? 0;
+// Map Dolt release bead to the shape the existing UI expects
+function mapDoltRelease(r: DoltRelease): any {
+  const totalIssues = r.tasks_total ?? 0;
+  const closedIssues = r.tasks_done ?? 0;
+  const openIssues = totalIssues - closedIssues;
+  // Map bead status to release state
+  const stateMap: Record<string, string> = {
+    draft: 'planned',
+    open: 'planned',
+    active: 'in_progress',
+    in_progress: 'in_progress',
+    done: 'released',
+    closed: 'released',
+    cancelled: 'cancelled',
+  };
+  const state = stateMap[r.status] || r.status;
   return {
     id: r.id,
-    name: r.name,
+    name: r.title,
     description: r.description || '',
-    state: r.state,
-    targetDate: r.target_date || '',
-    releasedAt: r.released_at,
-    createdAt: r.created_at,
+    state,
+    targetDate: r.due_at || '',
+    releasedAt: state === 'released' ? r.due_at : null,
+    createdAt: '',
     stats: {
       totalIssues,
       completedIssues: closedIssues,
       openIssues,
       closedIssues,
     },
-    assignees: r.assignees || [],
-    milestones: r.milestones || [],
+    assignees: [],
+    milestones: [],
   };
 }
 
@@ -195,14 +201,27 @@ export default function ReleasesPage() {
   const owner = params.owner as string;
   const repo = params.repo as string;
 
-  const { data: apiData, loading, error } = useApi<ReleasesApiResponse>(`/repos/${owner}/${repo}/releases`);
+  const [doltData, setDoltData] = useState<DoltReleasesResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<ReleaseFilter>('all');
   const [search, setSearch] = useState('');
 
-  // Use API data when available, fallback to mock data
-  const allReleases = apiData?.releases
-    ? apiData.releases.map(mapApiRelease)
-    : (error ? mockReleases : []);
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    doltQuery<DoltReleasesResponse>(owner, repo, '/releases')
+      .then((data) => { if (!cancelled) setDoltData(data); })
+      .catch((err) => { if (!cancelled) setError(err.message); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [owner, repo]);
+
+  // Use Dolt data when available, fallback to mock data
+  const allReleases = doltData?.releases && doltData.releases.length > 0
+    ? doltData.releases.map(mapDoltRelease)
+    : (error || (doltData && doltData.releases.length === 0) ? mockReleases : []);
 
   // Apply filter and search
   const releases = allReleases.filter((r: any) => {

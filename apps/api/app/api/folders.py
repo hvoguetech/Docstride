@@ -9,6 +9,7 @@ from ..middleware.auth import get_current_user
 from ..models.user import User
 from ..models.repository import Repository
 from ..models.document import Document, Folder
+from ..models.file import FileAsset
 from ..schemas.document import (
     FolderCreate,
     FolderUpdate,
@@ -126,6 +127,33 @@ async def create_folder(
     db.refresh(folder)
 
     return FolderResponse.model_validate(folder)
+
+
+@router.get("/files")
+async def list_files(
+    owner: str,
+    repo: str,
+    folder_id: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List file assets in the repository."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    query = db.query(FileAsset).filter(FileAsset.repository_id == repository.id)
+    if folder_id:
+        query = query.filter(FileAsset.folder_id == folder_id)
+
+    files = query.order_by(FileAsset.name).all()
+
+    return [{
+        "id": str(f.id),
+        "name": f.name,
+        "folderId": str(f.folder_id) if f.folder_id else None,
+        "mimeType": f.name.rsplit(".", 1)[-1] if "." in f.name else "unknown",
+        "uploadedBy": str(f.uploader_id),
+        "createdAt": str(f.created_at),
+    } for f in files]
 
 
 @router.get("/{folder_id}", response_model=FolderResponse)

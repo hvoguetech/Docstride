@@ -16,7 +16,8 @@ import {
   Zap,
   Building2,
   BarChart3,
-  Bot
+  Bot,
+  MessageSquare,
 } from 'lucide-react';
 
 interface NavItem {
@@ -40,6 +41,12 @@ const navigation: NavItem[] = [
     description: 'Your projects'
   },
   {
+    title: 'Reviews',
+    href: '/reviews',
+    icon: MessageSquare,
+    description: 'Pending reviews'
+  },
+  {
     title: 'Workspace',
     href: '/workspaces/acme-engineering',
     icon: Building2,
@@ -57,19 +64,9 @@ const navigation: NavItem[] = [
 export function getRepoNavigation(owner: string, repo: string): NavItem[] {
   return [
     {
-      title: 'Issues',
-      href: `/${owner}/${repo}/issues`,
-      icon: GitBranch
-    },
-    {
-      title: 'Board',
-      href: `/${owner}/${repo}/board`,
-      icon: Kanban
-    },
-    {
-      title: 'Groups',
-      href: `/${owner}/${repo}/groups`,
-      icon: Target
+      title: 'Specs',
+      href: `/${owner}/${repo}/docs`,
+      icon: FileText
     },
     {
       title: 'Releases',
@@ -77,30 +74,15 @@ export function getRepoNavigation(owner: string, repo: string): NavItem[] {
       icon: Calendar
     },
     {
-      title: 'Documents',
-      href: `/${owner}/${repo}/docs`,
-      icon: FileText
-    },
-    {
-      title: 'Labels',
-      href: `/${owner}/${repo}/labels`,
-      icon: Tags
-    },
-    {
-      title: 'Milestones',
-      href: `/${owner}/${repo}/milestones`,
-      icon: Calendar
-    },
-    {
-      title: 'Automations',
-      href: `/${owner}/${repo}/automations`,
-      icon: Zap
-    },
-    {
       title: 'Agent',
       href: `/${owner}/${repo}/agent`,
       icon: Bot
-    }
+    },
+    {
+      title: 'Settings',
+      href: `/${owner}/${repo}/settings`,
+      icon: Settings
+    },
   ];
 }
 

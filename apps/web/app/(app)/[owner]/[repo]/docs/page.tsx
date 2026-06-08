@@ -376,20 +376,32 @@ export default function DocsPage() {
   const { data: foldersResponse, loading: foldersLoading, error: foldersError } = useApi<ApiFolder[]>(
     `/repos/${owner}/${repo}/folders`
   );
+  const { data: filesResponse, loading: filesLoading } = useApi<any[]>(
+    `/repos/${owner}/${repo}/folders/files`
+  );
 
-  const loading = docsLoading || foldersLoading;
+  const loading = docsLoading || foldersLoading || filesLoading;
 
   // Map API data or fall back to mock data
   const documentsData = (() => {
     const hasApiDocs = docsResponse && docsResponse.documents;
     const hasApiFolders = foldersResponse && Array.isArray(foldersResponse);
+    const hasApiFiles = filesResponse && Array.isArray(filesResponse);
 
     if (!hasApiDocs && !hasApiFolders) return mockDocumentsData;
 
     return {
       folders: hasApiFolders ? foldersResponse.map(mapApiFolder) : mockDocumentsData.folders,
       documents: hasApiDocs ? docsResponse.documents.map(mapApiDocument) : mockDocumentsData.documents,
-      files: mockDocumentsData.files, // files not yet in API
+      files: hasApiFiles ? filesResponse.map((f: any) => ({
+        id: f.id,
+        name: f.name,
+        folderId: f.folderId || null,
+        mimeType: f.mimeType || 'file',
+        size: '—',
+        uploadedBy: { username: 'alice', avatarUrl: null },
+        uploadedAt: f.createdAt || '',
+      })) : mockDocumentsData.files,
     };
   })();
 

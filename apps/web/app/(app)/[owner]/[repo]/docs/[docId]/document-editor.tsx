@@ -64,6 +64,7 @@ import {
   AlertTriangle,
   X,
   Bot,
+  Loader2,
 } from 'lucide-react';
 
 // --- Types ---
@@ -844,6 +845,8 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
 
   // Spec sections state
   const [showSectionsPanel, setShowSectionsPanel] = useState(false);
+  const [sendingToAgents, setSendingToAgents] = useState(false);
+  const [sentToAgents, setSentToAgents] = useState(false);
   const [specSections, setSpecSections] = useState<SpecSection[]>([]);
 
   const wordCount = countWords(content);
@@ -1186,6 +1189,56 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
                   <Lock className="h-4 w-4 mr-1.5" />
                   Lock
                 </Button>
+              )}
+              {/* Send to Agents — visible when locked and has sections */}
+              {isLocked && specSections.length > 0 && !sentToAgents && (
+                <Button
+                  size="sm"
+                  variant="default"
+                  className="bg-green-600 hover:bg-green-700"
+                  disabled={sendingToAgents}
+                  onClick={async () => {
+                    setSendingToAgents(true);
+                    try {
+                      // Step 1: Sync sections to Beads
+                      const syncResult = await apiFetch<any>(
+                        `/repos/${owner}/${repo}/beads/sync-sections`,
+                        {
+                          method: 'POST',
+                          body: JSON.stringify({ document_id: document.id }),
+                        }
+                      );
+
+                      // Step 2: Generate issues from sections (links beads to our issues)
+                      await apiFetch<any>(
+                        `/repos/${owner}/${repo}/documents/${document.id}/generate-issues`,
+                        { method: 'POST' }
+                      );
+
+                      setSentToAgents(true);
+                      alert(
+                        `✅ Sent to agents!\n\n${syncResult.synced || 0} sections synced to Beads.\nAgents can now pick up work via bd ready.`
+                      );
+                    } catch (err: any) {
+                      alert(`Failed to send to agents: ${err.message || 'Unknown error'}`);
+                    } finally {
+                      setSendingToAgents(false);
+                    }
+                  }}
+                >
+                  {sendingToAgents ? (
+                    <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />
+                  ) : (
+                    <Bot className="h-4 w-4 mr-1.5" />
+                  )}
+                  Send to Agents
+                </Button>
+              )}
+              {sentToAgents && (
+                <Badge className="bg-green-100 text-green-700 border-green-200">
+                  <CheckCircle2 className="h-3 w-3 mr-1" />
+                  Sent to Agents
+                </Badge>
               )}
               {isEditing && (
                 <Button

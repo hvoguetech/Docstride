@@ -62,6 +62,179 @@ async def beads_status(current_user: User = Depends(get_current_user_or_api_key)
     }
 
 
+# ── Dashboard / UI endpoints (read from Dolt) ──
+
+@router.get("/dashboard")
+async def beads_dashboard(
+    owner: str, repo: str,
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Dashboard stats from Dolt — replaces PostgreSQL queries."""
+    from ..services.beads import dolt_query
+
+    all_beads = dolt_query("SELECT id, title, status, issue_type, priority, assignee, due_at, pinned, created_at, closed_at FROM issues ORDER BY created_at DESC")
+    events = dolt_query("SELECT * FROM events ORDER BY created_at DESC LIMIT 20")
+
+    total = len(all_beads)
+    open_count = sum(1 for b in all_beads if b.get("status") == "open")
+    in_progress = sum(1 for b in all_beads if b.get("status") == "in_progress")
+    closed = sum(1 for b in all_beads if b.get("status") == "closed")
+    blocked = sum(1 for b in all_beads if b.get("status") == "blocked")
+    epics = [b for b in all_beads if b.get("issue_type") == "epic"]
+    specs = [b for b in epics if b.get("pinned") or True]  # epics are specs
+    releases = [b for b in epics if b.get("due_at")]
+
+    return {
+        "stats": {
+            "total": total,
+            "open": open_count,
+            "in_progress": in_progress,
+            "closed": closed,
+            "blocked": blocked,
+            "epics": len(epics),
+            "releases": len(releases),
+        },
+        "recent_activity": [{
+            "event_type": e.get("event_type"),
+            "actor": e.get("actor"),
+            "issue_id": e.get("issue_id"),
+            "issue_title": e.get("issue_title", ""),
+            "comment": e.get("comment"),
+            "created_at": str(e.get("created_at", "")),
+        } for e in events],
+        "specs": [{
+            "id": s.get("id"),
+            "title": s.get("title"),
+            "status": s.get("status"),
+            "priority": s.get("priority"),
+            "assignee": s.get("assignee"),
+            "locked": bool(s.get("pinned")),
+            "created_at": str(s.get("created_at", "")),
+        } for s in specs],
+        "releases": [{
+            "id": r.get("id"),
+            "title": r.get("title"),
+            "status": r.get("status"),
+            "due_at": str(r.get("due_at", "")),
+            "closed_at": str(r.get("closed_at", "")) if r.get("closed_at") else None,
+        } for r in releases],
+    }
+
+
+@router.get("/specs")
+async def list_specs(
+    owner: str, repo: str,
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """List all spec documents (epic beads) from Dolt."""
+    from ..services.beads import dolt_query
+
+    epics = dolt_query("""
+        SELECT id, title, description, status, priority, assignee,
+               pinned, created_at, updated_at, closed_at,
+               JSON_EXTRACT(metadata, '$.review_status') as review_status,
+               JSON_EXTRACT(metadata, '$.locked_by') as locked_by
+        FROM issues
+        WHERE issue_type = 'epic'
+        ORDER BY created_at DESC
+    """)
+
+    result = []
+    for epic in epics:
+        # Count children
+        children = dolt_query(
+            "SELECT id, status FROM issues WHERE id LIKE :prefix AND id NOT LIKE :deeper",
+            {"prefix": epic["id"] + ".%", "deeper": epic["id"] + ".%.%"}
+        )
+        total = len(children)
+        done = sum(1 for c in children if c.get("status") == "closed")
+
+        result.append({
+            "id": epic.get("id"),
+            "title": epic.get("title"),
+            "description": (epic.get("description") or "")[:200],
+            "status": epic.get("status"),
+            "priority": epic.get("priority"),
+            "assignee": epic.get("assignee"),
+            "locked": bool(epic.get("pinned")),
+            "review_status": epic.get("review_status"),
+            "locked_by": epic.get("locked_by"),
+            "sections_total": total,
+            "sections_done": done,
+            "progress": round(done / total * 100) if total > 0 else 0,
+            "created_at": str(epic.get("created_at", "")),
+        })
+
+    return {"specs": result, "total": len(result)}
+
+
+@router.get("/releases")
+async def list_releases_from_dolt(
+    owner: str, repo: str,
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """List releases (epic beads with due dates) from Dolt."""
+    from ..services.beads import dolt_query
+
+    releases = dolt_query("""
+        SELECT id, title, description, status, priority, due_at, closed_at, created_at
+        FROM issues
+        WHERE issue_type = 'epic' AND due_at IS NOT NULL
+        ORDER BY due_at ASC
+    """)
+
+    result = []
+    for rel in releases:
+        children = dolt_query(
+            "SELECT id, status FROM issues WHERE id LIKE :prefix",
+            {"prefix": rel["id"] + ".%"}
+        )
+        total = len(children)
+        done = sum(1 for c in children if c.get("status") == "closed")
+
+        result.append({
+            "id": rel.get("id"),
+            "title": rel.get("title"),
+            "description": (rel.get("description") or "")[:200],
+            "status": rel.get("status"),
+            "due_at": str(rel.get("due_at", "")),
+            "closed_at": str(rel.get("closed_at", "")) if rel.get("closed_at") else None,
+            "tasks_total": total,
+            "tasks_done": done,
+            "progress": round(done / total * 100) if total > 0 else 0,
+            "created_at": str(rel.get("created_at", "")),
+        })
+
+    return {"releases": result, "total": len(result)}
+
+
+@router.get("/reviews")
+async def list_pending_reviews(
+    owner: str, repo: str,
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """List beads pending review from Dolt."""
+    from ..services.beads import dolt_query
+
+    pending = dolt_query("""
+        SELECT id, title, description, status, assignee, created_at,
+               JSON_EXTRACT(metadata, '$.review_status') as review_status,
+               JSON_EXTRACT(metadata, '$.reviewers') as reviewers
+        FROM issues
+        WHERE JSON_EXTRACT(metadata, '$.review_status') = 'pending'
+        ORDER BY created_at DESC
+    """)
+
+    return {"reviews": [{
+        "id": r.get("id"),
+        "title": r.get("title"),
+        "review_status": r.get("review_status"),
+        "reviewers": r.get("reviewers"),
+        "assignee": r.get("assignee"),
+        "created_at": str(r.get("created_at", "")),
+    } for r in pending], "total": len(pending)}
+
+
 # Sync spec sections to Beads
 @router.post("/sync-sections")
 async def sync_sections_to_beads(

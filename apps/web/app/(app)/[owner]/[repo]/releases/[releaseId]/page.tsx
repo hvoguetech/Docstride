@@ -1,9 +1,10 @@
 'use client';
 import { formatDate, formatDateTime } from '@/lib/format-date';
 
-import { useState } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useParams } from 'next/navigation';
-import { useApi, apiFetch } from '@/lib/use-api';
+import { doltQuery } from '@/lib/dolt';
+import { apiFetch } from '@/lib/use-api';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -396,40 +397,63 @@ const mockReleaseData = {
   ],
 };
 
-// Map API release response to the shape the UI expects
-function mapApiRelease(apiRelease: any, releaseId: string): any {
-  const totalIssues = apiRelease.issue_count_total ?? ((apiRelease.issue_count_open ?? 0) + (apiRelease.issue_count_closed ?? 0));
-  const closedIssues = apiRelease.issue_count_closed ?? 0;
-  const openIssues = apiRelease.issue_count_open ?? 0;
+// Map Dolt bead response to the shape the UI expects
+function mapDoltBead(bead: any, dependencies: any[], activity: any[], releaseId: string): any {
+  // Map bead status to release state
+  const stateMap: Record<string, string> = {
+    draft: 'planned',
+    open: 'planned',
+    active: 'in_progress',
+    in_progress: 'in_progress',
+    done: 'released',
+    closed: 'released',
+    cancelled: 'cancelled',
+  };
+  const state = stateMap[bead.status] || bead.status || 'planned';
+
+  // Dependencies are child beads (work items in this release)
+  const issues = (dependencies || []).map((dep: any, idx: number) => ({
+    id: dep.id,
+    number: idx + 1,
+    title: dep.title || '',
+    state: dep.status === 'done' || dep.status === 'closed' ? 'closed' : 'open',
+    priority: dep.priority || 'medium',
+    assignee: dep.assignee || null,
+    labels: dep.labels || [],
+    createdAt: dep.created_at || '',
+    closedAt: dep.closed_at || null,
+  }));
+
+  const closedIssues = issues.filter((i: any) => i.state === 'closed').length;
+  const openIssues = issues.filter((i: any) => i.state === 'open').length;
+
+  // Map activity to timeline format
+  const timeline = (activity || []).map((evt: any, idx: number) => ({
+    id: evt.id || `t${idx}`,
+    type: evt.event_type || evt.type || 'comment',
+    description: evt.description || evt.message || '',
+    actor: evt.actor || evt.user || 'system',
+    timestamp: evt.created_at || evt.timestamp || '',
+  }));
 
   return {
-    id: apiRelease.id || releaseId,
-    name: apiRelease.name || '',
-    description: apiRelease.description || '',
-    state: apiRelease.state || 'planned',
-    targetDate: apiRelease.target_date || '',
-    releasedAt: apiRelease.released_at || null,
-    createdAt: apiRelease.created_at || '',
-    updatedAt: apiRelease.updated_at || '',
+    id: bead.id || releaseId,
+    name: bead.title || '',
+    description: bead.description || '',
+    state,
+    targetDate: bead.due_at || '',
+    releasedAt: state === 'released' ? bead.due_at : null,
+    createdAt: bead.created_at || '',
+    updatedAt: bead.updated_at || '',
     stats: {
-      totalIssues,
+      totalIssues: issues.length,
       completedIssues: closedIssues,
       openIssues,
       closedIssues,
     },
-    assignees: apiRelease.assignees || [],
-    issues: (apiRelease.issues || []).map((i: any) => ({
-      id: i.id,
-      number: i.number,
-      title: i.title || '',
-      state: i.state || 'open',
-      priority: i.priority || 'medium',
-      assignee: i.assignee?.username || i.assignee || null,
-      labels: i.labels || [],
-      createdAt: i.created_at || i.createdAt || '',
-      closedAt: i.closed_at || i.closedAt || null,
-    })),
-    timeline: apiRelease.timeline || [],
+    assignees: [],
+    issues,
+    timeline,
   };
 }
 
@@ -439,8 +463,20 @@ export default function ReleaseDetailPage() {
   const repo = params.repo as string;
   const releaseId = params.releaseId as string;
 
-  const { data: apiRelease, loading, error, refetch } = useApi<any>(`/repos/${owner}/${repo}/releases/${releaseId}`);
-  const { data: apiReleaseIssues, refetch: refetchIssues } = useApi<any[]>(`/repos/${owner}/${repo}/releases/${releaseId}/issues`);
+  const [doltData, setDoltData] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const refetch = useCallback(() => {
+    setLoading(true);
+    setError(null);
+    doltQuery<{ bead: any; dependencies: any[]; activity: any[] }>(owner, repo, `/${releaseId}`)
+      .then((data) => setDoltData(data))
+      .catch((err) => setError(err.message))
+      .finally(() => setLoading(false));
+  }, [owner, repo, releaseId]);
+
+  useEffect(() => { refetch(); }, [refetch]);
 
   // Edit dialog state
   const [showEditDialog, setShowEditDialog] = useState(false);
@@ -461,30 +497,9 @@ export default function ReleaseDetailPage() {
   const [editTargetDate, setEditTargetDate] = useState('');
   const [saving, setSaving] = useState(false);
 
-  // Use API data when available, fallback to mock data
-  const release = apiRelease
-    ? (() => {
-        const mapped = mapApiRelease(apiRelease, releaseId);
-        // Merge issues from the separate endpoint
-        if (apiReleaseIssues && apiReleaseIssues.length > 0) {
-          mapped.issues = apiReleaseIssues.map((i: any) => ({
-            id: i.id,
-            number: i.number,
-            title: i.title || '',
-            state: i.state || 'open',
-            priority: i.priority || 'normal',
-            assignee: (i.assignees && i.assignees[0]?.username) || null,
-            labels: (i.labels || []).map((l: any) => ({ name: l.name, color: l.color })),
-            createdAt: i.created_at || '',
-            closedAt: i.closed_at || null,
-          }));
-          mapped.stats.totalIssues = mapped.issues.length;
-          mapped.stats.openIssues = mapped.issues.filter((i: any) => i.state === 'open').length;
-          mapped.stats.closedIssues = mapped.issues.filter((i: any) => i.state === 'closed').length;
-          mapped.stats.completedIssues = mapped.stats.closedIssues;
-        }
-        return mapped;
-      })()
+  // Use Dolt data when available, fallback to mock data
+  const release = doltData?.bead
+    ? mapDoltBead(doltData.bead, doltData.dependencies || [], doltData.activity || [], releaseId)
     : (error ? { ...mockReleaseData, id: releaseId } : null);
 
   // Show loader while fetching
@@ -553,9 +568,8 @@ export default function ReleaseDetailPage() {
       });
       // Remove from available list immediately
       setAvailableIssues((prev) => prev.filter((i) => i.number !== issueNumber));
-      // Refresh release data and issues
+      // Refresh release data
       refetch();
-      refetchIssues();
     } catch (err) {
       console.error('Failed to add issue to release:', err);
     } finally {
