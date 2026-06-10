@@ -1,5 +1,6 @@
 """Agent Context API — single endpoint for full task context, claim issues, update sections."""
 
+import logging
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from typing import Optional
@@ -10,10 +11,13 @@ from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository
 from ..models.issue import Issue, issue_assignee_table
-from ..models.document import Document, DocumentComment, DocumentReview, SpecSection
+from ..models.document import Document, DocumentComment, DocumentReview, SpecSection, AcceptanceCriterion
 from ..models.linked_pr import LinkedPullRequest
 from ..models.gate import TransitionGate
 from ..models.reference import issue_document_table
+from ..rbac.enforcer import check_permission, get_user_roles
+
+logger = logging.getLogger(__name__)
 
 VALID_SECTION_STATUSES = ["not_started", "in_progress", "implemented", "reviewed"]
 
@@ -85,7 +89,7 @@ async def get_agent_context(
             SpecSection.document_id == doc.id,
         ).order_by(SpecSection.position).all()
 
-        # Get comments for each section
+        # Get comments and ACs for each section
         section_data = []
         for sec in sections:
             comments = db.query(DocumentComment).filter(
@@ -93,6 +97,11 @@ async def get_agent_context(
                 DocumentComment.section_ref == sec.title,
                 DocumentComment.resolved == False,
             ).all()
+
+            # Get acceptance criteria for this section
+            criteria = db.query(AcceptanceCriterion).filter(
+                AcceptanceCriterion.section_id == sec.id,
+            ).order_by(AcceptanceCriterion.position).all()
 
             section_data.append({
                 "id": str(sec.id),
@@ -108,6 +117,13 @@ async def get_agent_context(
                     "resolved": c.resolved,
                     "section_ref": c.section_ref,
                 } for c in comments],
+                "acceptance_criteria": [{
+                    "id": str(ac.id),
+                    "description": ac.description,
+                    "category": ac.category.value if hasattr(ac.category, "value") else str(ac.category),
+                    "status": ac.status.value if hasattr(ac.status, "value") else str(ac.status),
+                    "evidence": ac.evidence,
+                } for ac in criteria],
             })
 
         # Get all unresolved comments on this doc
@@ -214,10 +230,12 @@ async def get_agent_context(
         "related_issues": related,
         "constraints": constraints,
         "agent_instructions": {
-            "planning": "Read the spec sections above. Use `bd create --parent <bead_id> -p <priority>` to decompose into subtasks. Use `bd dep add <child> <parent>` for ordering. Run `bd ready` to find unblocked work.",
-            "working": "Run `bd update <id> --claim` to claim a task. Write code, run tests. Use `bd close <id> --reason='description'` when done.",
+            "planning": "Read the spec sections and their acceptance criteria above. Use `bd create --parent <bead_id> -p <priority>` to decompose into subtasks. Use `bd dep add <child> <parent>` for ordering. Run `bd ready` to find unblocked work.",
+            "working": "Run `bd update <id> --claim` to claim a task. Write code, write tests that verify each acceptance criterion. Use `bd close <id> --reason='description'` when done.",
+            "acceptance": "For each acceptance criterion: write a test or gather evidence, then call POST /agent/update-ac-status with ac_id, status='met', and evidence (PR URL or test file path). All ACs must be met before closing.",
             "blocked": "If stuck, run `bd update <id> --status blocked`. Call POST /beads/report-blocker with the reason.",
             "review": "After implementing, call POST /documents/{doc_id}/request-review to get human feedback.",
+            "close_gate": "Before closing a bead, call GET /agent/pre-close-check. It will block if: spec is stale, parent unlocked, or any AC is not met / missing evidence.",
         },
     }
 
@@ -348,6 +366,147 @@ async def get_work_tree(
     }
 
 
+# ── Spec Transaction Endpoints ──
+# All endpoints validate repository access via get_repository_or_404.
+
+
+def _verify_repo_access(owner: str, repo: str, db: Session, current_user: User) -> Repository:
+    """Verify the user has access to the repository for spec transaction operations."""
+    return get_repository_or_404(owner, repo, db, current_user)
+
+
+@router.post("/snapshot")
+async def take_snapshot(
+    owner: str,
+    repo: str,
+    bead_id: str,
+    agent_name: str = "agent",
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Agent takes a snapshot of the spec before starting work.
+    Records which version of the spec the agent is working against."""
+    _verify_repo_access(owner, repo, db, current_user)
+    from ..services.spec_transactions import spec_tx
+    return spec_tx.snapshot_for_agent(bead_id, agent_name or current_user.username)
+
+
+@router.get("/check-stale")
+async def check_stale(
+    owner: str,
+    repo: str,
+    bead_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Check if the spec has changed since the agent took their snapshot.
+    Returns stale=true if the spec was modified after the agent started working."""
+    _verify_repo_access(owner, repo, db, current_user)
+    from ..services.spec_transactions import spec_tx
+    return spec_tx.check_stale(bead_id)
+
+
+@router.post("/lock-section")
+async def lock_section(
+    owner: str,
+    repo: str,
+    section_bead_id: str,
+    agent_name: str = "agent",
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Lock a specific section for an agent. Other sections remain editable."""
+    _verify_repo_access(owner, repo, db, current_user)
+    from ..services.spec_transactions import spec_tx
+    return spec_tx.lock_section(section_bead_id, agent_name or current_user.username)
+
+
+@router.post("/unlock-section")
+async def unlock_section(
+    owner: str,
+    repo: str,
+    section_bead_id: str,
+    agent_name: str = "agent",
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Unlock a section after agent finishes or abandons work."""
+    _verify_repo_access(owner, repo, db, current_user)
+    from ..services.spec_transactions import spec_tx
+    return spec_tx.unlock_section(section_bead_id, agent_name or current_user.username)
+
+
+@router.get("/pre-close-check")
+async def pre_close_check(
+    owner: str,
+    repo: str,
+    bead_id: str,
+    require_spec_locked: bool = True,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Gate check before closing a bead. Verifies spec isn't stale.
+    Set require_spec_locked=false to skip the parent-locked check."""
+    _verify_repo_access(owner, repo, db, current_user)
+    from ..services.spec_transactions import spec_tx
+    return spec_tx.pre_close_check(bead_id, require_spec_locked=require_spec_locked)
+
+
+@router.get("/section-locks")
+async def get_section_locks(
+    owner: str,
+    repo: str,
+    spec_bead_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Get all section lock statuses for a spec. Shows who's working on what."""
+    _verify_repo_access(owner, repo, db, current_user)
+    from ..services.spec_transactions import spec_tx
+    return spec_tx.get_section_locks(spec_bead_id)
+
+
+@router.post("/reconcile")
+async def reconcile_snapshot(
+    owner: str,
+    repo: str,
+    bead_id: str,
+    agent_name: str = "agent",
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Agent acknowledges spec changes and takes a fresh snapshot.
+    Call this after check-stale returns stale=True and agent has re-read the spec."""
+    _verify_repo_access(owner, repo, db, current_user)
+    from ..services.spec_transactions import spec_tx
+    return spec_tx.reconcile(bead_id, agent_name or current_user.username)
+
+
+@router.post("/force-unlock-section")
+async def force_unlock_section(
+    owner: str,
+    repo: str,
+    section_bead_id: str,
+    reason: str = "",
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Admin/owner force-unlock a section regardless of who holds it.
+    Requires owner or admin role on the repository's workspace."""
+    repository = _verify_repo_access(owner, repo, db, current_user)
+
+    # RBAC: only owner or admin can force-unlock
+    user_roles = get_user_roles(current_user.username, owner)
+    if not any(r in ("owner", "admin") for r in user_roles):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only owners and admins can force-unlock sections",
+        )
+
+    from ..services.spec_transactions import spec_tx
+    return spec_tx.force_unlock_section(section_bead_id, reason=reason)
+
+
 @router.post("/claim-issue")
 async def claim_issue(
     owner: str,
@@ -453,4 +612,93 @@ async def update_section_status(
         "title": section.title,
         "status": section.status,
         "linked_pr_url": section.linked_pr_url,
+    }
+
+
+class UpdateACStatusRequest(BaseModel):
+    ac_id: str = Field(..., description="Acceptance criterion ID (from bead metadata)")
+    status: str = Field(..., description="One of: not_met, met, waived")
+    evidence: Optional[str] = Field(None, description="PR URL, test log, CI link — required for met/waived")
+
+
+@router.post("/update-ac-status")
+async def update_ac_status_on_bead(
+    owner: str,
+    repo: str,
+    bead_id: str,
+    data: UpdateACStatusRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Agent marks an acceptance criterion as met/not_met on a Dolt bead.
+    Evidence is required for 'met'. Only humans can set 'waived'."""
+    _verify_repo_access(owner, repo, db, current_user)
+
+    if data.status not in ("not_met", "met", "waived"):
+        raise HTTPException(status_code=422, detail="Status must be one of: not_met, met, waived")
+
+    if data.status in ("met", "waived") and not data.evidence:
+        raise HTTPException(status_code=422, detail=f"Evidence is required when setting status to '{data.status}'")
+
+    if data.status == "waived" and getattr(current_user, "user_type", "human") == "agent":
+        raise HTTPException(status_code=403, detail="Only humans can waive acceptance criteria")
+
+    from ..services.beads import beads_service, dolt_execute
+    from ..services.spec_transactions import _parse_metadata
+    import json
+
+    bead = beads_service.get_bead(bead_id)
+    if not bead:
+        raise HTTPException(status_code=404, detail="Bead not found")
+
+    metadata = _parse_metadata(bead.get("metadata"))
+    ac_list = metadata.get("acceptance_criteria", [])
+
+    found = False
+    for ac in ac_list:
+        if ac.get("id") == data.ac_id:
+            ac["status"] = data.status
+            ac["evidence"] = data.evidence
+            ac["verified_by"] = current_user.username
+            found = True
+            break
+
+    if not found:
+        raise HTTPException(status_code=404, detail=f"Acceptance criterion {data.ac_id} not found on bead {bead_id}")
+
+    # Write updated ACs back to Dolt
+    dolt_execute(
+        "UPDATE issues SET metadata = JSON_SET(COALESCE(metadata, '{}'), "
+        "'$.acceptance_criteria', CAST(:ac_json AS JSON)) WHERE id = :id",
+        {"ac_json": json.dumps(ac_list), "id": bead_id},
+    )
+
+    # Log the activity
+    from ..services.beads import emit_event
+    emit_event(
+        bead_id, "ac_status_changed", actor=current_user.username,
+        old_value="not_met", new_value=data.status,
+        comment=f"AC '{data.ac_id}' set to {data.status}. Evidence: {data.evidence or 'none'}",
+    )
+
+    # Also update the PostgreSQL AC record if it exists
+    from ..models.document import AcceptanceCriterion as ACModel, ACStatus
+    pg_ac = db.query(ACModel).filter(ACModel.id == data.ac_id).first()
+    if pg_ac:
+        pg_ac.status = data.status
+        pg_ac.evidence = data.evidence
+        pg_ac.verified_by = current_user.id
+        db.commit()
+
+    all_met = all(ac.get("status") in ("met", "waived") for ac in ac_list)
+    if all_met:
+        emit_event(bead_id, "all_ac_met", actor=current_user.username,
+                   comment="All acceptance criteria are now met")
+
+    return {
+        "bead_id": bead_id,
+        "ac_id": data.ac_id,
+        "status": data.status,
+        "evidence": data.evidence,
+        "all_met": all_met,
     }

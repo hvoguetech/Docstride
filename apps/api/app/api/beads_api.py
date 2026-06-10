@@ -9,10 +9,10 @@ import secrets
 from ..core.database import get_db
 from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
-from ..models.document import SpecSection, Document
+from ..models.document import SpecSection, Document, AcceptanceCriterion
 from ..models.issue import Issue
 from ..models.repository import Repository
-from ..services.beads import beads_service
+from ..services.beads import beads_service, dolt_execute
 
 router = APIRouter()
 
@@ -132,7 +132,6 @@ async def list_specs(
     epics = dolt_query("""
         SELECT id, title, description, status, priority, assignee,
                pinned, created_at, updated_at, closed_at,
-               JSON_EXTRACT(metadata, '$.review_status') as review_status,
                JSON_EXTRACT(metadata, '$.locked_by') as locked_by
         FROM issues
         WHERE issue_type = 'epic'
@@ -157,7 +156,6 @@ async def list_specs(
             "priority": epic.get("priority"),
             "assignee": epic.get("assignee"),
             "locked": bool(epic.get("pinned")),
-            "review_status": epic.get("review_status"),
             "locked_by": epic.get("locked_by"),
             "sections_total": total,
             "sections_done": done,
@@ -208,33 +206,6 @@ async def list_releases_from_dolt(
     return {"releases": result, "total": len(result)}
 
 
-@router.get("/reviews")
-async def list_pending_reviews(
-    owner: str, repo: str,
-    current_user: User = Depends(get_current_user_or_api_key),
-):
-    """List beads pending review from Dolt."""
-    from ..services.beads import dolt_query
-
-    pending = dolt_query("""
-        SELECT id, title, description, status, assignee, created_at,
-               JSON_EXTRACT(metadata, '$.review_status') as review_status,
-               JSON_EXTRACT(metadata, '$.reviewers') as reviewers
-        FROM issues
-        WHERE JSON_EXTRACT(metadata, '$.review_status') = 'pending'
-        ORDER BY created_at DESC
-    """)
-
-    return {"reviews": [{
-        "id": r.get("id"),
-        "title": r.get("title"),
-        "review_status": r.get("review_status"),
-        "reviewers": r.get("reviewers"),
-        "assignee": r.get("assignee"),
-        "created_at": str(r.get("created_at", "")),
-    } for r in pending], "total": len(pending)}
-
-
 # Sync spec sections to Beads
 @router.post("/sync-sections")
 async def sync_sections_to_beads(
@@ -261,12 +232,39 @@ async def sync_sections_to_beads(
     for section in sections:
         section_ref = str(section.id)
 
+        # Load acceptance criteria for this section
+        criteria = (
+            db.query(AcceptanceCriterion)
+            .filter(AcceptanceCriterion.section_id == section.id)
+            .order_by(AcceptanceCriterion.position)
+            .all()
+        )
+        ac_payload = [
+            {
+                "id": str(ac.id),
+                "description": ac.description,
+                "category": ac.category.value if hasattr(ac.category, "value") else str(ac.category),
+                "status": "not_met",
+            }
+            for ac in criteria
+        ]
+
         # Check if already mapped via external_ref in Dolt
         existing = beads_service.find_by_external_ref(section_ref)
         if existing:
             bead_id = existing.get("id")
+
+            # Update ACs on existing bead (they may have been added after initial sync)
+            if ac_payload:
+                import json
+                dolt_execute(
+                    "UPDATE issues SET metadata = JSON_SET(COALESCE(metadata, '{}'), "
+                    "'$.acceptance_criteria', CAST(:ac_json AS JSON)) WHERE id = :id",
+                    {"ac_json": json.dumps(ac_payload), "id": bead_id},
+                )
+
             results.append(
-                {"section": section.title, "bead_id": bead_id, "status": "already_synced"}
+                {"section": section.title, "bead_id": bead_id, "status": "already_synced", "ac_count": len(ac_payload)}
             )
             prev_bead_id = bead_id
             continue
@@ -287,8 +285,17 @@ async def sync_sections_to_beads(
             if prev_bead_id and bead_id:
                 beads_service.add_dependency(bead_id, prev_bead_id)
 
+            # Write ACs into bead metadata
+            if ac_payload and bead_id:
+                import json
+                dolt_execute(
+                    "UPDATE issues SET metadata = JSON_SET(COALESCE(metadata, '{}'), "
+                    "'$.acceptance_criteria', CAST(:ac_json AS JSON)) WHERE id = :id",
+                    {"ac_json": json.dumps(ac_payload), "id": bead_id},
+                )
+
             results.append(
-                {"section": section.title, "bead_id": bead_id, "status": "created"}
+                {"section": section.title, "bead_id": bead_id, "status": "created", "ac_count": len(ac_payload)}
             )
             prev_bead_id = bead_id
         else:
@@ -301,7 +308,69 @@ async def sync_sections_to_beads(
                 }
             )
 
-    return {"synced": len([r for r in results if r["status"] != "failed"]), "beads": results}
+    synced_count = len([r for r in results if r["status"] != "failed"])
+
+    # ── Dispatch webhook to notify agents of new work ──
+    dispatch_result = None
+    if synced_count > 0:
+        from ..models.workspace import Workspace
+        workspace = db.query(Workspace).first()
+        webhook_url = None
+        webhook_secret = None
+        if workspace:
+            webhook_url = getattr(workspace, "agent_webhook_url", None)
+            webhook_secret = getattr(workspace, "agent_webhook_secret", None)
+
+        if webhook_url:
+            from ..services.agent_dispatch import dispatch_batch
+            assignments = [
+                {
+                    "bead_id": r["bead_id"],
+                    "section_title": r["section"],
+                    "acceptance_criteria": [
+                        ac for ac in (
+                            # Re-read ACs for this section from the results
+                            []  # filled below
+                        )
+                    ],
+                }
+                for r in results
+                if r["status"] in ("created", "already_synced") and r.get("bead_id")
+            ]
+
+            # Attach ACs to each assignment
+            for assignment in assignments:
+                bead = beads_service.get_bead(assignment["bead_id"])
+                if bead:
+                    import json as json_mod
+                    meta = bead.get("metadata", {})
+                    if isinstance(meta, str):
+                        try:
+                            meta = json_mod.loads(meta)
+                        except (json_mod.JSONDecodeError, ValueError):
+                            meta = {}
+                    assignment["acceptance_criteria"] = meta.get("acceptance_criteria", [])
+
+            context_base_url = f"/api/repos/{owner}/{repo}"
+            repo_obj = db.query(Repository).join(
+                User, Repository.owner_id == User.id
+            ).filter(User.username == owner, Repository.name == repo).first()
+            repo_clone_url = ""
+            if repo_obj and repo_obj.github_url:
+                repo_clone_url = repo_obj.github_url
+
+            dispatch_result = await dispatch_batch(
+                webhook_url=webhook_url,
+                beads=assignments,
+                context_base_url=context_base_url,
+                repo_clone_url=repo_clone_url,
+                webhook_secret=webhook_secret,
+            )
+
+    response = {"synced": synced_count, "beads": results}
+    if dispatch_result:
+        response["agent_dispatch"] = dispatch_result
+    return response
 
 
 # Get agent work queue (from Beads Dolt ready_issues view)
@@ -605,9 +674,22 @@ async def update_bead(
     if not updates:
         raise HTTPException(400, "No updates provided")
 
+    # Get old values for event logging
+    old_bead = beads_service.get_bead(bead_id)
+    old_status = old_bead.get("status") if old_bead else None
+
     success = beads_service.update_bead(bead_id, **updates)
     if not success:
         raise HTTPException(500, "Failed to update bead")
+
+    # Log events for each change
+    from ..services.beads import emit_event
+    if status:
+        emit_event(bead_id, "status_changed", actor=current_user.username,
+                   old_value=old_status, new_value=status)
+    if assignee:
+        emit_event(bead_id, "assigned", actor=current_user.username,
+                   new_value=assignee, comment=f"Assigned to {assignee}")
 
     return {"status": "updated", "bead_id": bead_id, "updates": updates}
 
@@ -623,14 +705,17 @@ async def close_bead(
 ):
     """Close a bead with a reason. Also updates linked spec section if exists."""
     # Close in Dolt
-    from ..services.beads import dolt_execute
+    from ..services.beads import dolt_execute, emit_event
     success = dolt_execute(
-        f"UPDATE issues SET status = 'closed', close_reason = :reason, closed_at = NOW() WHERE id = :id",
+        "UPDATE issues SET status = 'closed', close_reason = :reason, closed_at = NOW() WHERE id = :id",
         {"reason": reason, "id": bead_id}
     )
 
     if not success:
         raise HTTPException(500, "Failed to close bead")
+
+    emit_event(bead_id, "closed", actor=current_user.username,
+               old_value="open", new_value="closed", comment=reason)
 
     # Sync to our spec section if linked
     bead = beads_service.get_bead(bead_id)

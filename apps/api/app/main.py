@@ -23,10 +23,23 @@ app = FastAPI(
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
-# CORS middleware
+# CORS middleware — allow configured origins + Railway domains
+import os
+cors_origins = [
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+]
+for origin in settings.BACKEND_CORS_ORIGINS:
+    origin_str = str(origin).rstrip("/")
+    if origin_str not in cors_origins:
+        cors_origins.append(origin_str)
+railway_domain = os.environ.get("RAILWAY_PUBLIC_DOMAIN")
+if railway_domain:
+    cors_origins.append(f"https://{railway_domain}")
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_origins=cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -69,12 +82,14 @@ from .api.gates import router as gates_router
 from .api.agent import router as agent_router
 from .api.members import router as members_router
 from .api.beads_api import router as beads_router
+from .api.reviews import router as reviews_router
 
 # API routes
 app.include_router(auth_router, prefix=f"{settings.API_V1_STR}/auth", tags=["auth"])
 app.include_router(repositories_router, prefix=f"{settings.API_V1_STR}/repos", tags=["repositories"])
 app.include_router(workspaces_router, prefix=f"{settings.API_V1_STR}/workspaces", tags=["workspaces"])
 app.include_router(notifications_router, prefix=f"{settings.API_V1_STR}/notifications", tags=["notifications"])
+app.include_router(reviews_router, prefix=f"{settings.API_V1_STR}/reviews", tags=["reviews"])
 app.include_router(members_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/members", tags=["members"])
 app.include_router(workspace_scoped_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}", tags=["workspace"])
 

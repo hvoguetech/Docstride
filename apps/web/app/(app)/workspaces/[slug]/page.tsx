@@ -140,7 +140,7 @@ export default function WorkspaceDashboardPage() {
           </CardHeader>
           <CardContent className="space-y-3">
             {mockReleases.map((release) => (
-              <div key={release.id} className="p-3 border rounded-lg hover:bg-muted/30 transition-colors">
+              <Link key={release.id} href={`/alice/demo-project/releases`} className="block p-3 border rounded-lg hover:bg-muted/50 transition-colors cursor-pointer">
                 <div className="flex items-center justify-between mb-2">
                   <div className="flex items-center gap-2">
                     <span className="font-semibold">{release.name}</span>
@@ -154,12 +154,12 @@ export default function WorkspaceDashboardPage() {
                 <div className="flex items-center justify-between text-xs text-muted-foreground">
                   <span>{release.progress}% complete</span>
                   <div className="flex items-center gap-1">
-                    {release.repos.map((r) => (
+                    {release.repos.map((r: string) => (
                       <Badge key={r} variant="outline" className="text-[10px] px-1.5 py-0">{r}</Badge>
                     ))}
                   </div>
                 </div>
-              </div>
+              </Link>
             ))}
           </CardContent>
         </Card>

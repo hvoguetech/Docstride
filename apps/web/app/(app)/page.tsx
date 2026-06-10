@@ -108,14 +108,14 @@ export default function DashboardPage() {
               </CardHeader>
               <CardContent className="space-y-3">
                 {data.releases.length > 0 ? data.releases.slice(0, 5).map((rel) => (
-                  <div key={rel.id} className="p-3 border rounded-lg">
+                  <Link key={rel.id} href={`/alice/demo-project/releases/${rel.id}`} className="block p-3 border rounded-lg hover:bg-muted/50 transition-colors cursor-pointer">
                     <div className="flex items-center justify-between mb-1">
                       <span className="font-medium text-sm">{rel.title}</span>
                       <Badge variant={rel.status === 'closed' ? 'secondary' : 'default'} className="text-xs">{rel.status}</Badge>
                     </div>
                     {rel.due_at && <p className="text-xs text-muted-foreground">Due: {rel.due_at}</p>}
                     <p className="text-xs text-muted-foreground">{rel.tasks_done}/{rel.tasks_total} tasks · {rel.progress}%</p>
-                  </div>
+                  </Link>
                 )) : (
                   <p className="text-sm text-muted-foreground py-4 text-center">No releases yet.</p>
                 )}

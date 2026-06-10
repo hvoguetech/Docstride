@@ -465,4 +465,34 @@ export const projectsApi = {
     }),
 };
 
+// Reviews API (cross-repo reviewer inbox)
+export interface ReviewInboxItem {
+  id: string;
+  document_id: string;
+  document_title: string;
+  owner: string;
+  repo: string;
+  requested_by: string | null;
+  requested_at: string;
+  status: 'pending' | 'approved' | 'changes_requested';
+  doc_review_status: string | null;
+  revision_number: number | null;
+  open_comments: number;
+}
+
+export interface ReviewInboxResponse {
+  reviews: ReviewInboxItem[];
+  total: number;
+  pending: number;
+}
+
+export const reviewsApi = {
+  listMine: (status?: 'pending' | 'approved' | 'changes_requested') => {
+    const qs = status ? `?status=${status}` : '';
+    return makeRequest<ReviewInboxResponse>(`/reviews${qs}`, {
+      token: getAuthToken()!,
+    });
+  },
+};
+
 export { ApiError };

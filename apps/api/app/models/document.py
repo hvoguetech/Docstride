@@ -311,6 +311,12 @@ class DocumentReview(Base):
         nullable=False,
         index=True,
     )
+    requested_by_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id"),
+        nullable=True,  # nullable for rows created before this column existed
+        index=True,
+    )
     status = Column(
         Enum(ReviewStatus),
         default=ReviewStatus.PENDING,
@@ -332,7 +338,8 @@ class DocumentReview(Base):
 
     # Relationships
     document = relationship("Document", backref="reviews")
-    reviewer = relationship("User", backref="document_reviews")
+    reviewer = relationship("User", backref="document_reviews", foreign_keys=[reviewer_id])
+    requested_by = relationship("User", foreign_keys=[requested_by_id])
 
     def __repr__(self) -> str:
         return f"<DocumentReview(id={self.id}, document_id={self.document_id}, status={self.status})>"
@@ -384,6 +391,19 @@ class DocumentComment(Base):
 
     def __repr__(self) -> str:
         return f"<DocumentComment(id={self.id}, document_id={self.document_id})>"
+
+
+class ACCategory(str, enum.Enum):
+    functional = "functional"
+    performance = "performance"
+    security = "security"
+    ux = "ux"
+
+
+class ACStatus(str, enum.Enum):
+    not_met = "not_met"
+    met = "met"
+    waived = "waived"
 
 
 class SpecSection(Base):
@@ -447,9 +467,51 @@ class SpecSection(Base):
     # Relationships
     document = relationship("Document", backref="sections")
     linked_issue = relationship("Issue", backref="spec_sections")
+    acceptance_criteria = relationship(
+        "AcceptanceCriterion",
+        backref="section",
+        cascade="all, delete-orphan",
+        order_by="AcceptanceCriterion.position",
+    )
 
     def __repr__(self) -> str:
         return f"<SpecSection(id={self.id}, title={self.title}, status={self.status})>"
+
+
+class AcceptanceCriterion(Base):
+    """A verifiable acceptance criterion attached to a spec section."""
+
+    __tablename__ = "acceptance_criteria"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    section_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("spec_sections.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    description = Column(Text, nullable=False)
+    category = Column(
+        Enum(ACCategory, name="ac_category", create_type=True),
+        default=ACCategory.functional,
+        nullable=False,
+    )
+    status = Column(
+        Enum(ACStatus, name="ac_status", create_type=True),
+        default=ACStatus.not_met,
+        nullable=False,
+    )
+    verified_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    evidence = Column(Text, nullable=True)  # PR URL, test log, CI link — required for met/waived
+    position = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    # Relationships
+    verifier = relationship("User", backref="verified_criteria")
+
+    def __repr__(self) -> str:
+        return f"<AcceptanceCriterion(id={self.id}, status={self.status})>"
 
 
 # Note: current_revision_id FK is already defined in Document class.

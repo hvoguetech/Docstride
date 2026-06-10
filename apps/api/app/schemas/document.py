@@ -255,6 +255,53 @@ class SpecSectionResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     feedback: List[dict] = []  # populated from document_comments matching this section
+    acceptance_criteria: List["AcceptanceCriterionResponse"] = []
+
+    class Config:
+        from_attributes = True
+
+
+# ── Acceptance Criteria schemas ──────────────────────────────────────
+
+
+class AcceptanceCriterionCreate(BaseModel):
+    """Schema for creating an acceptance criterion."""
+    description: str = Field(..., min_length=1)
+    category: str = "functional"  # functional, performance, security, ux
+    position: int = 0
+
+
+class AcceptanceCriterionUpdate(BaseModel):
+    """Schema for updating an acceptance criterion."""
+    description: Optional[str] = None
+    category: Optional[str] = None
+    position: Optional[int] = None
+
+
+class AcceptanceCriterionSetStatus(BaseModel):
+    """Schema for setting AC status with required evidence for met/waived."""
+    status: str = Field(..., description="One of: not_met, met, waived")
+    evidence: Optional[str] = Field(None, description="PR URL, test log, CI link — required for met/waived")
+
+    @model_validator(mode="after")
+    def evidence_required_for_met(self):
+        if self.status in ("met", "waived") and not self.evidence:
+            raise ValueError(f"Evidence is required when setting status to '{self.status}'")
+        return self
+
+
+class AcceptanceCriterionResponse(BaseModel):
+    """Schema for acceptance criterion response."""
+    id: uuid.UUID
+    section_id: uuid.UUID
+    description: str
+    category: str
+    status: str
+    verified_by: Optional[uuid.UUID] = None
+    evidence: Optional[str] = None
+    position: int
+    created_at: datetime
+    updated_at: datetime
 
     class Config:
         from_attributes = True

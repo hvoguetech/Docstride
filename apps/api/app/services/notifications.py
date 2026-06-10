@@ -71,6 +71,11 @@ async def notify_assignment(event_type: str, event_data: dict):
             release = event_data.get("release", {})
             message = f"*{actor}* shipped release: {release.get('name', 'Untitled')}"
 
+        elif event_type == "work_dispatched":
+            count = event_data.get("bead_count", 0)
+            doc_title = event_data.get("document_title", "Untitled")
+            message = f"*{actor}* dispatched {count} tasks to agents from spec: {doc_title}"
+
         else:
             message = f"Notification: {event_type}"
 

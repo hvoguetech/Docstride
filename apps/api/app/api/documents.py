@@ -9,7 +9,7 @@ from ..core.database import get_db
 from ..middleware.auth import get_current_user
 from ..models.user import User
 from ..models.repository import Repository
-from ..models.document import Document, DocumentRevision, DocumentLockLog, Folder, DocumentReview, DocumentComment, SpecSection
+from ..models.document import Document, DocumentRevision, DocumentLockLog, Folder, DocumentReview, DocumentComment, SpecSection, AcceptanceCriterion, ACStatus
 from ..schemas.document import (
     DocumentCreate,
     DocumentUpdate,
@@ -28,6 +28,10 @@ from ..schemas.document import (
     RequestReviewInput,
     SpecSectionCreate,
     SpecSectionUpdate,
+    AcceptanceCriterionCreate,
+    AcceptanceCriterionUpdate,
+    AcceptanceCriterionSetStatus,
+    AcceptanceCriterionResponse,
 )
 from ..models.issue import Issue
 from ..models.reference import issue_document_table
@@ -635,6 +639,7 @@ async def request_review(
                 document_id=document.id,
                 issue_id=data.issue_id,
                 reviewer_id=user.id,
+                requested_by_id=current_user.id,
                 status="pending",
                 revision_number=current_revision_number,
             )
@@ -934,6 +939,11 @@ async def list_sections(
             DocumentComment.section_ref == sec.title,
             DocumentComment.resolved == False,
         ).all()
+
+        criteria = db.query(AcceptanceCriterion).filter(
+            AcceptanceCriterion.section_id == sec.id,
+        ).order_by(AcceptanceCriterion.position).all()
+
         result.append({
             "id": str(sec.id),
             "title": sec.title,
@@ -946,6 +956,17 @@ async def list_sections(
             "feedback": [
                 {"from": c.author.username, "comment": c.body, "resolved": c.resolved}
                 for c in comments
+            ],
+            "acceptance_criteria": [
+                {
+                    "id": str(ac.id),
+                    "description": ac.description,
+                    "category": ac.category.value if hasattr(ac.category, "value") else str(ac.category),
+                    "status": ac.status.value if hasattr(ac.status, "value") else str(ac.status),
+                    "evidence": ac.evidence,
+                    "position": ac.position,
+                }
+                for ac in criteria
             ],
             "created_at": str(sec.created_at),
             "updated_at": str(sec.updated_at),
@@ -1125,3 +1146,162 @@ async def generate_issues_from_spec(
 
     db.commit()
     return {"created": len(created), "issues": created}
+
+
+# ── Acceptance Criteria CRUD ─────────────────────────────────────────────
+
+
+def _get_section_or_404(doc_id: str, section_id: str, db: Session) -> SpecSection:
+    """Get a spec section and verify it belongs to the document."""
+    section = db.query(SpecSection).filter(
+        SpecSection.id == section_id,
+        SpecSection.document_id == doc_id,
+    ).first()
+    if not section:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Section not found")
+    return section
+
+
+@router.get("/{doc_id}/sections/{section_id}/acceptance-criteria", response_model=list[AcceptanceCriterionResponse])
+async def list_acceptance_criteria(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    section_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List all acceptance criteria for a spec section."""
+    get_repository_or_404(owner, repo, db, current_user)
+    _get_section_or_404(doc_id, section_id, db)
+
+    criteria = db.query(AcceptanceCriterion).filter(
+        AcceptanceCriterion.section_id == section_id,
+    ).order_by(AcceptanceCriterion.position).all()
+
+    return [AcceptanceCriterionResponse.model_validate(ac) for ac in criteria]
+
+
+@router.post("/{doc_id}/sections/{section_id}/acceptance-criteria", response_model=AcceptanceCriterionResponse, status_code=status.HTTP_201_CREATED)
+async def create_acceptance_criterion(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    section_id: str,
+    data: AcceptanceCriterionCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Add an acceptance criterion to a spec section."""
+    get_repository_or_404(owner, repo, db, current_user)
+    _get_section_or_404(doc_id, section_id, db)
+
+    valid_categories = ("functional", "performance", "security", "ux")
+    if data.category not in valid_categories:
+        raise HTTPException(status_code=422, detail=f"Invalid category. Must be one of: {valid_categories}")
+
+    ac = AcceptanceCriterion(
+        section_id=section_id,
+        description=data.description,
+        category=data.category,
+        position=data.position,
+    )
+    db.add(ac)
+    db.commit()
+    db.refresh(ac)
+    return AcceptanceCriterionResponse.model_validate(ac)
+
+
+@router.patch("/{doc_id}/sections/{section_id}/acceptance-criteria/{ac_id}", response_model=AcceptanceCriterionResponse)
+async def update_acceptance_criterion(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    section_id: str,
+    ac_id: str,
+    data: AcceptanceCriterionUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Update an acceptance criterion's description, category, or position."""
+    get_repository_or_404(owner, repo, db, current_user)
+    _get_section_or_404(doc_id, section_id, db)
+
+    ac = db.query(AcceptanceCriterion).filter(
+        AcceptanceCriterion.id == ac_id,
+        AcceptanceCriterion.section_id == section_id,
+    ).first()
+    if not ac:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Acceptance criterion not found")
+
+    update_dict = data.model_dump(exclude_unset=True)
+    for key, value in update_dict.items():
+        setattr(ac, key, value)
+
+    db.commit()
+    db.refresh(ac)
+    return AcceptanceCriterionResponse.model_validate(ac)
+
+
+@router.post("/{doc_id}/sections/{section_id}/acceptance-criteria/{ac_id}/status", response_model=AcceptanceCriterionResponse)
+async def set_acceptance_criterion_status(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    section_id: str,
+    ac_id: str,
+    data: AcceptanceCriterionSetStatus,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Set AC status. Evidence is required for 'met' and 'waived'.
+    Only humans can set 'waived' status."""
+    get_repository_or_404(owner, repo, db, current_user)
+    _get_section_or_404(doc_id, section_id, db)
+
+    ac = db.query(AcceptanceCriterion).filter(
+        AcceptanceCriterion.id == ac_id,
+        AcceptanceCriterion.section_id == section_id,
+    ).first()
+    if not ac:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Acceptance criterion not found")
+
+    valid_statuses = ("not_met", "met", "waived")
+    if data.status not in valid_statuses:
+        raise HTTPException(status_code=422, detail=f"Invalid status. Must be one of: {valid_statuses}")
+
+    # Waived requires a human (non-agent user)
+    if data.status == "waived" and current_user.user_type == "agent":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only humans can waive acceptance criteria")
+
+    ac.status = data.status
+    ac.evidence = data.evidence
+    ac.verified_by = current_user.id
+    db.commit()
+    db.refresh(ac)
+    return AcceptanceCriterionResponse.model_validate(ac)
+
+
+@router.delete("/{doc_id}/sections/{section_id}/acceptance-criteria/{ac_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_acceptance_criterion(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    section_id: str,
+    ac_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Delete an acceptance criterion."""
+    get_repository_or_404(owner, repo, db, current_user)
+    _get_section_or_404(doc_id, section_id, db)
+
+    ac = db.query(AcceptanceCriterion).filter(
+        AcceptanceCriterion.id == ac_id,
+        AcceptanceCriterion.section_id == section_id,
+    ).first()
+    if not ac:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Acceptance criterion not found")
+
+    db.delete(ac)
+    db.commit()

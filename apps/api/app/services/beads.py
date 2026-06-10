@@ -98,6 +98,69 @@ def dolt_execute(sql: str, params: dict = None) -> bool:
         return False
 
 
+def dolt_execute_rowcount(sql: str, params: dict = None) -> int:
+    """Execute a write query and return the number of affected rows.
+    In CLI fallback mode, returns -1 to signal that rowcount is unreliable
+    (caller must verify the result independently)."""
+    engine = get_dolt_engine()
+    if engine:
+        with engine.connect() as conn:
+            result = conn.execute(text(sql), params or {})
+            conn.commit()
+            return result.rowcount
+
+    # Fallback: CLI — return -1 to signal unreliable rowcount.
+    # Caller is responsible for verifying the outcome (e.g. re-reading the row).
+    try:
+        full_sql = sql
+        if params:
+            for k, v in params.items():
+                full_sql = full_sql.replace(f":{k}", f"'{v}'")
+        result = subprocess.run(
+            ["dolt", "sql", "-q", full_sql],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            cwd=BEADS_DIR,
+        )
+        return -1 if result.returncode == 0 else 0
+    except Exception:
+        return 0
+
+
+def emit_event(
+    issue_id: str,
+    event_type: str,
+    actor: str = "platform",
+    old_value: str = None,
+    new_value: str = None,
+    comment: str = None,
+) -> bool:
+    """Write an event to the Dolt events table for activity tracking."""
+    params = {
+        "issue_id": issue_id,
+        "event_type": event_type,
+        "actor": actor,
+    }
+    cols = "issue_id, event_type, actor, created_at"
+    vals = ":issue_id, :event_type, :actor, NOW()"
+
+    if old_value is not None:
+        cols += ", old_value"
+        vals += ", :old_value"
+        params["old_value"] = old_value
+    if new_value is not None:
+        cols += ", new_value"
+        vals += ", :new_value"
+        params["new_value"] = new_value
+    if comment is not None:
+        cols += ", comment"
+        vals += ", :comment"
+        params["comment"] = comment
+
+    return dolt_execute(f"INSERT INTO events ({cols}) VALUES ({vals})", params)
+
+
 class BeadsService:
     """Beads operations via direct Dolt SQL queries."""
 

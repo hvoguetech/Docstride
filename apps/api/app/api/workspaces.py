@@ -205,6 +205,82 @@ async def test_slack(
     return {"status": "sent"}
 
 
+# ── Agent Webhook Settings ──────────────────────────────────────────
+
+
+@router.get("/{slug}/agent-webhook")
+async def get_agent_webhook_settings(
+    slug: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Get the agent webhook configuration for this workspace."""
+    workspace = db.query(Workspace).filter(Workspace.slug == slug).first()
+    if not workspace:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found")
+    if workspace.owner_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+    return {
+        "webhook_url": workspace.agent_webhook_url,
+        "has_secret": bool(workspace.agent_webhook_secret),
+    }
+
+
+@router.patch("/{slug}/agent-webhook")
+async def update_agent_webhook_settings(
+    slug: str,
+    webhook_url: str = None,
+    webhook_secret: str = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Configure the agent webhook URL and optional secret for HMAC signing."""
+    workspace = db.query(Workspace).filter(Workspace.slug == slug).first()
+    if not workspace:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found")
+    if workspace.owner_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+    if webhook_url is not None:
+        workspace.agent_webhook_url = webhook_url
+    if webhook_secret is not None:
+        workspace.agent_webhook_secret = webhook_secret
+
+    db.commit()
+    return {
+        "webhook_url": workspace.agent_webhook_url,
+        "has_secret": bool(workspace.agent_webhook_secret),
+    }
+
+
+@router.post("/{slug}/agent-webhook/test")
+async def test_agent_webhook(
+    slug: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Send a test payload to the configured agent webhook."""
+    workspace = db.query(Workspace).filter(Workspace.slug == slug).first()
+    if not workspace:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found")
+    if workspace.owner_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    if not workspace.agent_webhook_url:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No agent webhook URL configured")
+
+    from ..services.agent_dispatch import dispatch_to_agent
+    result = await dispatch_to_agent(
+        webhook_url=workspace.agent_webhook_url,
+        bead_id="test-bead-001",
+        section_title="Test Section — Webhook Connectivity Check",
+        context_url="/api/repos/test/test/agent/context?issue_number=0",
+        acceptance_criteria=[{"id": "test-ac", "description": "Verify webhook connectivity", "status": "not_met"}],
+        webhook_secret=workspace.agent_webhook_secret,
+    )
+    return result
+
+
 @router.delete("/{slug}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_workspace(
     slug: str,
