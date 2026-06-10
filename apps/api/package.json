@@ -1,0 +1,11 @@
+{
+  "name": "api-wrapper",
+  "version": "1.0.0",
+  "scripts": {
+    "start": "python -m uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-4000}",
+    "install-deps": "pip install -r requirements.txt"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

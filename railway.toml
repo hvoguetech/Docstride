@@ -1,0 +1,15 @@
+[[services]]
+name = "api"
+rootDir = "apps/api"
+builder = "dockerfile"
+dockerfilePath = "Dockerfile"
+
+[[services]]
+name = "web"
+rootDir = "apps/web"
+builder = "railpack"
+
+[[services]]
+name = "postgres"
+builder = "database"
+type = "postgres"
