@@ -13,6 +13,8 @@ from ..models.user import User
 from ..models.repository import Repository
 from ..models.release import Release, ReleaseState
 from ..models.issue import Issue, IssueState
+from ..models.reference import release_document_table
+from ..models.document import Document
 from ..schemas.release import (
     ReleaseCreate,
     ReleaseUpdate,
@@ -72,7 +74,7 @@ async def list_releases(
         .filter(Issue.release_id == release.id)\
         .group_by(Issue.state).all()
 
-        counts_dict = {str(state): count for state, count in issue_counts}
+        counts_dict = {(state.value if hasattr(state, "value") else str(state)): count for state, count in issue_counts}
         open_count = counts_dict.get('open', 0)
         closed_count = counts_dict.get('closed', 0)
         total_count = open_count + closed_count
@@ -154,7 +156,7 @@ async def get_release(
     .filter(Issue.release_id == release.id)\
     .group_by(Issue.state).all()
 
-    counts_dict = {str(state): count for state, count in issue_counts}
+    counts_dict = {(state.value if hasattr(state, "value") else str(state)): count for state, count in issue_counts}
     open_count = counts_dict.get('open', 0)
     closed_count = counts_dict.get('closed', 0)
     total_count = open_count + closed_count
@@ -327,3 +329,55 @@ async def get_release_issues(
     # Return using existing issue schema
     from ..schemas.issue import IssueResponse
     return [IssueResponse.from_orm(issue) for issue in issues]
+
+
+@router.post("/{release_id}/documents/{document_id}", status_code=status.HTTP_201_CREATED)
+async def link_document_to_release(
+    owner: str,
+    repo: str,
+    release_id: str,
+    document_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Link a document to a release."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    rel = db.query(Release).filter(Release.id == release_id, Release.repository_id == repository.id).first()
+    if not rel:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Release not found")
+    doc = db.query(Document).filter(Document.id == document_id).first()
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    existing = db.execute(
+        release_document_table.select().where(
+            release_document_table.c.release_id == rel.id,
+            release_document_table.c.document_id == doc.id,
+        )
+    ).first()
+    if not existing:
+        db.execute(release_document_table.insert().values(release_id=rel.id, document_id=doc.id))
+        db.commit()
+    return {"status": "linked", "release_id": str(rel.id), "document_id": str(doc.id)}
+
+
+@router.delete("/{release_id}/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def unlink_document_from_release(
+    owner: str,
+    repo: str,
+    release_id: str,
+    document_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Unlink a document from a release."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    rel = db.query(Release).filter(Release.id == release_id, Release.repository_id == repository.id).first()
+    if not rel:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Release not found")
+    db.execute(
+        release_document_table.delete().where(
+            release_document_table.c.release_id == rel.id,
+            release_document_table.c.document_id == document_id,
+        )
+    )
+    db.commit()

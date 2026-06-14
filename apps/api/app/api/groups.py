@@ -58,7 +58,7 @@ def update_descendant_paths(group: Group, db: Session):
     """Update paths for all descendants when a group is moved."""
     # Get all descendants
     descendants = db.query(Group).filter(
-        (Group.id == group_obj.id)
+        (Group.id == group.id)
     ).all()
 
     for descendant in descendants:

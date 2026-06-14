@@ -268,25 +268,26 @@ class BeadsService:
 
     def get_activity_log(self, bead_id: str = None, limit: int = 50) -> list:
         """Get activity log from events table."""
+        lim = int(limit)
         if bead_id:
             return dolt_query(
-                """
+                f"""
                 SELECT e.*, i.title as issue_title
                 FROM events e
                 JOIN issues i ON e.issue_id = i.id
                 WHERE e.issue_id = :id
-                ORDER BY e.created_at DESC LIMIT :limit
+                ORDER BY e.created_at DESC LIMIT {lim}
                 """,
-                {"id": bead_id, "limit": str(limit)},
+                {"id": bead_id},
             )
         return dolt_query(
-            """
+            f"""
             SELECT e.*, i.title as issue_title
             FROM events e
             JOIN issues i ON e.issue_id = i.id
-            ORDER BY e.created_at DESC LIMIT :limit
+            ORDER BY e.created_at DESC LIMIT {lim}
             """,
-            {"limit": str(limit)},
+            {},
         )
 
     def get_dependencies(self, bead_id: str) -> list:

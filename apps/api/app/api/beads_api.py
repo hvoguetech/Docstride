@@ -958,6 +958,7 @@ async def decompose_bead(
         raise HTTPException(404, f"Bead {bead_id} not found")
 
     created = []
+    errors = []
     prev_id = None
 
     for i, task in enumerate(data.subtasks):
@@ -974,9 +975,16 @@ async def decompose_bead(
                 beads_service.add_dependency(child_id, prev_id)
             created.append({"bead_id": child_id, "title": task.get("title")})
             prev_id = child_id
+        else:
+            errors.append(result.get("error", "unknown"))
+
+    # Surface failure instead of silently returning 200 with 0 subtasks
+    if data.subtasks and not created:
+        raise HTTPException(500, f"Failed to create subtasks: {errors[:3]}")
 
     return {
         "parent_bead_id": bead_id,
         "subtasks_created": len(created),
         "subtasks": created,
+        "errors": errors,
     }

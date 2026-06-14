@@ -280,6 +280,44 @@ async def list_labels(
     return [LabelResponse.from_orm(label) for label in labels]
 
 
+@router.patch("/labels/{label_id}", response_model=LabelResponse)
+async def update_label(
+    owner: str,
+    repo: str,
+    label_id: str,
+    label_data: LabelCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Update a label's name/description/color."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    label = db.query(Label).filter(Label.id == label_id, Label.repository_id == repository.id).first()
+    if not label:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Label not found")
+    for field, value in label_data.dict(exclude_unset=True).items():
+        setattr(label, field, value)
+    db.commit()
+    db.refresh(label)
+    return LabelResponse.from_orm(label)
+
+
+@router.delete("/labels/{label_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_label(
+    owner: str,
+    repo: str,
+    label_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Delete a label."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    label = db.query(Label).filter(Label.id == label_id, Label.repository_id == repository.id).first()
+    if not label:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Label not found")
+    db.delete(label)
+    db.commit()
+
+
 # ── Milestones endpoints (must be before /{number}) ──
 
 @router.post("/milestones", response_model=MilestoneResponse, status_code=status.HTTP_201_CREATED)
@@ -314,6 +352,42 @@ async def list_milestones(
         query = query.filter(Milestone.state == state)
     milestones = query.order_by(Milestone.created_at.desc()).all()
     return [MilestoneResponse.from_orm(milestone) for milestone in milestones]
+
+
+def _get_milestone_or_404(owner, repo, milestone_id, db, current_user):
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    m = db.query(Milestone).filter(Milestone.id == milestone_id, Milestone.repository_id == repository.id).first()
+    if not m:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Milestone not found")
+    return m
+
+
+@router.get("/milestones/{milestone_id}", response_model=MilestoneResponse)
+async def get_milestone(owner: str, repo: str, milestone_id: str,
+                        db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Get a single milestone."""
+    return MilestoneResponse.from_orm(_get_milestone_or_404(owner, repo, milestone_id, db, current_user))
+
+
+@router.patch("/milestones/{milestone_id}", response_model=MilestoneResponse)
+async def update_milestone(owner: str, repo: str, milestone_id: str, data: MilestoneUpdate,
+                           db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Update a milestone (title/description/state/due_date)."""
+    m = _get_milestone_or_404(owner, repo, milestone_id, db, current_user)
+    for field, value in data.dict(exclude_unset=True).items():
+        setattr(m, field, value)
+    db.commit()
+    db.refresh(m)
+    return MilestoneResponse.from_orm(m)
+
+
+@router.delete("/milestones/{milestone_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_milestone(owner: str, repo: str, milestone_id: str,
+                           db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Delete a milestone (issues keep existing; milestone_id is set null via FK)."""
+    m = _get_milestone_or_404(owner, repo, milestone_id, db, current_user)
+    db.delete(m)
+    db.commit()
 
 
 # ── Transition gate check (must be before /{number} to avoid route conflict) ──

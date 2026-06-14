@@ -3,7 +3,7 @@
 from sqlalchemy import Column, String, DateTime, Text, Enum, ForeignKey, Integer
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.sql import func
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import relationship, backref
 import uuid
 import enum
 
@@ -112,7 +112,7 @@ class ProjectColumn(Base):
     )
 
     # Relationships
-    project = relationship("Project", backref="columns")
+    project = relationship("Project", backref=backref("columns", cascade="all, delete-orphan", passive_deletes=True))
 
     def __repr__(self) -> str:
         return f"<ProjectColumn(id={self.id}, name={self.name}, position={self.position})>"
@@ -163,7 +163,7 @@ class ProjectCard(Base):
     )
 
     # Relationships
-    column = relationship("ProjectColumn", backref="cards")
+    column = relationship("ProjectColumn", backref=backref("cards", cascade="all, delete-orphan", passive_deletes=True))
     issue = relationship("Issue", backref="project_cards")
 
     def __repr__(self) -> str:
