@@ -368,7 +368,13 @@ export default function IssuePage() {
   const issueNumber = parseInt(number);
   const mockIssue = getMockIssue(issueNumber);
   const [apiIssue, setApiIssue] = useState<typeof mockIssue | null>(null);
+  const [notFound, setNotFound] = useState(false);
   const issue = apiIssue || mockIssue;
+
+  // Milestone assignment (real, wired to the API)
+  const [milestones, setMilestones] = useState<{ id: string; title: string; due_date?: string | null }[]>([]);
+  const [milestoneId, setMilestoneId] = useState<string | null>(null);
+  const [milestoneTitle, setMilestoneTitle] = useState<string | null>(null);
 
   // Fetch real issue data from API
   useEffect(() => {
@@ -386,9 +392,19 @@ export default function IssuePage() {
           author: mockIssue.author,
           createdAt: data.created_at,
         });
+        setMilestoneId(data.milestone_id || null);
+        setMilestoneTitle(data.milestone ? data.milestone.title : null);
+        setNotFound(false);
       })
-      .catch(() => {}); // Fallback to mock
+      .catch(() => setNotFound(true)); // issue list is real; a failed fetch means it doesn't exist
   }, [owner, repo, issueNumber]);
+
+  // Fetch the repo's milestones for the assignment dropdown
+  useEffect(() => {
+    apiFetch<any[]>(`/repos/${owner}/${repo}/issues/milestones`)
+      .then((data) => setMilestones((data || []).map((m) => ({ id: m.id, title: m.title, due_date: m.due_date }))))
+      .catch(() => {});
+  }, [owner, repo]);
 
   // Editable state
   const [issueState, setIssueState] = useState<IssueState>(issue.state);
@@ -523,6 +539,24 @@ export default function IssuePage() {
     setTimeline((prev) => [...prev, event]);
   };
 
+  // Assign / clear the issue's milestone (persists via PATCH milestone_id)
+  const handleSetMilestone = async (mid: string | null) => {
+    const prevId = milestoneId;
+    const prevTitle = milestoneTitle;
+    setMilestoneId(mid);
+    setMilestoneTitle(mid ? (milestones.find((m) => m.id === mid)?.title ?? null) : null);
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/issues/${issueNumber}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ milestone_id: mid }),
+      });
+    } catch {
+      setMilestoneId(prevId);
+      setMilestoneTitle(prevTitle);
+      alert('Failed to update milestone');
+    }
+  };
+
   // Add comment
   const addComment = async () => {
     if (!commentText.trim()) return;
@@ -576,6 +610,22 @@ export default function IssuePage() {
     { title: 'Issues', href: `/${owner}/${repo}/issues` },
     { title: `#${number}`, isCurrentPage: true },
   ];
+
+  // No mock fallback: if the issue couldn't be loaded, show a not-found state.
+  if (notFound && !apiIssue) {
+    return (
+      <div className="space-y-6">
+        <Breadcrumb items={breadcrumbs} />
+        <div className="flex flex-col items-center justify-center py-24 text-center">
+          <h2 className="text-lg font-semibold mb-1">Issue not found</h2>
+          <p className="text-sm text-muted-foreground mb-4">Issue #{number} doesn&apos;t exist or was removed.</p>
+          <Link href={`/${owner}/${repo}/issues`} className="text-sm rounded-md border px-3 py-1.5 hover:bg-muted transition-colors">
+            Back to Issues
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -1089,38 +1139,42 @@ export default function IssuePage() {
                     <Settings2Icon />
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
-                    <DropdownMenuItem className="cursor-pointer text-muted-foreground">
+                    <DropdownMenuItem
+                      className="cursor-pointer text-muted-foreground"
+                      onClick={() => handleSetMilestone(null)}
+                    >
                       No milestone
                     </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem className="cursor-pointer font-medium">
-                      v1.2.1
-                    </DropdownMenuItem>
-                    <DropdownMenuItem className="cursor-pointer font-medium">
-                      v2.0.0
-                    </DropdownMenuItem>
-                    <DropdownMenuItem className="cursor-pointer">
-                      Future
-                    </DropdownMenuItem>
+                    {milestones.length > 0 && <DropdownMenuSeparator />}
+                    {milestones.map((m) => (
+                      <DropdownMenuItem
+                        key={m.id}
+                        className={`cursor-pointer ${m.id === milestoneId ? 'font-semibold' : 'font-medium'}`}
+                        onClick={() => handleSetMilestone(m.id)}
+                      >
+                        {m.id === milestoneId ? '✓ ' : ''}{m.title}
+                      </DropdownMenuItem>
+                    ))}
+                    {milestones.length === 0 && (
+                      <DropdownMenuItem className="text-muted-foreground opacity-60">
+                        No milestones in this repo
+                      </DropdownMenuItem>
+                    )}
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>
-              {mockIssue.milestone && (
-                <div className="space-y-2">
-                  <p className="text-sm font-medium">{mockIssue.milestone.title}</p>
-                  <div className="space-y-1">
-                    <div className="flex justify-between text-xs text-muted-foreground">
-                      <span>{mockIssue.milestone.progress}% complete</span>
-                      <span>Due {formatDate(mockIssue.milestone.dueOn)}</span>
-                    </div>
-                    <div className="w-full bg-muted rounded-full h-1.5">
-                      <div
-                        className="bg-primary h-1.5 rounded-full transition-all"
-                        style={{ width: `${mockIssue.milestone.progress}%` }}
-                      />
-                    </div>
-                  </div>
+              {milestoneTitle ? (
+                <div className="space-y-1">
+                  <p className="text-sm font-medium">{milestoneTitle}</p>
+                  {(() => {
+                    const due = milestones.find((m) => m.id === milestoneId)?.due_date;
+                    return due ? (
+                      <p className="text-xs text-muted-foreground">Due {formatDate(due)}</p>
+                    ) : null;
+                  })()}
                 </div>
+              ) : (
+                <p className="text-sm text-muted-foreground">No milestone</p>
               )}
             </div>
 

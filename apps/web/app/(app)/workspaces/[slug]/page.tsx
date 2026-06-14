@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { useParams } from 'next/navigation';
-import { apiFetch } from '@/lib/use-api';
+import { apiFetch, useApi } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -23,6 +23,8 @@ import {
   Lock,
   Github,
   ExternalLink,
+  FileText,
+  BookOpen,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -37,6 +39,27 @@ interface WorkspaceDashboard {
   };
   repositories: { id: string; name: string; description: string }[];
 }
+
+interface WorkspaceDoc {
+  id: string;
+  title: string;
+  context_type?: string;
+  context_status?: string;
+  updated_at: string;
+}
+
+interface WorkspaceDocsResponse {
+  documents: WorkspaceDoc[];
+  total: number;
+}
+
+// Context taxonomy badge metadata (mirrors the repo docs page)
+const CONTEXT_TYPE_META: Record<string, { label: string; className: string }> = {
+  durable_knowledge: { label: 'Durable', className: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950 dark:text-emerald-300' },
+  decision: { label: 'Decision', className: 'bg-violet-50 text-violet-700 border-violet-200 dark:bg-violet-950 dark:text-violet-300' },
+  working_state: { label: 'Working', className: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950 dark:text-amber-300' },
+  transcript: { label: 'Transcript', className: 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300' },
+};
 
 // Mock data
 const mockDashboard: WorkspaceDashboard = {
@@ -72,15 +95,34 @@ export default function WorkspaceDashboardPage() {
 
   const [dashboard, setDashboard] = useState<WorkspaceDashboard>(mockDashboard);
   const [loading, setLoading] = useState(true);
+  const [knowledge, setKnowledge] = useState<WorkspaceDoc[]>([]);
 
   useEffect(() => {
     apiFetch<WorkspaceDashboard>(`/workspaces/${slug}/dashboard`)
       .then((data) => setDashboard(data))
       .catch(() => {}) // fallback to mock
       .finally(() => setLoading(false));
+    apiFetch<WorkspaceDocsResponse>(`/workspaces/${slug}/documents`)
+      .then((data) => setKnowledge(data.documents || []))
+      .catch(() => setKnowledge([]));
   }, [slug]);
 
   const stats = dashboard.stats;
+
+  // Real cross-repo data (shadows the mock arrays the cards render). Progress/repos
+  // aren't computed server-side yet, so default them; cards show real names/states.
+  const { data: wsReleases } = useApi<{ releases: any[] }>(`/workspaces/${slug}/releases`);
+  const { data: wsProjects } = useApi<{ projects: any[] }>(`/workspaces/${slug}/projects`);
+  const { data: wsMilestones } = useApi<{ milestones: any[] }>(`/workspaces/${slug}/milestones`);
+  const mockReleases = (wsReleases?.releases ?? []).map((r: any) => ({
+    id: r.id, name: r.name, state: r.state || 'planned', milestones: 0, progress: 0, repos: [] as string[],
+  }));
+  const mockProjects = (wsProjects?.projects ?? []).map((p: any) => ({
+    id: p.id, name: p.name, state: p.state || 'open', scope: 'workspace', progress: 0, repos: [] as string[],
+  }));
+  const mockMilestones = (wsMilestones?.milestones ?? []).map((m: any) => ({
+    id: m.id, title: m.title, release: '', progress: 0, openIssues: 0, closedIssues: 0, repos: [] as string[],
+  }));
 
   return (
     <div className="container mx-auto px-4 py-8 space-y-8">
@@ -254,6 +296,52 @@ export default function WorkspaceDashboardPage() {
           </CardContent>
         </Card>
       </div>
+
+      {/* Workspace Knowledge — docs shared across every repo in the workspace */}
+      <Card>
+        <CardHeader>
+          <div className="flex items-center justify-between">
+            <CardTitle className="flex items-center gap-2"><BookOpen className="h-5 w-5" /> Workspace Knowledge</CardTitle>
+            <Badge variant="secondary">{knowledge.length} {knowledge.length === 1 ? 'doc' : 'docs'}</Badge>
+          </div>
+          <CardDescription>Durable knowledge and decisions shared across every repo in this workspace</CardDescription>
+        </CardHeader>
+        <CardContent>
+          {knowledge.length === 0 ? (
+            <div className="text-sm text-muted-foreground py-6 text-center">
+              No workspace-scoped documents yet. Promote a repo doc to workspace scope (or create one with scope=workspace) to share it here.
+            </div>
+          ) : (
+            <div className="divide-y">
+              {knowledge.map((doc) => {
+                const meta = doc.context_type ? CONTEXT_TYPE_META[doc.context_type] : undefined;
+                const archived = doc.context_status && doc.context_status !== 'active';
+                return (
+                  <div key={doc.id} className="flex items-center px-1 py-3">
+                    <div className="h-9 w-9 rounded-lg bg-blue-50 dark:bg-blue-950 flex items-center justify-center shrink-0 mr-3">
+                      <FileText className="h-4 w-4 text-blue-500" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-medium truncate">{doc.title}</span>
+                        {meta && (
+                          <Badge variant="outline" className={`text-[10px] px-1.5 shrink-0 ${meta.className}`}>{meta.label}</Badge>
+                        )}
+                        {archived && (
+                          <Badge variant="outline" className="text-[10px] px-1.5 shrink-0 text-muted-foreground">{doc.context_status}</Badge>
+                        )}
+                      </div>
+                    </div>
+                    <span className="text-xs text-muted-foreground ml-4 shrink-0">
+                      {new Date(doc.updated_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </CardContent>
+      </Card>
     </div>
   );
 }

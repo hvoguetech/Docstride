@@ -46,6 +46,8 @@ interface ApiDocument {
   title: string;
   folder_id: string | null;
   author_id: string;
+  context_type?: string;
+  context_status?: string;
   current_revision?: {
     id: string;
     revision_number: number;
@@ -55,6 +57,32 @@ interface ApiDocument {
   } | null;
   created_at: string;
   updated_at: string;
+}
+
+// Context supply chain (Phase 0): taxonomy badge metadata
+const CONTEXT_TYPE_META: Record<string, { label: string; className: string }> = {
+  durable_knowledge: { label: 'Durable', className: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950 dark:text-emerald-300' },
+  decision: { label: 'Decision', className: 'bg-violet-50 text-violet-700 border-violet-200 dark:bg-violet-950 dark:text-violet-300' },
+  working_state: { label: 'Working', className: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950 dark:text-amber-300' },
+  transcript: { label: 'Transcript', className: 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300' },
+};
+
+const CONTEXT_TYPE_FILTERS: { value: string | null; label: string }[] = [
+  { value: null, label: 'All' },
+  { value: 'durable_knowledge', label: 'Durable' },
+  { value: 'decision', label: 'Decisions' },
+  { value: 'working_state', label: 'Working' },
+  { value: 'transcript', label: 'Transcripts' },
+];
+
+function ContextTypeBadge({ type }: { type?: string }) {
+  const meta = type ? CONTEXT_TYPE_META[type] : undefined;
+  if (!meta) return null;
+  return (
+    <Badge variant="outline" className={`text-[10px] px-1.5 shrink-0 ${meta.className}`}>
+      {meta.label}
+    </Badge>
+  );
 }
 
 interface ApiFolder {
@@ -290,6 +318,8 @@ function mapApiDocument(d: ApiDocument): any {
     id: d.id,
     title: d.title,
     folderId: d.folder_id || null,
+    contextType: d.context_type || 'durable_knowledge',
+    contextStatus: d.context_status || 'active',
     author: { username: d.author_id || 'unknown', avatarUrl: null },
     currentRevision: d.current_revision
       ? {
@@ -352,6 +382,8 @@ export default function DocsPage() {
   const repo = params.repo;
   const router = useRouter();
   const [creatingDoc, setCreatingDoc] = useState(false);
+  const [typeFilter, setTypeFilter] = useState<string | null>(null);
+  const matchesType = (d: any) => !typeFilter || d.contextType === typeFilter;
 
   const handleCreateDocument = async () => {
     if (creatingDoc) return;
@@ -382,28 +414,21 @@ export default function DocsPage() {
 
   const loading = docsLoading || foldersLoading || filesLoading;
 
-  // Map API data or fall back to mock data
-  const documentsData = (() => {
-    const hasApiDocs = docsResponse && docsResponse.documents;
-    const hasApiFolders = foldersResponse && Array.isArray(foldersResponse);
-    const hasApiFiles = filesResponse && Array.isArray(filesResponse);
-
-    if (!hasApiDocs && !hasApiFolders) return mockDocumentsData;
-
-    return {
-      folders: hasApiFolders ? foldersResponse.map(mapApiFolder) : mockDocumentsData.folders,
-      documents: hasApiDocs ? docsResponse.documents.map(mapApiDocument) : mockDocumentsData.documents,
-      files: hasApiFiles ? filesResponse.map((f: any) => ({
-        id: f.id,
-        name: f.name,
-        folderId: f.folderId || null,
-        mimeType: f.mimeType || 'file',
-        size: '—',
-        uploadedBy: { username: 'alice', avatarUrl: null },
-        uploadedAt: f.createdAt || '',
-      })) : mockDocumentsData.files,
-    };
-  })();
+  // Render only real API data (empty arrays when none) — never fall back to mock,
+  // which previously linked to non-existent ids (e.g. /docs/doc-5).
+  const documentsData = {
+    folders: (foldersResponse && Array.isArray(foldersResponse)) ? foldersResponse.map(mapApiFolder) : [],
+    documents: (docsResponse && docsResponse.documents) ? docsResponse.documents.map(mapApiDocument) : [],
+    files: (filesResponse && Array.isArray(filesResponse)) ? filesResponse.map((f: any) => ({
+      id: f.id,
+      name: f.name,
+      folderId: f.folder_id || f.folderId || null,
+      mimeType: f.mime_type || f.mimeType || 'file',
+      sizeBytes: f.size_bytes || f.sizeBytes || 0,
+      uploader: { username: f.uploader?.username || f.uploaded_by || 'unknown', avatarUrl: null },
+      updatedAt: f.updated_at || f.updatedAt || f.created_at || '',
+    })) : [],
+  };
 
   const breadcrumbs = [
     { title: owner, href: `/${owner}` },
@@ -425,7 +450,7 @@ export default function DocsPage() {
   const totalFolders = countFolders(documentsData.folders);
 
   // Current folder items (root level)
-  const rootDocuments = documentsData.documents.filter((d) => d.folderId === null);
+  const rootDocuments = documentsData.documents.filter((d) => d.folderId === null && matchesType(d));
   const rootFiles = documentsData.files.filter((f) => f.folderId === null);
   const rootFolders = documentsData.folders;
 
@@ -522,6 +547,23 @@ export default function DocsPage() {
               </div>
             </div>
 
+            {/* Context type filter (Phase 0) */}
+            <div className="flex items-center gap-2">
+              {CONTEXT_TYPE_FILTERS.map((f) => (
+                <button
+                  key={f.label}
+                  onClick={() => setTypeFilter(f.value)}
+                  className={`text-xs rounded-full border px-3 py-1 transition-colors ${
+                    typeFilter === f.value
+                      ? 'bg-primary text-primary-foreground border-primary'
+                      : 'bg-background text-muted-foreground hover:bg-muted'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+
             {/* Main layout: sidebar + content */}
             <div className="flex gap-6">
               {/* Sidebar: folder tree */}
@@ -605,6 +647,7 @@ export default function DocsPage() {
                                 <p className="text-sm font-medium truncate group-hover:text-primary transition-colors">
                                   {doc.title}
                                 </p>
+                                <ContextTypeBadge type={doc.contextType} />
                                 <Badge variant="outline" className="text-[10px] px-1.5 shrink-0">
                                   v{doc.currentRevision.revisionNumber}
                                 </Badge>
@@ -696,6 +739,7 @@ export default function DocsPage() {
                   <Card>
                     <div className="divide-y">
                       {documentsData.documents
+                        .filter(matchesType)
                         .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
                         .slice(0, 5)
                         .map((doc) => {
@@ -728,6 +772,7 @@ export default function DocsPage() {
                                   <p className="text-sm font-medium truncate group-hover:text-primary transition-colors">
                                     {doc.title}
                                   </p>
+                                  <ContextTypeBadge type={doc.contextType} />
                                   <Badge variant="outline" className="text-[10px] px-1.5 shrink-0">
                                     v{doc.currentRevision.revisionNumber}
                                   </Badge>

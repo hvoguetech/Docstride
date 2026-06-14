@@ -81,7 +81,7 @@ export default function LabelsPage() {
   const owner = params.owner as string;
   const repo = params.repo as string;
 
-  const [labels, setLabels] = useState<Label[]>(initialLabels);
+  const [labels, setLabels] = useState<Label[]>([]);  // real data only
   const [search, setSearch] = useState('');
 
   // Fetch labels from API
@@ -95,9 +95,9 @@ export default function LabelsPage() {
           color: l.color,
           issueCount: 0,
         }));
-        if (mapped.length > 0) setLabels(mapped);
+        setLabels(mapped);
       })
-      .catch(() => {}); // Fallback to mock
+      .catch(() => setLabels([]));
   }, [owner, repo]);
   const [showCreateDialog, setShowCreateDialog] = useState(false);
   const [editingLabel, setEditingLabel] = useState<Label | null>(null);

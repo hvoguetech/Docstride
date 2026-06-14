@@ -8,6 +8,7 @@ Create Date: 2024-01-01 00:00:00.000000
 from alembic import op
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
+from app.models.ltree_type import LTREE
 
 # revision identifiers
 revision = '001'
@@ -88,7 +89,7 @@ def upgrade() -> None:
         sa.Column('owner_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('users.id'), nullable=False, index=True),
         sa.Column('name', sa.String(100), nullable=False, index=True),
         sa.Column('description', sa.Text, nullable=True),
-        sa.Column('visibility', sa.Enum('public', 'private', name='repositoryvisibility'), nullable=False, index=True),
+        sa.Column('visibility', postgresql.ENUM('public', 'private', name='repositoryvisibility', create_type=False), nullable=False, index=True),
         sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
         sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
         sa.UniqueConstraint('owner_id', 'name', name='uq_repository_owner_name')
@@ -110,7 +111,7 @@ def upgrade() -> None:
         sa.Column('repository_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('repositories.id', ondelete='CASCADE'), nullable=False, index=True),
         sa.Column('title', sa.String(255), nullable=False),
         sa.Column('description', sa.Text, nullable=True),
-        sa.Column('state', sa.Enum('open', 'closed', name='issuestate'), nullable=False, index=True),
+        sa.Column('state', postgresql.ENUM('open', 'closed', name='issuestate', create_type=False), nullable=False, index=True),
         sa.Column('due_date', sa.DateTime(timezone=True), nullable=True),
         sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
         sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
@@ -125,9 +126,9 @@ def upgrade() -> None:
         sa.Column('description', sa.Text, nullable=True),
         sa.Column('kind', sa.String(50), nullable=True),
         sa.Column('color', sa.String(7), nullable=True),
-        sa.Column('state', sa.Enum('open', 'closed', name='groupstate'), nullable=False, index=True),
+        sa.Column('state', postgresql.ENUM('open', 'closed', name='groupstate', create_type=False), nullable=False, index=True),
         sa.Column('position', sa.Integer, nullable=False, default=0),
-        sa.Column('path', postgresql.LTREE, nullable=False, index=True),
+        sa.Column('path', LTREE, nullable=False, index=True),
         sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
         sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
     )
@@ -138,7 +139,7 @@ def upgrade() -> None:
         sa.Column('repository_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('repositories.id', ondelete='CASCADE'), nullable=False, index=True),
         sa.Column('name', sa.String(100), nullable=False, index=True),
         sa.Column('description', sa.Text, nullable=True),
-        sa.Column('state', sa.Enum('planned', 'in_progress', 'released', 'cancelled', name='releasestate'), nullable=False, index=True),
+        sa.Column('state', postgresql.ENUM('planned', 'in_progress', 'released', 'cancelled', name='releasestate', create_type=False), nullable=False, index=True),
         sa.Column('target_date', sa.DateTime(timezone=True), nullable=True),
         sa.Column('released_at', sa.DateTime(timezone=True), nullable=True),
         sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
@@ -153,8 +154,8 @@ def upgrade() -> None:
         sa.Column('number', sa.Integer, nullable=False, index=True),
         sa.Column('title', sa.String(255), nullable=False, index=True),
         sa.Column('body', sa.Text, nullable=True),
-        sa.Column('state', sa.Enum('open', 'closed', name='issuestate'), nullable=False, index=True),
-        sa.Column('priority', sa.Enum('low', 'normal', 'high', 'critical', name='issuepriority'), nullable=False, index=True),
+        sa.Column('state', postgresql.ENUM('open', 'closed', name='issuestate', create_type=False), nullable=False, index=True),
+        sa.Column('priority', postgresql.ENUM('low', 'normal', 'high', 'critical', name='issuepriority', create_type=False), nullable=False, index=True),
         sa.Column('author_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('users.id'), nullable=False, index=True),
         sa.Column('milestone_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('milestones.id', ondelete='SET NULL'), nullable=True, index=True),
         sa.Column('release_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('releases.id', ondelete='SET NULL'), nullable=True, index=True),
@@ -179,7 +180,7 @@ def upgrade() -> None:
         sa.Column('repository_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('repositories.id', ondelete='CASCADE'), nullable=False, index=True),
         sa.Column('name', sa.String(255), nullable=False),
         sa.Column('description', sa.Text, nullable=True),
-        sa.Column('state', sa.Enum('open', 'closed', name='projectstate'), nullable=False, index=True),
+        sa.Column('state', postgresql.ENUM('open', 'closed', name='projectstate', create_type=False), nullable=False, index=True),
         sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
         sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
     )
@@ -211,7 +212,7 @@ def upgrade() -> None:
         sa.Column('repository_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('repositories.id', ondelete='CASCADE'), nullable=False, index=True),
         sa.Column('parent_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('folders.id', ondelete='CASCADE'), nullable=True, index=True),
         sa.Column('name', sa.String(255), nullable=False),
-        sa.Column('path', postgresql.LTREE, nullable=False, index=True),
+        sa.Column('path', LTREE, nullable=False, index=True),
         sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
         sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
         sa.UniqueConstraint('parent_id', 'name', name='uq_folder_parent_name')

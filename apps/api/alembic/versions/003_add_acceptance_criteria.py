@@ -7,7 +7,7 @@ Create Date: 2026-06-09 00:00:00.000000
 """
 from alembic import op
 import sqlalchemy as sa
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import UUID, ENUM
 
 # revision identifiers, used by Alembic.
 revision = "003"
@@ -18,8 +18,8 @@ depends_on = None
 
 def upgrade() -> None:
     # Create enum types
-    ac_category = sa.Enum("functional", "performance", "security", "ux", name="ac_category")
-    ac_status = sa.Enum("not_met", "met", "waived", name="ac_status")
+    ac_category = ENUM("functional", "performance", "security", "ux", name="ac_category", create_type=False)
+    ac_status = ENUM("not_met", "met", "waived", name="ac_status", create_type=False)
     ac_category.create(op.get_bind(), checkfirst=True)
     ac_status.create(op.get_bind(), checkfirst=True)
 

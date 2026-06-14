@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session, joinedload
 
 from ..core.database import get_db
+from ..core.access import ensure_repo_access
 from ..middleware.auth import get_current_user
 from ..models.user import User
 from ..models.repository import Repository
@@ -40,11 +41,7 @@ def get_repository_or_404(owner: str, repo: str, db: Session, current_user: User
             detail="Repository not found"
         )
 
-    if repository.owner_id != current_user.id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access denied"
-        )
+    ensure_repo_access(repository, current_user, db)
 
     return repository
 

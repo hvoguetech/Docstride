@@ -206,13 +206,21 @@ export default function GroupDetailPage() {
   // Use API data when available, fallback to mock data
   const group = apiGroup
     ? mapApiGroup(apiGroup, groupId)
-    : (error ? { ...mockGroupData, id: groupId } : null);
+    : null;  // real data only — show not-found below instead of mock
 
   // Show loader while fetching
-  if (loading || !group) {
+  if (loading) {
     return (
       <div className="flex items-center justify-center py-24">
         <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+      </div>
+    );
+  }
+  if (!group) {
+    return (
+      <div className="flex flex-col items-center justify-center py-24 text-center">
+        <h2 className="text-lg font-semibold mb-1">Group not found</h2>
+        <p className="text-sm text-muted-foreground">This group doesn&apos;t exist or was removed.</p>
       </div>
     );
   }

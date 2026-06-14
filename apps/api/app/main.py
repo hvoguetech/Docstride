@@ -1,10 +1,16 @@
 """Main FastAPI application."""
 
-from fastapi import FastAPI
+import logging
+
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.responses import JSONResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
+from sqlalchemy.exc import DataError, SQLAlchemyError
+
+logger = logging.getLogger(__name__)
 
 from .core.config import settings
 from .auth.routes import router as auth_router
@@ -48,6 +54,22 @@ app.add_middleware(
 # TrustedHostMiddleware removed — was blocking CORS preflight requests
 
 
+# DB error handlers. Registered specific exceptions are handled by Starlette's inner
+# ExceptionMiddleware, so their responses pass back out through CORSMiddleware and carry
+# the Access-Control-Allow-Origin header — unlike unhandled 500s, which bypass CORS and
+# show up in the browser as confusing "No Access-Control-Allow-Origin" errors.
+@app.exception_handler(DataError)
+async def _data_error_handler(request: Request, exc: DataError):
+    # e.g. a non-UUID id in a path param ('doc-5') -> treat as not found, not a 500.
+    return JSONResponse(status_code=404, content={"detail": "Resource not found or invalid identifier"})
+
+
+@app.exception_handler(SQLAlchemyError)
+async def _sqlalchemy_error_handler(request: Request, exc: SQLAlchemyError):
+    logger.exception("Unhandled database error")
+    return JSONResponse(status_code=500, content={"detail": "Database error"})
+
+
 @app.get("/")
 async def root():
     """Root endpoint."""
@@ -83,6 +105,7 @@ from .api.agent import router as agent_router
 from .api.members import router as members_router
 from .api.beads_api import router as beads_router
 from .api.reviews import router as reviews_router
+from .api.context import router as context_router
 
 # API routes
 app.include_router(auth_router, prefix=f"{settings.API_V1_STR}/auth", tags=["auth"])
@@ -106,3 +129,4 @@ app.include_router(document_links_router, prefix=f"{settings.API_V1_STR}/repos/{
 app.include_router(gates_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/gates", tags=["gates"])
 app.include_router(agent_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/agent", tags=["agent"])
 app.include_router(beads_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/beads", tags=["beads"])
+app.include_router(context_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/context", tags=["context"])

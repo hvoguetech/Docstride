@@ -7,14 +7,220 @@ from sqlalchemy.orm import Session
 import secrets
 
 from ..core.database import get_db
+from ..core.access import ensure_repo_access
 from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.document import SpecSection, Document, AcceptanceCriterion
-from ..models.issue import Issue
+from ..models.issue import Issue, IssueState, IssuePriority, Milestone
+from ..models.project import Project, ProjectColumn, ProjectCard, ProjectState
 from ..models.repository import Repository
 from ..services.beads import beads_service, dolt_execute
 
 router = APIRouter()
+
+
+def _get_repository_or_404(owner: str, repo: str, db: Session, current_user: User) -> Repository:
+    repository = db.query(Repository) \
+        .join(User, Repository.owner_id == User.id) \
+        .filter(User.username == owner, Repository.name == repo) \
+        .first()
+    if not repository:
+        raise HTTPException(status_code=404, detail="Repository not found")
+    ensure_repo_access(repository, current_user, db)
+    return repository
+
+
+# Bead -> Postgres issue field mappings (one-way mirror)
+_BEAD_WORK_TYPES = {"task", "bug", "feature", "epic", "chore"}
+# Bead priority: 0=urgent,1=high,2=normal,3=low,4=backlog
+_BEAD_PRIORITY_MAP = {0: "critical", 1: "high", 2: "normal", 3: "low", 4: "low"}
+
+
+def _bead_to_issue_fields(bead: dict) -> dict:
+    """Map a bead row to Issue fields (state, priority, title, body)."""
+    status = (bead.get("status") or "open").lower()
+    state = "closed" if status == "closed" else "open"
+    try:
+        pr = _BEAD_PRIORITY_MAP.get(int(bead.get("priority")), "normal")
+    except (TypeError, ValueError):
+        pr = "normal"
+    parts = []
+    header = f"[bead {bead.get('id')} · type={bead.get('issue_type') or 'task'} · status={status}]"
+    parts.append(header)
+    if bead.get("description"):
+        parts.append(str(bead["description"]))
+    if bead.get("design"):
+        parts.append("\n## Design\n" + str(bead["design"]))
+    if bead.get("acceptance_criteria"):
+        parts.append("\n## Acceptance\n" + str(bead["acceptance_criteria"]))
+    if bead.get("notes"):
+        parts.append("\n## Notes\n" + str(bead["notes"]))
+    return {"title": bead.get("title") or "(untitled bead)", "body": "\n\n".join(parts),
+            "state": state, "priority": pr}
+
+
+def _bead_parent_id(bid: str):
+    """Beads hierarchy is encoded in dotted ids: nhi.1.1 -> nhi.1 -> nhi -> None."""
+    return bid.rsplit(".", 1)[0] if "." in bid else None
+
+
+def _ancestor_epic_id(bid: str, epic_ids: set):
+    """Closest ancestor bead whose type is epic (walking the dotted id up), or None."""
+    cur = _bead_parent_id(bid)
+    while cur:
+        if cur in epic_ids:
+            return cur
+        cur = _bead_parent_id(cur)
+    return None
+
+
+_BOARD_NAME = "Beads"
+_BOARD_COLUMNS = ["To Do", "In Progress", "Blocked", "Done"]
+
+
+def _bead_column(bead: dict) -> str:
+    """Pick the board column from the BEAD status (richer than the issue's open/closed)."""
+    status = (bead.get("status") or "open").lower()
+    if status == "closed":
+        return "Done"
+    if status == "in_progress":
+        return "In Progress"
+    if bead.get("is_blocked") or status == "blocked":
+        return "Blocked"
+    return "To Do"
+
+
+def _sync_project_board(db: Session, repository, placements):
+    """Maintain one synced repo Project with status columns and one card per issue.
+    placements: list of (Issue, column_name). Idempotent — moves a card when status changes."""
+    project = db.query(Project).filter(
+        Project.repository_id == repository.id, Project.name == _BOARD_NAME,
+    ).first()
+    if not project:
+        project = Project(repository_id=repository.id, name=_BOARD_NAME,
+                          description="Auto-synced from beads", state="open")
+        db.add(project)
+        db.flush()
+
+    cols = {}
+    for i, cname in enumerate(_BOARD_COLUMNS):
+        c = db.query(ProjectColumn).filter(
+            ProjectColumn.project_id == project.id, ProjectColumn.name == cname,
+        ).first()
+        if not c:
+            c = ProjectColumn(project_id=project.id, name=cname, position=i)
+            db.add(c)
+            db.flush()
+        cols[cname] = c
+
+    counts = {c.id: db.query(ProjectCard).filter(ProjectCard.column_id == c.id).count() for c in cols.values()}
+    for issue, cname in placements:
+        target = cols[cname]
+        card = db.query(ProjectCard).join(ProjectColumn, ProjectCard.column_id == ProjectColumn.id).filter(
+            ProjectColumn.project_id == project.id, ProjectCard.issue_id == issue.id,
+        ).first()
+        if card:
+            if card.column_id != target.id:
+                card.column_id = target.id
+                card.position = counts.get(target.id, 0)
+                counts[target.id] = counts.get(target.id, 0) + 1
+        else:
+            db.add(ProjectCard(column_id=target.id, issue_id=issue.id, position=counts.get(target.id, 0)))
+            counts[target.id] = counts.get(target.id, 0) + 1
+    return project
+
+
+@router.post("/sync-issues")
+async def sync_beads_to_issues(
+    owner: str,
+    repo: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """One-way mirror of beads (Dolt, canonical) into Postgres so they appear in dashboards.
+    Mapping: epic bead -> Milestone; every other work bead -> Issue, linked to its ancestor
+    epic's milestone. Idempotent by external_ref (bead id). Releases are left for real versions."""
+    repository = _get_repository_or_404(owner, repo, db, current_user)
+
+    beads = beads_service.list_all()
+    work = [
+        b for b in beads
+        if (b.get("issue_type") or "task") in _BEAD_WORK_TYPES
+        and not b.get("ephemeral")
+        and not b.get("event_kind")
+        and not b.get("wisp_type")
+        and b.get("id")
+    ]
+    by_id = {b["id"]: b for b in work}
+    epic_ids = {bid for bid, b in by_id.items() if b.get("issue_type") == "epic"}
+
+    # Pass 1: epic beads -> Milestones
+    ms_created = ms_updated = 0
+    epic_milestone = {}  # epic bead id -> Milestone
+    for bid in epic_ids:
+        f = _bead_to_issue_fields(by_id[bid])
+        m = db.query(Milestone).filter(
+            Milestone.repository_id == repository.id,
+            Milestone.external_ref == bid,
+        ).first()
+        if m:
+            m.title, m.description, m.state = f["title"], f["body"], f["state"]
+            ms_updated += 1
+        else:
+            m = Milestone(
+                repository_id=repository.id,
+                title=f["title"], description=f["body"], state=f["state"],
+                external_ref=bid,
+            )
+            db.add(m)
+            ms_created += 1
+        epic_milestone[bid] = m
+    db.flush()  # assign milestone ids before linking issues
+
+    # Pass 2: non-epic work beads -> Issues, linked to their ancestor epic's milestone
+    max_number = db.query(Issue.number).filter(Issue.repository_id == repository.id) \
+        .order_by(Issue.number.desc()).first()
+    next_number = (max_number[0] if max_number else 0) + 1
+
+    created = updated = 0
+    placements = []  # (Issue, column_name) for the Kanban board
+    for bid, b in by_id.items():
+        if bid in epic_ids:
+            continue
+        f = _bead_to_issue_fields(b)
+        anc = _ancestor_epic_id(bid, epic_ids)
+        milestone_id = epic_milestone[anc].id if anc and anc in epic_milestone else None
+        existing = db.query(Issue).filter(
+            Issue.repository_id == repository.id,
+            Issue.external_ref == bid,
+        ).first()
+        if existing:
+            existing.title, existing.body = f["title"], f["body"]
+            existing.state, existing.priority = f["state"], f["priority"]
+            existing.milestone_id = milestone_id
+            updated += 1
+            issue = existing
+        else:
+            issue = Issue(
+                repository_id=repository.id,
+                number=next_number,
+                title=f["title"], body=f["body"], state=f["state"], priority=f["priority"],
+                author_id=current_user.id, external_ref=bid, milestone_id=milestone_id,
+            )
+            db.add(issue)
+            next_number += 1
+            created += 1
+        placements.append((issue, _bead_column(b)))
+
+    db.flush()  # assign ids to new issues before placing cards
+    project = _sync_project_board(db, repository, placements)
+    db.commit()
+    return {
+        "total_beads": len(beads),
+        "milestones": {"created": ms_created, "updated": ms_updated},
+        "issues": {"created": created, "updated": updated},
+        "board": {"project_id": str(project.id), "cards": len(placements)},
+    }
 
 
 class SyncSectionsRequest(BaseModel):

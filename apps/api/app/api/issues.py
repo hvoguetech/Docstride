@@ -2,10 +2,12 @@
 
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Query
+from pydantic import BaseModel
 from sqlalchemy.orm import Session, joinedload
-from sqlalchemy import or_, and_
+from sqlalchemy import or_, and_, func
 
 from ..core.database import get_db
+from ..core.access import ensure_repo_access
 from ..middleware.auth import get_current_user
 from ..models.user import User
 from ..models.repository import Repository
@@ -62,15 +64,9 @@ def get_repository_or_404(owner: str, repo: str, db: Session, current_user: User
             detail="Repository not found"
         )
 
-    # Check access: owner OR has Casbin role in workspace
-    if repository.owner_id != current_user.id:
-        from ..rbac.enforcer import check_permission
-        workspace_slug = "acme-engineering"
-        if not check_permission(current_user.username, workspace_slug, "issues", "read"):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access denied"
-        )
+    # Access: owner OR member of the repo's workspace (uses the repo's real workspace slug,
+    # not a hardcoded one).
+    ensure_repo_access(repository, current_user, db)
 
     return repository
 
@@ -406,6 +402,14 @@ async def update_issue(
             detail="Issue not found"
         )
 
+    # Lock enforcement: only the lock holder may modify a locked issue.
+    if issue.is_locked and issue.locked_by_id and issue.locked_by_id != current_user.id:
+        holder = issue.locked_by.username if issue.locked_by else "another user"
+        raise HTTPException(
+            status_code=status.HTTP_423_LOCKED,
+            detail=f"Issue is locked by {holder}. Unlock it first to make changes.",
+        )
+
     # Capture old state before update for event emission
     old_state = str(issue.state.value) if issue.state else None
 
@@ -414,6 +418,19 @@ async def update_issue(
     label_ids = update_dict.pop('label_ids', None)
     assignee_ids = update_dict.pop('assignee_ids', None)
     group_ids = update_dict.pop('group_ids', None)
+
+    # Close gate: an agent may only close an issue it holds the lock on ("must lock").
+    closing = False
+    if 'state' in update_dict:
+        ns = update_dict['state']
+        ns = ns.value if hasattr(ns, 'value') else str(ns)
+        closing = ns == 'closed' and old_state != 'closed'
+    if closing and getattr(current_user, "user_type", "human") == "agent":
+        if not (issue.is_locked and issue.locked_by_id == current_user.id):
+            raise HTTPException(
+                status_code=status.HTTP_423_LOCKED,
+                detail="Agents must hold the issue lock to close it. Claim/lock the issue first.",
+            )
 
     # Check transition gates when state is being changed
     if 'state' in update_dict:
@@ -464,6 +481,13 @@ async def update_issue(
         ).all()
         issue.groups = groups
 
+    # Release the lock when the holder closes the issue.
+    if closing and issue.is_locked and issue.locked_by_id == current_user.id:
+        issue.is_locked = False
+        issue.locked_by_id = None
+        issue.locked_at = None
+        issue.lock_reason = None
+
     db.commit()
     db.refresh(issue)
 
@@ -495,6 +519,83 @@ async def update_issue(
         if new_state == "closed":
             await event_bus.emit("issue_closed", event_payload)
 
+    return IssueResponse.from_orm(issue)
+
+
+# ── Issue lock endpoints ───────────────────────────────────────────────────
+
+
+class IssueLockRequest(BaseModel):
+    reason: Optional[str] = None
+    force: bool = False  # owner may force-unlock a lock held by someone else
+
+
+def _get_issue_or_404(owner: str, repo: str, number: int, db: Session, current_user: User):
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    issue = db.query(Issue).filter(
+        Issue.repository_id == repository.id,
+        Issue.number == number,
+    ).first()
+    if not issue:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Issue not found")
+    return repository, issue
+
+
+@router.post("/{number}/lock", response_model=IssueResponse)
+async def lock_issue(
+    owner: str,
+    repo: str,
+    number: int,
+    data: IssueLockRequest = IssueLockRequest(),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Lock an issue to the current user, signalling active work."""
+    repository, issue = _get_issue_or_404(owner, repo, number, db, current_user)
+
+    if issue.is_locked and issue.locked_by_id and issue.locked_by_id != current_user.id:
+        holder = issue.locked_by.username if issue.locked_by else "another user"
+        raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=f"Issue is already locked by {holder}")
+
+    issue.is_locked = True
+    issue.locked_by_id = current_user.id
+    issue.locked_at = func.now()
+    issue.lock_reason = data.reason
+    db.commit()
+    db.refresh(issue)
+    return IssueResponse.from_orm(issue)
+
+
+@router.post("/{number}/unlock", response_model=IssueResponse)
+async def unlock_issue(
+    owner: str,
+    repo: str,
+    number: int,
+    data: IssueLockRequest = IssueLockRequest(),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Unlock an issue. The lock holder can unlock; the repo owner can force-unlock."""
+    repository, issue = _get_issue_or_404(owner, repo, number, db, current_user)
+
+    if not issue.is_locked:
+        return IssueResponse.from_orm(issue)
+
+    is_holder = issue.locked_by_id == current_user.id
+    is_owner = repository.owner_id == current_user.id
+    if not is_holder and not (is_owner and data.force):
+        holder = issue.locked_by.username if issue.locked_by else "another user"
+        raise HTTPException(
+            status_code=status.HTTP_423_LOCKED,
+            detail=f"Issue is locked by {holder}. Only the holder can unlock (owner may force-unlock).",
+        )
+
+    issue.is_locked = False
+    issue.locked_by_id = None
+    issue.locked_at = None
+    issue.lock_reason = None
+    db.commit()
+    db.refresh(issue)
     return IssueResponse.from_orm(issue)
 
 

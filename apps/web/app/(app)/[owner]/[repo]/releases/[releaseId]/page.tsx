@@ -457,6 +457,36 @@ function mapDoltBead(bead: any, dependencies: any[], activity: any[], releaseId:
   };
 }
 
+// Map a Postgres ReleaseResponse (+ its issues) into the detail UI shape.
+function mapApiReleaseDetail(rel: any, issues: any[]): any {
+  const mapped = (issues || []).map((i: any) => ({
+    id: i.id,
+    number: i.number,
+    title: i.title,
+    state: i.state,
+    priority: i.priority || 'normal',
+    assignee: (i.assignees && i.assignees[0]) ? i.assignees[0].username : null,
+    labels: i.labels || [],
+    createdAt: i.created_at || '',
+    closedAt: i.closed_at || null,
+  }));
+  const closed = mapped.filter((i: any) => i.state === 'closed').length;
+  const open = mapped.length - closed;
+  return {
+    id: rel.id,
+    name: rel.name,
+    description: rel.description || '',
+    state: rel.state,
+    targetDate: rel.target_date || '',
+    releasedAt: rel.released_at || null,
+    createdAt: rel.created_at || '',
+    stats: { totalIssues: mapped.length, completedIssues: closed, openIssues: open, closedIssues: closed },
+    assignees: [],
+    issues: mapped,
+    timeline: [],
+  };
+}
+
 export default function ReleaseDetailPage() {
   const params = useParams();
   const owner = params.owner as string;
@@ -470,8 +500,15 @@ export default function ReleaseDetailPage() {
   const refetch = useCallback(() => {
     setLoading(true);
     setError(null);
-    doltQuery<{ bead: any; dependencies: any[]; activity: any[] }>(owner, repo, `/${releaseId}`)
-      .then((data) => setDoltData(data))
+    apiFetch<any>(`/repos/${owner}/${repo}/releases/${releaseId}`)
+      .then(async (rel) => {
+        let issues: any[] = [];
+        try {
+          const il = await apiFetch<any>(`/repos/${owner}/${repo}/issues?release=${encodeURIComponent(rel.name)}&state=all&limit=200`);
+          issues = il.issues || [];
+        } catch { /* issues optional */ }
+        setDoltData({ release: rel, issues });
+      })
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
   }, [owner, repo, releaseId]);
@@ -498,15 +535,23 @@ export default function ReleaseDetailPage() {
   const [saving, setSaving] = useState(false);
 
   // Use Dolt data when available, fallback to mock data
-  const release = doltData?.bead
-    ? mapDoltBead(doltData.bead, doltData.dependencies || [], doltData.activity || [], releaseId)
-    : (error ? { ...mockReleaseData, id: releaseId } : null);
+  const release = doltData?.release
+    ? mapApiReleaseDetail(doltData.release, doltData.issues || [])
+    : null;  // real Postgres release — not-found below if missing
 
   // Show loader while fetching
-  if (loading || !release) {
+  if (loading) {
     return (
       <div className="flex items-center justify-center py-24">
         <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+      </div>
+    );
+  }
+  if (!release) {
+    return (
+      <div className="flex flex-col items-center justify-center py-24 text-center">
+        <h2 className="text-lg font-semibold mb-1">Release not found</h2>
+        <p className="text-sm text-muted-foreground">This release doesn&apos;t exist or was removed.</p>
       </div>
     );
   }

@@ -1,10 +1,11 @@
 'use client';
 
 import { useParams } from 'next/navigation';
+import Link from 'next/link';
 import { useApi } from '@/lib/use-api';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { DocumentEditor } from './document-editor';
-import { Loader2 } from 'lucide-react';
+import { Loader2, FileText } from 'lucide-react';
 
 interface ApiRevision {
   id: string;
@@ -30,6 +31,7 @@ interface ApiDocument {
   locked_at?: string | null;
   lock_reason?: string | null;
   review_status?: string | null;
+  workspace_id?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -38,8 +40,9 @@ interface ApiDocument {
 const mockDocument = {
   id: 'doc-1',
   title: 'Getting Started Guide',
-  folderId: 'folder-4',
-  folderName: 'User Guides',
+  folderId: 'folder-4' as string | null,
+  folderName: 'User Guides' as string | null,
+  workspaceId: null as string | null,
   author: { username: 'alice', avatarUrl: null },
   currentRevision: {
     id: 'rev-5',
@@ -120,6 +123,11 @@ Once you have the project running, check out the [API Reference](/docs/doc-3) an
   },
   createdAt: '2024-01-08T10:00:00Z',
   updatedAt: '2024-01-20T14:30:00Z',
+  isLocked: false,
+  lockedByUsername: null as string | null,
+  lockedAt: null as string | null,
+  lockReason: null as string | null,
+  reviewStatus: null as string | null,
   revisions: [
     {
       id: 'rev-5',
@@ -203,6 +211,7 @@ function mapApiDocument(d: ApiDocument, docId: string): typeof mockDocument {
     title: d.title,
     folderId: d.folder_id || null,
     folderName: d.folder_name || null,
+    workspaceId: d.workspace_id ?? null,
     author: { username: d.author_id || 'unknown', avatarUrl: null },
     currentRevision,
     isLocked: d.is_locked ?? false,
@@ -226,18 +235,11 @@ export default function DocumentPage() {
     `/repos/${owner}/${repo}/documents/${docId}`
   );
 
-  const user = {
-    id: 'demo-user-id',
-    username: 'alice',
-    email: 'alice@example.com',
-    createdAt: '2024-01-01T00:00:00Z',
-    updatedAt: '2024-01-20T00:00:00Z'
-  };
+  // Real logged-in user (used e.g. for the reviewer banner), not a hardcoded mock.
+  const { data: currentUser } = useApi<any>('/auth/me');
 
-  // Use API data when available, fall back to mock
-  const document = apiDoc
-    ? mapApiDocument(apiDoc, docId)
-    : (loading ? null : { ...mockDocument, id: docId });
+  // Real API data only — a missing/invalid doc shows a not-found state (no mock fallback).
+  const document = apiDoc ? mapApiDocument(apiDoc, docId) : null;
 
   const breadcrumbs = [
     { title: owner, href: `/${owner}` },
@@ -259,14 +261,22 @@ export default function DocumentPage() {
         </div>
       )}
 
-      {/* Error banner (non-blocking, mock data shown) */}
-      {error && !loading && (
-        <div className="container mx-auto px-4">
-          <div className="rounded-md bg-yellow-50 p-3 mb-4">
-            <p className="text-sm text-yellow-700">
-              Could not load from API, showing cached data. {error}
-            </p>
+      {/* Not found / failed to load — no mock fallback */}
+      {!loading && !document && (
+        <div className="container mx-auto px-4 py-16 flex flex-col items-center text-center">
+          <div className="h-14 w-14 rounded-full bg-muted flex items-center justify-center mb-4">
+            <FileText className="h-7 w-7 text-muted-foreground" />
           </div>
+          <h2 className="text-lg font-semibold mb-1">Document not found</h2>
+          <p className="text-sm text-muted-foreground mb-4 max-w-sm">
+            This document doesn&apos;t exist or may have been removed.
+          </p>
+          <Link
+            href={`/${owner}/${repo}/docs`}
+            className="text-sm rounded-md border px-3 py-1.5 hover:bg-muted transition-colors"
+          >
+            Back to Documents
+          </Link>
         </div>
       )}
 
@@ -275,7 +285,7 @@ export default function DocumentPage() {
           document={document}
           owner={owner}
           repo={repo}
-          user={user}
+          user={currentUser || null}
         />
       )}
     </div>

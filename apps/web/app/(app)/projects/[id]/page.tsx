@@ -277,10 +277,8 @@ export default function ProjectPage() {
     updatedAt: '2024-01-20T00:00:00Z'
   };
 
-  // Use API data when available, fall back to mock
-  const project = apiProject
-    ? mapApiProject(apiProject, id)
-    : (loading ? null : { ...mockProject, id });
+  // Real API data only — a missing project shows a not-found state (no mock fallback).
+  const project = apiProject ? mapApiProject(apiProject, id) : null;
 
   const breadcrumbs = [
     { title: 'Projects', href: '/projects' },
@@ -300,14 +298,11 @@ export default function ProjectPage() {
         </div>
       )}
 
-      {/* Error banner (non-blocking, mock data shown) */}
-      {error && !loading && (
-        <div className="container mx-auto px-4">
-          <div className="rounded-md bg-yellow-50 p-3 mb-4">
-            <p className="text-sm text-yellow-700">
-              Could not load from API, showing cached data. {error}
-            </p>
-          </div>
+      {/* Not found — no mock fallback */}
+      {!loading && !project && (
+        <div className="container mx-auto px-4 py-16 flex flex-col items-center text-center">
+          <h2 className="text-lg font-semibold mb-1">Project not found</h2>
+          <p className="text-sm text-muted-foreground">This project doesn&apos;t exist or was removed.</p>
         </div>
       )}
 

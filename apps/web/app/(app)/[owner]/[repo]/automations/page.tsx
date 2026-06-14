@@ -279,7 +279,7 @@ export default function AutomationsPage() {
   const owner = params.owner as string;
   const repo = params.repo as string;
 
-  const [rules, setRules] = useState<AutomationRule[]>(mockRules);
+  const [rules, setRules] = useState<AutomationRule[]>([]);  // real data only; loaded from API
   const [search, setSearch] = useState('');
   const [showCreateDialog, setShowCreateDialog] = useState(false);
   const [loading, setLoading] = useState(false);

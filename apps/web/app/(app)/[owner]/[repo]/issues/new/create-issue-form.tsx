@@ -3,7 +3,7 @@ import { formatDate, formatDateTime } from '@/lib/format-date';
 
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
-import { apiFetch } from '@/lib/use-api';
+import { apiFetch, useApi } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -270,6 +270,23 @@ export function CreateIssueForm({ owner, repo, user }: CreateIssueFormProps) {
   const [isPending, startTransition] = useTransition();
   const router = useRouter();
 
+  // Real labels & milestones (shadow the mock option lists) so selections persist on create.
+  const { data: realLabels } = useApi<any[]>(`/repos/${owner}/${repo}/issues/labels`);
+  const { data: realMilestones } = useApi<any[]>(`/repos/${owner}/${repo}/issues/milestones`);
+  const availableLabels = (realLabels ?? []).map((l: any) => ({ name: l.name, color: l.color, description: l.description || '' }));
+  const availableMilestones = (realMilestones ?? []).map((m: any) => ({ title: m.title, dueOn: m.due_date || null, description: m.description || '' }));
+  // Real releases & groups (shadow the mock lists). Release selection stores the real id
+  // in `tagName`; groups map selected ltree paths back to ids for the payload.
+  const { data: realReleases } = useApi<{ releases: any[] }>(`/repos/${owner}/${repo}/releases`);
+  const { data: realGroups } = useApi<any[]>(`/repos/${owner}/${repo}/groups`);
+  const availableReleases = (realReleases?.releases ?? []).map((r: any) => ({ title: r.name, tagName: r.id }));
+  const groupPathToId: Record<string, string> = {};
+  const mapGroupNode = (n: any): GroupNode => {
+    if (n.path && n.id) groupPathToId[n.path] = n.id;
+    return { name: n.name, path: n.path, children: (n.children || []).map(mapGroupNode) };
+  };
+  const availableGroups = (realGroups ?? []).map(mapGroupNode);
+
   const selectedGroupPaths = new Set(selectedGroups.map((g) => g.path));
 
   // Handlers
@@ -310,6 +327,10 @@ export function CreateIssueForm({ owner, repo, user }: CreateIssueFormProps) {
             title: title.trim(),
             body: body.trim() || null,
             priority: selectedPriority || 'normal',
+            label_ids: (realLabels ?? []).filter((l: any) => selectedLabels.includes(l.name)).map((l: any) => l.id),
+            milestone_id: (realMilestones ?? []).find((m: any) => m.title === selectedMilestone)?.id ?? null,
+            release_id: selectedRelease || null,
+            group_ids: selectedGroups.map((g) => groupPathToId[g.path]).filter(Boolean),
           }),
         });
 

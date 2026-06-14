@@ -135,6 +135,13 @@ class Issue(Base):
         DateTime(timezone=True),
         nullable=True
     )
+    # External reference for mirrored items (e.g. a beads/Dolt bead id) — used for
+    # idempotent sync into this table.
+    external_ref = Column(
+        String(128),
+        nullable=True,
+        index=True,
+    )
     created_at = Column(
         DateTime(timezone=True),
         server_default=func.now(),
@@ -147,9 +154,31 @@ class Issue(Base):
         nullable=False
     )
 
+    # Lock fields — an agent locks an issue while working it (mirrors Document locks).
+    is_locked = Column(
+        Boolean,
+        default=False,
+        nullable=False,
+    )
+    locked_by_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id"),
+        nullable=True,
+    )
+    locked_at = Column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    lock_reason = Column(
+        String(500),
+        nullable=True,
+    )
+
     # Relationships
     repository = relationship("Repository", backref="issues")
-    author = relationship("User", backref="authored_issues")
+    # author_id and locked_by_id are both FKs to users -> disambiguate with foreign_keys
+    author = relationship("User", foreign_keys=[author_id], backref="authored_issues")
+    locked_by = relationship("User", foreign_keys=[locked_by_id])
     milestone = relationship("Milestone", backref="issues")
     release = relationship("Release", backref="issues")
 
@@ -264,6 +293,13 @@ class Milestone(Base):
         server_default=func.now(),
         onupdate=func.now(),
         nullable=False
+    )
+
+    # External reference for mirrored milestones (e.g. an epic bead id) — idempotent sync key.
+    external_ref = Column(
+        String(128),
+        nullable=True,
+        index=True,
     )
 
     # Relationships

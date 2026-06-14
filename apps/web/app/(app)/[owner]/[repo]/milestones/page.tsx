@@ -232,8 +232,8 @@ export default function MilestonesPage() {
       .catch(() => {});
   }, [owner, repo]);
 
-  // Use API releases if available, fallback to hardcoded mock
-  const activeReleases = apiReleases.length > 0 ? apiReleases : mockReleases;
+  // Real releases only; empty when none
+  const activeReleases = apiReleases;
 
   const [search, setSearch] = useState('');
   const [stateFilter, setStateFilter] = useState<'open' | 'closed'>('open');

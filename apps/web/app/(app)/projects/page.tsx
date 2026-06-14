@@ -144,7 +144,7 @@ export default function ProjectsPage() {
   // Use API data when available, fall back to mock data
   const projects = apiData?.projects
     ? apiData.projects.map(mapApiProject)
-    : (loading ? [] : mockProjects);
+    : [];  // real data only; empty state handles none
 
   const breadcrumbs = [
     { title: 'Projects', isCurrentPage: true }

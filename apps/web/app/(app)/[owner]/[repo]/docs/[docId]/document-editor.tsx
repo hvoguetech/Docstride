@@ -48,6 +48,7 @@ import {
   Folder,
   Image,
   Lock,
+  Globe,
   Unlock,
   Users,
   CheckCircle2,
@@ -143,6 +144,7 @@ interface DocumentData {
   lockedAt?: string | null;
   lockReason?: string | null;
   reviewStatus?: string | null;
+  workspaceId?: string | null;
   createdAt: string;
   updatedAt: string;
   revisions: DocumentRevision[];
@@ -816,6 +818,8 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
   const [saveMessage, setSaveMessage] = useState('');
   const [viewingRevision, setViewingRevision] = useState<DocumentRevision | null>(null);
   const [isLocked, setIsLocked] = useState(document.isLocked ?? false);
+  const [workspaceScoped, setWorkspaceScoped] = useState(!!document.workspaceId);
+  const [scopeBusy, setScopeBusy] = useState(false);
   const [lockedByUsername, setLockedByUsername] = useState(document.lockedByUsername ?? null);
   const [lockReason, setLockReason] = useState(document.lockReason ?? null);
   const [showLockDialog, setShowLockDialog] = useState(false);
@@ -952,6 +956,23 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
   };
 
   // --- Lock ---
+  const handleToggleScope = async () => {
+    if (scopeBusy) return;
+    const next = workspaceScoped ? 'repo' : 'workspace';
+    setScopeBusy(true);
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/documents/${document.id}/scope`, {
+        method: 'POST',
+        body: JSON.stringify({ scope: next }),
+      });
+      setWorkspaceScoped(next === 'workspace');
+    } catch (err: any) {
+      alert(`Could not change scope: ${err?.message || 'Unknown error'}`);
+    } finally {
+      setScopeBusy(false);
+    }
+  };
+
   const handleLock = async () => {
     setIsLocking(true);
     try {
@@ -1136,6 +1157,25 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
       <div className="flex gap-6">
         {/* Main editor area */}
         <div className="flex-1 min-w-0 space-y-4">
+          {/* Reviewer prompt — shown when the current user has a pending review on this doc */}
+          {user && reviews.some((r) => r.reviewer_username === user.username && r.status === 'pending') && (
+            <div className="rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-950/40 p-3 flex items-center justify-between gap-3">
+              <div className="text-sm">
+                <span className="font-medium text-amber-800 dark:text-amber-200">You've been asked to review this document.</span>
+                <span className="text-amber-700 dark:text-amber-300"> Read it, leave comments, then submit your review.</span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <Button size="sm" variant="outline" onClick={() => setShowAddCommentDialog(true)}>
+                  <MessageSquare className="h-4 w-4 mr-1.5" />
+                  Comment
+                </Button>
+                <Button size="sm" onClick={() => setShowSubmitReviewDialog(true)}>
+                  <CheckCircle2 className="h-4 w-4 mr-1.5" />
+                  Submit Review
+                </Button>
+              </div>
+            </div>
+          )}
           {/* Top bar */}
           <div className="flex items-center justify-between">
             <div className="flex items-center space-x-2 text-sm text-muted-foreground">
@@ -1149,7 +1189,7 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
               <FileText className="h-3.5 w-3.5" />
               <span className="text-foreground font-medium">{document.title}</span>
             </div>
-            <div className="flex items-center space-x-2">
+            <div className="flex flex-wrap items-center justify-end gap-2">
               <Button
                 variant="outline"
                 size="sm"
@@ -1157,6 +1197,22 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
               >
                 <History className="h-4 w-4 mr-1.5" />
                 History
+              </Button>
+              <Button
+                variant={workspaceScoped ? 'secondary' : 'outline'}
+                size="sm"
+                onClick={handleToggleScope}
+                disabled={scopeBusy}
+                title={workspaceScoped
+                  ? 'Shared across the workspace — click to make repo-only'
+                  : 'Share this doc across every repo in the workspace'}
+              >
+                {scopeBusy ? (
+                  <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />
+                ) : (
+                  <Globe className="h-4 w-4 mr-1.5" />
+                )}
+                {workspaceScoped ? 'Workspace' : 'Promote to workspace'}
               </Button>
               {!isLocked && (
                 <Button
@@ -1407,7 +1463,7 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
             )}
             {lastSaved && !isDirty && (
               <span className="text-green-600">
-                Last saved: {formatDateTime(lastSaved)}
+                Last saved: {formatDateTime(lastSaved.toISOString())}
               </span>
             )}
             {!isDirty && !lastSaved && (

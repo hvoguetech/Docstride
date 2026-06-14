@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from typing import Optional, List, Any
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, model_validator, field_validator
 import uuid
 
 
@@ -82,16 +82,43 @@ class DocumentCreate(BaseModel):
     folder_id: Optional[uuid.UUID] = None
     repository_id: Optional[uuid.UUID] = None
     workspace_id: Optional[uuid.UUID] = None
-    content_json: Any = Field(..., description="TipTap/ProseMirror JSON content")
-    content_html: str = Field(..., min_length=1)
+    content_json: Any = Field(default_factory=lambda: {"type": "doc", "content": []}, description="TipTap/ProseMirror JSON content")
+    content_html: str = Field(default="", description="Rendered HTML (empty for a blank doc)")
     content_text: str = Field(default="")
     summary: Optional[str] = Field(None, max_length=500)
+    # Context supply chain (Phase 0): taxonomy + provenance
+    context_type: str = Field("durable_knowledge", description="durable_knowledge | decision | working_state | transcript")
+    source_session_id: Optional[str] = Field(None, max_length=128)
+    derived_from: Optional[Any] = Field(None, description="Provenance lineage: list of {type,id,note}")
+    confidence: Optional[float] = Field(None, ge=0.0, le=1.0)
+    expires_at: Optional[datetime] = Field(None, description="TTL override; defaults per type")
+    supersedes_id: Optional[uuid.UUID] = Field(None, description="Doc this one supersedes (marked superseded)")
+    scope: str = Field("repo", description="repo (default) | workspace — workspace shares this doc across the workspace")
 
 
 class DocumentUpdate(BaseModel):
-    """Schema for updating document metadata (title / folder)."""
+    """Schema for updating document metadata (title / folder / context type)."""
     title: Optional[str] = Field(None, min_length=1, max_length=255)
     folder_id: Optional[uuid.UUID] = None
+    context_type: Optional[str] = Field(None, description="durable_knowledge | decision | working_state | transcript")
+    confidence: Optional[float] = Field(None, ge=0.0, le=1.0)
+    expires_at: Optional[datetime] = None
+
+
+class DocumentSupersedeRequest(BaseModel):
+    """Mark another document as superseded by this one."""
+    superseded_id: uuid.UUID = Field(..., description="The document being superseded")
+    reason: Optional[str] = Field(None, max_length=500)
+
+
+class DocumentDeprecateRequest(BaseModel):
+    """Mark a document as deprecated (kept for history, excluded from retrieval)."""
+    reason: Optional[str] = Field(None, max_length=500)
+
+
+class DocumentScopeRequest(BaseModel):
+    """Promote a document to workspace scope, or demote back to repo scope."""
+    scope: str = Field(..., description="repo | workspace")
 
 
 class DocumentResponse(BaseModel):
@@ -108,11 +135,27 @@ class DocumentResponse(BaseModel):
     locked_at: Optional[datetime] = None
     lock_reason: Optional[str] = None
     review_status: Optional[str] = None
+    # Context supply chain (Phase 0): taxonomy + provenance
+    context_type: str = "durable_knowledge"
+    context_status: str = "active"
+    authored_by_type: str = "human"
+    source_session_id: Optional[str] = None
+    derived_from: Optional[Any] = None
+    confidence: Optional[float] = None
+    verified_by_human: bool = False
+    verified_at: Optional[datetime] = None
+    expires_at: Optional[datetime] = None
+    supersedes_id: Optional[uuid.UUID] = None
     created_at: datetime
     updated_at: datetime
 
     class Config:
         from_attributes = True
+
+    @field_validator("context_type", "context_status", mode="before")
+    @classmethod
+    def _enum_to_value(cls, v):
+        return v.value if hasattr(v, "value") else v
 
     @model_validator(mode="wrap")
     @classmethod

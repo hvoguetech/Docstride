@@ -5,8 +5,10 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from typing import Optional
 from sqlalchemy.orm import Session
+from sqlalchemy import func
 
 from ..core.database import get_db
+from ..core.access import ensure_repo_access
 from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository
@@ -46,11 +48,7 @@ def get_repository_or_404(owner: str, repo: str, db: Session, current_user: User
             detail="Repository not found"
         )
 
-    if repository.owner_id != current_user.id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access denied"
-        )
+    ensure_repo_access(repository, current_user, db)
 
     return repository
 
@@ -207,6 +205,19 @@ async def get_agent_context(
             "type": bead_by_issue.get("issue_type"),
         })
 
+    # Budgeted, ranked context window (Phase 1 retrieval contract). The task itself is
+    # pinned; the rest of the window is filled with the most relevant, current,
+    # authoritative document chunks that fit the token budget.
+    from ..services import context_assembly
+    context_window = context_assembly.assemble(
+        db,
+        repository_id=repository.id,
+        workspace_id=repository.workspace_id,
+        query=f"{issue.title}\n{issue.body or ''}",
+        budget_tokens=6000,
+        pinned=[{"title": f"Task #{issue.number}: {issue.title}", "content": issue.body or issue.title or ""}],
+    )
+
     return {
         "task": {
             "id": str(issue.id),
@@ -229,6 +240,7 @@ async def get_agent_context(
         } for pr in linked_prs],
         "related_issues": related,
         "constraints": constraints,
+        "context_window": context_window,
         "agent_instructions": {
             "planning": "Read the spec sections and their acceptance criteria above. Use `bd create --parent <bead_id> -p <priority>` to decompose into subtasks. Use `bd dep add <child> <parent>` for ordering. Run `bd ready` to find unblocked work.",
             "working": "Run `bd update <id> --claim` to claim a task. Write code, write tests that verify each acceptance criterion. Use `bd close <id> --reason='description'` when done.",
@@ -526,6 +538,11 @@ async def claim_issue(
     if not issue:
         raise HTTPException(status_code=404, detail="Issue not found")
 
+    # Issue lock: cannot claim an issue another user/agent is actively working.
+    if issue.is_locked and issue.locked_by_id and issue.locked_by_id != current_user.id:
+        holder = issue.locked_by.username if issue.locked_by else "another user"
+        raise HTTPException(status_code=423, detail=f"Issue is locked by {holder}")
+
     # Assign the current user (agent) to the issue
     existing = db.execute(
         issue_assignee_table.select().where(
@@ -541,6 +558,12 @@ async def claim_issue(
     # Set state to open if not already
     if str(issue.state.value if hasattr(issue.state, 'value') else issue.state) == "closed":
         issue.state = "open"
+
+    # Auto-lock the issue to this agent for the duration of the work.
+    issue.is_locked = True
+    issue.locked_by_id = current_user.id
+    issue.locked_at = func.now()
+    issue.lock_reason = f"Claimed by {data.agent_name or current_user.username}"
 
     # If there are linked spec sections, assign the agent name to them
     if data.agent_name:
@@ -562,6 +585,8 @@ async def claim_issue(
         "issue_number": issue.number,
         "assigned_to": current_user.username,
         "agent_name": data.agent_name,
+        "locked": True,
+        "locked_by": current_user.username,
     }
 
 

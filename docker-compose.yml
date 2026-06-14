@@ -58,13 +58,23 @@ services:
       MINIO_BUCKET_NAME: gh-projects-files
       MINIO_USE_SSL: "false"
       DEBUG: "true"
+      # Stable secrets so tokens validate across uvicorn workers (config.py otherwise
+      # generates a random per-process secret -> intermittent 401 with --workers 2). Dev only.
+      SECRET_KEY: dev-secret-key-change-in-production
+      JWT_SECRET: dev-jwt-secret-change-in-production
+      JWT_REFRESH_SECRET: dev-jwt-refresh-secret-change-in-production
+      # Point at the actual Dolt repo dir; the code's default path math overshoots to / inside Docker
+      # (it assumes <root>/apps/api/... but here /app IS apps/api).
+      BEADS_DIR: /app/.beads/embeddeddolt/ai_enalbed_git_project_management
     ports:
       - "4000:4000"
     depends_on:
       postgres:
         condition: service_healthy
     volumes:
-      - ./apps/api:/app
+      # Mount the host's real beads Dolt DB so the app can read/sync beads
+      # (container ships the dolt binary; its own /app/.beads is an empty image dir).
+      - ./.beads:/app/.beads
     networks:
       - gh-projects-network
 
@@ -80,10 +90,6 @@ services:
       - "3000:3000"
     depends_on:
       - api
-    volumes:
-      - ./apps/web:/app
-      - /app/node_modules
-      - /app/.next
     networks:
       - gh-projects-network
 

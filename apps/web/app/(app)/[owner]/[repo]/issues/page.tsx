@@ -339,7 +339,7 @@ export default function IssuesPage() {
           priority: iss.priority || 'normal',
           labels: (iss.labels || []).map((l: any) => ({ name: l.name, color: l.color, description: l.description || '' })),
           assignees: (iss.assignees || []).map((a: any) => ({ username: a.username, avatarUrl: a.avatar_url })),
-          milestone: iss.milestone ? { title: iss.milestone.title, id: iss.milestone.id } : null,
+          milestone: iss.milestone ? { title: iss.milestone.title, dueOn: iss.milestone.due_on ?? null } : null,
           comments: 0, // API doesn't return comment count yet
           author: { username: 'alice', avatarUrl: null }, // Simplified
           createdAt: iss.created_at,
@@ -352,7 +352,7 @@ export default function IssuesPage() {
       });
   }, [owner, repo]);
 
-  const issues = apiIssues || mockIssues;
+  const issues = apiIssues ?? [];  // real data only; empty state handles none
 
   const openCount = issues.filter((i) => i.state === 'open').length;
   const closedCount = issues.filter((i) => i.state === 'closed').length;

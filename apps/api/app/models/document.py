@@ -2,7 +2,7 @@
 
 import enum
 
-from sqlalchemy import Column, String, DateTime, Text, ForeignKey, Integer, JSON, Boolean, UniqueConstraint, Enum
+from sqlalchemy import Column, String, DateTime, Text, ForeignKey, Integer, JSON, Boolean, Float, UniqueConstraint, Enum
 from sqlalchemy.dialects.postgresql import UUID
 from .ltree_type import LTREE
 from sqlalchemy.sql import func
@@ -16,6 +16,22 @@ class ReviewStatus(str, enum.Enum):
     PENDING = "pending"
     APPROVED = "approved"
     CHANGES_REQUESTED = "changes_requested"
+
+
+class ContextType(str, enum.Enum):
+    """Canonical taxonomy of agent context (context supply chain, Phase 0)."""
+    durable_knowledge = "durable_knowledge"  # architecture, conventions, domain rules — slow-changing
+    decision = "decision"                    # why we chose X — append-only, superseded not edited
+    working_state = "working_state"          # current task progress, open questions — hot, TTL'd
+    transcript = "transcript"                # raw session exhaust — excluded from default retrieval
+
+
+class ContextStatus(str, enum.Enum):
+    """Lifecycle status of a context unit. Units are never hard-deleted — they are
+    superseded or deprecated so provenance and history survive."""
+    active = "active"
+    superseded = "superseded"
+    deprecated = "deprecated"
 
 
 class Folder(Base):
@@ -159,12 +175,76 @@ class Document(Base):
         nullable=True,  # "pending_review", "approved", "changes_requested", "partially_approved"
     )
 
+    # ── Context supply chain (Phase 0): taxonomy + provenance ──
+    context_type = Column(
+        Enum(ContextType, name="context_type"),
+        default=ContextType.durable_knowledge,
+        nullable=False,
+        index=True,
+    )
+    context_status = Column(
+        Enum(ContextStatus, name="context_status"),
+        default=ContextStatus.active,
+        nullable=False,
+        index=True,
+    )
+    # Self-reference: this document supersedes another (which gets context_status=superseded).
+    supersedes_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("documents.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    authored_by_type = Column(
+        String(20),
+        default="human",
+        nullable=False,  # "human" or "agent" — denormalized from author for retrieval ranking
+    )
+    source_session_id = Column(
+        String(128),
+        nullable=True,
+        index=True,  # which agent session produced this unit
+    )
+    derived_from = Column(
+        JSON,
+        nullable=True,  # provenance lineage: list of {"type": ..., "id": ..., "note": ...}
+    )
+    confidence = Column(
+        Float,
+        nullable=True,  # 0.0–1.0 author/agent confidence
+    )
+    verified_by_human = Column(
+        Boolean,
+        default=False,
+        nullable=False,
+    )
+    verified_by_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id"),
+        nullable=True,
+    )
+    verified_at = Column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    expires_at = Column(
+        DateTime(timezone=True),
+        nullable=True,  # TTL — primarily for working_state
+    )
+
     # Relationships
     repository = relationship("Repository", backref="documents")
     workspace = relationship("Workspace", backref="documents")
     folder = relationship("Folder", backref="documents")
     author = relationship("User", backref="authored_documents", foreign_keys=[author_id])
     locked_by = relationship("User", foreign_keys=[locked_by_id])
+    verified_by = relationship("User", foreign_keys=[verified_by_id])
+    superseded_doc = relationship(
+        "Document",
+        remote_side=[id],
+        foreign_keys=[supersedes_id],
+        backref="superseded_by",
+    )
     # current_revision will be added after DocumentRevision
 
     def __repr__(self) -> str:
@@ -512,6 +592,41 @@ class AcceptanceCriterion(Base):
 
     def __repr__(self) -> str:
         return f"<AcceptanceCriterion(id={self.id}, status={self.status})>"
+
+
+class DocumentChunk(Base):
+    """Retrieval-ready sub-unit of a document (context supply chain, Phase 1).
+
+    Documents are split into small, single-topic chunks so the assembler can pack a
+    token budget with the most relevant *pieces* rather than whole sprawling docs.
+    Chunks are regenerated on every revision write and carry a cached token count so
+    budget accounting at assembly time is fast."""
+
+    __tablename__ = "document_chunks"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    document_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("documents.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    revision_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("document_revisions.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,  # which revision this chunk was derived from
+    )
+    chunk_index = Column(Integer, nullable=False, default=0)  # order within the document
+    heading = Column(String(500), nullable=True)  # nearest section heading, if any
+    content = Column(Text, nullable=False)
+    token_count = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    document = relationship("Document", backref="chunks")
+
+    def __repr__(self) -> str:
+        return f"<DocumentChunk(id={self.id}, document_id={self.document_id}, idx={self.chunk_index})>"
 
 
 # Note: current_revision_id FK is already defined in Document class.

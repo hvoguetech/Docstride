@@ -283,7 +283,7 @@ export default function GroupsPage() {
   const [kindFilter, setKindFilter] = useState<string>('all');
 
   // Use API data when available, fallback to mock data
-  const allGroups: any[] = apiTree ? apiTree.map(mapApiTreeNode) : (error ? mockGroups : []);
+  const allGroups: any[] = apiTree ? apiTree.map(mapApiTreeNode) : [];  // real data only
 
   // Filter groups recursively
   function filterGroups(items: any[]): any[] {

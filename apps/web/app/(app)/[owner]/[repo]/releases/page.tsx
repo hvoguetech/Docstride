@@ -4,6 +4,7 @@ import { formatDate, formatDateTime } from '@/lib/format-date';
 import { useState, useEffect } from 'react';
 import { useParams } from 'next/navigation';
 import { doltQuery } from '@/lib/dolt';
+import { apiFetch } from '@/lib/use-api';
 
 type ReleaseFilter = 'all' | 'planned' | 'in_progress' | 'released' | 'cancelled';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
@@ -196,6 +197,24 @@ function mapDoltRelease(r: DoltRelease): any {
   };
 }
 
+// Map a Postgres ReleaseResponse into the UI shape (real releases store).
+function mapApiRelease(r: any): any {
+  const open = r.issue_count_open ?? 0;
+  const closed = r.issue_count_closed ?? 0;
+  return {
+    id: r.id,
+    name: r.name,
+    description: r.description || '',
+    state: r.state,
+    targetDate: r.target_date || '',
+    releasedAt: r.released_at || null,
+    createdAt: r.created_at || '',
+    stats: { totalIssues: open + closed, completedIssues: closed, openIssues: open, closedIssues: closed },
+    assignees: [],
+    milestones: r.milestones || [],
+  };
+}
+
 export default function ReleasesPage() {
   const params = useParams();
   const owner = params.owner as string;
@@ -211,17 +230,15 @@ export default function ReleasesPage() {
     let cancelled = false;
     setLoading(true);
     setError(null);
-    doltQuery<DoltReleasesResponse>(owner, repo, '/releases')
-      .then((data) => { if (!cancelled) setDoltData(data); })
+    apiFetch<{ releases: any[] }>(`/repos/${owner}/${repo}/releases`)
+      .then((data) => { if (!cancelled) setDoltData(data as any); })
       .catch((err) => { if (!cancelled) setError(err.message); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [owner, repo]);
 
-  // Use Dolt data when available, fallback to mock data
-  const allReleases = doltData?.releases && doltData.releases.length > 0
-    ? doltData.releases.map(mapDoltRelease)
-    : (error || (doltData && doltData.releases.length === 0) ? mockReleases : []);
+  // Real Postgres releases (one store: list/detail/create/edit all use /releases).
+  const allReleases = (doltData?.releases ?? []).map(mapApiRelease);
 
   // Apply filter and search
   const releases = allReleases.filter((r: any) => {

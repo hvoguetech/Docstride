@@ -59,6 +59,7 @@ class MilestoneResponse(MilestoneBase):
     workspace_id: Optional[uuid.UUID] = None
     release_id: Optional[uuid.UUID] = None
     state: IssueState
+    external_ref: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 
@@ -116,8 +117,15 @@ class IssueResponse(IssueBase):
     milestone_id: Optional[uuid.UUID] = None
     release_id: Optional[uuid.UUID] = None
     closed_at: Optional[datetime] = None
+    external_ref: Optional[str] = None
     created_at: datetime
     updated_at: datetime
+
+    # Lock state (agent working an issue)
+    is_locked: bool = False
+    locked_by_id: Optional[uuid.UUID] = None
+    locked_at: Optional[datetime] = None
+    lock_reason: Optional[str] = None
 
     # Nested relationships
     labels: List[LabelResponse] = []

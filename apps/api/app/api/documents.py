@@ -6,16 +6,21 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func
 
 from ..core.database import get_db
+from ..core.access import ensure_repo_access
 from ..middleware.auth import get_current_user
 from ..models.user import User
 from ..models.repository import Repository
-from ..models.document import Document, DocumentRevision, DocumentLockLog, Folder, DocumentReview, DocumentComment, SpecSection, AcceptanceCriterion, ACStatus
+from ..models.document import Document, DocumentRevision, DocumentLockLog, Folder, DocumentReview, DocumentComment, SpecSection, AcceptanceCriterion, ACStatus, ContextType, ContextStatus
+from ..services import context_taxonomy
 from ..schemas.document import (
     DocumentCreate,
     DocumentUpdate,
     DocumentResponse,
     DocumentDetailResponse,
     DocumentListResponse,
+    DocumentSupersedeRequest,
+    DocumentDeprecateRequest,
+    DocumentScopeRequest,
     DocumentRevisionCreate,
     DocumentRevisionResponse,
     DocumentRevisionSummaryResponse,
@@ -36,6 +41,7 @@ from ..schemas.document import (
 from ..models.issue import Issue
 from ..models.reference import issue_document_table
 from ..services.event_bus import event_bus
+from ..services import chunking
 
 router = APIRouter()
 
@@ -53,13 +59,29 @@ def get_repository_or_404(owner: str, repo: str, db: Session, current_user: User
             detail="Repository not found"
         )
 
-    if repository.owner_id != current_user.id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access denied"
-        )
+    ensure_repo_access(repository, current_user, db)
 
     return repository
+
+
+def get_repo_for_reviewer(owner: str, repo: str, doc_id: str, db: Session, current_user: User) -> Repository:
+    """Like get_repository_or_404, but also allows a user who is a reviewer on this document
+    (so reviewers who are not the repo owner can read/act during the review workflow)."""
+    repository = db.query(Repository) \
+        .join(User, Repository.owner_id == User.id) \
+        .filter(User.username == owner, Repository.name == repo) \
+        .first()
+    if not repository:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository not found")
+    if repository.owner_id == current_user.id:
+        return repository
+    is_reviewer = db.query(DocumentReview).filter(
+        DocumentReview.document_id == doc_id,
+        DocumentReview.reviewer_id == current_user.id,
+    ).first()
+    if is_reviewer:
+        return repository
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
 
 # ── Document CRUD ──────────────────────────────────────────────────────────
@@ -71,13 +93,29 @@ async def list_documents(
     repo: str,
     folderId: Optional[str] = Query(None, description="Filter by folder id"),
     q: Optional[str] = Query(None, description="Search documents by title or content"),
+    type: Optional[str] = Query(None, description="Filter by context_type: durable_knowledge|decision|working_state|transcript"),
+    include_archived: bool = Query(False, description="Include superseded/deprecated documents"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """List documents in a repository, optionally filtered by folder or search query."""
+    """List documents in a repository, optionally filtered by folder, search, or context type.
+
+    By default only active documents are returned — superseded and deprecated units are
+    excluded unless include_archived=true."""
     repository = get_repository_or_404(owner, repo, db, current_user)
 
     query = db.query(Document).filter(Document.repository_id == repository.id)
+
+    # Context taxonomy filter
+    if type is not None:
+        try:
+            query = query.filter(Document.context_type == context_taxonomy.coerce_type(type))
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+
+    # Hide superseded/deprecated units by default
+    if not include_archived:
+        query = query.filter(Document.context_status == ContextStatus.active)
 
     # Filter by folder
     if folderId is not None:
@@ -130,15 +168,57 @@ async def create_document(
                 detail="Folder not found in this repository",
             )
 
+    # Resolve context taxonomy + provenance
+    try:
+        ctype = context_taxonomy.coerce_type(doc_data.context_type or "durable_knowledge")
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+    # If superseding another document, validate it belongs to this repository
+    superseded = None
+    if doc_data.supersedes_id is not None:
+        superseded = db.query(Document).filter(
+            Document.id == doc_data.supersedes_id,
+            Document.repository_id == repository.id,
+        ).first()
+        if not superseded:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="superseded document not found in this repository",
+            )
+
+    expires_at = doc_data.expires_at or context_taxonomy.default_expiry(ctype)
+
+    # Scope: "workspace" shares the doc across the repo's workspace; "repo" keeps it local.
+    if doc_data.scope not in ("repo", "workspace"):
+        raise HTTPException(status_code=422, detail="scope must be 'repo' or 'workspace'")
+    workspace_id = None
+    if doc_data.scope == "workspace":
+        if not repository.workspace_id:
+            raise HTTPException(status_code=422, detail="Repository is not in a workspace; cannot create workspace-scoped doc")
+        workspace_id = repository.workspace_id
+
     # Create the document
     document = Document(
         repository_id=repository.id,
+        workspace_id=workspace_id,
         folder_id=doc_data.folder_id,
         title=doc_data.title,
         author_id=current_user.id,
+        context_type=ctype,
+        authored_by_type=getattr(current_user, "user_type", "human") or "human",
+        source_session_id=doc_data.source_session_id,
+        derived_from=doc_data.derived_from,
+        confidence=doc_data.confidence,
+        expires_at=expires_at,
+        supersedes_id=doc_data.supersedes_id,
     )
     db.add(document)
     db.flush()  # get document.id
+
+    # Mark the superseded document so it drops out of default retrieval
+    if superseded is not None:
+        superseded.context_status = ContextStatus.superseded
 
     # Create the first revision
     revision = DocumentRevision(
@@ -156,6 +236,7 @@ async def create_document(
 
     # Point document to current revision
     document.current_revision_id = revision.id
+    chunking.reindex_document(db, document)  # build retrieval chunks
     db.commit()
     db.refresh(document)
     db.refresh(revision)
@@ -174,7 +255,7 @@ async def get_document(
     current_user: User = Depends(get_current_user),
 ):
     """Get a document with its current revision content."""
-    repository = get_repository_or_404(owner, repo, db, current_user)
+    repository = get_repo_for_reviewer(owner, repo, doc_id, db, current_user)
 
     document = db.query(Document).filter(
         Document.id == doc_id,
@@ -236,6 +317,13 @@ async def update_document(
                 detail="Folder not found in this repository",
             )
 
+    # Coerce/validate context_type if it is being changed
+    if "context_type" in update_dict and update_dict["context_type"] is not None:
+        try:
+            update_dict["context_type"] = context_taxonomy.coerce_type(update_dict["context_type"])
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+
     for field, value in update_dict.items():
         setattr(document, field, value)
 
@@ -274,6 +362,136 @@ async def delete_document(
 
     db.delete(document)
     db.commit()
+
+
+# ── Context supply chain: lifecycle endpoints (Phase 0) ────────────────────
+
+
+@router.post("/{doc_id}/supersede", response_model=DocumentResponse)
+async def supersede_document(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: DocumentSupersedeRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Mark another document as superseded by this one. The superseded unit is kept
+    for history but drops out of default retrieval."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+    if str(data.superseded_id) == str(doc_id):
+        raise HTTPException(status_code=422, detail="A document cannot supersede itself")
+
+    superseded = db.query(Document).filter(
+        Document.id == data.superseded_id,
+        Document.repository_id == repository.id,
+    ).first()
+    if not superseded:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Superseded document not found")
+
+    document.supersedes_id = superseded.id
+    superseded.context_status = ContextStatus.superseded
+    db.commit()
+    db.refresh(document)
+    return DocumentResponse.model_validate(document)
+
+
+@router.post("/{doc_id}/deprecate", response_model=DocumentResponse)
+async def deprecate_document(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: DocumentDeprecateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Mark a document deprecated — never hard-deleted, just excluded from default retrieval."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+    document.context_status = ContextStatus.deprecated
+    db.commit()
+    db.refresh(document)
+    return DocumentResponse.model_validate(document)
+
+
+@router.post("/{doc_id}/verify", response_model=DocumentResponse)
+async def verify_document(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Human-verify a document, boosting its authority in retrieval ranking.
+    Only humans (non-agent users) can verify."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    if getattr(current_user, "user_type", "human") == "agent":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only humans can verify context")
+
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+    document.verified_by_human = True
+    document.verified_by_id = current_user.id
+    document.verified_at = func.now()
+    db.commit()
+    db.refresh(document)
+    return DocumentResponse.model_validate(document)
+
+
+@router.post("/{doc_id}/scope", response_model=DocumentResponse)
+async def set_document_scope(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: DocumentScopeRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Promote a document to workspace scope (shared across the workspace) or demote it
+    back to repo scope (private to this repo)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    if data.scope not in ("repo", "workspace"):
+        raise HTTPException(status_code=422, detail="scope must be 'repo' or 'workspace'")
+
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+    if data.scope == "workspace":
+        if not repository.workspace_id:
+            raise HTTPException(status_code=422, detail="Repository is not in a workspace")
+        document.workspace_id = repository.workspace_id
+    else:
+        document.workspace_id = None
+
+    db.commit()
+    db.refresh(document)
+    return DocumentResponse.model_validate(document)
 
 
 # ── Revision endpoints ────────────────────────────────────────────────────
@@ -330,6 +548,7 @@ async def create_revision(
 
     # Update document pointer
     document.current_revision_id = revision.id
+    chunking.reindex_document(db, document)  # rebuild retrieval chunks for new content
     db.commit()
     db.refresh(revision)
 
@@ -431,6 +650,7 @@ async def revert_document(
 
     # Update document pointer
     document.current_revision_id = new_revision.id
+    chunking.reindex_document(db, document)  # rebuild retrieval chunks after revert
     db.commit()
     db.refresh(new_revision)
 
@@ -660,7 +880,7 @@ async def submit_review(
     current_user: User = Depends(get_current_user),
 ):
     """Submit a review for a document."""
-    repository = get_repository_or_404(owner, repo, db, current_user)
+    repository = get_repo_for_reviewer(owner, repo, doc_id, db, current_user)
 
     document = db.query(Document).filter(
         Document.id == doc_id,
@@ -740,7 +960,7 @@ async def list_reviews(
     current_user: User = Depends(get_current_user),
 ):
     """List all reviews for a document."""
-    repository = get_repository_or_404(owner, repo, db, current_user)
+    repository = get_repo_for_reviewer(owner, repo, doc_id, db, current_user)
 
     document = db.query(Document).filter(
         Document.id == doc_id,
@@ -795,7 +1015,7 @@ async def add_document_comment(
     current_user: User = Depends(get_current_user),
 ):
     """Add a comment on a document (optionally tied to a review and section)."""
-    repository = get_repository_or_404(owner, repo, db, current_user)
+    repository = get_repo_for_reviewer(owner, repo, doc_id, db, current_user)
 
     document = db.query(Document).filter(
         Document.id == doc_id,
@@ -840,7 +1060,7 @@ async def list_document_comments(
     current_user: User = Depends(get_current_user),
 ):
     """List all comments on a document."""
-    repository = get_repository_or_404(owner, repo, db, current_user)
+    repository = get_repo_for_reviewer(owner, repo, doc_id, db, current_user)
 
     document = db.query(Document).filter(
         Document.id == doc_id,
@@ -884,7 +1104,7 @@ async def resolve_comment(
     current_user: User = Depends(get_current_user),
 ):
     """Toggle resolved status of a document comment."""
-    repository = get_repository_or_404(owner, repo, db, current_user)
+    repository = get_repo_for_reviewer(owner, repo, doc_id, db, current_user)
 
     document = db.query(Document).filter(
         Document.id == doc_id,
@@ -926,7 +1146,7 @@ async def list_sections(
     current_user: User = Depends(get_current_user),
 ):
     """List all sections of a spec document."""
-    repository = get_repository_or_404(owner, repo, db, current_user)
+    repository = get_repo_for_reviewer(owner, repo, doc_id, db, current_user)
 
     sections = db.query(SpecSection).filter(
         SpecSection.document_id == doc_id,

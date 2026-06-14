@@ -7,7 +7,7 @@ from .issue import Issue, Label, Milestone, Comment
 from .group import Group
 from .release import Release
 from .project import Project, ProjectColumn, ProjectCard
-from .document import Folder, Document, DocumentRevision, DocumentLockLog, DocumentReview, DocumentComment, ReviewStatus, SpecSection
+from .document import Folder, Document, DocumentRevision, DocumentLockLog, DocumentReview, DocumentComment, ReviewStatus, SpecSection, DocumentChunk
 from .file import FileAsset, FileVersion
 from .reference import (
     issue_document_table,
@@ -49,6 +49,7 @@ __all__ = [
     "DocumentComment",
     "ReviewStatus",
     "SpecSection",
+    "DocumentChunk",
     "FileAsset",
     "FileVersion",
     "issue_document_table",
