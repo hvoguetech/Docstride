@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useCallback, useMemo } from 'react';
+import { apiFetch } from '@/lib/use-api';
 import {
   DndContext,
   DragOverlay,
@@ -107,6 +108,24 @@ interface Project {
 interface KanbanBoardProps {
   project: Project;
   user: User;
+  // Repo context for backend writes. Optional so legacy mock-only consumers (e.g. the
+  // /[owner]/[repo]/board demo page) still compile; when absent we derive it from a
+  // card's issue repository as a best-effort fallback.
+  owner?: string;
+  repo?: string;
+}
+
+// Backend response shapes (subset).
+interface ApiColumnResponse {
+  id: string;
+  name: string;
+  position: number;
+}
+
+interface ApiCardResponse {
+  id: string;
+  position: number;
+  note?: string | null;
 }
 
 // ---- Card content renderer (shared between inline card and drag overlay) ----
@@ -386,13 +405,30 @@ function DroppableColumn({
 
 // ---- Main board component ----
 
-export function KanbanBoard({ project, user }: KanbanBoardProps) {
+export function KanbanBoard({ project, user, owner, repo }: KanbanBoardProps) {
   const [columns, setColumns] = useState(project.columns);
   const [isAddingColumn, setIsAddingColumn] = useState(false);
   const [isAddingCard, setIsAddingCard] = useState<string | null>(null);
   const [newColumnName, setNewColumnName] = useState('');
   const [newCardContent, setNewCardContent] = useState('');
   const [activeCard, setActiveCard] = useState<ProjectCard | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  // Resolve repo context: prefer explicit props, else derive from a card's issue repo.
+  const derivedRepo = useMemo(() => {
+    for (const col of project.columns) {
+      for (const card of col.cards) {
+        if (card.issue?.repository?.owner && card.issue.repository.name) {
+          return { owner: card.issue.repository.owner, name: card.issue.repository.name };
+        }
+      }
+    }
+    return null;
+  }, [project.columns]);
+
+  const resolvedOwner = owner ?? derivedRepo?.owner;
+  const resolvedRepo = repo ?? derivedRepo?.name;
+  const projectBase = `/repos/${resolvedOwner}/${resolvedRepo}/projects`;
 
   const totalCards = columns.reduce((sum, col) => sum + col.cards.length, 0);
   const doneCards = columns.find(col => col.name.toLowerCase() === 'done')?.cards.length || 0;
@@ -532,6 +568,22 @@ export function KanbanBoard({ project, user }: KanbanBoardProps) {
     [findColumnById]
   );
 
+  // Persist a card move to the backend. Failures are surfaced but the optimistic
+  // local state is left in place (a refresh would reconcile).
+  const persistMove = useCallback(
+    async (cardId: string, columnId: string, position: number) => {
+      try {
+        await apiFetch(`${projectBase}/cards/${cardId}/move`, {
+          method: 'PATCH',
+          body: JSON.stringify({ column_id: columnId, position }),
+        });
+      } catch (err: any) {
+        setError(err.message || 'Failed to move card');
+      }
+    },
+    [projectBase]
+  );
+
   const handleDragEnd = useCallback(
     (event: DragEndEvent) => {
       const { active, over } = event;
@@ -542,13 +594,13 @@ export function KanbanBoard({ project, user }: KanbanBoardProps) {
       const activeId = active.id;
       const overId = over.id;
 
-      if (activeId === overId) return;
-
       const activeData = active.data.current;
       const overData = over.data.current;
 
       if (activeData?.type !== 'card') return;
 
+      // activeData.columnId is kept current by handleDragOver (it is updated when a
+      // card crosses into a new column), so it reflects the destination column here.
       const activeColumnId = activeData.columnId as string;
 
       // Same-column reorder
@@ -565,9 +617,9 @@ export function KanbanBoard({ project, user }: KanbanBoardProps) {
         }
       }
 
-      if (!overColumnId) return;
+      if (!overColumnId) overColumnId = activeColumnId;
 
-      if (activeColumnId === overColumnId) {
+      if (activeColumnId === overColumnId && activeId !== overId) {
         setColumns((prev) => {
           const col = prev.find((c) => c.id === activeColumnId);
           if (!col) return prev;
@@ -581,61 +633,122 @@ export function KanbanBoard({ project, user }: KanbanBoardProps) {
             (c, i) => ({ ...c, position: i })
           );
 
+          // Persist the new position of the dragged card.
+          const finalIndex = reordered.findIndex((c) => c.id === activeId);
+          persistMove(String(activeId), activeColumnId, finalIndex);
+
           return prev.map((c) =>
             c.id === activeColumnId ? { ...c, cards: reordered } : c
           );
         });
+        return;
       }
-      // Cross-column moves are already handled in onDragOver
+
+      // Cross-column moves: local reordering was handled in onDragOver. Read the
+      // settled position of the card in its destination column and persist it.
+      setColumns((prev) => {
+        const destCol = prev.find((c) => c.id === overColumnId);
+        const finalIndex = destCol
+          ? destCol.cards.findIndex((c) => c.id === activeId)
+          : -1;
+        if (finalIndex !== -1) {
+          persistMove(String(activeId), overColumnId!, finalIndex);
+        }
+        return prev;
+      });
     },
-    [findColumnById]
+    [findColumnById, persistMove]
   );
 
   // ---- CRUD handlers ----
 
-  const handleAddColumn = () => {
-    if (newColumnName.trim()) {
-      const newColumn: Column = {
-        id: `col-${Date.now()}`,
-        name: newColumnName,
-        position: columns.length,
-        cards: []
-      };
-      setColumns([...columns, newColumn]);
+  const handleAddColumn = async () => {
+    const name = newColumnName.trim();
+    if (!name) return;
+    setError(null);
+    try {
+      // POST /repos/{owner}/{repo}/projects/{project_id}/columns — use the returned id.
+      const created = await apiFetch<ApiColumnResponse>(
+        `${projectBase}/${project.id}/columns`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ name, position: columns.length }),
+        }
+      );
+      setColumns((prev) => [
+        ...prev,
+        { id: created.id, name: created.name, position: created.position, cards: [] },
+      ]);
       setNewColumnName('');
       setIsAddingColumn(false);
+    } catch (err: any) {
+      setError(err.message || 'Failed to create column');
     }
   };
 
-  const handleAddCard = (columnId: string) => {
-    if (newCardContent.trim()) {
+  const handleAddCard = async (columnId: string) => {
+    const note = newCardContent.trim();
+    if (!note) return;
+    setError(null);
+    const position = columns.find((col) => col.id === columnId)?.cards.length || 0;
+    try {
+      // POST /repos/{owner}/{repo}/projects/columns/{column_id}/cards — use the returned id.
+      const created = await apiFetch<ApiCardResponse>(
+        `${projectBase}/columns/${columnId}/cards`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ note, position }),
+        }
+      );
       const newCard: ProjectCard = {
-        id: `card-${Date.now()}`,
-        position: columns.find(col => col.id === columnId)?.cards.length || 0,
+        id: created.id,
+        position: created.position,
         issue: null,
-        note: newCardContent
+        note: created.note ?? note,
       };
-
-      setColumns(columns.map(col =>
-        col.id === columnId
-          ? { ...col, cards: [...col.cards, newCard] }
-          : col
-      ));
+      setColumns((prev) =>
+        prev.map((col) =>
+          col.id === columnId ? { ...col, cards: [...col.cards, newCard] } : col
+        )
+      );
       setNewCardContent('');
       setIsAddingCard(null);
+    } catch (err: any) {
+      setError(err.message || 'Failed to create card');
     }
   };
 
-  const handleDeleteCard = (columnId: string, cardId: string) => {
-    setColumns(columns.map(col =>
-      col.id === columnId
-        ? { ...col, cards: col.cards.filter(card => card.id !== cardId) }
-        : col
-    ));
+  const handleDeleteCard = async (columnId: string, cardId: string) => {
+    setError(null);
+    // Optimistic removal; restore on failure.
+    const snapshot = columns;
+    setColumns((prev) =>
+      prev.map((col) =>
+        col.id === columnId
+          ? { ...col, cards: col.cards.filter((card) => card.id !== cardId) }
+          : col
+      )
+    );
+    try {
+      // DELETE /repos/{owner}/{repo}/projects/cards/{card_id}
+      await apiFetch(`${projectBase}/cards/${cardId}`, { method: 'DELETE' });
+    } catch (err: any) {
+      setError(err.message || 'Failed to delete card');
+      setColumns(snapshot);
+    }
   };
 
-  const handleDeleteColumn = (columnId: string) => {
-    setColumns(columns.filter(col => col.id !== columnId));
+  const handleDeleteColumn = async (columnId: string) => {
+    setError(null);
+    const snapshot = columns;
+    setColumns((prev) => prev.filter((col) => col.id !== columnId));
+    try {
+      // DELETE /repos/{owner}/{repo}/projects/columns/{column_id}
+      await apiFetch(`${projectBase}/columns/${columnId}`, { method: 'DELETE' });
+    } catch (err: any) {
+      setError(err.message || 'Failed to delete column');
+      setColumns(snapshot);
+    }
   };
 
   // Collect all item ids (cards + columns) for the DndContext
@@ -715,6 +828,18 @@ export function KanbanBoard({ project, user }: KanbanBoardProps) {
           </div>
         </div>
       </div>
+
+      {/* Error banner */}
+      {error && (
+        <div className="container mx-auto px-4 pt-3">
+          <div className="rounded-md border border-red-200 bg-red-50 p-3 flex items-center justify-between">
+            <p className="text-sm text-red-700">{error}</p>
+            <Button variant="ghost" size="sm" className="h-6 px-2" onClick={() => setError(null)}>
+              Dismiss
+            </Button>
+          </div>
+        </div>
+      )}
 
       {/* Kanban Board */}
       <div className="flex-1 overflow-x-auto">

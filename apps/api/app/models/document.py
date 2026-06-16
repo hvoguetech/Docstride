@@ -18,6 +18,33 @@ class ReviewStatus(str, enum.Enum):
     CHANGES_REQUESTED = "changes_requested"
 
 
+class SpecReadiness(str, enum.Enum):
+    """Human-owned spec readiness lifecycle (Spec Gate & Lock, F13).
+
+    Gates whether an agent may begin work. Distinct from the agent-owned
+    implementation lifecycle (SpecSection.status). See
+    docs/spec-gate-and-lock-plan.md.
+    """
+    draft = "draft"                  # PM authoring
+    in_review = "in_review"          # submitted; engineer reviewing
+    needs_rework = "needs_rework"    # rejected / bounced back to PM
+    agent_ready = "agent_ready"      # approved + locked/frozen; claimable by an agent
+    in_progress = "in_progress"      # an agent has claimed and is working
+    done = "done"                    # complete; ACs met with evidence
+
+
+# Allowed readiness transitions: from_state -> set of reachable to_states.
+# Enforced at the API layer (F13.4). Actors/gates are documented in the plan.
+SPEC_READINESS_TRANSITIONS = {
+    "draft": {"in_review"},
+    "in_review": {"needs_rework", "agent_ready"},
+    "needs_rework": {"draft"},
+    "agent_ready": {"in_progress"},
+    "in_progress": {"needs_rework", "done"},
+    "done": {"in_progress"},  # reopen
+}
+
+
 class ContextType(str, enum.Enum):
     """Canonical taxonomy of agent context (context supply chain, Phase 0)."""
     durable_knowledge = "durable_knowledge"  # architecture, conventions, domain rules — slow-changing
@@ -173,6 +200,17 @@ class Document(Base):
     review_status = Column(
         String(20),
         nullable=True,  # "pending_review", "approved", "changes_requested", "partially_approved"
+    )
+
+    # ── Spec Gate & Lock (F13): human-owned readiness lifecycle ──
+    # String-backed (values from SpecReadiness) for migration safety; validated at
+    # the API layer. server_default lets an ALTER backfill existing rows to 'draft'.
+    readiness = Column(
+        String(32),
+        nullable=False,
+        server_default="draft",
+        default="draft",
+        index=True,
     )
 
     # ── Context supply chain (Phase 0): taxonomy + provenance ──

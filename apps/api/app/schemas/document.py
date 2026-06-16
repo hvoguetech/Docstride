@@ -135,6 +135,8 @@ class DocumentResponse(BaseModel):
     locked_at: Optional[datetime] = None
     lock_reason: Optional[str] = None
     review_status: Optional[str] = None
+    # Spec Gate & Lock (F13): human-owned readiness lifecycle
+    readiness: str = "draft"
     # Context supply chain (Phase 0): taxonomy + provenance
     context_type: str = "durable_knowledge"
     context_status: str = "active"

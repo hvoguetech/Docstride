@@ -279,6 +279,19 @@ export function CreateIssueForm({ owner, repo, user }: CreateIssueFormProps) {
   // in `tagName`; groups map selected ltree paths back to ids for the payload.
   const { data: realReleases } = useApi<{ releases: any[] }>(`/repos/${owner}/${repo}/releases`);
   const { data: realGroups } = useApi<any[]>(`/repos/${owner}/${repo}/groups`);
+
+  // Real assignees: the backend has no user-list endpoint that exposes ids, so we derive
+  // candidate assignees (id + username) from the assignees already present on this repo's
+  // issues, and always include the current user. `selectedAssignees` stores user ids.
+  const { data: issuesData } = useApi<{ issues: any[] }>(`/repos/${owner}/${repo}/issues?state=all&limit=100`);
+  const assigneeById: Record<string, { id: string; username: string; avatarUrl?: string | null }> = {};
+  if (user?.id) assigneeById[user.id] = { id: user.id, username: user.username, avatarUrl: null };
+  (issuesData?.issues ?? []).forEach((iss: any) =>
+    (iss.assignees ?? []).forEach((a: any) => {
+      if (a?.id) assigneeById[a.id] = { id: a.id, username: a.username, avatarUrl: a.avatar_url || null };
+    })
+  );
+  const availableAssignees = Object.values(assigneeById);
   const availableReleases = (realReleases?.releases ?? []).map((r: any) => ({ title: r.name, tagName: r.id }));
   const groupPathToId: Record<string, string> = {};
   const mapGroupNode = (n: any): GroupNode => {
@@ -296,9 +309,10 @@ export function CreateIssueForm({ owner, repo, user }: CreateIssueFormProps) {
     );
   };
 
-  const toggleAssignee = (username: string) => {
+  // selectedAssignees holds user ids (the payload expects assignee_ids).
+  const toggleAssignee = (userId: string) => {
     setSelectedAssignees((prev) =>
-      prev.includes(username) ? prev.filter((u) => u !== username) : [...prev, username]
+      prev.includes(userId) ? prev.filter((u) => u !== userId) : [...prev, userId]
     );
   };
 
@@ -328,6 +342,7 @@ export function CreateIssueForm({ owner, repo, user }: CreateIssueFormProps) {
             body: body.trim() || null,
             priority: selectedPriority || 'normal',
             label_ids: (realLabels ?? []).filter((l: any) => selectedLabels.includes(l.name)).map((l: any) => l.id),
+            assignee_ids: selectedAssignees,
             milestone_id: (realMilestones ?? []).find((m: any) => m.title === selectedMilestone)?.id ?? null,
             release_id: selectedRelease || null,
             group_ids: selectedGroups.map((g) => groupPathToId[g.path]).filter(Boolean),
@@ -506,15 +521,15 @@ export function CreateIssueForm({ owner, repo, user }: CreateIssueFormProps) {
           </div>
           <div className="space-y-1">
             {availableAssignees.map((assignee) => {
-              const isSelected = selectedAssignees.includes(assignee.username);
+              const isSelected = selectedAssignees.includes(assignee.id);
               return (
                 <button
-                  key={assignee.username}
+                  key={assignee.id}
                   type="button"
                   className={`flex items-center gap-2 w-full px-2 py-1.5 rounded-md text-left text-sm transition-colors ${
                     isSelected ? 'bg-muted' : 'hover:bg-muted/50'
                   }`}
-                  onClick={() => toggleAssignee(assignee.username)}
+                  onClick={() => toggleAssignee(assignee.id)}
                 >
                   <Avatar className="h-5 w-5">
                     <AvatarFallback className="text-[10px]">
@@ -529,21 +544,24 @@ export function CreateIssueForm({ owner, repo, user }: CreateIssueFormProps) {
           </div>
           {selectedAssignees.length > 0 && (
             <div className="flex flex-wrap gap-1 mt-2 pt-2 border-t">
-              {selectedAssignees.map((username) => (
-                <span
-                  key={username}
-                  className="inline-flex items-center gap-1 text-xs bg-muted px-2 py-0.5 rounded-full cursor-pointer hover:bg-muted/80"
-                  onClick={() => toggleAssignee(username)}
-                >
-                  <Avatar className="h-4 w-4">
-                    <AvatarFallback className="text-[8px]">
-                      {username.charAt(0).toUpperCase()}
-                    </AvatarFallback>
-                  </Avatar>
-                  {username}
-                  <X className="h-3 w-3" />
-                </span>
-              ))}
+              {selectedAssignees.map((userId) => {
+                const username = assigneeById[userId]?.username ?? userId;
+                return (
+                  <span
+                    key={userId}
+                    className="inline-flex items-center gap-1 text-xs bg-muted px-2 py-0.5 rounded-full cursor-pointer hover:bg-muted/80"
+                    onClick={() => toggleAssignee(userId)}
+                  >
+                    <Avatar className="h-4 w-4">
+                      <AvatarFallback className="text-[8px]">
+                        {username.charAt(0).toUpperCase()}
+                      </AvatarFallback>
+                    </Avatar>
+                    {username}
+                    <X className="h-3 w-3" />
+                  </span>
+                );
+              })}
             </div>
           )}
         </div>

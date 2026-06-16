@@ -1,7 +1,8 @@
 'use client';
 import { formatDate, formatDateTime } from '@/lib/format-date';
 
-import { useApi } from '@/lib/use-api';
+import { useEffect, useState } from 'react';
+import { apiFetch } from '@/lib/use-api';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -22,13 +23,14 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 
+// Matches the backend ProjectResponse schema (note: field is `name`, not `title`).
 interface ApiProject {
   id: string;
-  title: string;
+  name: string;
   description: string | null;
   state: string;
-  owner_id: string;
-  repo_id: string;
+  repository_id?: string | null;
+  workspace_id?: string | null;
   created_at: string;
   updated_at: string;
   columns?: any[];
@@ -36,6 +38,17 @@ interface ApiProject {
 
 interface ProjectsResponse {
   projects: ApiProject[];
+  total: number;
+}
+
+interface ApiRepo {
+  id: string;
+  name: string;
+  owner?: { username: string } | null;
+}
+
+interface ReposResponse {
+  repositories: ApiRepo[];
   total: number;
 }
 
@@ -107,7 +120,22 @@ const mockProjects = [
   }
 ];
 
-function mapApiProject(p: ApiProject): typeof mockProjects[0] {
+interface MappedProject {
+  id: string;
+  title: string;
+  description: string;
+  state: string;
+  owner: { username: string; avatarUrl: null };
+  // Repo this project lives in (used to build the project link).
+  repoOwner: string;
+  repoName: string;
+  collaborators: { username: string; avatarUrl: null }[];
+  stats: { totalCards: number; completedCards: number; columns: number };
+  updatedAt: string;
+  createdAt: string;
+}
+
+function mapApiProject(p: ApiProject, repo: ApiRepo): MappedProject {
   // Count cards from columns if available
   const columns = p.columns || [];
   const totalCards = columns.reduce((sum: number, col: any) => sum + (col.cards?.length || 0), 0);
@@ -115,15 +143,19 @@ function mapApiProject(p: ApiProject): typeof mockProjects[0] {
   const lastCol = columns.length > 0 ? columns[columns.length - 1] : null;
   const completedCards = lastCol?.cards?.length || 0;
 
+  const repoOwner = repo.owner?.username || 'unknown';
+
   return {
     id: p.id,
-    title: p.title,
+    title: p.name,
     description: p.description || '',
     state: p.state || 'open',
     owner: {
-      username: p.owner_id || 'unknown',
+      username: repoOwner,
       avatarUrl: null
     },
+    repoOwner,
+    repoName: repo.name,
     collaborators: [],
     stats: {
       totalCards,
@@ -136,15 +168,50 @@ function mapApiProject(p: ApiProject): typeof mockProjects[0] {
 }
 
 export default function ProjectsPage() {
-  // Fetch projects from the default repo
-  const { data: apiData, loading, error } = useApi<ProjectsResponse>(
-    '/repos/alice/demo-project/projects'
-  );
+  // There is no cross-repo "all projects" endpoint, so resolve the user's repos via
+  // GET /repos (returns the current user's repositories) and aggregate the projects
+  // from each repo. This de-hardcodes the previous alice/demo-project assumption.
+  const [projects, setProjects] = useState<MappedProject[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
-  // Use API data when available, fall back to mock data
-  const projects = apiData?.projects
-    ? apiData.projects.map(mapApiProject)
-    : [];  // real data only; empty state handles none
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      setLoading(true);
+      setError(null);
+      try {
+        const reposRes = await apiFetch<ReposResponse>('/repos');
+        const repos = reposRes.repositories || [];
+        const results = await Promise.all(
+          repos.map(async (repo) => {
+            const owner = repo.owner?.username;
+            if (!owner) return [] as MappedProject[];
+            try {
+              const data = await apiFetch<ProjectsResponse>(`/repos/${owner}/${repo.name}/projects`);
+              return (data.projects || []).map((p) => mapApiProject(p, repo));
+            } catch {
+              return [] as MappedProject[];
+            }
+          })
+        );
+        if (!cancelled) {
+          setProjects(
+            results
+              .flat()
+              .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))
+          );
+        }
+      } catch (err: any) {
+        if (!cancelled) setError(err.message || 'Failed to load projects');
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const breadcrumbs = [
     { title: 'Projects', isCurrentPage: true }
@@ -198,7 +265,7 @@ export default function ProjectsPage() {
       {error && !loading && (
         <div className="rounded-md bg-yellow-50 p-3">
           <p className="text-sm text-yellow-700">
-            Could not load from API, showing cached data. {error}
+            Could not load projects. {error}
           </p>
         </div>
       )}
@@ -213,7 +280,7 @@ export default function ProjectsPage() {
 
             return (
               <Card key={project.id} className="hover:shadow-lg transition-shadow cursor-pointer" asChild>
-                <Link href={`/projects/${project.id}`}>
+                <Link href={`/projects/${project.id}?owner=${encodeURIComponent(project.repoOwner)}&repo=${encodeURIComponent(project.repoName)}`}>
                   <CardHeader>
                     <div className="flex items-start justify-between">
                       <div className="space-y-2 flex-1">

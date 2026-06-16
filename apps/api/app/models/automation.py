@@ -3,7 +3,7 @@
 from sqlalchemy import Column, String, DateTime, Text, Boolean, ForeignKey, Integer, JSON, Enum
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.sql import func
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import relationship, backref
 import uuid
 import enum
 
@@ -157,7 +157,12 @@ class AutomationExecution(Base):
     )
 
     # Relationships
-    rule = relationship("AutomationRule", backref="executions")
+    # Cascade deletes in Python (create_all() won't add DB ondelete to existing
+    # tables), so deleting a rule removes its execution history without a 500.
+    rule = relationship(
+        "AutomationRule",
+        backref=backref("executions", cascade="all, delete-orphan"),
+    )
 
     def __repr__(self) -> str:
         return f"<AutomationExecution(id={self.id}, rule_id={self.rule_id}, success={self.success})>"

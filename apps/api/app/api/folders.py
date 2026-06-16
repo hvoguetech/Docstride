@@ -1,7 +1,11 @@
 """Folder API routes."""
 
+import os
+import uuid
+import hashlib
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from ..core.database import get_db
@@ -10,7 +14,8 @@ from ..middleware.auth import get_current_user
 from ..models.user import User
 from ..models.repository import Repository
 from ..models.document import Document, Folder
-from ..models.file import FileAsset
+from ..models.file import FileAsset, FileVersion
+from ..services.event_bus import event_bus
 from ..schemas.document import (
     FolderCreate,
     FolderUpdate,
@@ -19,6 +24,21 @@ from ..schemas.document import (
 )
 
 router = APIRouter()
+
+# Local storage directory for uploaded file bytes.
+UPLOAD_DIR = os.environ.get("UPLOAD_DIR", "/app/uploads")
+
+
+def _serialize_file(f: FileAsset) -> dict:
+    """Serialize a FileAsset into the same shape GET /files returns."""
+    return {
+        "id": str(f.id),
+        "name": f.name,
+        "folderId": str(f.folder_id) if f.folder_id else None,
+        "mimeType": f.name.rsplit(".", 1)[-1] if "." in f.name else "unknown",
+        "uploadedBy": str(f.uploader_id),
+        "createdAt": str(f.created_at),
+    }
 
 
 def get_repository_or_404(owner: str, repo: str, db: Session, current_user: User) -> Repository:
@@ -143,14 +163,128 @@ async def list_files(
 
     files = query.order_by(FileAsset.name).all()
 
-    return [{
-        "id": str(f.id),
-        "name": f.name,
-        "folderId": str(f.folder_id) if f.folder_id else None,
-        "mimeType": f.name.rsplit(".", 1)[-1] if "." in f.name else "unknown",
-        "uploadedBy": str(f.uploader_id),
-        "createdAt": str(f.created_at),
-    } for f in files]
+    return [_serialize_file(f) for f in files]
+
+
+@router.post("/files", status_code=status.HTTP_201_CREATED)
+async def upload_file(
+    owner: str,
+    repo: str,
+    file: UploadFile = File(...),
+    folder_id: Optional[str] = Form(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Upload a file: persist a FileAsset + first FileVersion and store the bytes."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    # Validate folder if supplied
+    if folder_id:
+        folder = db.query(Folder).filter(
+            Folder.id == folder_id,
+            Folder.repository_id == repository.id,
+        ).first()
+        if not folder:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Folder not found in this repository",
+            )
+
+    # Read bytes and persist to a local uploads dir.
+    contents = await file.read()
+    os.makedirs(UPLOAD_DIR, exist_ok=True)
+    storage_key = os.path.join(UPLOAD_DIR, str(uuid.uuid4()))
+    with open(storage_key, "wb") as fh:
+        fh.write(contents)
+
+    checksum = hashlib.sha256(contents).hexdigest()
+    mime_type = file.content_type or "application/octet-stream"
+
+    # Create the asset, then its first version, then point the asset at it.
+    asset = FileAsset(
+        repository_id=repository.id,
+        folder_id=folder_id if folder_id else None,
+        name=file.filename or "untitled",
+        uploader_id=current_user.id,
+    )
+    db.add(asset)
+    db.flush()
+
+    version = FileVersion(
+        file_asset_id=asset.id,
+        version_number=1,
+        storage_key=storage_key,
+        mime_type=mime_type,
+        size_bytes=len(contents),
+        checksum=checksum,
+        uploader_id=current_user.id,
+    )
+    db.add(version)
+    db.flush()
+
+    asset.current_version_id = version.id
+    db.commit()
+    db.refresh(asset)
+
+    # Emit automation event so file_uploaded rules fire.
+    await event_bus.emit("file_uploaded", {
+        "file": {
+            "id": str(asset.id),
+            "name": asset.name,
+            "mime_type": mime_type,
+            "size_bytes": len(contents),
+            "folder": {"id": str(asset.folder_id)} if asset.folder_id else None,
+        },
+        "actor": {"id": str(current_user.id), "username": current_user.username},
+        "repository": {"id": str(repository.id), "name": repository.name},
+    })
+
+    return _serialize_file(asset)
+
+
+@router.get("/files/{file_id}/download")
+async def download_file(
+    owner: str,
+    repo: str,
+    file_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Stream the stored bytes of a file's current version."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    asset = db.query(FileAsset).filter(
+        FileAsset.id == file_id,
+        FileAsset.repository_id == repository.id,
+    ).first()
+    if not asset:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="File not found",
+        )
+
+    version = None
+    if asset.current_version_id:
+        version = db.query(FileVersion).filter(
+            FileVersion.id == asset.current_version_id,
+        ).first()
+    if version is None:
+        # Fall back to the latest version if the pointer is unset.
+        version = db.query(FileVersion).filter(
+            FileVersion.file_asset_id == asset.id,
+        ).order_by(FileVersion.version_number.desc()).first()
+
+    if version is None or not os.path.exists(version.storage_key):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="File content not found",
+        )
+
+    return FileResponse(
+        path=version.storage_key,
+        media_type=version.mime_type,
+        filename=asset.name,
+    )
 
 
 @router.get("/{folder_id}", response_model=FolderResponse)

@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { apiFetch } from '@/lib/use-api';
+import { ReadinessControls } from './readiness-controls';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -144,6 +145,7 @@ interface DocumentData {
   lockedAt?: string | null;
   lockReason?: string | null;
   reviewStatus?: string | null;
+  readiness?: string | null;
   workspaceId?: string | null;
   createdAt: string;
   updatedAt: string;
@@ -1371,6 +1373,21 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
               </DropdownMenu>
             </div>
           </div>
+
+          {/* Spec readiness gate — badge, contextual transition actions,
+              and the human-accountability locked banner (agent_ready / in_progress). */}
+          <ReadinessControls
+            owner={owner}
+            repo={repo}
+            docId={document.id}
+            readiness={document.readiness}
+            isLocked={document.isLocked}
+            lockedByUsername={document.lockedByUsername}
+            lockReason={document.lockReason}
+            issueNumber={
+              specSections.find((s) => s.issue_number != null)?.issue_number ?? null
+            }
+          />
 
           {/* Lock banner */}
           {isLocked && (

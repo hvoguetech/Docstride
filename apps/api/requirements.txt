@@ -29,6 +29,10 @@ tiktoken==0.7.0
 # pulls langchain-core>=0.3 which floors pydantic>=2.7.4 and clashes with pydantic==2.5.0.
 langchain-text-splitters==0.2.4
 
+# Object storage for agent-trace blobs (raw transcripts, full tool outputs,
+# context snapshots). Imported lazily — only required when STORAGE_DRIVER=minio.
+minio==7.2.7
+
 # Rate limiting
 slowapi==0.1.9
 

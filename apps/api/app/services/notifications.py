@@ -5,8 +5,16 @@ from typing import Optional
 from sqlalchemy.orm import Session
 from ..core.database import SessionLocal
 
-# In-app notification store (in-memory for now, could be a DB table)
-_notifications = []
+# In-app notification store (in-memory for now, could be a DB table).
+# Scoped per-user: {user_id (str): [notification, ...]}. A None/"" key holds
+# notifications that could not be attributed to a specific recipient.
+_notifications: dict = {}
+
+
+def _store_notification(user_id, notification: dict):
+    """Append a notification into the per-user store."""
+    key = str(user_id) if user_id else ""
+    _notifications.setdefault(key, []).append(notification)
 
 
 async def send_slack_notification(webhook_url: str, message: str, channel: Optional[str] = None):
@@ -32,18 +40,53 @@ async def send_slack_notification(webhook_url: str, message: str, channel: Optio
         print(f"Slack notification failed: {e}")
 
 
+def _resolve_workspace(db: Session, event_data: dict):
+    """Resolve the Workspace tied to the event's repository.
+
+    Falls back to None (callers degrade gracefully) so a missing workspace
+    never crashes notification delivery.
+    """
+    from ..models.workspace import Workspace
+    from ..models.repository import Repository
+
+    repo_id = (event_data.get("repository") or {}).get("id")
+    if repo_id:
+        repository = db.query(Repository).filter(Repository.id == repo_id).first()
+        if repository and getattr(repository, "workspace_id", None):
+            ws = db.query(Workspace).filter(Workspace.id == repository.workspace_id).first()
+            if ws:
+                return ws
+    return None
+
+
+def _recipient_ids(event_type: str, event_data: dict) -> list:
+    """Determine which user ids should receive this in-app notification."""
+    if event_type == "issue_assigned":
+        assignee = event_data.get("assignee") or {}
+        if assignee.get("id"):
+            return [assignee["id"]]
+    elif event_type == "review_requested":
+        ids = event_data.get("reviewer_ids")
+        if ids:
+            return list(ids)
+        reviewer = event_data.get("reviewer") or {}
+        if reviewer.get("id"):
+            return [reviewer["id"]]
+    return []
+
+
 async def notify_assignment(event_type: str, event_data: dict):
-    """Handle assignment events — send Slack notification."""
+    """Handle assignment/review/etc. events — send Slack notification."""
     db = SessionLocal()
     try:
         # Get Slack webhook from settings (stored in workspace or env)
         import os
         webhook_url = os.environ.get("SLACK_WEBHOOK_URL", "")
 
-        # Also check workspace settings
-        from ..models.workspace import Workspace
-        workspace = db.query(Workspace).first()
-        if workspace and hasattr(workspace, 'slack_webhook_url') and workspace.slack_webhook_url:
+        # Resolve the workspace from the event's repository so the correct
+        # Slack webhook/channel is used (was: first workspace in the table).
+        workspace = _resolve_workspace(db, event_data)
+        if workspace and getattr(workspace, "slack_webhook_url", None):
             webhook_url = workspace.slack_webhook_url
 
         # Build Slack message based on event type
@@ -87,29 +130,48 @@ async def notify_assignment(event_type: str, event_data: dict):
 
             if notifications_enabled:
                 slack_channel = None
-                if workspace and hasattr(workspace, 'slack_channel') and workspace.slack_channel:
+                if workspace and getattr(workspace, 'slack_channel', None):
                     slack_channel = workspace.slack_channel
                 await send_slack_notification(webhook_url, message, slack_channel)
 
-        # Also store in-app
-        _notifications.append({
+        # Also store in-app, scoped to each recipient. If we can't attribute a
+        # recipient, store under the unattributed bucket so nothing is lost.
+        notification = {
             "type": event_type,
             "data": event_data,
             "message": message,
             "read": False,
-        })
+        }
+        recipients = _recipient_ids(event_type, event_data)
+        if recipients:
+            for uid in recipients:
+                _store_notification(uid, dict(notification))
+        else:
+            _store_notification(None, notification)
     except Exception as e:
         print(f"Notification error: {e}")
     finally:
         db.close()
 
 
-def get_notifications(limit=50):
-    """Get recent in-app notifications."""
-    return list(reversed(_notifications[-limit:]))
+def get_notifications(user_id=None, limit=50):
+    """Get recent in-app notifications, scoped to a specific user.
+
+    When user_id is provided, only that user's notifications are returned. When
+    omitted (backward compatible), all notifications across users are returned.
+    """
+    if user_id is not None:
+        items = _notifications.get(str(user_id), [])
+        return list(reversed(items[-limit:]))
+
+    combined = []
+    for items in _notifications.values():
+        combined.extend(items)
+    return list(reversed(combined[-limit:]))
 
 
-def mark_read(index: int):
-    """Mark a notification as read."""
-    if 0 <= index < len(_notifications):
-        _notifications[index]["read"] = True
+def mark_read(index: int, user_id=None):
+    """Mark a notification as read (index is into the same ordering as get_notifications)."""
+    items = get_notifications(user_id=user_id, limit=10_000)
+    if 0 <= index < len(items):
+        items[index]["read"] = True

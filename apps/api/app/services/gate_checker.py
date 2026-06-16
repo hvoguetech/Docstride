@@ -3,13 +3,26 @@
 from sqlalchemy.orm import Session
 
 from ..models.issue import Issue
-from ..models.document import Document, DocumentComment
+from ..models.document import Document, DocumentComment, SpecSection, AcceptanceCriterion, ACStatus
 from ..models.linked_pr import LinkedPullRequest
 from ..models.reference import issue_document_table
 
 
 class GateChecker:
     """Checks if an issue can transition between states."""
+
+    # States that mean "this work is finished". Closing into any of these is the
+    # BACK door the spec system must guard, not just the front door (claiming).
+    CLOSE_STATES = {"closed", "completed"}
+
+    # Baseline spec invariants enforced regardless of configured gate rows. These
+    # close the no-gate-row bypass: a spec-linked issue can no longer slip closed
+    # just because no TransitionGate happens to match. Configured gates remain
+    # additive on top of this. Keyed by to_state so it is trivial to extend.
+    BASELINE_CONDITIONS = {
+        "closed": [{"type": "all_acceptance_criteria_met"}],
+        "completed": [{"type": "all_acceptance_criteria_met"}],
+    }
 
     def check_transition(self, issue: Issue, to_state: str, db: Session) -> dict:
         """Check all gates for a transition.
@@ -31,17 +44,38 @@ class GateChecker:
             (TransitionGate.from_state == from_state) | (TransitionGate.from_state == "*")
         ).all()
 
-        if not gates:
-            return {"allowed": True, "blockers": []}
-
         blockers = []
 
+        # 1) Configured gates (data-driven, repo-specific, fully additive).
         for gate in gates:
             for condition in (gate.conditions or []):
                 result = self._check_condition(condition, issue, db)
                 if not result["passed"]:
                     blockers.append({
                         "gate": gate.name,
+                        "condition": condition.get("type"),
+                        "message": result["message"],
+                        "details": result.get("details", {}),
+                    })
+
+        # 2) Baseline spec invariants — the back-door guard. When closing a
+        # spec-linked issue, ALWAYS apply the baseline conditions even if no gate
+        # row is configured. Only fires when the issue actually has spec docs with
+        # sections + ACs, so non-spec issues are unaffected. Skip any condition
+        # already covered by a configured gate above to avoid duplicate blockers.
+        if to_state in self.CLOSE_STATES and self._has_spec_with_criteria(issue, db):
+            already_checked = {
+                cond.get("type")
+                for gate in gates
+                for cond in (gate.conditions or [])
+            }
+            for condition in self.BASELINE_CONDITIONS.get(to_state, []):
+                if condition.get("type") in already_checked:
+                    continue
+                result = self._check_condition(condition, issue, db)
+                if not result["passed"]:
+                    blockers.append({
+                        "gate": "baseline_spec_invariant",
                         "condition": condition.get("type"),
                         "message": result["message"],
                         "details": result.get("details", {}),
@@ -69,6 +103,14 @@ class GateChecker:
             return self._check_all_comments_resolved(issue, db)
         elif cond_type == "has_assignee":
             return self._check_has_assignee(issue, db)
+        elif cond_type == "has_acceptance_criteria":
+            return self._check_has_acceptance_criteria(issue, db)
+        elif cond_type == "all_acceptance_criteria_met":
+            return self._check_all_acceptance_criteria_met(issue, db)
+        elif cond_type == "spec_ready":
+            return self._check_spec_ready(issue, db)
+        elif cond_type == "spec_locked":
+            return self._check_spec_locked(issue, db)
         else:
             return {"passed": True, "message": ""}
 
@@ -182,6 +224,208 @@ class GateChecker:
             return {"passed": False, "message": "Issue has no assignee"}
 
         return {"passed": True, "message": ""}
+
+    # ── Spec Gate & Lock (F13) conditions ──
+
+    def _linked_docs(self, issue: Issue, db: Session) -> list:
+        return db.query(Document).join(issue_document_table).filter(
+            issue_document_table.c.issue_id == issue.id
+        ).all()
+
+    def _check_has_acceptance_criteria(self, issue: Issue, db: Session) -> dict:
+        """Every section of the issue's linked spec(s) must have >=1 acceptance
+        criterion. This is the PM accountability bar — a spec with sections but no
+        ACs is not agent-ready."""
+        docs = self._linked_docs(issue, db)
+        if not docs:
+            return {"passed": False, "message": "No spec document linked to this issue"}
+
+        doc_ids = [d.id for d in docs]
+        sections = db.query(SpecSection).filter(
+            SpecSection.document_id.in_(doc_ids)
+        ).all()
+        if not sections:
+            return {"passed": False, "message": "Linked spec has no sections"}
+
+        missing = []
+        for sec in sections:
+            ac_count = db.query(AcceptanceCriterion).filter(
+                AcceptanceCriterion.section_id == sec.id
+            ).count()
+            if ac_count == 0:
+                missing.append(sec.title)
+
+        if missing:
+            names = ", ".join(missing[:3])
+            return {
+                "passed": False,
+                "message": f"{len(missing)} section(s) missing acceptance criteria: {names}",
+                "details": {"sections_missing_ac": len(missing)},
+            }
+
+        return {"passed": True, "message": ""}
+
+    def _spec_sections(self, issue: Issue, db: Session) -> list:
+        """All SpecSection rows belonging to the issue's linked spec documents."""
+        docs = self._linked_docs(issue, db)
+        if not docs:
+            return []
+        doc_ids = [d.id for d in docs]
+        return db.query(SpecSection).filter(
+            SpecSection.document_id.in_(doc_ids)
+        ).all()
+
+    def _has_spec_with_criteria(self, issue: Issue, db: Session) -> bool:
+        """True if the issue is linked to spec doc(s) that have at least one section
+        carrying at least one acceptance criterion. Used to decide whether baseline
+        spec invariants apply — non-spec issues (no docs, or specs with no ACs) are
+        left untouched so this guard never blocks ordinary issues."""
+        sections = self._spec_sections(issue, db)
+        if not sections:
+            return False
+        section_ids = [s.id for s in sections]
+        ac_count = db.query(AcceptanceCriterion).filter(
+            AcceptanceCriterion.section_id.in_(section_ids)
+        ).count()
+        return ac_count > 0
+
+    def _check_all_acceptance_criteria_met(self, issue: Issue, db: Session) -> dict:
+        """Every acceptance criterion on the issue's linked spec(s) must be satisfied
+        before the work can close.
+
+        Source of truth: the POSTGRES AcceptanceCriterion table (via linked
+        Documents -> SpecSections -> AcceptanceCriterion), NOT bead metadata JSON.
+        This reconciles the dual store — the close gate now reads the same rows the
+        API CRUD writes.
+
+        PASS only when:
+          * there is >= 1 acceptance criterion across the linked spec(s), AND
+          * every AC is status 'met' or 'waived' (none 'not_met'), AND
+          * every 'met' AC carries non-empty evidence.
+        ('waived' ACs do not require evidence — a waiver is the recorded rationale.)
+        Blockers name the offending criteria so the closer knows what to fix.
+        """
+        sections = self._spec_sections(issue, db)
+        if not sections:
+            return {
+                "passed": False,
+                "message": "No spec section linked to this issue — cannot verify acceptance criteria",
+            }
+
+        section_ids = [s.id for s in sections]
+        criteria = db.query(AcceptanceCriterion).filter(
+            AcceptanceCriterion.section_id.in_(section_ids)
+        ).all()
+
+        if not criteria:
+            return {
+                "passed": False,
+                "message": "Linked spec has no acceptance criteria to satisfy",
+            }
+
+        def _ac_status(ac) -> str:
+            return ac.status.value if hasattr(ac.status, "value") else str(ac.status)
+
+        def _label(ac) -> str:
+            desc = (ac.description or "").strip()
+            short = desc[:60] + ("…" if len(desc) > 60 else "")
+            return short or str(ac.id)
+
+        not_met = [ac for ac in criteria if _ac_status(ac) == ACStatus.not_met.value]
+        missing_evidence = [
+            ac for ac in criteria
+            if _ac_status(ac) == ACStatus.met.value and not (ac.evidence or "").strip()
+        ]
+
+        if not_met or missing_evidence:
+            parts = []
+            if not_met:
+                parts.append(f"{len(not_met)} not met: " + "; ".join(_label(ac) for ac in not_met[:3]))
+            if missing_evidence:
+                parts.append(
+                    f"{len(missing_evidence)} met without evidence: "
+                    + "; ".join(_label(ac) for ac in missing_evidence[:3])
+                )
+            return {
+                "passed": False,
+                "message": "Acceptance criteria not satisfied — " + " | ".join(parts),
+                "details": {
+                    "total": len(criteria),
+                    "not_met": [str(ac.id) for ac in not_met],
+                    "met_without_evidence": [str(ac.id) for ac in missing_evidence],
+                },
+            }
+
+        return {"passed": True, "message": ""}
+
+    def _check_spec_ready(self, issue: Issue, db: Session) -> dict:
+        """All linked spec docs must be in readiness 'agent_ready'. Requires at
+        least one linked doc (you cannot be ready without a spec)."""
+        docs = self._linked_docs(issue, db)
+        if not docs:
+            return {"passed": False, "message": "No spec document linked to this issue"}
+
+        not_ready = [d for d in docs if (d.readiness or "draft") != "agent_ready"]
+        if not_ready:
+            names = ", ".join(f"{d.title} ({d.readiness or 'draft'})" for d in not_ready[:3])
+            return {
+                "passed": False,
+                "message": f"Spec not agent_ready: {names}",
+                "details": {"not_ready_count": len(not_ready)},
+            }
+
+        return {"passed": True, "message": ""}
+
+    def _check_spec_locked(self, issue: Issue, db: Session) -> dict:
+        """All linked spec docs must be locked (content frozen for agent work)."""
+        docs = self._linked_docs(issue, db)
+        if not docs:
+            return {"passed": False, "message": "No spec document linked to this issue"}
+
+        unlocked = [d for d in docs if not d.is_locked]
+        if unlocked:
+            names = ", ".join(d.title for d in unlocked[:3])
+            return {
+                "passed": False,
+                "message": f"Spec not locked: {names}",
+                "details": {"unlocked_count": len(unlocked)},
+            }
+
+        return {"passed": True, "message": ""}
+
+    # ── Readiness lifecycle (F16): make 'done' reachable on successful close ──
+
+    def advance_specs_to_done(self, issue: Issue, db: Session) -> list:
+        """On a SUCCESSFUL close of a spec-linked issue, advance each linked spec
+        Document.readiness to 'done'.
+
+        This closes the previously-terminal-unreachable 'done' state: nothing else
+        set it. The advance is only applied from a state that may legally reach
+        'done' per SPEC_READINESS_TRANSITIONS (today: 'in_progress'). 'agent_ready'
+        is normalised through 'in_progress' first so a close that skipped the claim
+        step still lands cleanly on 'done' without violating the transition table.
+
+        Mutates Document.readiness in the session but does NOT commit — the caller
+        owns the transaction so readiness lands atomically with the state change.
+        Returns the list of documents advanced (for logging / handoff).
+        """
+        from ..models.document import SPEC_READINESS_TRANSITIONS
+
+        advanced = []
+        for doc in self._linked_docs(issue, db):
+            current = doc.readiness or "draft"
+            # Normalise agent_ready -> in_progress when 'done' isn't directly
+            # reachable but is reachable via in_progress (close without a claim).
+            if current == "agent_ready" and \
+                    "done" not in SPEC_READINESS_TRANSITIONS.get(current, set()) and \
+                    "in_progress" in SPEC_READINESS_TRANSITIONS.get(current, set()) and \
+                    "done" in SPEC_READINESS_TRANSITIONS.get("in_progress", set()):
+                current = "in_progress"
+                doc.readiness = current
+            if "done" in SPEC_READINESS_TRANSITIONS.get(current, set()):
+                doc.readiness = "done"
+                advanced.append(doc)
+        return advanced
 
 
 gate_checker = GateChecker()

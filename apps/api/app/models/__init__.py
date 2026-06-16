@@ -7,7 +7,7 @@ from .issue import Issue, Label, Milestone, Comment
 from .group import Group
 from .release import Release
 from .project import Project, ProjectColumn, ProjectCard
-from .document import Folder, Document, DocumentRevision, DocumentLockLog, DocumentReview, DocumentComment, ReviewStatus, SpecSection, DocumentChunk
+from .document import Folder, Document, DocumentRevision, DocumentLockLog, DocumentReview, DocumentComment, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, SpecSection, DocumentChunk
 from .file import FileAsset, FileVersion
 from .reference import (
     issue_document_table,
@@ -21,6 +21,7 @@ from .reference import (
 from .automation import AutomationRule, AutomationExecution
 from .linked_pr import LinkedPullRequest
 from .gate import TransitionGate
+from .agent_trace import AgentRun, AgentTraceEvent, RunBead, AgentEventAnnotation, RUN_STATUSES, EVENT_TYPES
 # BeadMapping import removed — mappings now live in Dolt via external_ref on the issues table.
 # The bead_mappings table still exists in the DB but is no longer used.
 
@@ -48,6 +49,8 @@ __all__ = [
     "DocumentReview",
     "DocumentComment",
     "ReviewStatus",
+    "SpecReadiness",
+    "SPEC_READINESS_TRANSITIONS",
     "SpecSection",
     "DocumentChunk",
     "FileAsset",
@@ -63,4 +66,10 @@ __all__ = [
     "AutomationExecution",
     "LinkedPullRequest",
     "TransitionGate",
+    "AgentRun",
+    "AgentTraceEvent",
+    "RunBead",
+    "AgentEventAnnotation",
+    "RUN_STATUSES",
+    "EVENT_TYPES",
 ]

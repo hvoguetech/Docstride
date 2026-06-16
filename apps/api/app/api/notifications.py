@@ -11,12 +11,12 @@ router = APIRouter()
 
 @router.get("")
 async def list_notifications(current_user: User = Depends(get_current_user)):
-    """Get recent notifications."""
-    return get_notifications()
+    """Get recent notifications for the current user."""
+    return get_notifications(user_id=current_user.id)
 
 
 @router.post("/{index}/read")
 async def mark_notification_read(index: int, current_user: User = Depends(get_current_user)):
     """Mark a notification as read."""
-    mark_read(index)
+    mark_read(index, user_id=current_user.id)
     return {"status": "ok"}

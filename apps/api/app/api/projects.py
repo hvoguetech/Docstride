@@ -11,6 +11,7 @@ from ..models.user import User
 from ..models.repository import Repository
 from ..models.project import Project, ProjectColumn, ProjectCard
 from ..models.issue import Issue
+from ..services.event_bus import event_bus
 from ..schemas.project import (
     ProjectCreate,
     ProjectUpdate,
@@ -347,6 +348,15 @@ async def create_card(
     db.commit()
     db.refresh(card)
 
+    # Emit automation event so card_created rules fire.
+    await event_bus.emit("card_created", {
+        "card": {"id": str(card.id), "issue_id": str(card.issue_id) if card.issue_id else None},
+        "column": {"id": str(column.id), "name": column.name},
+        "project": {"id": str(column.project_id)},
+        "actor": {"id": str(current_user.id), "username": current_user.username},
+        "repository": {"id": str(repository.id)},
+    })
+
     return ProjectCardResponse.from_orm(card)
 
 
@@ -429,12 +439,28 @@ async def move_card(
             detail="Target column not found"
         )
 
+    # Capture source column (for the event payload) before moving.
+    source_column = db.query(ProjectColumn).filter(
+        ProjectColumn.id == card.column_id
+    ).first()
+    from_column_name = source_column.name if source_column else None
+
     # Move card
     card.column_id = move_data.column_id
     card.position = move_data.position
 
     db.commit()
     db.refresh(card)
+
+    # Emit automation event so card_moved rules fire.
+    await event_bus.emit("card_moved", {
+        "card": {"id": str(card.id), "issue_id": str(card.issue_id) if card.issue_id else None},
+        "from_column": from_column_name,
+        "to_column": target_column.name,
+        "project": {"id": str(target_column.project_id)},
+        "actor": {"id": str(current_user.id), "username": current_user.username},
+        "repository": {"id": str(repository.id)},
+    })
 
     return ProjectCardResponse.from_orm(card)
 

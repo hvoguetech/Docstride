@@ -3,6 +3,9 @@
 import os
 import subprocess
 import json
+import random
+import shutil
+import uuid
 from sqlalchemy import create_engine, text
 from typing import Optional, List
 
@@ -182,7 +185,13 @@ class BeadsService:
         parent_id: str = None,
         bead_type: str = "task",
     ) -> dict:
-        """Create a bead using bd CLI with native hierarchy support."""
+        """Create a bead. Uses the bd CLI when available (native hierarchy + id
+        allocation); otherwise falls back to a direct Dolt SQL insert so the
+        in-app "create bead" path works in containers that ship dolt but not bd."""
+        if not shutil.which("bd"):
+            return self._create_bead_sql(
+                title, description, priority, external_ref, spec_id, parent_id, bead_type
+            )
         args = ["bd", "create", title, "-p", str(priority), "--type", bead_type]
         if description:
             args.extend(["--body", description[:500]])
@@ -230,6 +239,82 @@ class BeadsService:
 
                 return {"ok": True, "bead_id": bead_id}
             return {"ok": False, "error": result.stderr.strip()}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def _project_prefix(self) -> str:
+        """Derive the project id prefix from an existing top-level bead id."""
+        rows = dolt_query(
+            "SELECT id FROM issues WHERE id NOT LIKE '%.%' ORDER BY created_at ASC LIMIT 1"
+        )
+        if rows and rows[0].get("id"):
+            return str(rows[0]["id"]).rsplit("-", 1)[0]
+        return "bead"
+
+    def _gen_bead_id(self, parent_id: str = None) -> str:
+        """Generate a beads-compatible id: '<parent>.<n>' for children, or
+        '<prefix>-<rand3>' for top-level (matching bd's id scheme)."""
+        if parent_id:
+            rows = dolt_query(
+                "SELECT id FROM issues WHERE id LIKE :p", {"p": f"{parent_id}.%"}
+            )
+            max_n = 0
+            for r in rows:
+                suffix = str(r.get("id", "")).rsplit(".", 1)[-1]
+                if suffix.isdigit():
+                    max_n = max(max_n, int(suffix))
+            return f"{parent_id}.{max_n + 1}"
+        prefix = self._project_prefix()
+        alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+        for _ in range(50):
+            token = "".join(random.choice(alphabet) for _ in range(3))
+            cand = f"{prefix}-{token}"
+            if not dolt_query("SELECT id FROM issues WHERE id = :id", {"id": cand}):
+                return cand
+        return f"{prefix}-{uuid.uuid4().hex[:6]}"
+
+    def _create_bead_sql(
+        self,
+        title: str,
+        description: str = "",
+        priority: int = 2,
+        external_ref: str = None,
+        spec_id: str = None,
+        parent_id: str = None,
+        bead_type: str = "task",
+    ) -> dict:
+        """Create a bead via direct Dolt SQL (bd CLI unavailable). The dotted id
+        encodes parent/child hierarchy; NOT NULL text columns are defaulted to ''."""
+        try:
+            bead_id = self._gen_bead_id(parent_id)
+            cols = [
+                "id", "title", "description", "design", "acceptance_criteria",
+                "notes", "status", "priority", "issue_type", "created_at", "updated_at",
+            ]
+            vals = [
+                ":id", ":title", ":description", "''", "''",
+                "''", "'open'", ":priority", ":issue_type", "NOW()", "NOW()",
+            ]
+            params = {
+                "id": bead_id,
+                "title": title,
+                "description": description or "",
+                "priority": int(priority),
+                "issue_type": bead_type,
+            }
+            if external_ref:
+                cols.append("external_ref")
+                vals.append(":external_ref")
+                params["external_ref"] = external_ref
+            if spec_id:
+                cols.append("spec_id")
+                vals.append(":spec_id")
+                params["spec_id"] = spec_id
+            sql = f"INSERT INTO issues ({', '.join(cols)}) VALUES ({', '.join(vals)})"
+            if not dolt_execute(sql, params):
+                return {"ok": False, "error": "Dolt insert failed"}
+            emit_event(bead_id, "created", actor="platform")
+            return {"ok": True, "bead_id": bead_id}
         except Exception as e:
             return {"ok": False, "error": str(e)}
 

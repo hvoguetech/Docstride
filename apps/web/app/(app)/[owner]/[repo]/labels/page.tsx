@@ -136,21 +136,45 @@ export default function LabelsPage() {
     }
   };
 
-  const handleEdit = () => {
+  const handleEdit = async () => {
     if (!editingLabel || !formName.trim()) return;
-    setLabels((prev) =>
-      prev.map((l) =>
-        l.id === editingLabel.id
-          ? { ...l, name: formName.trim(), description: formDescription.trim(), color: formColor }
-          : l
-      )
-    );
+    const id = editingLabel.id;
+    const payload = {
+      name: formName.trim(),
+      description: formDescription.trim(),
+      color: formColor,
+    };
     resetForm();
     setEditingLabel(null);
+    try {
+      const updated = await apiFetch<any>(`/repos/${owner}/${repo}/issues/labels/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+      setLabels((prev) =>
+        prev.map((l) =>
+          l.id === id
+            ? { ...l, name: updated.name, description: updated.description || '', color: updated.color }
+            : l
+        )
+      );
+    } catch (err) {
+      console.error('Failed to update label via API:', err);
+    }
   };
 
-  const handleDelete = (id: string) => {
+  const handleDelete = async (id: string) => {
+    const prevLabels = labels;
     setLabels((prev) => prev.filter((l) => l.id !== id));
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/issues/labels/${id}`, {
+        method: 'DELETE',
+      });
+    } catch (err) {
+      console.error('Failed to delete label via API:', err);
+      // Roll back optimistic removal on failure
+      setLabels(prevLabels);
+    }
   };
 
   const resetForm = () => {

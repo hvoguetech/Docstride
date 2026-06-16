@@ -1,0 +1,406 @@
+"""Claude Code transcript JSONL parser.
+
+Pure, dependency-free (stdlib ``json`` only) parser that turns a Claude Code
+session transcript (one JSON object per line, as written under
+``~/.claude/projects/<slug>/<session>.jsonl``) into an ordered list of
+normalized events ready to become :class:`AgentTraceEvent` rows.
+
+Ground truth (observed line shapes)
+------------------------------------
+Each line is one JSON object. The ones we care about:
+
+* ``{"type":"assistant", "message":{"role":"assistant",
+   "content":[ <blocks> ], "model":..., "usage":{...}}, "uuid":...,
+   "parentUuid":..., "isSidechain":bool, "timestamp":..., ...}``
+  where ``<blocks>`` are content blocks of type ``text`` / ``thinking`` /
+  ``tool_use`` (``{name, input}``).
+
+* ``{"type":"user", "message":{"role":"user", "content": <str | [blocks]>},
+   "uuid":..., "parentUuid":..., "isSidechain":bool, ...}``
+  A string ``content`` is a real human prompt. An array ``content`` carries
+  ``tool_result`` blocks (``{tool_use_id, content, is_error}``) where
+  ``content`` is itself a string OR a list of ``{type:"text", text}`` /
+  ``{type:"image", ...}`` blocks. Plain ``text`` blocks may also appear in the
+  array (synthetic / injected user text).
+
+Other top-level types (``system``, ``attachment``, ``file-history-snapshot``,
+``permission-mode``, ``mode``, ``ai-title``, ``queue-operation``, ...) carry no
+timeline event and are skipped.
+
+Output event shape
+------------------
+Each emitted event is a plain ``dict`` with at least ``type`` (one of
+``agent_trace.EVENT_TYPES``), ``role``, and ``source='transcript'``. Optional
+keys: ``text``, ``tool_name``, ``payload``, ``tokens``, ``timestamp``,
+``is_error``, ``tool_use_id``, ``uuid``, ``parent`` (transcript ``parentUuid``
+of a sidechain/subagent line, to be resolved to ``parent_event_id`` later),
+``model``.
+
+The parser is deliberately defensive: any line that fails to parse, or any
+block of an unknown shape, is skipped rather than raising.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import Any, Iterable
+
+try:  # Keep importable both as a package module and standalone (__main__).
+    from ..models.agent_trace import EVENT_TYPES
+except Exception:  # pragma: no cover - fallback when run as a script
+    EVENT_TYPES = (
+        "message",
+        "thinking",
+        "tool_use",
+        "tool_result",
+        "error",
+        "subagent",
+        "context_snapshot",
+    )
+
+SOURCE = "transcript"
+
+# Top-level line types that carry no timeline event.
+_SKIP_LINE_TYPES = {
+    "system",
+    "attachment",
+    "file-history-snapshot",
+    "permission-mode",
+    "mode",
+    "ai-title",
+    "last-prompt",
+    "queue-operation",
+    "summary",
+}
+
+
+def _coalesce_text(content: Any) -> str:
+    """Flatten a tool_result / message ``content`` field to a single string.
+
+    Handles the three observed shapes: a bare string, a list of block dicts
+    (``{type:"text", text}`` and friends), or anything else (JSON-dumped).
+    """
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict):
+                btype = block.get("type")
+                if btype == "text" and isinstance(block.get("text"), str):
+                    parts.append(block["text"])
+                elif btype == "image":
+                    parts.append("[image]")
+                elif btype == "tool_reference":
+                    name = block.get("name") or block.get("tool_use_id") or ""
+                    parts.append(f"[tool_reference {name}]".strip())
+                elif "text" in block and isinstance(block["text"], str):
+                    parts.append(block["text"])
+                else:
+                    # Unknown block type: keep something rather than crash.
+                    parts.append(json.dumps(block, ensure_ascii=False))
+            # else: silently drop non-str/non-dict garbage
+        return "\n".join(p for p in parts if p)
+    # Some other JSON scalar/object.
+    try:
+        return json.dumps(content, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return str(content)
+
+
+def _extract_tokens(usage: Any) -> int | None:
+    """Sum the meaningful token counts from an assistant ``usage`` block."""
+    if not isinstance(usage, dict):
+        return None
+    keys = (
+        "input_tokens",
+        "output_tokens",
+        "cache_creation_input_tokens",
+        "cache_read_input_tokens",
+    )
+    total = 0
+    seen = False
+    for k in keys:
+        v = usage.get(k)
+        if isinstance(v, (int, float)):
+            total += int(v)
+            seen = True
+    return total if seen else None
+
+
+def _base_event(line: dict, role: str, etype: str) -> dict:
+    """Build the common envelope shared by every event from a line."""
+    ev: dict[str, Any] = {
+        "type": etype,
+        "role": role,
+        "source": SOURCE,
+    }
+    ts = line.get("timestamp")
+    if ts:
+        ev["timestamp"] = ts
+    uuid = line.get("uuid")
+    if uuid:
+        ev["uuid"] = uuid
+    # Carry a parent marker for sidechain / subagent nesting; the caller maps
+    # this transcript parentUuid to parent_event_id once ids are assigned.
+    if line.get("isSidechain") and line.get("parentUuid"):
+        ev["parent"] = line["parentUuid"]
+    return ev
+
+
+def _parse_assistant(line: dict) -> list[dict]:
+    msg = line.get("message")
+    if not isinstance(msg, dict):
+        return []
+    content = msg.get("content")
+    if not isinstance(content, list):
+        return []
+
+    model = msg.get("model")
+    tokens = _extract_tokens(msg.get("usage"))
+    events: list[dict] = []
+
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        btype = block.get("type")
+
+        if btype == "text":
+            text = block.get("text")
+            if not isinstance(text, str) or not text.strip():
+                continue
+            ev = _base_event(line, "assistant", "message")
+            ev["text"] = text
+        elif btype == "thinking":
+            text = block.get("thinking")
+            if not isinstance(text, str) or not text.strip():
+                continue
+            ev = _base_event(line, "assistant", "thinking")
+            ev["text"] = text
+        elif btype == "tool_use":
+            ev = _base_event(line, "assistant", "tool_use")
+            ev["tool_name"] = block.get("name")
+            ev["payload"] = block.get("input")
+            tool_id = block.get("id")
+            if tool_id:
+                ev["tool_use_id"] = tool_id
+        else:
+            # redacted_thinking, server_tool_use, unknown: skip.
+            continue
+
+        if model:
+            ev["model"] = model
+        if tokens is not None:
+            ev["tokens"] = tokens
+        events.append(ev)
+
+    return events
+
+
+def _parse_user(line: dict, tool_names: dict[str, str]) -> list[dict]:
+    """Parse a user line.
+
+    ``tool_names`` maps ``tool_use_id`` -> tool name, populated as we walk the
+    transcript in order, so tool_result events can resolve their originating
+    tool.
+    """
+    msg = line.get("message")
+    if not isinstance(msg, dict):
+        return []
+    content = msg.get("content")
+
+    # Real human prompt: content is a bare string.
+    if isinstance(content, str):
+        if not content.strip():
+            return []
+        ev = _base_event(line, "user", "message")
+        ev["text"] = content
+        return [ev]
+
+    if not isinstance(content, list):
+        return []
+
+    events: list[dict] = []
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        btype = block.get("type")
+
+        if btype == "tool_result":
+            is_error = bool(block.get("is_error"))
+            etype = "error" if is_error else "tool_result"
+            ev = _base_event(line, "tool", etype)
+            ev["text"] = _coalesce_text(block.get("content"))
+            tool_id = block.get("tool_use_id")
+            if tool_id:
+                ev["tool_use_id"] = tool_id
+                name = tool_names.get(tool_id)
+                if name:
+                    ev["tool_name"] = name
+            ev["is_error"] = is_error
+            events.append(ev)
+        elif btype == "text":
+            text = block.get("text")
+            if not isinstance(text, str) or not text.strip():
+                continue
+            ev = _base_event(line, "user", "message")
+            ev["text"] = text
+            events.append(ev)
+        # image / other injected blocks in a user array: skip.
+
+    return events
+
+
+def _iter_lines(path_or_text: str) -> Iterable[str]:
+    """Yield raw JSONL lines from a file path or an in-memory transcript string."""
+    looks_like_path = (
+        ("\n" not in path_or_text)
+        and len(path_or_text) < 4096
+        and os.path.exists(path_or_text)
+    )
+    if looks_like_path:
+        with open(path_or_text, "r", encoding="utf-8") as fh:
+            for line in fh:
+                yield line
+    else:
+        for line in path_or_text.splitlines():
+            yield line
+
+
+def parse_transcript(path_or_text: str) -> list[dict]:
+    """Parse a Claude Code transcript into ordered normalized events.
+
+    ``path_or_text`` may be a filesystem path to a ``.jsonl`` transcript or the
+    raw transcript text itself. Returns events in transcript order; each event
+    is a dict whose ``type`` is one of :data:`EVENT_TYPES`. Unknown or
+    malformed lines are skipped (never raises on bad input).
+    """
+    events: list[dict] = []
+    tool_names: dict[str, str] = {}  # tool_use_id -> tool name (forward fill)
+
+    for raw in _iter_lines(path_or_text):
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            line = json.loads(raw)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if not isinstance(line, dict):
+            continue
+
+        ltype = line.get("type")
+        if ltype in _SKIP_LINE_TYPES:
+            continue
+
+        try:
+            if ltype == "assistant":
+                new = _parse_assistant(line)
+                # Register tool_use ids so later tool_results can resolve names.
+                for ev in new:
+                    if ev["type"] == "tool_use" and ev.get("tool_use_id") and ev.get("tool_name"):
+                        tool_names[ev["tool_use_id"]] = ev["tool_name"]
+                events.extend(new)
+            elif ltype == "user":
+                events.extend(_parse_user(line, tool_names))
+            # else: unknown top-level type -> skip
+        except Exception:
+            # Never let one bad line kill the whole parse.
+            continue
+
+    # Sanity: drop anything that somehow escaped the vocabulary.
+    return [e for e in events if e.get("type") in EVENT_TYPES]
+
+
+# --------------------------------------------------------------------------- #
+# Inline self-tests + smoke test (run: python -m app.services.transcript_parser)
+# --------------------------------------------------------------------------- #
+def _self_test() -> None:
+    sample = "\n".join(
+        [
+            json.dumps({"type": "user", "message": {"role": "user", "content": "hello there"},
+                        "uuid": "u1", "timestamp": "2026-06-15T00:00:00Z"}),
+            json.dumps({"type": "assistant", "uuid": "a1", "timestamp": "2026-06-15T00:00:01Z",
+                        "message": {"role": "assistant", "model": "claude-opus-4-8",
+                                    "usage": {"input_tokens": 10, "output_tokens": 5,
+                                              "cache_read_input_tokens": 3},
+                                    "content": [
+                                        {"type": "thinking", "thinking": "let me think"},
+                                        {"type": "text", "text": "Sure!"},
+                                        {"type": "tool_use", "id": "t1", "name": "Bash",
+                                         "input": {"command": "ls"}},
+                                    ]}}),
+            json.dumps({"type": "user", "uuid": "u2",
+                        "message": {"role": "user", "content": [
+                            {"type": "tool_result", "tool_use_id": "t1",
+                             "content": [{"type": "text", "text": "file.txt"}]},
+                        ]}}),
+            json.dumps({"type": "user", "uuid": "u3",
+                        "message": {"role": "user", "content": [
+                            {"type": "tool_result", "tool_use_id": "tX",
+                             "is_error": True, "content": "boom"},
+                        ]}}),
+            json.dumps({"type": "system", "content": "ignored"}),
+            "{ this is not valid json",
+            "",
+        ]
+    )
+    events = parse_transcript(sample)
+    types = [e["type"] for e in events]
+    assert types == ["message", "thinking", "message", "tool_use", "tool_result", "error"], types
+    assert events[0]["role"] == "user" and events[0]["text"] == "hello there"
+    assert events[1]["type"] == "thinking" and events[1]["role"] == "assistant"
+    assert events[3]["tool_name"] == "Bash" and events[3]["payload"] == {"command": "ls"}
+    assert events[3]["tokens"] == 18  # 10 + 5 + 3
+    assert events[3]["model"] == "claude-opus-4-8"
+    assert events[4]["tool_name"] == "Bash"  # resolved via tool_use_id
+    assert events[4]["text"] == "file.txt"
+    assert events[5]["type"] == "error" and events[5]["is_error"] is True
+    assert all(e["source"] == "transcript" for e in events)
+    print("self-test: OK ({} events)".format(len(events)))
+
+
+if __name__ == "__main__":
+    import sys
+    from collections import Counter
+
+    _self_test()
+
+    default_dir = os.path.expanduser(
+        "~/.claude/projects/-Users-marutsingh-hvogue-ai-enalbed-git-project-management"
+    )
+    target = sys.argv[1] if len(sys.argv) > 1 else None
+    if target is None and os.path.isdir(default_dir):
+        jsonls = [
+            os.path.join(default_dir, f)
+            for f in os.listdir(default_dir)
+            if f.endswith(".jsonl")
+        ]
+        if jsonls:
+            target = max(jsonls, key=os.path.getmtime)
+
+    if target and os.path.exists(target):
+        evts = parse_transcript(target)
+        hist = Counter(e["type"] for e in evts)
+        roles = Counter(e["role"] for e in evts)
+        tool_hist = Counter(
+            e.get("tool_name") for e in evts if e["type"] == "tool_use"
+        )
+        print(f"\nParsed: {target}")
+        print(f"total events: {len(evts)}")
+        print("type histogram:")
+        for t, n in hist.most_common():
+            print(f"  {t:16s} {n}")
+        print("role histogram:")
+        for r, n in roles.most_common():
+            print(f"  {str(r):16s} {n}")
+        print("tool_use by tool:")
+        for t, n in tool_hist.most_common():
+            print(f"  {str(t):16s} {n}")
+    else:
+        print("no transcript found to smoke-test")

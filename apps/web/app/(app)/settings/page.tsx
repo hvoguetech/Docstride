@@ -74,16 +74,8 @@ interface GitHubRepo {
   updated_at: string;
 }
 
-const mockWorkspace: Workspace = {
-  id: 'ws-1',
-  name: 'Acme Corp',
-  slug: 'acme-corp',
-  description: 'Main workspace for Acme Corp engineering',
-  created_at: '2024-01-01T00:00:00Z',
-};
-
 export default function SettingsPage() {
-  const [workspace, setWorkspace] = useState<Workspace>(mockWorkspace);
+  const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [repos, setRepos] = useState<Repository[]>([]);
   const [showLinkDialog, setShowLinkDialog] = useState(false);
   const [linkingRepo, setLinkingRepo] = useState<Repository | null>(null);
@@ -129,6 +121,17 @@ export default function SettingsPage() {
     setImportedRepos(new Set(savedRepos.map((r: any) => r.full_name)));
   }, []);
 
+  // Fetch the current user's workspace from our API
+  useEffect(() => {
+    apiFetch<{ workspaces: Workspace[] }>('/workspaces')
+      .then((data) => {
+        if (data.workspaces?.length > 0) {
+          setWorkspace(data.workspaces[0]);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
   // Fetch repos from our API
   useEffect(() => {
     apiFetch<{ repositories: Repository[] }>('/repos')
@@ -156,6 +159,7 @@ export default function SettingsPage() {
 
   // Load Slack settings from workspace
   useEffect(() => {
+    if (!workspace) return;
     apiFetch<{ webhook_url: string; channel: string; enabled: boolean }>(`/workspaces/${workspace.slug}/slack`)
       .then((data) => {
         if (data) {
@@ -165,7 +169,7 @@ export default function SettingsPage() {
         }
       })
       .catch(() => {});
-  }, [workspace.slug]);
+  }, [workspace?.slug]);
 
   // Connect to GitHub
   const handleConnect = async () => {
@@ -280,6 +284,7 @@ export default function SettingsPage() {
 
   // Save Slack settings
   const handleSaveSlack = async () => {
+    if (!workspace) return;
     setSlackSaving(true);
     setSlackSaved(false);
     try {
@@ -302,6 +307,7 @@ export default function SettingsPage() {
 
   // Test Slack connection
   const handleTestSlack = async () => {
+    if (!workspace) return;
     setSlackTesting(true);
     setSlackTestSent(false);
     setSlackTestError('');
@@ -342,18 +348,19 @@ export default function SettingsPage() {
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label className="text-sm font-medium">Workspace Name</label>
-              <Input value={workspace.name} onChange={(e) => setWorkspace({ ...workspace, name: e.target.value })} className="mt-1" />
+              <Input value={workspace?.name ?? ''} onChange={(e) => workspace && setWorkspace({ ...workspace, name: e.target.value })} disabled={!workspace} className="mt-1" />
             </div>
             <div>
               <label className="text-sm font-medium">Slug</label>
-              <Input value={workspace.slug} disabled className="mt-1 bg-muted" />
+              <Input value={workspace?.slug ?? ''} disabled className="mt-1 bg-muted" />
             </div>
           </div>
           <div>
             <label className="text-sm font-medium">Description</label>
-            <Input value={workspace.description} onChange={(e) => setWorkspace({ ...workspace, description: e.target.value })} className="mt-1" />
+            <Input value={workspace?.description ?? ''} onChange={(e) => workspace && setWorkspace({ ...workspace, description: e.target.value })} disabled={!workspace} className="mt-1" />
           </div>
-          <Button size="sm" onClick={async () => {
+          <Button size="sm" disabled={!workspace} onClick={async () => {
+            if (!workspace) return;
             try { await apiFetch(`/workspaces/${workspace.slug}`, { method: 'PATCH', body: JSON.stringify({ name: workspace.name, description: workspace.description }) }); } catch {}
           }}>Save Changes</Button>
         </CardContent>

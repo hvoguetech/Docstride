@@ -10,7 +10,7 @@ from ..core.access import ensure_repo_access
 from ..middleware.auth import get_current_user
 from ..models.user import User
 from ..models.repository import Repository
-from ..models.document import Document, DocumentRevision, DocumentLockLog, Folder, DocumentReview, DocumentComment, SpecSection, AcceptanceCriterion, ACStatus, ContextType, ContextStatus
+from ..models.document import Document, DocumentRevision, DocumentLockLog, Folder, DocumentReview, DocumentComment, SpecSection, AcceptanceCriterion, ACStatus, ContextType, ContextStatus, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS
 from ..services import context_taxonomy
 from ..schemas.document import (
     DocumentCreate,
@@ -42,6 +42,8 @@ from ..models.issue import Issue
 from ..models.reference import issue_document_table
 from ..services.event_bus import event_bus
 from ..services import chunking
+from ..rbac.enforcer import get_user_roles
+from pydantic import BaseModel
 
 router = APIRouter()
 
@@ -73,8 +75,13 @@ def get_repo_for_reviewer(owner: str, repo: str, doc_id: str, db: Session, curre
         .first()
     if not repository:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository not found")
-    if repository.owner_id == current_user.id:
+    # Owner OR workspace member (same rule as every other endpoint).
+    try:
+        ensure_repo_access(repository, current_user, db)
         return repository
+    except HTTPException:
+        pass
+    # Otherwise allow a reviewer on this specific document (review workflow).
     is_reviewer = db.query(DocumentReview).filter(
         DocumentReview.document_id == doc_id,
         DocumentReview.reviewer_id == current_user.id,
@@ -552,6 +559,18 @@ async def create_revision(
     db.commit()
     db.refresh(revision)
 
+    # Emit automation event so document_revised rules fire.
+    await event_bus.emit("document_revised", {
+        "document": {"id": str(document.id), "title": document.title},
+        "revision": {
+            "id": str(revision.id),
+            "number": revision.revision_number,
+            "summary": revision.summary,
+        },
+        "actor": {"id": str(current_user.id), "username": current_user.username},
+        "repository": {"id": str(repository.id)},
+    })
+
     return DocumentRevisionResponse.model_validate(revision)
 
 
@@ -867,6 +886,17 @@ async def request_review(
             reviews.append(review)
 
     db.commit()
+
+    # Emit review event so notifications/automation fire. notify_assignment is
+    # registered for "review_requested" in issues.py.
+    reviewer_ids = [str(r.reviewer_id) for r in reviews]
+    await event_bus.emit("review_requested", {
+        "document": {"id": str(document.id), "title": document.title},
+        "reviewer_ids": reviewer_ids,
+        "actor": {"id": str(current_user.id), "username": current_user.username},
+        "repository": {"id": str(repository.id)},
+    })
+
     return {"status": "review_requested", "reviewers": len(reviews)}
 
 
@@ -1194,6 +1224,27 @@ async def list_sections(
     return result
 
 
+def _ensure_document_unlocked(document: Document) -> None:
+    """Raise 423 if the parent spec document is locked.
+
+    A locked spec (agent_ready / in_progress, is_locked=True) has its STRUCTURE
+    frozen: humans have approved it and an agent may be working against it, so the
+    set of sections and acceptance criteria must not change underneath the agent.
+    Mirrors the revise/revert guard at create_revision / revert_document.
+
+    Note: AC *status* updates (set_acceptance_criterion_status) are deliberately
+    NOT gated by this — see that endpoint for rationale (the agent must be able to
+    record AC met/evidence while the locked spec is in progress in order to satisfy
+    the close gate).
+    """
+    if document.is_locked:
+        locked_username = document.locked_by.username if document.locked_by else "unknown"
+        raise HTTPException(
+            status_code=423,
+            detail=f"Document is locked by {locked_username}. Unlock it first to make changes.",
+        )
+
+
 @router.post("/{doc_id}/sections")
 async def create_section(
     owner: str,
@@ -1216,6 +1267,9 @@ async def create_section(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Document not found",
         )
+
+    # Locked spec = frozen structure: no new sections.
+    _ensure_document_unlocked(document)
 
     section = SpecSection(
         document_id=doc_id,
@@ -1253,6 +1307,11 @@ async def update_section(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Section not found",
         )
+
+    # Locked spec = frozen structure: section may not be mutated.
+    document = db.query(Document).filter(Document.id == section.document_id).first()
+    if document:
+        _ensure_document_unlocked(document)
 
     update_data = data.model_dump(exclude_unset=True)
 
@@ -1294,6 +1353,11 @@ async def delete_section(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Section not found",
         )
+
+    # Locked spec = frozen structure: section may not be deleted.
+    document = db.query(Document).filter(Document.id == section.document_id).first()
+    if document:
+        _ensure_document_unlocked(document)
 
     db.delete(section)
     db.commit()
@@ -1414,7 +1478,12 @@ async def create_acceptance_criterion(
 ):
     """Add an acceptance criterion to a spec section."""
     get_repository_or_404(owner, repo, db, current_user)
-    _get_section_or_404(doc_id, section_id, db)
+    section = _get_section_or_404(doc_id, section_id, db)
+
+    # Locked spec = frozen structure: no new acceptance criteria.
+    document = db.query(Document).filter(Document.id == section.document_id).first()
+    if document:
+        _ensure_document_unlocked(document)
 
     valid_categories = ("functional", "performance", "security", "ux")
     if data.category not in valid_categories:
@@ -1445,7 +1514,12 @@ async def update_acceptance_criterion(
 ):
     """Update an acceptance criterion's description, category, or position."""
     get_repository_or_404(owner, repo, db, current_user)
-    _get_section_or_404(doc_id, section_id, db)
+    section = _get_section_or_404(doc_id, section_id, db)
+
+    # Locked spec = frozen structure: AC text/category/position may not change.
+    document = db.query(Document).filter(Document.id == section.document_id).first()
+    if document:
+        _ensure_document_unlocked(document)
 
     ac = db.query(AcceptanceCriterion).filter(
         AcceptanceCriterion.id == ac_id,
@@ -1475,7 +1549,16 @@ async def set_acceptance_criterion_status(
     current_user: User = Depends(get_current_user),
 ):
     """Set AC status. Evidence is required for 'met' and 'waived'.
-    Only humans can set 'waived' status."""
+    Only humans can set 'waived' status.
+
+    Intentionally NOT lock-gated. Locking freezes the spec STRUCTURE (sections and
+    the set/text of acceptance criteria), but a locked spec is exactly one that is
+    agent_ready / in_progress — the state in which an agent is actively doing the
+    work. Marking ACs 'met' (with evidence) or 'waived' is how progress is recorded,
+    and the close gate (has_acceptance_criteria / all-ACs-met) depends on it. Gating
+    this endpoint on is_locked would make every locked spec impossible to close.
+    So: structure frozen (create/update/delete blocked above), verification allowed.
+    """
     get_repository_or_404(owner, repo, db, current_user)
     _get_section_or_404(doc_id, section_id, db)
 
@@ -1514,7 +1597,12 @@ async def delete_acceptance_criterion(
 ):
     """Delete an acceptance criterion."""
     get_repository_or_404(owner, repo, db, current_user)
-    _get_section_or_404(doc_id, section_id, db)
+    section = _get_section_or_404(doc_id, section_id, db)
+
+    # Locked spec = frozen structure: AC may not be deleted.
+    document = db.query(Document).filter(Document.id == section.document_id).first()
+    if document:
+        _ensure_document_unlocked(document)
 
     ac = db.query(AcceptanceCriterion).filter(
         AcceptanceCriterion.id == ac_id,
@@ -1525,3 +1613,227 @@ async def delete_acceptance_criterion(
 
     db.delete(ac)
     db.commit()
+
+
+# ──────────────────────────────────────────────────────────────────────────
+# Spec Gate & Lock (F13): human-owned spec readiness lifecycle.
+# draft → in_review → (needs_rework ⇄ draft) → agent_ready[LOCKED] → in_progress → done
+# Gates whether an agent may claim the spec (enforced in agent.claim_issue).
+# See docs/spec-gate-and-lock-plan.md.
+# ──────────────────────────────────────────────────────────────────────────
+
+
+class SpecSubmitRequest(BaseModel):
+    reviewer_id: Optional[str] = None  # optional: assign an engineer reviewer
+
+
+class SpecRejectRequest(BaseModel):
+    reason: Optional[str] = None
+
+
+def _get_spec_or_404(repository: Repository, doc_id: str, db: Session) -> Document:
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    return document
+
+
+def _guard_readiness(document: Document, to_state: str) -> None:
+    """Reject transitions that aren't allowed from the spec's current readiness."""
+    cur = document.readiness or "draft"
+    allowed = SPEC_READINESS_TRANSITIONS.get(cur, set())
+    if to_state not in allowed:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot move spec from '{cur}' to '{to_state}'. Allowed: {sorted(allowed)}",
+        )
+
+
+def _require_engineer(document: Document, repository: Repository, owner: str,
+                      current_user: User, db: Session) -> None:
+    """Engineer-gated actions (approve / request_changes): the repo owner, an
+    owner/admin role on the repo, OR the assigned reviewer on this document."""
+    if repository.owner_id == current_user.id:
+        return
+    roles = get_user_roles(current_user.username, owner)
+    if any(r in ("owner", "admin") for r in roles):
+        return
+    pending = db.query(DocumentReview).filter(
+        DocumentReview.document_id == document.id,
+        DocumentReview.reviewer_id == current_user.id,
+        DocumentReview.status == ReviewStatus.PENDING,
+    ).first()
+    if pending:
+        return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Only an engineer (owner/admin) or the assigned reviewer can perform this action",
+    )
+
+
+def _require_human(current_user: User) -> None:
+    """Accountability gate: agents and humans work hand in hand, but the sign-off
+    that releases work downstream (approve / request changes) must be a human.
+    Agents collaborate on the spec; they never own its accountability."""
+    if getattr(current_user, "user_type", "human") == "agent":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Accountability action: only a human can approve or request changes on a spec",
+        )
+
+
+def _sections_missing_ac(document: Document, db: Session):
+    """Return None if the spec has no sections, else a list of section titles that
+    have zero acceptance criteria (empty list = every section has >=1 AC)."""
+    sections = db.query(SpecSection).filter(SpecSection.document_id == document.id).all()
+    if not sections:
+        return None
+    return [
+        s.title for s in sections
+        if db.query(AcceptanceCriterion).filter(AcceptanceCriterion.section_id == s.id).count() == 0
+    ]
+
+
+def _enforce_ac_bar(document: Document, db: Session) -> None:
+    missing = _sections_missing_ac(document, db)
+    if missing is None:
+        raise HTTPException(
+            status_code=422,
+            detail="Spec has no sections — add sections with acceptance criteria first",
+        )
+    if missing:
+        raise HTTPException(
+            status_code=422,
+            detail=f"{len(missing)} section(s) missing acceptance criteria: {', '.join(missing[:3])}",
+        )
+
+
+@router.post("/{doc_id}/submit-for-review", response_model=DocumentResponse)
+async def submit_spec_for_review(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: SpecSubmitRequest = SpecSubmitRequest(),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """PM submits a spec for engineering review (draft → in_review).
+    Gate: every section must have >=1 acceptance criterion (the PM bar)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    document = _get_spec_or_404(repository, doc_id, db)
+    _guard_readiness(document, "in_review")
+    _enforce_ac_bar(document, db)
+
+    document.readiness = SpecReadiness.in_review.value
+    document.review_status = "pending"
+    if data and data.reviewer_id:
+        db.add(DocumentReview(
+            document_id=document.id,
+            reviewer_id=data.reviewer_id,
+            requested_by_id=current_user.id,
+            status=ReviewStatus.PENDING,
+        ))
+    db.commit()
+    db.refresh(document)
+    return DocumentResponse.model_validate(document)
+
+
+@router.post("/{doc_id}/approve", response_model=DocumentResponse)
+async def approve_spec(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Engineer approves a spec as agent-ready (in_review → agent_ready) and LOCKS it.
+    Gate: AC bar + all comments resolved. The lock freezes content so an agent works
+    against an immutable spec; it is the hard stop behind the claim gate."""
+    repository = get_repo_for_reviewer(owner, repo, doc_id, db, current_user)
+    document = _get_spec_or_404(repository, doc_id, db)
+    _require_human(current_user)
+    _require_engineer(document, repository, owner, current_user, db)
+    _guard_readiness(document, "agent_ready")
+    _enforce_ac_bar(document, db)
+
+    unresolved = db.query(DocumentComment).filter(
+        DocumentComment.document_id == document.id,
+        DocumentComment.resolved == False,
+    ).count()
+    if unresolved:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"{unresolved} unresolved comment(s) must be resolved before approval",
+        )
+
+    document.readiness = SpecReadiness.agent_ready.value
+    document.review_status = "approved"
+    document.is_locked = True
+    document.locked_by_id = current_user.id
+    document.locked_at = func.now()
+    document.lock_reason = "Approved agent-ready (spec gate)"
+    db.add(DocumentReview(
+        document_id=document.id,
+        reviewer_id=current_user.id,
+        requested_by_id=current_user.id,
+        status=ReviewStatus.APPROVED,
+        body="Approved: spec is agent-ready",
+    ))
+    db.add(DocumentLockLog(document_id=document.id, action="lock", user_id=current_user.id,
+                           reason="spec gate: agent_ready"))
+    db.commit()
+    db.refresh(document)
+    return DocumentResponse.model_validate(document)
+
+
+@router.post("/{doc_id}/request-changes", response_model=DocumentResponse)
+async def request_spec_changes(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: SpecRejectRequest = SpecRejectRequest(),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Engineer bounces a spec back to the PM (in_review → needs_rework)."""
+    repository = get_repo_for_reviewer(owner, repo, doc_id, db, current_user)
+    document = _get_spec_or_404(repository, doc_id, db)
+    _require_human(current_user)
+    _require_engineer(document, repository, owner, current_user, db)
+    _guard_readiness(document, "needs_rework")
+
+    document.readiness = SpecReadiness.needs_rework.value
+    document.review_status = "changes_requested"
+    db.add(DocumentReview(
+        document_id=document.id,
+        reviewer_id=current_user.id,
+        requested_by_id=current_user.id,
+        status=ReviewStatus.CHANGES_REQUESTED,
+        body=(data.reason if data else None) or "Changes requested",
+    ))
+    db.commit()
+    db.refresh(document)
+    return DocumentResponse.model_validate(document)
+
+
+@router.post("/{doc_id}/resume-editing", response_model=DocumentResponse)
+async def resume_spec_editing(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """PM reopens a bounced spec for editing (needs_rework → draft)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    document = _get_spec_or_404(repository, doc_id, db)
+    _guard_readiness(document, "draft")
+
+    document.readiness = SpecReadiness.draft.value
+    document.review_status = "pending"
+    db.commit()
+    db.refresh(document)
+    return DocumentResponse.model_validate(document)

@@ -283,11 +283,13 @@ export default function AutomationsPage() {
   const [search, setSearch] = useState('');
   const [showCreateDialog, setShowCreateDialog] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   // Transition Gates state
   const [gates, setGates] = useState<TransitionGate[]>([]);
   const [gatesLoading, setGatesLoading] = useState(false);
   const [showGateDialog, setShowGateDialog] = useState(false);
+  const [gateError, setGateError] = useState<string | null>(null);
   const [editingGate, setEditingGate] = useState<TransitionGate | null>(null);
   const [availableConditions, setAvailableConditions] = useState<AvailableCondition[]>([]);
   const [gateName, setGateName] = useState('');
@@ -360,38 +362,31 @@ export default function AutomationsPage() {
     apiFetch(`/repos/${owner}/${repo}/automations/${id}`, { method: 'DELETE' }).catch(() => {});
   };
 
-  const handleCreate = () => {
+  const handleCreate = async () => {
     if (!formName.trim() || !formTrigger) return;
 
-    const newRule: AutomationRule = {
-      id: `rule-${Date.now()}`,
+    const payload = {
       name: formName.trim(),
       description: formDescription.trim(),
-      enabled: true,
       trigger_event: formTrigger,
       conditions: formConditions,
       condition_match: formMatchMode,
       actions: formActions,
-      execution_count: 0,
-      last_executed_at: null,
-      created_at: new Date().toISOString(),
     };
 
-    setRules((prev) => [newRule, ...prev]);
+    try {
+      // Use the rule returned by the API (has the real DB id) to update state
+      const created = await apiFetch<AutomationRule>(
+        `/repos/${owner}/${repo}/automations`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      );
+      setRules((prev) => [created, ...prev]);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to create automation rule');
+      return; // leave state unchanged; keep dialog open so the user can retry
+    }
 
-    // Also create via API
-    apiFetch(`/repos/${owner}/${repo}/automations`, {
-      method: 'POST',
-      body: JSON.stringify({
-        name: newRule.name,
-        description: newRule.description,
-        trigger_event: newRule.trigger_event,
-        conditions: newRule.conditions,
-        condition_match: newRule.condition_match,
-        actions: newRule.actions,
-      }),
-    }).catch(() => {});
-
+    setError(null);
     resetForm();
     setShowCreateDialog(false);
   };
@@ -456,6 +451,7 @@ export default function AutomationsPage() {
     } else {
       resetGateForm();
     }
+    setGateError(null);
     setShowGateDialog(true);
   };
 
@@ -481,28 +477,20 @@ export default function AutomationsPage() {
         );
         setGates((prev) => prev.map((g) => (g.id === editingGate.id ? updated : g)));
       } else {
+        // Use the gate returned by the API (has the real DB id) to update state
         const created = await apiFetch<TransitionGate>(
           `/repos/${owner}/${repo}/gates`,
           { method: 'POST', body: JSON.stringify(payload) }
         );
         setGates((prev) => [created, ...prev]);
       }
-    } catch {
-      // Optimistic fallback for demo
-      if (!editingGate) {
-        const fake: TransitionGate = {
-          id: `gate-${Date.now()}`,
-          repository_id: '',
-          ...payload,
-          description: payload.description || null,
-          enabled: true,
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        };
-        setGates((prev) => [fake, ...prev]);
-      }
+    } catch (err: any) {
+      // Do NOT insert a fake gate — surface the error and leave state unchanged
+      setGateError(err?.message || 'Failed to save transition gate');
+      return; // keep dialog open so the user can retry
     }
 
+    setGateError(null);
     resetGateForm();
     setShowGateDialog(false);
   };
@@ -562,7 +550,7 @@ export default function AutomationsPage() {
             Automate workflows with event-driven rules
           </p>
         </div>
-        <Button onClick={() => { resetForm(); setShowCreateDialog(true); }}>
+        <Button onClick={() => { resetForm(); setError(null); setShowCreateDialog(true); }}>
           <Plus className="h-4 w-4 mr-2" />
           New Rule
         </Button>
@@ -725,7 +713,7 @@ export default function AutomationsPage() {
                 <p className="text-sm text-muted-foreground mb-4">
                   Create your first rule to automate workflows.
                 </p>
-                <Button onClick={() => { resetForm(); setShowCreateDialog(true); }}>
+                <Button onClick={() => { resetForm(); setError(null); setShowCreateDialog(true); }}>
                   <Plus className="h-4 w-4 mr-2" />
                   Create Rule
                 </Button>
@@ -736,7 +724,7 @@ export default function AutomationsPage() {
       )}
 
       {/* Create Rule Dialog */}
-      <Dialog open={showCreateDialog} onOpenChange={(open) => { if (!open) { setShowCreateDialog(false); resetForm(); } }}>
+      <Dialog open={showCreateDialog} onOpenChange={(open) => { if (!open) { setShowCreateDialog(false); resetForm(); setError(null); } }}>
         <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
@@ -926,8 +914,15 @@ export default function AutomationsPage() {
             )}
           </div>
 
+          {error && (
+            <p className="flex items-center gap-2 text-sm text-red-600">
+              <AlertCircle className="h-4 w-4 flex-shrink-0" />
+              {error}
+            </p>
+          )}
+
           <DialogFooter>
-            <Button variant="outline" onClick={() => { setShowCreateDialog(false); resetForm(); }}>
+            <Button variant="outline" onClick={() => { setShowCreateDialog(false); resetForm(); setError(null); }}>
               Cancel
             </Button>
             <Button
@@ -1068,7 +1063,7 @@ export default function AutomationsPage() {
       </div>
 
       {/* Create/Edit Gate Dialog */}
-      <Dialog open={showGateDialog} onOpenChange={(open) => { if (!open) { setShowGateDialog(false); resetGateForm(); } }}>
+      <Dialog open={showGateDialog} onOpenChange={(open) => { if (!open) { setShowGateDialog(false); resetGateForm(); setGateError(null); } }}>
         <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
@@ -1207,8 +1202,15 @@ export default function AutomationsPage() {
             </div>
           </div>
 
+          {gateError && (
+            <p className="flex items-center gap-2 text-sm text-red-600">
+              <AlertCircle className="h-4 w-4 flex-shrink-0" />
+              {gateError}
+            </p>
+          )}
+
           <DialogFooter>
-            <Button variant="outline" onClick={() => { setShowGateDialog(false); resetGateForm(); }}>
+            <Button variant="outline" onClick={() => { setShowGateDialog(false); resetGateForm(); setGateError(null); }}>
               Cancel
             </Button>
             <Button

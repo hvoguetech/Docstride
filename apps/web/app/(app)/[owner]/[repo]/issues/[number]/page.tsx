@@ -62,12 +62,14 @@ type Priority = 'critical' | 'high' | 'normal' | 'low';
 type IssueState = 'open' | 'closed';
 
 interface LabelData {
+  id?: string;
   name: string;
   color: string;
   description?: string;
 }
 
 interface UserData {
+  id?: string;
   username: string;
   avatarUrl: string | null;
 }
@@ -147,6 +149,16 @@ function renderMarkdown(text: string): string {
   return `<p class="mb-3">${html}</p>`;
 }
 
+// Produce a readable message from a failed state-change request. The backend
+// returns 409 with detail = { message, blockers }, but apiFetch coerces detail
+// through `new Error(data.detail || ...)`, so an object detail becomes
+// "[object Object]". Fall back to a sensible gate message in that case.
+function parseStateError(err: any, targetState: string): string {
+  const msg = err?.message;
+  if (msg && msg !== '[object Object]') return msg;
+  return `Cannot move to "${targetState}": this issue is blocked by transition gate rules.`;
+}
+
 function stateDisplayLabel(state: string): string {
   const labels: Record<string, string> = {
     open: 'Open',
@@ -221,16 +233,9 @@ Screenshots and mockups would be helpful to ensure consistency across the applic
 4. No flash of unstyled content on page load`,
     state: 'open' as IssueState,
     priority: 'high' as Priority,
-    author: { username: 'alice', avatarUrl: null },
-    assignees: [
-      { username: 'bob', avatarUrl: null },
-      { username: 'diana', avatarUrl: null },
-    ],
-    labels: [
-      { name: 'enhancement', color: '#84CC16', description: 'New feature or request' },
-      { name: 'ui', color: '#3B82F6', description: 'User interface related' },
-      { name: 'help wanted', color: '#0EA5E9', description: 'Extra attention is needed' },
-    ],
+    author: { id: undefined as string | undefined, username: 'alice', avatarUrl: null as string | null },
+    assignees: [] as UserData[],
+    labels: [] as LabelData[],
     milestone: {
       title: 'v2.0.0',
       description: 'Major release with new features',
@@ -252,112 +257,6 @@ Screenshots and mockups would be helpful to ensure consistency across the applic
   };
 }
 
-function getMockTimeline(): TimelineEvent[] {
-  return [
-    {
-      id: 't1',
-      type: 'comment',
-      user: { username: 'alice', avatarUrl: null },
-      body: `I think this is a great idea! We should definitely implement dark mode.
-
-Here are some references:
-- [Tailwind dark mode docs](https://tailwindcss.com/docs/dark-mode)
-- The current design tokens should be extended
-
-Let me know if anyone wants to pick this up.`,
-      createdAt: '2024-01-20T11:00:00Z',
-    },
-    {
-      id: 't2',
-      type: 'assigned',
-      user: { username: 'alice', avatarUrl: null },
-      assignee: { username: 'bob', avatarUrl: null },
-      createdAt: '2024-01-20T12:00:00Z',
-    },
-    {
-      id: 't3',
-      type: 'labeled',
-      user: { username: 'alice', avatarUrl: null },
-      labels: [{ name: 'help wanted', color: '#0EA5E9' }],
-      createdAt: '2024-01-20T12:30:00Z',
-    },
-    {
-      id: 't4',
-      type: 'milestoned',
-      user: { username: 'alice', avatarUrl: null },
-      milestone: 'v2.0.0',
-      createdAt: '2024-01-20T12:35:00Z',
-    },
-    {
-      id: 't5',
-      type: 'priority_changed',
-      user: { username: 'alice', avatarUrl: null },
-      oldPriority: 'normal',
-      newPriority: 'high',
-      createdAt: '2024-01-20T13:00:00Z',
-    },
-    {
-      id: 't6',
-      type: 'comment',
-      user: { username: 'bob', avatarUrl: null },
-      body: `I can work on this! Here is my initial approach:
-
-1. Create a \`ThemeProvider\` context
-2. Add toggle button to the header component
-3. Update CSS variables for dark mode
-4. Test across all pages
-
-I will start with a PR for step 1 and 2 this week.`,
-      createdAt: '2024-01-20T14:30:00Z',
-    },
-    {
-      id: 't7',
-      type: 'assigned',
-      user: { username: 'bob', avatarUrl: null },
-      assignee: { username: 'diana', avatarUrl: null },
-      createdAt: '2024-01-21T09:00:00Z',
-    },
-    {
-      id: 't8',
-      type: 'comment',
-      user: { username: 'diana', avatarUrl: null },
-      body: `Happy to help with the CSS variables part. I have been working on the design system so I know where all the color tokens are defined.
-
-- [ ] Audit all color usages
-- [ ] Define dark mode palette
-- [ ] Update CSS custom properties`,
-      createdAt: '2024-01-22T10:15:00Z',
-    },
-    {
-      id: 't9',
-      type: 'comment',
-      user: { username: 'charlie', avatarUrl: null },
-      body: 'Just a heads up - we should make sure the dark mode toggle does not cause a flash of unstyled content. We should read the preference from a cookie or localStorage *before* React hydrates. See how Next.js themes package handles this.',
-      createdAt: '2024-01-23T16:00:00Z',
-    },
-  ];
-}
-
-// ---------- Available options for sidebar editing ----------
-
-const allLabels: LabelData[] = [
-  { name: 'bug', color: '#EF4444', description: 'Something is broken' },
-  { name: 'enhancement', color: '#84CC16', description: 'New feature or request' },
-  { name: 'documentation', color: '#8B5CF6', description: 'Improvements or additions' },
-  { name: 'ui', color: '#3B82F6', description: 'User interface related' },
-  { name: 'help wanted', color: '#0EA5E9', description: 'Extra attention is needed' },
-  { name: 'good first issue', color: '#10B981', description: 'Good for newcomers' },
-  { name: 'priority:high', color: '#DC2626', description: 'High priority' },
-  { name: 'priority:critical', color: '#991B1B', description: 'Critical priority' },
-];
-
-const allAssignees: UserData[] = [
-  { username: 'alice', avatarUrl: null },
-  { username: 'bob', avatarUrl: null },
-  { username: 'charlie', avatarUrl: null },
-  { username: 'diana', avatarUrl: null },
-];
-
 // ---------- Component ----------
 
 export default function IssuePage() {
@@ -368,6 +267,7 @@ export default function IssuePage() {
   const issueNumber = parseInt(number);
   const mockIssue = getMockIssue(issueNumber);
   const [apiIssue, setApiIssue] = useState<typeof mockIssue | null>(null);
+  const [issueId, setIssueId] = useState<string | null>(null);
   const [notFound, setNotFound] = useState(false);
   const issue = apiIssue || mockIssue;
 
@@ -375,6 +275,19 @@ export default function IssuePage() {
   const [milestones, setMilestones] = useState<{ id: string; title: string; due_date?: string | null }[]>([]);
   const [milestoneId, setMilestoneId] = useState<string | null>(null);
   const [milestoneTitle, setMilestoneTitle] = useState<string | null>(null);
+
+  // Option lists fetched from the API (mirrors the create-issue form)
+  const [availableLabels, setAvailableLabels] = useState<LabelData[]>([]);
+  const [availableAssignees, setAvailableAssignees] = useState<UserData[]>([]);
+  const [availableReleases, setAvailableReleases] = useState<{ id: string; name: string }[]>([]);
+  const [availableGroups, setAvailableGroups] = useState<{ id: string; name: string; path: string }[]>([]);
+
+  // Release & group membership (wired to PATCH release_id / group_ids)
+  const [releaseId, setReleaseId] = useState<string | null>(null);
+  const [groupIds, setGroupIds] = useState<string[]>([]);
+
+  // Surface field-save failures to the user instead of swallowing them.
+  const [fieldError, setFieldError] = useState<string | null>(null);
 
   // Fetch real issue data from API
   useEffect(() => {
@@ -386,14 +299,16 @@ export default function IssuePage() {
           body: data.body || '',
           state: data.state as IssueState,
           priority: data.priority as Priority,
-          labels: (data.labels || []).map((l: any) => ({ name: l.name, color: l.color, description: l.description || '' })),
-          assignees: (data.assignees || []).map((a: any) => ({ username: a.username, avatarUrl: a.avatar_url })),
+          labels: (data.labels || []).map((l: any) => ({ id: l.id, name: l.name, color: l.color, description: l.description || '' })),
+          assignees: (data.assignees || []).map((a: any) => ({ id: a.id, username: a.username, avatarUrl: a.avatar_url })),
           number: data.number,
           author: mockIssue.author,
           createdAt: data.created_at,
         });
         setMilestoneId(data.milestone_id || null);
         setMilestoneTitle(data.milestone ? data.milestone.title : null);
+        setReleaseId(data.release_id || null);
+        setIssueId(data.id || null);
         setNotFound(false);
       })
       .catch(() => setNotFound(true)); // issue list is real; a failed fetch means it doesn't exist
@@ -406,6 +321,40 @@ export default function IssuePage() {
       .catch(() => {});
   }, [owner, repo]);
 
+  // Fetch real option lists (labels, releases, groups) for the sidebar editors.
+  useEffect(() => {
+    apiFetch<any[]>(`/repos/${owner}/${repo}/issues/labels`)
+      .then((data) => setAvailableLabels((data || []).map((l) => ({ id: l.id, name: l.name, color: l.color, description: l.description || '' }))))
+      .catch(() => {});
+    apiFetch<{ releases: any[] }>(`/repos/${owner}/${repo}/releases`)
+      .then((data) => setAvailableReleases((data?.releases || []).map((r) => ({ id: r.id, name: r.name }))))
+      .catch(() => {});
+    apiFetch<{ groups: any[] }>(`/repos/${owner}/${repo}/groups`)
+      .then((data) => setAvailableGroups((data?.groups || []).map((g) => ({ id: g.id, name: g.name, path: g.path }))))
+      .catch(() => {});
+  }, [owner, repo]);
+
+  // Fetch the issue's linked documents on load
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch<any[]>(`/repos/${owner}/${repo}/issues/${issueNumber}/documents`)
+      .then((data) => {
+        if (cancelled) return;
+        setLinkedDocs(
+          (data || []).map((d) => ({
+            id: d.id,
+            title: d.title,
+            isLocked: d.is_locked,
+            lockedByUsername: d.locked_by_username,
+          }))
+        );
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [owner, repo, issueNumber]);
+
   // Editable state
   const [issueState, setIssueState] = useState<IssueState>(issue.state);
   const [title, setTitle] = useState(issue.title);
@@ -416,6 +365,8 @@ export default function IssuePage() {
   const [editBody, setEditBody] = useState(body);
   const [commentText, setCommentText] = useState('');
   const [linkedDocs, setLinkedDocs] = useState<{ id: string; title: string; isLocked?: boolean; lockedByUsername?: string | null }[]>([]);
+  const [docError, setDocError] = useState<string | null>(null);
+  const [unlinkingDocId, setUnlinkingDocId] = useState<string | null>(null);
   const [showDocDialog, setShowDocDialog] = useState(false);
   const [availableDocs, setAvailableDocs] = useState<any[]>([]);
   const [loadingDocs, setLoadingDocs] = useState(false);
@@ -434,6 +385,8 @@ export default function IssuePage() {
   const [blockers, setBlockers] = useState<{ gate: string; condition: string; message: string; details?: Record<string, any> }[]>([]);
   const [blockerTargetState, setBlockerTargetState] = useState<IssueState>('closed');
   const [checkingGates, setCheckingGates] = useState(false);
+  const [stateError, setStateError] = useState<string | null>(null);
+  const [forcingState, setForcingState] = useState(false);
 
   // Update state when API data arrives
   useEffect(() => {
@@ -446,19 +399,99 @@ export default function IssuePage() {
       setLabels(apiIssue.labels);
       setAssignees(apiIssue.assignees);
       setPriority(apiIssue.priority);
+      // The backend has no repo-wide users-with-ids endpoint; the issue's own
+      // assignees are the only real source of {id, username}. Seed the option
+      // list with them so the assignee editor can toggle (remove) real users.
+      setAvailableAssignees((prev) => {
+        const byId = new Map<string, UserData>();
+        for (const u of [...prev, ...apiIssue.assignees]) {
+          if (u.id) byId.set(u.id, u);
+        }
+        return Array.from(byId.values());
+      });
     }
   }, [apiIssue]);
 
-  const [timeline, setTimeline] = useState<TimelineEvent[]>(getMockTimeline());
+  // Real timeline: starts empty and is populated from the comments endpoint.
+  // State transitions performed in this session are appended optimistically.
+  const [timeline, setTimeline] = useState<TimelineEvent[]>([]);
+
+  // Resolve a comment's author_id (the only identity the comments API returns)
+  // to a username using identities we already know from the issue payload.
+  const usernameForId = (authorId?: string | null): string => {
+    if (!authorId) return 'user';
+    if (apiIssue) {
+      for (const a of apiIssue.assignees) {
+        if (a.id === authorId) return a.username;
+      }
+    }
+    return 'user';
+  };
+
+  // Fetch real comments on load and render them as timeline comment events.
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch<any[]>(`/repos/${owner}/${repo}/issues/${issueNumber}/comments`)
+      .then((data) => {
+        if (cancelled) return;
+        const commentEvents: TimelineEvent[] = (data || []).map((c) => ({
+          id: c.id,
+          type: 'comment' as const,
+          user: { username: usernameForId(c.author_id), avatarUrl: null },
+          body: c.body,
+          createdAt: c.created_at,
+        }));
+        // Keep any non-comment (state transition) events accumulated this session.
+        setTimeline((prev) => {
+          const transitions = prev.filter((e) => e.type !== 'comment');
+          return [...commentEvents, ...transitions].sort(
+            (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+          );
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+    // usernameForId depends on apiIssue; re-run when it loads so authors resolve.
+  }, [owner, repo, issueNumber, apiIssue]);
 
   const commentCount = timeline.filter((e) => e.type === 'comment').length;
 
-  // Title editing
-  const saveTitle = () => {
-    if (editTitle.trim()) {
-      setTitle(editTitle.trim());
-      setIsEditingTitle(false);
+  // Generic PATCH helper: optimistically apply, persist the changed field(s),
+  // and revert + surface the error on failure.
+  const patchIssue = async (
+    payload: Record<string, any>,
+    apply: () => void,
+    revert: () => void,
+  ) => {
+    setFieldError(null);
+    apply();
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/issues/${issueNumber}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+    } catch (err: any) {
+      revert();
+      setFieldError(err?.message || 'Failed to save changes');
     }
+  };
+
+  // Title editing — persists via PATCH {title}
+  const saveTitle = async () => {
+    const next = editTitle.trim();
+    if (!next || next === title) {
+      setIsEditingTitle(false);
+      return;
+    }
+    const prev = title;
+    setIsEditingTitle(false);
+    await patchIssue(
+      { title: next },
+      () => setTitle(next),
+      () => { setTitle(prev); setEditTitle(prev); },
+    );
   };
 
   const cancelTitleEdit = () => {
@@ -466,10 +499,20 @@ export default function IssuePage() {
     setIsEditingTitle(false);
   };
 
-  // Body editing
-  const saveBody = () => {
-    setBody(editBody);
+  // Body editing — persists via PATCH {body}
+  const saveBody = async () => {
+    const next = editBody;
+    if (next === body) {
+      setIsEditingBody(false);
+      return;
+    }
+    const prev = body;
     setIsEditingBody(false);
+    await patchIssue(
+      { body: next },
+      () => setBody(next),
+      () => { setBody(prev); setEditBody(prev); },
+    );
   };
 
   const cancelBodyEdit = () => {
@@ -477,9 +520,45 @@ export default function IssuePage() {
     setIsEditingBody(false);
   };
 
+  // Priority — persists via PATCH {priority}
+  const handleSetPriority = async (p: Priority) => {
+    if (p === priority) return;
+    const prev = priority;
+    await patchIssue(
+      { priority: p },
+      () => setPriority(p),
+      () => setPriority(prev),
+    );
+  };
+
+  // Release — persists via PATCH {release_id}
+  const handleSetRelease = async (rid: string | null) => {
+    if (rid === releaseId) return;
+    const prev = releaseId;
+    await patchIssue(
+      { release_id: rid },
+      () => setReleaseId(rid),
+      () => setReleaseId(prev),
+    );
+  };
+
+  // Group membership — persists the full desired id list via PATCH {group_ids}
+  const toggleGroup = async (groupId: string) => {
+    const prev = groupIds;
+    const next = prev.includes(groupId)
+      ? prev.filter((g) => g !== groupId)
+      : [...prev, groupId];
+    await patchIssue(
+      { group_ids: next },
+      () => setGroupIds(next),
+      () => setGroupIds(prev),
+    );
+  };
+
   // Issue state toggle with gate check
   const toggleIssueState = async () => {
     const newState: IssueState = issueState === 'open' ? 'closed' : 'open';
+    setStateError(null);
 
     // Check gates before transitioning
     setCheckingGates(true);
@@ -507,9 +586,12 @@ export default function IssuePage() {
     applyStateChange(newState);
   };
 
-  const applyStateChange = (newState: IssueState) => {
-    setIssueState(newState);
+  const applyStateChange = async (newState: IssueState) => {
+    const prevState = issueState;
+    setStateError(null);
 
+    // Optimistic UI update
+    setIssueState(newState);
     const event: TimelineEvent = {
       id: `t-${Date.now()}`,
       type: newState === 'closed' ? 'closed' : 'reopened',
@@ -518,25 +600,51 @@ export default function IssuePage() {
     };
     setTimeline((prev) => [...prev, event]);
 
-    // Persist via API
-    apiFetch(`/repos/${owner}/${repo}/issues/${issueNumber}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ state: newState }),
-    }).catch(() => {});
+    // Persist via API. On failure (e.g. a 409 gate block), revert the optimistic
+    // change and surface the error instead of swallowing it.
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/issues/${issueNumber}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ state: newState }),
+      });
+    } catch (err: any) {
+      setIssueState(prevState);
+      setTimeline((prev) => prev.filter((e) => e.id !== event.id));
+      setStateError(parseStateError(err, newState));
+    }
   };
 
-  const forceStateChange = () => {
-    setShowBlockerDialog(false);
-    setBlockers([]);
-    // Force move: directly set state without API gate check
-    setIssueState(blockerTargetState);
-    const event: TimelineEvent = {
-      id: `t-${Date.now()}`,
-      type: blockerTargetState === 'closed' ? 'closed' : 'reopened',
-      user: { username: 'you', avatarUrl: null },
-      createdAt: new Date().toISOString(),
-    };
-    setTimeline((prev) => [...prev, event]);
+  // The backend's update_issue (apps/api/app/api/issues.py) has NO force/override
+  // parameter — the transition gate check is unconditional and returns 409 + rolls
+  // back when blocked. So "Move anyway" cannot truly bypass a hard gate; we still
+  // issue the real PATCH and surface any 409 to the user rather than faking success.
+  const forceStateChange = async () => {
+    const target = blockerTargetState;
+    setForcingState(true);
+    setStateError(null);
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/issues/${issueNumber}`, {
+        method: 'PATCH',
+        // No force flag exists server-side; send the plain state change.
+        body: JSON.stringify({ state: target }),
+      });
+      // Succeeded — reflect the change locally.
+      setIssueState(target);
+      const event: TimelineEvent = {
+        id: `t-${Date.now()}`,
+        type: target === 'closed' ? 'closed' : 'reopened',
+        user: { username: 'you', avatarUrl: null },
+        createdAt: new Date().toISOString(),
+      };
+      setTimeline((prev) => [...prev, event]);
+      setShowBlockerDialog(false);
+      setBlockers([]);
+    } catch (err: any) {
+      // The gate is a hard server-side block with no override; surface it.
+      setStateError(parseStateError(err, target));
+    } finally {
+      setForcingState(false);
+    }
   };
 
   // Assign / clear the issue's milestone (persists via PATCH milestone_id)
@@ -557,14 +665,16 @@ export default function IssuePage() {
     }
   };
 
-  // Add comment
+  // Add comment — POST to the comments endpoint, then reconcile from the server.
   const addComment = async () => {
     if (!commentText.trim()) return;
     const body = commentText.trim();
+    setFieldError(null);
 
     // Optimistic UI update
+    const tempId = `t-${Date.now()}`;
     const event: TimelineEvent = {
-      id: `t-${Date.now()}`,
+      id: tempId,
       type: 'comment',
       user: { username: 'you', avatarUrl: null },
       body,
@@ -574,32 +684,97 @@ export default function IssuePage() {
     setCommentText('');
     setShowPreview(false);
 
-    // Persist to API
+    // Persist to API, then replace the optimistic entry with the real comment.
     try {
-      await apiFetch(`/repos/${owner}/${repo}/issues/${issueNumber}/comments`, {
+      const created = await apiFetch<any>(`/repos/${owner}/${repo}/issues/${issueNumber}/comments`, {
         method: 'POST',
         body: JSON.stringify({ body }),
       });
-    } catch (err) {
-      console.error('Failed to save comment:', err);
+      setTimeline((prev) =>
+        prev.map((e) =>
+          e.id === tempId
+            ? { ...e, id: created.id, createdAt: created.created_at, body: created.body }
+            : e
+        )
+      );
+    } catch (err: any) {
+      // Roll back the optimistic comment and surface the failure.
+      setTimeline((prev) => prev.filter((e) => e.id !== tempId));
+      setCommentText(body);
+      setFieldError(err?.message || 'Failed to post comment');
     }
   };
 
-  // Toggle label
-  const toggleLabel = (label: LabelData) => {
-    setLabels((prev) =>
-      prev.some((l) => l.name === label.name)
-        ? prev.filter((l) => l.name !== label.name)
-        : [...prev, label]
+  // Refetch the issue's linked documents from the server
+  const refetchLinkedDocs = async () => {
+    const data = await apiFetch<any[]>(`/repos/${owner}/${repo}/issues/${issueNumber}/documents`);
+    setLinkedDocs(
+      (data || []).map((d) => ({
+        id: d.id,
+        title: d.title,
+        isLocked: d.is_locked,
+        lockedByUsername: d.locked_by_username,
+      }))
     );
   };
 
-  // Toggle assignee
-  const toggleAssignee = (user: UserData) => {
-    setAssignees((prev) =>
-      prev.some((a) => a.username === user.username)
-        ? prev.filter((a) => a.username !== user.username)
-        : [...prev, user]
+  // Link an existing document: POST .../documents/{id}, then sync from server.
+  const linkDocument = async (documentId: string) => {
+    setDocError(null);
+    setLinkingDocId(documentId);
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/issues/${issueNumber}/documents/${documentId}`, {
+        method: 'POST',
+      });
+      await refetchLinkedDocs();
+    } catch (err: any) {
+      setDocError(err?.message || 'Failed to link document');
+    } finally {
+      setLinkingDocId(null);
+    }
+  };
+
+  // Unlink a document: DELETE .../documents/{id}, then sync from server.
+  const unlinkDocument = async (documentId: string) => {
+    setDocError(null);
+    setUnlinkingDocId(documentId);
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/issues/${issueNumber}/documents/${documentId}`, {
+        method: 'DELETE',
+      });
+      await refetchLinkedDocs();
+    } catch (err: any) {
+      setDocError(err?.message || 'Failed to unlink document');
+    } finally {
+      setUnlinkingDocId(null);
+    }
+  };
+
+  // Toggle label — persists the full desired id list via PATCH {label_ids}
+  const toggleLabel = async (label: LabelData) => {
+    const prev = labels;
+    const next = prev.some((l) => l.name === label.name)
+      ? prev.filter((l) => l.name !== label.name)
+      : [...prev, label];
+    const labelIds = next.map((l) => l.id).filter((id): id is string => !!id);
+    await patchIssue(
+      { label_ids: labelIds },
+      () => setLabels(next),
+      () => setLabels(prev),
+    );
+  };
+
+  // Toggle assignee — persists the full desired id list via PATCH {assignee_ids}
+  const toggleAssignee = async (user: UserData) => {
+    const prev = assignees;
+    const next = prev.some((a) => a.username === user.username)
+      ? prev.filter((a) => a.username !== user.username)
+      : [...prev, user];
+    const assigneeIds = next.map((a) => a.id).filter((id): id is string => !!id);
+    await patchIssue(
+      { assignee_ids: assigneeIds },
+      () => setAssignees(next),
+      () => setAssignees(prev),
     );
   };
 
@@ -701,6 +876,13 @@ export default function IssuePage() {
               - {commentCount} comment{commentCount !== 1 ? 's' : ''}
             </span>
           </div>
+
+          {fieldError && (
+            <div className="flex items-start gap-2 p-3 border rounded-lg bg-red-50/50 text-sm text-red-800">
+              <AlertCircle className="h-4 w-4 mt-0.5 flex-shrink-0 text-red-500" />
+              <span className="min-w-0">{fieldError}</span>
+            </div>
+          )}
 
           <Separator />
         </div>
@@ -940,6 +1122,13 @@ export default function IssuePage() {
                     Supports Markdown formatting.
                   </p>
 
+                  {stateError && (
+                    <div className="flex items-start gap-2 p-3 border rounded-lg bg-red-50/50 text-sm text-red-800">
+                      <AlertCircle className="h-4 w-4 mt-0.5 flex-shrink-0 text-red-500" />
+                      <span className="min-w-0">{stateError}</span>
+                    </div>
+                  )}
+
                   <div className="flex items-center justify-between">
                     <div>
                       {issueState === 'open' ? (
@@ -1001,7 +1190,12 @@ export default function IssuePage() {
                     <Settings2Icon />
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
-                    {allAssignees.map((a) => (
+                    {availableAssignees.length === 0 && (
+                      <DropdownMenuItem className="text-muted-foreground opacity-60">
+                        No assignable users
+                      </DropdownMenuItem>
+                    )}
+                    {availableAssignees.map((a) => (
                       <DropdownMenuItem
                         key={a.username}
                         className="cursor-pointer"
@@ -1054,7 +1248,12 @@ export default function IssuePage() {
                     <Settings2Icon />
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
-                    {allLabels.map((l) => (
+                    {availableLabels.length === 0 && (
+                      <DropdownMenuItem className="text-muted-foreground opacity-60">
+                        No labels in this repo
+                      </DropdownMenuItem>
+                    )}
+                    {availableLabels.map((l) => (
                       <DropdownMenuItem
                         key={l.name}
                         className="cursor-pointer"
@@ -1112,7 +1311,7 @@ export default function IssuePage() {
                       <DropdownMenuItem
                         key={p}
                         className="cursor-pointer"
-                        onClick={() => setPriority(p)}
+                        onClick={() => handleSetPriority(p)}
                       >
                         <div className="flex items-center gap-2 w-full">
                           <PriorityBadge priority={p} />
@@ -1189,25 +1388,41 @@ export default function IssuePage() {
                     <Settings2Icon />
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
-                    <DropdownMenuItem className="cursor-pointer text-muted-foreground">
-                      No release
+                    <DropdownMenuItem
+                      className="cursor-pointer text-muted-foreground"
+                      onClick={() => handleSetRelease(null)}
+                    >
+                      {releaseId === null ? '✓ ' : ''}No release
                     </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem className="cursor-pointer">
-                      v2.0.0-beta.1
-                    </DropdownMenuItem>
-                    <DropdownMenuItem className="cursor-pointer">
-                      v1.2.1
-                    </DropdownMenuItem>
+                    {availableReleases.length > 0 && <DropdownMenuSeparator />}
+                    {availableReleases.map((r) => (
+                      <DropdownMenuItem
+                        key={r.id}
+                        className={`cursor-pointer ${r.id === releaseId ? 'font-semibold' : ''}`}
+                        onClick={() => handleSetRelease(r.id)}
+                      >
+                        {r.id === releaseId ? '✓ ' : ''}{r.name}
+                      </DropdownMenuItem>
+                    ))}
+                    {availableReleases.length === 0 && (
+                      <DropdownMenuItem className="text-muted-foreground opacity-60">
+                        No releases in this repo
+                      </DropdownMenuItem>
+                    )}
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>
-              {mockIssue.release && (
-                <div className="flex items-center gap-2">
-                  <Package className="h-4 w-4 text-muted-foreground" />
-                  <span className="text-sm">{mockIssue.release.title}</span>
-                </div>
-              )}
+              {(() => {
+                const rel = availableReleases.find((r) => r.id === releaseId);
+                return rel ? (
+                  <div className="flex items-center gap-2">
+                    <Package className="h-4 w-4 text-muted-foreground" />
+                    <span className="text-sm">{rel.name}</span>
+                  </div>
+                ) : (
+                  <p className="text-sm text-muted-foreground">No release</p>
+                );
+              })()}
             </div>
 
             {/* Groups */}
@@ -1221,34 +1436,43 @@ export default function IssuePage() {
                     <Settings2Icon />
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
-                    <DropdownMenuItem className="cursor-pointer text-muted-foreground">
-                      No groups
-                    </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem className="cursor-pointer">Frontend</DropdownMenuItem>
-                    <DropdownMenuItem className="cursor-pointer ml-4 text-muted-foreground">
-                      UI / Design System
-                    </DropdownMenuItem>
-                    <DropdownMenuItem className="cursor-pointer ml-4 text-muted-foreground">
-                      Components
-                    </DropdownMenuItem>
-                    <DropdownMenuItem className="cursor-pointer">Backend</DropdownMenuItem>
-                    <DropdownMenuItem className="cursor-pointer ml-4 text-muted-foreground">
-                      API
-                    </DropdownMenuItem>
-                    <DropdownMenuItem className="cursor-pointer">Infrastructure</DropdownMenuItem>
+                    {availableGroups.length === 0 && (
+                      <DropdownMenuItem className="text-muted-foreground opacity-60">
+                        No groups in this repo
+                      </DropdownMenuItem>
+                    )}
+                    {availableGroups.map((g) => (
+                      <DropdownMenuItem
+                        key={g.id}
+                        className="cursor-pointer"
+                        onClick={() => toggleGroup(g.id)}
+                      >
+                        <div className="flex items-center gap-2 w-full">
+                          <FolderTree className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
+                          <span className="flex-1">{g.name}</span>
+                          {groupIds.includes(g.id) && (
+                            <Check className="h-4 w-4 text-primary" />
+                          )}
+                        </div>
+                      </DropdownMenuItem>
+                    ))}
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>
-              {mockIssue.groups.length > 0 && (
+              {groupIds.length > 0 ? (
                 <div className="space-y-1">
-                  {mockIssue.groups.map((g) => (
-                    <div key={g.path} className="flex items-center gap-2">
-                      <FolderTree className="h-3.5 w-3.5 text-muted-foreground" />
-                      <span className="text-sm">{g.name}</span>
-                    </div>
-                  ))}
+                  {groupIds.map((gid) => {
+                    const g = availableGroups.find((x) => x.id === gid);
+                    return g ? (
+                      <div key={gid} className="flex items-center gap-2">
+                        <FolderTree className="h-3.5 w-3.5 text-muted-foreground" />
+                        <span className="text-sm">{g.name}</span>
+                      </div>
+                    ) : null;
+                  })}
                 </div>
+              ) : (
+                <p className="text-sm text-muted-foreground">No groups</p>
               )}
             </div>
 
@@ -1276,26 +1500,43 @@ export default function IssuePage() {
               {linkedDocs.length > 0 ? (
                 <div className="space-y-1">
                   {linkedDocs.map((doc) => (
-                    <Link
-                      key={doc.id}
-                      href={`/${owner}/${repo}/docs/${doc.id}`}
-                      className="flex items-center gap-2 text-sm hover:text-primary transition-colors"
-                    >
-                      <FileText className="h-3.5 w-3.5 text-muted-foreground" />
-                      <span className="truncate flex-1">{doc.title}</span>
-                      {doc.isLocked && (
-                        <span className="flex items-center gap-1 shrink-0" title={`Locked by ${doc.lockedByUsername}`}>
-                          <Lock className="h-3 w-3 text-amber-600" />
-                          <span className="text-[10px] text-amber-600">
-                            Locked by {doc.lockedByUsername}
+                    <div key={doc.id} className="flex items-center gap-2 group">
+                      <Link
+                        href={`/${owner}/${repo}/docs/${doc.id}`}
+                        className="flex items-center gap-2 text-sm hover:text-primary transition-colors min-w-0 flex-1"
+                      >
+                        <FileText className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
+                        <span className="truncate">{doc.title}</span>
+                        {doc.isLocked && (
+                          <span className="flex items-center gap-1 shrink-0" title={`Locked by ${doc.lockedByUsername}`}>
+                            <Lock className="h-3 w-3 text-amber-600" />
+                            <span className="text-[10px] text-amber-600">
+                              Locked by {doc.lockedByUsername}
+                            </span>
                           </span>
-                        </span>
-                      )}
-                    </Link>
+                        )}
+                      </Link>
+                      <button
+                        type="button"
+                        title="Unlink document"
+                        disabled={unlinkingDocId === doc.id}
+                        className="p-0.5 rounded hover:bg-muted text-muted-foreground hover:text-red-600 transition-colors flex-shrink-0 disabled:opacity-50"
+                        onClick={() => unlinkDocument(doc.id)}
+                      >
+                        {unlinkingDocId === doc.id ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <X className="h-3 w-3" />
+                        )}
+                      </button>
+                    </div>
                   ))}
                 </div>
               ) : (
                 <p className="text-sm text-muted-foreground">No documents linked</p>
+              )}
+              {docError && !showDocDialog && (
+                <p className="mt-2 text-xs text-red-600">{docError}</p>
               )}
             </div>
 
@@ -1303,7 +1544,7 @@ export default function IssuePage() {
             <BeadsWorkTree owner={owner} repo={repo} issueNumber={issueNumber} />
 
             {/* GitHub: PRs & Branches */}
-            <GitHubSection owner={owner} repo={repo} issueNumber={issueNumber} />
+            <GitHubSection owner={owner} repo={repo} issueNumber={issueNumber} issueId={issueId} />
 
             {/* Notifications */}
             <div className="py-4">
@@ -1322,7 +1563,7 @@ export default function IssuePage() {
       </div>
 
       {/* Gate Blocker Dialog */}
-      <Dialog open={showBlockerDialog} onOpenChange={setShowBlockerDialog}>
+      <Dialog open={showBlockerDialog} onOpenChange={(open) => { setShowBlockerDialog(open); if (!open) setStateError(null); }}>
         <DialogContent className="max-w-lg">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-amber-600">
@@ -1348,15 +1589,29 @@ export default function IssuePage() {
             ))}
           </div>
 
+          {stateError && (
+            <div className="flex items-start gap-2 p-3 border rounded-lg bg-red-50/50 text-sm text-red-800">
+              <AlertCircle className="h-4 w-4 mt-0.5 flex-shrink-0 text-red-500" />
+              <div className="min-w-0">
+                <p>{stateError}</p>
+                <p className="text-xs text-red-600 mt-1">
+                  This gate is enforced by the server and cannot be bypassed from the UI.
+                </p>
+              </div>
+            </div>
+          )}
+
           <DialogFooter className="gap-2 sm:gap-0">
-            <Button variant="outline" onClick={() => setShowBlockerDialog(false)}>
+            <Button variant="outline" onClick={() => setShowBlockerDialog(false)} disabled={forcingState}>
               Cancel
             </Button>
             <Button
               variant="destructive"
               size="sm"
               onClick={forceStateChange}
+              disabled={forcingState}
             >
+              {forcingState ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : null}
               Force Move (admin only)
             </Button>
           </DialogFooter>
@@ -1371,6 +1626,13 @@ export default function IssuePage() {
             <DialogDescription>Link an existing document or create a new one for this issue.</DialogDescription>
           </DialogHeader>
 
+          {docError && (
+            <div className="flex items-start gap-2 p-3 border rounded-lg bg-red-50/50 text-sm text-red-800">
+              <AlertCircle className="h-4 w-4 mt-0.5 flex-shrink-0 text-red-500" />
+              <span className="min-w-0">{docError}</span>
+            </div>
+          )}
+
           {/* Create new document */}
           <div className="flex items-center gap-2 pb-3 border-b">
             <Input
@@ -1383,6 +1645,7 @@ export default function IssuePage() {
               size="sm"
               disabled={!newDocTitle.trim() || creatingDoc}
               onClick={async () => {
+                setDocError(null);
                 setCreatingDoc(true);
                 try {
                   const doc = await apiFetch<any>(`/repos/${owner}/${repo}/documents`, {
@@ -1394,12 +1657,12 @@ export default function IssuePage() {
                       content_text: '',
                     }),
                   });
-                  // Link it to the issue
+                  // Link it to the issue, then sync from server
                   await apiFetch(`/repos/${owner}/${repo}/issues/${issueNumber}/documents/${doc.id}`, { method: 'POST' });
-                  setLinkedDocs((prev) => [...prev, { id: doc.id, title: doc.title }]);
+                  await refetchLinkedDocs();
                   setNewDocTitle('');
-                } catch (err) {
-                  console.error('Failed to create document:', err);
+                } catch (err: any) {
+                  setDocError(err?.message || 'Failed to create document');
                 } finally {
                   setCreatingDoc(false);
                 }
@@ -1432,6 +1695,7 @@ export default function IssuePage() {
                 onChange={async (e) => {
                   const files = Array.from(e.target.files || []);
                   if (files.length === 0) return;
+                  setDocError(null);
                   setUploading(true);
                   try {
                     for (const file of files) {
@@ -1446,11 +1710,11 @@ export default function IssuePage() {
                         }),
                       });
                       await apiFetch(`/repos/${owner}/${repo}/issues/${issueNumber}/documents/${doc.id}`, { method: 'POST' });
-                      setLinkedDocs((prev) => [...prev, { id: doc.id, title: file.name }]);
                       setUploadedFiles((prev) => [...prev, { name: file.name, id: doc.id }]);
                     }
-                  } catch (err) {
-                    console.error('Failed to upload file:', err);
+                    await refetchLinkedDocs();
+                  } catch (err: any) {
+                    setDocError(err?.message || 'Failed to upload file');
                   } finally {
                     setUploading(false);
                     e.target.value = '';
@@ -1500,17 +1764,7 @@ export default function IssuePage() {
                       size="sm"
                       className="flex-shrink-0 ml-2"
                       disabled={linkingDocId === doc.id}
-                      onClick={async () => {
-                        setLinkingDocId(doc.id);
-                        try {
-                          await apiFetch(`/repos/${owner}/${repo}/issues/${issueNumber}/documents/${doc.id}`, { method: 'POST' });
-                          setLinkedDocs((prev) => [...prev, { id: doc.id, title: doc.title, isLocked: doc.is_locked, lockedByUsername: doc.locked_by_username }]);
-                        } catch (err) {
-                          console.error('Failed to link document:', err);
-                        } finally {
-                          setLinkingDocId(null);
-                        }
-                      }}
+                      onClick={() => linkDocument(doc.id)}
                     >
                       {linkingDocId === doc.id ? <Loader2 className="h-3 w-3 animate-spin" /> : 'Link'}
                     </Button>
@@ -1622,11 +1876,12 @@ function BeadsWorkTree({ owner, repo, issueNumber }: { owner: string; repo: stri
 }
 
 // GitHub section for issue sidebar
-function GitHubSection({ owner, repo, issueNumber }: { owner: string; repo: string; issueNumber: number }) {
+function GitHubSection({ owner, repo, issueNumber, issueId }: { owner: string; repo: string; issueNumber: number; issueId: string | null }) {
   const [ghRepos, setGhRepos] = useState<any[]>([]);
   const [selectedRepo, setSelectedRepo] = useState<string>('');
   const [prs, setPrs] = useState<any[]>([]);
   const [branches, setBranches] = useState<any[]>([]);
+  // Linked PRs are persisted server-side; normalized to { id, number, title, state, html_url }.
   const [linkedPRs, setLinkedPRs] = useState<any[]>([]);
   const [linkedBranch, setLinkedBranch] = useState<string>('');
   const [loadingPRs, setLoadingPRs] = useState(false);
@@ -1634,6 +1889,9 @@ function GitHubSection({ owner, repo, issueNumber }: { owner: string; repo: stri
   const [showPRPicker, setShowPRPicker] = useState(false);
   const [showBranchPicker, setShowBranchPicker] = useState(false);
   const [connected, setConnected] = useState(false);
+  const [linkingPRNumber, setLinkingPRNumber] = useState<number | null>(null);
+  const [unlinkingPRId, setUnlinkingPRId] = useState<string | null>(null);
+  const [prError, setPrError] = useState<string | null>(null);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -1643,6 +1901,75 @@ function GitHubSection({ owner, repo, issueNumber }: { owner: string; repo: stri
     setGhRepos(saved);
     if (saved.length > 0) setSelectedRepo(saved[0].full_name);
   }, []);
+
+  // Normalize a LinkedPRResponse into the shape the render uses.
+  const normalizePR = (p: any) => ({
+    id: p.id,
+    number: p.github_pr_number,
+    title: p.title,
+    state: p.state,
+    html_url: p.github_pr_url,
+  });
+
+  // Fetch the issue's linked PRs on load.
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch<any[]>(`/repos/${owner}/${repo}/issues/${issueNumber}/prs`)
+      .then((data) => {
+        if (cancelled) return;
+        setLinkedPRs((data || []).map(normalizePR));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [owner, repo, issueNumber]);
+
+  // Link a GitHub PR (from the picker) to this issue via the backend.
+  const linkPR = async (pr: any) => {
+    if (!issueId) {
+      setPrError('Issue is still loading; try again in a moment.');
+      return;
+    }
+    setPrError(null);
+    setLinkingPRNumber(pr.number);
+    try {
+      const [ghOwner, ghRepo] = selectedRepo.split('/');
+      const created = await apiFetch<any>(`/repos/${owner}/${repo}/issues/${issueNumber}/prs`, {
+        method: 'POST',
+        body: JSON.stringify({
+          issue_id: issueId,
+          github_pr_number: pr.number,
+          github_pr_url: pr.html_url || `https://github.com/${ghOwner}/${ghRepo}/pull/${pr.number}`,
+          title: pr.title,
+          state: pr.state === 'closed' || pr.state === 'merged' ? pr.state : 'open',
+          author: pr.user?.login ?? null,
+          branch: pr.head?.ref ?? null,
+        }),
+      });
+      const normalized = normalizePR(created);
+      setLinkedPRs((prev) => [...prev.filter((p) => p.number !== normalized.number), normalized]);
+      setShowPRPicker(false);
+    } catch (err: any) {
+      setPrError(err?.message || 'Failed to link pull request');
+    } finally {
+      setLinkingPRNumber(null);
+    }
+  };
+
+  // Unlink a previously linked PR.
+  const unlinkPR = async (prId: string) => {
+    setPrError(null);
+    setUnlinkingPRId(prId);
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/issues/${issueNumber}/prs/${prId}`, { method: 'DELETE' });
+      setLinkedPRs((prev) => prev.filter((p) => p.id !== prId));
+    } catch (err: any) {
+      setPrError(err?.message || 'Failed to unlink pull request');
+    } finally {
+      setUnlinkingPRId(null);
+    }
+  };
 
   const fetchPRs = async () => {
     if (!selectedRepo) return;
@@ -1712,22 +2039,35 @@ function GitHubSection({ owner, repo, issueNumber }: { owner: string; repo: stri
         {linkedPRs.length > 0 ? (
           <div className="space-y-1">
             {linkedPRs.map((pr) => (
-              <a
-                key={pr.number}
-                href={pr.html_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center gap-1.5 text-xs hover:text-primary transition-colors"
-              >
-                <GitBranch className="h-3 w-3 text-muted-foreground" />
-                <span className="truncate">#{pr.number} {pr.title}</span>
-                <Badge variant={pr.state === 'open' ? 'default' : 'secondary'} className="text-[9px] px-1 py-0">{pr.state}</Badge>
-              </a>
+              <div key={pr.id ?? pr.number} className="flex items-center gap-1.5">
+                <a
+                  href={pr.html_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center gap-1.5 text-xs hover:text-primary transition-colors min-w-0 flex-1"
+                >
+                  <GitBranch className="h-3 w-3 text-muted-foreground flex-shrink-0" />
+                  <span className="truncate">#{pr.number} {pr.title}</span>
+                  <Badge variant={pr.state === 'open' ? 'default' : 'secondary'} className="text-[9px] px-1 py-0 flex-shrink-0">{pr.state}</Badge>
+                </a>
+                {pr.id && (
+                  <button
+                    type="button"
+                    title="Unlink PR"
+                    disabled={unlinkingPRId === pr.id}
+                    className="p-0.5 rounded hover:bg-muted text-muted-foreground hover:text-red-600 transition-colors flex-shrink-0 disabled:opacity-50"
+                    onClick={() => unlinkPR(pr.id)}
+                  >
+                    {unlinkingPRId === pr.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <X className="h-3 w-3" />}
+                  </button>
+                )}
+              </div>
             ))}
           </div>
         ) : (
           <p className="text-[11px] text-muted-foreground">No PRs linked</p>
         )}
+        {prError && <p className="mt-1 text-[11px] text-red-600">{prError}</p>}
       </div>
 
       {/* Linked Branch */}
@@ -1762,6 +2102,9 @@ function GitHubSection({ owner, repo, issueNumber }: { owner: string; repo: stri
               <DialogTitle className="text-base">Link Pull Request</DialogTitle>
               <DialogDescription>Select a PR from {selectedRepo}</DialogDescription>
             </DialogHeader>
+            {prError && (
+              <p className="text-xs text-red-600 px-1">{prError}</p>
+            )}
             <div className="overflow-y-auto space-y-1" style={{ maxHeight: '40vh' }}>
               {loadingPRs && (
                 <div className="py-6 text-center"><Loader2 className="h-5 w-5 animate-spin mx-auto" /><p className="text-xs text-muted-foreground mt-1">Loading PRs...</p></div>
@@ -1774,10 +2117,14 @@ function GitHubSection({ owner, repo, issueNumber }: { owner: string; repo: stri
                     <span className="text-sm truncate">{pr.title}</span>
                     {pr.draft && <Badge variant="outline" className="text-[9px]">Draft</Badge>}
                   </div>
-                  <Button variant="outline" size="sm" onClick={() => {
-                    setLinkedPRs((prev) => [...prev.filter((p) => p.number !== pr.number), pr]);
-                    setShowPRPicker(false);
-                  }}>Link</Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={linkingPRNumber === pr.number}
+                    onClick={() => linkPR(pr)}
+                  >
+                    {linkingPRNumber === pr.number ? <Loader2 className="h-3 w-3 animate-spin" /> : 'Link'}
+                  </Button>
                 </div>
               ))}
               {!loadingPRs && prs.length === 0 && (

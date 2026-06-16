@@ -295,8 +295,9 @@ export default function AgentContextPage() {
                 <Button
                   variant="outline"
                   size="sm"
-                  disabled={claimingId === task.id}
-                  onClick={() => handleClaim(task.id)}
+                  disabled={claimingId === task.id || !task.issue_number}
+                  title={!task.issue_number ? 'No linked issue to claim' : undefined}
+                  onClick={() => handleClaim(task.id, task.issue_number)}
                 >
                   {claimingId === task.id ? <Loader2 className="h-3 w-3 animate-spin" /> : 'Claim'}
                 </Button>

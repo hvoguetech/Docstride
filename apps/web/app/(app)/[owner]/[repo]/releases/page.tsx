@@ -2,7 +2,7 @@
 import { formatDate, formatDateTime } from '@/lib/format-date';
 
 import { useState, useEffect } from 'react';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import { doltQuery } from '@/lib/dolt';
 import { apiFetch } from '@/lib/use-api';
 
@@ -12,9 +12,18 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
+import { Label } from '@/components/ui/label';
 import { Progress } from '@/components/ui/progress';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
-import { ReleasesClientActions } from './releases-client';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import {
   Search,
   Calendar,
@@ -29,6 +38,7 @@ import {
   Rocket,
   ArrowUpRight,
   Loader2,
+  Plus,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -217,6 +227,7 @@ function mapApiRelease(r: any): any {
 
 export default function ReleasesPage() {
   const params = useParams();
+  const router = useRouter();
   const owner = params.owner as string;
   const repo = params.repo as string;
 
@@ -225,6 +236,27 @@ export default function ReleasesPage() {
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<ReleaseFilter>('all');
   const [search, setSearch] = useState('');
+
+  // Create release dialog state
+  const [showCreateDialog, setShowCreateDialog] = useState(false);
+  const [createName, setCreateName] = useState('');
+  const [createDescription, setCreateDescription] = useState('');
+  const [createTargetDate, setCreateTargetDate] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+
+  // Ship action state
+  const [shippingId, setShippingId] = useState<string | null>(null);
+  const [shipError, setShipError] = useState<string | null>(null);
+
+  const loadReleases = () => {
+    setLoading(true);
+    setError(null);
+    return apiFetch<{ releases: any[] }>(`/repos/${owner}/${repo}/releases`)
+      .then((data) => { setDoltData(data as any); })
+      .catch((err) => { setError(err.message); })
+      .finally(() => { setLoading(false); });
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -236,6 +268,52 @@ export default function ReleasesPage() {
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [owner, repo]);
+
+  const handleCreateRelease = async () => {
+    setCreating(true);
+    setCreateError(null);
+    try {
+      const created = await apiFetch<any>(`/repos/${owner}/${repo}/releases`, {
+        method: 'POST',
+        body: JSON.stringify({
+          name: createName.trim(),
+          description: createDescription.trim() || null,
+          target_date: createTargetDate ? new Date(createTargetDate).toISOString() : null,
+        }),
+      });
+      setShowCreateDialog(false);
+      setCreateName('');
+      setCreateDescription('');
+      setCreateTargetDate('');
+      // Navigate to the newly created release detail page (real id).
+      if (created?.id) {
+        router.push(`/${owner}/${repo}/releases/${created.id}`);
+      } else {
+        await loadReleases();
+      }
+    } catch (err: any) {
+      setCreateError(err.message || 'Failed to create release');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleShip = async (id: string) => {
+    setShippingId(id);
+    setShipError(null);
+    try {
+      await apiFetch<any>(`/repos/${owner}/${repo}/releases/${id}/ship`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      // Reflect the returned (released) state by refetching the list.
+      await loadReleases();
+    } catch (err: any) {
+      setShipError(err.message || 'Failed to ship release');
+    } finally {
+      setShippingId(null);
+    }
+  };
 
   // Real Postgres releases (one store: list/detail/create/edit all use /releases).
   const allReleases = (doltData?.releases ?? []).map(mapApiRelease);
@@ -312,7 +390,10 @@ export default function ReleasesPage() {
               Plan and track releases with automatic progress calculation
             </p>
           </div>
-          <ReleasesClientActions owner={owner} repo={repo} />
+          <Button onClick={() => { setCreateError(null); setShowCreateDialog(true); }}>
+            <Plus className="h-4 w-4 mr-2" />
+            Create Release
+          </Button>
         </div>
 
         {/* Loading State */}
@@ -327,6 +408,13 @@ export default function ReleasesPage() {
           <div className="rounded-md bg-red-50 p-4">
             <p className="text-sm text-red-700">Failed to load releases from API: {error}</p>
             <p className="text-xs text-red-500 mt-1">Showing mock data as fallback</p>
+          </div>
+        )}
+
+        {/* Ship Error */}
+        {shipError && (
+          <div className="rounded-md bg-red-50 p-4">
+            <p className="text-sm text-red-700">Failed to ship release: {shipError}</p>
           </div>
         )}
 
@@ -457,8 +545,17 @@ export default function ReleasesPage() {
                               </p>
                             </div>
                             {release.state === 'in_progress' && (
-                              <Button size="sm" className="ml-3 flex-shrink-0">
-                                <Rocket className="h-3.5 w-3.5 mr-1.5" />
+                              <Button
+                                size="sm"
+                                className="ml-3 flex-shrink-0"
+                                disabled={shippingId === release.id}
+                                onClick={() => handleShip(release.id)}
+                              >
+                                {shippingId === release.id ? (
+                                  <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
+                                ) : (
+                                  <Rocket className="h-3.5 w-3.5 mr-1.5" />
+                                )}
                                 Ship
                               </Button>
                             )}
@@ -684,13 +781,70 @@ export default function ReleasesPage() {
                       Create your first release to start planning and tracking deliverables
                     </p>
                   </div>
-                  <ReleasesClientActions owner={owner} repo={repo} />
+                  <Button onClick={() => { setCreateError(null); setShowCreateDialog(true); }}>
+                    <Plus className="h-4 w-4 mr-2" />
+                    Create Release
+                  </Button>
                 </CardContent>
               </Card>
             )}
           </>
         )}
       </div>
+
+      {/* Create Release Dialog */}
+      <Dialog open={showCreateDialog} onOpenChange={setShowCreateDialog}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Create New Release</DialogTitle>
+            <DialogDescription>
+              Plan a new release to track and ship a set of issues together.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-4">
+            <div className="space-y-2">
+              <Label htmlFor="release-name">Release Name</Label>
+              <Input
+                id="release-name"
+                placeholder="e.g., v2.0.0"
+                value={createName}
+                onChange={(e) => setCreateName(e.target.value)}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="release-desc">Description</Label>
+              <Textarea
+                id="release-desc"
+                placeholder="Describe the goals and scope of this release..."
+                value={createDescription}
+                onChange={(e) => setCreateDescription(e.target.value)}
+                rows={3}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="release-date">Target Date</Label>
+              <Input
+                id="release-date"
+                type="date"
+                value={createTargetDate}
+                onChange={(e) => setCreateTargetDate(e.target.value)}
+              />
+            </div>
+            {createError && (
+              <p className="text-sm text-red-600">{createError}</p>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowCreateDialog(false)} disabled={creating}>
+              Cancel
+            </Button>
+            <Button onClick={handleCreateRelease} disabled={!createName.trim() || creating}>
+              {creating ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : null}
+              Create Release
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -20,8 +20,24 @@ from ..schemas.automation import (
     AutomationTestResponse,
 )
 from ..services.automation_engine import engine
+from ..services.event_bus import event_bus
 
 router = APIRouter()
+
+
+# Register the automation engine as a handler for the event types emitted outside
+# of issues.py (issue_*/comment_added are registered in issues.py). This makes
+# rules with these triggers actually fire. Registration is idempotent enough for
+# import-time, and EventBus.emit no-ops when no handler is registered.
+for _event in (
+    "card_moved",
+    "card_created",
+    "file_uploaded",
+    "release_shipped",
+    "milestone_closed",
+    "document_revised",
+):
+    event_bus.on(_event, engine.process_event)
 
 
 # Available trigger metadata

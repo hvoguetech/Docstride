@@ -13,6 +13,14 @@ export function RegisterForm() {
   const router = useRouter();
 
   async function handleSubmit(formData: FormData) {
+    const password = formData.get('password') as string;
+    const confirmPassword = formData.get('confirmPassword') as string;
+
+    if (password !== confirmPassword) {
+      setError('Passwords do not match');
+      return;
+    }
+
     startTransition(async () => {
       setError('');
 
@@ -71,6 +79,19 @@ export function RegisterForm() {
           <p className="text-sm text-gray-500 mt-1">
             Password must be at least 8 characters long
           </p>
+        </div>
+        <div>
+          <Label htmlFor="confirmPassword">Confirm Password</Label>
+          <Input
+            id="confirmPassword"
+            name="confirmPassword"
+            type="password"
+            autoComplete="new-password"
+            required
+            className="mt-1"
+            placeholder="Re-enter your password"
+            minLength={8}
+          />
         </div>
       </div>
 

@@ -13,7 +13,15 @@ from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository
 from ..models.issue import Issue, issue_assignee_table
-from ..models.document import Document, DocumentComment, DocumentReview, SpecSection, AcceptanceCriterion
+from ..models.document import (
+    Document,
+    DocumentComment,
+    DocumentReview,
+    SpecSection,
+    AcceptanceCriterion,
+    ReviewStatus,
+    SPEC_READINESS_TRANSITIONS,
+)
 from ..models.linked_pr import LinkedPullRequest
 from ..models.gate import TransitionGate
 from ..models.reference import issue_document_table
@@ -26,11 +34,21 @@ VALID_SECTION_STATUSES = ["not_started", "in_progress", "implemented", "reviewed
 
 class ClaimIssueRequest(BaseModel):
     agent_name: Optional[str] = None  # optional agent identifier
+    # Telemetry / run correlation (nhi.2) — supplied by the agent / capture hook.
+    session_id: Optional[str] = None
+    model: Optional[str] = None
+    git_branch: Optional[str] = None
+    git_commit: Optional[str] = None
+    cwd: Optional[str] = None
 
 
 class UpdateSectionStatusRequest(BaseModel):
     status: str = Field(..., description="One of: not_started, in_progress, implemented, reviewed")
     linked_pr_url: Optional[str] = None
+
+
+class ReportBlockerRequest(BaseModel):
+    reason: str = Field(..., description="Why the spec is inadequate — bounced back to the PM")
 
 router = APIRouter()
 
@@ -507,8 +525,13 @@ async def force_unlock_section(
     Requires owner or admin role on the repository's workspace."""
     repository = _verify_repo_access(owner, repo, db, current_user)
 
-    # RBAC: only owner or admin can force-unlock
-    user_roles = get_user_roles(current_user.username, owner)
+    # RBAC: only owner or admin can force-unlock. Roles are keyed by the repository's
+    # real workspace slug (same source ensure_repo_access uses), NOT the owner username.
+    from ..models.workspace import Workspace
+    workspace = db.query(Workspace).filter(Workspace.id == repository.workspace_id).first()
+    workspace_slug = workspace.slug if workspace else None
+
+    user_roles = get_user_roles(current_user.username, workspace_slug) if workspace_slug else []
     if not any(r in ("owner", "admin") for r in user_roles):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -542,6 +565,30 @@ async def claim_issue(
     if issue.is_locked and issue.locked_by_id and issue.locked_by_id != current_user.id:
         holder = issue.locked_by.username if issue.locked_by else "another user"
         raise HTTPException(status_code=423, detail=f"Issue is locked by {holder}")
+
+    # Spec readiness gate (F13): if this issue is spec-driven (has linked spec docs),
+    # an agent may only claim it once EVERY linked spec is agent_ready AND locked.
+    # Issues with no linked spec are not spec-gated and remain freely claimable.
+    linked_docs = db.query(Document).join(issue_document_table).filter(
+        issue_document_table.c.issue_id == issue.id
+    ).all()
+    if linked_docs:
+        not_ready = [d for d in linked_docs if (d.readiness or "draft") != "agent_ready"]
+        unlocked = [d for d in linked_docs if not d.is_locked]
+        if not_ready or unlocked:
+            problems = []
+            if not_ready:
+                problems.append(
+                    "not agent_ready: "
+                    + ", ".join(f"{d.title} ({d.readiness or 'draft'})" for d in not_ready[:3])
+                )
+            if unlocked:
+                problems.append("not locked: " + ", ".join(d.title for d in unlocked[:3]))
+            raise HTTPException(
+                status_code=423,
+                detail="Spec gate: cannot claim — spec must be approved (agent_ready) and locked. "
+                + "; ".join(problems),
+            )
 
     # Assign the current user (agent) to the issue
     existing = db.execute(
@@ -578,7 +625,44 @@ async def claim_issue(
             if section.status == "not_started":
                 section.status = "in_progress"
 
+    # Advance readiness lifecycle (transition #5: agent_ready -> in_progress).
+    # The spec gate above guarantees every linked doc is agent_ready + locked; move
+    # each into in_progress so the readiness state reflects that an agent is working.
+    for doc in linked_docs:
+        if (doc.readiness or "draft") == "agent_ready" and \
+                "in_progress" in SPEC_READINESS_TRANSITIONS.get("agent_ready", set()):
+            doc.readiness = "in_progress"
+
+    # Telemetry (nhi.2): open/attach the agent run for this session and bind it to
+    # the bead/issue being claimed. Idempotent per session_id; multi-bead sessions
+    # accumulate RunBead links. This is what makes agent runs persist to Postgres.
+    from ..services import run_lifecycle
+    run = run_lifecycle.open_run(
+        db,
+        session_id=data.session_id,
+        agent_user_id=current_user.id,
+        agent_name=data.agent_name or current_user.username,
+        model=data.model,
+        git_branch=data.git_branch,
+        git_commit=data.git_commit,
+        cwd=data.cwd,
+    )
+    run_lifecycle.bind_bead(db, run, issue=issue)
+    run_id = str(run.id)
+
     db.commit()
+
+    # Surface the newly-claimed run on the live fleet view (nhi.12). Best-effort.
+    from ..services import run_stream
+    try:
+        run_stream.publish_fleet({
+            "type": "run_opened",
+            "run_id": run_id,
+            "agent_name": data.agent_name or current_user.username,
+            "issue_number": issue.number,
+        })
+    except Exception:  # pragma: no cover - streaming is non-critical
+        logger.debug("fleet run_opened publish skipped for run %s", run_id)
 
     return {
         "status": "claimed",
@@ -587,6 +671,103 @@ async def claim_issue(
         "agent_name": data.agent_name,
         "locked": True,
         "locked_by": current_user.username,
+        "run_id": run_id,
+    }
+
+
+@router.post("/report-blocker")
+async def report_blocker(
+    owner: str,
+    repo: str,
+    issue_number: int,
+    data: ReportBlockerRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Agent reports the spec is inadequate (transition #6: in_progress -> needs_rework).
+
+    This is an EXECUTION action — the agent's voice flagging a bad spec — so it is
+    agent-allowed. It releases the issue claim-lock, unlocks the spec content for the
+    PM, reroutes each in-flight spec to needs_rework, and durably records the reason.
+    """
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    issue = db.query(Issue).filter(
+        Issue.repository_id == repository.id,
+        Issue.number == issue_number,
+    ).first()
+    if not issue:
+        raise HTTPException(status_code=404, detail="Issue not found")
+
+    # Linked spec docs that are actively being worked (or approved-but-not-yet-claimed).
+    linked_docs = db.query(Document).join(issue_document_table).filter(
+        issue_document_table.c.issue_id == issue.id
+    ).all()
+    to_reroute = [d for d in linked_docs if (d.readiness or "draft") in ("in_progress", "agent_ready")]
+    if not to_reroute:
+        raise HTTPException(
+            status_code=409,
+            detail="Nothing to bounce: no linked spec is in_progress or agent_ready",
+        )
+
+    rerouted_ids = []
+    for doc in to_reroute:
+        current_readiness = doc.readiness or "draft"
+        # Validate the move against the readiness state machine before applying.
+        if "needs_rework" not in SPEC_READINESS_TRANSITIONS.get(current_readiness, set()):
+            raise HTTPException(
+                status_code=409,
+                detail=f"Cannot transition spec '{doc.title}' from '{current_readiness}' "
+                       f"to 'needs_rework'",
+            )
+        doc.readiness = "needs_rework"
+        # Unlock the spec content so the PM can edit again.
+        doc.is_locked = False
+        doc.locked_by_id = None
+        doc.locked_at = None
+        doc.lock_reason = None
+
+        # Durably record the blocker reason against this spec as a review.
+        db.add(DocumentReview(
+            status=ReviewStatus.CHANGES_REQUESTED,
+            body=data.reason,
+            reviewer_id=current_user.id,
+            requested_by_id=current_user.id,
+            document_id=doc.id,
+            issue_id=issue.id,
+        ))
+        rerouted_ids.append(str(doc.id))
+
+    # Release the issue claim-lock.
+    issue.is_locked = False
+    issue.locked_by_id = None
+    issue.locked_at = None
+    issue.lock_reason = None
+
+    # Best-effort audit event on any linked bead (by section ids or the issue id),
+    # mirroring how claim/context code resolves beads.
+    from ..services.beads import beads_service, emit_event
+    section_ids = [str(s.id) for s in db.query(SpecSection).filter(
+        SpecSection.linked_issue_id == issue.id
+    ).all()]
+    seen_beads = set()
+    for ref in section_ids + [str(issue.id)]:
+        bead = beads_service.find_by_external_ref(ref)
+        if bead and bead.get("id") and bead["id"] not in seen_beads:
+            seen_beads.add(bead["id"])
+            emit_event(
+                bead["id"], "blocker_reported", actor=current_user.username,
+                old_value="in_progress", new_value="needs_rework",
+                comment=f"Spec rerouted to needs_rework by agent. Reason: {data.reason}",
+            )
+
+    db.commit()
+
+    return {
+        "status": "blocked",
+        "issue_number": issue.number,
+        "specs_rerouted": rerouted_ids,
+        "reason": data.reason,
     }
 
 
@@ -668,13 +849,53 @@ async def update_ac_status_on_bead(
     if data.status == "waived" and getattr(current_user, "user_type", "human") == "agent":
         raise HTTPException(status_code=403, detail="Only humans can waive acceptance criteria")
 
-    from ..services.beads import beads_service, dolt_execute
+    from ..services.beads import beads_service, dolt_execute, emit_event
     from ..services.spec_transactions import _parse_metadata
+    from ..models.document import AcceptanceCriterion as ACModel
     import json
+    import uuid as _uuid
 
+    # ── Path 1: Postgres AcceptanceCriterion (UUID primary key). ──
+    # ac_id may be a bead-metadata id (not a UUID), in which case this lookup is
+    # skipped gracefully instead of raising a DB cast error.
+    def _is_uuid(value: str) -> bool:
+        try:
+            _uuid.UUID(str(value))
+            return True
+        except (ValueError, AttributeError, TypeError):
+            return False
+
+    if _is_uuid(data.ac_id):
+        pg_ac = db.query(ACModel).filter(ACModel.id == data.ac_id).first()
+        if pg_ac:
+            pg_ac.status = data.status
+            pg_ac.evidence = data.evidence
+            pg_ac.verified_by = current_user.id
+            db.commit()
+
+            # Compute all_met across the sibling ACs in the same section.
+            siblings = db.query(ACModel).filter(ACModel.section_id == pg_ac.section_id).all()
+            all_met = all(
+                (s.status.value if hasattr(s.status, "value") else str(s.status)) in ("met", "waived")
+                for s in siblings
+            )
+            return {
+                "bead_id": bead_id,
+                "ac_id": data.ac_id,
+                "status": data.status,
+                "evidence": data.evidence,
+                "all_met": all_met,
+                "source": "postgres",
+            }
+
+    # ── Path 2: bead metadata AC (fallback). ──
     bead = beads_service.get_bead(bead_id)
     if not bead:
-        raise HTTPException(status_code=404, detail="Bead not found")
+        raise HTTPException(
+            status_code=404,
+            detail=f"Acceptance criterion '{data.ac_id}' could not be resolved: "
+                   f"no Postgres AC with that id and bead '{bead_id}' was not found",
+        )
 
     metadata = _parse_metadata(bead.get("metadata"))
     ac_list = metadata.get("acceptance_criteria", [])
@@ -689,7 +910,11 @@ async def update_ac_status_on_bead(
             break
 
     if not found:
-        raise HTTPException(status_code=404, detail=f"Acceptance criterion {data.ac_id} not found on bead {bead_id}")
+        raise HTTPException(
+            status_code=404,
+            detail=f"Acceptance criterion '{data.ac_id}' not found: not a Postgres AC and "
+                   f"not present in bead '{bead_id}' metadata",
+        )
 
     # Write updated ACs back to Dolt
     dolt_execute(
@@ -699,21 +924,11 @@ async def update_ac_status_on_bead(
     )
 
     # Log the activity
-    from ..services.beads import emit_event
     emit_event(
         bead_id, "ac_status_changed", actor=current_user.username,
         old_value="not_met", new_value=data.status,
         comment=f"AC '{data.ac_id}' set to {data.status}. Evidence: {data.evidence or 'none'}",
     )
-
-    # Also update the PostgreSQL AC record if it exists
-    from ..models.document import AcceptanceCriterion as ACModel, ACStatus
-    pg_ac = db.query(ACModel).filter(ACModel.id == data.ac_id).first()
-    if pg_ac:
-        pg_ac.status = data.status
-        pg_ac.evidence = data.evidence
-        pg_ac.verified_by = current_user.id
-        db.commit()
 
     all_met = all(ac.get("status") in ("met", "waived") for ac in ac_list)
     if all_met:
@@ -726,4 +941,5 @@ async def update_ac_status_on_bead(
         "status": data.status,
         "evidence": data.evidence,
         "all_met": all_met,
+        "source": "bead",
     }

@@ -1,0 +1,165 @@
+"""Agent run lifecycle (nhi.2) — open/close runs and bind them to the bead/issue
+being worked. A run is per-session; a session that touches multiple beads produces
+multiple RunBead links. Run open is idempotent per session_id.
+
+Cross-links with the beads activity log: emits run_started / run_completed events
+against the bound bead's external_ref (best-effort; never fails the caller).
+"""
+
+import logging
+from typing import Optional
+
+from sqlalchemy.orm import Session
+from sqlalchemy import func
+
+from ..models.agent_trace import AgentRun, RunBead
+
+logger = logging.getLogger(__name__)
+
+
+def _emit_bead_event(bead_ref: Optional[str], event_type: str, actor: str = "agent",
+                     comment: Optional[str] = None) -> None:
+    """Best-effort write to the Dolt beads activity log; swallow all errors."""
+    if not bead_ref:
+        return
+    try:
+        from .beads import emit_event
+        emit_event(str(bead_ref), event_type, actor=actor, comment=comment)
+    except Exception as e:  # pragma: no cover - audit log is non-critical
+        logger.debug("run_lifecycle emit_event(%s) skipped: %s", event_type, e)
+
+
+def _capture_dolt_snapshot() -> Optional[str]:
+    """Best-effort capture of the current Dolt HEAD hash for this attempt (nhi.15.3).
+
+    Diffing two runs' snapshots via dolt_diff later answers "how did the spec change
+    between attempts?". Returns None when Dolt is embedded/unavailable — never raises,
+    so it can never fail a claim.
+    """
+    try:
+        from .beads import dolt_query
+        rows = dolt_query("SELECT DOLT_HASHOF('HEAD') as hash")
+        if rows and rows[0].get("hash"):
+            return rows[0]["hash"]
+    except Exception as e:  # pragma: no cover - Dolt is a soft dependency here
+        logger.debug("run_lifecycle dolt snapshot capture skipped: %s", e)
+    return None
+
+
+def open_run(
+    db: Session,
+    *,
+    session_id: Optional[str] = None,
+    agent_user_id=None,
+    agent_name: Optional[str] = None,
+    model: Optional[str] = None,
+    git_branch: Optional[str] = None,
+    git_commit: Optional[str] = None,
+    cwd: Optional[str] = None,
+) -> AgentRun:
+    """Open a run, or return the existing running run for this session (idempotent
+    by session_id). Backfills any metadata fields that were previously unset."""
+    run = None
+    if session_id:
+        run = (
+            db.query(AgentRun)
+            .filter(AgentRun.session_id == session_id, AgentRun.status == "running")
+            .order_by(AgentRun.started_at.desc())
+            .first()
+        )
+
+    if run is not None:
+        run.agent_user_id = run.agent_user_id or agent_user_id
+        run.agent_name = run.agent_name or agent_name
+        run.model = run.model or model
+        run.git_branch = run.git_branch or git_branch
+        run.git_commit = run.git_commit or git_commit
+        run.cwd = run.cwd or cwd
+        return run
+
+    run = AgentRun(
+        session_id=session_id,
+        agent_user_id=agent_user_id,
+        agent_name=agent_name,
+        model=model,
+        git_branch=git_branch,
+        git_commit=git_commit,
+        cwd=cwd,
+        status="running",
+    )
+    db.add(run)
+    db.flush()  # populate run.id
+    return run
+
+
+def bind_bead(db: Session, run: AgentRun, *, issue=None,
+              bead_external_ref: Optional[str] = None) -> RunBead:
+    """Link a bead/issue to a run (idempotent per (run, issue) / (run, bead_ref)).
+    Sets the run's primary bead if unset and emits a run_started activity event."""
+    if bead_external_ref is None and issue is not None:
+        ref = getattr(issue, "external_ref", None)
+        bead_external_ref = str(ref) if ref else None
+
+    q = db.query(RunBead).filter(RunBead.run_id == run.id)
+    existing = None
+    if issue is not None:
+        existing = q.filter(RunBead.issue_id == issue.id).first()
+    elif bead_external_ref:
+        existing = q.filter(RunBead.bead_external_ref == bead_external_ref).first()
+    if existing is not None:
+        return existing
+
+    link = RunBead(
+        run_id=run.id,
+        issue_id=(issue.id if issue is not None else None),
+        bead_external_ref=bead_external_ref,
+        claimed_at=func.now(),
+    )
+    db.add(link)
+    db.flush()
+
+    # Denormalize the primary bead onto the run for convenient single-bead reads.
+    if issue is not None and run.issue_id is None:
+        run.issue_id = issue.id
+    if not run.bead_external_ref and bead_external_ref:
+        run.bead_external_ref = bead_external_ref
+
+    # Capture the Dolt HEAD this attempt is working against (nhi.15.3) — best-effort.
+    # Recorded once per run, at the moment its primary bead is bound (the claim).
+    if not run.dolt_snapshot:
+        run.dolt_snapshot = _capture_dolt_snapshot()
+
+    _emit_bead_event(bead_external_ref, "run_started",
+                     actor=run.agent_name or "agent", comment=f"run {run.id}")
+    return link
+
+
+def close_run(db: Session, run: AgentRun, *, status: str = "completed",
+              outcome: Optional[str] = None) -> AgentRun:
+    """Close a running run (idempotent: a non-running run is left as-is except for a
+    newly provided outcome). Emits run_completed for each bound bead."""
+    if run.status == "running":
+        run.status = status
+        run.ended_at = func.now()
+    if outcome:
+        run.outcome = outcome
+
+    for link in db.query(RunBead).filter(RunBead.run_id == run.id).all():
+        _emit_bead_event(link.bead_external_ref, "run_completed",
+                         actor=run.agent_name or "agent",
+                         comment=f"run {run.id} {run.status}")
+    return run
+
+
+def close_by_session(db: Session, session_id: str, *, status: str = "completed",
+                     outcome: Optional[str] = None) -> list:
+    """Close all running runs for a session (used by the SessionEnd hook, which only
+    has the session_id). Returns the runs it closed."""
+    runs = (
+        db.query(AgentRun)
+        .filter(AgentRun.session_id == session_id, AgentRun.status == "running")
+        .all()
+    )
+    for r in runs:
+        close_run(db, r, status=status, outcome=outcome)
+    return runs

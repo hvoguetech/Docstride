@@ -1,0 +1,522 @@
+"""Agent run lifecycle endpoints (nhi.2).
+
+Open/close runs and read them back. These back the capture hooks (SessionStart ->
+open, SessionEnd -> close-by-session) and the future inspector reads. Run<->bead
+binding happens at claim time (see agent.claim_issue); these endpoints manage the
+run envelope itself.
+"""
+
+import asyncio
+import json
+from typing import Optional
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+from starlette.responses import StreamingResponse
+
+from ..core.database import get_db
+from ..core.security import verify_token
+from ..middleware.auth import get_current_user_optional, get_current_user_or_api_key
+from ..models.user import User
+from ..models.agent_trace import AgentRun, AgentTraceEvent, RunBead
+from ..models.issue import Issue
+from ..services import run_lifecycle
+from ..services import transcript_parser
+from ..services import run_stream
+from ..services.object_store import blob_store, truncate_preview, PREVIEW_LIMIT
+
+# Heartbeat cadence for idle SSE connections — keeps proxies/load balancers from
+# reaping the connection and lets the client notice a dead server.
+STREAM_KEEPALIVE_SECS = 15.0
+
+router = APIRouter()
+
+# Marker stamped into payload for events that came from a parsed transcript, so
+# re-ingest can authoritatively replace exactly those rows (see ingest_transcript).
+TRANSCRIPT_SOURCE = "transcript"
+
+
+def _event_dict(e: AgentTraceEvent) -> dict:
+    return {
+        "id": str(e.id),
+        "seq": e.seq,
+        "parent_event_id": str(e.parent_event_id) if e.parent_event_id else None,
+        "type": e.type,
+        "role": e.role,
+        "tool_name": e.tool_name,
+        "payload": e.payload,
+        "preview": e.preview,
+        "has_blob": bool(e.blob_key),
+        "is_error": e.is_error,
+        "tokens": e.tokens,
+        "duration_ms": e.duration_ms,
+        "started_at": str(e.started_at) if e.started_at else None,
+        "created_at": str(e.created_at) if e.created_at else None,
+    }
+
+
+class RunOpenRequest(BaseModel):
+    session_id: Optional[str] = None
+    agent_name: Optional[str] = None
+    model: Optional[str] = None
+    git_branch: Optional[str] = None
+    git_commit: Optional[str] = None
+    cwd: Optional[str] = None
+
+
+class RunCloseRequest(BaseModel):
+    status: str = "completed"  # completed | failed | aborted
+    outcome: Optional[str] = None
+
+
+class CloseBySessionRequest(BaseModel):
+    session_id: str
+    status: str = "completed"
+    outcome: Optional[str] = None
+
+
+class IngestTranscriptRequest(BaseModel):
+    # Cloud topology: the agent's transcript lives on the developer's machine, not
+    # on the API server, so the hook UPLOADS the body here. transcript_text wins.
+    transcript_text: Optional[str] = None
+    # Local/shared-filesystem fallback: a path the server can read directly.
+    # Falls back to run.raw_transcript_key (captured by the Stop/SessionEnd hooks).
+    transcript_path: Optional[str] = None
+
+
+def _run_summary(db: Session, run: AgentRun) -> dict:
+    event_count = db.query(AgentTraceEvent).filter(AgentTraceEvent.run_id == run.id).count()
+    links = db.query(RunBead).filter(RunBead.run_id == run.id).all()
+    beads = []
+    for link in links:
+        issue_number = None
+        if link.issue_id:
+            iss = db.query(Issue).filter(Issue.id == link.issue_id).first()
+            issue_number = iss.number if iss else None
+        beads.append({
+            "issue_id": str(link.issue_id) if link.issue_id else None,
+            "issue_number": issue_number,
+            "bead_external_ref": link.bead_external_ref,
+            "claimed_at": str(link.claimed_at) if link.claimed_at else None,
+        })
+    return {
+        "run_id": str(run.id),
+        "session_id": run.session_id,
+        "agent_name": run.agent_name,
+        "agent_user_id": str(run.agent_user_id) if run.agent_user_id else None,
+        "model": run.model,
+        "status": run.status,
+        "git_branch": run.git_branch,
+        "git_commit": run.git_commit,
+        "cwd": run.cwd,
+        "started_at": str(run.started_at) if run.started_at else None,
+        "ended_at": str(run.ended_at) if run.ended_at else None,
+        "outcome": run.outcome,
+        "total_tokens": run.total_tokens,
+        "event_count": event_count,
+        "beads": beads,
+    }
+
+
+@router.post("/open")
+async def open_run(
+    data: RunOpenRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Open a run for a session (idempotent per session_id). Returns the run."""
+    run = run_lifecycle.open_run(
+        db,
+        session_id=data.session_id,
+        agent_user_id=current_user.id,
+        agent_name=data.agent_name or current_user.username,
+        model=data.model,
+        git_branch=data.git_branch,
+        git_commit=data.git_commit,
+        cwd=data.cwd,
+    )
+    db.commit()
+    db.refresh(run)
+    return _run_summary(db, run)
+
+
+@router.post("/{run_id}/close")
+async def close_run(
+    run_id: str,
+    data: RunCloseRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Close a specific run."""
+    run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+    run_lifecycle.close_run(db, run, status=data.status, outcome=data.outcome)
+    db.commit()
+    db.refresh(run)
+    # Tell per-run stream subscribers (so an open run-detail stream closes) AND the
+    # live fleet view that the run closed. Best-effort, post-commit.
+    try:
+        run_stream.publish(
+            str(run.id),
+            {"type": "run_completed", "run_id": str(run.id), "status": run.status},
+        )
+        run_stream.publish_fleet(
+            {"type": "run_closed", "run_id": str(run.id), "status": run.status}
+        )
+    except Exception:  # pragma: no cover - streaming is non-critical
+        pass
+    return _run_summary(db, run)
+
+
+@router.post("/close-by-session")
+async def close_by_session(
+    data: CloseBySessionRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Close all running runs for a session (SessionEnd hook path)."""
+    runs = run_lifecycle.close_by_session(
+        db, data.session_id, status=data.status, outcome=data.outcome
+    )
+    db.commit()
+    # Tell per-run stream subscribers (so open run-detail streams close) AND the
+    # live fleet view that each run closed. Best-effort, post-commit.
+    for r in runs:
+        try:
+            run_stream.publish(
+                str(r.id),
+                {"type": "run_completed", "run_id": str(r.id), "status": r.status},
+            )
+            run_stream.publish_fleet(
+                {"type": "run_closed", "run_id": str(r.id), "status": r.status}
+            )
+        except Exception:  # pragma: no cover - streaming is non-critical
+            pass
+    return {"closed": len(runs), "run_ids": [str(r.id) for r in runs]}
+
+
+@router.post("/{run_id}/ingest-transcript")
+async def ingest_transcript(
+    run_id: str,
+    data: IngestTranscriptRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Backfill a run's timeline from its Claude Code transcript (nhi.4.2).
+
+    The hooks (nhi.3) capture tool I/O + lifecycle but not the assistant's prose;
+    the transcript is the authoritative full-fidelity timeline. This parses it
+    (nhi.4.1) into normalized events and writes them as AgentTraceEvent rows.
+
+    Idempotency (authoritative replace): transcript-sourced rows are tagged with
+    ``payload["_source"] == "transcript"``. On re-ingest we delete all prior
+    transcript-sourced rows for the run, then re-insert from the parse — so
+    re-ingesting the same transcript yields the same set, never duplicates.
+
+    Live hook-captured tool_use rows (no transcript source) are also dropped on
+    ingest: the transcript reproduces those tool calls/results with higher
+    fidelity, and the spec names the transcript the authoritative timeline, so we
+    avoid double-listing the same tool call. Other live rows (user prompts,
+    system markers) are preserved.
+    """
+    run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+
+    # Prefer the uploaded transcript body (cloud: no shared filesystem with the
+    # agent). Fall back to a server-readable path (local / shared FS dev).
+    # parse_transcript() accepts either raw text or a filesystem path.
+    source = data.transcript_text or data.transcript_path or run.raw_transcript_key
+    if not source:
+        raise HTTPException(
+            status_code=400,
+            detail="No transcript_text/transcript_path provided and run has no raw_transcript_key",
+        )
+
+    try:
+        parsed = transcript_parser.parse_transcript(source)
+    except Exception as exc:  # parser is defensive, but guard the file/IO layer
+        raise HTTPException(status_code=400, detail=f"Failed to parse transcript: {exc}")
+
+    # ── Idempotent replace: drop prior transcript-sourced rows + superseded live
+    # tool_use rows so re-ingest is a clean, authoritative rebuild. ──
+    prior_transcript = (
+        db.query(AgentTraceEvent)
+        .filter(
+            AgentTraceEvent.run_id == run.id,
+            AgentTraceEvent.payload["_source"].astext == TRANSCRIPT_SOURCE,
+        )
+        .all()
+    )
+    deduped = len(prior_transcript)
+    for row in prior_transcript:
+        db.delete(row)
+    # Superseded live (hook-captured) tool_use rows — transcript is authoritative.
+    live_tool_use = (
+        db.query(AgentTraceEvent)
+        .filter(
+            AgentTraceEvent.run_id == run.id,
+            AgentTraceEvent.type == "tool_use",
+        )
+        .all()
+    )
+    for row in live_tool_use:
+        if row in prior_transcript:
+            continue  # already deleted above
+        db.delete(row)
+        deduped += 1
+    db.flush()
+
+    # Continue seq after whatever live rows we preserved.
+    max_seq = (
+        db.query(func.max(AgentTraceEvent.seq))
+        .filter(AgentTraceEvent.run_id == run.id)
+        .scalar()
+    )
+    next_seq = (max_seq + 1) if max_seq is not None else 0
+
+    # First pass: insert rows, remembering transcript uuid -> row so a sidechain's
+    # `parent` marker can resolve to parent_event_id once ids exist.
+    uuid_to_row: dict[str, AgentTraceEvent] = {}
+    pending_parents: list[tuple[AgentTraceEvent, str]] = []
+    inserted: list[AgentTraceEvent] = []
+    token_sum = 0
+
+    for ev in parsed:
+        text = ev.get("text") or ""
+        # Offload large prose to object storage, keep a truncated inline preview.
+        if text and len(text) > PREVIEW_LIMIT:
+            blob_key, preview = blob_store.store_with_preview(
+                f"traces/{run.id}", f"{next_seq}.txt", text
+            )
+        else:
+            blob_key = None
+            preview = truncate_preview(text) if text else None
+
+        # Structured payload, always tagged with the transcript source marker.
+        payload: dict = {"_source": TRANSCRIPT_SOURCE}
+        if isinstance(ev.get("payload"), dict):
+            payload.update(ev["payload"])
+        elif ev.get("payload") is not None:
+            payload["value"] = ev["payload"]
+        for k in ("model", "tool_use_id"):
+            if ev.get(k) is not None:
+                payload[k] = ev[k]
+
+        tokens = ev.get("tokens")
+        if isinstance(tokens, (int, float)):
+            token_sum += int(tokens)
+
+        row = AgentTraceEvent(
+            run_id=run.id,
+            seq=next_seq,
+            type=ev["type"],
+            role=ev.get("role"),
+            tool_name=ev.get("tool_name"),
+            payload=payload,
+            preview=preview,
+            blob_key=blob_key,
+            tokens=int(tokens) if isinstance(tokens, (int, float)) else None,
+            is_error=bool(ev.get("is_error")),
+        )
+        db.add(row)
+        inserted.append(row)
+        next_seq += 1
+
+        if ev.get("uuid"):
+            uuid_to_row[ev["uuid"]] = row
+        if ev.get("parent"):
+            pending_parents.append((row, ev["parent"]))
+
+    # Assign ids without committing so parent_event_id can be wired in-session.
+    db.flush()
+
+    # Second pass: resolve sidechain/subagent parent markers to parent_event_id.
+    for row, parent_uuid in pending_parents:
+        parent_row = uuid_to_row.get(parent_uuid)
+        if parent_row is not None and parent_row.id != row.id:
+            row.parent_event_id = parent_row.id
+
+    # Bump the run's token rollup from summed event tokens when available.
+    if token_sum > 0:
+        run.total_tokens = token_sum
+
+    db.commit()
+
+    events_total = (
+        db.query(AgentTraceEvent).filter(AgentTraceEvent.run_id == run.id).count()
+    )
+    return {
+        "run_id": str(run.id),
+        "events_ingested": len(inserted),
+        "events_total": events_total,
+        "deduped": deduped,
+    }
+
+
+@router.get("/{run_id}")
+async def get_run(
+    run_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Read a run with its bead links and event count."""
+    run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+    return _run_summary(db, run)
+
+
+@router.get("/{run_id}/stream")
+async def stream_run(
+    run_id: str,
+    request: Request,
+    token: Optional[str] = Query(
+        None,
+        description=(
+            "JWT access token for EventSource clients, which cannot set an "
+            "Authorization header. Equivalent to a Bearer token."
+        ),
+    ),
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_current_user_optional),
+):
+    """Live SSE feed of events for a run (nhi.5).
+
+    Subscribes to the in-process broker (``run_stream``) and relays each
+    published payload as an SSE ``data:`` frame. Telemetry ingest / transcript
+    backfill publish onto the same run_id, so the inspector sees tool calls,
+    prose, and lifecycle markers as they happen — no polling.
+
+    Auth note: the browser's ``EventSource`` cannot attach an ``Authorization``
+    header, so this endpoint also accepts the JWT access token as a ``?token=``
+    query param. A header bearer token (non-browser callers) still works via the
+    optional dependency below.
+
+    Frame types the client should expect:
+      - ``{"type": "connected", "run_id": ...}`` — sent once on open.
+      - any live event dict (with ``"source": "live"``) — a new timeline row.
+      - ``{"type": "run_completed", ...}`` — the run closed; stop expecting more.
+      - ``{"type": "reconciled", ...}`` — transcript backfill rewrote the
+        canonical timeline; the client should refetch ``/events`` to replace its
+        optimistic live view with the authoritative one.
+
+    The HTTP response is opened (and the run existence checked) eagerly; the
+    body is an async generator that lives for the connection. On client
+    disconnect (``request.is_disconnected()`` or ``GeneratorExit``) we
+    unsubscribe and clean up the queue.
+    """
+    # EventSource can't send Authorization headers — accept the token as a query
+    # param and resolve it the same way the bearer header would be resolved.
+    if current_user is None and token:
+        user_id = verify_token(token, token_type="access")
+        if user_id:
+            current_user = db.query(User).filter(User.id == user_id).first()
+    if current_user is None:
+        raise HTTPException(status_code=401, detail="Authentication required")
+
+    run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+    # Don't hold the DB session open for the life of the stream.
+    db.close()
+
+    topic = str(run.id)
+
+    async def event_generator():
+        queue = run_stream.subscribe(topic)
+        try:
+            # Initial frame: confirms the stream is live before any event arrives.
+            yield f"data: {json.dumps({'type': 'connected', 'run_id': topic})}\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    payload = await asyncio.wait_for(
+                        queue.get(), timeout=STREAM_KEEPALIVE_SECS
+                    )
+                except asyncio.TimeoutError:
+                    # Idle window — send a comment heartbeat (ignored by EventSource).
+                    yield ": keepalive\n\n"
+                    continue
+                yield f"data: {json.dumps(payload, default=str)}\n\n"
+        finally:
+            # GeneratorExit (client gone / server shutdown) lands here too.
+            run_stream.unsubscribe(topic, queue)
+
+    headers = {
+        "Cache-Control": "no-cache",
+        "Connection": "keep-alive",
+        # Disable proxy buffering (nginx) so frames flush immediately.
+        "X-Accel-Buffering": "no",
+    }
+    return StreamingResponse(
+        event_generator(), media_type="text/event-stream", headers=headers
+    )
+
+
+@router.get("/{run_id}/events")
+async def get_run_events(
+    run_id: str,
+    limit: int = Query(1000, le=5000),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Ordered event timeline for a run. parent_event_id lets the UI build the
+    sub-agent tree; large payloads are fetched lazily via the /blob endpoint."""
+    run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+    events = (
+        db.query(AgentTraceEvent)
+        .filter(AgentTraceEvent.run_id == run_id)
+        .order_by(AgentTraceEvent.seq)
+        .limit(limit)
+        .all()
+    )
+    return {"run_id": str(run_id), "events": [_event_dict(e) for e in events], "total": len(events)}
+
+
+@router.get("/{run_id}/events/{event_id}/blob")
+async def get_event_blob(
+    run_id: str,
+    event_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Lazy-load an event's full payload from object storage (Bash stdout, file
+    contents, etc.). The inline preview is on the event itself."""
+    event = db.query(AgentTraceEvent).filter(
+        AgentTraceEvent.id == event_id,
+        AgentTraceEvent.run_id == run_id,
+    ).first()
+    if not event:
+        raise HTTPException(status_code=404, detail="Event not found")
+    if not event.blob_key:
+        # No offloaded blob — the full content is the inline preview.
+        return {"event_id": str(event_id), "blob_key": None, "content": event.preview or ""}
+    try:
+        content = blob_store.get_text(event.blob_key)
+    except Exception:
+        raise HTTPException(status_code=404, detail="Blob not found in object store")
+    return {"event_id": str(event_id), "blob_key": event.blob_key, "content": content}
+
+
+@router.get("")
+async def list_runs(
+    session_id: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
+    limit: int = Query(50, le=200),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """List recent runs, optionally filtered by session or status."""
+    q = db.query(AgentRun)
+    if session_id:
+        q = q.filter(AgentRun.session_id == session_id)
+    if status:
+        q = q.filter(AgentRun.status == status)
+    runs = q.order_by(AgentRun.started_at.desc()).limit(limit).all()
+    return {"runs": [_run_summary(db, r) for r in runs], "total": len(runs)}

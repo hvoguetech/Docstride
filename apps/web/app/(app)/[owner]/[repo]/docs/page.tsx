@@ -1,9 +1,9 @@
 'use client';
 import { formatDate, formatDateTime } from '@/lib/format-date';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import { useApi, apiFetch } from '@/lib/use-api';
+import { useApi, apiFetch, getToken, API_URL } from '@/lib/use-api';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -11,6 +11,14 @@ import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Separator } from '@/components/ui/separator';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { DocumentsTreeView } from './documents-tree-view';
 import {
   FileText,
@@ -374,6 +382,35 @@ function getFileTypeLabel(mimeType: string) {
   return 'File';
 }
 
+// Multipart upload — apiFetch forces a JSON Content-Type, so we use raw fetch
+// with FormData and the same Authorization header apiFetch attaches.
+async function uploadFileToFolder(
+  owner: string,
+  repo: string,
+  file: File,
+  folderId?: string | null
+): Promise<void> {
+  const token = getToken();
+  const formData = new FormData();
+  formData.append('file', file);
+  if (folderId) formData.append('folder_id', folderId);
+
+  const res = await fetch(`${API_URL}/api/v1/repos/${owner}/${repo}/folders/files`, {
+    method: 'POST',
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    body: formData,
+  });
+
+  if (!res.ok) {
+    let detail = `Upload failed (${res.status})`;
+    try {
+      const data = await res.json();
+      detail = data.detail || detail;
+    } catch {}
+    throw new Error(detail);
+  }
+}
+
 // --- Page ---
 
 export default function DocsPage() {
@@ -384,6 +421,12 @@ export default function DocsPage() {
   const [creatingDoc, setCreatingDoc] = useState(false);
   const [typeFilter, setTypeFilter] = useState<string | null>(null);
   const matchesType = (d: any) => !typeFilter || d.contextType === typeFilter;
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+  const [showNewFolder, setShowNewFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [creatingFolder, setCreatingFolder] = useState(false);
 
   const handleCreateDocument = async () => {
     if (creatingDoc) return;
@@ -405,14 +448,59 @@ export default function DocsPage() {
   const { data: docsResponse, loading: docsLoading, error: docsError } = useApi<DocumentsResponse>(
     `/repos/${owner}/${repo}/documents`
   );
-  const { data: foldersResponse, loading: foldersLoading, error: foldersError } = useApi<ApiFolder[]>(
-    `/repos/${owner}/${repo}/folders`
-  );
-  const { data: filesResponse, loading: filesLoading } = useApi<any[]>(
-    `/repos/${owner}/${repo}/folders/files`
-  );
+  const {
+    data: foldersResponse,
+    loading: foldersLoading,
+    error: foldersError,
+    refetch: refetchFolders,
+  } = useApi<ApiFolder[]>(`/repos/${owner}/${repo}/folders`);
+  const {
+    data: filesResponse,
+    loading: filesLoading,
+    refetch: refetchFiles,
+  } = useApi<any[]>(`/repos/${owner}/${repo}/folders/files`);
 
   const loading = docsLoading || foldersLoading || filesLoading;
+
+  const handleFilesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const selected = e.target.files;
+    if (!selected || selected.length === 0) return;
+    setUploading(true);
+    try {
+      // This page is scoped to the repository root, so no folder_id is sent.
+      for (const file of Array.from(selected)) {
+        await uploadFileToFolder(owner, repo, file, null);
+      }
+      await refetchFiles();
+    } catch (err: any) {
+      console.error('Failed to upload file(s):', err);
+      alert(err?.message || 'Failed to upload file(s). Please try again.');
+    } finally {
+      setUploading(false);
+      // Reset the input so selecting the same file again re-triggers onChange.
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleCreateFolder = async () => {
+    const name = newFolderName.trim();
+    if (!name || creatingFolder) return;
+    setCreatingFolder(true);
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/folders`, {
+        method: 'POST',
+        body: JSON.stringify({ name }),
+      });
+      setShowNewFolder(false);
+      setNewFolderName('');
+      await refetchFolders();
+    } catch (err: any) {
+      console.error('Failed to create folder:', err);
+      alert(err?.message || 'Failed to create folder. Please try again.');
+    } finally {
+      setCreatingFolder(false);
+    }
+  };
 
   // Render only real API data (empty arrays when none) — never fall back to mock,
   // which previously linked to non-existent ids (e.g. /docs/doc-5).
@@ -486,16 +574,26 @@ export default function DocsPage() {
             </p>
           </div>
           <div className="flex items-center space-x-2">
-            <Button variant="outline" size="sm">
+            {/* Single hidden input shared by both Upload File buttons */}
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={handleFilesSelected}
+            />
+            <Button variant="outline" size="sm" onClick={() => setShowNewFolder(true)}>
               <FolderPlus className="h-4 w-4 mr-2" />
               New Folder
             </Button>
-            <Button variant="outline" size="sm" asChild>
-              <label className="cursor-pointer">
-                <Upload className="h-4 w-4 mr-2" />
-                Upload File
-                <input type="file" multiple className="hidden" />
-              </label>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={uploading}
+            >
+              <Upload className="h-4 w-4 mr-2" />
+              {uploading ? 'Uploading...' : 'Upload File'}
             </Button>
             <Button size="sm" onClick={handleCreateDocument} disabled={creatingDoc}>
               <FilePlus className="h-4 w-4 mr-2" />
@@ -600,7 +698,7 @@ export default function DocsPage() {
                       {rootFolders.map((folder) => (
                         <Link
                           key={folder.id}
-                          href={`/${owner}/${repo}/docs?folder=${folder.id}`}
+                          href={`/${owner}/${repo}/docs/folders/${folder.id}`}
                           className="group"
                         >
                           <Card className="transition-colors hover:border-primary/50">
@@ -829,12 +927,13 @@ export default function DocsPage() {
                           <FilePlus className="h-4 w-4 mr-2" />
                           {creatingDoc ? 'Creating...' : 'New Document'}
                         </Button>
-                        <Button variant="outline" asChild>
-                          <label className="cursor-pointer">
-                            <Upload className="h-4 w-4 mr-2" />
-                            Upload File
-                            <input type="file" multiple className="hidden" />
-                          </label>
+                        <Button
+                          variant="outline"
+                          onClick={() => fileInputRef.current?.click()}
+                          disabled={uploading}
+                        >
+                          <Upload className="h-4 w-4 mr-2" />
+                          {uploading ? 'Uploading...' : 'Upload File'}
                         </Button>
                       </div>
                     </CardContent>
@@ -844,6 +943,37 @@ export default function DocsPage() {
             </div>
           </>
         )}
+
+        {/* New Folder Dialog */}
+        <Dialog open={showNewFolder} onOpenChange={setShowNewFolder}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Create Folder</DialogTitle>
+              <DialogDescription>Create a new top-level folder.</DialogDescription>
+            </DialogHeader>
+            <div className="py-2">
+              <label className="text-sm font-medium">Folder name</label>
+              <Input
+                placeholder="Folder name"
+                value={newFolderName}
+                onChange={(e) => setNewFolderName(e.target.value)}
+                className="mt-1"
+                autoFocus
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleCreateFolder();
+                }}
+              />
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setShowNewFolder(false)}>
+                Cancel
+              </Button>
+              <Button disabled={!newFolderName.trim() || creatingFolder} onClick={handleCreateFolder}>
+                {creatingFolder ? 'Creating...' : 'Create'}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       </div>
     </div>
   );

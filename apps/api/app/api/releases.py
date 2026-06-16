@@ -15,6 +15,7 @@ from ..models.release import Release, ReleaseState
 from ..models.issue import Issue, IssueState
 from ..models.reference import release_document_table
 from ..models.document import Document
+from ..services.event_bus import event_bus
 from ..schemas.release import (
     ReleaseCreate,
     ReleaseUpdate,
@@ -259,6 +260,17 @@ async def ship_release(
 
     db.commit()
     db.refresh(release)
+
+    # Emit automation event so release_shipped rules fire.
+    await event_bus.emit("release_shipped", {
+        "release": {
+            "id": str(release.id),
+            "name": release.name,
+            "state": str(release.state.value) if hasattr(release.state, "value") else str(release.state),
+        },
+        "actor": {"id": str(current_user.id), "username": current_user.username},
+        "repository": {"id": str(repository.id), "name": repository.name},
+    })
 
     return ReleaseResponse.from_orm(release)
 

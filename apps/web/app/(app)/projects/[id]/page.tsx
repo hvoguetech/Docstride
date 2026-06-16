@@ -1,7 +1,8 @@
 'use client';
 
-import { useParams } from 'next/navigation';
-import { useApi } from '@/lib/use-api';
+import { useEffect, useState } from 'react';
+import { useParams, useSearchParams } from 'next/navigation';
+import { apiFetch } from '@/lib/use-api';
 import { KanbanBoard } from './kanban-board';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { Loader2 } from 'lucide-react';
@@ -27,15 +28,27 @@ interface ApiColumn {
   cards?: ApiCard[];
 }
 
+// Matches the backend ProjectResponse schema (field is `name`, not `title`).
 interface ApiProject {
   id: string;
-  title: string;
+  name: string;
   description: string | null;
   state: string;
-  owner_id: string;
+  repository_id?: string | null;
   columns?: ApiColumn[];
   created_at: string;
   updated_at: string;
+}
+
+interface ApiRepo {
+  id: string;
+  name: string;
+  owner?: { username: string } | null;
+}
+
+interface ReposResponse {
+  repositories: ApiRepo[];
+  total: number;
 }
 
 // Mock project data (fallback)
@@ -215,7 +228,7 @@ const mockProject = {
   updatedAt: '2024-01-20T14:30:00Z'
 };
 
-function mapApiCard(c: ApiCard): any {
+function mapApiCard(c: ApiCard, owner: string, repo: string): any {
   return {
     id: c.id,
     position: c.position,
@@ -228,30 +241,32 @@ function mapApiCard(c: ApiCard): any {
             username: a.username,
             avatarUrl: a.avatar_url || null,
           })),
+          // The card's issue carries no repository in ProjectCardResponse, so default to
+          // the project's resolved repo.
           repository: c.issue.repository
             ? { owner: c.issue.repository.owner, name: c.issue.repository.name }
-            : { owner: 'alice', name: 'demo-project' },
+            : { owner, name: repo },
         }
       : null,
     note: c.note || null,
   };
 }
 
-function mapApiProject(p: ApiProject, id: string): typeof mockProject {
+function mapApiProject(p: ApiProject, id: string, owner: string, repo: string): typeof mockProject {
   const columns = (p.columns || []).map((col) => ({
     id: col.id,
     name: col.name,
     position: col.position,
-    cards: (col.cards || []).map(mapApiCard),
+    cards: (col.cards || []).map((c) => mapApiCard(c, owner, repo)),
   }));
 
   return {
     id: p.id || id,
-    title: p.title,
+    title: p.name,
     description: p.description || '',
     state: p.state || 'open',
     owner: {
-      username: p.owner_id || 'unknown',
+      username: owner || 'unknown',
       avatarUrl: null,
     },
     collaborators: [],
@@ -264,10 +279,58 @@ function mapApiProject(p: ApiProject, id: string): typeof mockProject {
 export default function ProjectPage() {
   const params = useParams<{ id: string }>();
   const id = params.id;
+  const searchParams = useSearchParams();
 
-  const { data: apiProject, loading, error } = useApi<ApiProject>(
-    `/repos/alice/demo-project/projects/${id}`
-  );
+  // Repo context. Prefer the owner/repo passed via query string (set by the projects
+  // list links). If accessed directly, fall back to scanning the user's repos for one
+  // that contains this project id, since there is no cross-repo project endpoint.
+  const [owner, setOwner] = useState<string | null>(searchParams.get('owner'));
+  const [repo, setRepo] = useState<string | null>(searchParams.get('repo'));
+  const [apiProject, setApiProject] = useState<ApiProject | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      setLoading(true);
+      setError(null);
+      try {
+        // 1. If owner/repo are known, fetch directly.
+        if (owner && repo) {
+          const proj = await apiFetch<ApiProject>(`/repos/${owner}/${repo}/projects/${id}`);
+          if (!cancelled) setApiProject(proj);
+          return;
+        }
+
+        // 2. Otherwise scan the user's repos to find the one holding this project.
+        const reposRes = await apiFetch<ReposResponse>('/repos');
+        for (const r of reposRes.repositories || []) {
+          const rOwner = r.owner?.username;
+          if (!rOwner) continue;
+          try {
+            const proj = await apiFetch<ApiProject>(`/repos/${rOwner}/${r.name}/projects/${id}`);
+            if (!cancelled) {
+              setOwner(rOwner);
+              setRepo(r.name);
+              setApiProject(proj);
+            }
+            return;
+          } catch {
+            // Not in this repo — keep scanning.
+          }
+        }
+        if (!cancelled) setApiProject(null);
+      } catch (err: any) {
+        if (!cancelled) setError(err.message || 'Failed to load project');
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [id, owner, repo]);
 
   const user = {
     id: 'demo-user-id',
@@ -278,7 +341,7 @@ export default function ProjectPage() {
   };
 
   // Real API data only — a missing project shows a not-found state (no mock fallback).
-  const project = apiProject ? mapApiProject(apiProject, id) : null;
+  const project = apiProject && owner && repo ? mapApiProject(apiProject, id, owner, repo) : null;
 
   const breadcrumbs = [
     { title: 'Projects', href: '/projects' },
@@ -306,8 +369,8 @@ export default function ProjectPage() {
         </div>
       )}
 
-      {!loading && project && (
-        <KanbanBoard project={project} user={user} />
+      {!loading && project && owner && repo && (
+        <KanbanBoard project={project} user={user} owner={owner} repo={repo} />
       )}
     </div>
   );

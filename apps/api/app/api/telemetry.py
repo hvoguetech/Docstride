@@ -1,0 +1,255 @@
+"""Agent telemetry ingest (nhi.3) — receives Claude Code hook events and writes
+the run + tool-call timeline to Postgres (large payloads offloaded to MinIO).
+
+The Claude Code capture hooks (.claude/hooks/telemetry.sh) POST the raw hook JSON
+here. Events are correlated to a run by session_id (open_run is idempotent), so a
+session that claimed an issue via /agent/claim-issue lands its tool calls on the
+same AgentRun.
+
+Honest scope note (from the F3 spec): hooks carry tool I/O + lifecycle, not the
+assistant's prose. Full-fidelity prose/thinking comes from transcript ingestion
+(nhi.4), triggered off the transcript_path captured here on Stop / SessionEnd.
+"""
+
+import json
+import logging
+from typing import Any, Optional
+
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from ..core.database import get_db
+from ..middleware.auth import get_current_user_or_api_key
+from ..models.user import User
+from ..models.agent_trace import AgentRun, AgentTraceEvent
+from ..services import run_lifecycle
+from ..services import run_stream
+from ..services.object_store import blob_store, truncate_preview, PREVIEW_LIMIT
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+
+class HookEvent(BaseModel):
+    """Mirror of the Claude Code hook stdin payload. Extra fields are tolerated."""
+    session_id: str
+    hook_event_name: str
+    cwd: Optional[str] = None
+    source: Optional[str] = None          # SessionStart
+    reason: Optional[str] = None          # SessionEnd
+    transcript_path: Optional[str] = None  # Stop / SessionEnd (local/shared-FS path)
+    transcript_text: Optional[str] = None  # Stop / SessionEnd (uploaded body — cloud)
+    tool_name: Optional[str] = None
+    tool_input: Optional[Any] = None
+    tool_result: Optional[Any] = None     # PostToolUse (newer field name)
+    tool_response: Optional[Any] = None   # PostToolUse (older field name)
+    prompt: Optional[str] = None          # UserPromptSubmit
+    # optional run metadata the wrapper may enrich with
+    model: Optional[str] = None
+    git_branch: Optional[str] = None
+    git_commit: Optional[str] = None
+    agent_name: Optional[str] = None
+
+    class Config:
+        extra = "allow"
+
+
+def _as_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    try:
+        return json.dumps(value, default=str)
+    except Exception:
+        return str(value)
+
+
+def _result_text(ev: HookEvent) -> str:
+    """Extract the tool's output text from whichever result field is present."""
+    res = ev.tool_result if ev.tool_result is not None else ev.tool_response
+    if res is None:
+        return ""
+    if isinstance(res, dict):
+        # common shapes: {"output": "...", "exit_code": 0} or {"stdout": "..."}
+        for k in ("output", "stdout", "content", "result"):
+            if k in res and res[k] is not None:
+                return _as_text(res[k])
+        return _as_text(res)
+    return _as_text(res)
+
+
+def _is_error(ev: HookEvent) -> bool:
+    if ev.hook_event_name.endswith("Failure"):
+        return True
+    res = ev.tool_result if ev.tool_result is not None else ev.tool_response
+    if isinstance(res, dict):
+        ec = res.get("exit_code")
+        if ec is not None and ec != 0:
+            return True
+        if res.get("error") or res.get("is_error"):
+            return True
+    return False
+
+
+def _offload(run_id, seq: int, text: str):
+    """Return (blob_key, preview): large text → MinIO + truncated preview; small → inline."""
+    if text and len(text) > PREVIEW_LIMIT:
+        key, preview = blob_store.store_with_preview(
+            f"traces/{run_id}", f"{seq}.txt", text
+        )
+        return key, preview
+    return None, (truncate_preview(text) if text else None)
+
+
+def _next_seq(db: Session, run_id) -> int:
+    return db.query(AgentTraceEvent).filter(AgentTraceEvent.run_id == run_id).count()
+
+
+def _publish_live(run_id, row: AgentTraceEvent) -> None:
+    """Fan a freshly-committed event out to live SSE subscribers (nhi.5).
+
+    Best-effort: a publish failure must never fail telemetry ingest, since the
+    row is already durably in Postgres. Reuses runs._event_dict so the live
+    frame shape matches the canonical /events payload, and tags source:'live'
+    so the inspector can mark it optimistic until transcript reconciliation.
+    """
+    try:
+        from .runs import _event_dict
+        run_stream.publish(str(run_id), {**_event_dict(row), "source": "live"})
+    except Exception:  # pragma: no cover - streaming is non-critical to ingest
+        logger.debug("run_stream publish skipped for run %s", run_id)
+
+
+@router.post("/event")
+async def ingest_event(
+    ev: HookEvent,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Single ingest endpoint for all hook events, dispatched by hook_event_name."""
+    name = ev.hook_event_name
+
+    # ── Session lifecycle ──
+    if name == "SessionStart":
+        run = run_lifecycle.open_run(
+            db, session_id=ev.session_id, agent_user_id=current_user.id,
+            agent_name=ev.agent_name or current_user.username,
+            model=ev.model, git_branch=ev.git_branch, git_commit=ev.git_commit, cwd=ev.cwd,
+        )
+        db.commit()
+        # Tell the live fleet view a run opened (nhi.12). Best-effort, post-commit.
+        try:
+            run_stream.publish_fleet(
+                {"type": "run_opened", "run_id": str(run.id), "agent_name": run.agent_name}
+            )
+        except Exception:  # pragma: no cover - streaming is non-critical
+            logger.debug("run_opened publish skipped for run %s", run.id)
+        return {"run_id": str(run.id), "status": run.status}
+
+    if name == "SessionEnd":
+        runs = run_lifecycle.close_by_session(db, ev.session_id, status="completed")
+        # Capture the transcript pointer for nhi.4 backfill.
+        if ev.transcript_path:
+            for run in runs:
+                run.raw_transcript_key = ev.transcript_path
+        db.commit()
+
+        # Auto-trigger full-fidelity backfill from the transcript (nhi.3 -> nhi.4)
+        # BEFORE announcing the run is done, so the canonical (reconciled) timeline
+        # is committed first. Best-effort: a parse/IO failure must never fail the
+        # session-close. Works when the API shares a filesystem with the agent
+        # (local/dev); a hosted setup uploads the transcript body instead of a path.
+        ingested = 0
+        if ev.transcript_text or ev.transcript_path:
+            from .runs import ingest_transcript, IngestTranscriptRequest
+            for run in runs:
+                try:
+                    await ingest_transcript(
+                        str(run.id),
+                        IngestTranscriptRequest(
+                            transcript_text=ev.transcript_text,
+                            transcript_path=ev.transcript_path,
+                        ),
+                        db, current_user,
+                    )
+                    ingested += 1
+                    # Transcript backfill rewrote the canonical timeline — signal
+                    # clients to refetch /events and drop optimistic live rows.
+                    try:
+                        run_stream.publish(
+                            str(run.id),
+                            {"type": "reconciled", "run_id": str(run.id)},
+                        )
+                    except Exception:  # pragma: no cover
+                        logger.debug("reconciled publish skipped for run %s", run.id)
+                except Exception as e:  # pragma: no cover - backfill is non-critical
+                    logger.debug("auto transcript ingest skipped for run %s: %s", run.id, e)
+
+        # Terminal frame LAST — published only after the canonical timeline is
+        # committed — so the client's close-on-run_completed refetch sees the
+        # reconciled (transcript) timeline, never stale optimistic live rows that the
+        # backfill already replaced (nhi.5 staleness-race fix). Best-effort.
+        for run in runs:
+            try:
+                run_stream.publish(
+                    str(run.id),
+                    {"type": "run_completed", "run_id": str(run.id), "status": run.status},
+                )
+            except Exception:  # pragma: no cover - streaming is non-critical
+                logger.debug("run_completed publish skipped for run %s", run.id)
+
+        return {"closed": len(runs), "run_ids": [str(r.id) for r in runs], "ingested": ingested}
+
+    # ── Everything else attaches to the session's run (open if needed) ──
+    run = run_lifecycle.open_run(
+        db, session_id=ev.session_id, agent_user_id=current_user.id,
+        agent_name=ev.agent_name or current_user.username,
+    )
+
+    # Stop / SubagentStop: record the transcript pointer (nhi.4 will ingest it).
+    if name in ("Stop", "SubagentStop"):
+        if ev.transcript_path:
+            run.raw_transcript_key = ev.transcript_path
+        db.commit()
+        return {"run_id": str(run.id), "recorded": "transcript_path"}
+
+    # Skip PreToolUse for the timeline — PostToolUse carries input + result.
+    if name == "PreToolUse":
+        db.commit()
+        return {"run_id": str(run.id), "skipped": "pre_tool_use"}
+
+    seq = _next_seq(db, run.id)
+
+    if ev.tool_name:
+        # Tool-call event: input in payload (queryable), result offloaded to MinIO.
+        blob_key, preview = _offload(run.id, seq, _result_text(ev))
+        payload = ev.tool_input if isinstance(ev.tool_input, dict) else (
+            {"value": ev.tool_input} if ev.tool_input is not None else None
+        )
+        row = AgentTraceEvent(
+            run_id=run.id, seq=seq, type="tool_use", role="tool",
+            tool_name=ev.tool_name, payload=payload, preview=preview,
+            blob_key=blob_key, is_error=_is_error(ev),
+        )
+    elif name == "UserPromptSubmit":
+        blob_key, preview = _offload(run.id, seq, ev.prompt or "")
+        row = AgentTraceEvent(
+            run_id=run.id, seq=seq, type="message", role="user",
+            preview=preview, blob_key=blob_key,
+        )
+    else:
+        # Unknown/auxiliary event — record a lightweight marker so the timeline is complete.
+        row = AgentTraceEvent(
+            run_id=run.id, seq=seq, type="message", role="system",
+            preview=truncate_preview(name),
+        )
+
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    # Push to any live SSE subscribers (nhi.5). Best-effort, post-commit.
+    _publish_live(run.id, row)
+    return {"run_id": str(run.id), "event_id": str(row.id), "seq": seq, "is_error": row.is_error}

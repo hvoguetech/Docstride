@@ -45,6 +45,7 @@ import {
   Loader2,
   FileText,
   Plus,
+  X,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -497,6 +498,18 @@ export default function ReleaseDetailPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  // Linked documents for this release
+  const [linkedDocs, setLinkedDocs] = useState<any[]>([]);
+
+  const refetchDocs = useCallback(() => {
+    apiFetch<any>(`/repos/${owner}/${repo}/releases/${releaseId}/documents`)
+      .then((data) => setLinkedDocs(Array.isArray(data) ? data : data.documents || []))
+      .catch((err) => {
+        console.error('Failed to load linked documents:', err);
+        setLinkedDocs([]);
+      });
+  }, [owner, repo, releaseId]);
+
   const refetch = useCallback(() => {
     setLoading(true);
     setError(null);
@@ -514,6 +527,7 @@ export default function ReleaseDetailPage() {
   }, [owner, repo, releaseId]);
 
   useEffect(() => { refetch(); }, [refetch]);
+  useEffect(() => { refetchDocs(); }, [refetchDocs]);
 
   // Edit dialog state
   const [showEditDialog, setShowEditDialog] = useState(false);
@@ -533,6 +547,11 @@ export default function ReleaseDetailPage() {
   const [editState, setEditState] = useState('');
   const [editTargetDate, setEditTargetDate] = useState('');
   const [saving, setSaving] = useState(false);
+  // Ship action state
+  const [shipping, setShipping] = useState(false);
+  const [shipError, setShipError] = useState<string | null>(null);
+  // Remove-issue action state
+  const [removingIssue, setRemovingIssue] = useState<number | null>(null);
 
   // Use Dolt data when available, fallback to mock data
   const release = doltData?.release
@@ -578,11 +597,22 @@ export default function ReleaseDetailPage() {
         method: 'POST',
       });
       setShowLinkDocDialog(false);
-      refetch();
+      refetchDocs();
     } catch (err) {
       console.error('Failed to link document:', err);
     } finally {
       setLinkingDocId(null);
+    }
+  };
+
+  const handleUnlinkDoc = async (docId: string) => {
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/releases/${releaseId}/documents/${docId}`, {
+        method: 'DELETE',
+      });
+      refetchDocs();
+    } catch (err) {
+      console.error('Failed to unlink document:', err);
     }
   };
 
@@ -623,14 +653,37 @@ export default function ReleaseDetailPage() {
   };
 
   const handleRemoveIssue = async (issueNumber: number) => {
+    setRemovingIssue(issueNumber);
     try {
+      // Unlink the issue from the release by clearing its release_id.
       await apiFetch(`/repos/${owner}/${repo}/issues/${issueNumber}`, {
         method: 'PATCH',
         body: JSON.stringify({ release_id: null }),
       });
+      // Refetch the release's issues so the list reflects the removal.
       refetch();
     } catch (err) {
       console.error('Failed to remove issue from release:', err);
+    } finally {
+      setRemovingIssue(null);
+    }
+  };
+
+  const handleShip = async () => {
+    setShipping(true);
+    setShipError(null);
+    try {
+      const updated = await apiFetch<any>(`/repos/${owner}/${repo}/releases/${releaseId}/ship`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      // Reflect the returned (released) state.
+      setDoltData((prev: any) => prev ? { ...prev, release: { ...prev.release, ...updated } } : prev);
+      refetch();
+    } catch (err: any) {
+      setShipError(err.message || 'Failed to ship release');
+    } finally {
+      setShipping(false);
     }
   };
 
@@ -756,6 +809,15 @@ export default function ReleaseDetailPage() {
         </div>
       )}
 
+      {/* Ship error banner */}
+      {shipError && (
+        <div className="container mx-auto px-4">
+          <div className="rounded-md bg-red-50 p-4">
+            <p className="text-sm text-red-700">Failed to ship release: {shipError}</p>
+          </div>
+        </div>
+      )}
+
       <div className="container mx-auto px-4 py-6 space-y-6">
         {/* Header */}
         <div className="flex items-start justify-between">
@@ -839,8 +901,12 @@ export default function ReleaseDetailPage() {
                 Edit Release
             </Button>
             {release.state === 'in_progress' && (
-              <Button>
-                <Rocket className="h-4 w-4 mr-2" />
+              <Button onClick={handleShip} disabled={shipping}>
+                {shipping ? (
+                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                ) : (
+                  <Rocket className="h-4 w-4 mr-2" />
+                )}
                 Ship Release
               </Button>
             )}
@@ -909,7 +975,7 @@ export default function ReleaseDetailPage() {
                   {openIssues.map((issue: any) => (
                     <div
                       key={issue.id}
-                      className="flex items-center justify-between p-3 rounded-lg hover:bg-muted/50 transition-colors"
+                      className="group flex items-center justify-between p-3 rounded-lg hover:bg-muted/50 transition-colors"
                     >
                       <div className="flex items-center space-x-3 min-w-0">
                         <Circle className="h-4 w-4 text-green-500 flex-shrink-0" />
@@ -949,6 +1015,20 @@ export default function ReleaseDetailPage() {
                             </AvatarFallback>
                           </Avatar>
                         )}
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-6 w-6 p-0 text-muted-foreground hover:text-destructive opacity-0 group-hover:opacity-100"
+                          title="Remove from release"
+                          disabled={removingIssue === issue.number}
+                          onClick={() => handleRemoveIssue(issue.number)}
+                        >
+                          {removingIssue === issue.number ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <X className="h-3.5 w-3.5" />
+                          )}
+                        </Button>
                       </div>
                     </div>
                   ))}
@@ -1056,19 +1136,32 @@ export default function ReleaseDetailPage() {
                 </div>
               </CardHeader>
               <CardContent className="space-y-2">
-                {[
-                  { id: 'd1', title: 'Release Notes — ' + release.name, type: 'release-notes', updatedAt: release.createdAt },
-                  { id: 'd2', title: 'Migration Guide', type: 'guide', updatedAt: release.createdAt },
-                  { id: 'd3', title: 'API Changelog', type: 'changelog', updatedAt: release.createdAt },
-                ].map((doc) => (
-                  <a
+                {linkedDocs.length === 0 && (
+                  <p className="text-sm text-muted-foreground py-2">
+                    No documents linked to this release yet.
+                  </p>
+                )}
+                {linkedDocs.map((doc: any) => (
+                  <div
                     key={doc.id}
-                    href={`/${owner}/${repo}/docs/${doc.id}`}
-                    className="flex items-center gap-2 p-2 rounded-md hover:bg-muted/50 transition-colors text-sm"
+                    className="flex items-center gap-2 p-2 rounded-md hover:bg-muted/50 transition-colors text-sm group"
                   >
-                    <FileText className="h-4 w-4 text-muted-foreground flex-shrink-0" />
-                    <span className="truncate">{doc.title}</span>
-                  </a>
+                    <Link
+                      href={`/${owner}/${repo}/docs/${doc.id}`}
+                      className="flex items-center gap-2 min-w-0 flex-1"
+                    >
+                      <FileText className="h-4 w-4 text-muted-foreground flex-shrink-0" />
+                      <span className="truncate">{doc.title}</span>
+                    </Link>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 px-2 text-xs text-muted-foreground opacity-0 group-hover:opacity-100 flex-shrink-0"
+                      onClick={() => handleUnlinkDoc(doc.id)}
+                    >
+                      Unlink
+                    </Button>
+                  </div>
                 ))}
                 <Button variant="outline" size="sm" className="w-full mt-2" onClick={openLinkDocDialog}>
                   <Plus className="h-3 w-3 mr-1" />

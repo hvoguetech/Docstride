@@ -106,6 +106,11 @@ from .api.members import router as members_router
 from .api.beads_api import router as beads_router
 from .api.reviews import router as reviews_router
 from .api.context import router as context_router
+from .api.runs import router as runs_router
+from .api.run_analysis import router as run_analysis_router
+from .api.telemetry import router as telemetry_router
+from .api.rework import router as rework_router
+from .api.fleet import router as fleet_router
 
 # API routes
 app.include_router(auth_router, prefix=f"{settings.API_V1_STR}/auth", tags=["auth"])
@@ -130,3 +135,11 @@ app.include_router(gates_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/
 app.include_router(agent_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/agent", tags=["agent"])
 app.include_router(beads_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/beads", tags=["beads"])
 app.include_router(context_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/context", tags=["context"])
+app.include_router(rework_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/rework", tags=["rework"])
+# run_analysis is a SECOND router on the /runs prefix (nhi.10 deep-debugging). It is
+# registered BEFORE runs_router so its static path GET /runs/diff matches ahead of
+# runs_router's GET /runs/{run_id} (which would otherwise capture "diff" as a run id).
+app.include_router(run_analysis_router, prefix=f"{settings.API_V1_STR}/runs", tags=["runs"])
+app.include_router(runs_router, prefix=f"{settings.API_V1_STR}/runs", tags=["runs"])
+app.include_router(telemetry_router, prefix=f"{settings.API_V1_STR}/telemetry", tags=["telemetry"])
+app.include_router(fleet_router, prefix=f"{settings.API_V1_STR}/fleet", tags=["fleet"])

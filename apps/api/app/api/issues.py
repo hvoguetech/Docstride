@@ -14,6 +14,9 @@ from ..models.repository import Repository
 from ..models.issue import Issue, Label, Milestone, Comment
 from ..models.group import Group
 from ..models.release import Release
+from ..models.document import Document
+from ..models.reference import issue_document_table
+from ..schemas.document import DocumentResponse
 from ..services.event_bus import event_bus
 from ..services.automation_engine import engine
 from ..services.notifications import notify_assignment
@@ -42,6 +45,7 @@ event_bus.on("issue_state_changed", engine.process_event)
 event_bus.on("issue_labeled", engine.process_event)
 event_bus.on("issue_assigned", engine.process_event)
 event_bus.on("comment_added", engine.process_event)
+event_bus.on("milestone_closed", engine.process_event)
 
 # Register notification handlers for Slack integration
 event_bus.on("issue_assigned", notify_assignment)
@@ -239,6 +243,25 @@ async def create_issue(
         },
     })
 
+    # Emit issue_labeled event if the new issue was created with labels
+    if issue.labels:
+        await event_bus.emit("issue_labeled", {
+            "issue": {
+                "id": str(issue.id),
+                "title": issue.title,
+                "number": issue.number,
+            },
+            "labels": [{"id": str(l.id), "name": l.name} for l in issue.labels],
+            "actor": {
+                "id": str(current_user.id),
+                "username": current_user.username,
+            },
+            "repository": {
+                "id": str(repository.id),
+                "name": repository.name,
+            },
+        })
+
     return IssueResponse.from_orm(issue)
 
 
@@ -374,10 +397,31 @@ async def update_milestone(owner: str, repo: str, milestone_id: str, data: Miles
                            db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """Update a milestone (title/description/state/due_date)."""
     m = _get_milestone_or_404(owner, repo, milestone_id, db, current_user)
+    old_state = str(m.state.value) if hasattr(m.state, "value") else str(m.state)
     for field, value in data.dict(exclude_unset=True).items():
         setattr(m, field, value)
     db.commit()
     db.refresh(m)
+
+    # Emit milestone_closed when the milestone transitions to closed/completed
+    new_state = str(m.state.value) if hasattr(m.state, "value") else str(m.state)
+    if new_state in ("closed", "completed") and old_state not in ("closed", "completed"):
+        await event_bus.emit("milestone_closed", {
+            "milestone": {
+                "id": str(m.id),
+                "title": m.title,
+                "state": new_state,
+            },
+            "actor": {
+                "id": str(current_user.id),
+                "username": current_user.username,
+            },
+            "repository": {
+                "id": str(m.repository_id) if m.repository_id else None,
+                "name": repo,
+            },
+        })
+
     return MilestoneResponse.from_orm(m)
 
 
@@ -506,46 +550,38 @@ async def update_issue(
                 detail="Agents must hold the issue lock to close it. Claim/lock the issue first.",
             )
 
-    # Check transition gates when state is being changed
+    # Apply non-state field changes to the issue object first. The state change is
+    # deferred until after the gate check so that gates which inspect associations
+    # (e.g. has_assignee) see the updated data — but is still gated correctly.
+    new_state_str = None
+    state_change_requested = False
     if 'state' in update_dict:
         new_state = update_dict['state']
         new_state_str = str(new_state.value) if hasattr(new_state, 'value') else str(new_state)
-        if new_state_str != old_state:
-            from ..services.gate_checker import gate_checker
-            result = gate_checker.check_transition(issue, new_state_str, db)
-            if not result["allowed"]:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail={
-                        "message": "Transition blocked by gate rules",
-                        "blockers": result["blockers"],
-                    }
-                )
+        state_change_requested = new_state_str != old_state
 
     for field, value in update_dict.items():
+        if field == 'state':
+            continue  # defer state change until after the gate check
         setattr(issue, field, value)
 
-    # Update labels if provided
+    # Update labels if provided (apply before gate check so gates see new labels)
+    labels_added = []
     if label_ids is not None:
+        existing_label_ids = {str(l.id) for l in issue.labels}
         labels = db.query(Label).filter(
             Label.id.in_(label_ids),
             Label.repository_id == repository.id
         ).all()
+        labels_added = [l for l in labels if str(l.id) not in existing_label_ids]
         issue.labels = labels
 
-    # Update assignees if provided
+    # Update assignees if provided (apply before gate check so gates see new assignees)
+    assignees_to_notify = []
     if assignee_ids is not None:
         assignees = db.query(User).filter(User.id.in_(assignee_ids)).all()
         issue.assignees = assignees
-
-        # Emit issue_assigned event for each assignee (for Slack notifications)
-        for assignee in assignees:
-            await event_bus.emit("issue_assigned", {
-                "issue": {"id": str(issue.id), "title": issue.title, "number": issue.number},
-                "assignee": {"id": str(assignee.id), "username": assignee.username},
-                "actor": {"id": str(current_user.id), "username": current_user.username},
-                "repository": {"id": str(repository.id), "name": repository.name},
-            })
+        assignees_to_notify = assignees
 
     # Update groups if provided
     if group_ids is not None:
@@ -555,6 +591,29 @@ async def update_issue(
         ).all()
         issue.groups = groups
 
+    # Flush so the gate checker (which queries the session) sees the updated
+    # associations without committing them yet.
+    db.flush()
+
+    # Check transition gates when state is being changed. Associations are already
+    # applied above, so a has_assignee/has_label-type gate sees fresh data. If the
+    # gate blocks, roll the whole PATCH back so nothing (including associations) is
+    # persisted and the state is unchanged.
+    if state_change_requested:
+        from ..services.gate_checker import gate_checker
+        result = gate_checker.check_transition(issue, new_state_str, db)
+        if not result["allowed"]:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "message": "Transition blocked by gate rules",
+                    "blockers": result["blockers"],
+                }
+            )
+        # Gate passed — apply the state change.
+        issue.state = update_dict['state']
+
     # Release the lock when the holder closes the issue.
     if closing and issue.is_locked and issue.locked_by_id == current_user.id:
         issue.is_locked = False
@@ -562,8 +621,39 @@ async def update_issue(
         issue.locked_at = None
         issue.lock_reason = None
 
+    # Readiness lifecycle (F16): a successful close of a spec-linked issue advances
+    # each linked spec to 'done'. The gate above already verified all ACs are met
+    # with evidence, so 'done' (complete; ACs met) is the correct terminal state.
+    # Validated against SPEC_READINESS_TRANSITIONS inside the helper.
+    if state_change_requested:
+        from ..services.gate_checker import gate_checker as _gate_checker
+        if new_state_str in _gate_checker.CLOSE_STATES:
+            _gate_checker.advance_specs_to_done(issue, db)
+
     db.commit()
     db.refresh(issue)
+
+    # Emit issue_assigned event for each assignee (for Slack notifications)
+    for assignee in assignees_to_notify:
+        await event_bus.emit("issue_assigned", {
+            "issue": {"id": str(issue.id), "title": issue.title, "number": issue.number},
+            "assignee": {"id": str(assignee.id), "username": assignee.username},
+            "actor": {"id": str(current_user.id), "username": current_user.username},
+            "repository": {"id": str(repository.id), "name": repository.name},
+        })
+
+    # Emit issue_labeled event when labels were added (for automation triggers)
+    if labels_added:
+        await event_bus.emit("issue_labeled", {
+            "issue": {
+                "id": str(issue.id),
+                "title": issue.title,
+                "number": issue.number,
+            },
+            "labels": [{"id": str(l.id), "name": l.name} for l in labels_added],
+            "actor": {"id": str(current_user.id), "username": current_user.username},
+            "repository": {"id": str(repository.id), "name": repository.name},
+        })
 
     # Emit automation events for state changes
     new_state = str(issue.state.value) if issue.state else None
@@ -737,4 +827,108 @@ async def create_comment(
     db.commit()
     db.refresh(comment)
 
+    # Emit comment_added event for automation triggers
+    await event_bus.emit("comment_added", {
+        "issue": {
+            "id": str(issue.id),
+            "title": issue.title,
+            "number": issue.number,
+        },
+        "comment": {
+            "id": str(comment.id),
+            "body": comment.body,
+        },
+        "actor": {
+            "id": str(current_user.id),
+            "username": current_user.username,
+        },
+        "repository": {
+            "id": str(repository.id),
+            "name": repository.name,
+        },
+    })
+
     return CommentResponse.from_orm(comment)
+
+
+# ── Issue-Document links ────────────────────────────────────────────────────
+
+
+@router.post("/{number}/documents/{document_id}", response_model=DocumentResponse)
+async def link_document_to_issue(
+    owner: str,
+    repo: str,
+    number: int,
+    document_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Link a document to an issue (idempotent — re-linking returns 200, not an error)."""
+    # _get_issue_or_404 -> get_repository_or_404 already enforces ensure_repo_access.
+    repository, issue = _get_issue_or_404(owner, repo, number, db, current_user)
+
+    document = db.query(Document).filter(Document.id == document_id).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+    existing = db.execute(
+        issue_document_table.select().where(
+            and_(
+                issue_document_table.c.issue_id == issue.id,
+                issue_document_table.c.document_id == document.id,
+            )
+        )
+    ).first()
+    if not existing:
+        db.execute(
+            issue_document_table.insert().values(
+                issue_id=issue.id,
+                document_id=document.id,
+            )
+        )
+        db.commit()
+
+    return DocumentResponse.model_validate(document)
+
+
+@router.get("/{number}/documents", response_model=List[DocumentResponse])
+async def list_issue_documents(
+    owner: str,
+    repo: str,
+    number: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List documents linked to an issue."""
+    repository, issue = _get_issue_or_404(owner, repo, number, db, current_user)
+    docs = (
+        db.query(Document)
+        .join(issue_document_table)
+        .filter(issue_document_table.c.issue_id == issue.id)
+        .all()
+    )
+    return [DocumentResponse.model_validate(d) for d in docs]
+
+
+@router.delete("/{number}/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def unlink_document_from_issue(
+    owner: str,
+    repo: str,
+    number: int,
+    document_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Unlink a document from an issue."""
+    # _get_issue_or_404 -> get_repository_or_404 already enforces ensure_repo_access.
+    repository, issue = _get_issue_or_404(owner, repo, number, db, current_user)
+
+    db.execute(
+        issue_document_table.delete().where(
+            and_(
+                issue_document_table.c.issue_id == issue.id,
+                issue_document_table.c.document_id == document_id,
+            )
+        )
+    )
+    db.commit()

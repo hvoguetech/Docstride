@@ -1,0 +1,849 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>AI-Enabled Git Project Management — Architecture &amp; Features</title>
+<style>
+  :root {
+    --ink: #1a2233;
+    --muted: #5b6478;
+    --accent: #4f46e5;
+    --accent-2: #0ea5e9;
+    --accent-3: #10b981;
+    --line: #e3e7ef;
+    --bg-soft: #f7f8fc;
+    --code-bg: #f4f5fa;
+    --warn: #d97706;
+  }
+
+  @page {
+    size: A4;
+    margin: 18mm 16mm 20mm 16mm;
+  }
+  @page :first { margin: 0; }
+
+  * { box-sizing: border-box; }
+
+  html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+
+  body {
+    font-family: -apple-system, "Helvetica Neue", "Segoe UI", Roboto, Arial, sans-serif;
+    color: var(--ink);
+    font-size: 10.5pt;
+    line-height: 1.55;
+    margin: 0;
+  }
+
+  h1, h2, h3, h4 { line-height: 1.25; font-weight: 700; }
+  h2 {
+    font-size: 18pt;
+    color: var(--accent);
+    margin: 0 0 6px;
+    padding-bottom: 6px;
+    border-bottom: 2px solid var(--accent);
+  }
+  h3 { font-size: 13pt; color: var(--ink); margin: 22px 0 8px; }
+  h4 { font-size: 11pt; color: var(--muted); margin: 16px 0 6px; text-transform: uppercase; letter-spacing: .04em; }
+  p { margin: 8px 0; }
+  ul, ol { margin: 8px 0; padding-left: 20px; }
+  li { margin: 3px 0; }
+  strong { color: var(--ink); }
+  code {
+    font-family: "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+    background: var(--code-bg);
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-size: 9pt;
+    color: #b3306b;
+  }
+
+  /* ---------- Cover ---------- */
+  .cover {
+    height: 297mm;
+    width: 210mm;
+    background: linear-gradient(150deg, #1e1b4b 0%, #312e81 38%, #4f46e5 78%, #0ea5e9 100%);
+    color: #fff;
+    padding: 48mm 24mm;
+    position: relative;
+    page-break-after: always;
+    display: flex;
+    flex-direction: column;
+  }
+  .cover .kicker {
+    text-transform: uppercase;
+    letter-spacing: .32em;
+    font-size: 10pt;
+    opacity: .82;
+    margin-bottom: 22px;
+  }
+  .cover h1 {
+    font-size: 40pt;
+    margin: 0;
+    line-height: 1.08;
+    font-weight: 800;
+    letter-spacing: -.5px;
+  }
+  .cover .sub {
+    font-size: 15pt;
+    margin-top: 18px;
+    opacity: .92;
+    font-weight: 400;
+    max-width: 130mm;
+  }
+  .cover .badges { margin-top: 30px; display: flex; flex-wrap: wrap; gap: 8px; max-width: 150mm; }
+  .cover .badge {
+    background: rgba(255,255,255,.14);
+    border: 1px solid rgba(255,255,255,.28);
+    padding: 5px 12px;
+    border-radius: 20px;
+    font-size: 8.5pt;
+    backdrop-filter: blur(4px);
+  }
+  .cover .footer {
+    margin-top: auto;
+    font-size: 9.5pt;
+    opacity: .85;
+    border-top: 1px solid rgba(255,255,255,.25);
+    padding-top: 14px;
+  }
+  .cover .glow {
+    position: absolute; right: -60mm; top: -40mm;
+    width: 160mm; height: 160mm;
+    background: radial-gradient(circle, rgba(14,165,233,.5), transparent 62%);
+    border-radius: 50%;
+  }
+
+  /* ---------- Layout helpers ---------- */
+  section { page-break-before: always; padding-top: 4px; }
+  section.cover-section { page-break-before: avoid; }
+
+  .lead {
+    font-size: 11pt;
+    color: var(--muted);
+    margin: 10px 0 18px;
+  }
+
+  .card {
+    background: var(--bg-soft);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 14px 16px;
+    margin: 12px 0;
+  }
+  .card.accent { border-left: 4px solid var(--accent); }
+  .card.cyan { border-left: 4px solid var(--accent-2); }
+  .card.green { border-left: 4px solid var(--accent-3); }
+  .card.warn { border-left: 4px solid var(--warn); background: #fffbeb; }
+  .card h4 { margin-top: 0; color: var(--ink); }
+
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 12px 0;
+    font-size: 9pt;
+  }
+  th, td {
+    text-align: left;
+    padding: 7px 9px;
+    border-bottom: 1px solid var(--line);
+    vertical-align: top;
+  }
+  th {
+    background: var(--accent);
+    color: #fff;
+    font-weight: 600;
+    font-size: 8.5pt;
+    text-transform: uppercase;
+    letter-spacing: .03em;
+  }
+  tr:nth-child(even) td { background: var(--bg-soft); }
+
+  .pill {
+    display: inline-block;
+    padding: 2px 9px;
+    border-radius: 12px;
+    font-size: 8pt;
+    font-weight: 600;
+  }
+  .pill.b { background: #e0e7ff; color: #3730a3; }
+  .pill.c { background: #cffafe; color: #0e7490; }
+  .pill.g { background: #d1fae5; color: #065f46; }
+  .pill.o { background: #fef3c7; color: #92400e; }
+
+  /* ---------- Diagrams ---------- */
+  .diagram {
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 16px;
+    margin: 14px 0;
+  }
+  .node {
+    border-radius: 8px;
+    padding: 9px 12px;
+    font-size: 8.6pt;
+    font-weight: 600;
+    text-align: center;
+    color: #fff;
+  }
+  .n-fe { background: linear-gradient(135deg,#6366f1,#4f46e5); }
+  .n-be { background: linear-gradient(135deg,#0ea5e9,#0284c7); }
+  .n-db { background: linear-gradient(135deg,#10b981,#059669); }
+  .n-store { background: linear-gradient(135deg,#f59e0b,#d97706); }
+  .n-ext { background: linear-gradient(135deg,#64748b,#475569); }
+  .layer-label { font-size: 8pt; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 10px 0 4px; font-weight: 700; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .row > * { flex: 1; min-width: 0; }
+  .arrow { text-align: center; color: var(--muted); font-size: 14pt; line-height: 1; margin: 4px 0; }
+  .sub-node {
+    background: var(--bg-soft);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 6px 8px;
+    font-size: 8pt;
+    text-align: center;
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  .toc-list { list-style: none; padding: 0; }
+  .toc-list li {
+    display: flex;
+    justify-content: space-between;
+    border-bottom: 1px dotted var(--line);
+    padding: 7px 0;
+    font-size: 10.5pt;
+  }
+  .toc-list .num { color: var(--accent); font-weight: 700; width: 28px; }
+  .toc-list .t { flex: 1; }
+  .toc-list .pg { color: var(--muted); }
+
+  .kv { display: grid; grid-template-columns: 150px 1fr; gap: 4px 12px; font-size: 9.5pt; }
+  .kv .k { color: var(--muted); font-weight: 600; }
+
+  pre {
+    background: #0f172a;
+    color: #e2e8f0;
+    padding: 12px 14px;
+    border-radius: 8px;
+    font-size: 8.2pt;
+    overflow-x: auto;
+    font-family: "SF Mono", Menlo, Consolas, monospace;
+    line-height: 1.5;
+  }
+  pre code { background: none; color: inherit; padding: 0; font-size: inherit; }
+
+  .small { font-size: 8.5pt; color: var(--muted); }
+  .tag-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+
+  .phase {
+    display: flex;
+    gap: 12px;
+    margin: 10px 0;
+    align-items: flex-start;
+  }
+  .phase .badge-num {
+    flex: 0 0 auto;
+    width: 30px; height: 30px;
+    border-radius: 50%;
+    background: var(--accent);
+    color: #fff;
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 700;
+    font-size: 10pt;
+  }
+  .phase .body { flex: 1; }
+  .phase .body b { color: var(--ink); }
+</style>
+</head>
+<body>
+
+<!-- ============ COVER ============ -->
+<section class="cover cover-section">
+  <div class="glow"></div>
+  <div class="kicker">Technical Architecture Dossier</div>
+  <h1>AI-Enabled Git<br>Project Management</h1>
+  <div class="sub">Agentic software development breaks on context — stale docs, hallucinated "facts," blown token budgets, and work marked done that never was. This is a GitHub-style issues &amp; projects platform that fixes it with a governed context supply chain for autonomous coding agents.</div>
+  <div class="badges">
+    <span class="badge">FastAPI · Python 3.12</span>
+    <span class="badge">Next.js 15 · React 18</span>
+    <span class="badge">PostgreSQL + ltree</span>
+    <span class="badge">Beads / Dolt</span>
+    <span class="badge">Casbin RBAC</span>
+    <span class="badge">Agent Context Supply Chain</span>
+    <span class="badge">Railway Deploy</span>
+  </div>
+  <div class="footer">
+    Features &amp; Architecture Reference &nbsp;·&nbsp; Generated 2026-06-14 &nbsp;·&nbsp; Branch <code style="color:#fff;background:rgba(255,255,255,.18)">context-supply-chain-and-ui-fixes</code>
+  </div>
+</section>
+
+<!-- ============ TOC ============ -->
+<section>
+  <h2>Contents</h2>
+  <ul class="toc-list">
+    <li><span class="num">1</span><span class="t">Executive Summary</span><span class="pg">03</span></li>
+    <li><span class="num">2</span><span class="t">The Problem: Why Agentic SDLC Breaks</span><span class="pg">04</span></li>
+    <li><span class="num">3</span><span class="t">Technology Stack</span><span class="pg">06</span></li>
+    <li><span class="num">4</span><span class="t">System Architecture</span><span class="pg">07</span></li>
+    <li><span class="num">5</span><span class="t">Backend Service Topology</span><span class="pg">08</span></li>
+    <li><span class="num">6</span><span class="t">Data Model</span><span class="pg">09</span></li>
+    <li><span class="num">7</span><span class="t">Core Features</span><span class="pg">11</span></li>
+    <li><span class="num">8</span><span class="t">Agent Context Supply Chain</span><span class="pg">13</span></li>
+    <li><span class="num">9</span><span class="t">Beads ↔ Postgres Bridge</span><span class="pg">14</span></li>
+    <li><span class="num">10</span><span class="t">Spec-Driven Development &amp; Governance</span><span class="pg">15</span></li>
+    <li><span class="num">11</span><span class="t">Security &amp; Access Control</span><span class="pg">16</span></li>
+    <li><span class="num">12</span><span class="t">Deployment &amp; Operations</span><span class="pg">17</span></li>
+  </ul>
+</section>
+
+<!-- ============ 1. EXEC SUMMARY ============ -->
+<section>
+  <h2>1 · Executive Summary</h2>
+  <p class="lead">A project-management platform that treats AI coding agents as first-class collaborators alongside human developers.</p>
+
+  <p>The system reimagines GitHub Issues &amp; Projects for a world where autonomous agents do real implementation work. On top of the familiar primitives — issues, labels, milestones, Kanban boards, releases — it adds three differentiating capabilities:</p>
+
+  <div class="grid3">
+    <div class="card accent">
+      <h4>📚 Document Supply Chain</h4>
+      <p class="small">Rich-text docs with immutable revision history, retrieval-ready chunking, and provenance metadata so agents can pull <em>trustworthy</em> context within a token budget.</p>
+    </div>
+    <div class="card cyan">
+      <h4>🔗 Beads / Dolt Bridge</h4>
+      <p class="small">A distributed, git-native issue tracker (Dolt) mirrored one-way into Postgres, auto-generating boards and epic hierarchies.</p>
+    </div>
+    <div class="card green">
+      <h4>📐 Spec-Driven Dev</h4>
+      <p class="small">Specs decompose into sections and verifiable acceptance criteria, guarded by transition gates and event-driven automations.</p>
+    </div>
+  </div>
+
+  <h3>What problem does it solve?</h3>
+  <p>When agents implement work, the bottleneck shifts from <em>writing code</em> to <em>feeding the right context</em>. Stale docs, unverified claims, and unbounded transcripts poison agent reasoning. This platform makes context a managed, governed asset: every document is typed, dated, attributed, and ranked, so the right knowledge surfaces at the right time and bad context decays out.</p>
+
+  <div class="card">
+    <div class="kv">
+      <div class="k">Architecture</div><div>Monorepo (pnpm workspaces) — FastAPI API + Next.js web + shared packages</div>
+      <div class="k">Primary store</div><div>PostgreSQL 16 with the <code>ltree</code> extension for hierarchical queries</div>
+      <div class="k">Issue tracking</div><div>Beads (bd) on an embedded Dolt database, synced via <code>refs/dolt/data</code></div>
+      <div class="k">Agent surface</div><div>Single-call context API, issue locking, spec editing, MVCC spec transactions</div>
+      <div class="k">Deployment</div><div>Docker Compose (dev) · Railway (prod) with a mounted Beads volume</div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 2. THE PROBLEM ============ -->
+<section>
+  <h2>2 · The Problem: Why Agentic SDLC Breaks</h2>
+  <p class="lead">Point an agent at a repo and a pile of markdown, and it fails — predictably. The bottleneck in agent-driven development is no longer writing code; it is governing context.</p>
+
+  <p>Autonomous agents are fast but contextually fragile. They carry no memory across sessions, have no instinct for which document is authoritative, and cannot tell a verified architectural rule from a half-finished note another agent scribbled an hour ago. The naive toolchain — git, plus unstructured docs, plus a chat window — actively works against them. These failures are not edge cases; they are the <em>default</em>.</p>
+
+  <h3>The nine failure modes</h3>
+  <div class="grid2">
+    <div class="card warn"><h4>🥀 Context rot</h4><p class="small">Docs drift out of date; agents confidently act on stale architecture and conventions. Nothing marks a document as superseded, so wrong-but-fluent text keeps getting served.</p></div>
+    <div class="card warn"><h4>🌀 Hallucination feedback loop</h4><p class="small">Agent output is written back as if it were ground truth. Unverified claims become the next agent's "facts," and error compounds with every hop.</p></div>
+    <div class="card warn"><h4>💸 Context-window overflow</h4><p class="small">Dumping every doc into the prompt blows the token budget and truncates the parts that actually mattered. Cost scales up; signal drops.</p></div>
+    <div class="card warn"><h4>🕵 No provenance</h4><p class="small">When a claim turns out wrong, there is no lineage — who wrote it, derived from what, in which session, and whether a human ever checked it.</p></div>
+    <div class="card warn"><h4>🧠 Amnesia across sessions</h4><p class="small">Each session re-derives what was already known. Hard-won decisions and current task state evaporate at the context boundary.</p></div>
+    <div class="card warn"><h4>💥 Concurrent collisions</h4><p class="small">Two agents edit the same spec; one silently overwrites the other. No snapshots, no locks, no conflict detection — just lost work.</p></div>
+    <div class="card warn"><h4>🚧 Premature "done"</h4><p class="small">Agents close work that never met its acceptance criteria. "Done" is a vibe, not an enforced, evidence-backed gate.</p></div>
+    <div class="card warn"><h4>🗂 Tracker fragmentation</h4><p class="small">Work scatters across git, a tracker, and chat logs. With no single read surface, there is no single source of truth to reason over.</p></div>
+    <div class="card warn"><h4>👁 Fleet opacity</h4><p class="small">Run more than one agent and visibility collapses: which agent is on which issue, who is stuck holding a lock, who produced this change? Coordination becomes blind, and two agents grab the same work.</p></div>
+  </div>
+
+  <h3>How this platform answers each</h3>
+  <p class="small">Every failure mode above maps to a concrete mechanism in the system — detailed in later sections, summarized here.</p>
+  <table>
+    <thead><tr><th style="width:24%">Failure mode</th><th style="width:30%">What it costs</th><th>The platform's mechanism</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Context rot</strong></td><td>Agents act on outdated truth</td><td><code>context_status</code> (active / superseded / deprecated) + <code>expires_at</code> TTL on working_state docs</td></tr>
+      <tr><td><strong>Hallucination loop</strong></td><td>Errors compound silently</td><td><code>authored_by_type</code>, <code>verified_by_human</code>, <code>confidence</code>; retrieval ranks verified &gt; human &gt; agent</td></tr>
+      <tr><td><strong>Window overflow</strong></td><td>Cost up, signal lost</td><td>Budgeted ranked retrieval — tiktoken accounting + greedy value-per-token packing</td></tr>
+      <tr><td><strong>No provenance</strong></td><td>Un-auditable failures</td><td><code>source_session_id</code>, <code>derived_from</code> lineage, per-run provenance (Phase 2)</td></tr>
+      <tr><td><strong>Session amnesia</strong></td><td>Re-deriving known facts</td><td>Durable <code>durable_knowledge</code> docs + persistent Beads memories</td></tr>
+      <tr><td><strong>Concurrent collisions</strong></td><td>Lost or conflicting work</td><td>Spec-transaction MVCC — read snapshots + section locks (4h TTL) + conflict resolution</td></tr>
+      <tr><td><strong>Premature done</strong></td><td>Broken work marked complete</td><td>Acceptance criteria with evidence + transition gates (<code>all_docs_approved</code>, <code>has_linked_pr</code>)</td></tr>
+      <tr><td><strong>Tracker fragmentation</strong></td><td>No source of truth</td><td>Beads↔Postgres bridge — one mirrored read surface; <code>transcript</code> noise excluded from retrieval</td></tr>
+      <tr><td><strong>Fleet opacity</strong></td><td>Blind coordination, duplicated work</td><td>Issue locking (<code>locked_by</code>, <code>lock_reason</code>, <code>locked_at</code>) + <code>assigned_agent</code> on spec sections + <code>source_session_id</code> attribution + spec-transaction lock ownership</td></tr>
+    </tbody>
+  </table>
+
+  <div class="card accent">
+    <h4>The thesis</h4>
+    <p class="small" style="margin-bottom:0;">Treat context as a <strong>governed supply chain</strong> — typed, dated, attributed, verified, and budget-bounded — and the agent's failure modes turn into managed system properties instead of recurring outages. The rest of this document is how that supply chain is built.</p>
+  </div>
+</section>
+
+<!-- ============ 3. TECH STACK ============ -->
+<section>
+  <h2>3 · Technology Stack</h2>
+  <p class="lead">A typed Python backend and a modern React frontend, with two databases serving distinct roles.</p>
+
+  <div class="grid2">
+    <div class="card accent">
+      <h4>Backend — apps/api</h4>
+      <ul class="small">
+        <li><strong>FastAPI 0.104</strong> + Uvicorn (Python 3.12)</li>
+        <li><strong>SQLAlchemy 2.0</strong> ORM + Alembic migrations</li>
+        <li><strong>PostgreSQL 16</strong> with <code>ltree</code> for trees</li>
+        <li><strong>JWT</strong> auth (access + refresh) · bcrypt</li>
+        <li><strong>Casbin</strong> RBAC, workspace-scoped roles</li>
+        <li><strong>slowapi</strong> rate limiting</li>
+        <li><strong>tiktoken</strong> token counting</li>
+        <li><strong>langchain-text-splitters</strong> markdown chunking</li>
+      </ul>
+    </div>
+    <div class="card cyan">
+      <h4>Frontend — apps/web</h4>
+      <ul class="small">
+        <li><strong>Next.js 15</strong> (App Router) + React 18 + TypeScript</li>
+        <li><strong>Tailwind CSS</strong> + shadcn/ui components</li>
+        <li><strong>TanStack Query v5</strong> for server state</li>
+        <li><strong>@dnd-kit</strong> drag-and-drop boards</li>
+        <li><strong>TipTap</strong> (ProseMirror) rich-text editor</li>
+        <li><strong>react-markdown</strong> + remark-gfm + rehype-sanitize</li>
+        <li><strong>frappe-gantt</strong> timelines · Zod validation</li>
+        <li><strong>Lucide</strong> icons</li>
+      </ul>
+    </div>
+    <div class="card green">
+      <h4>Data &amp; Storage</h4>
+      <ul class="small">
+        <li><strong>PostgreSQL</strong> — primary transactional store</li>
+        <li><strong>Dolt</strong> (embedded, MySQL-compatible) — beads &amp; spec MVCC</li>
+        <li><strong>MinIO</strong> (S3-compatible) — file assets; local-disk fallback</li>
+        <li>Presigned URLs · versioned file storage</li>
+      </ul>
+    </div>
+    <div class="card warn">
+      <h4>Infra &amp; DevOps</h4>
+      <ul class="small">
+        <li><strong>Docker</strong> + Docker Compose (dev)</li>
+        <li><strong>Railway.app</strong> (prod) via <code>railway.toml</code></li>
+        <li><strong>pnpm 8</strong> monorepo workspaces</li>
+        <li>pytest (API) · vitest + Playwright (web)</li>
+        <li>OpenAPI / Swagger at <code>/docs</code></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 3. SYSTEM ARCHITECTURE ============ -->
+<section>
+  <h2>4 · System Architecture</h2>
+  <p class="lead">A two-tier application backed by three storage systems, each serving a distinct concern.</p>
+
+  <div class="diagram">
+    <div class="layer-label">Client Tier</div>
+    <div class="row">
+      <div class="node n-fe">Next.js 15 Web App — App Router · TanStack Query · TipTap · :3000</div>
+    </div>
+    <div class="arrow">▲&nbsp;&nbsp;REST / JSON · JWT bearer&nbsp;&nbsp;▼</div>
+
+    <div class="layer-label">Application Tier</div>
+    <div class="row">
+      <div class="node n-be">FastAPI Backend — 20 routers · Casbin RBAC · rate limiting · :4000</div>
+    </div>
+    <div class="row" style="margin-top:8px;">
+      <div class="sub-node">Context Assembly</div>
+      <div class="sub-node">Beads Sync</div>
+      <div class="sub-node">Automation Engine</div>
+      <div class="sub-node">Gate Checker</div>
+      <div class="sub-node">Spec Transactions</div>
+      <div class="sub-node">Event Bus</div>
+    </div>
+    <div class="arrow">▼</div>
+
+    <div class="layer-label">Persistence Tier</div>
+    <div class="row">
+      <div class="node n-db">PostgreSQL 16<br><span class="small" style="color:#d1fae5">issues · docs · projects · RBAC</span></div>
+      <div class="node n-db">Dolt (Beads)<br><span class="small" style="color:#d1fae5">tracker · spec MVCC</span></div>
+      <div class="node n-store">MinIO / Disk<br><span class="small" style="color:#fff7ed">file assets</span></div>
+    </div>
+
+    <div class="arrow">⇅&nbsp;&nbsp;one-way mirror &amp; git refs/dolt/data&nbsp;&nbsp;⇅</div>
+    <div class="row">
+      <div class="node n-ext">GitHub PRs</div>
+      <div class="node n-ext">Slack Webhooks</div>
+      <div class="node n-ext">Agent Webhooks (HMAC)</div>
+      <div class="node n-ext">AI Coding Agents</div>
+    </div>
+  </div>
+
+  <h3>Design principles</h3>
+  <div class="grid2">
+    <div class="card">
+      <h4>Postgres is the read surface</h4>
+      <p class="small">Everything the UI and agents read lives in Postgres. Beads/Dolt is the authoritative tracker but is <em>mirrored</em> into Postgres so a single query path serves boards, milestones, and epics.</p>
+    </div>
+    <div class="card">
+      <h4>Context is a governed asset</h4>
+      <p class="small">Documents carry type, status, provenance, confidence, and TTL. Retrieval is budgeted and ranked so agents never drown in stale or unverified text.</p>
+    </div>
+    <div class="card">
+      <h4>Idempotent integration</h4>
+      <p class="small">Synced entities carry an <code>external_ref</code> (bead ID), making the Dolt→Postgres mirror safely repeatable.</p>
+    </div>
+    <div class="card">
+      <h4>Trees as first-class data</h4>
+      <p class="small">Groups and folders use Postgres <code>ltree</code> paths for fast subtree queries — epics, features, and nested doc folders all share one mechanism.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 4. BACKEND TOPOLOGY ============ -->
+<section>
+  <h2>5 · Backend Service Topology</h2>
+  <p class="lead">Twenty resource routers sit over a layer of focused services. <code>apps/api/app/main.py</code> wires middleware and routes.</p>
+
+  <h3>API Routers</h3>
+  <div class="tag-row">
+    <span class="pill b">auth</span><span class="pill b">repositories</span><span class="pill b">workspaces</span>
+    <span class="pill b">workspace_scoped</span><span class="pill b">issues</span><span class="pill b">groups</span>
+    <span class="pill b">releases</span><span class="pill b">projects</span><span class="pill b">documents</span>
+    <span class="pill b">folders</span><span class="pill b">automations</span><span class="pill b">gates</span>
+    <span class="pill b">linked_prs</span><span class="pill b">document_links</span><span class="pill b">notifications</span>
+    <span class="pill b">reviews</span><span class="pill c">agent</span><span class="pill c">beads_api</span>
+    <span class="pill c">context</span>
+  </div>
+
+  <h3>Service Layer (apps/api/app/services)</h3>
+  <table>
+    <thead><tr><th>Service</th><th>Responsibility</th></tr></thead>
+    <tbody>
+      <tr><td><code>context_assembly.py</code></td><td>Budgeted, ranked retrieval — packs the most valuable chunks within a token budget</td></tr>
+      <tr><td><code>chunking.py</code></td><td>Markdown-aware splitting into retrieval-ready chunks (heading-scoped)</td></tr>
+      <tr><td><code>token_counter.py</code></td><td>tiktoken wrapper for accurate budget accounting</td></tr>
+      <tr><td><code>context_taxonomy.py</code></td><td>Lifecycle rules — TTL, append-only decisions, retrieval filtering</td></tr>
+      <tr><td><code>beads.py</code></td><td>Direct Dolt SQL (<code>dolt_query</code>/<code>dolt_execute</code>); bead→issue mapping</td></tr>
+      <tr><td><code>spec_transactions.py</code></td><td>MVCC-style versioning for multi-agent spec editing in Dolt (snapshots, locks)</td></tr>
+      <tr><td><code>automation_engine.py</code></td><td>Evaluates trigger → conditions → actions rules</td></tr>
+      <tr><td><code>gate_checker.py</code></td><td>Validates transition preconditions before a state change</td></tr>
+      <tr><td><code>event_bus.py</code></td><td>Internal event dispatch driving automations &amp; notifications</td></tr>
+      <tr><td><code>notifications.py</code></td><td>Slack &amp; webhook delivery</td></tr>
+      <tr><td><code>agent_dispatch.py</code></td><td>Routes agent tasks; HMAC-signed external webhooks</td></tr>
+    </tbody>
+  </table>
+
+  <h3>Core &amp; Middleware (apps/api/app/core, /middleware, /rbac)</h3>
+  <div class="grid2">
+    <div class="card">
+      <ul class="small" style="margin:0;">
+        <li><code>middleware/auth.py</code> — JWT verify + API-key fallback</li>
+        <li><code>middleware/rate_limit.py</code> — slowapi limits (60/min anon · 1000/min auth)</li>
+        <li><code>rbac/enforcer.py</code> — Casbin enforcement</li>
+      </ul>
+    </div>
+    <div class="card">
+      <ul class="small" style="margin:0;">
+        <li><code>core/config.py</code> — env-driven settings</li>
+        <li><code>core/security.py</code> — hashing &amp; JWT lifecycle</li>
+        <li><code>core/database.py</code> — connection pool</li>
+        <li><code>core/access.py</code> — repo &amp; workspace permission checks</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 5. DATA MODEL ============ -->
+<section>
+  <h2>6 · Data Model</h2>
+  <p class="lead">~19 domain entities. The spine runs User → Workspace → Repository → Issue, with documents, groups, releases, and projects hanging off the repository.</p>
+
+  <div class="diagram">
+    <div class="row">
+      <div class="node n-ext" style="flex:0 0 120px;">User</div>
+      <div class="arrow" style="flex:0 0 24px;">→</div>
+      <div class="node n-fe" style="flex:0 0 130px;">Workspace</div>
+      <div class="arrow" style="flex:0 0 24px;">→</div>
+      <div class="node n-be" style="flex:0 0 140px;">Repository</div>
+    </div>
+    <div class="arrow">▼</div>
+    <div class="row">
+      <div class="sub-node">Issue<br><span class="small">comments · labels · assignees</span></div>
+      <div class="sub-node">Group (ltree)<br><span class="small">epic / feature tree</span></div>
+      <div class="sub-node">Release<br><span class="small">≤1 per issue</span></div>
+      <div class="sub-node">Milestone<br><span class="small">due dates</span></div>
+    </div>
+    <div class="row" style="margin-top:8px;">
+      <div class="sub-node">Project → Column → Card<br><span class="small">Kanban</span></div>
+      <div class="sub-node">Folder (ltree) → Document<br><span class="small">→ Revision → Chunk</span></div>
+      <div class="sub-node">AutomationRule · TransitionGate<br><span class="small">governance</span></div>
+    </div>
+  </div>
+
+  <h3>Key entities</h3>
+  <table>
+    <thead><tr><th>Entity</th><th>Notable fields</th><th>Role</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Issue</strong></td><td><code>number</code>, <code>state</code>, <code>priority</code>, locking (<code>is_locked</code>, <code>locked_by_id</code>), <code>external_ref</code></td><td>Unit of work; lockable by agents; mirrors beads</td></tr>
+      <tr><td><strong>Group</strong></td><td><code>kind</code> (epic/feature), <code>parent_id</code>, <code>path</code> (ltree)</td><td>Arbitrary nested hierarchy</td></tr>
+      <tr><td><strong>Release</strong></td><td><code>name</code>, <code>state</code>, <code>target_date</code>, <code>released_at</code></td><td>Version tracking; one per issue max</td></tr>
+      <tr><td><strong>Milestone</strong></td><td><code>due_date</code>, <code>release_id</code>, <code>external_ref</code> (epic bead)</td><td>Time-boxed grouping</td></tr>
+      <tr><td><strong>Document</strong></td><td><code>context_type</code>, <code>context_status</code>, <code>supersedes_id</code>, <code>confidence</code>, <code>verified_by_human</code>, <code>expires_at</code></td><td>Governed knowledge unit (supply chain)</td></tr>
+      <tr><td><strong>DocumentRevision</strong></td><td><code>revision_number</code>, <code>content_json/html/text</code></td><td>Immutable history snapshot</td></tr>
+      <tr><td><strong>DocumentChunk</strong></td><td><code>chunk_index</code>, <code>heading</code>, <code>token_count</code></td><td>Retrieval-ready unit for context assembly</td></tr>
+      <tr><td><strong>SpecSection</strong></td><td><code>status</code>, <code>linked_issue_id</code>, <code>assigned_agent</code></td><td>Trackable slice of a spec</td></tr>
+      <tr><td><strong>AcceptanceCriterion</strong></td><td><code>category</code>, <code>status</code>, <code>evidence</code>, <code>verified_by</code></td><td>Verifiable done-ness condition</td></tr>
+      <tr><td><strong>AutomationRule</strong></td><td><code>trigger_event</code>, <code>conditions</code> (JSON), <code>actions</code> (JSON)</td><td>Event-driven automation</td></tr>
+      <tr><td><strong>TransitionGate</strong></td><td><code>from_state</code>, <code>to_state</code>, conditions JSON</td><td>State-change precondition</td></tr>
+    </tbody>
+  </table>
+  <p class="small">Many-to-many junctions: <code>issue_labels</code>, <code>issue_assignees</code>, <code>issue_groups</code>, plus document-reference tables linking docs to issues, projects, releases, milestones, and groups.</p>
+</section>
+
+<!-- ============ 6. CORE FEATURES ============ -->
+<section>
+  <h2>7 · Core Features</h2>
+  <p class="lead">A full project-management surface, each capability designed to be driven by humans <em>or</em> agents.</p>
+
+  <div class="grid2">
+    <div class="card accent">
+      <h4>Issue Management</h4>
+      <p class="small">CRUD + state transitions, priorities (low→critical), multi-label &amp; multi-assignee, threaded comments, milestone/release/group assignment, and agent locking with lock reason &amp; timestamp.</p>
+    </div>
+    <div class="card accent">
+      <h4>Hierarchical Organization</h4>
+      <p class="small">Arbitrarily nested <strong>Groups</strong> (epic→feature→sub-feature) via ltree, flat <strong>Releases</strong>, and time-boxed <strong>Milestones</strong> linked to releases.</p>
+    </div>
+    <div class="card cyan">
+      <h4>Kanban Boards</h4>
+      <p class="small">Multiple projects per repo, drag-and-drop cards (@dnd-kit), customizable columns, cards as issues or notes, plus an auto-synced "Beads" board.</p>
+    </div>
+    <div class="card cyan">
+      <h4>Document Management</h4>
+      <p class="small">TipTap rich-text editing, ltree folder trees, immutable revision history, markdown/HTML export, full-text search, lock/unlock, and a review workflow.</p>
+    </div>
+    <div class="card green">
+      <h4>Automations</h4>
+      <p class="small">Visual rule builder: trigger (issue_created, labeled, card_moved, document_revised…) → JSON conditions (AND/OR) → actions (label, assign, transition, notify), with execution logs.</p>
+    </div>
+    <div class="card green">
+      <h4>Transition Gates</h4>
+      <p class="small">Preconditions before state changes — e.g. cannot close until <code>all_docs_approved</code>, <code>has_linked_pr</code>, or <code>all_comments_resolved</code>.</p>
+    </div>
+    <div class="card">
+      <h4>Reviews</h4>
+      <p class="small">Request review, reviewer banner, section-anchored comments, partial approval, and status tracking (pending / approved / changes_requested).</p>
+    </div>
+    <div class="card">
+      <h4>Notifications &amp; PRs</h4>
+      <p class="small">Per-workspace Slack webhooks, HMAC-signed agent webhooks, and GitHub PR linkage (<code>LinkedPullRequest</code>) tying external PRs to issues.</p>
+    </div>
+    <div class="card cyan">
+      <h4>Agent Activity &amp; Coordination</h4>
+      <p class="small">See the whole fleet at a glance: who claimed what. Issue locks expose <code>locked_by</code> / <code>lock_reason</code> / <code>locked_at</code>; spec sections carry an <code>assigned_agent</code>; documents are attributed by <code>source_session_id</code>; and the auto-synced Beads board surfaces every agent's work in <strong>To&nbsp;Do · In&nbsp;Progress · Blocked · Done</strong> columns. Locks have a 4-hour TTL so a crashed agent never strands work.</p>
+    </div>
+  </div>
+
+  <h3>Frontend surface (apps/web)</h3>
+  <p class="small">Routes under <code>[owner]/[repo]/</code>: issues · docs · groups · releases · projects · labels · milestones · automations · agent panel · Beads board. Plus dashboard, reviews queue, workspace management, and settings.</p>
+</section>
+
+<!-- ============ 7. CONTEXT SUPPLY CHAIN ============ -->
+<section>
+  <h2>8 · Agent Context Supply Chain</h2>
+  <p class="lead">The platform's signature subsystem: turning the document store into a ranked, budgeted, trustworthy context feed for AI agents.</p>
+
+  <h3>Document taxonomy</h3>
+  <table>
+    <thead><tr><th>Type</th><th>Lifecycle</th><th>Examples</th></tr></thead>
+    <tbody>
+      <tr><td><span class="pill g">durable_knowledge</span></td><td>Slow-changing, long-lived</td><td>Architecture, conventions, domain rules</td></tr>
+      <tr><td><span class="pill b">decision</span></td><td>Append-only; superseded, never edited</td><td>"Why we chose X over Y"</td></tr>
+      <tr><td><span class="pill o">working_state</span></td><td>Hot, TTL'd (<code>expires_at</code>)</td><td>Current task progress, open questions</td></tr>
+      <tr><td><span class="pill c">transcript</span></td><td>Excluded from default retrieval</td><td>Raw session exhaust</td></tr>
+    </tbody>
+  </table>
+
+  <h3>Provenance &amp; verification</h3>
+  <p>Every document records who created it and how trustworthy it is — so retrieval can favor verified, human-authored, fresh knowledge over unverified agent output:</p>
+  <div class="tag-row">
+    <span class="pill b">context_status: active / superseded / deprecated</span>
+    <span class="pill b">authored_by_type: human / agent</span>
+    <span class="pill b">source_session_id</span>
+    <span class="pill b">derived_from (lineage JSON)</span>
+    <span class="pill g">verified_by_human · verified_at</span>
+    <span class="pill o">confidence 0.0–1.0</span>
+    <span class="pill o">expires_at (TTL)</span>
+  </div>
+
+  <h3>Budgeted ranked retrieval</h3>
+  <div class="card accent">
+    <p class="small" style="margin-top:0;"><code>POST /api/v1/repos/{owner}/{repo}/context/assemble</code></p>
+    <div class="kv small">
+      <div class="k">Scoring</div><div>relevance (term overlap) × freshness (doc age) × authority (verified &gt; human &gt; agent)</div>
+      <div class="k">Packing</div><div>greedy by value-per-token; truncates one high-value chunk if it overflows the budget</div>
+      <div class="k">Scope</div><div>repo documents + workspace-global documents</div>
+      <div class="k">Returns</div><div>the most valuable chunks that fit the caller's token budget</div>
+    </div>
+  </div>
+
+  <h3>Roadmap</h3>
+  <div class="phase"><div class="badge-num">0</div><div class="body"><b>Taxonomy &amp; provenance</b> — context types, status, supersedes lineage. <span class="pill g">shipped</span></div></div>
+  <div class="phase"><div class="badge-num">1</div><div class="body"><b>Budgeted ranked retrieval</b> — the <code>/context/assemble</code> endpoint with tiktoken + markdown chunking. <span class="pill g">shipped</span></div></div>
+  <div class="phase"><div class="badge-num">2</div><div class="body"><b>Per-run provenance</b> — ground-truth lineage for each assembly. <span class="pill o">in progress</span></div></div>
+  <div class="phase"><div class="badge-num">3</div><div class="body"><b>Embeddings / ANN</b> — semantic relevance instead of term overlap. <span class="pill b">planned</span></div></div>
+</section>
+
+<!-- ============ 8. BEADS BRIDGE ============ -->
+<section>
+  <h2>9 · Beads ↔ Postgres Bridge</h2>
+  <p class="lead">Beads (bd) is a distributed, git-native issue tracker on an embedded Dolt database. The bridge mirrors it one-way into Postgres so the UI and agents read from a single store.</p>
+
+  <div class="diagram">
+    <div class="row">
+      <div class="node n-db" style="flex:1;">Dolt / Beads<br><span class="small" style="color:#d1fae5">authoritative tracker · refs/dolt/data</span></div>
+      <div class="arrow" style="flex:0 0 80px;">one-way →</div>
+      <div class="node n-be" style="flex:1;">PostgreSQL<br><span class="small" style="color:#e0e7ff">issues · milestones · board</span></div>
+    </div>
+  </div>
+
+  <h3>Mapping rules</h3>
+  <table>
+    <thead><tr><th>Bead</th><th>Becomes</th><th>Linkage</th></tr></thead>
+    <tbody>
+      <tr><td><code>type = epic</code></td><td>Milestone</td><td><code>external_ref</code> = epic bead ID</td></tr>
+      <tr><td>task / bug / feature / chore</td><td>Issue</td><td>linked to ancestor epic's Milestone via dotted-ID hierarchy</td></tr>
+    </tbody>
+  </table>
+
+  <div class="grid2">
+    <div class="card cyan">
+      <h4>Auto-generated board</h4>
+      <p class="small">A "Beads" Kanban project is synced with status columns: <strong>To Do · In Progress · Blocked · Done</strong>, mirroring bead status.</p>
+    </div>
+    <div class="card green">
+      <h4>Idempotent sync</h4>
+      <p class="small">Every mirrored entity carries <code>external_ref</code> (the bead ID), so <code>POST /beads/sync-issues</code> is safely repeatable — re-runs update rather than duplicate.</p>
+    </div>
+  </div>
+
+  <h3>Spec transaction engine</h3>
+  <p>For multi-agent spec editing, <code>spec_transactions.py</code> adds MVCC-style versioning in Dolt: agents record the commit they read (<code>spec_snapshot</code>), take section-level locks with a 4-hour TTL, and the engine detects lock expiry, diffs snapshots, and resolves conflicts (last-write-wins or merge).</p>
+
+  <div class="card warn">
+    <h4>⚠ Operational note</h4>
+    <p class="small">The dev Postgres DB has no <code>alembic_version</code> table — schema is managed by SQLAlchemy <code>create_all()</code>, which only creates missing tables and never alters existing ones. Adding a column to an existing model requires a manual <code>ALTER TABLE</code>; otherwise queries 500 at runtime. Track this when evolving the data model.</p>
+  </div>
+</section>
+
+<!-- ============ 9. SPEC-DRIVEN DEV ============ -->
+<section>
+  <h2>10 · Spec-Driven Development &amp; Governance</h2>
+  <p class="lead">Specs aren't static prose — they decompose into trackable sections with verifiable acceptance criteria, enforced by gates and automations.</p>
+
+  <div class="grid2">
+    <div class="card accent">
+      <h4>Spec Sections</h4>
+      <p class="small">A document splits into <code>SpecSection</code>s, each with <code>status</code> (not_started → in_progress → implemented → reviewed), a <code>linked_issue_id</code>, an <code>assigned_agent</code>, and a <code>linked_pr_url</code>.</p>
+    </div>
+    <div class="card green">
+      <h4>Acceptance Criteria</h4>
+      <p class="small">Each section carries verifiable <code>AcceptanceCriterion</code> rows: <code>category</code> (functional / performance / security / UX), <code>status</code> (not_met / met / waived), <code>evidence</code> (PR, test log, CI link), and verifier.</p>
+    </div>
+  </div>
+
+  <h3>The governance loop</h3>
+  <div class="diagram">
+    <div class="row">
+      <div class="sub-node">Spec authored<br><span class="small">sections + criteria</span></div>
+      <div class="arrow" style="flex:0 0 24px;">→</div>
+      <div class="sub-node">Agent claims issue<br><span class="small">lock + snapshot</span></div>
+      <div class="arrow" style="flex:0 0 24px;">→</div>
+      <div class="sub-node">Implement + link PR<br><span class="small">criteria → met</span></div>
+      <div class="arrow" style="flex:0 0 24px;">→</div>
+      <div class="sub-node">Gate check<br><span class="small">all_docs_approved?</span></div>
+      <div class="arrow" style="flex:0 0 24px;">→</div>
+      <div class="sub-node">Close issue<br><span class="small">automation fires</span></div>
+    </div>
+  </div>
+
+  <h3>Automations &amp; gates in concert</h3>
+  <p class="small"><strong>Automations</strong> react to events (an issue is created → auto-label and assign). <strong>Gates</strong> block events (an issue cannot move to <code>closed</code> until its linked docs are approved and comments resolved). Together they encode the team's definition of done as executable policy rather than convention.</p>
+</section>
+
+<!-- ============ 10. SECURITY ============ -->
+<section>
+  <h2>11 · Security &amp; Access Control</h2>
+  <p class="lead">JWT authentication, Casbin RBAC scoped per workspace, and rate limiting at the edge.</p>
+
+  <h3>Roles</h3>
+  <table>
+    <thead><tr><th>Role</th><th>Capabilities</th></tr></thead>
+    <tbody>
+      <tr><td><span class="pill b">owner</span></td><td>Full access to everything</td></tr>
+      <tr><td><span class="pill b">admin</span></td><td>Everything except deleting the workspace</td></tr>
+      <tr><td><span class="pill g">member</span></td><td>Create/edit issues &amp; docs, review, read all else</td></tr>
+      <tr><td><span class="pill c">viewer</span></td><td>Read-only</td></tr>
+      <tr><td><span class="pill o">agent</span></td><td>Read + update issues/sections/docs, create comments</td></tr>
+    </tbody>
+  </table>
+
+  <div class="grid2">
+    <div class="card">
+      <h4>Authentication</h4>
+      <ul class="small" style="margin:0;">
+        <li>JWT access + refresh tokens, bcrypt password hashing</li>
+        <li>API-key fallback for programmatic / agent access</li>
+        <li>Stable JWT secrets shared across Uvicorn workers</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h4>Authorization &amp; hardening</h4>
+      <ul class="small" style="margin:0;">
+        <li>Casbin enforcement via <code>ensure_repo_access()</code> across routers</li>
+        <li>Workspace-scoped membership matrix (not owner-only)</li>
+        <li>Rate limits: 60/min anon · 1000/min authenticated</li>
+        <li>DataError→404 for bad UUIDs; SQLAlchemyError→500 with CORS headers</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 11. DEPLOYMENT ============ -->
+<section>
+  <h2>12 · Deployment &amp; Operations</h2>
+  <p class="lead">Docker Compose for local development; Railway for production, with the Beads Dolt database on a mounted volume.</p>
+
+  <h3>Local development</h3>
+  <pre><code>docker-compose up -d                     # Postgres · MinIO · API · Web
+cd apps/api &amp;&amp; alembic upgrade head        # apply migrations
+python seed.py                           # seed sample data
+pnpm dev                                 # all dev servers (parallel)</code></pre>
+  <div class="kv small">
+    <div class="k">API</div><div>http://localhost:4000 &nbsp;(<code>/docs</code> Swagger)</div>
+    <div class="k">Web</div><div>http://localhost:3000</div>
+    <div class="k">PostgreSQL</div><div>localhost:5432</div>
+    <div class="k">MinIO</div><div>:9000 API · :9001 console</div>
+  </div>
+
+  <h3>Railway production</h3>
+  <p class="small">Three services defined in <code>railway.toml</code> — <strong>api</strong>, <strong>web</strong>, <strong>postgres</strong>. The Beads Dolt database persists on a Railway Volume mounted at <code>/app/.beads</code> (preferred over an external Dolt server).</p>
+  <table>
+    <thead><tr><th>Component</th><th>Key environment variables</th></tr></thead>
+    <tbody>
+      <tr><td>API</td><td><code>DATABASE_URL</code>, <code>SECRET_KEY</code>, <code>JWT_SECRET</code>, <code>JWT_REFRESH_SECRET</code>, <code>STORAGE_DRIVER</code>, <code>BEADS_DIR</code>, <code>DEBUG</code>, <code>LOG_LEVEL</code></td></tr>
+      <tr><td>Web</td><td><code>NEXT_PUBLIC_API_URL</code></td></tr>
+      <tr><td>MinIO</td><td><code>MINIO_ENDPOINT</code>, <code>MINIO_ACCESS_KEY</code>, <code>MINIO_SECRET_KEY</code></td></tr>
+    </tbody>
+  </table>
+
+  <h3>Quality gates</h3>
+  <p class="small">pytest (API) · vitest + Playwright (web) · pre-commit hooks managed by Beads. Builds ship as Docker images for API and a Next.js production build for web. Beads issue tracking syncs over <code>git refs/dolt/data</code>, separate from code refs.</p>
+
+  <div class="card accent" style="margin-top:18px;">
+    <h4>In one line</h4>
+    <p class="small" style="margin-bottom:0;">A GitHub-style project manager where issues, docs, specs, and automations are engineered to be driven by AI agents — with a governed context supply chain ensuring those agents always work from fresh, verified, budget-bounded knowledge.</p>
+  </div>
+
+  <p class="small" style="text-align:center; margin-top:24px; color:var(--muted);">— End of document —</p>
+</section>
+
+</body>
+</html>

@@ -1,0 +1,79 @@
+// Shared types + helpers for the Fleet dashboard (nhi.12).
+//
+// Mirrors GET /api/v1/fleet (apps/api/app/api/fleet.py :: _fleet_snapshot) and
+// POST /api/v1/fleet/force-release-lock.
+
+export interface FleetRun {
+  run_id: string;
+  agent_name?: string | null;
+  model?: string | null;
+  started_at?: string | null;
+  run_age_seconds?: number | null;
+  issue_number?: number | null;
+  issue_title?: string | null;
+  /** "owner/name" slug for the issue's repository, or null. */
+  repo?: string | null;
+  assigned_section?: string | null;
+  issue_locked: boolean;
+  lock_age_seconds?: number | null;
+  lock_reason?: string | null;
+  stuck: boolean;
+}
+
+export interface FleetSummary {
+  active_runs: number;
+  in_progress: number;
+  blocked: number;
+  stuck: number;
+}
+
+export interface FleetResponse {
+  runs: FleetRun[];
+  summary: FleetSummary;
+  stuck_ttl_seconds: number;
+  as_of: string;
+}
+
+export interface ForceReleaseLockRequest {
+  issue_number: number;
+  owner: string;
+  repo: string;
+  reason?: string;
+}
+
+export interface ForceReleaseLockResponse {
+  issue_number: number;
+  is_locked: boolean;
+  locked_by_id?: string | null;
+  locked_at?: string | null;
+  lock_reason?: string | null;
+  released_by: string;
+}
+
+/** Split an "owner/name" repo slug into its parts. Returns null if malformed. */
+export function splitRepoSlug(
+  slug?: string | null,
+): { owner: string; repo: string } | null {
+  if (!slug) return null;
+  const idx = slug.indexOf('/');
+  if (idx <= 0 || idx === slug.length - 1) return null;
+  return { owner: slug.slice(0, idx), repo: slug.slice(idx + 1) };
+}
+
+/**
+ * Humanize an age expressed in seconds (server-computed, so no clock-skew math).
+ * Returns "—" when null/undefined.
+ */
+export function formatAge(seconds?: number | null): string {
+  if (seconds == null || Number.isNaN(seconds)) return '—';
+  const s = Math.max(0, Math.floor(seconds));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  const remM = m % 60;
+  if (h < 24) return remM > 0 ? `${h}h ${remM}m` : `${h}h`;
+  const d = Math.floor(h / 24);
+  const remH = h % 24;
+  return remH > 0 ? `${d}d ${remH}h` : `${d}d`;
+}

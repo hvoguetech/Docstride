@@ -2,7 +2,8 @@
 
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
-import { useApi } from '@/lib/use-api';
+import { useQuery } from '@tanstack/react-query';
+import { useApi, apiFetch } from '@/lib/use-api';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { DocumentEditor } from './document-editor';
 import { Loader2, FileText } from 'lucide-react';
@@ -31,6 +32,7 @@ interface ApiDocument {
   locked_at?: string | null;
   lock_reason?: string | null;
   review_status?: string | null;
+  readiness?: string | null;
   workspace_id?: string | null;
   created_at: string;
   updated_at: string;
@@ -128,6 +130,7 @@ Once you have the project running, check out the [API Reference](/docs/doc-3) an
   lockedAt: null as string | null,
   lockReason: null as string | null,
   reviewStatus: null as string | null,
+  readiness: 'draft' as string | null,
   revisions: [
     {
       id: 'rev-5',
@@ -219,6 +222,7 @@ function mapApiDocument(d: ApiDocument, docId: string): typeof mockDocument {
     lockedAt: d.locked_at ?? null,
     lockReason: d.lock_reason ?? null,
     reviewStatus: d.review_status ?? null,
+    readiness: d.readiness ?? 'draft',
     createdAt: d.created_at,
     updatedAt: d.updated_at,
     revisions: revisions.length > 0 ? revisions : mockDocument.revisions,
@@ -231,9 +235,11 @@ export default function DocumentPage() {
   const repo = params.repo;
   const docId = params.docId;
 
-  const { data: apiDoc, loading, error } = useApi<ApiDocument>(
-    `/repos/${owner}/${repo}/documents/${docId}`
-  );
+  // TanStack Query so readiness-gate mutations can invalidate and refresh this doc.
+  const { data: apiDoc, isLoading: loading } = useQuery<ApiDocument>({
+    queryKey: ['document', owner, repo, docId],
+    queryFn: () => apiFetch<ApiDocument>(`/repos/${owner}/${repo}/documents/${docId}`),
+  });
 
   // Real logged-in user (used e.g. for the reviewer banner), not a hardcoded mock.
   const { data: currentUser } = useApi<any>('/auth/me');

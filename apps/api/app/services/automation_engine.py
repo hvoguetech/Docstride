@@ -5,7 +5,10 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql import func
 
 from ..models.automation import AutomationRule, AutomationExecution
-from ..models.issue import Issue
+from ..models.issue import Issue, Label, Comment, Milestone
+from ..models.user import User
+from ..models.project import ProjectCard, ProjectColumn, Project
+from ..models.release import Release
 from ..core.database import SessionLocal
 
 
@@ -130,6 +133,20 @@ class AutomationEngine:
             return str(value) if value is not None else ""
         return re.sub(r"\{\{(.+?)\}\}", replacer, template)
 
+    def _resolve_issue(self, event_data, db):
+        """Resolve the Issue referenced by the event payload, or None."""
+        issue_id = (event_data.get("issue") or {}).get("id")
+        if not issue_id:
+            return None
+        return db.query(Issue).filter(Issue.id == issue_id).first()
+
+    def _resolve_repo_id(self, event_data, issue=None):
+        """Resolve the repository id from the event or the issue."""
+        repo_id = (event_data.get("repository") or {}).get("id") or event_data.get("repository_id")
+        if not repo_id and issue is not None:
+            repo_id = issue.repository_id
+        return repo_id
+
     def _action_change_issue_state(self, params, event_data, db):
         issue_id = event_data.get("issue", {}).get("id")
         new_state = params.get("state", "closed")
@@ -142,13 +159,54 @@ class AutomationEngine:
         return {"status": "skipped", "reason": "No issue in event context"}
 
     def _action_add_label(self, params, event_data, db):
-        return {"status": "success", "label": params.get("label")}
+        label_name = params.get("label")
+        issue = self._resolve_issue(event_data, db)
+        if not issue:
+            return {"status": "failure", "reason": "No issue in event context"}
+        if not label_name:
+            return {"status": "failure", "reason": "No label specified"}
+        label = db.query(Label).filter(
+            Label.repository_id == issue.repository_id,
+            func.lower(Label.name) == str(label_name).lower(),
+        ).first()
+        if not label:
+            return {"status": "failure", "reason": f"Label '{label_name}' not found"}
+        if label not in issue.labels:
+            issue.labels.append(label)
+            db.flush()
+        return {"status": "success", "issue_id": str(issue.id), "label": label.name}
 
     def _action_remove_label(self, params, event_data, db):
-        return {"status": "success", "label": params.get("label")}
+        label_name = params.get("label")
+        issue = self._resolve_issue(event_data, db)
+        if not issue:
+            return {"status": "failure", "reason": "No issue in event context"}
+        if not label_name:
+            return {"status": "failure", "reason": "No label specified"}
+        target = next(
+            (l for l in issue.labels if l.name.lower() == str(label_name).lower()),
+            None,
+        )
+        if target is None:
+            return {"status": "failure", "reason": f"Label '{label_name}' not on issue"}
+        issue.labels.remove(target)
+        db.flush()
+        return {"status": "success", "issue_id": str(issue.id), "label": label_name}
 
     def _action_assign_user(self, params, event_data, db):
-        return {"status": "success", "username": params.get("username")}
+        username = params.get("username")
+        issue = self._resolve_issue(event_data, db)
+        if not issue:
+            return {"status": "failure", "reason": "No issue in event context"}
+        if not username:
+            return {"status": "failure", "reason": "No username specified"}
+        user = db.query(User).filter(func.lower(User.username) == str(username).lower()).first()
+        if not user:
+            return {"status": "failure", "reason": f"User '{username}' not found"}
+        if user not in issue.assignees:
+            issue.assignees.append(user)
+            db.flush()
+        return {"status": "success", "issue_id": str(issue.id), "username": user.username}
 
     def _action_set_priority(self, params, event_data, db):
         issue_id = event_data.get("issue", {}).get("id")
@@ -162,17 +220,104 @@ class AutomationEngine:
 
     def _action_move_card(self, params, event_data, db):
         to_column = params.get("to_column")
-        return {"status": "success", "to_column": to_column, "message": f"Would move card to {to_column}"}
+        if not to_column:
+            return {"status": "failure", "reason": "No to_column specified"}
+
+        # Resolve the card: prefer card.id from the event, else fall back to the
+        # project card linked to the event's issue.
+        card = None
+        card_id = (event_data.get("card") or {}).get("id")
+        if card_id:
+            card = db.query(ProjectCard).filter(ProjectCard.id == card_id).first()
+        if card is None:
+            issue = self._resolve_issue(event_data, db)
+            if issue:
+                card = db.query(ProjectCard).filter(ProjectCard.issue_id == issue.id).first()
+        if card is None:
+            return {"status": "failure", "reason": "No card in event context"}
+
+        # Find the current project for this card, then the target column by name.
+        current_column = db.query(ProjectColumn).filter(
+            ProjectColumn.id == card.column_id
+        ).first()
+        if current_column is None:
+            return {"status": "failure", "reason": "Card column not found"}
+
+        target = db.query(ProjectColumn).filter(
+            ProjectColumn.project_id == current_column.project_id,
+            func.lower(ProjectColumn.name) == str(to_column).lower(),
+        ).first()
+        if target is None:
+            return {"status": "failure", "reason": f"Column '{to_column}' not found"}
+
+        card.column_id = target.id
+        db.flush()
+        return {"status": "success", "card_id": str(card.id), "to_column": target.name}
 
     def _action_create_comment(self, params, event_data, db):
         body = params.get("body", "")
-        return {"status": "success", "comment": body}
+        if not body:
+            return {"status": "failure", "reason": "No comment body specified"}
+        issue = self._resolve_issue(event_data, db)
+        if not issue:
+            return {"status": "failure", "reason": "No issue in event context"}
+
+        # Author the comment as the event actor if present; otherwise the issue author.
+        author_id = (event_data.get("actor") or {}).get("id") or issue.author_id
+        comment = Comment(issue_id=issue.id, author_id=author_id, body=body)
+        db.add(comment)
+        db.flush()
+        return {"status": "success", "issue_id": str(issue.id), "comment_id": str(comment.id)}
 
     def _action_set_milestone(self, params, event_data, db):
-        return {"status": "success", "milestone": params.get("milestone")}
+        milestone_ref = params.get("milestone")
+        issue = self._resolve_issue(event_data, db)
+        if not issue:
+            return {"status": "failure", "reason": "No issue in event context"}
+        if not milestone_ref:
+            return {"status": "failure", "reason": "No milestone specified"}
+        # Resolve by id first, then by title within the repository.
+        milestone = db.query(Milestone).filter(Milestone.id == milestone_ref).first() \
+            if self._looks_like_uuid(milestone_ref) else None
+        if milestone is None:
+            milestone = db.query(Milestone).filter(
+                Milestone.repository_id == issue.repository_id,
+                func.lower(Milestone.title) == str(milestone_ref).lower(),
+            ).first()
+        if milestone is None:
+            return {"status": "failure", "reason": f"Milestone '{milestone_ref}' not found"}
+        issue.milestone_id = milestone.id
+        db.flush()
+        return {"status": "success", "issue_id": str(issue.id), "milestone_id": str(milestone.id)}
 
     def _action_set_release(self, params, event_data, db):
-        return {"status": "success", "release": params.get("release")}
+        release_ref = params.get("release")
+        issue = self._resolve_issue(event_data, db)
+        if not issue:
+            return {"status": "failure", "reason": "No issue in event context"}
+        if not release_ref:
+            return {"status": "failure", "reason": "No release specified"}
+        release = db.query(Release).filter(Release.id == release_ref).first() \
+            if self._looks_like_uuid(release_ref) else None
+        if release is None:
+            release = db.query(Release).filter(
+                Release.repository_id == issue.repository_id,
+                func.lower(Release.name) == str(release_ref).lower(),
+            ).first()
+        if release is None:
+            return {"status": "failure", "reason": f"Release '{release_ref}' not found"}
+        issue.release_id = release.id
+        db.flush()
+        return {"status": "success", "issue_id": str(issue.id), "release_id": str(release.id)}
+
+    @staticmethod
+    def _looks_like_uuid(value) -> bool:
+        try:
+            import uuid as _uuid
+            _uuid.UUID(str(value))
+            return True
+        except (ValueError, AttributeError, TypeError):
+            return False
 
     async def process_event(self, event_type: str, event_data: dict):
         """Process an event against all matching automation rules."""

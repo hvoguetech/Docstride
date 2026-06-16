@@ -18,6 +18,8 @@ import {
   BarChart3,
   Bot,
   MessageSquare,
+  Activity,
+  Repeat,
 } from 'lucide-react';
 
 interface NavItem {
@@ -45,6 +47,12 @@ const navigation: NavItem[] = [
     href: '/reviews',
     icon: MessageSquare,
     description: 'Pending reviews'
+  },
+  {
+    title: 'Fleet',
+    href: '/fleet',
+    icon: Activity,
+    description: 'Live agent fleet'
   },
   {
     title: 'Workspace',
@@ -77,6 +85,16 @@ export function getRepoNavigation(owner: string, repo: string): NavItem[] {
       title: 'Agent',
       href: `/${owner}/${repo}/agent`,
       icon: Bot
+    },
+    {
+      title: 'Runs',
+      href: `/${owner}/${repo}/runs`,
+      icon: Activity
+    },
+    {
+      title: 'Rework',
+      href: `/${owner}/${repo}/rework`,
+      icon: Repeat
     },
     {
       title: 'Settings',

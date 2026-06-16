@@ -35,6 +35,85 @@ _BEAD_WORK_TYPES = {"task", "bug", "feature", "epic", "chore"}
 # Bead priority: 0=urgent,1=high,2=normal,3=low,4=backlog
 _BEAD_PRIORITY_MAP = {0: "critical", 1: "high", 2: "normal", 3: "low", 4: "low"}
 
+# The only statuses a bead may be moved to via the API. Validating against this set
+# (a) rejects typos/garbage and (b) makes the close door reachable by EXACTLY one
+# value ('closed'), so the AC-at-close gate cannot be sidestepped with a novel
+# free-text status. Kept in sync with the BeadStatusUpdate docstring.
+_BEAD_STATUSES = {"open", "in_progress", "closed", "blocked"}
+# Statuses that mean "this work is finished" — the back door the F16 gate guards.
+_BEAD_CLOSE_STATUSES = {"closed", "done"}
+
+
+def _gate_and_close_bead(
+    db: Session, repository: Repository, bead_id: str, actor: str, reason: str = ""
+) -> dict:
+    """Shared, gated close path for a bead — the SINGLE back door for closing
+    spec-linked work in the Dolt store.
+
+    F16 invariant: if this bead mirrors a Postgres Issue linked to a spec with
+    acceptance criteria, the same AC-at-close gate that guards the REST close path
+    runs here. A spec-linked bead cannot be closed in Dolt until every acceptance
+    criterion is met-with-evidence (or waived). Non-spec beads (no Postgres mirror,
+    or no linked spec) stay freely closeable.
+
+    Both POST /beads/{id}/close and PATCH /beads/{id} (status=closed) funnel through
+    here so neither door can close work the other would refuse. Raises HTTPException
+    409 (before any Dolt write) when blocked; commits the Postgres readiness advance
+    and section sync on success.
+    """
+    from ..services.beads import dolt_execute, emit_event
+    from ..services.gate_checker import gate_checker
+
+    # Resolve the Postgres Issue mirror for this bead (Issue.external_ref == bead id).
+    pg_issue = db.query(Issue).filter(
+        Issue.repository_id == repository.id,
+        Issue.external_ref == bead_id,
+    ).first()
+
+    # AC-at-close gate — only meaningful when a spec-linked Issue exists. Reuse the
+    # shared checker so REST and bead close paths enforce identical invariants. If
+    # blocked, return 409 with the unmet criteria and do NOT touch Dolt.
+    if pg_issue is not None:
+        result = gate_checker.check_transition(pg_issue, "closed", db)
+        if not result["allowed"]:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": "Cannot close bead: linked spec acceptance criteria not satisfied",
+                    "bead_id": bead_id,
+                    "blockers": result["blockers"],
+                },
+            )
+
+    # Close in Dolt
+    success = dolt_execute(
+        "UPDATE issues SET status = 'closed', close_reason = :reason, closed_at = NOW() WHERE id = :id",
+        {"reason": reason, "id": bead_id}
+    )
+    if not success:
+        raise HTTPException(500, "Failed to close bead")
+
+    emit_event(bead_id, "closed", actor=actor,
+               old_value="open", new_value="closed", comment=reason)
+
+    # Successful close: advance the linked spec's readiness lifecycle to 'done'
+    # (F16). Mirrors the REST close path so 'done' is reachable from either door.
+    if pg_issue is not None:
+        gate_checker.advance_specs_to_done(pg_issue, db)
+        db.commit()
+
+    # Sync to our spec section if linked
+    bead = beads_service.get_bead(bead_id)
+    if bead and bead.get("external_ref"):
+        section = db.query(SpecSection).filter(
+            SpecSection.id == bead["external_ref"]
+        ).first()
+        if section:
+            section.status = "implemented"
+            db.commit()
+
+    return {"status": "closed", "bead_id": bead_id, "reason": reason}
+
 
 def _bead_to_issue_fields(bead: dict) -> dict:
     """Map a bead row to Issue fields (state, priority, title, body)."""
@@ -591,7 +670,38 @@ async def get_agent_queue(
     # Try Dolt ready_issues view first
     ready = beads_service.get_ready_tasks()
     if ready:
-        return {"source": "dolt", "tasks": ready}
+        # Enrich each ready bead with the Postgres issue_number it mirrors
+        # (Issue.external_ref == bead id), so the Claim button can target the
+        # real issue instead of defaulting to issue_number=0.
+        repository = (
+            db.query(Repository)
+            .join(User, Repository.owner_id == User.id)
+            .filter(User.username == owner, Repository.name == repo)
+            .first()
+        )
+        issue_by_ref = {}
+        if repository:
+            bead_ids = [t.get("id") for t in ready if t.get("id")]
+            if bead_ids:
+                issues = (
+                    db.query(Issue)
+                    .filter(
+                        Issue.repository_id == repository.id,
+                        Issue.external_ref.in_(bead_ids),
+                    )
+                    .all()
+                )
+                issue_by_ref = {iss.external_ref: iss.number for iss in issues}
+        enriched = []
+        for i, t in enumerate(ready):
+            bid = t.get("id")
+            enriched.append({
+                **t,
+                "bead_id": bid,
+                "issue_number": issue_by_ref.get(bid),
+                "position": i,
+            })
+        return {"source": "dolt", "tasks": enriched}
 
     # Fallback: get unclaimed open sections from our DB
     repository = (
@@ -866,9 +976,54 @@ async def update_bead(
     status: Optional[str] = None,
     assignee: Optional[str] = None,
     priority: Optional[int] = None,
+    reason: str = "",
+    db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Update a bead's status, assignee, or priority."""
+    """Update a bead's status, assignee, or priority.
+
+    Back-door enforcement (F16): a status change to a close state ('closed'/'done')
+    is the SAME back door as POST /beads/{id}/close, so it runs through the shared
+    gated close path — a spec-linked bead cannot be closed here while any acceptance
+    criterion is unmet/unevidenced. Constraining ``status`` to the known bead set
+    also prevents sneaking work closed under an unvalidated free-text status.
+    """
+    # Validate status up front so a typo or a novel free-text value can never reach
+    # the Dolt write (and so 'closed' is the only door into the close path).
+    if status is not None and status not in _BEAD_STATUSES:
+        raise HTTPException(
+            400,
+            f"Invalid status '{status}'. Allowed: {', '.join(sorted(_BEAD_STATUSES))}",
+        )
+
+    # Closing via PATCH funnels through the same gated close logic as the close
+    # route. This blocks (409) before any Dolt write when ACs are unsatisfied, and
+    # also handles closed_at, the 'closed' event, readiness advance, and section
+    # sync — so the two close doors are behaviourally identical.
+    if status in _BEAD_CLOSE_STATUSES:
+        repository = _get_repository_or_404(owner, repo, db, current_user)
+        # Raises 409 (before any Dolt write) if the AC-at-close gate blocks.
+        _gate_and_close_bead(
+            db, repository, bead_id, actor=current_user.username, reason=reason
+        )
+        # Apply any non-status updates (assignee/priority) alongside the close.
+        side_updates = {}
+        if assignee:
+            side_updates["assignee"] = assignee
+        if priority is not None:
+            side_updates["priority"] = str(priority)
+        if side_updates:
+            beads_service.update_bead(bead_id, **side_updates)
+            from ..services.beads import emit_event
+            if assignee:
+                emit_event(bead_id, "assigned", actor=current_user.username,
+                           new_value=assignee, comment=f"Assigned to {assignee}")
+        return {
+            "status": "updated",
+            "bead_id": bead_id,
+            "updates": {"status": "closed", **side_updates},
+        }
+
     updates = {}
     if status:
         updates["status"] = status
@@ -909,31 +1064,21 @@ async def close_bead(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Close a bead with a reason. Also updates linked spec section if exists."""
-    # Close in Dolt
-    from ..services.beads import dolt_execute, emit_event
-    success = dolt_execute(
-        "UPDATE issues SET status = 'closed', close_reason = :reason, closed_at = NOW() WHERE id = :id",
-        {"reason": reason, "id": bead_id}
+    """Close a bead with a reason. Also updates linked spec section if exists.
+
+    Back-door enforcement (F16): if this bead mirrors a Postgres Issue that is
+    linked to a spec with acceptance criteria, the same AC-at-close gate that
+    guards the REST close path runs here too. A spec-linked bead cannot be closed
+    via Dolt until every acceptance criterion is met-with-evidence (or waived).
+    Non-spec beads (no Postgres mirror, or no linked spec) stay freely closeable.
+
+    Delegates to the shared ``_gate_and_close_bead`` helper so this route and the
+    PATCH-status close door are guaranteed to enforce identical invariants.
+    """
+    repository = _get_repository_or_404(owner, repo, db, current_user)
+    return _gate_and_close_bead(
+        db, repository, bead_id, actor=current_user.username, reason=reason
     )
-
-    if not success:
-        raise HTTPException(500, "Failed to close bead")
-
-    emit_event(bead_id, "closed", actor=current_user.username,
-               old_value="open", new_value="closed", comment=reason)
-
-    # Sync to our spec section if linked
-    bead = beads_service.get_bead(bead_id)
-    if bead and bead.get("external_ref"):
-        section = db.query(SpecSection).filter(
-            SpecSection.id == bead["external_ref"]
-        ).first()
-        if section:
-            section.status = "implemented"
-            db.commit()
-
-    return {"status": "closed", "bead_id": bead_id, "reason": reason}
 
 
 class DecomposeRequest(BaseModel):
