@@ -150,13 +150,34 @@ class AutomationEngine:
     def _action_change_issue_state(self, params, event_data, db):
         issue_id = event_data.get("issue", {}).get("id")
         new_state = params.get("state", "closed")
-        if issue_id:
-            issue = db.query(Issue).filter(Issue.id == issue_id).first()
-            if issue:
-                issue.state = new_state
-                db.flush()
-                return {"status": "success", "issue_id": str(issue_id), "new_state": new_state}
-        return {"status": "skipped", "reason": "No issue in event context"}
+        if not issue_id:
+            return {"status": "skipped", "reason": "No issue in event context"}
+        issue = db.query(Issue).filter(Issue.id == issue_id).first()
+        if not issue:
+            return {"status": "skipped", "reason": "No issue in event context"}
+
+        # Spec close gate: an automation rule must not close spec-linked work past the
+        # AC-at-close gate that guards the REST/bead close paths. Apply the same gate
+        # before a close transition; on a block, refuse the close and report it rather
+        # than silently force-closing with unmet acceptance criteria.
+        from .gate_checker import gate_checker
+
+        cur = issue.state.value if hasattr(issue.state, "value") else str(issue.state)
+        closing = new_state in gate_checker.CLOSE_STATES and cur not in gate_checker.CLOSE_STATES
+        if closing:
+            gate = gate_checker.check_transition(issue, new_state, db)
+            if not gate["allowed"]:
+                return {
+                    "status": "blocked", "issue_id": str(issue_id),
+                    "reason": "linked spec acceptance criteria not satisfied",
+                    "blockers": gate["blockers"],
+                }
+
+        issue.state = new_state
+        db.flush()
+        if closing:
+            gate_checker.advance_specs_to_done(issue, db)
+        return {"status": "success", "issue_id": str(issue_id), "new_state": new_state}
 
     def _action_add_label(self, params, event_data, db):
         label_name = params.get("label")

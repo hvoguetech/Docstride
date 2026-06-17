@@ -336,7 +336,7 @@ export default function AgentContextPage() {
               <code className="text-[10px] bg-muted px-2 py-1 rounded block">POST /agent/claim-issue?issue_number=N</code>
               <code className="text-[10px] bg-muted px-2 py-1 rounded block">PATCH /agent/sections/ID/status</code>
               <code className="text-[10px] bg-muted px-2 py-1 rounded block">GET /beads/queue</code>
-              <code className="text-[10px] bg-muted px-2 py-1 rounded block">POST /beads/report-blocker</code>
+              <code className="text-[10px] bg-muted px-2 py-1 rounded block">POST /agent/report-blocker?issue_number=N</code>
             </div>
           </CardContent>
         </Card>

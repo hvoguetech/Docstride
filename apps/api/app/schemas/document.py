@@ -172,6 +172,9 @@ class DocumentResponse(BaseModel):
 class DocumentDetailResponse(DocumentResponse):
     """Schema for document response including current revision content."""
     current_revision: Optional[DocumentRevisionResponse] = None
+    # Real revision history (newest first), so the UI surfaces authored revisions
+    # instead of mock data. Content is omitted here — fetch a specific revision for it.
+    revisions: List[DocumentRevisionSummaryResponse] = []
 
 
 class DocumentListResponse(BaseModel):
@@ -347,6 +350,18 @@ class AcceptanceCriterionResponse(BaseModel):
     position: int
     created_at: datetime
     updated_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class DocumentVerificationResponse(BaseModel):
+    """One verifier's attestation on a document (human or agent)."""
+    id: uuid.UUID
+    document_id: uuid.UUID
+    verifier_id: uuid.UUID
+    verifier_type: str
+    created_at: datetime
 
     class Config:
         from_attributes = True

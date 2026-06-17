@@ -2,10 +2,14 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { apiFetch } from '@/lib/use-api';
+import { useApiQuery } from '@/lib/api-query';
+import { queryKeys } from '@/lib/query-keys';
+import { useQueryClient } from '@tanstack/react-query';
 import { ReadinessControls } from './readiness-controls';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
+import { RichTextEditor } from '@/components/rich-text-editor';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
@@ -833,8 +837,25 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
 
   // Review workflow state
   const [reviewStatus, setReviewStatus] = useState(document.reviewStatus ?? null);
-  const [reviews, setReviews] = useState<Review[]>([]);
-  const [docComments, setDocComments] = useState<DocComment[]>([]);
+  // Reviews / comments / sections via TanStack Query (the single data layer).
+  // apiFetch stays the transport; fetchX are invalidation thunks so the existing
+  // post-mutation refresh call sites keep working unchanged.
+  const queryClient = useQueryClient();
+  const { data: reviewsData } = useApiQuery<Review[]>(
+    queryKeys.docs.reviews(owner, repo, document.id),
+    `/repos/${owner}/${repo}/documents/${document.id}/reviews`,
+  );
+  const reviews = reviewsData ?? [];
+  const fetchReviews = () =>
+    queryClient.invalidateQueries({ queryKey: queryKeys.docs.reviews(owner, repo, document.id) });
+
+  const { data: commentsData } = useApiQuery<DocComment[]>(
+    queryKeys.docs.comments(owner, repo, document.id),
+    `/repos/${owner}/${repo}/documents/${document.id}/comments`,
+  );
+  const docComments = commentsData ?? [];
+  const fetchComments = () =>
+    queryClient.invalidateQueries({ queryKey: queryKeys.docs.comments(owner, repo, document.id) });
   const [showRequestReviewDialog, setShowRequestReviewDialog] = useState(false);
   const [showSubmitReviewDialog, setShowSubmitReviewDialog] = useState(false);
   const [showAddCommentDialog, setShowAddCommentDialog] = useState(false);
@@ -853,7 +874,13 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
   const [showSectionsPanel, setShowSectionsPanel] = useState(false);
   const [sendingToAgents, setSendingToAgents] = useState(false);
   const [sentToAgents, setSentToAgents] = useState(false);
-  const [specSections, setSpecSections] = useState<SpecSection[]>([]);
+  const { data: sectionsData } = useApiQuery<SpecSection[]>(
+    queryKeys.docs.sections(owner, repo, document.id),
+    `/repos/${owner}/${repo}/documents/${document.id}/sections`,
+  );
+  const specSections = sectionsData ?? [];
+  const fetchSections = () =>
+    queryClient.invalidateQueries({ queryKey: queryKeys.docs.sections(owner, repo, document.id) });
 
   const wordCount = countWords(content);
 
@@ -929,8 +956,10 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
         method: 'POST',
         body: JSON.stringify({
           title,
-          content_json: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: content }] }] },
-          content_html: content,
+          // content is markdown (from the rich-text editor); store rendered HTML and
+          // the markdown source rather than raw markdown masquerading as HTML.
+          content_json: { type: 'doc', format: 'markdown', source: content },
+          content_html: renderMarkdown(content),
           content_text: content,
           summary: saveMessage || 'Updated via editor',
         }),
@@ -939,6 +968,8 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
       setIsDirty(false);
       setSaveMessage('');
       localStorage.removeItem(`doc_${document.id}_draft`);
+      // Refresh the document query so the parent page reflects the new revision.
+      queryClient.invalidateQueries({ queryKey: queryKeys.docs.detail(owner, repo, document.id) });
     } catch (error) {
       console.error('Save failed:', error);
     } finally {
@@ -1017,47 +1048,6 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
       setIsLocking(false);
     }
   };
-
-  // --- Fetch reviews & comments ---
-  const fetchReviews = useCallback(async () => {
-    try {
-      const data = await apiFetch<Review[]>(
-        `/repos/${owner}/${repo}/documents/${document.id}/reviews`
-      );
-      setReviews(data);
-    } catch (error) {
-      console.error('Failed to fetch reviews:', error);
-    }
-  }, [owner, repo, document.id]);
-
-  const fetchComments = useCallback(async () => {
-    try {
-      const data = await apiFetch<DocComment[]>(
-        `/repos/${owner}/${repo}/documents/${document.id}/comments`
-      );
-      setDocComments(data);
-    } catch (error) {
-      console.error('Failed to fetch comments:', error);
-    }
-  }, [owner, repo, document.id]);
-
-  // --- Fetch spec sections ---
-  const fetchSections = useCallback(async () => {
-    try {
-      const data = await apiFetch<SpecSection[]>(
-        `/repos/${owner}/${repo}/documents/${document.id}/sections`
-      );
-      setSpecSections(data);
-    } catch (error) {
-      console.error('Failed to fetch sections:', error);
-    }
-  }, [owner, repo, document.id]);
-
-  useEffect(() => {
-    fetchReviews();
-    fetchComments();
-    fetchSections();
-  }, [fetchReviews, fetchComments, fetchSections]);
 
   // --- Request Review ---
   const handleRequestReview = async () => {
@@ -1144,10 +1134,8 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
         `/repos/${owner}/${repo}/documents/${document.id}/comments/${commentId}/resolve`,
         { method: 'PATCH' }
       );
-      setDocComments((prev) =>
-        prev.map((c) => (c.id === commentId ? { ...c, resolved: result.resolved } : c))
-      );
-      // Also refresh reviews since comments may be nested under reviews
+      // Refetch comments (and reviews, since comments may be nested under reviews).
+      fetchComments();
       fetchReviews();
     } catch (error) {
       console.error('Toggle resolve failed:', error);
@@ -1512,16 +1500,8 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
           {/* Editor / Preview */}
           {isEditing ? (
             <div className="space-y-0">
-              {/* Toolbar */}
+              {/* Toolbar (formatting now lives in the rich-text editor itself) */}
               <div className="flex items-center space-x-0.5 border rounded-t-lg px-2 py-1 bg-muted/30">
-                {toolbarActions.map((action, i) => (
-                  <ToolbarButton
-                    key={i}
-                    icon={action.icon}
-                    label={action.label}
-                    onClick={action.action}
-                  />
-                ))}
                 <div className="flex-1" />
                 <Button
                   variant="ghost"
@@ -1545,17 +1525,16 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
 
               {/* Editor + optional preview */}
               <div className={`flex ${showPreview ? 'divide-x' : ''} border border-t-0 rounded-b-lg min-h-[500px]`}>
-                {/* Textarea */}
+                {/* Rich-text editor (WYSIWYG, markdown-backed) */}
                 <div className={showPreview ? 'w-1/2' : 'w-full'}>
-                  <Textarea
-                    ref={textareaRef}
+                  <RichTextEditor
                     value={content}
-                    onChange={(e) => {
-                      setContent(e.target.value);
+                    editable
+                    onChange={(md) => {
+                      setContent(md);
                       setIsDirty(true);
                     }}
-                    placeholder="Start writing in Markdown..."
-                    className="w-full h-full min-h-[500px] resize-none border-0 rounded-none rounded-bl-lg focus-visible:ring-0 text-sm leading-relaxed font-mono p-4"
+                    className="min-h-[500px] rounded-none rounded-bl-lg"
                   />
                 </div>
                 {/* Preview pane */}

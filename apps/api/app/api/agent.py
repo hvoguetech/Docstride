@@ -263,7 +263,7 @@ async def get_agent_context(
             "planning": "Read the spec sections and their acceptance criteria above. Use `bd create --parent <bead_id> -p <priority>` to decompose into subtasks. Use `bd dep add <child> <parent>` for ordering. Run `bd ready` to find unblocked work.",
             "working": "Run `bd update <id> --claim` to claim a task. Write code, write tests that verify each acceptance criterion. Use `bd close <id> --reason='description'` when done.",
             "acceptance": "For each acceptance criterion: write a test or gather evidence, then call POST /agent/update-ac-status with ac_id, status='met', and evidence (PR URL or test file path). All ACs must be met before closing.",
-            "blocked": "If stuck, run `bd update <id> --status blocked`. Call POST /beads/report-blocker with the reason.",
+            "blocked": "If the spec is inadequate, call POST /agent/report-blocker with issue_number and reason. This reverses each in-flight spec to needs_rework, unlocks it for the PM, releases your claim, and records the reason so it shows up in rework diagnostics.",
             "review": "After implementing, call POST /documents/{doc_id}/request-review to get human feedback.",
             "close_gate": "Before closing a bead, call GET /agent/pre-close-check. It will block if: spec is stale, parent unlocked, or any AC is not met / missing evidence.",
         },
@@ -675,6 +675,77 @@ async def claim_issue(
     }
 
 
+def reroute_specs_to_rework(db: Session, issue: Issue, reason: str, actor: User) -> list:
+    """The real blocker reversal, shared by every blocker entry point so an agent can
+    never land on a path that silently skips it.
+
+    Reroutes each in-flight linked spec (in_progress / agent_ready) to needs_rework,
+    unlocks the spec content for the PM, releases the issue claim-lock, durably records
+    a CHANGES_REQUESTED review (which feeds the rework diagnostics), and emits a
+    best-effort bead audit event. Returns the rerouted document ids ([] if there was
+    nothing in flight to bounce). Does NOT commit — the caller owns the transaction.
+    """
+    linked_docs = db.query(Document).join(issue_document_table).filter(
+        issue_document_table.c.issue_id == issue.id
+    ).all()
+    to_reroute = [d for d in linked_docs if (d.readiness or "draft") in ("in_progress", "agent_ready")]
+    if not to_reroute:
+        return []
+
+    rerouted_ids = []
+    for doc in to_reroute:
+        current_readiness = doc.readiness or "draft"
+        # Validate the move against the readiness state machine before applying.
+        if "needs_rework" not in SPEC_READINESS_TRANSITIONS.get(current_readiness, set()):
+            raise HTTPException(
+                status_code=409,
+                detail=f"Cannot transition spec '{doc.title}' from '{current_readiness}' "
+                       f"to 'needs_rework'",
+            )
+        doc.readiness = "needs_rework"
+        # Unlock the spec content so the PM can edit again.
+        doc.is_locked = False
+        doc.locked_by_id = None
+        doc.locked_at = None
+        doc.lock_reason = None
+
+        # Durably record the blocker reason against this spec as a review.
+        db.add(DocumentReview(
+            status=ReviewStatus.CHANGES_REQUESTED,
+            body=reason,
+            reviewer_id=actor.id,
+            requested_by_id=actor.id,
+            document_id=doc.id,
+            issue_id=issue.id,
+        ))
+        rerouted_ids.append(str(doc.id))
+
+    # Release the issue claim-lock.
+    issue.is_locked = False
+    issue.locked_by_id = None
+    issue.locked_at = None
+    issue.lock_reason = None
+
+    # Best-effort audit event on any linked bead (by section ids or the issue id),
+    # mirroring how claim/context code resolves beads.
+    from ..services.beads import beads_service, emit_event
+    section_ids = [str(s.id) for s in db.query(SpecSection).filter(
+        SpecSection.linked_issue_id == issue.id
+    ).all()]
+    seen_beads = set()
+    for ref in section_ids + [str(issue.id)]:
+        bead = beads_service.find_by_external_ref(ref)
+        if bead and bead.get("id") and bead["id"] not in seen_beads:
+            seen_beads.add(bead["id"])
+            emit_event(
+                bead["id"], "blocker_reported", actor=actor.username,
+                old_value="in_progress", new_value="needs_rework",
+                comment=f"Spec rerouted to needs_rework by agent. Reason: {reason}",
+            )
+
+    return rerouted_ids
+
+
 @router.post("/report-blocker")
 async def report_blocker(
     owner: str,
@@ -699,67 +770,12 @@ async def report_blocker(
     if not issue:
         raise HTTPException(status_code=404, detail="Issue not found")
 
-    # Linked spec docs that are actively being worked (or approved-but-not-yet-claimed).
-    linked_docs = db.query(Document).join(issue_document_table).filter(
-        issue_document_table.c.issue_id == issue.id
-    ).all()
-    to_reroute = [d for d in linked_docs if (d.readiness or "draft") in ("in_progress", "agent_ready")]
-    if not to_reroute:
+    rerouted_ids = reroute_specs_to_rework(db, issue, data.reason, current_user)
+    if not rerouted_ids:
         raise HTTPException(
             status_code=409,
             detail="Nothing to bounce: no linked spec is in_progress or agent_ready",
         )
-
-    rerouted_ids = []
-    for doc in to_reroute:
-        current_readiness = doc.readiness or "draft"
-        # Validate the move against the readiness state machine before applying.
-        if "needs_rework" not in SPEC_READINESS_TRANSITIONS.get(current_readiness, set()):
-            raise HTTPException(
-                status_code=409,
-                detail=f"Cannot transition spec '{doc.title}' from '{current_readiness}' "
-                       f"to 'needs_rework'",
-            )
-        doc.readiness = "needs_rework"
-        # Unlock the spec content so the PM can edit again.
-        doc.is_locked = False
-        doc.locked_by_id = None
-        doc.locked_at = None
-        doc.lock_reason = None
-
-        # Durably record the blocker reason against this spec as a review.
-        db.add(DocumentReview(
-            status=ReviewStatus.CHANGES_REQUESTED,
-            body=data.reason,
-            reviewer_id=current_user.id,
-            requested_by_id=current_user.id,
-            document_id=doc.id,
-            issue_id=issue.id,
-        ))
-        rerouted_ids.append(str(doc.id))
-
-    # Release the issue claim-lock.
-    issue.is_locked = False
-    issue.locked_by_id = None
-    issue.locked_at = None
-    issue.lock_reason = None
-
-    # Best-effort audit event on any linked bead (by section ids or the issue id),
-    # mirroring how claim/context code resolves beads.
-    from ..services.beads import beads_service, emit_event
-    section_ids = [str(s.id) for s in db.query(SpecSection).filter(
-        SpecSection.linked_issue_id == issue.id
-    ).all()]
-    seen_beads = set()
-    for ref in section_ids + [str(issue.id)]:
-        bead = beads_service.find_by_external_ref(ref)
-        if bead and bead.get("id") and bead["id"] not in seen_beads:
-            seen_beads.add(bead["id"])
-            emit_event(
-                bead["id"], "blocker_reported", actor=current_user.username,
-                old_value="in_progress", new_value="needs_rework",
-                comment=f"Spec rerouted to needs_rework by agent. Reason: {data.reason}",
-            )
 
     db.commit()
 

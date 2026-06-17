@@ -10,7 +10,7 @@ from ..core.access import ensure_repo_access
 from ..middleware.auth import get_current_user
 from ..models.user import User
 from ..models.repository import Repository
-from ..models.document import Document, DocumentRevision, DocumentLockLog, Folder, DocumentReview, DocumentComment, SpecSection, AcceptanceCriterion, ACStatus, ContextType, ContextStatus, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS
+from ..models.document import Document, DocumentRevision, DocumentLockLog, Folder, DocumentReview, DocumentComment, SpecSection, AcceptanceCriterion, ACStatus, ContextType, ContextStatus, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, DocumentVerification
 from ..services import context_taxonomy
 from ..schemas.document import (
     DocumentCreate,
@@ -37,6 +37,7 @@ from ..schemas.document import (
     AcceptanceCriterionUpdate,
     AcceptanceCriterionSetStatus,
     AcceptanceCriterionResponse,
+    DocumentVerificationResponse,
 )
 from ..models.issue import Issue
 from ..models.reference import issue_document_table
@@ -285,6 +286,15 @@ async def get_document(
         if revision:
             resp.current_revision = DocumentRevisionResponse.model_validate(revision)
 
+    # Attach the real revision history (newest first) so the UI stops falling back to
+    # mock revisions. Summaries only — no content payload per revision.
+    resp.revisions = [
+        DocumentRevisionSummaryResponse.model_validate(r)
+        for r in db.query(DocumentRevision).filter(
+            DocumentRevision.document_id == document.id,
+        ).order_by(DocumentRevision.revision_number.desc()).all()
+    ]
+
     return resp
 
 
@@ -384,8 +394,11 @@ async def supersede_document(
     current_user: User = Depends(get_current_user),
 ):
     """Mark another document as superseded by this one. The superseded unit is kept
-    for history but drops out of default retrieval."""
+    for history but drops out of default retrieval. Retiring a context unit removes it
+    from the supply chain for every downstream agent, so it is a human-accountable
+    release action — agents may verify, but only a human can supersede."""
     repository = get_repository_or_404(owner, repo, db, current_user)
+    _require_human(current_user)
 
     document = db.query(Document).filter(
         Document.id == doc_id,
@@ -420,8 +433,11 @@ async def deprecate_document(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Mark a document deprecated — never hard-deleted, just excluded from default retrieval."""
+    """Mark a document deprecated — never hard-deleted, just excluded from default
+    retrieval. Like supersede, retiring a unit is a human-accountable release action;
+    agents may verify but only a human can deprecate."""
     repository = get_repository_or_404(owner, repo, db, current_user)
+    _require_human(current_user)
 
     document = db.query(Document).filter(
         Document.id == doc_id,
@@ -436,6 +452,24 @@ async def deprecate_document(
     return DocumentResponse.model_validate(document)
 
 
+def _recompute_human_verification(document: Document, db: Session) -> None:
+    """Keep Document.verified_by_human (the top retrieval-authority tier) in sync with
+    the verification rows: it is True iff at least one HUMAN verification remains. Agent
+    verifications are recorded but never set this flag — accountability sits with humans."""
+    human = (
+        db.query(DocumentVerification)
+        .filter(
+            DocumentVerification.document_id == document.id,
+            DocumentVerification.verifier_type != "agent",
+        )
+        .order_by(DocumentVerification.created_at.desc())
+        .first()
+    )
+    document.verified_by_human = human is not None
+    document.verified_by_id = human.verifier_id if human else None
+    document.verified_at = human.created_at if human else None
+
+
 @router.post("/{doc_id}/verify", response_model=DocumentResponse)
 async def verify_document(
     owner: str,
@@ -444,12 +478,12 @@ async def verify_document(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Human-verify a document, boosting its authority in retrieval ranking.
-    Only humans (non-agent users) can verify."""
+    """Record the caller's verification of a context unit. Both humans and agents may
+    verify, and multiple verifiers can each attest independently (one attestation per
+    verifier — idempotent). Only a HUMAN verification raises the document's authority
+    in retrieval ranking; agent verifications are recorded but do not. No verifier can
+    override another's attestation."""
     repository = get_repository_or_404(owner, repo, db, current_user)
-
-    if getattr(current_user, "user_type", "human") == "agent":
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only humans can verify context")
 
     document = db.query(Document).filter(
         Document.id == doc_id,
@@ -458,9 +492,84 @@ async def verify_document(
     if not document:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
 
-    document.verified_by_human = True
-    document.verified_by_id = current_user.id
-    document.verified_at = func.now()
+    verifier_type = "agent" if getattr(current_user, "user_type", "human") == "agent" else "human"
+    existing = db.query(DocumentVerification).filter(
+        DocumentVerification.document_id == document.id,
+        DocumentVerification.verifier_id == current_user.id,
+    ).first()
+    if existing is None:
+        db.add(DocumentVerification(
+            document_id=document.id,
+            verifier_id=current_user.id,
+            verifier_type=verifier_type,
+        ))
+        db.flush()
+    if verifier_type == "human":
+        _recompute_human_verification(document, db)
+    db.commit()
+    db.refresh(document)
+    return DocumentResponse.model_validate(document)
+
+
+@router.get("/{doc_id}/verifications", response_model=list[DocumentVerificationResponse])
+async def list_document_verifications(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List every verifier's attestation on this document (human and agent)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    return db.query(DocumentVerification).filter(
+        DocumentVerification.document_id == document.id,
+    ).order_by(DocumentVerification.created_at).all()
+
+
+@router.delete("/{doc_id}/verify", response_model=DocumentResponse)
+async def revoke_document_verification(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    verifier_id: Optional[str] = Query(None, description="Whose verification to revoke; defaults to the caller's own"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Remove a verification. A verifier can always revoke their OWN; an agent can
+    never touch another verifier's attestation. Only a human (who carries
+    accountability) may revoke someone else's verification."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+    target_id = verifier_id or str(current_user.id)
+    if str(target_id) != str(current_user.id) and getattr(current_user, "user_type", "human") == "agent":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Agents can only revoke their own verification; they cannot override another verifier",
+        )
+
+    verification = db.query(DocumentVerification).filter(
+        DocumentVerification.document_id == document.id,
+        DocumentVerification.verifier_id == target_id,
+    ).first()
+    if not verification:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Verification not found")
+
+    db.delete(verification)
+    db.flush()
+    _recompute_human_verification(document, db)
     db.commit()
     db.refresh(document)
     return DocumentResponse.model_validate(document)
@@ -1364,6 +1473,26 @@ async def delete_section(
     return {"status": "deleted"}
 
 
+def _build_issue_body(doc: Document, section: SpecSection) -> str:
+    """Issue body for a generated issue: the full spec section plus its acceptance
+    criteria as a checklist, so the agent picking up the work carries the ACs the
+    close gate will later enforce (not a 500-char snippet with the ACs dropped)."""
+    parts = [
+        f"Implement as specified in: {doc.title}",
+        "",
+        "## Spec Section",
+        "",
+        section.content or "",
+    ]
+    criteria = list(section.acceptance_criteria)
+    if criteria:
+        parts += ["", "## Acceptance Criteria", ""]
+        for ac in criteria:
+            cat = ac.category.value if hasattr(ac.category, "value") else str(ac.category)
+            parts.append(f"- [ ] [{cat}] {ac.description}")
+    return "\n".join(parts)
+
+
 @router.post("/{doc_id}/generate-issues")
 async def generate_issues_from_spec(
     owner: str,
@@ -1392,7 +1521,7 @@ async def generate_issues_from_spec(
     ).order_by(SpecSection.position).all()
 
     if not sections:
-        return {"created": 0, "message": "No unlinked sections found"}
+        return {"issues_created": 0, "created": 0, "issues": [], "message": "No unlinked sections found"}
 
     # Get next issue number
     max_num = db.query(Issue.number).filter(
@@ -1402,16 +1531,15 @@ async def generate_issues_from_spec(
 
     created = []
     for i, section in enumerate(sections):
-        issue = Issue(
+        db.add(issue := Issue(
             repository_id=repository.id,
             number=next_number + i,
             title=f"{section.title}",
-            body=f"Implement as specified in: {doc.title}\n\n## Spec Section\n\n{section.content[:500]}",
+            body=_build_issue_body(doc, section),
             state="open",
             priority="normal",
             author_id=current_user.id,
-        )
-        db.add(issue)
+        ))
         db.flush()
 
         # Link issue to section
@@ -1425,11 +1553,12 @@ async def generate_issues_from_spec(
         created.append({
             "number": issue.number,
             "title": issue.title,
-            "section": section.title,
+            "section_id": str(section.id),
         })
 
     db.commit()
-    return {"created": len(created), "issues": created}
+    # 'issues_created' matches the frontend contract; 'created' kept for compatibility.
+    return {"issues_created": len(created), "created": len(created), "issues": created}
 
 
 # ── Acceptance Criteria CRUD ─────────────────────────────────────────────

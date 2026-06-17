@@ -632,6 +632,46 @@ class AcceptanceCriterion(Base):
         return f"<AcceptanceCriterion(id={self.id}, status={self.status})>"
 
 
+class DocumentVerification(Base):
+    """An independent verifier's attestation that a context unit is correct.
+
+    Multiple verifiers — human or agent — can each attest to the same document, and
+    no verifier can override another's: each row is owned by its verifier. Only a
+    HUMAN verification anchors the top retrieval-authority tier
+    (Document.verified_by_human); agent verifications are recorded and visible but do
+    not raise ranking — accountability sits with humans."""
+
+    __tablename__ = "document_verifications"
+    __table_args__ = (
+        UniqueConstraint(
+            "document_id", "verifier_id",
+            name="uq_document_verifications_document_id_verifier_id",
+        ),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    document_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("documents.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    verifier_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    verifier_type = Column(String(20), nullable=False, default="human")  # "human" | "agent"
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    document = relationship("Document", backref="verifications")
+    verifier = relationship("User")
+
+    def __repr__(self) -> str:
+        return f"<DocumentVerification(doc={self.document_id}, verifier={self.verifier_id}, type={self.verifier_type})>"
+
+
 class DocumentChunk(Base):
     """Retrieval-ready sub-unit of a document (context supply chain, Phase 1).
 

@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/use-api';
+import { queryKeys } from '@/lib/query-keys';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -130,7 +131,6 @@ export function ReadinessControls({
 }: ReadinessControlsProps) {
   const r = normalizeReadiness(readiness);
   const queryClient = useQueryClient();
-  const docKey = ['document', owner, repo, docId];
 
   const [actionError, setActionError] = useState<string | null>(null);
   const [showRequestChanges, setShowRequestChanges] = useState(false);
@@ -142,8 +142,8 @@ export function ReadinessControls({
 
   function invalidate() {
     // Re-fetch the document so readiness/lock state reflects the transition.
-    queryClient.invalidateQueries({ queryKey: docKey });
-    queryClient.invalidateQueries({ queryKey: ['document', owner, repo] });
+    queryClient.invalidateQueries({ queryKey: queryKeys.docs.detail(owner, repo, docId) });
+    queryClient.invalidateQueries({ queryKey: queryKeys.docs.all(owner, repo) });
   }
 
   const submitForReview = useMutation({

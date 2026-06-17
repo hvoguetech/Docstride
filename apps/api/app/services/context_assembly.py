@@ -13,6 +13,7 @@ Relevance is term-overlap for now (deterministic, testable); Phase 3 swaps in em
 """
 
 import re
+from collections import Counter
 from datetime import datetime, timezone
 from typing import List, Dict, Optional
 
@@ -32,16 +33,28 @@ def _tokenize_query(q: str) -> List[str]:
 
 
 def _relevance(content: str, heading: Optional[str], title: Optional[str], q_terms: List[str]) -> float:
-    """Fraction of distinct query terms present, with a small title-match boost.
-    Returns 1.0 when there is no query (neutral — freshness/authority then order)."""
+    """Distinct-query-term coverage with a term-frequency bonus and a title-match boost.
+    Returns 1.0 when there is no query (neutral — freshness/authority then order).
+
+    Matching is on whole word tokens, not substrings, so "cat" no longer matches
+    "category". This trades a little stem recall (e.g. "auth" won't hit "authentication")
+    for precision; semantic matching arrives with embeddings in Phase 3."""
     if not q_terms:
         return 1.0
     terms = set(q_terms)
-    hay = f"{title or ''} {heading or ''} {content or ''}".lower()
-    matched = sum(1 for t in terms if t in hay)
-    base = matched / len(terms)
-    title_l = (title or "").lower()
-    if any(t in title_l for t in terms):
+    counts = Counter(re.findall(r"[a-z0-9]+", f"{heading or ''} {content or ''}".lower()))
+    matched = [t for t in terms if counts.get(t)]
+    if not matched:
+        return 0.0
+    coverage = len(matched) / len(terms)
+    # Saturating term-frequency bonus (0..0.1): a chunk that repeats the matched
+    # terms is more on-topic than one with a single passing mention. Kept small so
+    # distinct-term coverage stays the dominant signal.
+    avg_hits = sum(counts[t] for t in matched) / len(matched)
+    base = min(1.0, coverage + 0.1 * (1.0 - 1.0 / (1.0 + avg_hits)))
+    # Title-match boost (token-level).
+    title_tokens = set(re.findall(r"[a-z0-9]+", (title or "").lower()))
+    if terms & title_tokens:
         base = min(1.0, base + 0.15)
     return base
 
@@ -161,6 +174,7 @@ def assemble(
         return {
             "items": items, "tokens_used": used, "budget_tokens": budget_tokens,
             "dropped": 0, "truncated": False, "token_count_exact": is_exact(),
+            "candidates_total": 0, "candidates_truncated": False,
         }
 
     doc_by_id = {d.id: d for d in docs}
@@ -179,11 +193,31 @@ def assemble(
     if backfilled:
         db.commit()
 
-    chunks = db.query(DocumentChunk).filter(
-        DocumentChunk.document_id.in_(doc_ids)
-    ).limit(MAX_CANDIDATE_CHUNKS).all()
-
     q_terms = _tokenize_query(query)
+
+    # Candidate selection. The cap is a safety valve before Phase-3 embeddings, but it
+    # must not silently drop the chunks that matter. When a query is present, restrict
+    # candidates to term-bearing chunks with a recall-oriented substring prefilter
+    # (precise scoring still happens in _relevance) — non-matching chunks score 0 and
+    # are discarded anyway, so the cap should only ever apply to chunks that count.
+    # Order deterministically so selection under the cap is reproducible, not arbitrary
+    # DB order, and report when the cap actually truncated the eligible set.
+    chunk_q = db.query(DocumentChunk).filter(DocumentChunk.document_id.in_(doc_ids))
+    candidates_total = chunk_q.count()
+    if q_terms:
+        like_clauses = []
+        for t in q_terms:
+            pat = f"%{t}%"
+            like_clauses.append(DocumentChunk.content.ilike(pat))
+            like_clauses.append(DocumentChunk.heading.ilike(pat))
+        chunk_q = chunk_q.filter(or_(*like_clauses))
+    eligible_total = chunk_q.count()
+    chunks = (
+        chunk_q.order_by(DocumentChunk.document_id, DocumentChunk.chunk_index)
+        .limit(MAX_CANDIDATE_CHUNKS)
+        .all()
+    )
+    candidates_truncated = eligible_total > MAX_CANDIDATE_CHUNKS
 
     scored: List[Dict] = []
     for c in chunks:
@@ -244,4 +278,6 @@ def assemble(
         "dropped": len(overflow),
         "truncated": truncated,
         "token_count_exact": is_exact(),
+        "candidates_total": candidates_total,
+        "candidates_truncated": candidates_truncated,
     }

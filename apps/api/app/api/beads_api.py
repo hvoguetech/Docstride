@@ -85,6 +85,26 @@ def _gate_and_close_bead(
                 },
             )
 
+    # Staleness gate (now ENFORCED, not advisory): a bead cannot close if its spec
+    # changed under the agent since they snapshotted it. check_stale fail-opens (no
+    # snapshot / Dolt unavailable -> not stale), and we additionally swallow any infra
+    # error, so this blocks ONLY when staleness is positively confirmed.
+    from ..services.spec_transactions import spec_tx
+    try:
+        stale = spec_tx.check_stale(bead_id)
+    except Exception:
+        stale = {"stale": False}
+    if stale.get("stale"):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "Cannot close bead: the spec changed since you started — re-read and reconcile",
+                "bead_id": bead_id,
+                "reason": "spec_stale",
+                "changes": stale.get("changes", []),
+            },
+        )
+
     # Close in Dolt
     success = dolt_execute(
         "UPDATE issues SET status = 'closed', close_reason = :reason, closed_at = NOW() WHERE id = :id",
@@ -261,7 +281,10 @@ async def sync_beads_to_issues(
         .order_by(Issue.number.desc()).first()
     next_number = (max_number[0] if max_number else 0) + 1
 
+    from ..services.gate_checker import gate_checker
+
     created = updated = 0
+    blocked_closes = []  # spec-linked issues a Dolt close tried to force shut past the gate
     placements = []  # (Issue, column_name) for the Kanban board
     for bid, b in by_id.items():
         if bid in epic_ids:
@@ -275,7 +298,24 @@ async def sync_beads_to_issues(
         ).first()
         if existing:
             existing.title, existing.body = f["title"], f["body"]
-            existing.state, existing.priority = f["state"], f["priority"]
+            new_state = f["state"]
+            # Spec close gate: a bead closed directly in Dolt (e.g. the `bd close`
+            # CLI) must not force a spec-linked Postgres issue closed past the
+            # AC-at-close gate. If the mirror would close such an issue with unmet
+            # criteria, keep it in its current state and report the conflict instead
+            # of silently force-closing.
+            cur = existing.state.value if hasattr(existing.state, "value") else str(existing.state)
+            if new_state == "closed" and cur != "closed":
+                gate = gate_checker.check_transition(existing, "closed", db)
+                if not gate["allowed"]:
+                    new_state = cur
+                    blocked_closes.append({
+                        "bead_id": bid, "issue_number": existing.number,
+                        "blockers": gate["blockers"],
+                    })
+                else:
+                    gate_checker.advance_specs_to_done(existing, db)
+            existing.state, existing.priority = new_state, f["priority"]
             existing.milestone_id = milestone_id
             updated += 1
             issue = existing
@@ -299,6 +339,7 @@ async def sync_beads_to_issues(
         "milestones": {"created": ms_created, "updated": ms_updated},
         "issues": {"created": created, "updated": updated},
         "board": {"project_id": str(project.id), "cards": len(placements)},
+        "blocked_closes": blocked_closes,
     }
 
 
@@ -821,18 +862,51 @@ async def report_blocker(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Agent reports being blocked on a task."""
+    """Agent reports being blocked on a task.
+
+    Legacy endpoint. If the blocker maps to a spec-linked issue, it now performs the
+    SAME full rework reversal as /agent/report-blocker (readiness -> needs_rework, spec
+    unlock, claim release, durable CHANGES_REQUESTED review that feeds rework diagnostics)
+    instead of silently marking the bead blocked. Non-spec or un-reroutable beads fall
+    back to the lenient mark-blocked behavior."""
+    repository = _get_repository_or_404(owner, repo, db, current_user)
+
     # Update bead status in Dolt
     if bead_id:
         beads_service.update_bead(bead_id, status="blocked")
 
-    # Update our section
+    # Resolve the linked Postgres issue from whichever identifier we were given.
+    issue = None
+    if issue_number is not None:
+        issue = db.query(Issue).filter(
+            Issue.repository_id == repository.id, Issue.number == issue_number,
+        ).first()
+    if issue is None and section_id:
+        sec = db.query(SpecSection).filter(SpecSection.id == section_id).first()
+        if sec and sec.linked_issue_id:
+            issue = db.query(Issue).filter(Issue.id == sec.linked_issue_id).first()
+    if issue is None and bead_id:
+        issue = db.query(Issue).filter(
+            Issue.repository_id == repository.id, Issue.external_ref == bead_id,
+        ).first()
+
+    # Full rework reversal when this maps to a spec-linked issue in flight.
+    rerouted = []
+    if issue is not None:
+        from .agent import reroute_specs_to_rework
+        try:
+            rerouted = reroute_specs_to_rework(db, issue, reason, current_user)
+        except HTTPException:
+            rerouted = []  # illegal transition — fall back to the lenient path below
+
+    # Lenient fallback: reset the section for non-spec / un-reroutable beads.
     if section_id:
         section = db.query(SpecSection).filter(SpecSection.id == section_id).first()
         if section:
             section.status = "not_started"  # Reset to not_started when blocked
             section.assigned_agent = None  # Unassign
-            db.commit()
+
+    db.commit()
 
     # Create a notification
     from ..services.notifications import notify_assignment
@@ -847,7 +921,7 @@ async def report_blocker(
         },
     )
 
-    return {"status": "blocked", "reason": reason}
+    return {"status": "blocked", "reason": reason, "specs_rerouted": rerouted}
 
 
 # Generate API key for agent

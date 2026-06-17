@@ -3,7 +3,10 @@ import { formatDate, formatDateTime } from '@/lib/format-date';
 
 import { useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import { useApi, apiFetch, getToken, API_URL } from '@/lib/use-api';
+import { apiFetch, getToken, API_URL } from '@/lib/use-api';
+import { useApiQuery } from '@/lib/api-query';
+import { queryKeys } from '@/lib/query-keys';
+import { useQueryClient } from '@tanstack/react-query';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -444,21 +447,24 @@ export default function DocsPage() {
     }
   };
 
-  // Fetch documents and folders from API
-  const { data: docsResponse, loading: docsLoading, error: docsError } = useApi<DocumentsResponse>(
-    `/repos/${owner}/${repo}/documents`
+  // Fetch documents and folders from API (TanStack Query is the single data layer).
+  const { data: docsResponse, isLoading: docsLoading, error: docsError } = useApiQuery<DocumentsResponse>(
+    queryKeys.docs.list(owner, repo),
+    `/repos/${owner}/${repo}/documents`,
   );
   const {
     data: foldersResponse,
-    loading: foldersLoading,
+    isLoading: foldersLoading,
     error: foldersError,
-    refetch: refetchFolders,
-  } = useApi<ApiFolder[]>(`/repos/${owner}/${repo}/folders`);
+  } = useApiQuery<ApiFolder[]>(queryKeys.folders.list(owner, repo), `/repos/${owner}/${repo}/folders`);
   const {
     data: filesResponse,
-    loading: filesLoading,
-    refetch: refetchFiles,
-  } = useApi<any[]>(`/repos/${owner}/${repo}/folders/files`);
+    isLoading: filesLoading,
+  } = useApiQuery<any[]>(queryKeys.folders.files(owner, repo), `/repos/${owner}/${repo}/folders/files`);
+
+  const queryClient = useQueryClient();
+  const refetchFolders = () => queryClient.invalidateQueries({ queryKey: queryKeys.folders.list(owner, repo) });
+  const refetchFiles = () => queryClient.invalidateQueries({ queryKey: queryKeys.folders.files(owner, repo) });
 
   const loading = docsLoading || foldersLoading || filesLoading;
 
@@ -613,7 +619,7 @@ export default function DocsPage() {
         {(docsError || foldersError) && !loading && (
           <div className="rounded-md bg-yellow-50 p-3">
             <p className="text-sm text-yellow-700">
-              Could not load from API, showing cached data. {docsError || foldersError}
+              Could not load from API, showing cached data. {(docsError || foldersError)?.message}
             </p>
           </div>
         )}

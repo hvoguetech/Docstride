@@ -2,8 +2,8 @@
 
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
-import { useQuery } from '@tanstack/react-query';
-import { useApi, apiFetch } from '@/lib/use-api';
+import { useApiQuery } from '@/lib/api-query';
+import { queryKeys } from '@/lib/query-keys';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { DocumentEditor } from './document-editor';
 import { Loader2, FileText } from 'lucide-react';
@@ -236,13 +236,13 @@ export default function DocumentPage() {
   const docId = params.docId;
 
   // TanStack Query so readiness-gate mutations can invalidate and refresh this doc.
-  const { data: apiDoc, isLoading: loading } = useQuery<ApiDocument>({
-    queryKey: ['document', owner, repo, docId],
-    queryFn: () => apiFetch<ApiDocument>(`/repos/${owner}/${repo}/documents/${docId}`),
-  });
+  const { data: apiDoc, isLoading: loading } = useApiQuery<ApiDocument>(
+    queryKeys.docs.detail(owner, repo, docId),
+    `/repos/${owner}/${repo}/documents/${docId}`,
+  );
 
   // Real logged-in user (used e.g. for the reviewer banner), not a hardcoded mock.
-  const { data: currentUser } = useApi<any>('/auth/me');
+  const { data: currentUser } = useApiQuery<any>(queryKeys.auth.me(), '/auth/me');
 
   // Real API data only — a missing/invalid doc shows a not-found state (no mock fallback).
   const document = apiDoc ? mapApiDocument(apiDoc, docId) : null;

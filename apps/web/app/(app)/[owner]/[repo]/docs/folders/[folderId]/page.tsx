@@ -2,7 +2,10 @@
 
 import { useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import { useApi, apiFetch, getToken, API_URL } from '@/lib/use-api';
+import { apiFetch, getToken, API_URL } from '@/lib/use-api';
+import { useApiQuery } from '@/lib/api-query';
+import { queryKeys } from '@/lib/query-keys';
+import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
@@ -212,32 +215,36 @@ export default function FolderPage() {
 
   const isNew = folderId === 'new';
 
+  const queryClient = useQueryClient();
+
   // Folder + its contents (child folders + documents).
   const {
     data: contents,
-    loading: contentsLoading,
+    isLoading: contentsLoading,
     error: contentsError,
-    refetch: refetchContents,
-  } = useApi<FolderContents>(
+  } = useApiQuery<FolderContents>(
+    queryKeys.folders.contents(owner, repo, folderId),
     isNew ? null : `/repos/${owner}/${repo}/folders/${folderId}/contents`,
-    [folderId]
   );
+  const refetchContents = () =>
+    queryClient.invalidateQueries({ queryKey: queryKeys.folders.contents(owner, repo, folderId) });
 
   // Files scoped to this folder (contents endpoint does not include files).
   const {
     data: filesResponse,
-    loading: filesLoading,
-    refetch: refetchFiles,
-  } = useApi<ApiFile[]>(
+    isLoading: filesLoading,
+  } = useApiQuery<ApiFile[]>(
+    queryKeys.folders.filesIn(owner, repo, folderId),
     isNew ? null : `/repos/${owner}/${repo}/folders/files?folder_id=${folderId}`,
-    [folderId]
   );
+  const refetchFiles = () =>
+    queryClient.invalidateQueries({ queryKey: queryKeys.folders.filesIn(owner, repo, folderId) });
 
   // Parent folder (for breadcrumb) — only fetched once we know the parent_id.
   const parentId = contents?.folder?.parent_id || null;
-  const { data: parentFolder } = useApi<ApiFolder>(
+  const { data: parentFolder } = useApiQuery<ApiFolder>(
+    queryKeys.folders.detail(owner, repo, parentId ?? 'none'),
     parentId ? `/repos/${owner}/${repo}/folders/${parentId}` : null,
-    [parentId]
   );
 
   const [showNewFolder, setShowNewFolder] = useState(false);
@@ -338,7 +345,7 @@ export default function FolderPage() {
         <Folder className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
         <h2 className="text-xl font-semibold mb-2">Folder not found</h2>
         {contentsError && (
-          <p className="text-sm text-muted-foreground mb-4">{contentsError}</p>
+          <p className="text-sm text-muted-foreground mb-4">{contentsError.message}</p>
         )}
         <Button variant="outline" asChild>
           <Link href={`/${owner}/${repo}/docs`}>Back to Documents</Link>

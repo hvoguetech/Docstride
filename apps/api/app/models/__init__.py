@@ -7,7 +7,7 @@ from .issue import Issue, Label, Milestone, Comment
 from .group import Group
 from .release import Release
 from .project import Project, ProjectColumn, ProjectCard
-from .document import Folder, Document, DocumentRevision, DocumentLockLog, DocumentReview, DocumentComment, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, SpecSection, DocumentChunk
+from .document import Folder, Document, DocumentRevision, DocumentLockLog, DocumentReview, DocumentComment, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, SpecSection, DocumentChunk, DocumentVerification
 from .file import FileAsset, FileVersion
 from .reference import (
     issue_document_table,
@@ -53,6 +53,7 @@ __all__ = [
     "SPEC_READINESS_TRANSITIONS",
     "SpecSection",
     "DocumentChunk",
+    "DocumentVerification",
     "FileAsset",
     "FileVersion",
     "issue_document_table",
