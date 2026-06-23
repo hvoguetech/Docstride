@@ -54,7 +54,6 @@ def test_bind_bead_captures_spec_revision_not_dolt(
     db.flush()
 
     assert run.spec_revision_id == doc.current_revision_id
-    assert run.dolt_snapshot is None  # no longer populated
 
 
 def test_check_stale_pg_false_when_unchanged_true_when_advanced(

@@ -49,13 +49,6 @@ class Settings(BaseSettings):
     RATE_LIMIT_PER_MINUTE: int = 60
     RATE_LIMIT_PER_MINUTE_AUTHENTICATED: int = 1000
 
-    # Beads / Dolt
-    BEADS_DIR: str = ""  # Path to .beads/embeddeddolt/; auto-detected if empty
-    DOLT_HOST: str = "localhost"
-    DOLT_PORT: int = 3306
-    DOLT_USER: str = "root"
-    DOLT_DB: str = "ai_enalbed_git_project_management"
-
     # Development
     DEBUG: bool = True
     LOG_LEVEL: str = "INFO"

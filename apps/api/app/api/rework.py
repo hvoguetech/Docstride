@@ -1,25 +1,18 @@
 """Rework diagnostics API (nhi.15.1) — answers "why does an agent keep working
-the same issue?".
+the same issue?". Fully Postgres-backed.
 
-This is the *detection* half of the Postgres/Dolt boundary (see
-docs/rework-diagnostics-plan.md): it answers *what the agent did each time* —
-runs-per-bead, per-attempt errors, blocker bounces — primarily from Postgres
-telemetry. The spec-churn half (*how the spec changed between attempts*, via
-dolt_diff over per-attempt snapshot hashes) is the explicit Dolt boundary piece
-(get_spec_churn, below).
+It answers *what the agent did each time* — runs-per-bead, per-attempt errors,
+blocker bounces — from agent telemetry, and *how the spec changed between attempts*
+(spec-churn) by diffing the two runs' captured DocumentRevision content_text.
 
-Signals assembled from already-captured data:
-  - attempt_count    : # distinct AgentRuns bound to the issue via run_beads. [Postgres]
-  - distinct_agents  : # distinct agents that worked the issue. [Postgres]
-  - last_outcome     : the latest run's outcome (falls back to status). [Postgres]
+Signals assembled from already-captured data (all Postgres):
+  - attempt_count    : # distinct AgentRuns bound to the issue via run_beads.
+  - distinct_agents  : # distinct agents that worked the issue.
+  - last_outcome     : the latest run's outcome (falls back to status).
   - blocker_count    : # report_blocker bounces — DocumentReview rows with
-                       status=CHANGES_REQUESTED tied to the issue. [Postgres]
-  - reopen_count     : best-effort count of bead activity events flipping
-                       status closed -> open. NOT Postgres: this is sourced from
-                       the DOLT activity log (beads_service.get_activity_log), so the
-                       detection endpoint is not strictly pure-Postgres. It degrades
-                       to 0 on any failure (no bead / Dolt unavailable), so it is a
-                       non-fatal soft signal. [Dolt — soft]
+                       status=CHANGES_REQUESTED tied to the issue.
+  - reopen_count     : best-effort count of issue_events flipping status
+                       closed -> open; degrades to 0, a non-fatal soft signal.
 """
 
 import logging

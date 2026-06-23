@@ -379,20 +379,11 @@ def _verify_repo_access(owner: str, repo: str, db: Session, current_user: User) 
     return get_repository_or_404(owner, repo, db, current_user)
 
 
-@router.post("/snapshot")
-async def take_snapshot(
-    owner: str,
-    repo: str,
-    bead_id: str,
-    agent_name: str = "agent",
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user_or_api_key),
-):
-    """Agent takes a snapshot of the spec before starting work.
-    Records which version of the spec the agent is working against."""
-    _verify_repo_access(owner, repo, db, current_user)
-    from ..services.spec_transactions import spec_tx
-    return spec_tx.snapshot_for_agent(bead_id, agent_name or current_user.username)
+# NOTE (final teardown): the Dolt section-lock subsystem endpoints (/snapshot,
+# /lock-section, /unlock-section, /pre-close-check, /section-locks, /reconcile,
+# /force-unlock-section) were removed — they were vestigial (the live spec lock is
+# Document.is_locked in Postgres; these only wrote dead Dolt metadata). Only the
+# Postgres staleness check below survives.
 
 
 @router.get("/check-stale")
@@ -409,112 +400,6 @@ async def check_stale(
     from ..services.spec_transactions import spec_tx
     issue = issue_graph.resolve_issue(db, repository.id, bead_id)
     return spec_tx.check_stale_pg(db, issue)
-
-
-@router.post("/lock-section")
-async def lock_section(
-    owner: str,
-    repo: str,
-    section_bead_id: str,
-    agent_name: str = "agent",
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user_or_api_key),
-):
-    """Lock a specific section for an agent. Other sections remain editable."""
-    _verify_repo_access(owner, repo, db, current_user)
-    from ..services.spec_transactions import spec_tx
-    return spec_tx.lock_section(section_bead_id, agent_name or current_user.username)
-
-
-@router.post("/unlock-section")
-async def unlock_section(
-    owner: str,
-    repo: str,
-    section_bead_id: str,
-    agent_name: str = "agent",
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user_or_api_key),
-):
-    """Unlock a section after agent finishes or abandons work."""
-    _verify_repo_access(owner, repo, db, current_user)
-    from ..services.spec_transactions import spec_tx
-    return spec_tx.unlock_section(section_bead_id, agent_name or current_user.username)
-
-
-@router.get("/pre-close-check")
-async def pre_close_check(
-    owner: str,
-    repo: str,
-    bead_id: str,
-    require_spec_locked: bool = True,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user_or_api_key),
-):
-    """Gate check before closing a bead. Verifies spec isn't stale.
-    Set require_spec_locked=false to skip the parent-locked check."""
-    _verify_repo_access(owner, repo, db, current_user)
-    from ..services.spec_transactions import spec_tx
-    return spec_tx.pre_close_check(bead_id, require_spec_locked=require_spec_locked)
-
-
-@router.get("/section-locks")
-async def get_section_locks(
-    owner: str,
-    repo: str,
-    spec_bead_id: str,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user_or_api_key),
-):
-    """Get all section lock statuses for a spec. Shows who's working on what."""
-    _verify_repo_access(owner, repo, db, current_user)
-    from ..services.spec_transactions import spec_tx
-    return spec_tx.get_section_locks(spec_bead_id)
-
-
-@router.post("/reconcile")
-async def reconcile_snapshot(
-    owner: str,
-    repo: str,
-    bead_id: str,
-    agent_name: str = "agent",
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user_or_api_key),
-):
-    """Agent acknowledges spec changes and takes a fresh snapshot.
-    Call this after check-stale returns stale=True and agent has re-read the spec."""
-    _verify_repo_access(owner, repo, db, current_user)
-    from ..services.spec_transactions import spec_tx
-    return spec_tx.reconcile(bead_id, agent_name or current_user.username)
-
-
-@router.post("/force-unlock-section")
-async def force_unlock_section(
-    owner: str,
-    repo: str,
-    section_bead_id: str,
-    reason: str = "",
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user_or_api_key),
-):
-    """Admin/owner force-unlock a section regardless of who holds it.
-    Requires owner or admin role on the repository's workspace."""
-    repository = _verify_repo_access(owner, repo, db, current_user)
-
-    # RBAC: only owner or admin can force-unlock. Roles are keyed by the repository's
-    # real workspace slug (same source ensure_repo_access uses), NOT the owner username.
-    from ..models.workspace import Workspace
-    workspace = db.query(Workspace).filter(Workspace.id == repository.workspace_id).first()
-    workspace_slug = workspace.slug if workspace else None
-
-    user_roles = get_user_roles(current_user.username, workspace_slug) if workspace_slug else []
-    if not any(r in ("owner", "admin") for r in user_roles):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only owners and admins can force-unlock sections",
-        )
-
-    from ..services.spec_transactions import spec_tx
-    return spec_tx.force_unlock_section(section_bead_id, reason=reason)
 
 
 @router.post("/claim-issue")

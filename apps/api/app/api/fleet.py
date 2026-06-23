@@ -211,12 +211,11 @@ async def force_release_lock(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Owner/admin clears an issue's claim-lock (mirrors agent.force_unlock_section).
+    """Owner/admin clears an issue's claim-lock (Issue.is_locked et al.).
 
-    This is the *issue* claim-lock (Issue.is_locked et al.) — the spec-section
-    lock is handled separately by ``POST /agent/force-unlock-section``. RBAC:
-    roles are keyed by the repository's real workspace slug, not the owner
-    username; only owner/admin may force-release.
+    The spec *content* lock is the separate Postgres Document.is_locked (managed via the
+    document lock/unlock endpoints). RBAC: roles are keyed by the repository's real
+    workspace slug, not the owner username; only owner/admin may force-release.
     """
     repository = (
         db.query(Repository)
@@ -227,8 +226,7 @@ async def force_release_lock(
     if not repository:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository not found")
 
-    # RBAC: only owner or admin can force-release. Same resolution path as
-    # agent.force_unlock_section — roles keyed by the workspace slug.
+    # RBAC: only owner or admin can force-release — roles keyed by the workspace slug.
     workspace = db.query(Workspace).filter(Workspace.id == repository.workspace_id).first()
     workspace_slug = workspace.slug if workspace else None
     user_roles = get_user_roles(current_user.username, workspace_slug) if workspace_slug else []

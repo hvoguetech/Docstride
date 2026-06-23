@@ -72,17 +72,10 @@ class AgentRun(Base):
     git_commit = Column(String(64), nullable=True)
     cwd = Column(String(1024), nullable=True)
 
-    # Dolt versioning correlation (nhi.15.3): the Dolt HEAD commit hash captured when
-    # this run claimed/bound its bead. Diffing two runs' snapshots with
-    # dolt_diff(from, to, 'issues') reveals how the spec/ACs changed between attempts
-    # — the "did the ground move under the agent?" signal. Nullable & best-effort:
-    # Dolt may be embedded/unavailable, so capture never fails the claim.
-    dolt_snapshot = Column(String(64), nullable=True)
-
-    # Postgres staleness/churn anchor (P4): the DocumentRevision the run's linked spec was
-    # at when this run claimed/bound its bead. Staleness = this != Document.current_revision_id;
-    # churn = diff two runs' revisions' content_text. Replaces dolt_snapshot (deprecated,
-    # no longer populated).
+    # Staleness/churn anchor: the DocumentRevision the run's linked spec was at when this
+    # run claimed/bound its bead. Staleness = this != Document.current_revision_id; churn =
+    # diff two runs' revisions' content_text. (Replaced the former Dolt-HEAD dolt_snapshot,
+    # now dropped — see sql/manual/2026-06-26_drop_agentrun_dolt_snapshot.sql.)
     spec_revision_id = Column(
         UUID(as_uuid=True),
         ForeignKey("document_revisions.id", ondelete="SET NULL"),
