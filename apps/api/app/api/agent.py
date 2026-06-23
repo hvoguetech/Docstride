@@ -26,6 +26,7 @@ from ..models.linked_pr import LinkedPullRequest
 from ..models.gate import TransitionGate
 from ..models.reference import issue_document_table
 from ..rbac.enforcer import check_permission, get_user_roles
+from ..services import issue_graph, activity_log
 
 logger = logging.getLogger(__name__)
 
@@ -288,110 +289,80 @@ async def get_work_tree(
     if not issue:
         raise HTTPException(status_code=404, detail="Issue not found")
 
-    from ..services.beads import beads_service, dolt_query
+    # Postgres work tree: root = this issue; children via 'parent' issue_dependencies
+    # edges (decompose writes them); activity from issue_events. Replaces the old Dolt
+    # dotted-id hierarchy + Dolt activity log.
+    visited: set = set()
 
-    # Find beads linked to this issue (via external_ref matching section IDs or issue ID)
-    section_ids = [str(s.id) for s in db.query(SpecSection).filter(
-        SpecSection.linked_issue_id == issue.id
-    ).all()]
-
-    # Also check by issue ID directly
-    search_refs = section_ids + [str(issue.id)]
-
-    root_beads = []
-    for ref in search_refs:
-        bead = beads_service.find_by_external_ref(ref)
-        if bead and bead.get("id") not in [b.get("id") for b in root_beads]:
-            root_beads.append(bead)
-
-    # Also search by title match as fallback
-    if not root_beads:
-        all_beads = beads_service.list_all()
-        for b in all_beads:
-            if issue.title and issue.title.lower() in (b.get("title", "")).lower():
-                root_beads.append(b)
-
-    # For each root bead, get its children via hierarchical IDs
-    visited = set()
-
-    def build_tree(bead_id: str, depth: int = 0) -> dict:
-        if bead_id in visited or depth > 5:
+    def build_tree(node: Issue, depth: int = 0) -> Optional[dict]:
+        if node.id in visited or depth > 6:
             return None
-        visited.add(bead_id)
+        visited.add(node.id)
 
-        bead = beads_service.get_bead(bead_id)
-        if not bead:
-            return None
-
-        # Find direct children via hierarchical IDs (parent.1, parent.2 — not parent.1.1)
-        children_rows = dolt_query(
-            "SELECT id as issue_id FROM issues WHERE id LIKE :prefix AND id NOT LIKE :deeper",
-            {"prefix": bead_id + ".%", "deeper": bead_id + ".%.%"}
-        )
         children = []
-        if depth < 5:  # prevent infinite recursion
-            for row in children_rows:
-                child_tree = build_tree(row["issue_id"], depth + 1)
-                if child_tree:
-                    children.append(child_tree)
+        for child in issue_graph.get_children(db, node.id):
+            child_tree = build_tree(child, depth + 1)
+            if child_tree:
+                children.append(child_tree)
 
-        # Get activity for this bead
-        activity = beads_service.get_activity_log(bead_id=bead_id, limit=10)
-
+        activity = activity_log.get_activity(db, issue_id=node.id, limit=10)
         return {
-            "id": bead.get("id"),
-            "title": bead.get("title"),
-            "status": bead.get("status"),
-            "assignee": bead.get("assignee"),
-            "priority": bead.get("priority"),
-            "created_at": str(bead.get("created_at", "")),
-            "closed_at": str(bead.get("closed_at", "")) if bead.get("closed_at") else None,
-            "close_reason": bead.get("close_reason"),
-            "external_ref": bead.get("external_ref"),
+            "id": str(node.id),
+            "bead_id": node.external_ref,
+            "issue_number": node.number,
+            "title": node.title,
+            "status": node.state.value if hasattr(node.state, "value") else str(node.state),
+            "priority": node.priority.value if hasattr(node.priority, "value") else str(node.priority),
+            # First assignee's username (the frontend renders an @assignee chip); the old
+            # Dolt node carried a single 'assignee' string. close_reason is omitted — it
+            # isn't modeled on Issue and only exists in the (P3) 'closed' event payload.
+            "assignee": (node.assignees[0].username if node.assignees else None),
+            "created_at": node.created_at.isoformat() if node.created_at else "",
+            "closed_at": node.closed_at.isoformat() if node.closed_at else None,
+            "external_ref": node.external_ref,
+            "dependencies": issue_graph.get_dependencies(db, node.id),
             "children": children,
             "activity": [{
-                "event_type": e.get("event_type"),
-                "actor": e.get("actor"),
-                "old_value": e.get("old_value"),
-                "new_value": e.get("new_value"),
-                "comment": e.get("comment"),
-                "created_at": str(e.get("created_at", "")),
+                "event_type": e["event_type"],
+                "actor": e["actor"],
+                "old_value": e["old_value"],
+                "new_value": e["new_value"],
+                "comment": e["comment"],
+                "created_at": e["created_at"],
             } for e in activity],
         }
 
-    tree = []
-    for root in root_beads:
-        node = build_tree(root["id"])
-        if node:
-            tree.append(node)
+    root = build_tree(issue)
+    tree = [root] if root else []
 
-    # Get all activity across all beads for this issue
-    all_bead_ids = []
+    # All activity across the tree, newest-first.
+    all_issue_ids: list = []
+
     def collect_ids(node):
         if node:
-            all_bead_ids.append(node["id"])
+            all_issue_ids.append(node["id"])
             for c in node.get("children", []):
                 collect_ids(c)
-    for t in tree:
-        collect_ids(t)
+
+    collect_ids(root)
 
     all_activity = []
-    for bid in all_bead_ids:
-        all_activity.extend(beads_service.get_activity_log(bead_id=bid, limit=50))
-    all_activity.sort(key=lambda x: str(x.get("created_at", "")), reverse=True)
+    for iid in all_issue_ids:
+        all_activity.extend(activity_log.get_activity(db, issue_id=iid, limit=50))
+    all_activity.sort(key=lambda x: x.get("created_at", ""), reverse=True)
 
     return {
         "issue_number": issue.number,
         "issue_title": issue.title,
         "tree": tree,
-        "total_beads": len(all_bead_ids),
+        "total_beads": len(all_issue_ids),
         "activity": [{
-            "bead_id": e.get("issue_id"),
-            "bead_title": e.get("issue_title"),
-            "event_type": e.get("event_type"),
-            "actor": e.get("actor"),
-            "comment": e.get("comment"),
-            "created_at": str(e.get("created_at", "")),
+            "bead_id": e["issue_id"],
+            "bead_title": e["issue_title"],
+            "event_type": e["event_type"],
+            "actor": e["actor"],
+            "comment": e["comment"],
+            "created_at": e["created_at"],
         } for e in all_activity[:30]],
     }
 
@@ -726,22 +697,13 @@ def reroute_specs_to_rework(db: Session, issue: Issue, reason: str, actor: User)
     issue.locked_at = None
     issue.lock_reason = None
 
-    # Best-effort audit event on any linked bead (by section ids or the issue id),
-    # mirroring how claim/context code resolves beads.
-    from ..services.beads import beads_service, emit_event
-    section_ids = [str(s.id) for s in db.query(SpecSection).filter(
-        SpecSection.linked_issue_id == issue.id
-    ).all()]
-    seen_beads = set()
-    for ref in section_ids + [str(issue.id)]:
-        bead = beads_service.find_by_external_ref(ref)
-        if bead and bead.get("id") and bead["id"] not in seen_beads:
-            seen_beads.add(bead["id"])
-            emit_event(
-                bead["id"], "blocker_reported", actor=actor.username,
-                old_value="in_progress", new_value="needs_rework",
-                comment=f"Spec rerouted to needs_rework by agent. Reason: {reason}",
-            )
+    # Audit event on the issue (Postgres issue_events) — the blocker signal rework
+    # diagnostics read back.
+    activity_log.record_event(
+        db, "blocker_reported", issue=issue, actor=actor.username,
+        old_value="in_progress", new_value="needs_rework",
+        comment=f"Spec rerouted to needs_rework by agent. Reason: {reason}",
+    )
 
     return rerouted_ids
 

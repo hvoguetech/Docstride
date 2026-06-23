@@ -1,0 +1,185 @@
+"""Postgres issue dependency graph + agent ready-queue.
+
+Replaces the Dolt ``dependencies`` table and ``ready_issues`` view (services/beads.py)
+with first-class Postgres rows. A dependency row
+``(issue_id=A, depends_on_issue_id=B, type='blocks')`` means **B blocks A**: A is not
+"ready" until B is closed.
+
+All functions take an active SQLAlchemy ``Session`` and never commit — the calling
+request handler owns commit/rollback.
+"""
+
+import uuid
+from typing import List, Optional
+
+from sqlalchemy import case
+from sqlalchemy.orm import Session, aliased
+
+from ..models.issue import Issue, IssueState, IssuePriority
+from ..models.issue_dependency import IssueDependency
+
+
+def resolve_issue(db: Session, repository_id, ref: str) -> Optional[Issue]:
+    """Resolve a bead-id / spec-section-id / Issue-UUID string to the Issue it maps to.
+
+    The live bead<->issue link is ``Issue.external_ref`` (BeadMapping is dead/unregistered),
+    so try ``external_ref`` first, then fall back to the Issue's own UUID id. Scoped to the
+    repository so a ref can't resolve across repos.
+    """
+    if not ref:
+        return None
+    base = db.query(Issue).filter(Issue.repository_id == repository_id)
+    issue = base.filter(Issue.external_ref == str(ref)).first()
+    if issue is not None:
+        return issue
+    try:
+        as_uuid = uuid.UUID(str(ref))
+    except (ValueError, AttributeError, TypeError):
+        return None
+    return base.filter(Issue.id == as_uuid).first()
+
+
+def _creates_blocks_cycle(db: Session, issue_id, depends_on_issue_id) -> bool:
+    """Would adding (issue_id depends-on depends_on_issue_id) close a cycle in the
+    'blocks' subgraph? True iff ``depends_on_issue_id`` can already reach ``issue_id``
+    by following 'blocks' edges — i.e. issue_id would end up (transitively) depending
+    on itself. Iterative DFS with a visited-set, so it terminates even on a pre-existing
+    cycle."""
+    target = issue_id
+    stack = [depends_on_issue_id]
+    seen = set()
+    while stack:
+        node = stack.pop()
+        if node == target:
+            return True
+        if node in seen:
+            continue
+        seen.add(node)
+        rows = (
+            db.query(IssueDependency.depends_on_issue_id)
+            .filter(
+                IssueDependency.issue_id == node,
+                IssueDependency.type == "blocks",
+            )
+            .all()
+        )
+        stack.extend(r[0] for r in rows)
+    return False
+
+
+def add_dependency(
+    db: Session,
+    issue_id,
+    depends_on_issue_id,
+    type: str = "blocks",
+    created_by=None,
+) -> IssueDependency:
+    """Record that ``issue_id`` depends on (is blocked by) ``depends_on_issue_id``.
+
+    Idempotent: returns the existing edge if one already exists for this
+    (issue, depends_on, type) triple. Raises ``ValueError`` on a self-edge or — for
+    'blocks' edges — when the edge would create a dependency cycle (which would
+    permanently strand the involved issues out of the ready-queue).
+    """
+    if issue_id == depends_on_issue_id:
+        raise ValueError("an issue cannot depend on itself")
+    if type == "blocks" and _creates_blocks_cycle(db, issue_id, depends_on_issue_id):
+        raise ValueError("dependency would create a cycle")
+    existing = (
+        db.query(IssueDependency)
+        .filter_by(
+            issue_id=issue_id,
+            depends_on_issue_id=depends_on_issue_id,
+            type=type,
+        )
+        .first()
+    )
+    if existing is not None:
+        return existing
+    dep = IssueDependency(
+        issue_id=issue_id,
+        depends_on_issue_id=depends_on_issue_id,
+        type=type,
+        created_by=created_by,
+    )
+    db.add(dep)
+    db.flush()
+    return dep
+
+
+def get_dependencies(db: Session, issue_id) -> List[dict]:
+    """Blockers of ``issue_id`` (the issues it depends on), enriched with title + state."""
+    blocker = aliased(Issue)
+    rows = (
+        db.query(IssueDependency, blocker)
+        .join(blocker, blocker.id == IssueDependency.depends_on_issue_id)
+        .filter(IssueDependency.issue_id == issue_id)
+        .all()
+    )
+    return [
+        {
+            "issue_id": str(dep.issue_id),
+            "depends_on_issue_id": str(dep.depends_on_issue_id),
+            "type": dep.type,
+            "dep_title": b.title,
+            "dep_status": b.state.value if hasattr(b.state, "value") else str(b.state),
+        }
+        for dep, b in rows
+    ]
+
+
+def get_children(db: Session, parent_issue_id) -> List[Issue]:
+    """Direct children of an issue via 'parent' edges (issue_id=child, depends_on=parent,
+    type='parent'), ordered by issue number. Backs the work-tree rebuild — replaces the
+    old Dolt dotted-id (``id LIKE 'parent.%'``) hierarchy."""
+    return (
+        db.query(Issue)
+        .join(IssueDependency, IssueDependency.issue_id == Issue.id)
+        .filter(
+            IssueDependency.depends_on_issue_id == parent_issue_id,
+            IssueDependency.type == "parent",
+        )
+        .order_by(Issue.number)
+        .all()
+    )
+
+
+def get_ready_issues(db: Session, repository_id) -> List[Issue]:
+    """Open issues in the repo with no still-open ``blocks`` dependency, ordered by
+    priority (critical -> low) then created_at. This is the agent work queue and
+    replaces the Dolt ``ready_issues`` view.
+
+    Note: enum columns are compared via the Python enum members (not raw strings) —
+    SQLAlchemy persists ``Enum(IssueState)`` as the member *names* ('OPEN'/'CLOSED'),
+    so a literal ``'open'`` would not match.
+    """
+    blocker = aliased(Issue)
+    blocking = (
+        db.query(IssueDependency.id)
+        .join(blocker, blocker.id == IssueDependency.depends_on_issue_id)
+        .filter(
+            IssueDependency.issue_id == Issue.id,
+            IssueDependency.type == "blocks",
+            blocker.state != IssueState.CLOSED,
+        )
+    )
+    priority_order = case(
+        (Issue.priority == IssuePriority.CRITICAL, 0),
+        (Issue.priority == IssuePriority.HIGH, 1),
+        (Issue.priority == IssuePriority.NORMAL, 2),
+        (Issue.priority == IssuePriority.LOW, 3),
+        else_=4,
+    )
+    return (
+        db.query(Issue)
+        .filter(
+            Issue.repository_id == repository_id,
+            Issue.state == IssueState.OPEN,
+            ~blocking.exists(),
+        )
+        # Issue.number is the final, deterministic tiebreak: it's assigned
+        # monotonically per repo, so equal-priority/equal-created_at issues still
+        # order stably (created_at is transaction-constant within one request).
+        .order_by(priority_order, Issue.created_at, Issue.number)
+        .all()
+    )

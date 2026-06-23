@@ -13,20 +13,23 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func
 
 from ..models.agent_trace import AgentRun, RunBead
+from ..models.issue import Issue
 
 logger = logging.getLogger(__name__)
 
 
-def _emit_bead_event(bead_ref: Optional[str], event_type: str, actor: str = "agent",
+def _emit_bead_event(db: Session, event_type: str, *, issue=None,
+                     bead_ref: Optional[str] = None, actor: str = "agent",
                      comment: Optional[str] = None) -> None:
-    """Best-effort write to the Dolt beads activity log; swallow all errors."""
-    if not bead_ref:
+    """Best-effort activity event in the caller's transaction; swallow all errors."""
+    if issue is None and not bead_ref:
         return
     try:
-        from .beads import emit_event
-        emit_event(str(bead_ref), event_type, actor=actor, comment=comment)
+        from .activity_log import record_event
+        record_event(db, event_type, issue=issue, bead_ref=bead_ref,
+                     actor=actor, comment=comment)
     except Exception as e:  # pragma: no cover - audit log is non-critical
-        logger.debug("run_lifecycle emit_event(%s) skipped: %s", event_type, e)
+        logger.debug("run_lifecycle record_event(%s) skipped: %s", event_type, e)
 
 
 def _capture_dolt_snapshot() -> Optional[str]:
@@ -129,7 +132,7 @@ def bind_bead(db: Session, run: AgentRun, *, issue=None,
     if not run.dolt_snapshot:
         run.dolt_snapshot = _capture_dolt_snapshot()
 
-    _emit_bead_event(bead_external_ref, "run_started",
+    _emit_bead_event(db, "run_started", issue=issue, bead_ref=bead_external_ref,
                      actor=run.agent_name or "agent", comment=f"run {run.id}")
     return link
 
@@ -145,7 +148,9 @@ def close_run(db: Session, run: AgentRun, *, status: str = "completed",
         run.outcome = outcome
 
     for link in db.query(RunBead).filter(RunBead.run_id == run.id).all():
-        _emit_bead_event(link.bead_external_ref, "run_completed",
+        link_issue = db.get(Issue, link.issue_id) if link.issue_id else None
+        _emit_bead_event(db, "run_completed", issue=link_issue,
+                         bead_ref=link.bead_external_ref,
                          actor=run.agent_name or "agent",
                          comment=f"run {run.id} {run.status}")
     return run

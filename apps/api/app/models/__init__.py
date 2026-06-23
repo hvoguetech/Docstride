@@ -4,6 +4,8 @@ from .user import User
 from .workspace import Workspace
 from .repository import Repository
 from .issue import Issue, Label, Milestone, Comment
+from .issue_dependency import IssueDependency
+from .issue_event import IssueEvent
 from .group import Group
 from .release import Release
 from .project import Project, ProjectColumn, ProjectCard
@@ -34,6 +36,8 @@ __all__ = [
     "Workspace",
     "Repository",
     "Issue",
+    "IssueDependency",
+    "IssueEvent",
     "Label",
     "Milestone",
     "Comment",

@@ -10,11 +10,12 @@ from ..core.database import get_db
 from ..core.access import ensure_repo_access
 from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
-from ..models.document import SpecSection, Document, AcceptanceCriterion
+from ..models.document import SpecSection, AcceptanceCriterion
 from ..models.issue import Issue, IssueState, IssuePriority, Milestone
 from ..models.project import Project, ProjectColumn, ProjectCard, ProjectState
 from ..models.repository import Repository
 from ..services.beads import beads_service, dolt_execute
+from ..services import issue_graph, activity_log
 
 router = APIRouter()
 
@@ -34,6 +35,32 @@ def _get_repository_or_404(owner: str, repo: str, db: Session, current_user: Use
 _BEAD_WORK_TYPES = {"task", "bug", "feature", "epic", "chore"}
 # Bead priority: 0=urgent,1=high,2=normal,3=low,4=backlog
 _BEAD_PRIORITY_MAP = {0: "critical", 1: "high", 2: "normal", 3: "low", 4: "low"}
+_PRIORITY_NAME_TO_ENUM = {
+    "critical": IssuePriority.CRITICAL,
+    "urgent": IssuePriority.CRITICAL,  # bead priority 0
+    "high": IssuePriority.HIGH,
+    "normal": IssuePriority.NORMAL,
+    "low": IssuePriority.LOW,
+    "backlog": IssuePriority.LOW,  # bead priority 4
+}
+
+
+def _int_priority_to_enum(value, default: IssuePriority) -> IssuePriority:
+    """Map a bead priority to an IssuePriority enum, falling back to ``default`` when
+    missing/unrecognised. Accepts the int form (0=urgent..4=backlog, incl. int-as-string
+    like ``"2"``) and the name form (``"high"``/``"HIGH"``) so a loosely-typed subtask
+    dict can't silently downgrade an intended priority."""
+    if value is None:
+        return default
+    try:
+        name = _BEAD_PRIORITY_MAP.get(int(value))
+        if name:
+            return _PRIORITY_NAME_TO_ENUM.get(name, default)
+    except (TypeError, ValueError):
+        pass
+    if isinstance(value, str):
+        return _PRIORITY_NAME_TO_ENUM.get(value.strip().lower(), default)
+    return default
 
 # The only statuses a bead may be moved to via the API. Validating against this set
 # (a) rejects typos/garbage and (b) makes the close door reachable by EXACTLY one
@@ -61,7 +88,7 @@ def _gate_and_close_bead(
     409 (before any Dolt write) when blocked; commits the Postgres readiness advance
     and section sync on success.
     """
-    from ..services.beads import dolt_execute, emit_event
+    from ..services.beads import dolt_execute
     from ..services.gate_checker import gate_checker
 
     # Resolve the Postgres Issue mirror for this bead (Issue.external_ref == bead id).
@@ -113,8 +140,10 @@ def _gate_and_close_bead(
     if not success:
         raise HTTPException(500, "Failed to close bead")
 
-    emit_event(bead_id, "closed", actor=actor,
-               old_value="open", new_value="closed", comment=reason)
+    activity_log.record_event(
+        db, "closed", issue=pg_issue, bead_ref=bead_id, actor=actor,
+        old_value="open", new_value="closed", comment=reason,
+    )
 
     # Successful close: advance the linked spec's readiness lifecycle to 'done'
     # (F16). Mirrors the REST close path so 'done' is reachable from either door.
@@ -393,13 +422,17 @@ async def beads_status(current_user: User = Depends(get_current_user_or_api_key)
 @router.get("/dashboard")
 async def beads_dashboard(
     owner: str, repo: str,
+    db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Dashboard stats from Dolt — replaces PostgreSQL queries."""
     from ..services.beads import dolt_query
 
+    repository = _get_repository_or_404(owner, repo, db, current_user)
     all_beads = dolt_query("SELECT id, title, status, issue_type, priority, assignee, due_at, pinned, created_at, closed_at FROM issues ORDER BY created_at DESC")
-    events = dolt_query("SELECT * FROM events ORDER BY created_at DESC LIMIT 20")
+    # recent_activity now comes from Postgres issue_events (P2); the stats above remain
+    # on Dolt until the dashboard re-point in P3.
+    events = activity_log.get_activity(db, repository_id=repository.id, limit=20)
 
     total = len(all_beads)
     open_count = sum(1 for b in all_beads if b.get("status") == "open")
@@ -699,7 +732,7 @@ async def sync_sections_to_beads(
     return response
 
 
-# Get agent work queue (from Beads Dolt ready_issues view)
+# Get agent work queue — Postgres ready-queue with real cross-issue blocking.
 @router.get("/queue")
 async def get_agent_queue(
     owner: str,
@@ -707,110 +740,55 @@ async def get_agent_queue(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Get the agent's work queue -- tasks ready to be worked on."""
-    # Try Dolt ready_issues view first
-    ready = beads_service.get_ready_tasks()
-    if ready:
-        # Enrich each ready bead with the Postgres issue_number it mirrors
-        # (Issue.external_ref == bead id), so the Claim button can target the
-        # real issue instead of defaulting to issue_number=0.
-        repository = (
-            db.query(Repository)
-            .join(User, Repository.owner_id == User.id)
-            .filter(User.username == owner, Repository.name == repo)
-            .first()
-        )
-        issue_by_ref = {}
-        if repository:
-            bead_ids = [t.get("id") for t in ready if t.get("id")]
-            if bead_ids:
-                issues = (
-                    db.query(Issue)
-                    .filter(
-                        Issue.repository_id == repository.id,
-                        Issue.external_ref.in_(bead_ids),
-                    )
-                    .all()
-                )
-                issue_by_ref = {iss.external_ref: iss.number for iss in issues}
-        enriched = []
-        for i, t in enumerate(ready):
-            bid = t.get("id")
-            enriched.append({
-                **t,
-                "bead_id": bid,
-                "issue_number": issue_by_ref.get(bid),
-                "position": i,
-            })
-        return {"source": "dolt", "tasks": enriched}
+    """Get the agent's work queue -- open issues with no still-open blocker, ordered
+    by priority then age (services/issue_graph.get_ready_issues).
 
-    # Fallback: get unclaimed open sections from our DB
-    repository = (
-        db.query(Repository)
-        .join(User, Repository.owner_id == User.id)
-        .filter(User.username == owner, Repository.name == repo)
-        .first()
-    )
+    Postgres is the single source of truth: real cross-issue dependencies decide
+    readiness (an issue stays hidden until every issue that blocks it is closed).
+    Claimed/locked work is intentionally NOT excluded — claim contention is resolved
+    at claim time (HTTP 423), matching prior behaviour.
+    """
+    repository = _get_repository_or_404(owner, repo, db, current_user)
 
-    if not repository:
-        raise HTTPException(404, "Repository not found")
-
-    # Find sections that are not_started with no agent assigned
-    sections = (
-        db.query(SpecSection)
-        .join(Document)
-        .filter(
-            Document.repository_id == repository.id,
-            SpecSection.status.in_(["not_started"]),
-            (SpecSection.assigned_agent == None) | (SpecSection.assigned_agent == ""),
-        )
-        .order_by(SpecSection.position)
-        .all()
-    )
-
-    tasks = []
-    for s in sections:
-        # Check if this section has dependencies (previous sections) that aren't done
-        earlier = (
-            db.query(SpecSection)
-            .filter(
-                SpecSection.document_id == s.document_id,
-                SpecSection.position < s.position,
-                SpecSection.status.notin_(["implemented", "reviewed"]),
-            )
-            .count()
-        )
-
-        if earlier == 0:  # No blocking dependencies
-            # Look up bead by external_ref in Dolt
-            bead = beads_service.find_by_external_ref(str(s.id))
-            tasks.append(
-                {
-                    "id": str(s.id),
-                    "bead_id": bead.get("id") if bead else None,
-                    "title": s.title,
-                    "content": s.content[:200] if s.content else "",
-                    "status": s.status,
-                    "linked_issue_number": None,
-                    "position": s.position,
-                }
-            )
-
-    return {"source": "local", "tasks": tasks}
+    ready = issue_graph.get_ready_issues(db, repository.id)
+    tasks = [
+        {
+            "id": iss.external_ref or str(iss.id),
+            "bead_id": iss.external_ref,
+            "issue_id": str(iss.id),
+            "issue_number": iss.number,
+            "title": iss.title,
+            "content": (iss.body or "")[:200],
+            "status": iss.state.value if hasattr(iss.state, "value") else str(iss.state),
+            "priority": iss.priority.value if hasattr(iss.priority, "value") else str(iss.priority),
+            "position": i,
+        }
+        for i, iss in enumerate(ready)
+    ]
+    # "source" retained for now in case the frontend branches on it; flip/remove in P5
+    # once the UI is confirmed Postgres-only.
+    return {"source": "postgres", "tasks": tasks}
 
 
-# Get activity log directly from Beads Dolt events table
+# Get activity log from Postgres issue_events.
 @router.get("/activity")
 async def get_activity_log(
     owner: str,
     repo: str,
     bead_id: Optional[str] = Query(None),
     limit: int = Query(50, ge=1, le=500),
+    db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Get agent activity log directly from Beads Dolt database."""
-    logs = beads_service.get_activity_log(bead_id=bead_id, limit=limit)
-    return {"source": "dolt", "entries": logs}
+    """Get agent activity log from Postgres (issue_events). Scoped to the repo, or to a
+    single issue when ``bead_id`` resolves to one."""
+    repository = _get_repository_or_404(owner, repo, db, current_user)
+    issue = issue_graph.resolve_issue(db, repository.id, bead_id) if bead_id else None
+    if bead_id and issue is not None:
+        logs = activity_log.get_activity(db, issue_id=issue.id, limit=limit)
+    else:
+        logs = activity_log.get_activity(db, repository_id=repository.id, limit=limit)
+    return {"source": "postgres", "entries": logs}
 
 
 # Sync bead status back to our section
@@ -1011,12 +989,29 @@ async def add_bead_dependency(
     repo: str,
     bead_id: str,
     data: AddDependencyRequest,
+    db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Add a dependency — this bead is blocked by another."""
-    success = beads_service.add_dependency(bead_id, data.depends_on)
-    if not success:
-        raise HTTPException(500, "Failed to add dependency")
+    """Add a dependency — this issue is blocked by another (Postgres edge).
+
+    ``bead_id`` and ``depends_on`` are resolved to Postgres Issues (by external_ref or
+    UUID id) and recorded as an ``issue_dependencies`` row.
+    """
+    repository = _get_repository_or_404(owner, repo, db, current_user)
+    issue = issue_graph.resolve_issue(db, repository.id, bead_id)
+    blocker = issue_graph.resolve_issue(db, repository.id, data.depends_on)
+    if issue is None:
+        raise HTTPException(404, f"Issue {bead_id} not found")
+    if blocker is None:
+        raise HTTPException(404, f"Dependency target {data.depends_on} not found")
+    if issue.id == blocker.id:
+        raise HTTPException(400, "An issue cannot depend on itself")
+    try:
+        issue_graph.add_dependency(db, issue.id, blocker.id, created_by=current_user.id)
+    except ValueError as exc:
+        # e.g. the edge would create a dependency cycle.
+        raise HTTPException(400, str(exc))
+    db.commit()
     return {"status": "dependency_added", "bead_id": bead_id, "depends_on": data.depends_on}
 
 
@@ -1025,6 +1020,7 @@ async def get_bead(
     owner: str,
     repo: str,
     bead_id: str,
+    db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Get full details of a bead including dependencies and activity."""
@@ -1032,8 +1028,15 @@ async def get_bead(
     if not bead:
         raise HTTPException(404, f"Bead {bead_id} not found")
 
-    deps = beads_service.get_dependencies(bead_id)
-    activity = beads_service.get_activity_log(bead_id=bead_id, limit=20)
+    # Dependencies + activity now come from Postgres (issue_dependencies / issue_events).
+    # `bead` itself still reads Dolt — re-homed in P3 (bead -> Issue).
+    repository = _get_repository_or_404(owner, repo, db, current_user)
+    issue = issue_graph.resolve_issue(db, repository.id, bead_id)
+    deps = issue_graph.get_dependencies(db, issue.id) if issue is not None else []
+    if issue is not None:
+        activity = activity_log.get_activity(db, issue_id=issue.id, limit=20)
+    else:
+        activity = activity_log.get_activity(db, repository_id=repository.id, limit=20)
 
     return {
         "bead": bead,
@@ -1088,10 +1091,14 @@ async def update_bead(
             side_updates["priority"] = str(priority)
         if side_updates:
             beads_service.update_bead(bead_id, **side_updates)
-            from ..services.beads import emit_event
             if assignee:
-                emit_event(bead_id, "assigned", actor=current_user.username,
-                           new_value=assignee, comment=f"Assigned to {assignee}")
+                assignee_issue = issue_graph.resolve_issue(db, repository.id, bead_id)
+                activity_log.record_event(
+                    db, "assigned", issue=assignee_issue, bead_ref=bead_id,
+                    actor=current_user.username, new_value=assignee,
+                    comment=f"Assigned to {assignee}",
+                )
+                db.commit()
         return {
             "status": "updated",
             "bead_id": bead_id,
@@ -1117,7 +1124,9 @@ async def update_bead(
     if not success:
         raise HTTPException(500, "Failed to update bead")
 
-    # Log events for each change
+    # NOTE (P3): this non-close branch is unreachable in prod today — beads_service.update_bead
+    # writes to the dead Dolt store and 500s above. The status WRITE re-points to the new
+    # issues.status column in P3; these emit_event calls move to activity_log.record_event then.
     from ..services.beads import emit_event
     if status:
         emit_event(bead_id, "status_changed", actor=current_user.username,
@@ -1165,45 +1174,71 @@ async def decompose_bead(
     repo: str,
     bead_id: str,
     data: DecomposeRequest,
+    db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Agent decomposes a bead into sub-tasks using Beads native --parent hierarchy.
+    """Agent decomposes an issue into sub-tasks — Postgres Issue rows + a sequential
+    ``issue_dependencies`` chain (each child blocked by the previous one).
 
     subtasks: [{"title": "...", "description": "...", "priority": 2}, ...]
-    Each subtask gets a hierarchical ID: parent.1, parent.2, etc.
+    Children inherit the parent's milestone so they roll up under the same epic.
     """
-    parent = beads_service.get_bead(bead_id)
-    if not parent:
-        raise HTTPException(404, f"Bead {bead_id} not found")
+    repository = _get_repository_or_404(owner, repo, db, current_user)
+    parent = issue_graph.resolve_issue(db, repository.id, bead_id)
+    if parent is None:
+        raise HTTPException(404, f"Issue {bead_id} not found")
+
+    # Next issue number for this repo (same pattern as the sync mirror).
+    max_number = (
+        db.query(Issue.number)
+        .filter(Issue.repository_id == repository.id)
+        .order_by(Issue.number.desc())
+        .first()
+    )
+    next_number = (max_number[0] if max_number else 0) + 1
 
     created = []
-    errors = []
-    prev_id = None
-
+    prev_issue = None
     for i, task in enumerate(data.subtasks):
-        result = beads_service.create_bead(
-            title=task.get("title", f"Subtask {i+1}"),
-            description=task.get("description", ""),
-            priority=task.get("priority", parent.get("priority", 2)),
-            parent_id=bead_id,  # Native Beads hierarchy
+        child = Issue(
+            repository_id=repository.id,
+            number=next_number,
+            title=task.get("title") or f"Subtask {i + 1}",
+            body=task.get("description", ""),
+            state=IssueState.OPEN,
+            priority=_int_priority_to_enum(task.get("priority"), parent.priority),
+            author_id=current_user.id,
+            milestone_id=parent.milestone_id,
         )
-        if result.get("ok"):
-            child_id = result["bead_id"]
-            # Sequential dependency between subtasks
-            if prev_id:
-                beads_service.add_dependency(child_id, prev_id)
-            created.append({"bead_id": child_id, "title": task.get("title")})
-            prev_id = child_id
-        else:
-            errors.append(result.get("error", "unknown"))
+        db.add(child)
+        db.flush()
+        next_number += 1
+        # Hierarchy: a 'parent' edge records the parent->child relationship the old
+        # dotted bead ids used to encode. It's inert for the ready-queue (which only
+        # considers 'blocks' edges) but lets a future Postgres work-tree reconstruct it.
+        issue_graph.add_dependency(
+            db, child.id, parent.id, type="parent", created_by=current_user.id
+        )
+        # Sequential dependency: each child is blocked by the previous one.
+        if prev_issue is not None:
+            issue_graph.add_dependency(
+                db, child.id, prev_issue.id, created_by=current_user.id
+            )
+        activity_log.record_event(
+            db, "created", issue=child, actor=current_user.username,
+            actor_id=current_user.id,
+            comment=f"Decomposed from {parent.external_ref or parent.number}",
+        )
+        created.append(
+            {"issue_id": str(child.id), "issue_number": child.number, "title": child.title}
+        )
+        prev_issue = child
 
-    # Surface failure instead of silently returning 200 with 0 subtasks
-    if data.subtasks and not created:
-        raise HTTPException(500, f"Failed to create subtasks: {errors[:3]}")
-
+    db.commit()
     return {
         "parent_bead_id": bead_id,
+        "parent_issue_id": str(parent.id),
         "subtasks_created": len(created),
         "subtasks": created,
-        "errors": errors,
+        "errors": [],
     }

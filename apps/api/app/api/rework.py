@@ -35,7 +35,7 @@ from ..middleware.auth import get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository
 from ..models.issue import Issue
-from ..models.document import Document, DocumentReview, ReviewStatus, SpecSection
+from ..models.document import Document, DocumentReview, ReviewStatus
 from ..models.reference import issue_document_table
 from ..models.agent_trace import AgentRun, AgentTraceEvent, RunBead
 
@@ -89,34 +89,19 @@ def _blocker_reviews(db: Session, issue: Issue, doc_ids: list) -> list:
 
 
 def _reopen_count(db: Session, issue: Issue) -> int:
-    """Best-effort reopen count: bead activity events flipping status closed -> open.
-
-    Resolves the issue's bead the same way claim/context code does (external_ref
-    matching linked spec-section ids or the issue id), then scans the Dolt activity
-    log. Any failure (no bead, Dolt unavailable) yields 0 — this is a soft signal.
-    """
+    """Best-effort reopen count: issue_events flipping status closed -> open. Any failure
+    yields 0 — this is a soft signal."""
     try:
-        from ..services.beads import beads_service
-
-        section_ids = [str(s.id) for s in db.query(SpecSection).filter(
-            SpecSection.linked_issue_id == issue.id
-        ).all()]
-
-        bead_ids = []
-        for ref in section_ids + [str(issue.id)]:
-            bead = beads_service.find_by_external_ref(ref)
-            if bead and bead.get("id") and bead["id"] not in bead_ids:
-                bead_ids.append(bead["id"])
+        from ..services import activity_log
 
         reopens = 0
-        for bead_id in bead_ids:
-            for ev in beads_service.get_activity_log(bead_id=bead_id, limit=200):
-                new_v = (ev.get("new_value") or "").lower()
-                old_v = (ev.get("old_value") or "").lower()
-                if new_v == "open" and old_v == "closed":
-                    reopens += 1
+        for ev in activity_log.get_activity(db, issue_id=issue.id, limit=200):
+            new_v = (ev.get("new_value") or "").lower()
+            old_v = (ev.get("old_value") or "").lower()
+            if new_v == "open" and old_v == "closed":
+                reopens += 1
         return reopens
-    except Exception:  # pragma: no cover — Dolt is a soft dependency here
+    except Exception:  # pragma: no cover — soft signal
         logger.debug("reopen_count unavailable for issue %s", issue.id, exc_info=True)
         return 0
 
