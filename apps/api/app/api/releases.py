@@ -254,6 +254,33 @@ async def ship_release(
             detail="Cannot ship a cancelled release"
         )
 
+    # Release readiness gate: a release ships only when every issue assigned to it is
+    # closed. Closing already enforces AC-met-with-evidence (the F16 close gate), so an
+    # all-closed release transitively means every acceptance criterion was satisfied —
+    # the release is the gated planning spine agents drain. `force` overrides.
+    if not ship_data.force:
+        open_issues = (
+            db.query(Issue)
+            .filter(Issue.release_id == release.id, Issue.state != IssueState.CLOSED)
+            .order_by(Issue.number)
+            .all()
+        )
+        if open_issues:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "message": (
+                        f"Cannot ship: {len(open_issues)} issue(s) in this release are still "
+                        f"open. Close them (acceptance criteria must be met) or ship with force=true."
+                    ),
+                    "reason": "release_not_ready",
+                    "open_issues": [
+                        {"number": i.number, "title": i.title, "status": i.status}
+                        for i in open_issues
+                    ],
+                },
+            )
+
     # Transition to released state
     release.state = ReleaseState.RELEASED
     release.released_at = datetime.utcnow()

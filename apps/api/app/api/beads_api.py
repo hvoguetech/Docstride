@@ -440,11 +440,13 @@ async def sync_sections_to_beads(
 async def get_agent_queue(
     owner: str,
     repo: str,
+    release_id: Optional[str] = Query(None, description="Scope the queue to one release"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Get the agent's work queue -- open issues with no still-open blocker, ordered
-    by priority then age (services/issue_graph.get_ready_issues).
+    by priority then age (services/issue_graph.get_ready_issues). Optionally scoped to a
+    release so an agent fleet drains that release (the release-centric planning unit).
 
     Postgres is the single source of truth: real cross-issue dependencies decide
     readiness (an issue stays hidden until every issue that blocks it is closed).
@@ -453,7 +455,7 @@ async def get_agent_queue(
     """
     repository = _get_repository_or_404(owner, repo, db, current_user)
 
-    ready = issue_graph.get_ready_issues(db, repository.id)
+    ready = issue_graph.get_ready_issues(db, repository.id, release_id=release_id)
     tasks = [
         {
             "id": iss.external_ref or str(iss.id),

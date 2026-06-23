@@ -30,7 +30,8 @@ class ReleaseUpdate(BaseModel):
 
 class ReleaseShip(BaseModel):
     """Schema for shipping a release."""
-    pass  # No additional fields needed
+    # Override the readiness gate and ship even if the release still has open issues.
+    force: bool = False
 
 
 class ReleaseMilestoneResponse(BaseModel):

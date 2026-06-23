@@ -144,10 +144,13 @@ def get_children(db: Session, parent_issue_id) -> List[Issue]:
     )
 
 
-def get_ready_issues(db: Session, repository_id) -> List[Issue]:
+def get_ready_issues(db: Session, repository_id, release_id=None) -> List[Issue]:
     """Open issues in the repo with no still-open ``blocks`` dependency, ordered by
     priority (critical -> low) then created_at. This is the agent work queue and
     replaces the Dolt ``ready_issues`` view.
+
+    When ``release_id`` is given, the queue is scoped to that release — so an agent fleet
+    can drain one release (the release-centric planning unit).
 
     Note: enum columns are compared via the Python enum members (not raw strings) —
     SQLAlchemy persists ``Enum(IssueState)`` as the member *names* ('OPEN'/'CLOSED'),
@@ -170,7 +173,7 @@ def get_ready_issues(db: Session, repository_id) -> List[Issue]:
         (Issue.priority == IssuePriority.LOW, 3),
         else_=4,
     )
-    return (
+    q = (
         db.query(Issue)
         .filter(
             Issue.repository_id == repository_id,
@@ -182,9 +185,10 @@ def get_ready_issues(db: Session, repository_id) -> List[Issue]:
             Issue.status != "blocked",
             ~blocking.exists(),
         )
-        # Issue.number is the final, deterministic tiebreak: it's assigned
-        # monotonically per repo, so equal-priority/equal-created_at issues still
-        # order stably (created_at is transaction-constant within one request).
-        .order_by(priority_order, Issue.created_at, Issue.number)
-        .all()
     )
+    if release_id is not None:
+        q = q.filter(Issue.release_id == release_id)
+    # Issue.number is the final, deterministic tiebreak: it's assigned monotonically per
+    # repo, so equal-priority/equal-created_at issues still order stably (created_at is
+    # transaction-constant within one request).
+    return q.order_by(priority_order, Issue.created_at, Issue.number).all()
