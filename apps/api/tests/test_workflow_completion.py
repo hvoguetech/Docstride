@@ -84,9 +84,10 @@ def test_legacy_beads_report_blocker_lenient_for_non_spec(client, db, repo, monk
 
 def test_close_blocked_when_spec_stale(client, db, repo, make_issue, monkeypatch):
     from app.services.spec_transactions import spec_tx
+    # P4: the close gate now calls the Postgres staleness check (db, issue).
     monkeypatch.setattr(
-        spec_tx, "check_stale",
-        lambda bead_id: {"stale": True, "changes": [{"field": "description"}]},
+        spec_tx, "check_stale_pg",
+        lambda db, issue: {"stale": True, "changes": [{"field": "document"}]},
     )
 
     issue = make_issue(external_ref="bd-stale")

@@ -15,7 +15,7 @@ import {
   AlertOctagon,
 } from 'lucide-react';
 import type { AttemptDiffResponse, SpecChurnResponse } from './types';
-import { shortRunId, formatSpecValue } from './rework-helpers';
+import { shortRunId } from './rework-helpers';
 
 interface PanelProps {
   owner: string;
@@ -261,45 +261,34 @@ export function SpecChurnPanel({
               Spec unchanged between attempts
             </p>
             <p className="max-w-sm text-xs text-muted-foreground/70">
-              Dolt confirmed the issue row did not change between these two
-              snapshots — the ground did not move. If the agent kept thrashing,
-              look at the Postgres side.
+              The two attempts worked from the same spec revision — the ground did
+              not move. If the agent kept thrashing, look at the Postgres side.
             </p>
             <p className="font-mono text-[10px] text-muted-foreground/60">
-              {shortRunId(data.from_snapshot)} → {shortRunId(data.to_snapshot)}
+              {shortRunId(data.from_revision)} → {shortRunId(data.to_revision)}
             </p>
           </div>
         ) : data && data.available === true ? (
           <div className="space-y-3">
             <p className="font-mono text-[10px] text-muted-foreground/70">
-              dolt_diff {shortRunId(data.from_snapshot)} → {shortRunId(data.to_snapshot)}
+              rev {shortRunId(data.from_revision)} → {shortRunId(data.to_revision)}
             </p>
             <ul className="space-y-3">
               {data.changes.map((c) => (
                 <li key={c.field} className="rounded-md border border-border">
-                  <div className="border-b bg-muted/40 px-3 py-1.5">
+                  <div className="flex items-center gap-2 border-b bg-muted/40 px-3 py-1.5">
                     <Badge variant="outline" className="text-[10px] capitalize">
                       {c.field}
                     </Badge>
+                    {c.truncated && (
+                      <span className="text-[10px] text-muted-foreground/70">
+                        (diff truncated)
+                      </span>
+                    )}
                   </div>
-                  <div className="grid grid-cols-1 gap-px bg-border sm:grid-cols-2">
-                    <div className="bg-red-50 px-3 py-2 dark:bg-red-950/40">
-                      <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-red-700 dark:text-red-300">
-                        before (attempt A)
-                      </div>
-                      <pre className="whitespace-pre-wrap break-words font-mono text-[11px] text-red-800 dark:text-red-200">
-                        {formatSpecValue(c.from)}
-                      </pre>
-                    </div>
-                    <div className="bg-emerald-50 px-3 py-2 dark:bg-emerald-950/40">
-                      <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
-                        after (attempt B)
-                      </div>
-                      <pre className="whitespace-pre-wrap break-words font-mono text-[11px] text-emerald-800 dark:text-emerald-200">
-                        {formatSpecValue(c.to)}
-                      </pre>
-                    </div>
-                  </div>
+                  <pre className="overflow-x-auto whitespace-pre-wrap break-words bg-muted/20 px-3 py-2 font-mono text-[11px] leading-relaxed">
+                    {c.diff}
+                  </pre>
                 </li>
               ))}
             </ul>

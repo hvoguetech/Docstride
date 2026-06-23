@@ -402,9 +402,10 @@ async def check_stale(
 ):
     """Check if the spec has changed since the agent took their snapshot.
     Returns stale=true if the spec was modified after the agent started working."""
-    _verify_repo_access(owner, repo, db, current_user)
+    repository = get_repository_or_404(owner, repo, db, current_user)
     from ..services.spec_transactions import spec_tx
-    return spec_tx.check_stale(bead_id)
+    issue = issue_graph.resolve_issue(db, repository.id, bead_id)
+    return spec_tx.check_stale_pg(db, issue)
 
 
 @router.post("/lock-section")

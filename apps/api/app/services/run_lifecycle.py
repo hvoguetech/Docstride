@@ -32,21 +32,38 @@ def _emit_bead_event(db: Session, event_type: str, *, issue=None,
         logger.debug("run_lifecycle record_event(%s) skipped: %s", event_type, e)
 
 
-def _capture_dolt_snapshot() -> Optional[str]:
-    """Best-effort capture of the current Dolt HEAD hash for this attempt (nhi.15.3).
-
-    Diffing two runs' snapshots via dolt_diff later answers "how did the spec change
-    between attempts?". Returns None when Dolt is embedded/unavailable — never raises,
+def _capture_spec_revision(db: Session, issue) -> Optional[object]:
+    """Best-effort capture of the current_revision_id of the issue's primary linked spec
+    Document at claim time (P4). Diffing two runs' revisions answers "how did the spec
+    change between attempts?" and comparing to the doc's current revision answers "did the
+    ground move under the agent?". Returns None when there is no linked spec — never raises,
     so it can never fail a claim.
     """
+    if issue is None:
+        return None
     try:
-        from .beads import dolt_query
-        rows = dolt_query("SELECT DOLT_HASHOF('HEAD') as hash")
-        if rows and rows[0].get("hash"):
-            return rows[0]["hash"]
-    except Exception as e:  # pragma: no cover - Dolt is a soft dependency here
-        logger.debug("run_lifecycle dolt snapshot capture skipped: %s", e)
-    return None
+        from ..models.document import Document
+        from ..models.reference import issue_document_table
+
+        # Deterministic pick (oldest linked spec doc) so two runs on the same multi-doc
+        # issue capture the SAME document — otherwise /spec-churn would diff unrelated docs.
+        # Limitation: a single scalar revision watches only this one doc; staleness on a
+        # *different* linked doc isn't detected (tracked for a follow-up if multi-doc specs
+        # become common).
+        row = (
+            db.query(Document.current_revision_id)
+            .join(issue_document_table, issue_document_table.c.document_id == Document.id)
+            .filter(
+                issue_document_table.c.issue_id == issue.id,
+                Document.current_revision_id.isnot(None),
+            )
+            .order_by(Document.created_at, Document.id)
+            .first()
+        )
+        return row[0] if row else None
+    except Exception as e:  # pragma: no cover - best-effort, never fails the claim
+        logger.debug("run_lifecycle spec revision capture skipped: %s", e)
+        return None
 
 
 def open_run(
@@ -127,10 +144,10 @@ def bind_bead(db: Session, run: AgentRun, *, issue=None,
     if not run.bead_external_ref and bead_external_ref:
         run.bead_external_ref = bead_external_ref
 
-    # Capture the Dolt HEAD this attempt is working against (nhi.15.3) — best-effort.
-    # Recorded once per run, at the moment its primary bead is bound (the claim).
-    if not run.dolt_snapshot:
-        run.dolt_snapshot = _capture_dolt_snapshot()
+    # Capture the spec revision this attempt is working against (P4) — best-effort,
+    # recorded once per run at the moment its primary bead is bound (the claim).
+    if run.spec_revision_id is None:
+        run.spec_revision_id = _capture_spec_revision(db, issue)
 
     _emit_bead_event(db, "run_started", issue=issue, bead_ref=bead_external_ref,
                      actor=run.agent_name or "agent", comment=f"run {run.id}")

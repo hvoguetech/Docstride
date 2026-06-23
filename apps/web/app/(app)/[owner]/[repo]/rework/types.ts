@@ -94,14 +94,14 @@ export interface AttemptDiffResponse {
 
 export interface SpecChange {
   field: string;
-  from: unknown;
-  to: unknown;
+  diff: string;
+  truncated: boolean;
 }
 
 export interface SpecChurnAvailable {
   available: true;
-  from_snapshot: string;
-  to_snapshot: string;
+  from_revision: string;
+  to_revision: string;
   changes: SpecChange[];
 }
 

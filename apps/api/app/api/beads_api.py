@@ -112,13 +112,14 @@ def _gate_and_close_bead(
                 },
             )
 
-    # Staleness gate (now ENFORCED, not advisory): a bead cannot close if its spec
-    # changed under the agent since they snapshotted it. check_stale fail-opens (no
-    # snapshot / Dolt unavailable -> not stale), and we additionally swallow any infra
-    # error, so this blocks ONLY when staleness is positively confirmed.
+    # Staleness gate (ENFORCED): a bead cannot close if its spec moved under the agent
+    # since they claimed it. Postgres-backed (P4): compares the run's captured
+    # spec_revision_id to the linked Document's current_revision_id. Fail-open (no captured
+    # revision -> not stale), and we swallow any infra error, so this blocks ONLY when
+    # staleness is positively confirmed.
     from ..services.spec_transactions import spec_tx
     try:
-        stale = spec_tx.check_stale(bead_id)
+        stale = spec_tx.check_stale_pg(db, pg_issue) if pg_issue is not None else {"stale": False}
     except Exception:
         stale = {"stale": False}
     if stale.get("stale"):

@@ -444,11 +444,6 @@ async def get_attempt_diff(
     }
 
 
-# Columns dolt_diff(from, to, 'issues') exposes that describe the spec row, mapped to
-# their (from_, to_) diff column pair. metadata carries acceptance_criteria, locks, etc.
-_SPEC_DIFF_FIELDS = ("description", "status", "title", "metadata")
-
-
 @router.get("/{issue_number}/spec-churn")
 async def get_spec_churn(
     owner: str,
@@ -459,20 +454,14 @@ async def get_spec_churn(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Spec-churn diff between two attempts (nhi.15.3) — THE DOLT-BOUNDARY PIECE.
+    """Spec-churn diff between two attempts (nhi.15.3), Postgres-backed (P4).
 
-    Postgres telemetry answers *what the agent did each time*; this answers *how the
-    spec changed between attempts* by diffing the two runs' per-attempt Dolt snapshots
-    with ``dolt_diff(from_snapshot, to_snapshot, 'issues')`` filtered to this issue's
-    bead. Returns ``available:false`` (with a reason) when either run lacks a snapshot,
-    the issue has no bead, or the Dolt diff is unavailable — this is a soft signal.
-
-    HONESTY: when the two snapshots DIFFER but the diff comes back empty, that is only
-    reported as ``available:true``/``changes:[]`` ("spec unchanged") if Dolt is proven
-    reachable. If Dolt cannot be queried (server down / CLI fallback failed / embedded
-    Dolt absent — ``dolt_query`` swallows these and returns ``[]``), we instead return
-    ``available:false`` so the UI never affirmatively claims the spec was unchanged when
-    the diff simply could not be computed.
+    Postgres telemetry answers *what the agent did each time*; this answers *how the spec
+    changed between attempts* by diffing the two runs' captured spec revisions
+    (``AgentRun.spec_revision_id``, recorded at claim time) — a unified diff of the two
+    ``DocumentRevision.content_text`` values. Returns ``available:false`` (with a reason)
+    when either run captured no spec revision (no linked spec at claim) or a revision row
+    is missing — a soft signal. No Dolt.
     """
     repository = get_repository_or_404(owner, repo, db, current_user)
 
@@ -503,83 +492,61 @@ async def get_spec_churn(
     if run_from is None or run_to is None:
         return {"available": False, "reason": "One or both runs not found for this issue"}
 
-    from_snapshot = run_from.dolt_snapshot
-    to_snapshot = run_to.dolt_snapshot
-    if not from_snapshot or not to_snapshot:
+    # P4: churn is computed from the spec revision each run captured at claim time
+    # (AgentRun.spec_revision_id, set by run_lifecycle.bind_bead) — diff the two
+    # DocumentRevisions' content_text. No Dolt.
+    from_rev_id = run_from.spec_revision_id
+    to_rev_id = run_to.spec_revision_id
+    if not from_rev_id or not to_rev_id:
         return {
             "available": False,
-            "reason": "A compared run has no Dolt snapshot (Dolt was unavailable when it claimed)",
+            "reason": "A compared run has no captured spec revision (no linked spec when it claimed)",
         }
 
-    bead_ref = issue.external_ref
-    if not bead_ref:
-        return {"available": False, "reason": "Issue has no linked bead (external_ref)"}
-
-    if from_snapshot == to_snapshot:
+    if from_rev_id == to_rev_id:
         return {
             "available": True,
-            "from_snapshot": from_snapshot,
-            "to_snapshot": to_snapshot,
+            "from_revision": str(from_rev_id),
+            "to_revision": str(to_rev_id),
             "changes": [],
         }
 
-    # Dolt half: diff the spec/issue row between the two attempts' snapshots. The
-    # dolt_diff(from, to, 'issues') table function exposes from_<col>/to_<col> pairs
-    # plus diff_type — same usage as spec_transactions.check_stale.
-    #
-    # HONESTY: dolt_query() swallows its own failures and returns [] (server down,
-    # CLI fallback fails, embedded Dolt absent), so an empty result is ambiguous —
-    # it can mean either "Dolt confirmed no change to this row" OR "Dolt never
-    # answered". We MUST NOT collapse the second case into available:true/changes:[],
-    # because the snapshots provably DIFFER here (from != to, checked above): claiming
-    # the spec is unchanged would affirmatively misdirect the operator to Postgres.
-    # So: only trust an empty diff once we positively confirm Dolt actually answered
-    # (probe via beads_service.is_available()). If it didn't, report available:false.
-    select_cols = ", ".join(
-        f"from_{f}, to_{f}" for f in _SPEC_DIFF_FIELDS
-    )
-    try:
-        from ..services.beads import dolt_query, beads_service
-        rows = dolt_query(
-            f"SELECT {select_cols}, diff_type "
-            "FROM dolt_diff(:from_snap, :to_snap, 'issues') WHERE to_id = :bead",
-            {"from_snap": from_snapshot, "to_snap": to_snapshot, "bead": str(bead_ref)},
-        )
-    except Exception:
-        logger.debug(
-            "spec-churn dolt_diff failed for issue %s (%s..%s)",
-            issue.number, from_snapshot, to_snapshot, exc_info=True,
-        )
-        return {"available": False, "reason": "dolt_diff unavailable (Dolt embedded or query failed)"}
+    from ..models.document import DocumentRevision
 
-    # Flatten the (at most one) matched row into per-field {field, from, to} changes,
-    # emitting only fields whose value actually changed between snapshots.
-    changes = []
-    for row in rows:
-        for field in _SPEC_DIFF_FIELDS:
-            old = row.get(f"from_{field}")
-            new = row.get(f"to_{field}")
-            if old != new:
-                changes.append({"field": field, "from": old, "to": new})
+    from_rev = db.get(DocumentRevision, from_rev_id)
+    to_rev = db.get(DocumentRevision, to_rev_id)
+    if from_rev is None or to_rev is None:
+        return {"available": False, "reason": "A captured spec revision row is missing"}
 
-    # No diff rows AND no confirmation Dolt answered ⇒ FALSE NEGATIVE risk. The
-    # snapshots differ, so "no changes to this row" is only honest if Dolt is truly
-    # reachable; otherwise dolt_query() silently returned [] on an unreachable Dolt.
-    if not changes and not beads_service.is_available():
-        logger.debug(
-            "spec-churn: distinct snapshots %s..%s but empty diff and Dolt unreachable "
-            "for issue %s — reporting unavailable rather than 'unchanged'",
-            from_snapshot, to_snapshot, issue.number,
-        )
+    from_text = from_rev.content_text or ""
+    to_text = to_rev.content_text or ""
+    if from_text == to_text:
+        # Distinct revision rows, identical content (e.g. a title-only bump).
         return {
-            "available": False,
-            "reason": "Snapshots differ but Dolt could not be queried to compute the "
-                      "diff — cannot confirm whether the spec changed",
+            "available": True,
+            "from_revision": str(from_rev_id),
+            "to_revision": str(to_rev_id),
+            "changes": [],
         }
 
+    import difflib
+
+    diff_lines = list(difflib.unified_diff(
+        from_text.splitlines(),
+        to_text.splitlines(),
+        fromfile=f"revision {from_rev_id}",
+        tofile=f"revision {to_rev_id}",
+        lineterm="",
+    ))
+    MAX_DIFF_LINES = 300
+    truncated = len(diff_lines) > MAX_DIFF_LINES
     return {
         "available": True,
-        "from_snapshot": from_snapshot,
-        "to_snapshot": to_snapshot,
-        "changes": changes,
+        "from_revision": str(from_rev_id),
+        "to_revision": str(to_rev_id),
+        "changes": [{
+            "field": "content_text",
+            "diff": "\n".join(diff_lines[:MAX_DIFF_LINES]),
+            "truncated": truncated,
+        }],
     }
