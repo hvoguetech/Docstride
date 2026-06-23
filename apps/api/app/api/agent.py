@@ -99,40 +99,40 @@ async def get_agent_context(
         issue_document_table.c.issue_id == issue.id,
     ).all()
 
-    spec_data = []
+    # Flat list of spec sections across all linked docs — shaped for the UI's
+    # AgentContext.spec_sections (id/title/status/agent_assignment/issue_number/pr_url/
+    # feedback) and enriched with acceptance_criteria + content + doc info for the agent
+    # (a superset; the UI ignores the extra fields).
+    spec_sections = []
     for doc in docs:
-        # Get sections for this document
         sections = db.query(SpecSection).filter(
             SpecSection.document_id == doc.id,
         ).order_by(SpecSection.position).all()
-
-        # Get comments and ACs for each section
-        section_data = []
         for sec in sections:
             comments = db.query(DocumentComment).filter(
                 DocumentComment.document_id == doc.id,
                 DocumentComment.section_ref == sec.title,
                 DocumentComment.resolved == False,
             ).all()
-
-            # Get acceptance criteria for this section
             criteria = db.query(AcceptanceCriterion).filter(
                 AcceptanceCriterion.section_id == sec.id,
             ).order_by(AcceptanceCriterion.position).all()
-
-            section_data.append({
+            linked_issue = db.get(Issue, sec.linked_issue_id) if sec.linked_issue_id else None
+            spec_sections.append({
                 "id": str(sec.id),
                 "title": sec.title,
-                "content": sec.content,
                 "status": sec.status,
-                "assigned_agent": sec.assigned_agent,
-                "linked_issue_id": str(sec.linked_issue_id) if sec.linked_issue_id else None,
-                "linked_pr_url": sec.linked_pr_url,
+                "agent_assignment": sec.assigned_agent,
+                "issue_number": linked_issue.number if linked_issue is not None else None,
+                "pr_url": sec.linked_pr_url,
+                "content": sec.content,
+                "doc_id": str(doc.id),
+                "doc_title": doc.title,
+                "doc_is_locked": doc.is_locked,
                 "feedback": [{
                     "from": c.author.username if c.author else "unknown",
-                    "comment": c.body,
+                    "body": c.body,
                     "resolved": c.resolved,
-                    "section_ref": c.section_ref,
                 } for c in comments],
                 "acceptance_criteria": [{
                     "id": str(ac.id),
@@ -142,35 +142,6 @@ async def get_agent_context(
                     "evidence": ac.evidence,
                 } for ac in criteria],
             })
-
-        # Get all unresolved comments on this doc
-        all_feedback = db.query(DocumentComment).filter(
-            DocumentComment.document_id == doc.id,
-            DocumentComment.resolved == False,
-        ).all()
-
-        # Get reviews
-        reviews = db.query(DocumentReview).filter(
-            DocumentReview.document_id == doc.id,
-        ).order_by(DocumentReview.created_at.desc()).all()
-
-        spec_data.append({
-            "id": str(doc.id),
-            "title": doc.title,
-            "is_locked": doc.is_locked,
-            "review_status": doc.review_status,
-            "sections": section_data,
-            "unresolved_feedback": [{
-                "from": c.author.username if c.author else "unknown",
-                "comment": c.body,
-                "section_ref": c.section_ref,
-            } for c in all_feedback],
-            "reviews": [{
-                "reviewer": r.reviewer.username if r.reviewer else "unknown",
-                "status": str(r.status.value) if hasattr(r.status, 'value') else str(r.status),
-                "body": r.body,
-            } for r in reviews[:5]],
-        })
 
     # Get linked PRs
     linked_prs = db.query(LinkedPullRequest).filter(
@@ -197,10 +168,14 @@ async def get_agent_context(
     ).all()
     constraints = []
     for gate in gates:
-        for cond in (gate.conditions or []):
-            constraints.append(
-                f"{gate.name}: {cond.get('type', '')} required for {gate.from_state}\u2192{gate.to_state}"
-            )
+        for i, cond in enumerate(gate.conditions or []):
+            constraints.append({
+                "id": f"{gate.id}:{i}",
+                "name": gate.name,
+                "type": cond.get("type", ""),
+                "description": f"Required for {gate.from_state} \u2192 {gate.to_state}",
+                "status": None,
+            })
 
     # Linked work items: the section-issues of this issue's linked spec documents (each
     # SpecSection.linked_issue_id points at its own section-issue). Deduped, excluding the
@@ -243,7 +218,8 @@ async def get_agent_context(
     return {
         "task": {
             "id": str(issue.id),
-            "number": issue.number,
+            "issue_number": issue.number,
+            "number": issue.number,  # kept for back-compat; issue_number is the UI contract
             "title": issue.title,
             "body": issue.body,
             "state": str(issue.state.value) if hasattr(issue.state, 'value') else str(issue.state),
@@ -251,7 +227,7 @@ async def get_agent_context(
             "labels": [l.name for l in issue.labels] if issue.labels else [],
             "assignees": [a.username for a in issue.assignees] if issue.assignees else [],
         },
-        "specs": spec_data,
+        "spec_sections": spec_sections,
         "beads": beads_info,
         "linked_prs": [{
             "number": pr.github_pr_number,
@@ -269,7 +245,7 @@ async def get_agent_context(
             "acceptance": "For each acceptance criterion: write a test or gather evidence, then call POST /agent/update-ac-status with ac_id, status='met', and evidence (PR URL or test file path). All ACs must be met before closing.",
             "blocked": "If the spec is inadequate, call POST /agent/report-blocker with issue_number and reason. This reverses each in-flight spec to needs_rework, unlocks it for the PM, releases your claim, and records the reason so it shows up in rework diagnostics.",
             "review": "After implementing, call POST /documents/{doc_id}/request-review to get human feedback.",
-            "close_gate": "Before closing a bead, call GET /agent/pre-close-check. It will block if: spec is stale, parent unlocked, or any AC is not met / missing evidence.",
+            "close_gate": "The close endpoint enforces the gate: closing returns 409 if any acceptance criterion is unmet / missing evidence, or the spec went stale since you claimed it. Use GET /agent/check-stale to check staleness ahead of time.",
         },
     }
 
