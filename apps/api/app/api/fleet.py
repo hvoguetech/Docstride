@@ -102,16 +102,12 @@ def _assigned_section_title(db: Session, issue: Optional[Issue], agent_name: Opt
     return sections[0].title
 
 
-def _blocked_bead_count() -> int:
-    """Best-effort count of beads in 'blocked' status from Dolt.
-
-    Dolt may be embedded/unavailable; never raise into the snapshot.
-    """
+def _blocked_bead_count(db: Session) -> int:
+    """Count issues in 'blocked' board status (Postgres). Never raise into the snapshot."""
     try:
-        from ..services.beads import beads_service
-        return len(beads_service.list_all(status="blocked"))
-    except Exception as e:  # pragma: no cover - Dolt is a soft dependency here
-        logger.debug("fleet: blocked bead count skipped: %s", e)
+        return db.query(Issue).filter(Issue.status == "blocked").count()
+    except Exception as e:  # pragma: no cover
+        logger.debug("fleet: blocked count skipped: %s", e)
         return 0
 
 
@@ -174,7 +170,7 @@ def _fleet_snapshot(db: Session) -> dict:
     in_progress = (
         db.query(Issue).filter(Issue.is_locked == True).count()  # noqa: E712
     )
-    blocked = _blocked_bead_count()
+    blocked = _blocked_bead_count(db)
 
     return {
         "runs": items,

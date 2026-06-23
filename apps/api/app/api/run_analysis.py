@@ -304,37 +304,40 @@ async def get_run_outcome(
                 "merged_at": str(pr.merged_at) if pr.merged_at else None,
             })
 
-    # Bead close state — best-effort via Dolt; never fatal.
+    # Bead close state — from the Postgres Issue the run worked + its 'closed' event
+    # (close_reason lives in the issue_event payload.comment now). Best-effort; never fatal.
     bead_info = {"available": False, "reason": None}
-    if run.bead_external_ref:
+    if run.issue_id:
         try:
-            from ..services.beads import beads_service
+            from ..models.issue import Issue as _Issue
+            from ..services import activity_log
 
-            bead = beads_service.get_bead(run.bead_external_ref)
-            if bead:
+            issue = db.get(_Issue, run.issue_id)
+            if issue is not None:
+                close_reason = None
+                for ev in activity_log.get_activity(db, issue_id=issue.id, limit=50):
+                    if ev["event_type"] == "closed":
+                        close_reason = ev.get("comment")
+                        break
                 bead_info = {
                     "available": True,
-                    "bead_external_ref": run.bead_external_ref,
-                    "status": bead.get("status"),
-                    "close_reason": bead.get("close_reason"),
-                    "closed_at": str(bead.get("closed_at")) if bead.get("closed_at") else None,
+                    "bead_external_ref": issue.external_ref,
+                    "status": issue.status,
+                    "close_reason": close_reason,
+                    "closed_at": issue.closed_at.isoformat() if issue.closed_at else None,
                 }
             else:
                 bead_info = {
                     "available": False,
                     "bead_external_ref": run.bead_external_ref,
-                    "reason": "Bead not found for external_ref",
+                    "reason": "Issue not found for run",
                 }
         except Exception:
             logger.debug(
-                "outcome: bead lookup failed for run %s (ref %s)",
-                run.id, run.bead_external_ref, exc_info=True,
+                "outcome: issue lookup failed for run %s (issue %s)",
+                run.id, run.issue_id, exc_info=True,
             )
-            bead_info = {
-                "available": False,
-                "bead_external_ref": run.bead_external_ref,
-                "reason": "Dolt unavailable",
-            }
+            bead_info = {"available": False, "reason": "lookup failed"}
 
     return {
         "run_id": str(run.id),

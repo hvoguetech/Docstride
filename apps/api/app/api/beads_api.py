@@ -12,10 +12,9 @@ from ..core.access import ensure_repo_access
 from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.document import SpecSection, AcceptanceCriterion, Document
-from ..models.issue import Issue, IssueState, IssuePriority, Milestone
+from ..models.issue import Issue, IssueState, IssuePriority, Milestone, ISSUE_TYPES
 from ..models.release import Release
 from ..models.repository import Repository
-from ..services.beads import beads_service, dolt_execute
 from ..services import issue_graph, activity_log
 
 router = APIRouter()
@@ -286,7 +285,7 @@ async def beads_dashboard(
     }
 
 
-# Sync spec sections to Beads
+# Create Postgres Issues from a document's spec sections, then notify agents.
 @router.post("/sync-sections")
 async def sync_sections_to_beads(
     owner: str,
@@ -295,155 +294,138 @@ async def sync_sections_to_beads(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Create Beads tasks from spec sections. Uses external_ref in Dolt for linking."""
+    """Create one Postgres Issue per spec section (external_ref = section id), sequentially
+    blocked, and dispatch the agent webhook. ACs live on Postgres AcceptanceCriterion — no
+    Dolt. Idempotent by external_ref (a section already mirrored is left as-is)."""
+    repository = _get_repository_or_404(owner, repo, db, current_user)
     sections = (
         db.query(SpecSection)
         .filter(SpecSection.document_id == data.document_id)
         .order_by(SpecSection.position)
         .all()
     )
-
     if not sections:
         return {"synced": 0, "message": "No sections found"}
 
-    results = []
-    prev_bead_id = None
+    max_number = (
+        db.query(Issue.number)
+        .filter(Issue.repository_id == repository.id)
+        .order_by(Issue.number.desc())
+        .first()
+    )
+    next_number = (max_number[0] if max_number else 0) + 1
 
+    from ..models.reference import issue_document_table
+
+    results = []
+    prev_issue = None
     for section in sections:
         section_ref = str(section.id)
-
-        # Load acceptance criteria for this section
-        criteria = (
+        ac_count = (
             db.query(AcceptanceCriterion)
             .filter(AcceptanceCriterion.section_id == section.id)
-            .order_by(AcceptanceCriterion.position)
-            .all()
+            .count()
         )
-        ac_payload = [
-            {
-                "id": str(ac.id),
-                "description": ac.description,
-                "category": ac.category.value if hasattr(ac.category, "value") else str(ac.category),
-                "status": "not_met",
-            }
-            for ac in criteria
-        ]
-
-        # Check if already mapped via external_ref in Dolt
-        existing = beads_service.find_by_external_ref(section_ref)
-        if existing:
-            bead_id = existing.get("id")
-
-            # Update ACs on existing bead (they may have been added after initial sync)
-            if ac_payload:
-                import json
-                dolt_execute(
-                    "UPDATE issues SET metadata = JSON_SET(COALESCE(metadata, '{}'), "
-                    "'$.acceptance_criteria', CAST(:ac_json AS JSON)) WHERE id = :id",
-                    {"ac_json": json.dumps(ac_payload), "id": bead_id},
-                )
-
-            results.append(
-                {"section": section.title, "bead_id": bead_id, "status": "already_synced", "ac_count": len(ac_payload)}
+        # Converge with the other creator (documents.generate_issues_from_sections): reuse
+        # the section's already-linked issue FIRST (by linked_issue_id, then external_ref),
+        # so the "Send to agents" flow (sync-sections then generate-issues) and the standalone
+        # generate-issues button never produce two issues for one section.
+        issue = None
+        if section.linked_issue_id:
+            issue = db.get(Issue, section.linked_issue_id)
+        if issue is None:
+            issue = (
+                db.query(Issue)
+                .filter(Issue.repository_id == repository.id, Issue.external_ref == section_ref)
+                .first()
             )
-            prev_bead_id = bead_id
-            continue
-
-        # Create bead with external_ref set to our section ID
-        bead_result = beads_service.create_bead(
-            title=section.title,
-            description=section.content[:500] if section.content else "",
-            priority=2,
-            external_ref=section_ref,
-            spec_id=section_ref,
-        )
-
-        if bead_result.get("ok"):
-            bead_id = bead_result.get("bead_id")
-
-            # Add dependency on previous section (sequential order)
-            if prev_bead_id and bead_id:
-                beads_service.add_dependency(bead_id, prev_bead_id)
-
-            # Write ACs into bead metadata
-            if ac_payload and bead_id:
-                import json
-                dolt_execute(
-                    "UPDATE issues SET metadata = JSON_SET(COALESCE(metadata, '{}'), "
-                    "'$.acceptance_criteria', CAST(:ac_json AS JSON)) WHERE id = :id",
-                    {"ac_json": json.dumps(ac_payload), "id": bead_id},
-                )
-
-            results.append(
-                {"section": section.title, "bead_id": bead_id, "status": "created", "ac_count": len(ac_payload)}
+        if issue is None:
+            issue = Issue(
+                repository_id=repository.id,
+                number=next_number,
+                title=section.title,
+                body=(section.content or "")[:500],
+                state=IssueState.OPEN,
+                status="open",
+                type="task",
+                author_id=current_user.id,
+                external_ref=section_ref,
             )
-            prev_bead_id = bead_id
+            db.add(issue)
+            db.flush()
+            next_number += 1
+            # Sequential blocking dependency on the previous section's issue.
+            if prev_issue is not None:
+                issue_graph.add_dependency(db, issue.id, prev_issue.id, created_by=current_user.id)
+            status_label = "created"
         else:
-            results.append(
-                {
-                    "section": section.title,
-                    "bead_id": None,
-                    "status": "failed",
-                    "error": bead_result.get("error", "Unknown error"),
-                }
-            )
+            status_label = "already_synced"
 
+        # Link the section to its issue, and the issue to the document (both idempotent) so
+        # the close-path section sync, the work-tree, AND the agent-context resolver (which
+        # joins issue_document_table) all see the spec for the queued issue.
+        if section.linked_issue_id != issue.id:
+            section.linked_issue_id = issue.id
+        on_doc = db.execute(
+            issue_document_table.select().where(
+                issue_document_table.c.issue_id == issue.id,
+                issue_document_table.c.document_id == section.document_id,
+            )
+        ).first()
+        if not on_doc:
+            db.execute(issue_document_table.insert().values(
+                issue_id=issue.id, document_id=section.document_id,
+            ))
+
+        results.append({
+            "section": section.title,
+            "bead_id": section_ref,
+            "issue_number": issue.number,
+            "status": status_label,
+            "ac_count": ac_count,
+        })
+        prev_issue = issue
+
+    db.commit()
     synced_count = len([r for r in results if r["status"] != "failed"])
 
-    # ── Dispatch webhook to notify agents of new work ──
+    # ── Dispatch webhook to notify agents of new work (ACs from Postgres) ──
     dispatch_result = None
     if synced_count > 0:
         from ..models.workspace import Workspace
         workspace = db.query(Workspace).first()
-        webhook_url = None
-        webhook_secret = None
-        if workspace:
-            webhook_url = getattr(workspace, "agent_webhook_url", None)
-            webhook_secret = getattr(workspace, "agent_webhook_secret", None)
+        webhook_url = getattr(workspace, "agent_webhook_url", None) if workspace else None
+        webhook_secret = getattr(workspace, "agent_webhook_secret", None) if workspace else None
 
         if webhook_url:
             from ..services.agent_dispatch import dispatch_batch
-            assignments = [
-                {
-                    "bead_id": r["bead_id"],
-                    "section_title": r["section"],
+            assignments = []
+            for section in sections:
+                acs = (
+                    db.query(AcceptanceCriterion)
+                    .filter(AcceptanceCriterion.section_id == section.id)
+                    .order_by(AcceptanceCriterion.position)
+                    .all()
+                )
+                assignments.append({
+                    "bead_id": str(section.id),
+                    "section_title": section.title,
                     "acceptance_criteria": [
-                        ac for ac in (
-                            # Re-read ACs for this section from the results
-                            []  # filled below
-                        )
+                        {
+                            "id": str(ac.id),
+                            "description": ac.description,
+                            "category": ac.category.value if hasattr(ac.category, "value") else str(ac.category),
+                            "status": ac.status.value if hasattr(ac.status, "value") else str(ac.status),
+                        }
+                        for ac in acs
                     ],
-                }
-                for r in results
-                if r["status"] in ("created", "already_synced") and r.get("bead_id")
-            ]
-
-            # Attach ACs to each assignment
-            for assignment in assignments:
-                bead = beads_service.get_bead(assignment["bead_id"])
-                if bead:
-                    import json as json_mod
-                    meta = bead.get("metadata", {})
-                    if isinstance(meta, str):
-                        try:
-                            meta = json_mod.loads(meta)
-                        except (json_mod.JSONDecodeError, ValueError):
-                            meta = {}
-                    assignment["acceptance_criteria"] = meta.get("acceptance_criteria", [])
-
-            context_base_url = f"/api/repos/{owner}/{repo}"
-            repo_obj = db.query(Repository).join(
-                User, Repository.owner_id == User.id
-            ).filter(User.username == owner, Repository.name == repo).first()
-            repo_clone_url = ""
-            if repo_obj and repo_obj.github_url:
-                repo_clone_url = repo_obj.github_url
+                })
 
             dispatch_result = await dispatch_batch(
                 webhook_url=webhook_url,
                 beads=assignments,
-                context_base_url=context_base_url,
-                repo_clone_url=repo_clone_url,
+                context_base_url=f"/api/repos/{owner}/{repo}",
+                repo_clone_url=repository.github_url or "",
                 webhook_secret=webhook_secret,
             )
 
@@ -618,39 +600,60 @@ async def create_bead(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Agent creates a new bead — for sub-tasks, discovered bugs, decomposed work.
-    Uses Beads native --parent for hierarchical IDs (parent.1, parent.2, etc.)."""
-    result = beads_service.create_bead(
-        title=data.title,
-        description=data.description,
-        priority=data.priority,
-        external_ref=data.external_ref,
-        spec_id=data.spec_id,
-        parent_id=data.parent_bead_id,
-        bead_type=data.bead_type,
+    """Agent creates a new issue (discovered bug, sub-task, decomposed work) directly in
+    Postgres. A parent_bead_id records an inert 'parent' edge (mirrors decompose)."""
+    repository = _get_repository_or_404(owner, repo, db, current_user)
+    max_number = (
+        db.query(Issue.number)
+        .filter(Issue.repository_id == repository.id)
+        .order_by(Issue.number.desc())
+        .first()
     )
+    next_number = (max_number[0] if max_number else 0) + 1
 
-    if not result.get("ok"):
-        raise HTTPException(500, f"Failed to create bead: {result.get('error', 'unknown')}")
+    issue = Issue(
+        repository_id=repository.id,
+        number=next_number,
+        title=data.title,
+        body=data.description or "",
+        state=IssueState.OPEN,
+        status="open",
+        type=data.bead_type if data.bead_type in ISSUE_TYPES else "task",
+        priority=_int_priority_to_enum(data.priority, IssuePriority.NORMAL),
+        author_id=current_user.id,
+        external_ref=data.external_ref,
+    )
+    db.add(issue)
+    db.flush()
 
-    bead_id = result.get("bead_id")
+    if data.parent_bead_id:
+        parent = issue_graph.resolve_issue(db, repository.id, data.parent_bead_id)
+        if parent is not None and parent.id != issue.id:
+            issue_graph.add_dependency(db, issue.id, parent.id, type="parent", created_by=current_user.id)
 
-    # Emit notification
+    activity_log.record_event(
+        db, "created", issue=issue, actor=current_user.username, actor_id=current_user.id
+    )
+    db.commit()
+
+    # Emit notification (best-effort).
     try:
         from ..services.notifications import notify_assignment
         await notify_assignment("bead_created", {
-            "bead": {"id": bead_id, "title": data.title, "type": data.bead_type},
+            "bead": {"id": str(issue.id), "title": data.title, "type": issue.type},
             "parent": data.parent_bead_id,
             "actor": {"username": current_user.username},
         })
-    except:
+    except Exception:
         pass
 
     return {
-        "bead_id": bead_id,
+        "bead_id": issue.external_ref or str(issue.id),
+        "issue_id": str(issue.id),
+        "issue_number": issue.number,
         "title": data.title,
-        "type": data.bead_type,
-        "priority": data.priority,
+        "type": issue.type,
+        "priority": issue.priority.value if hasattr(issue.priority, "value") else str(issue.priority),
         "parent": data.parent_bead_id,
     }
 
@@ -695,25 +698,31 @@ async def get_bead(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Get full details of a bead including dependencies and activity."""
-    bead = beads_service.get_bead(bead_id)
-    if not bead:
-        raise HTTPException(404, f"Bead {bead_id} not found")
-
-    # Dependencies + activity now come from Postgres (issue_dependencies / issue_events).
-    # `bead` itself still reads Dolt — re-homed in P3 (bead -> Issue).
+    """Get full details of an issue (by bead-id/external_ref or UUID) including its
+    dependencies and activity — Postgres-only."""
     repository = _get_repository_or_404(owner, repo, db, current_user)
     issue = issue_graph.resolve_issue(db, repository.id, bead_id)
-    deps = issue_graph.get_dependencies(db, issue.id) if issue is not None else []
-    if issue is not None:
-        activity = activity_log.get_activity(db, issue_id=issue.id, limit=20)
-    else:
-        activity = activity_log.get_activity(db, repository_id=repository.id, limit=20)
+    if issue is None:
+        raise HTTPException(404, f"Issue {bead_id} not found")
 
+    bead = {
+        "id": issue.external_ref or str(issue.id),
+        "issue_id": str(issue.id),
+        "issue_number": issue.number,
+        "title": issue.title,
+        "description": issue.body,
+        "status": issue.status,
+        "state": issue.state.value if hasattr(issue.state, "value") else str(issue.state),
+        "issue_type": issue.type,
+        "priority": issue.priority.value if hasattr(issue.priority, "value") else str(issue.priority),
+        "external_ref": issue.external_ref,
+        "created_at": issue.created_at.isoformat() if issue.created_at else "",
+        "closed_at": issue.closed_at.isoformat() if issue.closed_at else None,
+    }
     return {
         "bead": bead,
-        "dependencies": deps,
-        "activity": activity,
+        "dependencies": issue_graph.get_dependencies(db, issue.id),
+        "activity": activity_log.get_activity(db, issue_id=issue.id, limit=20),
     }
 
 
@@ -755,21 +764,24 @@ async def update_bead(
         _gate_and_close_bead(
             db, repository, bead_id, actor=current_user.username, reason=reason
         )
-        # Apply any non-status updates (assignee/priority) alongside the close.
+        # Apply any non-status updates (assignee/priority) alongside the close, on Postgres.
         side_updates = {}
-        if assignee:
-            side_updates["assignee"] = assignee
-        if priority is not None:
-            side_updates["priority"] = str(priority)
-        if side_updates:
-            beads_service.update_bead(bead_id, **side_updates)
-            if assignee:
-                assignee_issue = issue_graph.resolve_issue(db, repository.id, bead_id)
-                activity_log.record_event(
-                    db, "assigned", issue=assignee_issue, bead_ref=bead_id,
-                    actor=current_user.username, new_value=assignee,
-                    comment=f"Assigned to {assignee}",
-                )
+        if assignee or priority is not None:
+            side_issue = issue_graph.resolve_issue(db, repository.id, bead_id)
+            if side_issue is not None:
+                if priority is not None:
+                    side_issue.priority = _int_priority_to_enum(priority, side_issue.priority)
+                    side_updates["priority"] = str(priority)
+                if assignee:
+                    assignee_user = db.query(User).filter(User.username == assignee).first()
+                    if assignee_user is not None:
+                        side_issue.assignees = [assignee_user]
+                    side_updates["assignee"] = assignee
+                    activity_log.record_event(
+                        db, "assigned", issue=side_issue, bead_ref=bead_id,
+                        actor=current_user.username, new_value=assignee,
+                        comment=f"Assigned to {assignee}",
+                    )
                 db.commit()
         return {
             "status": "updated",

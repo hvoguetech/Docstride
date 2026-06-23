@@ -202,27 +202,30 @@ async def get_agent_context(
                 f"{gate.name}: {cond.get('type', '')} required for {gate.from_state}\u2192{gate.to_state}"
             )
 
-    # Find linked beads for this issue
-    from ..services.beads import beads_service
+    # Linked work items: the section-issues of this issue's linked spec documents (each
+    # SpecSection.linked_issue_id points at its own section-issue). Deduped, excluding the
+    # issue itself. Works for issues from either creator (sync-sections / generate-issues).
     beads_info = []
-    for sec in db.query(SpecSection).filter(SpecSection.linked_issue_id == issue.id).all():
-        bead = beads_service.find_by_external_ref(str(sec.id))
-        if bead:
-            beads_info.append({
-                "bead_id": bead.get("id"),
-                "title": bead.get("title"),
-                "status": bead.get("status"),
-                "type": bead.get("issue_type"),
-            })
-    # Also try finding by issue ID
-    bead_by_issue = beads_service.find_by_external_ref(str(issue.id))
-    if bead_by_issue:
-        beads_info.append({
-            "bead_id": bead_by_issue.get("id"),
-            "title": bead_by_issue.get("title"),
-            "status": bead_by_issue.get("status"),
-            "type": bead_by_issue.get("issue_type"),
-        })
+    doc_id_rows = db.execute(
+        issue_document_table.select().where(issue_document_table.c.issue_id == issue.id)
+    ).fetchall()
+    doc_ids = [r.document_id for r in doc_id_rows]
+    seen_links: set = set()
+    if doc_ids:
+        for sec in db.query(SpecSection).filter(
+            SpecSection.document_id.in_(doc_ids),
+            SpecSection.linked_issue_id.isnot(None),
+        ).all():
+            if sec.linked_issue_id != issue.id and sec.linked_issue_id not in seen_links:
+                seen_links.add(sec.linked_issue_id)
+                linked = db.get(Issue, sec.linked_issue_id)
+                if linked is not None:
+                    beads_info.append({
+                        "bead_id": linked.external_ref or str(linked.id),
+                        "title": linked.title,
+                        "status": linked.status,
+                        "type": linked.type,
+                    })
 
     # Budgeted, ranked context window (Phase 1 retrieval contract). The task itself is
     # pinned; the rest of the window is filled with the most relevant, current,
