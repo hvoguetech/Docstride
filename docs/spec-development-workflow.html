@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Spec-Driven Development Workflow</title>
+<style>
+  @page { size: A4; margin: 18mm 16mm; }
+  * { box-sizing: border-box; }
+  html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body {
+    font-family: -apple-system, "Helvetica Neue", Arial, sans-serif;
+    color: #1c2330; font-size: 11pt; line-height: 1.5; margin: 0;
+  }
+  h1, h2, h3 { font-family: Georgia, "Times New Roman", serif; color: #14315c; }
+  .doc-header { border-bottom: 3px solid #14315c; padding-bottom: 14px; margin-bottom: 22px; }
+  .eyebrow { font-size: 8.5pt; letter-spacing: 0.18em; text-transform: uppercase; color: #b5852a; font-weight: 700; }
+  h1 { font-size: 26pt; margin: 6px 0 4px; line-height: 1.1; }
+  .subtitle { color: #5a6678; font-size: 11pt; margin: 0; }
+  .meta { margin-top: 12px; font-size: 8.5pt; color: #8a93a3; }
+
+  .lifecycle {
+    background: #f4f7fb; border: 1px solid #d9e2ef; border-radius: 8px;
+    padding: 12px 16px; margin: 0 0 22px; font-size: 10pt;
+  }
+  .lifecycle .label { font-weight: 700; color: #14315c; }
+  .lifecycle code {
+    background: #e7eefb; color: #14315c; padding: 1px 6px; border-radius: 4px;
+    font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 9pt;
+  }
+  .arrow { color: #b5852a; font-weight: 700; padding: 0 3px; }
+
+  h2 {
+    font-size: 14pt; margin: 26px 0 4px; padding-top: 6px;
+    border-top: 1px solid #e4e9f0;
+  }
+  h2 .phase-num {
+    display: inline-block; width: 22px; height: 22px; line-height: 22px;
+    text-align: center; background: #14315c; color: #fff; border-radius: 50%;
+    font-family: sans-serif; font-size: 11pt; margin-right: 8px; vertical-align: 2px;
+  }
+  .actor { font-size: 8.5pt; letter-spacing: 0.12em; text-transform: uppercase; color: #8a93a3; font-weight: 700; margin: 2px 0 8px 30px; }
+
+  ol.steps { margin: 0 0 6px 30px; padding-left: 18px; }
+  ol.steps li { margin-bottom: 7px; }
+  ol.steps b { color: #14315c; }
+  code {
+    font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 9pt;
+    background: #f0f2f6; padding: 1px 5px; border-radius: 4px; color: #2b3a52;
+  }
+
+  .gates {
+    margin-top: 26px; background: #fbf7ef; border: 1px solid #ecdcc0;
+    border-radius: 8px; padding: 14px 18px; page-break-inside: avoid;
+  }
+  .gates h3 { margin: 0 0 10px; font-size: 12pt; color: #8a5a12; }
+  .gates table { width: 100%; border-collapse: collapse; font-size: 9.5pt; }
+  .gates td { padding: 6px 8px; vertical-align: top; border-top: 1px solid #ecdcc0; }
+  .gates td:first-child { font-weight: 700; color: #14315c; white-space: nowrap; width: 160px; }
+  .gates tr:first-child td { border-top: none; }
+
+  .footer { margin-top: 26px; padding-top: 10px; border-top: 1px solid #e4e9f0; font-size: 8pt; color: #aab2c0; }
+</style>
+</head>
+<body>
+
+  <div class="doc-header">
+    <div class="eyebrow">Process Runbook</div>
+    <h1>Spec-Driven Development Workflow</h1>
+    <p class="subtitle">How a specification goes from a draft to verified, agent-executed work.</p>
+    <div class="meta">AI-Enabled Git Project Management &nbsp;·&nbsp; June 2026</div>
+  </div>
+
+  <div class="lifecycle">
+    <span class="label">Readiness lifecycle:</span>
+    <code>draft</code><span class="arrow">→</span><code>in_review</code><span class="arrow">→</span><code>agent_ready</code><span class="arrow">→</span><code>in_progress</code><span class="arrow">→</span><code>done</code>
+    &nbsp;&nbsp;|&nbsp;&nbsp; bounce-back: <span class="arrow">↺</span><code>needs_rework</code>
+  </div>
+
+  <h2><span class="phase-num">1</span>Author &amp; prepare the spec</h2>
+  <div class="actor">Human / Product Manager</div>
+  <ol class="steps">
+    <li><b>Create a document.</b> New Document in the repo's Docs; it opens in the editor at <code>readiness = draft</code>.</li>
+    <li><b>Write the spec.</b> Author in the rich-text editor; each Save creates a versioned revision (full history is kept).</li>
+    <li><b>Break it into sections.</b> Split the spec into trackable sections in the Sections panel — each becomes a unit of work.</li>
+    <li><b>Add acceptance criteria.</b> Attach ACs to each section (functional, security, performance, UX). These are exactly what the close gate later enforces.</li>
+    <li><b>Request review.</b> Submit for review; readiness moves to <code>in_review</code>.</li>
+    <li><b>Human approval.</b> A human — never an agent — approves the spec; readiness moves to <code>agent_ready</code>. This is the accountability gate.</li>
+    <li><b>Lock the spec.</b> Lock it for development so its sections and ACs can't be edited out from under the agents while they work.</li>
+  </ol>
+
+  <h2><span class="phase-num">2</span>Hand off to agents — decompose</h2>
+  <div class="actor">Human / Product Manager</div>
+  <ol class="steps" start="8">
+    <li><b>Send to Agents.</b> Runs in two steps: <code>sync-sections</code> creates work items (beads) carrying the ACs and sequential dependencies, then <code>generate-issues</code> creates linked issues whose body includes the section content and its acceptance criteria.</li>
+  </ol>
+
+  <h2><span class="phase-num">3</span>Agent execution</h2>
+  <div class="actor">AI Agent</div>
+  <ol class="steps" start="9">
+    <li><b>Find work.</b> <code>bd ready</code> surfaces unblocked work items.</li>
+    <li><b>Claim.</b> Claim the issue (claim gate); the relevant spec context is assembled and supplied to the agent.</li>
+    <li><b>Implement &amp; verify.</b> Write code and tests; for each acceptance criterion call <code>update-ac-status</code> with <code>status = met</code> and <b>evidence</b> (a PR or test link).</li>
+    <li><b>Pre-close check.</b> <code>pre-close-check</code> blocks the close if the spec went stale, the parent isn't locked, or any AC is unmet / missing evidence.</li>
+    <li><b>Close.</b> The close gate enforces that every AC is met-with-evidence (or waived). On success, readiness advances to <code>done</code>.</li>
+  </ol>
+
+  <h2><span class="phase-num">4</span>Rework loop — when the spec is wrong</h2>
+  <div class="actor">AI Agent → Human</div>
+  <ol class="steps" start="14">
+    <li><b>Report blocker.</b> The agent calls <code>report-blocker</code>: readiness reverts to <code>needs_rework</code>, the spec is unlocked for the PM, the agent's claim is released, and the reason is recorded for rework diagnostics. The PM revises the spec and re-enters at step 5.</li>
+  </ol>
+
+  <div class="gates">
+    <h3>The guardrails that make this safe</h3>
+    <table>
+      <tr><td>Human approval</td><td>Only a human can move a spec to <code>agent_ready</code>, request changes, or retire a context unit — accountability sits with humans.</td></tr>
+      <tr><td>Spec lock (423)</td><td>While locked for development, section and acceptance-criteria edits are refused, so work can't shift under an active agent.</td></tr>
+      <tr><td>Claim gate</td><td>Front door: an agent can only pick up work that is genuinely ready.</td></tr>
+      <tr><td>AC close gate</td><td>Back door, enforced on every close path: spec-linked work cannot be closed unless all acceptance criteria are met-with-evidence (or waived).</td></tr>
+      <tr><td>Staleness gate</td><td>A close is blocked if the spec changed after the agent snapshotted it — re-read and reconcile first.</td></tr>
+    </table>
+  </div>
+
+  <p style="margin-top:20px; font-size:10.5pt;"><b>In one line:</b> draft → review → human approval → lock → send to agents → claim → implement&nbsp;+&nbsp;evidence → close (ACs enforced) → done, with <code>needs_rework</code> as the bounce-back path.</p>
+
+  <div class="footer">Spec-Driven Development Workflow · AI-Enabled Git Project Management · generated runbook</div>
+
+</body>
+</html>

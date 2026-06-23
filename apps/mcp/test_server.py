@@ -1,0 +1,258 @@
+"""Unit tests for the GPM MCP server's HTTP wrapper.
+
+These exercise the wrapper logic directly — auth-header selection, path/method/query
+construction, request-body serialization, and response handling — by mocking httpx at
+the transport layer (``httpx.MockTransport``) and capturing the outgoing request. No
+running backend, no ``mcp`` package, and no network are required (see ``conftest.py``).
+
+The most important case is ``test_gpc_key_uses_x_api_key_header``: the backend only
+recognizes agent API keys (``gpc_…``) via the ``X-API-Key`` header. Sending such a key
+as ``Authorization: Bearer`` makes the backend try to JWT-decode it and 401.
+"""
+
+import json as _json
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+import server
+
+
+# ── transport mock ─────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def api(monkeypatch):
+    """Patch server.httpx.Client to route through a MockTransport that records every
+    outgoing request and returns a programmable response (or raises a transport error).
+
+    Returns a namespace with:
+      .requests       captured httpx.Request list (assert headers/url/method/content)
+      .respond(...)    set the canned response (status + json or text)
+      .fail(exc)       make the next request raise a transport error
+    """
+    real_client = httpx.Client
+    state = SimpleNamespace(response=httpx.Response(200, json={"ok": True}), error=None)
+    requests: list = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if state.error is not None:
+            raise state.error
+        return state.response
+
+    def factory(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(server.httpx, "Client", factory)
+
+    def respond(status=200, *, json=None, text=None):
+        if text is not None:
+            state.response = httpx.Response(status, text=text)
+        else:
+            state.response = httpx.Response(status, json=json if json is not None else {"ok": True})
+
+    def fail(exc):
+        state.error = exc
+
+    return SimpleNamespace(requests=requests, respond=respond, fail=fail)
+
+
+@pytest.fixture(autouse=True)
+def _repo_defaults(monkeypatch):
+    """Most tools need owner/repo. Default them so individual tests stay terse;
+    tests that exercise the 'required' path clear them explicitly."""
+    monkeypatch.setattr(server, "DEFAULT_OWNER", "alice")
+    monkeypatch.setattr(server, "DEFAULT_REPO", "repo")
+    monkeypatch.setattr(server, "API_KEY", "gpc_default")
+
+
+def _body(request: httpx.Request):
+    """Decode a captured request's JSON body, or None when there was no body."""
+    if not request.content:
+        return None
+    return _json.loads(request.content)
+
+
+# ── auth header selection (the regression this suite locks in) ──────────────────
+
+
+def test_gpc_key_uses_x_api_key_header(api, monkeypatch):
+    monkeypatch.setattr(server, "API_KEY", "gpc_secret123")
+    server.list_ready_work(owner="alice", repo="repo")
+
+    req = api.requests[0]
+    assert req.headers["x-api-key"] == "gpc_secret123"
+    assert "authorization" not in req.headers
+
+
+def test_jwt_key_uses_authorization_bearer(api, monkeypatch):
+    monkeypatch.setattr(server, "API_KEY", "eyJhbGciOiJIUzI1NiJ9.payload.sig")
+    server.list_ready_work(owner="alice", repo="repo")
+
+    req = api.requests[0]
+    assert req.headers["authorization"] == "Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig"
+    assert "x-api-key" not in req.headers
+
+
+def test_no_key_sends_no_auth_header(api, monkeypatch):
+    monkeypatch.setattr(server, "API_KEY", "")
+    server.list_ready_work(owner="alice", repo="repo")
+
+    req = api.requests[0]
+    assert "x-api-key" not in req.headers
+    assert "authorization" not in req.headers
+
+
+# ── path / method / query construction ──────────────────────────────────────────
+
+
+def test_list_ready_work_path(api):
+    server.list_ready_work(owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "GET"
+    assert req.url.path == "/api/v1/repos/alice/repo/beads/queue"
+
+
+def test_get_issue_context_passes_issue_number_query(api):
+    server.get_issue_context(issue_number=7, owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "GET"
+    assert req.url.path == "/api/v1/repos/alice/repo/agent/context"
+    assert req.url.params["issue_number"] == "7"
+
+
+def test_close_work_puts_reason_in_query_not_body(api):
+    server.close_work(bead_id="bd-1", reason="all done", owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/repos/alice/repo/beads/bd-1/close"
+    assert req.url.params["reason"] == "all done"
+    assert _body(req) is None  # close_work sends no JSON body
+
+
+def test_update_section_status_uses_patch(api):
+    server.update_section_status(
+        section_id="sec-1", status="implemented",
+        linked_pr_url="https://example.com/pr/1", owner="alice", repo="repo",
+    )
+    req = api.requests[0]
+    assert req.method == "PATCH"
+    assert req.url.path == "/api/v1/repos/alice/repo/agent/sections/sec-1/status"
+    assert _body(req) == {"status": "implemented", "linked_pr_url": "https://example.com/pr/1"}
+
+
+# ── request body serialization ──────────────────────────────────────────────────
+
+
+def test_claim_issue_body_and_query(api):
+    server.claim_issue(
+        issue_number=5, agent_name="bot", session_id="sess-1", owner="alice", repo="repo",
+    )
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/repos/alice/repo/agent/claim-issue"
+    assert req.url.params["issue_number"] == "5"
+    assert _body(req) == {"agent_name": "bot", "session_id": "sess-1"}
+
+
+def test_claim_issue_drops_none_valued_fields(api):
+    # agent_name/session_id default to "" → "" or None → None → dropped from the body.
+    server.claim_issue(issue_number=5, owner="alice", repo="repo")
+    req = api.requests[0]
+    assert _body(req) == {}  # both optional fields omitted, not sent as null
+
+
+def test_assemble_context_body(api):
+    server.assemble_context(query="how does auth work", budget_tokens=1234, owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/repos/alice/repo/context/assemble"
+    assert _body(req) == {"query": "how does auth work", "budget_tokens": 1234}
+
+
+def test_update_ac_drops_missing_evidence(api):
+    # No evidence → "" or None → None → dropped; backend then returns its own 422.
+    server.update_acceptance_criterion(
+        bead_id="bd-1", ac_id="ac-1", status="met", owner="alice", repo="repo",
+    )
+    req = api.requests[0]
+    assert req.url.params["bead_id"] == "bd-1"
+    assert _body(req) == {"ac_id": "ac-1", "status": "met"}
+
+
+def test_report_blocker_body_and_query(api):
+    server.report_blocker(issue_number=3, reason="spec contradicts itself", owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.url.path == "/api/v1/repos/alice/repo/agent/report-blocker"
+    assert req.url.params["issue_number"] == "3"
+    assert _body(req) == {"reason": "spec contradicts itself"}
+
+
+# ── response handling ───────────────────────────────────────────────────────────
+
+
+def test_success_json_returned_verbatim(api):
+    api.respond(200, json={"items": [1, 2, 3]})
+    result = server.list_ready_work(owner="alice", repo="repo")
+    assert result == {"items": [1, 2, 3]}
+
+
+def test_error_status_surfaces_detail(api):
+    api.respond(422, json={"detail": "Evidence is required when setting status to 'met'"})
+    result = server.update_acceptance_criterion(
+        bead_id="bd-1", ac_id="ac-1", status="met", owner="alice", repo="repo",
+    )
+    assert result == {
+        "error": True,
+        "status": 422,
+        "detail": "Evidence is required when setting status to 'met'",
+    }
+
+
+def test_error_non_json_falls_back_to_text(api):
+    api.respond(500, text="Internal Server Error")
+    result = server.list_ready_work(owner="alice", repo="repo")
+    assert result["error"] is True
+    assert result["status"] == 500
+    assert result["detail"] == "Internal Server Error"
+
+
+def test_204_returns_ok(api):
+    api.respond(204)
+    result = server.close_work(bead_id="bd-1", owner="alice", repo="repo")
+    assert result == {"ok": True}
+
+
+def test_transport_error_is_caught(api):
+    api.fail(httpx.ConnectError("connection refused"))
+    result = server.list_ready_work(owner="alice", repo="repo")
+    assert result["error"] is True
+    assert result["status"] is None
+    assert "Could not reach API" in result["detail"]
+
+
+# ── owner/repo resolution ───────────────────────────────────────────────────────
+
+
+def test_owner_repo_default_from_env(api):
+    # _repo_defaults set DEFAULT_OWNER/REPO; calling with no args should use them.
+    server.list_ready_work()
+    req = api.requests[0]
+    assert req.url.path == "/api/v1/repos/alice/repo/beads/queue"
+
+
+def test_explicit_owner_repo_override_defaults(api):
+    server.list_ready_work(owner="bob", repo="other")
+    req = api.requests[0]
+    assert req.url.path == "/api/v1/repos/bob/other/beads/queue"
+
+
+def test_missing_owner_repo_raises(api, monkeypatch):
+    monkeypatch.setattr(server, "DEFAULT_OWNER", "")
+    monkeypatch.setattr(server, "DEFAULT_REPO", "")
+    with pytest.raises(ValueError, match="owner and repo are required"):
+        server.list_ready_work()
+    assert api.requests == []  # never reached the HTTP layer

@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>The Spec Is the Bottleneck — Problem Statement</title>
+<style>
+  @page { size: A4; margin: 16mm 15mm; }
+  * { box-sizing: border-box; }
+  html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body {
+    font-family: -apple-system, "Helvetica Neue", Arial, sans-serif;
+    color: #1c2330; font-size: 11pt; line-height: 1.52; margin: 0;
+  }
+  h1, h2, h3 { font-family: Georgia, "Times New Roman", serif; color: #14315c; }
+
+  .doc-header { border-bottom: 3px solid #14315c; padding-bottom: 14px; margin-bottom: 20px; }
+  .eyebrow { font-size: 8.5pt; letter-spacing: 0.18em; text-transform: uppercase; color: #b5852a; font-weight: 700; }
+  h1 { font-size: 25pt; margin: 6px 0 4px; line-height: 1.1; }
+  .subtitle { color: #5a6678; font-size: 11.5pt; margin: 0; font-style: italic; }
+  .meta { margin-top: 12px; font-size: 8.5pt; color: #8a93a3; }
+
+  .lede {
+    background: #f4f7fb; border-left: 4px solid #14315c; border-radius: 0 8px 8px 0;
+    padding: 12px 18px; margin: 0 0 24px; font-size: 11pt;
+  }
+  .lede b { color: #14315c; }
+
+  h2 {
+    font-size: 15pt; margin: 26px 0 8px; padding-top: 8px;
+    border-top: 1px solid #e4e9f0;
+  }
+  h2 .sec-num {
+    display: inline-block; width: 22px; height: 22px; line-height: 22px;
+    text-align: center; background: #14315c; color: #fff; border-radius: 50%;
+    font-family: sans-serif; font-size: 11pt; margin-right: 8px; vertical-align: 2px;
+  }
+  p { margin: 0 0 10px; }
+  code {
+    font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 9pt;
+    background: #f0f2f6; padding: 1px 5px; border-radius: 4px; color: #2b3a52;
+  }
+
+  /* ---- pipeline strip ---- */
+  .pipeline {
+    margin: 8px 0 26px; padding: 18px 14px 14px; background: #fafbfd;
+    border: 1px solid #e0e7f1; border-radius: 10px; page-break-inside: avoid;
+  }
+  .pipeline .cap { font-size: 8.5pt; letter-spacing: 0.12em; text-transform: uppercase; color: #8a93a3; font-weight: 700; margin-bottom: 14px; }
+  .flow { display: flex; align-items: stretch; gap: 0; flex-wrap: nowrap; }
+  .stage {
+    flex: 1; text-align: center; position: relative;
+    background: #fff; border: 1px solid #d9e2ef; border-radius: 7px;
+    padding: 9px 4px 10px; margin: 0 4px;
+  }
+  .stage .who { font-size: 7pt; letter-spacing: 0.08em; text-transform: uppercase; color: #aab2c0; font-weight: 700; }
+  .stage .what { font-size: 9pt; font-weight: 700; color: #14315c; margin-top: 2px; line-height: 1.25; }
+  .stage .arrow { position: absolute; right: -11px; top: 50%; transform: translateY(-50%); color: #c7d0de; font-weight: 700; font-size: 13pt; z-index: 2; }
+  .stage:last-child .arrow { display: none; }
+  /* bottleneck markers sit under the flow */
+  .bottlenecks-row { display: flex; gap: 0; margin-top: 4px; }
+  .bn-slot { flex: 1; margin: 0 4px; text-align: center; }
+  .bn-badge {
+    display: inline-block; font-size: 7.5pt; font-weight: 700; color: #fff;
+    background: #b3331f; border-radius: 4px; padding: 2px 6px; margin-top: 6px;
+    line-height: 1.2;
+  }
+  .bn-tick { color: #b3331f; font-size: 12pt; font-weight: 700; line-height: 1; }
+  .legend { margin-top: 12px; font-size: 8.5pt; color: #8a93a3; }
+  .legend .bn-badge { font-size: 7.5pt; padding: 1px 5px; }
+
+  /* ---- bottleneck cards ---- */
+  .bn {
+    border: 1px solid #e6cfca; border-radius: 9px; margin: 0 0 14px;
+    page-break-inside: avoid; overflow: hidden;
+  }
+  .bn-head { background: #fbf2f0; padding: 9px 16px; border-bottom: 1px solid #eddbd6; }
+  .bn-head .tag {
+    display: inline-block; background: #b3331f; color: #fff; font-size: 8pt; font-weight: 700;
+    letter-spacing: 0.06em; border-radius: 4px; padding: 2px 7px; margin-right: 8px; vertical-align: 1px;
+  }
+  .bn-head .title { font-family: Georgia, serif; font-size: 12.5pt; font-weight: 700; color: #8a2414; }
+  .bn-head .stagehint { float: right; font-size: 8pt; color: #b08a82; text-transform: uppercase; letter-spacing: 0.08em; font-weight: 700; margin-top: 4px; }
+  .bn-body { padding: 11px 16px 13px; }
+  .bn-body dl { margin: 0; display: grid; grid-template-columns: 132px 1fr; row-gap: 7px; column-gap: 10px; }
+  .bn-body dt { font-size: 8pt; letter-spacing: 0.08em; text-transform: uppercase; color: #8a93a3; font-weight: 700; padding-top: 1px; }
+  .bn-body dd { margin: 0; font-size: 10pt; }
+  .bn-body dd.eg { background: #f7f9fc; border-left: 3px solid #c7d0de; padding: 5px 9px; border-radius: 0 4px 4px 0; font-size: 9.5pt; color: #3a465c; }
+  .bn-body dd code { font-size: 8.5pt; }
+
+  /* ---- comparison table ---- */
+  .why {
+    margin-top: 12px; background: #fbf7ef; border: 1px solid #ecdcc0;
+    border-radius: 8px; padding: 14px 18px; page-break-inside: avoid;
+  }
+  .why h3 { margin: 0 0 10px; font-size: 12.5pt; color: #8a5a12; }
+  .why table { width: 100%; border-collapse: collapse; font-size: 9.5pt; }
+  .why th { text-align: left; font-size: 8pt; letter-spacing: 0.06em; text-transform: uppercase; color: #8a5a12; padding: 0 8px 6px; }
+  .why td { padding: 6px 8px; vertical-align: top; border-top: 1px solid #ecdcc0; }
+  .why td:first-child { font-weight: 700; color: #14315c; width: 210px; }
+  .why .no { color: #b3331f; font-weight: 700; }
+
+  .principle {
+    margin-top: 24px; background: #14315c; color: #eaf0fb; border-radius: 9px;
+    padding: 16px 20px; page-break-inside: avoid;
+  }
+  .principle h3 { color: #fff; margin: 0 0 6px; font-size: 13pt; }
+  .principle p { margin: 0; font-size: 10.5pt; }
+  .principle code { background: rgba(255,255,255,0.14); color: #f4d59a; }
+
+  .footer { margin-top: 24px; padding-top: 10px; border-top: 1px solid #e4e9f0; font-size: 8pt; color: #aab2c0; }
+</style>
+</head>
+<body>
+
+  <div class="doc-header">
+    <div class="eyebrow">Problem Statement</div>
+    <h1>The Spec Is the Bottleneck</h1>
+    <p class="subtitle">Why spec-driven agentic development stalls — and exactly where.</p>
+    <div class="meta">AI-Enabled Git Project Management &nbsp;·&nbsp; June 2026</div>
+  </div>
+
+  <div class="lede">
+    Agents made writing code cheap and fast. That didn't remove the constraint — it
+    <b>moved it upstream, onto the spec.</b> An agent will faithfully build whatever the
+    spec says, at machine speed and across a whole fleet of services at once. So a spec
+    that is half-baked, domain-incomplete, or quietly contradicting its neighbours no
+    longer produces a slow human misunderstanding you can catch in review — it produces
+    <b>wrong code, fast, everywhere.</b> The spec is now the rate-limiting step, and it
+    fails in ways that are <b>invisible until the agent has already shipped the defect.</b>
+  </div>
+
+  <h2><span class="sec-num">1</span>Where the pipeline stalls</h2>
+  <p>
+    The spec-driven loop looks linear. The reality is that defects are injected — and
+    throughput stalls — at four specific seams. Each is a place where a human currently
+    has to be the safety net, ad hoc, with no enforcement and no signal.
+  </p>
+
+  <div class="pipeline">
+    <div class="cap">The agentic development pipeline · ✕ = bottleneck</div>
+    <div class="flow">
+      <div class="stage"><div class="who">Human · PM</div><div class="what">Author spec</div><span class="arrow">→</span></div>
+      <div class="stage"><div class="who">Human · Eng</div><div class="what">Review &amp; approve</div><span class="arrow">→</span></div>
+      <div class="stage"><div class="who">Gate</div><div class="what">agent_ready &amp; lock</div><span class="arrow">→</span></div>
+      <div class="stage"><div class="who">Agent</div><div class="what">Claim + context</div><span class="arrow">→</span></div>
+      <div class="stage"><div class="who">Agent</div><div class="what">Generate code</div><span class="arrow">→</span></div>
+      <div class="stage"><div class="who">Loop</div><div class="what">Verify / rework</div></div>
+    </div>
+    <div class="bottlenecks-row">
+      <div class="bn-slot"><div class="bn-tick">✕</div><span class="bn-badge">B1 · Readiness handoff</span></div>
+      <div class="bn-slot"><div class="bn-tick">✕</div><span class="bn-badge">B2 · Domain adequacy</span></div>
+      <div class="bn-slot"></div>
+      <div class="bn-slot"><div class="bn-tick">✕</div><span class="bn-badge">B4 · Context supply</span></div>
+      <div class="bn-slot"></div>
+      <div class="bn-slot"><div class="bn-tick">✕</div><span class="bn-badge">B5 · Accountability</span></div>
+    </div>
+    <div class="legend">
+      <span class="bn-badge">B3 · Cross-spec consistency</span> is not a single point — it is a
+      <b>fleet-level</b> failure that spans every authored spec at once, so it sits under the whole strip rather than one seam.
+    </div>
+  </div>
+
+  <h2><span class="sec-num">2</span>The five bottlenecks</h2>
+
+  <div class="bn">
+    <div class="bn-head">
+      <span class="tag">B1</span><span class="title">The readiness handoff</span>
+      <span class="stagehint">Author → Approve</span>
+    </div>
+    <div class="bn-body">
+      <dl>
+        <dt>Symptom</dt><dd>PMs hand off half-baked PRDs. "Agent-ready" is a vibe, not a state — nothing enforces a bar, and nothing stops an agent from starting on an under-specified spec.</dd>
+        <dt>Why invisible</dt><dd>The repair happens in Slack threads, doc comments, and re-reads — ad hoc and off-system. There is no record of <em>who</em> shipped an unready spec, or how often.</dd>
+        <dt>Downstream cost</dt><dd>Engineers get pulled in to reverse-engineer intent; the agent burns a run on a spec that was never executable; the back-and-forth is unbounded and unmeasured.</dd>
+        <dd class="eg">"Add acceptance criteria" today only checks that every section <em>has</em> an AC — <b>presence, never adequacy</b>. A spec can be syntactically complete and still be impossible to build.</dd>
+      </dl>
+    </div>
+  </div>
+
+  <div class="bn">
+    <div class="bn-head">
+      <span class="tag">B2</span><span class="title">Domain adequacy</span>
+      <span class="stagehint">Review &amp; approve</span>
+    </div>
+    <div class="bn-body">
+      <dl>
+        <dt>Symptom</dt><dd>An approved spec still misses domain requirements, edge cases, and compliance obligations the reviewer didn't think to ask for — refunds, idempotency, suspension states, PHI handling, consent.</dd>
+        <dt>Why invisible</dt><dd>No single human carries the full domain rubric for e-commerce <em>and</em> fintech <em>and</em> healthcare. "Looks complete" is bounded by the reviewer's expertise, not the domain's.</dd>
+        <dt>Downstream cost</dt><dd>The agent builds exactly the happy path it was given. The gap surfaces in production — the cancellation flow, the refund-on-failure, the dunning state — that was simply never specified.</dd>
+        <dd class="eg">A complete order lifecycle usually also handles <code>cancelled</code>, <code>refunded</code>, <code>suspended</code>, and partial/item-level states. Challenged against the booking spec, those are exactly the holes — adjacent to the unregistered <code>BOOKING_FEE_PAID</code> event (REC-K1).</dd>
+      </dl>
+    </div>
+  </div>
+
+  <div class="bn">
+    <div class="bn-head">
+      <span class="tag">B3</span><span class="title">Cross-spec consistency &nbsp;<span style="font-weight:400;font-size:9pt;color:#b08a82;">(fleet-level)</span></span>
+      <span class="stagehint">Whole corpus</span>
+    </div>
+    <div class="bn-body">
+      <dl>
+        <dt>Symptom</dt><dd>A fleet of specs that each look fine <em>alone</em> but contradict <em>one another</em>: shared keys with divergent values, two names for one concept, two payloads for one event, a state machine with dangling refs, a handoff that doesn't line up.</dd>
+        <dt>Why invisible</dt><dd>None of it is visible inside a single document, and none of it is a "missing acceptance criterion." Every doc passes its own review — the contradiction lives in the <em>gap between</em> documents.</dd>
+        <dt>Downstream cost</dt><dd>The agent inherits the contradiction and generates two services that can't talk to each other. This is the failure mode that actually breaks codegen at scale.</dd>
+        <dd class="eg">
+          <code>CUSTOMER_REENTRY_INITIATED</code> cited at <code>v2.1</code> (login) vs <code>v2.3</code> (booking) · emitter <code>Payment OS</code> vs <code>Payment SERVICE</code> · <code>phone_number</code> vs <code>phone_number_hash</code> (REC-L9) · L11 <em>provides</em> a payload smaller than what K0 <em>requires</em> (REC-L17).
+        </dd>
+      </dl>
+    </div>
+  </div>
+
+  <div class="bn">
+    <div class="bn-head">
+      <span class="tag">B4</span><span class="title">Context supply</span>
+      <span class="stagehint">Claim → Generate</span>
+    </div>
+    <div class="bn-body">
+      <dl>
+        <dt>Symptom</dt><dd>At claim time the agent needs the <em>right</em> slice of spec, decisions, and durable knowledge — token-budgeted, freshness- and authority-ranked. Hand it everything and it drowns; hand it the wrong thing and it builds the wrong thing.</dd>
+        <dt>Why invisible</dt><dd>Context assembly is implicit. When an agent works from stale or partial context, the output looks plausible — the missing input leaves no trace in the result.</dd>
+        <dt>Downstream cost</dt><dd>Plausible-but-wrong code grounded in superseded decisions or an un-verified source, with no provenance trail back to <em>why</em> it built what it built.</dd>
+        <dd class="eg">Only a <b>human-verified</b> source should rank at the top retrieval tier; a superseded or deprecated unit must drop out of an agent's working context, not quietly persist into the next run.</dd>
+      </dl>
+    </div>
+  </div>
+
+  <div class="bn">
+    <div class="bn-head">
+      <span class="tag">B5</span><span class="title">The accountability vacuum</span>
+      <span class="stagehint">Verify / feedback</span>
+    </div>
+    <div class="bn-body">
+      <dl>
+        <dt>Symptom</dt><dd>When agent output is wrong because the <em>spec</em> was wrong, no one owns it, and nothing feeds the failure back upstream. The rework loop is invisible.</dd>
+        <dt>Why invisible</dt><dd>The bounce-back lives in chat, not in the system of record. There is no metric for <em>which</em> PMs ship agent-unready specs, or how often a spec had to be reworked after an agent already claimed it.</dd>
+        <dt>Downstream cost</dt><dd>The same upstream defect recurs forever because there is no learning loop — and no clear line of who is answerable for releasing work that wasn't ready.</dd>
+        <dd class="eg">Agents and humans work hand in hand, but <b>accountability sits with humans</b>: an agent may <em>execute</em> work; only a human may <em>approve</em> a spec, <em>waive</em> a requirement, or <em>release</em> work downstream.</dd>
+      </dl>
+    </div>
+  </div>
+
+  <h2><span class="sec-num">3</span>Why today's tools don't catch this</h2>
+  <div class="why">
+    <h3>The gap each existing approach leaves</h3>
+    <table>
+      <tr><th>Approach</th><th>Why it fails the job</th></tr>
+      <tr><td>Jira / Linear workflows</td><td><span class="no">Spec lives elsewhere.</span> They can move a ticket but can't gate on spec adequacy or lock spec <em>content</em> — the PRD sits in Confluence/Notion, invisible to the tracker. No agent-claim concept to block.</td></tr>
+      <tr><td>Confluence / Notion docs</td><td><span class="no">Presence, not adequacy.</span> A doc can be "done" and still be unbuildable. No enforced readiness state, no cross-doc contradiction check, no evidence-bound acceptance criteria.</td></tr>
+      <tr><td>Knowledge-graph tools (Graphiti / Cognee)</td><td><span class="no">Non-deterministic &amp; recall-oriented.</span> A gate that flips its verdict between runs can't block a transition; their "entity resolution" collapses variants <em>within</em> one ingested text — it does <em>not</em> assert <code>Payment OS</code> in one spec is <code>Payment SERVICE</code> in another, which is the whole job.</td></tr>
+      <tr><td>LLM "review my spec" prompt</td><td><span class="no">Advisory &amp; amnesiac.</span> Reasons well once, blocks nothing, remembers nothing, and has no per-domain rubric — so the same gap slips through next time. Good at advising; useless as an enforced gate.</td></tr>
+    </table>
+  </div>
+
+  <div class="principle">
+    <h3>The throughline</h3>
+    <p>
+      Every bottleneck above is a missing <b>enforced seam</b> between <em>authoring</em> a
+      spec and <em>handing it to an agent</em> — a seam this platform owns even when the work
+      item is federated to Jira or Linear. Agents <em>advise and execute</em>; humans
+      <em>approve and assign responsibility</em>. The fix is not "a smarter agent" — it is to
+      make spec readiness, domain adequacy, cross-spec consistency, context provenance, and
+      accountability into <b>states the system enforces</b>, so a spec cannot reach
+      <code>agent_ready</code> until it is genuinely ready — and a human is on record for saying so.
+    </p>
+  </div>
+
+  <div class="footer">The Spec Is the Bottleneck · Problem Statement · AI-Enabled Git Project Management · companion to the readiness-gate, quality-gate, and domain-reasoning-engine plans</div>
+
+</body>
+</html>

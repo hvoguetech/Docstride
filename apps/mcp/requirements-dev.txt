@@ -1,0 +1,5 @@
+-r requirements.txt
+# Test deps. The unit tests mock httpx at the transport layer (httpx.MockTransport)
+# and stub the `mcp` package (see conftest.py), so no running backend, no network,
+# and no `mcp` install are required to run them.
+pytest>=7.0
