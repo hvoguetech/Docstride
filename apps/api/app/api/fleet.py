@@ -102,17 +102,52 @@ def _assigned_section_title(db: Session, issue: Optional[Issue], agent_name: Opt
     return sections[0].title
 
 
-def _blocked_bead_count(db: Session) -> int:
-    """Count issues in 'blocked' board status (Postgres). Never raise into the snapshot."""
+def _blocked_bead_count(db: Session, repo_ids) -> int:
+    """Count 'blocked' issues within the caller's repos (Postgres). Never raise."""
     try:
-        return db.query(Issue).filter(Issue.status == "blocked").count()
+        if not repo_ids:
+            return 0
+        return (
+            db.query(Issue)
+            .filter(Issue.status == "blocked", Issue.repository_id.in_(repo_ids))
+            .count()
+        )
     except Exception as e:  # pragma: no cover
         logger.debug("fleet: blocked count skipped: %s", e)
         return 0
 
 
-def _fleet_snapshot(db: Session) -> dict:
-    """Build the full fleet snapshot: active runs + summary strip."""
+def _accessible_repo_ids(db: Session, user: User) -> set:
+    """Repository ids the caller may see in the fleet: repos they own + repos in workspaces
+    they're a member of — mirrors core.access.ensure_repo_access (owner OR workspace role).
+    Tenant-scoping for the fleet view so it never leaks other tenants' running agents."""
+    ids = {
+        rid for (rid,) in db.query(Repository.id).filter(Repository.owner_id == user.id).all()
+    }
+    for ws in db.query(Workspace).all():
+        try:
+            if get_user_roles(user.username, ws.slug):
+                ids.update(
+                    rid for (rid,) in
+                    db.query(Repository.id).filter(Repository.workspace_id == ws.id).all()
+                )
+        except Exception:  # pragma: no cover - RBAC lookup is best-effort
+            pass
+    return ids
+
+
+def _fleet_snapshot(db: Session, repo_ids: set) -> dict:
+    """Build the fleet snapshot scoped to ``repo_ids`` (the caller's accessible repos):
+    active runs attributable to those repos + a matching summary strip. A run whose
+    issue/repo can't be resolved into ``repo_ids`` is omitted (never leak other tenants)."""
+    if not repo_ids:
+        return {
+            "runs": [],
+            "summary": {"active_runs": 0, "in_progress": 0, "blocked": 0, "stuck": 0},
+            "stuck_ttl_seconds": STUCK_LOCK_TTL_SECS,
+            "as_of": str(_now()),
+        }
+
     runs = (
         db.query(AgentRun)
         .filter(AgentRun.status == "running")
@@ -138,7 +173,11 @@ def _fleet_snapshot(db: Session) -> dict:
             if link and link.issue_id:
                 issue = db.query(Issue).filter(Issue.id == link.issue_id).first()
 
-        _, repo_slug = _resolve_repo(db, issue)
+        repo, repo_slug = _resolve_repo(db, issue)
+        # Tenant scoping: only surface runs attributable to a repo the caller can access.
+        # A run with no resolvable issue/repo is omitted rather than leaked.
+        if repo is None or repo.id not in repo_ids:
+            continue
         lock_age = _age_seconds(issue.locked_at) if issue else None
         is_stuck = bool(
             issue
@@ -165,12 +204,14 @@ def _fleet_snapshot(db: Session) -> dict:
             "stuck": is_stuck,
         })
 
-    # ── Summary strip ──
-    active_runs = len(runs)
+    # ── Summary strip (scoped to the caller's repos) ──
+    active_runs = len(items)  # only the runs the caller can see
     in_progress = (
-        db.query(Issue).filter(Issue.is_locked == True).count()  # noqa: E712
+        db.query(Issue)
+        .filter(Issue.is_locked == True, Issue.repository_id.in_(repo_ids))  # noqa: E712
+        .count()
     )
-    blocked = _blocked_bead_count(db)
+    blocked = _blocked_bead_count(db, repo_ids)
 
     return {
         "runs": items,
@@ -190,12 +231,10 @@ async def get_fleet(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Fleet snapshot — every active run + a summary strip.
-
-    Scope note: lists all active runs for now; per-caller/tenant scoping is
-    deferred (nhi.9.3).
-    """
-    return _fleet_snapshot(db)
+    """Fleet snapshot — active runs + a summary strip, scoped to the repos the caller can
+    access (repos they own or whose workspace they belong to). Never leaks other tenants'
+    running agents."""
+    return _fleet_snapshot(db, _accessible_repo_ids(db, current_user))
 
 
 class ForceReleaseLockRequest(BaseModel):
