@@ -145,3 +145,71 @@ def test_patch_bead_status_rejects_unknown_status(client, repo):
     )
     assert resp.status_code == 400, resp.text
     assert "Invalid status" in resp.json()["detail"]
+
+
+# ── P3: the close write is now Postgres — the success path is reachable ───────
+
+
+def test_close_bead_success(
+    client, repo, make_issue, make_spec_doc, link_issue_doc, make_section, make_ac, db
+):
+    """A spec-linked bead whose ACs are met closes end-to-end on Postgres: state +
+    status + closed_at set, readiness advanced to 'done', linked section implemented,
+    and a 'closed' issue_event recorded. (Success path commits, so read-back is safe.)"""
+    from app.services import activity_log
+
+    bead_id = "bd-close-ok"
+    issue = make_issue(external_ref=bead_id)
+    doc = make_spec_doc(readiness="in_progress", is_locked=True)
+    link_issue_doc(issue, doc)
+    section = make_section(doc)
+    section.linked_issue_id = issue.id  # so the close path's section sync finds it
+    make_ac(section, status=ACStatus.met, evidence="https://ci.example/run/42")
+    db.flush()
+
+    resp = client.post(_close_bead_url(repo, bead_id), params={"reason": "shipped"})
+    assert resp.status_code == 200, resp.text
+
+    db.refresh(issue)
+    db.refresh(doc)
+    db.refresh(section)
+    assert issue.state.value == "closed"
+    assert issue.status == "closed"
+    assert issue.closed_at is not None
+    assert doc.readiness == "done"
+    assert section.status == "implemented"
+    closed = next(
+        (r for r in activity_log.get_activity(db, issue_id=issue.id) if r["event_type"] == "closed"),
+        None,
+    )
+    assert closed is not None
+    assert closed["comment"] == "shipped"
+
+
+def test_patch_bead_status_closed_success(
+    client, repo, make_issue, make_spec_doc, link_issue_doc, make_section, make_ac, db
+):
+    """The PATCH close door behaves identically to the close route on Postgres."""
+    bead_id = "bd-patch-ok"
+    issue = make_issue(external_ref=bead_id)
+    doc = make_spec_doc(readiness="in_progress", is_locked=True)
+    link_issue_doc(issue, doc)
+    section = make_section(doc)
+    make_ac(section, status=ACStatus.waived)  # waived needs no evidence
+    db.flush()
+
+    resp = client.patch(
+        _patch_bead_url(repo, bead_id), params={"status": "closed", "reason": "done via patch"}
+    )
+    assert resp.status_code == 200, resp.text
+    db.refresh(issue)
+    assert issue.state.value == "closed"
+    assert issue.status == "closed"
+
+
+def test_close_non_spec_bead_no_mirror_is_noop_not_500(client, repo, db):
+    """A bead with no Postgres Issue mirror has nothing to close in PG — it must not
+    500 (the old Dolt-write 500 is gone); it returns closed and logs the event."""
+    resp = client.post(_close_bead_url(repo, "bd-no-mirror"), params={"reason": "x"})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "closed"

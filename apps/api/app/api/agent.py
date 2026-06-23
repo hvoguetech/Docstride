@@ -573,9 +573,21 @@ async def claim_issue(
             issue_id=issue.id, assignee_id=current_user.id,
         ))
 
-    # Set state to open if not already
+    # Re-claiming a CLOSED issue is a reopen: flip state back to open, clear closed_at,
+    # and record a status_changed(closed->open) event (this is what feeds rework's
+    # reopen_count).
     if str(issue.state.value if hasattr(issue.state, 'value') else issue.state) == "closed":
         issue.state = "open"
+        issue.closed_at = None
+        activity_log.record_event(
+            db, "status_changed", issue=issue, actor=current_user.username,
+            actor_id=current_user.id, old_value="closed", new_value="open",
+            comment="Reopened on re-claim",
+        )
+    # Board status: an agent is now actively working this issue (also flips a 'blocked'
+    # issue back into the queue). Guarded to avoid a redundant write on self re-claim.
+    if issue.status != "in_progress":
+        issue.status = "in_progress"
 
     # Auto-lock the issue to this agent for the duration of the work.
     issue.is_locked = True
@@ -827,10 +839,7 @@ async def update_ac_status_on_bead(
     if data.status == "waived" and getattr(current_user, "user_type", "human") == "agent":
         raise HTTPException(status_code=403, detail="Only humans can waive acceptance criteria")
 
-    from ..services.beads import beads_service, dolt_execute, emit_event
-    from ..services.spec_transactions import _parse_metadata
     from ..models.document import AcceptanceCriterion as ACModel
-    import json
     import uuid as _uuid
 
     # ── Path 1: Postgres AcceptanceCriterion (UUID primary key). ──
@@ -866,58 +875,12 @@ async def update_ac_status_on_bead(
                 "source": "postgres",
             }
 
-    # ── Path 2: bead metadata AC (fallback). ──
-    bead = beads_service.get_bead(bead_id)
-    if not bead:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Acceptance criterion '{data.ac_id}' could not be resolved: "
-                   f"no Postgres AC with that id and bead '{bead_id}' was not found",
-        )
-
-    metadata = _parse_metadata(bead.get("metadata"))
-    ac_list = metadata.get("acceptance_criteria", [])
-
-    found = False
-    for ac in ac_list:
-        if ac.get("id") == data.ac_id:
-            ac["status"] = data.status
-            ac["evidence"] = data.evidence
-            ac["verified_by"] = current_user.username
-            found = True
-            break
-
-    if not found:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Acceptance criterion '{data.ac_id}' not found: not a Postgres AC and "
-                   f"not present in bead '{bead_id}' metadata",
-        )
-
-    # Write updated ACs back to Dolt
-    dolt_execute(
-        "UPDATE issues SET metadata = JSON_SET(COALESCE(metadata, '{}'), "
-        "'$.acceptance_criteria', CAST(:ac_json AS JSON)) WHERE id = :id",
-        {"ac_json": json.dumps(ac_list), "id": bead_id},
+    # No Postgres AcceptanceCriterion matched. The Dolt bead-metadata AC fallback was
+    # removed in P3 — the Postgres AcceptanceCriterion table is the single authoritative
+    # AC store (the AC-at-close gate reads only it).
+    raise HTTPException(
+        status_code=404,
+        detail=f"Acceptance criterion '{data.ac_id}' not found: no Postgres AC with that id. "
+               f"(The Dolt bead-metadata AC fallback was removed; ACs live on Postgres "
+               f"spec sections.)",
     )
-
-    # Log the activity
-    emit_event(
-        bead_id, "ac_status_changed", actor=current_user.username,
-        old_value="not_met", new_value=data.status,
-        comment=f"AC '{data.ac_id}' set to {data.status}. Evidence: {data.evidence or 'none'}",
-    )
-
-    all_met = all(ac.get("status") in ("met", "waived") for ac in ac_list)
-    if all_met:
-        emit_event(bead_id, "all_ac_met", actor=current_user.username,
-                   comment="All acceptance criteria are now met")
-
-    return {
-        "bead_id": bead_id,
-        "ac_id": data.ac_id,
-        "status": data.status,
-        "evidence": data.evidence,
-        "all_met": all_met,
-        "source": "bead",
-    }

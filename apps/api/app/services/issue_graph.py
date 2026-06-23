@@ -175,6 +175,11 @@ def get_ready_issues(db: Session, repository_id) -> List[Issue]:
         .filter(
             Issue.repository_id == repository_id,
             Issue.state == IssueState.OPEN,
+            # Exclude work an agent flagged blocked (report_blocker sets status='blocked'
+            # but leaves state OPEN). status is a lowercase VARCHAR, so a plain compare is
+            # safe (unlike the enum 'state'). Self-heals: re-claim resets status to
+            # 'in_progress'. Keeps the dashboard 'blocked' count and the queue in agreement.
+            Issue.status != "blocked",
             ~blocking.exists(),
         )
         # Issue.number is the final, deterministic tiebreak: it's assigned

@@ -25,6 +25,15 @@ class IssuePriority(str, enum.Enum):
     CRITICAL = "critical"
 
 
+# The richer board/agent status, stored as a plain lowercase VARCHAR (NOT a SQLAlchemy
+# Enum). state (open/closed) is the canonical gate/ready-queue axis; status carries the
+# in_progress/blocked distinction the board/dashboard need. VARCHAR (not Enum) because
+# Enum(IssueState) persists the member NAME (uppercase) while every dashboard/board
+# comparison is lowercase — see agent_trace.RUN_STATUSES for the same no-DB-enum precedent.
+ISSUE_STATUSES = ("open", "in_progress", "closed", "blocked")
+ISSUE_TYPES = ("task", "bug", "feature", "epic", "chore")
+
+
 class LabelColor(str, enum.Enum):
     """Predefined label colors."""
     RED = "#EF4444"
@@ -112,6 +121,21 @@ class Issue(Base):
         default=IssuePriority.NORMAL,
         nullable=False,
         index=True
+    )
+    # Richer board status (open/in_progress/closed/blocked) — lowercase VARCHAR, kept
+    # consistent with `state` on every write (state is the canonical open/closed axis).
+    status = Column(
+        String(20),
+        default="open",
+        nullable=False,
+        index=True,
+    )
+    # Work type (task/bug/feature/epic/chore) — replaces the Dolt bead issue_type.
+    type = Column(
+        String(20),
+        default="task",
+        nullable=False,
+        index=True,
     )
     author_id = Column(
         UUID(as_uuid=True),

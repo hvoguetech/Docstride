@@ -149,6 +149,9 @@ def test_decompose_creates_issues_and_sequential_edges(client, db, repo, make_is
     assert data["parent_issue_id"] == str(parent.id)
 
     child_ids = [uuid.UUID(s["issue_id"]) for s in data["subtasks"]]
+    # P3: decomposed children default to type='task'.
+    from app.models.issue import Issue as _Issue
+    assert db.get(_Issue, child_ids[0]).type == "task"
     # 'blocks' chain wired EXACTLY child[1]<-child[0], child[2]<-child[1] (not a star).
     blocks_edges = set(
         db.query(IssueDependency.issue_id, IssueDependency.depends_on_issue_id)

@@ -4,15 +4,16 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from typing import Optional
 from sqlalchemy.orm import Session
+from datetime import datetime, timezone
 import secrets
 
 from ..core.database import get_db
 from ..core.access import ensure_repo_access
 from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
-from ..models.document import SpecSection, AcceptanceCriterion
+from ..models.document import SpecSection, AcceptanceCriterion, Document
 from ..models.issue import Issue, IssueState, IssuePriority, Milestone
-from ..models.project import Project, ProjectColumn, ProjectCard, ProjectState
+from ..models.release import Release
 from ..models.repository import Repository
 from ..services.beads import beads_service, dolt_execute
 from ..services import issue_graph, activity_log
@@ -31,9 +32,7 @@ def _get_repository_or_404(owner: str, repo: str, db: Session, current_user: Use
     return repository
 
 
-# Bead -> Postgres issue field mappings (one-way mirror)
-_BEAD_WORK_TYPES = {"task", "bug", "feature", "epic", "chore"}
-# Bead priority: 0=urgent,1=high,2=normal,3=low,4=backlog
+# Bead int priority (0=urgent,1=high,2=normal,3=low,4=backlog) -> Issue priority name.
 _BEAD_PRIORITY_MAP = {0: "critical", 1: "high", 2: "normal", 3: "low", 4: "low"}
 _PRIORITY_NAME_TO_ENUM = {
     "critical": IssuePriority.CRITICAL,
@@ -65,10 +64,12 @@ def _int_priority_to_enum(value, default: IssuePriority) -> IssuePriority:
 # The only statuses a bead may be moved to via the API. Validating against this set
 # (a) rejects typos/garbage and (b) makes the close door reachable by EXACTLY one
 # value ('closed'), so the AC-at-close gate cannot be sidestepped with a novel
-# free-text status. Kept in sync with the BeadStatusUpdate docstring.
+# free-text status. Mirrors models.issue.ISSUE_STATUSES.
 _BEAD_STATUSES = {"open", "in_progress", "closed", "blocked"}
-# Statuses that mean "this work is finished" — the back door the F16 gate guards.
-_BEAD_CLOSE_STATUSES = {"closed", "done"}
+# The status that means "this work is finished" — the back door the F16 gate guards.
+# ('done' was removed: it can never reach here since update_bead validates status against
+# _BEAD_STATUSES, which has no 'done'.)
+_BEAD_CLOSE_STATUSES = {"closed"}
 
 
 def _gate_and_close_bead(
@@ -88,7 +89,6 @@ def _gate_and_close_bead(
     409 (before any Dolt write) when blocked; commits the Postgres readiness advance
     and section sync on success.
     """
-    from ..services.beads import dolt_execute
     from ..services.gate_checker import gate_checker
 
     # Resolve the Postgres Issue mirror for this bead (Issue.external_ref == bead id).
@@ -132,254 +132,53 @@ def _gate_and_close_bead(
             },
         )
 
-    # Close in Dolt
-    success = dolt_execute(
-        "UPDATE issues SET status = 'closed', close_reason = :reason, closed_at = NOW() WHERE id = :id",
-        {"reason": reason, "id": bead_id}
-    )
-    if not success:
-        raise HTTPException(500, "Failed to close bead")
+    # Close on Postgres: set the canonical open/closed `state`, the richer board
+    # `status`, and closed_at. pg_issue is None for a non-spec bead with no Postgres
+    # mirror — nothing to mutate, but still record the event so the close is logged
+    # (preserves the "non-spec beads stay freely closeable" contract).
+    # Capture the prior board status for an accurate event. Skip the mutation + event when
+    # the issue is already closed so a retried close is an idempotent no-op (no closed_at
+    # re-stamp, no spurious 'closed' event with a bogus old_value).
+    prior_status = pg_issue.status if pg_issue is not None else "open"
+    already_closed = pg_issue is not None and pg_issue.state == IssueState.CLOSED
 
-    activity_log.record_event(
-        db, "closed", issue=pg_issue, bead_ref=bead_id, actor=actor,
-        old_value="open", new_value="closed", comment=reason,
-    )
+    if pg_issue is not None and not already_closed:
+        pg_issue.state = IssueState.CLOSED
+        pg_issue.status = "closed"
+        pg_issue.closed_at = datetime.now(timezone.utc)
 
-    # Successful close: advance the linked spec's readiness lifecycle to 'done'
-    # (F16). Mirrors the REST close path so 'done' is reachable from either door.
+    if not already_closed:
+        activity_log.record_event(
+            db, "closed", issue=pg_issue, bead_ref=bead_id, actor=actor,
+            old_value=prior_status, new_value="closed", comment=reason,
+        )
+
+    # Successful close: advance the linked spec's readiness lifecycle to 'done' (F16)
+    # and mark the linked spec section implemented — both sourced from Postgres now
+    # (the section link is SpecSection.linked_issue_id, NOT Issue.external_ref which is
+    # the bead id).
     if pg_issue is not None:
         gate_checker.advance_specs_to_done(pg_issue, db)
-        db.commit()
-
-    # Sync to our spec section if linked
-    bead = beads_service.get_bead(bead_id)
-    if bead and bead.get("external_ref"):
         section = db.query(SpecSection).filter(
-            SpecSection.id == bead["external_ref"]
+            SpecSection.linked_issue_id == pg_issue.id
         ).first()
         if section:
             section.status = "implemented"
-            db.commit()
+        db.commit()
 
     return {"status": "closed", "bead_id": bead_id, "reason": reason}
 
 
-def _bead_to_issue_fields(bead: dict) -> dict:
-    """Map a bead row to Issue fields (state, priority, title, body)."""
-    status = (bead.get("status") or "open").lower()
-    state = "closed" if status == "closed" else "open"
-    try:
-        pr = _BEAD_PRIORITY_MAP.get(int(bead.get("priority")), "normal")
-    except (TypeError, ValueError):
-        pr = "normal"
-    parts = []
-    header = f"[bead {bead.get('id')} · type={bead.get('issue_type') or 'task'} · status={status}]"
-    parts.append(header)
-    if bead.get("description"):
-        parts.append(str(bead["description"]))
-    if bead.get("design"):
-        parts.append("\n## Design\n" + str(bead["design"]))
-    if bead.get("acceptance_criteria"):
-        parts.append("\n## Acceptance\n" + str(bead["acceptance_criteria"]))
-    if bead.get("notes"):
-        parts.append("\n## Notes\n" + str(bead["notes"]))
-    return {"title": bead.get("title") or "(untitled bead)", "body": "\n\n".join(parts),
-            "state": state, "priority": pr}
-
-
-def _bead_parent_id(bid: str):
-    """Beads hierarchy is encoded in dotted ids: nhi.1.1 -> nhi.1 -> nhi -> None."""
-    return bid.rsplit(".", 1)[0] if "." in bid else None
-
-
-def _ancestor_epic_id(bid: str, epic_ids: set):
-    """Closest ancestor bead whose type is epic (walking the dotted id up), or None."""
-    cur = _bead_parent_id(bid)
-    while cur:
-        if cur in epic_ids:
-            return cur
-        cur = _bead_parent_id(cur)
-    return None
-
-
-_BOARD_NAME = "Beads"
-_BOARD_COLUMNS = ["To Do", "In Progress", "Blocked", "Done"]
-
-
-def _bead_column(bead: dict) -> str:
-    """Pick the board column from the BEAD status (richer than the issue's open/closed)."""
-    status = (bead.get("status") or "open").lower()
-    if status == "closed":
-        return "Done"
-    if status == "in_progress":
-        return "In Progress"
-    if bead.get("is_blocked") or status == "blocked":
-        return "Blocked"
-    return "To Do"
-
-
-def _sync_project_board(db: Session, repository, placements):
-    """Maintain one synced repo Project with status columns and one card per issue.
-    placements: list of (Issue, column_name). Idempotent — moves a card when status changes."""
-    project = db.query(Project).filter(
-        Project.repository_id == repository.id, Project.name == _BOARD_NAME,
-    ).first()
-    if not project:
-        project = Project(repository_id=repository.id, name=_BOARD_NAME,
-                          description="Auto-synced from beads", state="open")
-        db.add(project)
-        db.flush()
-
-    cols = {}
-    for i, cname in enumerate(_BOARD_COLUMNS):
-        c = db.query(ProjectColumn).filter(
-            ProjectColumn.project_id == project.id, ProjectColumn.name == cname,
-        ).first()
-        if not c:
-            c = ProjectColumn(project_id=project.id, name=cname, position=i)
-            db.add(c)
-            db.flush()
-        cols[cname] = c
-
-    counts = {c.id: db.query(ProjectCard).filter(ProjectCard.column_id == c.id).count() for c in cols.values()}
-    for issue, cname in placements:
-        target = cols[cname]
-        card = db.query(ProjectCard).join(ProjectColumn, ProjectCard.column_id == ProjectColumn.id).filter(
-            ProjectColumn.project_id == project.id, ProjectCard.issue_id == issue.id,
-        ).first()
-        if card:
-            if card.column_id != target.id:
-                card.column_id = target.id
-                card.position = counts.get(target.id, 0)
-                counts[target.id] = counts.get(target.id, 0) + 1
-        else:
-            db.add(ProjectCard(column_id=target.id, issue_id=issue.id, position=counts.get(target.id, 0)))
-            counts[target.id] = counts.get(target.id, 0) + 1
-    return project
-
-
-@router.post("/sync-issues")
-async def sync_beads_to_issues(
-    owner: str,
-    repo: str,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    """One-way mirror of beads (Dolt, canonical) into Postgres so they appear in dashboards.
-    Mapping: epic bead -> Milestone; every other work bead -> Issue, linked to its ancestor
-    epic's milestone. Idempotent by external_ref (bead id). Releases are left for real versions."""
-    repository = _get_repository_or_404(owner, repo, db, current_user)
-
-    beads = beads_service.list_all()
-    work = [
-        b for b in beads
-        if (b.get("issue_type") or "task") in _BEAD_WORK_TYPES
-        and not b.get("ephemeral")
-        and not b.get("event_kind")
-        and not b.get("wisp_type")
-        and b.get("id")
-    ]
-    by_id = {b["id"]: b for b in work}
-    epic_ids = {bid for bid, b in by_id.items() if b.get("issue_type") == "epic"}
-
-    # Pass 1: epic beads -> Milestones
-    ms_created = ms_updated = 0
-    epic_milestone = {}  # epic bead id -> Milestone
-    for bid in epic_ids:
-        f = _bead_to_issue_fields(by_id[bid])
-        m = db.query(Milestone).filter(
-            Milestone.repository_id == repository.id,
-            Milestone.external_ref == bid,
-        ).first()
-        if m:
-            m.title, m.description, m.state = f["title"], f["body"], f["state"]
-            ms_updated += 1
-        else:
-            m = Milestone(
-                repository_id=repository.id,
-                title=f["title"], description=f["body"], state=f["state"],
-                external_ref=bid,
-            )
-            db.add(m)
-            ms_created += 1
-        epic_milestone[bid] = m
-    db.flush()  # assign milestone ids before linking issues
-
-    # Pass 2: non-epic work beads -> Issues, linked to their ancestor epic's milestone
-    max_number = db.query(Issue.number).filter(Issue.repository_id == repository.id) \
-        .order_by(Issue.number.desc()).first()
-    next_number = (max_number[0] if max_number else 0) + 1
-
-    from ..services.gate_checker import gate_checker
-
-    created = updated = 0
-    blocked_closes = []  # spec-linked issues a Dolt close tried to force shut past the gate
-    placements = []  # (Issue, column_name) for the Kanban board
-    for bid, b in by_id.items():
-        if bid in epic_ids:
-            continue
-        f = _bead_to_issue_fields(b)
-        anc = _ancestor_epic_id(bid, epic_ids)
-        milestone_id = epic_milestone[anc].id if anc and anc in epic_milestone else None
-        existing = db.query(Issue).filter(
-            Issue.repository_id == repository.id,
-            Issue.external_ref == bid,
-        ).first()
-        if existing:
-            existing.title, existing.body = f["title"], f["body"]
-            new_state = f["state"]
-            # Spec close gate: a bead closed directly in Dolt (e.g. the `bd close`
-            # CLI) must not force a spec-linked Postgres issue closed past the
-            # AC-at-close gate. If the mirror would close such an issue with unmet
-            # criteria, keep it in its current state and report the conflict instead
-            # of silently force-closing.
-            cur = existing.state.value if hasattr(existing.state, "value") else str(existing.state)
-            if new_state == "closed" and cur != "closed":
-                gate = gate_checker.check_transition(existing, "closed", db)
-                if not gate["allowed"]:
-                    new_state = cur
-                    blocked_closes.append({
-                        "bead_id": bid, "issue_number": existing.number,
-                        "blockers": gate["blockers"],
-                    })
-                else:
-                    gate_checker.advance_specs_to_done(existing, db)
-            existing.state, existing.priority = new_state, f["priority"]
-            existing.milestone_id = milestone_id
-            updated += 1
-            issue = existing
-        else:
-            issue = Issue(
-                repository_id=repository.id,
-                number=next_number,
-                title=f["title"], body=f["body"], state=f["state"], priority=f["priority"],
-                author_id=current_user.id, external_ref=bid, milestone_id=milestone_id,
-            )
-            db.add(issue)
-            next_number += 1
-            created += 1
-        placements.append((issue, _bead_column(b)))
-
-    db.flush()  # assign ids to new issues before placing cards
-    project = _sync_project_board(db, repository, placements)
-    db.commit()
-    return {
-        "total_beads": len(beads),
-        "milestones": {"created": ms_created, "updated": ms_updated},
-        "issues": {"created": created, "updated": updated},
-        "board": {"project_id": str(project.id), "cards": len(placements)},
-        "blocked_closes": blocked_closes,
-    }
+# NOTE (P3): the POST /beads/sync-issues bridge (one-way Dolt->Postgres mirror) and its
+# helpers (_bead_to_issue_fields / _bead_parent_id / _ancestor_epic_id / _bead_column /
+# _sync_project_board, the "Beads" Kanban board) were removed — Dolt is gone, so there is
+# nothing to mirror. Issues are now created directly in Postgres (decompose, REST). The
+# board's only writer was this bridge; any pre-existing "Beads" Project/Card rows are
+# orphaned but read nowhere.
 
 
 class SyncSectionsRequest(BaseModel):
     document_id: str
-
-
-class BeadStatusUpdate(BaseModel):
-    bead_id: str
-    status: str  # open, in_progress, closed, blocked
-    reason: Optional[str] = None
 
 
 class GenerateApiKeyResponse(BaseModel):
@@ -406,18 +205,15 @@ class NudgeRequest(BaseModel):
     message: str
 
 
-# Check if Beads Dolt DB is available
+# Task store status. Postgres is the source of truth now (always available); kept so the
+# agent UI's availability check stays green.
 @router.get("/status")
 async def beads_status(current_user: User = Depends(get_current_user_or_api_key)):
-    """Check if Beads Dolt database is accessible."""
-    available = beads_service.is_available()
-    return {
-        "available": available,
-        "message": "Beads Dolt database is connected" if available else "Beads Dolt database not reachable. Ensure dolt sql-server is running or dolt CLI is available.",
-    }
+    """Task store status — Postgres-backed, always available."""
+    return {"available": True, "message": "Task store is Postgres."}
 
 
-# ── Dashboard / UI endpoints (read from Dolt) ──
+# ── Dashboard (Postgres) ──
 
 @router.get("/dashboard")
 async def beads_dashboard(
@@ -425,32 +221,43 @@ async def beads_dashboard(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Dashboard stats from Dolt — replaces PostgreSQL queries."""
-    from ..services.beads import dolt_query
-
+    """Dashboard stats + recent activity from Postgres. Stats count issues by the
+    issues.status column; epics are Milestones; releases are Release rows; specs are the
+    repo's spec Documents; recent_activity is the issue_events log."""
     repository = _get_repository_or_404(owner, repo, db, current_user)
-    all_beads = dolt_query("SELECT id, title, status, issue_type, priority, assignee, due_at, pinned, created_at, closed_at FROM issues ORDER BY created_at DESC")
-    # recent_activity now comes from Postgres issue_events (P2); the stats above remain
-    # on Dolt until the dashboard re-point in P3.
+
+    issues = db.query(Issue).filter(Issue.repository_id == repository.id).all()
+    milestones = db.query(Milestone).filter(Milestone.repository_id == repository.id).all()
+    releases = (
+        db.query(Release)
+        .filter(Release.repository_id == repository.id)
+        .order_by(Release.target_date)
+        .all()
+    )
+    # "specs" = documents that actually own spec sections (Document has no doc-type flag,
+    # so this excludes plain context-unit docs from the specs panel).
+    docs = (
+        db.query(Document)
+        .filter(
+            Document.repository_id == repository.id,
+            Document.id.in_(db.query(SpecSection.document_id).distinct()),
+        )
+        .order_by(Document.created_at.desc())
+        .all()
+    )
     events = activity_log.get_activity(db, repository_id=repository.id, limit=20)
 
-    total = len(all_beads)
-    open_count = sum(1 for b in all_beads if b.get("status") == "open")
-    in_progress = sum(1 for b in all_beads if b.get("status") == "in_progress")
-    closed = sum(1 for b in all_beads if b.get("status") == "closed")
-    blocked = sum(1 for b in all_beads if b.get("status") == "blocked")
-    epics = [b for b in all_beads if b.get("issue_type") == "epic"]
-    specs = [b for b in epics if b.get("pinned") or True]  # epics are specs
-    releases = [b for b in epics if b.get("due_at")]
+    def _count(status: str) -> int:
+        return sum(1 for i in issues if (i.status or "open") == status)
 
     return {
         "stats": {
-            "total": total,
-            "open": open_count,
-            "in_progress": in_progress,
-            "closed": closed,
-            "blocked": blocked,
-            "epics": len(epics),
+            "total": len(issues),
+            "open": _count("open"),
+            "in_progress": _count("in_progress"),
+            "closed": _count("closed"),
+            "blocked": _count("blocked"),
+            "epics": len(milestones),
             "releases": len(releases),
         },
         "recent_activity": [{
@@ -462,107 +269,20 @@ async def beads_dashboard(
             "created_at": str(e.get("created_at", "")),
         } for e in events],
         "specs": [{
-            "id": s.get("id"),
-            "title": s.get("title"),
-            "status": s.get("status"),
-            "priority": s.get("priority"),
-            "assignee": s.get("assignee"),
-            "locked": bool(s.get("pinned")),
-            "created_at": str(s.get("created_at", "")),
-        } for s in specs],
+            "id": str(d.id),
+            "title": d.title,
+            "status": d.readiness,
+            "locked": bool(d.is_locked),
+            "created_at": d.created_at.isoformat() if d.created_at else "",
+        } for d in docs],
         "releases": [{
-            "id": r.get("id"),
-            "title": r.get("title"),
-            "status": r.get("status"),
-            "due_at": str(r.get("due_at", "")),
-            "closed_at": str(r.get("closed_at", "")) if r.get("closed_at") else None,
+            "id": str(r.id),
+            "title": r.name,
+            "status": r.state.value if hasattr(r.state, "value") else str(r.state),
+            "due_at": r.target_date.isoformat() if r.target_date else "",
+            "closed_at": r.released_at.isoformat() if r.released_at else None,
         } for r in releases],
     }
-
-
-@router.get("/specs")
-async def list_specs(
-    owner: str, repo: str,
-    current_user: User = Depends(get_current_user_or_api_key),
-):
-    """List all spec documents (epic beads) from Dolt."""
-    from ..services.beads import dolt_query
-
-    epics = dolt_query("""
-        SELECT id, title, description, status, priority, assignee,
-               pinned, created_at, updated_at, closed_at,
-               JSON_EXTRACT(metadata, '$.locked_by') as locked_by
-        FROM issues
-        WHERE issue_type = 'epic'
-        ORDER BY created_at DESC
-    """)
-
-    result = []
-    for epic in epics:
-        # Count children
-        children = dolt_query(
-            "SELECT id, status FROM issues WHERE id LIKE :prefix AND id NOT LIKE :deeper",
-            {"prefix": epic["id"] + ".%", "deeper": epic["id"] + ".%.%"}
-        )
-        total = len(children)
-        done = sum(1 for c in children if c.get("status") == "closed")
-
-        result.append({
-            "id": epic.get("id"),
-            "title": epic.get("title"),
-            "description": (epic.get("description") or "")[:200],
-            "status": epic.get("status"),
-            "priority": epic.get("priority"),
-            "assignee": epic.get("assignee"),
-            "locked": bool(epic.get("pinned")),
-            "locked_by": epic.get("locked_by"),
-            "sections_total": total,
-            "sections_done": done,
-            "progress": round(done / total * 100) if total > 0 else 0,
-            "created_at": str(epic.get("created_at", "")),
-        })
-
-    return {"specs": result, "total": len(result)}
-
-
-@router.get("/releases")
-async def list_releases_from_dolt(
-    owner: str, repo: str,
-    current_user: User = Depends(get_current_user_or_api_key),
-):
-    """List releases (epic beads with due dates) from Dolt."""
-    from ..services.beads import dolt_query
-
-    releases = dolt_query("""
-        SELECT id, title, description, status, priority, due_at, closed_at, created_at
-        FROM issues
-        WHERE issue_type = 'epic' AND due_at IS NOT NULL
-        ORDER BY due_at ASC
-    """)
-
-    result = []
-    for rel in releases:
-        children = dolt_query(
-            "SELECT id, status FROM issues WHERE id LIKE :prefix",
-            {"prefix": rel["id"] + ".%"}
-        )
-        total = len(children)
-        done = sum(1 for c in children if c.get("status") == "closed")
-
-        result.append({
-            "id": rel.get("id"),
-            "title": rel.get("title"),
-            "description": (rel.get("description") or "")[:200],
-            "status": rel.get("status"),
-            "due_at": str(rel.get("due_at", "")),
-            "closed_at": str(rel.get("closed_at", "")) if rel.get("closed_at") else None,
-            "tasks_total": total,
-            "tasks_done": done,
-            "progress": round(done / total * 100) if total > 0 else 0,
-            "created_at": str(rel.get("created_at", "")),
-        })
-
-    return {"releases": result, "total": len(result)}
 
 
 # Sync spec sections to Beads
@@ -791,41 +511,9 @@ async def get_activity_log(
     return {"source": "postgres", "entries": logs}
 
 
-# Sync bead status back to our section
-@router.post("/sync-status")
-async def sync_bead_status(
-    owner: str,
-    repo: str,
-    data: BeadStatusUpdate,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user_or_api_key),
-):
-    """Update our section status based on Beads status change. Looks up via external_ref in Dolt."""
-    # Find the bead in Dolt to get its external_ref (our section ID)
-    bead = beads_service.get_bead(data.bead_id)
-    if not bead:
-        raise HTTPException(404, f"Bead {data.bead_id} not found in Dolt")
-
-    external_ref = bead.get("external_ref")
-    if not external_ref:
-        raise HTTPException(404, f"Bead {data.bead_id} has no external_ref (not linked to a section)")
-
-    # Map Beads status to our status
-    status_map = {
-        "open": "not_started",
-        "in_progress": "in_progress",
-        "closed": "implemented",
-        "blocked": "not_started",  # blocked reverts to not_started in our system
-    }
-    our_status = status_map.get(data.status, data.status)
-
-    # Update the section in our DB
-    section = db.query(SpecSection).filter(SpecSection.id == external_ref).first()
-    if section:
-        section.status = our_status
-        db.commit()
-
-    return {"status": "synced", "bead_id": data.bead_id, "our_status": our_status}
+# NOTE (P3): POST /beads/sync-status was removed — it resolved a Dolt bead to mirror its
+# status onto a spec section; with Dolt gone there is nothing to sync (the close path sets
+# section.status='implemented' directly, and section status is driven from Postgres).
 
 
 # Report blocker
@@ -849,10 +537,6 @@ async def report_blocker(
     back to the lenient mark-blocked behavior."""
     repository = _get_repository_or_404(owner, repo, db, current_user)
 
-    # Update bead status in Dolt
-    if bead_id:
-        beads_service.update_bead(bead_id, status="blocked")
-
     # Resolve the linked Postgres issue from whichever identifier we were given.
     issue = None
     if issue_number is not None:
@@ -867,6 +551,10 @@ async def report_blocker(
         issue = db.query(Issue).filter(
             Issue.repository_id == repository.id, Issue.external_ref == bead_id,
         ).first()
+
+    # Mark the resolved issue blocked (Postgres board status).
+    if issue is not None:
+        issue.status = "blocked"
 
     # Full rework reversal when this maps to a spec-linked issue in flight.
     rerouted = []
@@ -915,25 +603,8 @@ async def generate_api_key(
     return {"api_key": key, "username": current_user.username}
 
 
-# List bead mappings (from Dolt external_ref, not our bead_mappings table)
-@router.get("/mappings")
-async def list_mappings(
-    owner: str,
-    repo: str,
-    current_user: User = Depends(get_current_user_or_api_key),
-):
-    """List all bead-to-section mappings (from Dolt external_ref field)."""
-    mappings = beads_service.get_mappings()
-    return [
-        {
-            "bead_id": m.get("id"),
-            "title": m.get("title"),
-            "external_ref": m.get("external_ref"),
-            "spec_id": m.get("spec_id"),
-            "status": m.get("status"),
-        }
-        for m in mappings
-    ]
+# NOTE (P3): GET /beads/mappings was removed — it listed Dolt bead external_ref mappings;
+# the live section<->issue link is Issue.external_ref in Postgres (no Dolt to enumerate).
 
 
 # ── Agent-initiated bead operations ──
@@ -1105,37 +776,48 @@ async def update_bead(
             "updates": {"status": "closed", **side_updates},
         }
 
-    updates = {}
-    if status:
-        updates["status"] = status
-    if assignee:
-        updates["assignee"] = assignee
-    if priority is not None:
-        updates["priority"] = str(priority)
-
-    if not updates:
+    if not (status or assignee or priority is not None):
         raise HTTPException(400, "No updates provided")
 
-    # Get old values for event logging
-    old_bead = beads_service.get_bead(bead_id)
-    old_status = old_bead.get("status") if old_bead else None
+    # Non-close update on Postgres: status -> issues.status, priority -> Issue.priority,
+    # assignee (username) -> the issue's sole assignee. status was validated above.
+    repository = _get_repository_or_404(owner, repo, db, current_user)
+    pg_issue = issue_graph.resolve_issue(db, repository.id, bead_id)
+    if pg_issue is None:
+        raise HTTPException(404, f"Issue {bead_id} not found")
 
-    success = beads_service.update_bead(bead_id, **updates)
-    if not success:
-        raise HTTPException(500, "Failed to update bead")
-
-    # NOTE (P3): this non-close branch is unreachable in prod today — beads_service.update_bead
-    # writes to the dead Dolt store and 500s above. The status WRITE re-points to the new
-    # issues.status column in P3; these emit_event calls move to activity_log.record_event then.
-    from ..services.beads import emit_event
+    applied = {}
+    old_status = pg_issue.status
     if status:
-        emit_event(bead_id, "status_changed", actor=current_user.username,
-                   old_value=old_status, new_value=status)
+        # Keep status consistent with the canonical state axis: moving a CLOSED issue back
+        # to 'open' is a reopen (mirrors claim_issue) — flip state + clear closed_at too.
+        if status == "open" and pg_issue.state == IssueState.CLOSED:
+            pg_issue.state = IssueState.OPEN
+            pg_issue.closed_at = None
+        pg_issue.status = status
+        applied["status"] = status
+    if priority is not None:
+        pg_issue.priority = _int_priority_to_enum(priority, pg_issue.priority)
+        applied["priority"] = str(priority)
     if assignee:
-        emit_event(bead_id, "assigned", actor=current_user.username,
-                   new_value=assignee, comment=f"Assigned to {assignee}")
+        assignee_user = db.query(User).filter(User.username == assignee).first()
+        if assignee_user is not None:
+            pg_issue.assignees = [assignee_user]
+        applied["assignee"] = assignee
 
-    return {"status": "updated", "bead_id": bead_id, "updates": updates}
+    if status:
+        activity_log.record_event(
+            db, "status_changed", issue=pg_issue, actor=current_user.username,
+            actor_id=current_user.id, old_value=old_status, new_value=status,
+        )
+    if assignee:
+        activity_log.record_event(
+            db, "assigned", issue=pg_issue, actor=current_user.username,
+            actor_id=current_user.id, new_value=assignee, comment=f"Assigned to {assignee}",
+        )
+    db.commit()
+
+    return {"status": "updated", "bead_id": bead_id, "updates": applied}
 
 
 @router.post("/{bead_id}/close")
