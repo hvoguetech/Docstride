@@ -6,6 +6,7 @@ import { useApiQuery } from '@/lib/api-query';
 import { queryKeys } from '@/lib/query-keys';
 import { useQueryClient } from '@tanstack/react-query';
 import { ReadinessControls } from './readiness-controls';
+import { AcceptanceCriteriaPanel } from './acceptance-criteria-panel';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -634,6 +635,13 @@ function SpecSectionsPanel({
                       ))}
                     </div>
                   )}
+                  {/* Acceptance criteria (the readiness gate requires these) */}
+                  <AcceptanceCriteriaPanel
+                    owner={owner}
+                    repo={repo}
+                    docId={docId}
+                    sectionId={section.id}
+                  />
                 </div>
               )}
             </CardContent>
