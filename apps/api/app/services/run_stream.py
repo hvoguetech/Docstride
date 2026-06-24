@@ -63,16 +63,21 @@ def unsubscribe(run_id: str, q: "asyncio.Queue[dict]") -> None:
     _unsubscribe_topic(str(run_id), q)
 
 
-def publish(run_id: str, payload: dict) -> None:
+def publish(run_id: str, payload: dict, *, repo_id=None) -> None:
     """Fan ``payload`` out to every subscriber of ``run_id`` (and the fleet feed).
 
     Non-blocking and exception-safe by contract: a full subscriber queue drops
     the frame for that subscriber; nothing here ever raises into the caller, so
     ingest paths can call it unconditionally.
+
+    ``repo_id`` tags the FLEET copy only (under ``_repo_id``) so the fleet stream can
+    scope frames to a caller's accessible repos (7i5.8); the run-topic copy delivered
+    to the run inspector is unchanged.
     """
     _publish_topic(str(run_id), payload)
-    # Mirror onto the global fleet feed so nhi.12 sees every run's events.
-    _publish_topic(_FLEET_TOPIC, payload)
+    # Mirror onto the global fleet feed so nhi.12 sees every run's events — tagged with
+    # the owning repo so the fleet stream can drop frames a caller can't access (7i5.8).
+    _publish_topic(_FLEET_TOPIC, _with_repo(payload, repo_id))
 
 
 def subscribe_fleet() -> "asyncio.Queue[dict]":
@@ -85,17 +90,29 @@ def unsubscribe_fleet(q: "asyncio.Queue[dict]") -> None:
     _unsubscribe_topic(_FLEET_TOPIC, q)
 
 
-def publish_fleet(payload: dict) -> None:
+def publish_fleet(payload: dict, *, repo_id=None) -> None:
     """Publish a fleet-only payload (e.g. run open/close summaries for nhi.12).
 
     Use this for events that belong to the fleet overview but should not be
     duplicated onto a specific run's stream. Run-scoped events should use
     :func:`publish`, which already mirrors to the fleet feed.
+
+    ``repo_id`` tags the frame (``_repo_id``) for the fleet stream's tenant scoping
+    (7i5.8); an untagged frame is dropped fail-closed by the stream.
     """
-    _publish_topic(_FLEET_TOPIC, payload)
+    _publish_topic(_FLEET_TOPIC, _with_repo(payload, repo_id))
 
 
 # ── internals ───────────────────────────────────────────────────────────────
+
+
+def _with_repo(payload: dict, repo_id) -> dict:
+    """Tag a fleet-bound frame with its owning repo id (as a str) for tenant scoping
+    (7i5.8). Returns the payload unchanged when ``repo_id`` is None — such frames carry
+    no ``_repo_id`` and are dropped fail-closed by the fleet stream's access filter."""
+    if repo_id is None:
+        return payload
+    return {**payload, "_repo_id": str(repo_id)}
 
 
 def _subscribe_topic(topic: str) -> "asyncio.Queue[dict]":

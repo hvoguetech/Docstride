@@ -16,43 +16,25 @@ agent is working.
 
 ## Activation (you do this deliberately)
 
-### 1. Add the hooks block to `.claude/settings.json`
+### 1. Hooks are already wired in `.claude/settings.json` ✅
 
-Merge the following into `.claude/settings.json` (keep the existing `bd prime`
-`SessionStart` hook — both entries stay in the `SessionStart` array). Use
-`settings.local.json` instead if you want it only for yourself, not the team.
-
-```json
-{
-  "hooks": {
-    "SessionStart": [
-      {
-        "matcher": "",
-        "hooks": [
-          { "command": "bd prime --hook-json", "type": "command" },
-          { "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/telemetry.sh", "type": "command", "timeout": 5 }
-        ]
-      }
-    ],
-    "PostToolUse": [
-      { "matcher": "", "hooks": [ { "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/telemetry.sh", "type": "command", "timeout": 5 } ] }
-    ],
-    "Stop": [
-      { "hooks": [ { "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/telemetry.sh", "type": "command", "timeout": 5 } ] }
-    ],
-    "SubagentStop": [
-      { "matcher": "", "hooks": [ { "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/telemetry.sh", "type": "command", "timeout": 5 } ] }
-    ],
-    "SessionEnd": [
-      { "matcher": "", "hooks": [ { "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/telemetry.sh", "type": "command", "timeout": 10 } ] }
-    ]
-  }
-}
-```
+As of 2026-06-24 the telemetry hooks are **already merged** into the committed
+`.claude/settings.json` — `SessionStart` (alongside `bd prime`), `PostToolUse`,
+`Stop`, `SubagentStop`, and `SessionEnd`, each invoking
+`${CLAUDE_PROJECT_DIR}/.claude/hooks/telemetry.sh`. Because that wrapper is inert
+until `CLAUDE_TRACE_URL` is set, shipping them is safe — capture stays OFF for
+anyone who hasn't opted in. Nothing to do here unless you removed them (use
+`settings.local.json` to override per-developer).
 
 ### 2. Export the env vars (turns capture ON)
 
+Copy the tracked template and source it (the real `.claude/telemetry.env` is
+gitignored so the token never lands in git), or export directly:
+
 ```bash
+cp .claude/telemetry.env.example .claude/telemetry.env   # set the token, then:
+source .claude/telemetry.env
+# — or export directly —
 export CLAUDE_TRACE_URL="http://localhost:4000/api/v1/telemetry"
 export CLAUDE_TRACE_TOKEN="<an agent API key>"   # generate from the Agent page
 ```
@@ -104,6 +86,69 @@ chain-of-thought reconstruction comes from **transcript ingestion (nhi.4)** — 
 transcript uploaded on `Stop`/`SessionEnd` is parsed into the authoritative timeline.
 Headless Agent-SDK / cron runs don't fire Claude Code hooks — those capture via the
 structured message stream / OpenTelemetry (nhi.11). Same tables, different feeder.
+
+## Headless / cron feeder — OpenTelemetry → OTLP receiver (planned, nhi.11)
+
+Claude Code hooks only fire in an **interactive** session. **Headless Agent-SDK and cron runs** emit no hooks, so
+they need a different feeder — but they must land in the **same `AgentRun` / `AgentTraceEvent` tables**, with the
+same bead correlation, so the run inspector, fleet board, rework diagnostics, and the Atlas reputation/cost/exec
+rollups treat them identically. The standard for this is **OpenTelemetry** (GenAI semantic conventions). We adopt
+OTel as a **wire format only** — terminate it at our own API and map it onto our tables. No vendor backend, no data
+fork, no lock-in.
+
+```
+Agent-SDK / cron run                 Our API (new)                         Existing (reused)
+────────────────────                 ─────────────                         ─────────────────
+OTel tracer, gen_ai.* spans   ──►    POST /api/v1/telemetry/otlp/v1/traces  run_lifecycle.open_run / close_by_session
+OTLP/HTTP (JSON), Bearer key          (OTLP receiver; exporter base =       blob_store.store_with_preview (MinIO)
+                                       /api/v1/telemetry/otlp)              run_stream._publish_live (SSE → fleet/inspector)
+                                      span → AgentTraceEvent rows           RunBead correlation (same session_id)
+                                      trace/session → AgentRun
+```
+
+Keep it **dependency-light**, consistent with `transcript_parser` (stdlib-only): accept **OTLP/HTTP + JSON** and
+parse the payload directly rather than pulling the full OTel server SDK. (Add `opentelemetry-proto` only if a
+protobuf exporter is required; JSON export covers the Agent-SDK and an OTel Collector sidecar.)
+
+### Span → row mapping
+
+| OTel | → | Our model | Notes |
+|---|---|---|---|
+| resource/span attr `atlas.session_id` (or `gen_ai.conversation.id`) | → | `AgentRun.session_id` | idempotency + correlation key; `open_run` is keyed on it (same as hooks) |
+| root/agent span start–end | → | `AgentRun.started_at` / `ended_at` | from span timestamps |
+| span status OK / ERROR | → | `AgentRun.status` | OK→`completed`, ERROR→`failed` (`RUN_STATUSES`) |
+| `gen_ai.request.model` / `gen_ai.response.model` | → | `AgentRun.model` (+ per-event `payload.model`) | |
+| Σ `gen_ai.usage.input_tokens`+`output_tokens`(+cache) | → | `AgentRun.total_tokens` | **attribute once per turn** (same rule as the parser fix) — don't double-sum across child spans |
+| model × tokens | → | `AgentRun.total_cost` | via the `model_prices` table (Atlas Stream D) |
+| resource attrs `atlas.git_branch/commit/cwd`, `gen_ai.agent.name` | → | `AgentRun.git_branch/commit/cwd/agent_name` | carried as resource attributes by the SDK wrapper |
+| LLM / `chat` span (+ its message events/logs) | → | `AgentTraceEvent` type `message` / `thinking` | assistant prose/thinking arrive as span events or log records |
+| `execute_tool` span, `gen_ai.tool.name`, input attrs | → | `AgentTraceEvent` type `tool_use` | tool result / large output → `preview` + `blob_key` (server-side MinIO offload, same as hooks) |
+| tool span ERROR status | → | `AgentTraceEvent.is_error` + type `error` | |
+| `span_id` / `parent_span_id` | → | event id / `parent_event_id` | resolve via a `span_id → row` map, exactly like transcript ingest resolves `parentUuid` |
+| span start order | → | `AgentTraceEvent.seq` | monotonic per run |
+| span start / (end − start) | → | `AgentTraceEvent.started_at` / `duration_ms` | **bonus: fixes the dormant per-event timing** — OTel spans carry the real durations the transcript drops |
+
+### Correlation, reuse, idempotency
+
+- **Beads correlation is unchanged:** the headless run sets `atlas.session_id` and calls `POST /agent/claim-issue`
+  with that same id (or the receiver binds from an `atlas.issue_number` / `bead_external_ref` resource attr on the
+  first span), so `bind_bead` links run → issue exactly as the interactive path does.
+- **Reuse:** `open_run` / `close_by_session`, `blob_store.store_with_preview`, `run_stream._publish_live` (so
+  headless runs show live in the fleet/inspector too), and the one-event-per-turn token rule.
+- **Idempotency:** tag inserted rows `payload._source='otel'` (alongside `'live'` / `'transcript'`) so a re-export
+  replaces cleanly, mirroring `ingest_transcript`'s `_source` dedup.
+
+### Explicitly out of scope
+- We do **not** OTel-ify the interactive Claude Code hook path — it already works and carries tool I/O the SDK
+  stream may not.
+- We do **not** ship telemetry to a vendor backend (Langfuse / LangSmith / Helicone / …) — these tables stay the
+  system of record next to beads/specs/gates/goals.
+
+### Open questions
+- OTLP **JSON vs protobuf** (start with JSON).
+- Direct **SDK export vs an OTel Collector sidecar** pointed at `/v1/traces`.
+- How the Agent-SDK surfaces **prompts/completions** (span events vs logs, possibly redacted) → our
+  `message` / `thinking` events.
 
 ## Verify it's working
 

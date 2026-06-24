@@ -18,6 +18,7 @@ from sqlalchemy import (
     Boolean,
     Numeric,
     Index,
+    UniqueConstraint,
 )
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.sql import func
@@ -164,7 +165,12 @@ class AgentTraceEvent(Base):
     )
 
     __table_args__ = (
-        Index("ix_agent_trace_events_run_seq", "run_id", "seq"),
+        # seq is monotonic per run; concurrent/retried hook POSTs must never collide on
+        # (run_id, seq). Allocation is serialized per-run (FOR UPDATE on the run row in
+        # the ingest paths); this UNIQUE is the hard backstop. Its implicit index also
+        # serves the run-timeline ordering query (replaces the old non-unique
+        # ix_agent_trace_events_run_seq).
+        UniqueConstraint("run_id", "seq", name="uq_agent_trace_events_run_seq"),
         Index("ix_agent_trace_events_run_error", "run_id", "is_error"),
     )
 
@@ -241,3 +247,25 @@ class AgentEventAnnotation(Base):
 
     def __repr__(self) -> str:
         return f"<AgentEventAnnotation(id={self.id}, event_id={self.event_id})>"
+
+
+class ModelPrice(Base):
+    """Per-model USD pricing to convert AgentRun.total_tokens -> total_cost (nhi.8 / Atlas
+    Stream D). Operator-editable; one row per model key (unique). Cost is APPROXIMATE —
+    total_tokens is undifferentiated (input+output+cache summed), so the cost service applies
+    ``blended_per_1k`` rather than separate input/output rates. A ``'default'`` row is the
+    fallback for models with no exact match. New table — created by create_all; seeded +
+    used to backfill via sql/manual."""
+
+    __tablename__ = "model_prices"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    model = Column(String(255), nullable=False, unique=True, index=True)
+    input_per_1k = Column(Numeric(12, 6), nullable=True)
+    output_per_1k = Column(Numeric(12, 6), nullable=True)
+    blended_per_1k = Column(Numeric(12, 6), nullable=True)  # for undifferentiated total_tokens
+    effective_from = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    def __repr__(self) -> str:
+        return f"<ModelPrice(model={self.model}, blended_per_1k={self.blended_per_1k})>"

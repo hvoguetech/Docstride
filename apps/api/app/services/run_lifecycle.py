@@ -185,3 +185,23 @@ def close_by_session(db: Session, session_id: str, *, status: str = "completed",
     for r in runs:
         close_run(db, r, status=status, outcome=outcome)
     return runs
+
+
+def repo_id_for_run(db: Session, run: AgentRun):
+    """The repository a run is attributable to (via its bound issue), for fleet-frame
+    tenant scoping (7i5.8). Returns the repository_id, or None when no bead is bound yet —
+    the fleet SSE drops unscoped frames (fail-closed), so an unattributable run never leaks
+    across tenants (and an unbound run isn't in the scoped fleet snapshot either)."""
+    issue_id = run.issue_id
+    if issue_id is None:
+        link = (
+            db.query(RunBead)
+            .filter(RunBead.run_id == run.id, RunBead.issue_id.isnot(None))
+            .order_by(RunBead.claimed_at.desc())
+            .first()
+        )
+        issue_id = link.issue_id if link else None
+    if issue_id is None:
+        return None
+    row = db.query(Issue.repository_id).filter(Issue.id == issue_id).first()
+    return row[0] if row else None

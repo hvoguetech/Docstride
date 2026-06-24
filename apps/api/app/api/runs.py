@@ -21,9 +21,14 @@ from ..middleware.auth import get_current_user_optional, get_current_user_or_api
 from ..models.user import User
 from ..models.agent_trace import AgentRun, AgentTraceEvent, RunBead
 from ..models.issue import Issue
+from ..models.repository import Repository
+from ..models.workspace import Workspace
+from ..rbac.enforcer import get_user_roles
 from ..services import run_lifecycle
 from ..services import transcript_parser
 from ..services import run_stream
+from ..services import run_control
+from ..services import cost_service
 from ..services.object_store import blob_store, truncate_preview, PREVIEW_LIMIT
 
 # Heartbeat cadence for idle SSE connections — keeps proxies/load balancers from
@@ -158,12 +163,15 @@ async def close_run(
     # Tell per-run stream subscribers (so an open run-detail stream closes) AND the
     # live fleet view that the run closed. Best-effort, post-commit.
     try:
+        repo_id = run_lifecycle.repo_id_for_run(db, run)
         run_stream.publish(
             str(run.id),
             {"type": "run_completed", "run_id": str(run.id), "status": run.status},
+            repo_id=repo_id,
         )
         run_stream.publish_fleet(
-            {"type": "run_closed", "run_id": str(run.id), "status": run.status}
+            {"type": "run_closed", "run_id": str(run.id), "status": run.status},
+            repo_id=repo_id,
         )
     except Exception:  # pragma: no cover - streaming is non-critical
         pass
@@ -185,16 +193,116 @@ async def close_by_session(
     # live fleet view that each run closed. Best-effort, post-commit.
     for r in runs:
         try:
+            repo_id = run_lifecycle.repo_id_for_run(db, r)
             run_stream.publish(
                 str(r.id),
                 {"type": "run_completed", "run_id": str(r.id), "status": r.status},
+                repo_id=repo_id,
             )
             run_stream.publish_fleet(
-                {"type": "run_closed", "run_id": str(r.id), "status": r.status}
+                {"type": "run_closed", "run_id": str(r.id), "status": r.status},
+                repo_id=repo_id,
             )
         except Exception:  # pragma: no cover - streaming is non-critical
             pass
     return {"closed": len(runs), "run_ids": [str(r.id) for r in runs]}
+
+
+def _require_run_operator(db: Session, run: AgentRun, user: User) -> None:
+    """Operator authority for run control actions (7i5.6): owner/admin of the run's repo's
+    workspace — mirrors fleet.force_release_lock. Raises 404 when the run can't be
+    attributed to a repository, 403 when the caller lacks the role."""
+    repo_id = run_lifecycle.repo_id_for_run(db, run)
+    repo = db.query(Repository).filter(Repository.id == repo_id).first() if repo_id else None
+    if repo is None:
+        raise HTTPException(status_code=404, detail="Run is not attributable to a repository")
+    workspace = db.query(Workspace).filter(Workspace.id == repo.workspace_id).first()
+    workspace_slug = workspace.slug if workspace else None
+    roles = get_user_roles(user.username, workspace_slug) if workspace_slug else []
+    if not any(r in ("owner", "admin") for r in roles):
+        raise HTTPException(status_code=403, detail="Only owners and admins can control runs")
+
+
+class RunControlRequest(BaseModel):
+    reason: Optional[str] = None
+
+
+@router.post("/{run_id}/cancel")
+async def cancel_run_endpoint(
+    run_id: str,
+    data: RunControlRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Operator soft-cancel (7i5.6): abort the run and free its bead's claim-lock.
+
+    SOFT cancel — there is no server->agent channel yet (bead 1y4), so this does not kill a
+    remote agent process; it stops attributing the work and frees the bead. RBAC: owner/admin
+    of the run's repo's workspace.
+    """
+    run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+    _require_run_operator(db, run, current_user)
+    issue = run_control.cancel_run(db, run, actor=current_user.username, reason=data.reason)
+    db.commit()
+    db.refresh(run)
+    repo_id = run_lifecycle.repo_id_for_run(db, run)
+    try:
+        run_stream.publish(
+            str(run.id),
+            {"type": "run_completed", "run_id": str(run.id), "status": run.status},
+            repo_id=repo_id,
+        )
+        run_stream.publish_fleet(
+            {"type": "run_closed", "run_id": str(run.id), "status": run.status}, repo_id=repo_id
+        )
+        if issue is not None:
+            run_stream.publish_fleet(
+                {"type": "lock_released", "issue_number": issue.number}, repo_id=repo_id
+            )
+    except Exception:  # pragma: no cover - streaming is non-critical
+        pass
+    return {
+        "run_id": str(run.id),
+        "status": run.status,
+        "issue_number": issue.number if issue else None,
+        "cancelled_by": current_user.username,
+    }
+
+
+@router.post("/{run_id}/requeue")
+async def requeue_run_endpoint(
+    run_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Operator retry/re-dispatch (7i5.6): reopen+unblock the run's issue and free its lock
+    so it re-enters the ready-queue for a fresh attempt. No auto-spawn — the next agent
+    claims it; targeted re-dispatch needs the control channel (bead 1y4). RBAC: owner/admin
+    of the run's repo's workspace.
+    """
+    run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+    _require_run_operator(db, run, current_user)
+    issue = run_control.requeue_run(db, run, actor=current_user.username)
+    if issue is None:
+        raise HTTPException(status_code=400, detail="Run has no bound issue to requeue")
+    db.commit()
+    repo_id = run_lifecycle.repo_id_for_run(db, run)
+    try:
+        run_stream.publish_fleet(
+            {"type": "lock_released", "issue_number": issue.number}, repo_id=repo_id
+        )
+    except Exception:  # pragma: no cover - streaming is non-critical
+        pass
+    return {
+        "run_id": str(run.id),
+        "issue_number": issue.number,
+        "issue_status": issue.status,
+        "requeued_by": current_user.username,
+    }
 
 
 @router.post("/{run_id}/ingest-transcript")
@@ -221,7 +329,9 @@ async def ingest_transcript(
     avoid double-listing the same tool call. Other live rows (user prompts,
     system markers) are preserved.
     """
-    run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+    # Lock the run row so a concurrent live hook POST (telemetry.ingest_event) can't race
+    # this rebuild to the same seq (uq_agent_trace_events_run_seq backstops it).
+    run = db.query(AgentRun).filter(AgentRun.id == run_id).with_for_update().first()
     if not run:
         raise HTTPException(status_code=404, detail="Run not found")
 
@@ -339,9 +449,11 @@ async def ingest_transcript(
         if parent_row is not None and parent_row.id != row.id:
             row.parent_event_id = parent_row.id
 
-    # Bump the run's token rollup from summed event tokens when available.
+    # Bump the run's token rollup from summed event tokens when available, and derive its
+    # USD cost from the model_prices table (nhi.8 — approximate, blended rate).
     if token_sum > 0:
         run.total_tokens = token_sum
+        run.total_cost = cost_service.compute_total_cost(db, run.model, token_sum)
 
     db.commit()
 

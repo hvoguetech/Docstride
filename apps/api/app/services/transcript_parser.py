@@ -195,9 +195,15 @@ def _parse_assistant(line: dict) -> list[dict]:
 
         if model:
             ev["model"] = model
-        if tokens is not None:
-            ev["tokens"] = tokens
         events.append(ev)
+
+    # `usage` is reported once per assistant TURN, not per content block. Attribute
+    # it to a SINGLE event (the turn's first block) so summing event tokens across
+    # the run yields the true per-turn total. The previous per-block assignment
+    # multiply-counted any turn with >1 block (e.g. thinking + text + tool_use),
+    # inflating AgentRun.total_tokens (runs.ingest_transcript sums event tokens).
+    if tokens is not None and events:
+        events[0]["tokens"] = tokens
 
     return events
 
@@ -356,7 +362,11 @@ def _self_test() -> None:
     assert events[0]["role"] == "user" and events[0]["text"] == "hello there"
     assert events[1]["type"] == "thinking" and events[1]["role"] == "assistant"
     assert events[3]["tool_name"] == "Bash" and events[3]["payload"] == {"command": "ls"}
-    assert events[3]["tokens"] == 18  # 10 + 5 + 3
+    # usage is attributed once per turn, to the turn's first block (the thinking
+    # event here), NOT to every block — so the run-level sum isn't multiply-counted.
+    assert events[1]["tokens"] == 18  # 10 + 5 + 3
+    assert "tokens" not in events[2] and "tokens" not in events[3]
+    assert sum(e.get("tokens", 0) for e in events[1:4]) == 18  # whole turn counted once
     assert events[3]["model"] == "claude-opus-4-8"
     assert events[4]["tool_name"] == "Bash"  # resolved via tool_use_id
     assert events[4]["text"] == "file.txt"

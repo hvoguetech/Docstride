@@ -508,7 +508,7 @@ async def claim_issue(
             "run_id": run_id,
             "agent_name": data.agent_name or current_user.username,
             "issue_number": issue.number,
-        })
+        }, repo_id=issue.repository_id)
     except Exception:  # pragma: no cover - streaming is non-critical
         logger.debug("fleet run_opened publish skipped for run %s", run_id)
 

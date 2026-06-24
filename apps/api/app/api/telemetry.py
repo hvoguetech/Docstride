@@ -17,6 +17,7 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ..core.database import get_db
@@ -105,20 +106,33 @@ def _offload(run_id, seq: int, text: str):
 
 
 def _next_seq(db: Session, run_id) -> int:
-    return db.query(AgentTraceEvent).filter(AgentTraceEvent.run_id == run_id).count()
+    """Next monotonic seq for a run = max(seq) + 1.
+
+    NOT count(): ingest_transcript deletes superseded rows, so a count under-reports
+    after a delete and would reuse a seq that still exists (collision). Callers hold a
+    FOR UPDATE lock on the run row so concurrent hook POSTs allocate distinct seqs;
+    uq_agent_trace_events_run_seq is the hard backstop.
+    """
+    max_seq = (
+        db.query(func.max(AgentTraceEvent.seq))
+        .filter(AgentTraceEvent.run_id == run_id)
+        .scalar()
+    )
+    return (max_seq + 1) if max_seq is not None else 0
 
 
-def _publish_live(run_id, row: AgentTraceEvent) -> None:
+def _publish_live(run_id, row: AgentTraceEvent, repo_id=None) -> None:
     """Fan a freshly-committed event out to live SSE subscribers (nhi.5).
 
     Best-effort: a publish failure must never fail telemetry ingest, since the
     row is already durably in Postgres. Reuses runs._event_dict so the live
     frame shape matches the canonical /events payload, and tags source:'live'
     so the inspector can mark it optimistic until transcript reconciliation.
+    ``repo_id`` scopes the fleet-mirror copy to the owning tenant (7i5.8).
     """
     try:
         from .runs import _event_dict
-        run_stream.publish(str(run_id), {**_event_dict(row), "source": "live"})
+        run_stream.publish(str(run_id), {**_event_dict(row), "source": "live"}, repo_id=repo_id)
     except Exception:  # pragma: no cover - streaming is non-critical to ingest
         logger.debug("run_stream publish skipped for run %s", run_id)
 
@@ -143,7 +157,8 @@ async def ingest_event(
         # Tell the live fleet view a run opened (nhi.12). Best-effort, post-commit.
         try:
             run_stream.publish_fleet(
-                {"type": "run_opened", "run_id": str(run.id), "agent_name": run.agent_name}
+                {"type": "run_opened", "run_id": str(run.id), "agent_name": run.agent_name},
+                repo_id=run_lifecycle.repo_id_for_run(db, run),
             )
         except Exception:  # pragma: no cover - streaming is non-critical
             logger.debug("run_opened publish skipped for run %s", run.id)
@@ -182,6 +197,7 @@ async def ingest_event(
                         run_stream.publish(
                             str(run.id),
                             {"type": "reconciled", "run_id": str(run.id)},
+                            repo_id=run_lifecycle.repo_id_for_run(db, run),
                         )
                     except Exception:  # pragma: no cover
                         logger.debug("reconciled publish skipped for run %s", run.id)
@@ -197,6 +213,7 @@ async def ingest_event(
                 run_stream.publish(
                     str(run.id),
                     {"type": "run_completed", "run_id": str(run.id), "status": run.status},
+                    repo_id=run_lifecycle.repo_id_for_run(db, run),
                 )
             except Exception:  # pragma: no cover - streaming is non-critical
                 logger.debug("run_completed publish skipped for run %s", run.id)
@@ -221,6 +238,10 @@ async def ingest_event(
         db.commit()
         return {"run_id": str(run.id), "skipped": "pre_tool_use"}
 
+    # Serialize seq allocation for this run: lock the run row so concurrent hook POSTs
+    # (parallel tool calls / retries) and a concurrent transcript ingest can't race to
+    # the same seq. uq_agent_trace_events_run_seq is the hard backstop if they do.
+    db.query(AgentRun).filter(AgentRun.id == run.id).with_for_update().first()
     seq = _next_seq(db, run.id)
 
     if ev.tool_name:
@@ -251,5 +272,5 @@ async def ingest_event(
     db.commit()
     db.refresh(row)
     # Push to any live SSE subscribers (nhi.5). Best-effort, post-commit.
-    _publish_live(run.id, row)
+    _publish_live(run.id, row, repo_id=run_lifecycle.repo_id_for_run(db, run))
     return {"run_id": str(run.id), "event_id": str(row.id), "seq": seq, "is_error": row.is_error}

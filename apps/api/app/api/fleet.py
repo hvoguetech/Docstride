@@ -136,6 +136,17 @@ def _accessible_repo_ids(db: Session, user: User) -> set:
     return ids
 
 
+def _fleet_frame_allowed(payload: dict, accessible_repo_ids: set) -> bool:
+    """Tenant scope for the fleet SSE (7i5.8): a frame is visible only if it is tagged
+    (``_repo_id``, set by run_stream) with a repo the caller can access. Fail-closed — an
+    untagged frame is dropped, so a run we can't attribute to one of the caller's repos
+    never leaks across tenants (the global fleet topic mirrors every run's events)."""
+    if not isinstance(payload, dict):
+        return False
+    rid = payload.get("_repo_id")
+    return bool(rid) and rid in accessible_repo_ids
+
+
 def _fleet_snapshot(db: Session, repo_ids: set) -> dict:
     """Build the fleet snapshot scoped to ``repo_ids`` (the caller's accessible repos):
     active runs attributable to those repos + a matching summary strip. A run whose
@@ -298,7 +309,7 @@ async def force_release_lock(
             "repo": f"{data.owner}/{data.repo}",
             "by": current_user.username,
             "reason": data.reason,
-        })
+        }, repo_id=repository.id)
     except Exception:  # pragma: no cover - streaming is non-critical
         logger.debug("fleet lock_released publish skipped for issue %s", issue.number)
 
@@ -343,6 +354,10 @@ async def stream_fleet(
     if current_user is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
 
+    # Snapshot the caller's accessible repos NOW (before closing the session); the fleet
+    # stream filters every frame against this set so it can't leak other tenants' runs (7i5.8).
+    accessible_repo_ids = {str(rid) for rid in _accessible_repo_ids(db, current_user)}
+
     # Don't hold the DB session open for the life of the stream.
     db.close()
 
@@ -360,6 +375,11 @@ async def stream_fleet(
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
                     continue
+                # Tenant scope: drop frames for repos this caller can't access (7i5.8),
+                # then strip the internal routing key before sending.
+                if not _fleet_frame_allowed(payload, accessible_repo_ids):
+                    continue
+                payload = {k: v for k, v in payload.items() if k != "_repo_id"}
                 yield f"data: {json.dumps(payload, default=str)}\n\n"
         finally:
             run_stream.unsubscribe_fleet(queue)

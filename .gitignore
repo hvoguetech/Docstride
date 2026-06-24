@@ -27,6 +27,7 @@ pnpm-debug.log*
 .env
 .env.*
 !.env.example
+.claude/telemetry.env
 *.pem
 
 # Testing / coverage

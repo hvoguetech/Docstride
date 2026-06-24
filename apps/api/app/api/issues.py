@@ -8,6 +8,7 @@ from sqlalchemy import or_, and_, func
 
 from ..core.database import get_db
 from ..core.access import ensure_repo_access
+from ..services import cost_service
 from ..middleware.auth import get_current_user
 from ..models.user import User
 from ..models.repository import Repository
@@ -761,6 +762,21 @@ async def unlock_issue(
     db.commit()
     db.refresh(issue)
     return IssueResponse.from_orm(issue)
+
+
+@router.get("/{number}/cost")
+async def get_issue_cost(
+    owner: str,
+    repo: str,
+    number: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Per-issue agent cost (nhi.8): total_cost + tokens rolled up across every AgentRun that
+    worked this issue, with a per-run breakdown. Cost is approximate (blended rate over
+    undifferentiated total_tokens); total_cost is null until model_prices is configured."""
+    _repository, issue = _get_issue_or_404(owner, repo, number, db, current_user)
+    return cost_service.issue_cost(db, issue)
 
 
 # Comments endpoints
