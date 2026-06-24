@@ -6,6 +6,7 @@ import { useParams } from 'next/navigation';
 import { doltQuery } from '@/lib/dolt';
 import { apiFetch } from '@/lib/use-api';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
+import { AssetManager } from '@/components/artifacts/asset-manager';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -1169,6 +1170,9 @@ export default function ReleaseDetailPage() {
                 </Button>
               </CardContent>
             </Card>
+
+            {/* Artifacts */}
+            <AssetManager owner={owner} repo={repo} ownerType="release" ownerRef={releaseId} />
 
             {/* Quick Stats */}
             <Card>

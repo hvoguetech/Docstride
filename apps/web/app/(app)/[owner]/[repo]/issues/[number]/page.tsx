@@ -1,10 +1,12 @@
 'use client';
 import { formatDate, formatDateTime } from '@/lib/format-date';
+import { toast } from 'sonner';
 
 import { useState, useEffect } from 'react';
 import { useParams } from 'next/navigation';
 import { apiFetch } from '@/lib/use-api';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
+import { AssetManager } from '@/components/artifacts/asset-manager';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -661,7 +663,7 @@ export default function IssuePage() {
     } catch {
       setMilestoneId(prevId);
       setMilestoneTitle(prevTitle);
-      alert('Failed to update milestone');
+      toast.error('Failed to update milestone');
     }
   };
 
@@ -1538,6 +1540,11 @@ export default function IssuePage() {
               {docError && !showDocDialog && (
                 <p className="mt-2 text-xs text-red-600">{docError}</p>
               )}
+            </div>
+
+            {/* Artifacts */}
+            <div className="py-4 border-b">
+              <AssetManager owner={owner} repo={repo} ownerType="issue" ownerRef={number} />
             </div>
 
             {/* Agent Work Tree (Beads) */}

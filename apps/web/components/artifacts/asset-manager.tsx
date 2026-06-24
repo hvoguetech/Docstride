@@ -1,0 +1,270 @@
+'use client';
+
+import { useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
+import {
+  Upload,
+  Download,
+  Link2,
+  Trash2,
+  Globe,
+  Lock,
+  Package,
+  Loader2,
+} from 'lucide-react';
+
+import { apiFetch, API_URL, getToken } from '@/lib/use-api';
+import { useApiQuery } from '@/lib/api-query';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Progress } from '@/components/ui/progress';
+
+export interface Artifact {
+  id: string;
+  owner_type: string;
+  name: string;
+  kind: string;
+  platform?: string | null;
+  label?: string | null;
+  upload_state: string;
+  size_bytes?: number | null;
+  checksum?: string | null;
+  is_public: boolean;
+  download_url: string;
+  download_count: number;
+  uploaded_by?: string | null;
+  created_at: string;
+}
+
+function formatBytes(n?: number | null): string {
+  if (!n) return '—';
+  const u = ['B', 'KB', 'MB', 'GB'];
+  let i = 0;
+  let v = n;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return `${v.toFixed(v < 10 && i > 0 ? 1 : 0)} ${u[i]}`;
+}
+
+function deriveKind(name: string): { kind: string; platform?: string } {
+  const ext = name.split('.').pop()?.toLowerCase() || '';
+  if (ext === 'apk') return { kind: 'apk', platform: 'android' };
+  if (ext === 'aab') return { kind: 'aab', platform: 'android' };
+  if (ext === 'ipa') return { kind: 'binary', platform: 'ios' };
+  if (['zip', 'tar', 'gz', 'tgz'].includes(ext)) return { kind: 'archive' };
+  if (['bin', 'exe', 'dmg', 'app'].includes(ext)) return { kind: 'binary' };
+  return { kind: 'other' };
+}
+
+/** PUT a file with upload-progress (fetch has no upload progress, so use XHR). */
+function putWithProgress(
+  url: string,
+  file: File,
+  opts: { auth?: string | null; onProgress: (pct: number) => void }
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', url);
+    if (opts.auth) xhr.setRequestHeader('Authorization', `Bearer ${opts.auth}`);
+    if (file.type) xhr.setRequestHeader('Content-Type', file.type);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) opts.onProgress(Math.round((e.loaded / e.total) * 100));
+    };
+    xhr.onload = () =>
+      xhr.status >= 200 && xhr.status < 300
+        ? resolve()
+        : reject(new Error(`Upload failed (HTTP ${xhr.status})`));
+    xhr.onerror = () => reject(new Error('Upload network error'));
+    xhr.send(file);
+  });
+}
+
+export function AssetManager({
+  owner,
+  repo,
+  ownerType,
+  ownerRef,
+  repoIsPublic = false,
+}: {
+  owner: string;
+  repo: string;
+  ownerType: 'release' | 'issue';
+  ownerRef: string | number;
+  repoIsPublic?: boolean;
+}) {
+  const queryClient = useQueryClient();
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const listPath =
+    ownerType === 'release'
+      ? `/repos/${owner}/${repo}/releases/${ownerRef}/assets`
+      : `/repos/${owner}/${repo}/issues/${ownerRef}/assets`;
+  const queryKey = ['assets', owner, repo, ownerType, String(ownerRef)];
+  const assetPath = (id: string) => `/repos/${owner}/${repo}/assets/${id}`;
+
+  const { data: assets = [], isLoading } = useApiQuery<Artifact[]>(queryKey, listPath);
+  const refresh = () => queryClient.invalidateQueries({ queryKey });
+
+  const handleFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const file = files[0];
+    setUploading(true);
+    setProgress(0);
+    try {
+      const { kind, platform } = deriveKind(file.name);
+      // 1) init → upload URL (presigned S3, or our local route)
+      const init = await apiFetch<{
+        artifact_id: string;
+        upload_url: string;
+        is_presigned: boolean;
+      }>(listPath, {
+        method: 'POST',
+        body: JSON.stringify({
+          name: file.name,
+          content_type: file.type || 'application/octet-stream',
+          size_bytes: file.size,
+          kind,
+          platform,
+          label: file.name,
+        }),
+      });
+
+      // 2) PUT bytes — directly to S3 (presigned, no auth) or to our API (with auth)
+      const url = init.is_presigned ? init.upload_url : `${API_URL}/api/v1${init.upload_url}`;
+      await putWithProgress(url, file, {
+        auth: init.is_presigned ? null : getToken(),
+        onProgress: setProgress,
+      });
+
+      // 3) finalize
+      await apiFetch(`${assetPath(init.artifact_id)}/complete`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+
+      toast.success(`Uploaded ${file.name}`);
+      refresh();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Upload failed');
+    } finally {
+      setUploading(false);
+      setProgress(0);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const copyLink = (a: Artifact) => {
+    const link = `${API_URL}${a.download_url}`;
+    navigator.clipboard.writeText(link).then(
+      () => toast.success('Download link copied'),
+      () => toast.error('Could not copy link')
+    );
+    if (!a.is_public && !repoIsPublic) {
+      toast.info('This artifact is private — toggle “Public” so the link works for others.');
+    }
+  };
+
+  const togglePublic = async (a: Artifact) => {
+    setBusyId(a.id);
+    try {
+      await apiFetch(`${assetPath(a.id)}/share`, {
+        method: 'POST',
+        body: JSON.stringify({ is_public: !a.is_public }),
+      });
+      toast.success(a.is_public ? 'Artifact set to private' : 'Artifact is now public');
+      refresh();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Failed to update sharing');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const remove = async (a: Artifact) => {
+    if (!confirm(`Delete “${a.name}”? This cannot be undone.`)) return;
+    setBusyId(a.id);
+    try {
+      await apiFetch(assetPath(a.id), { method: 'DELETE' });
+      toast.success('Artifact deleted');
+      refresh();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Failed to delete');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between">
+        <h3 className="flex items-center gap-2 text-sm font-semibold">
+          <Package className="h-4 w-4" /> Artifacts {assets.length > 0 && `(${assets.length})`}
+        </h3>
+        <input
+          ref={fileInputRef}
+          type="file"
+          className="hidden"
+          onChange={(e) => handleFiles(e.target.files)}
+        />
+        <Button size="sm" variant="outline" disabled={uploading} onClick={() => fileInputRef.current?.click()}>
+          {uploading ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Upload className="mr-1.5 h-3.5 w-3.5" />}
+          {uploading ? 'Uploading…' : 'Upload artifact'}
+        </Button>
+      </div>
+
+      {uploading && <Progress value={progress} className="h-1.5" />}
+
+      {isLoading ? (
+        <p className="text-xs text-muted-foreground">Loading artifacts…</p>
+      ) : assets.length === 0 ? (
+        <p className="rounded-md border border-dashed px-4 py-6 text-center text-xs text-muted-foreground">
+          No artifacts yet. Upload an APK, build, or binary to attach it here.
+        </p>
+      ) : (
+        <div className="divide-y rounded-md border">
+          {assets.map((a) => (
+            <div key={a.id} className="flex items-center gap-3 px-3 py-2.5 text-sm">
+              <Package className="h-4 w-4 shrink-0 text-muted-foreground" />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <span className="truncate font-medium">{a.name}</span>
+                  {a.platform && <Badge variant="secondary" className="text-[10px]">{a.platform}</Badge>}
+                  <Badge variant="outline" className="text-[10px] uppercase">{a.kind}</Badge>
+                  {a.is_public ? (
+                    <Badge variant="outline" className="gap-1 text-[10px] text-green-600"><Globe className="h-3 w-3" />public</Badge>
+                  ) : (
+                    <Badge variant="outline" className="gap-1 text-[10px] text-muted-foreground"><Lock className="h-3 w-3" />private</Badge>
+                  )}
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-center gap-x-3 text-[11px] text-muted-foreground">
+                  <span>{formatBytes(a.size_bytes)}</span>
+                  {a.upload_state !== 'ready' && <span className="text-amber-600">{a.upload_state}</span>}
+                  {a.checksum && <span className="font-mono" title={a.checksum}>sha256:{a.checksum.slice(0, 10)}</span>}
+                  <span>{a.download_count} downloads</span>
+                  {a.uploaded_by && <span>by {a.uploaded_by}</span>}
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <Button size="sm" variant="ghost" className="h-7 w-7 p-0" title="Download" asChild>
+                  <a href={`${API_URL}${a.download_url}`} target="_blank" rel="noopener noreferrer"><Download className="h-3.5 w-3.5" /></a>
+                </Button>
+                <Button size="sm" variant="ghost" className="h-7 w-7 p-0" title="Copy link" onClick={() => copyLink(a)}>
+                  <Link2 className="h-3.5 w-3.5" />
+                </Button>
+                <Button size="sm" variant="ghost" className="h-7 px-2 text-[11px]" disabled={busyId === a.id} onClick={() => togglePublic(a)}>
+                  {a.is_public ? 'Make private' : 'Make public'}
+                </Button>
+                <Button size="sm" variant="ghost" className="h-7 w-7 p-0 text-red-600" title="Delete" disabled={busyId === a.id} onClick={() => remove(a)}>
+                  <Trash2 className="h-3.5 w-3.5" />
+                </Button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

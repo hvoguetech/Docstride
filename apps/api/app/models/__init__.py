@@ -11,6 +11,7 @@ from .release import Release
 from .project import Project, ProjectColumn, ProjectCard
 from .document import Folder, Document, DocumentRevision, DocumentLockLog, DocumentReview, DocumentComment, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, SpecSection, DocumentChunk, DocumentVerification
 from .file import FileAsset, FileVersion
+from .artifact import Artifact, ARTIFACT_OWNER_TYPES, ARTIFACT_KINDS, ARTIFACT_STATES
 from .reference import (
     issue_document_table,
     issue_file_table,
@@ -60,6 +61,10 @@ __all__ = [
     "DocumentVerification",
     "FileAsset",
     "FileVersion",
+    "Artifact",
+    "ARTIFACT_OWNER_TYPES",
+    "ARTIFACT_KINDS",
+    "ARTIFACT_STATES",
     "issue_document_table",
     "issue_file_table",
     "document_reference_table",

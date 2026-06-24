@@ -29,6 +29,32 @@ def make_key(prefix: str, name: str) -> str:
     return f"{prefix.strip('/')}/{safe}"
 
 
+def _slug(value: str) -> str:
+    """Lower-case, path-safe slug for a key segment (keeps it readable in the bucket)."""
+    out = "".join(c if (c.isalnum() or c in "-._") else "-" for c in str(value).strip())
+    return out.strip("-").replace("..", "") or "x"
+
+
+def artifact_key(
+    owner: str,
+    repo: str,
+    owner_type: str,   # "releases" | "issues"
+    owner_ref: str,    # release tag/name or issue number — human-readable
+    artifact_id: str,
+    version: int,
+    filename: str,
+) -> str:
+    """Structured, traceable object key so the bucket mirrors the app:
+
+        repos/{owner}/{repo}/{owner_type}/{owner_ref}/{artifact_id}/v{n}/{filename}
+    """
+    fname = _slug(filename) or "artifact.bin"
+    return "/".join([
+        "repos", _slug(owner), _slug(repo), _slug(owner_type), _slug(owner_ref),
+        str(artifact_id), f"v{int(version)}", fname,
+    ])
+
+
 def truncate_preview(text: Optional[str], limit: int = PREVIEW_LIMIT) -> Optional[str]:
     """Return an inline preview of ``text``, with a marker if it was truncated."""
     if text is None:
@@ -69,19 +95,48 @@ class _LocalDriver:
     def exists(self, key: str) -> bool:
         return self._path(key).exists()
 
+    def size(self, key: str) -> Optional[int]:
+        try:
+            return self._path(key).stat().st_size
+        except FileNotFoundError:
+            return None
 
-class _MinioDriver:
-    """MinIO / S3-compatible blob store. Imports ``minio`` lazily."""
+    # The local driver cannot mint S3 presigned URLs; callers fall back to
+    # tokenized API stream routes when these return None.
+    def presign_put(self, key: str, content_type: Optional[str] = None, ttl: int = 3600) -> Optional[str]:
+        return None
+
+    def presign_get(self, key: str, ttl: int = 300, download_name: Optional[str] = None) -> Optional[str]:
+        return None
+
+
+class _S3Driver:
+    """S3-compatible object store (AWS S3, MinIO, R2, …). Imports ``minio`` lazily.
+
+    Config resolves from the S3_* settings, falling back to the legacy MINIO_*
+    values so existing deployments keep working.
+    """
 
     def __init__(self):
         from minio import Minio  # lazy import — only needed for this driver
+        from datetime import timedelta  # noqa: F401 (used in presign methods)
 
-        self.bucket = settings.MINIO_BUCKET_NAME
+        endpoint = (settings.S3_ENDPOINT_URL or settings.MINIO_ENDPOINT or "").strip()
+        secure = settings.MINIO_USE_SSL if settings.S3_USE_SSL is None else settings.S3_USE_SSL
+        # Accept full URLs (strip scheme, infer TLS); the minio client wants host[:port].
+        if endpoint.startswith("https://"):
+            endpoint, secure = endpoint[len("https://"):], True
+        elif endpoint.startswith("http://"):
+            endpoint, secure = endpoint[len("http://"):], False
+        endpoint = endpoint.rstrip("/")
+
+        self.bucket = settings.S3_BUCKET or settings.MINIO_BUCKET_NAME
         self.client = Minio(
-            settings.MINIO_ENDPOINT,
-            access_key=settings.MINIO_ACCESS_KEY,
-            secret_key=settings.MINIO_SECRET_KEY,
-            secure=settings.MINIO_USE_SSL,
+            endpoint,
+            access_key=settings.S3_ACCESS_KEY_ID or settings.MINIO_ACCESS_KEY,
+            secret_key=settings.S3_SECRET_ACCESS_KEY or settings.MINIO_SECRET_KEY,
+            secure=bool(secure),
+            region=settings.S3_REGION or None,
         )
         if not self.client.bucket_exists(self.bucket):
             self.client.make_bucket(self.bucket)
@@ -121,6 +176,29 @@ class _MinioDriver:
         except S3Error:
             return False
 
+    def size(self, key: str) -> Optional[int]:
+        from minio.error import S3Error
+
+        try:
+            return self.client.stat_object(self.bucket, key).size
+        except S3Error:
+            return None
+
+    def presign_put(self, key: str, content_type: Optional[str] = None, ttl: int = 3600) -> Optional[str]:
+        from datetime import timedelta
+
+        return self.client.presigned_put_object(self.bucket, key, expires=timedelta(seconds=ttl))
+
+    def presign_get(self, key: str, ttl: int = 300, download_name: Optional[str] = None) -> Optional[str]:
+        from datetime import timedelta
+
+        headers = None
+        if download_name:
+            headers = {"response-content-disposition": f'attachment; filename="{download_name}"'}
+        return self.client.presigned_get_object(
+            self.bucket, key, expires=timedelta(seconds=ttl), response_headers=headers
+        )
+
 
 class BlobStore:
     """Driver-agnostic blob facade. The driver is built lazily on first use so
@@ -132,8 +210,8 @@ class BlobStore:
     @property
     def driver(self):
         if self._driver is None:
-            if settings.STORAGE_DRIVER == "minio":
-                self._driver = _MinioDriver()
+            if settings.STORAGE_DRIVER in ("s3", "minio"):
+                self._driver = _S3Driver()
             else:
                 self._driver = _LocalDriver(settings.LOCAL_STORAGE_PATH)
         return self._driver
@@ -158,6 +236,16 @@ class BlobStore:
 
     def exists(self, key: str) -> bool:
         return self.driver.exists(key)
+
+    def size(self, key: str) -> Optional[int]:
+        return self.driver.size(key)
+
+    # ── presigned URLs (None on the local driver → caller uses tokenized routes) ──
+    def presign_put(self, key: str, content_type: Optional[str] = None, ttl: Optional[int] = None) -> Optional[str]:
+        return self.driver.presign_put(key, content_type, ttl or settings.S3_PRESIGN_UPLOAD_TTL)
+
+    def presign_get(self, key: str, ttl: Optional[int] = None, download_name: Optional[str] = None) -> Optional[str]:
+        return self.driver.presign_get(key, ttl or settings.S3_PRESIGN_DOWNLOAD_TTL, download_name)
 
     # ── convenience for trace capture ──
     def store_with_preview(
