@@ -16,8 +16,11 @@ export interface Run {
   ended_at?: string | null;
   outcome?: string | null;
   total_tokens?: number | null;
+  total_cost?: number | null;
   event_count?: number | null;
   beads?: RunBead[];
+  /** True when the run reported work but no task (no issue / bead) — an orphan run. */
+  unlinked?: boolean | null;
 }
 
 export interface RunsResponse {

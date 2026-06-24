@@ -52,6 +52,12 @@ class HookEvent(BaseModel):
     git_branch: Optional[str] = None
     git_commit: Optional[str] = None
     agent_name: Optional[str] = None
+    # optional task correlation the session/hook self-reports, so a run links to its
+    # task at ingest (no longer dependent on a separate /agent/claim-issue call).
+    owner: Optional[str] = None
+    repo: Optional[str] = None
+    issue_number: Optional[int] = None
+    bead_ref: Optional[str] = None
 
     class Config:
         extra = "allow"
@@ -153,6 +159,10 @@ async def ingest_event(
             agent_name=ev.agent_name or current_user.username,
             model=ev.model, git_branch=ev.git_branch, git_commit=ev.git_commit, cwd=ev.cwd,
         )
+        run_lifecycle.autobind(
+            db, run, owner=ev.owner, repo=ev.repo,
+            issue_number=ev.issue_number, bead_ref=ev.bead_ref,
+        )
         db.commit()
         # Tell the live fleet view a run opened (nhi.12). Best-effort, post-commit.
         try:
@@ -224,6 +234,16 @@ async def ingest_event(
     run = run_lifecycle.open_run(
         db, session_id=ev.session_id, agent_user_id=current_user.id,
         agent_name=ev.agent_name or current_user.username,
+    )
+
+    # Auto-link the run to a task if it isn't bound yet: explicit refs the hook may
+    # carry, or a bead id parsed from a `bd ... --claim` Bash command. Idempotent.
+    _bash_cmd = ev.tool_input.get("command") if (
+        ev.tool_name == "Bash" and isinstance(ev.tool_input, dict)
+    ) else None
+    run_lifecycle.autobind(
+        db, run, owner=ev.owner, repo=ev.repo,
+        issue_number=ev.issue_number, bead_ref=ev.bead_ref, bash_command=_bash_cmd,
     )
 
     # Stop / SubagentStop: record the transcript pointer (nhi.4 will ingest it).

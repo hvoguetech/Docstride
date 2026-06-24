@@ -53,6 +53,10 @@ export default function RunsListPage() {
   const query = new URLSearchParams();
   if (sessionFilter.trim()) query.set('session_id', sessionFilter.trim());
   if (statusFilter.trim()) query.set('status', statusFilter.trim());
+  // Scope the (otherwise global) runs list to this repo so it shows only this repo's
+  // runs + the caller's own orphans, not other tenants' runs.
+  query.set('owner', owner);
+  query.set('repo', repo);
   query.set('limit', String(PAGE_LIMIT));
   const qs = query.toString();
 
@@ -238,6 +242,15 @@ export default function RunsListPage() {
                         </Badge>
                       )}
                       <RunStatusBadge status={run.status} />
+                      {run.unlinked && (
+                        <Badge
+                          variant="outline"
+                          className="gap-1 border-amber-300 text-[10px] text-amber-600"
+                          title="This run reported work but is not linked to any task (issue/bead)"
+                        >
+                          no task
+                        </Badge>
+                      )}
                     </div>
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
                       <span>{formatDateTime(run.started_at)}</span>

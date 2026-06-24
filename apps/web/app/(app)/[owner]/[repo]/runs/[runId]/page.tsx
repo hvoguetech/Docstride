@@ -18,6 +18,7 @@ import {
   Clock,
   Cpu,
   Coins,
+  DollarSign,
   Layers,
   PlayCircle,
   GitCompare,
@@ -285,6 +286,11 @@ export default function RunDetailPage() {
                 icon={Coins}
                 label="Tokens"
                 value={run.total_tokens != null ? run.total_tokens.toLocaleString() : '—'}
+              />
+              <MetaItem
+                icon={DollarSign}
+                label="Cost"
+                value={run.total_cost != null ? `$${run.total_cost.toFixed(4)}` : '—'}
               />
               <MetaItem
                 icon={Layers}

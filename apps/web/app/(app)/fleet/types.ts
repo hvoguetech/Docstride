@@ -25,6 +25,8 @@ export interface FleetSummary {
   in_progress: number;
   blocked: number;
   stuck: number;
+  /** Caller's own running runs with no task linkage (orphans). */
+  unlinked_runs?: number;
 }
 
 export interface FleetResponse {

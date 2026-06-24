@@ -147,14 +147,32 @@ def _fleet_frame_allowed(payload: dict, accessible_repo_ids: set) -> bool:
     return bool(rid) and rid in accessible_repo_ids
 
 
-def _fleet_snapshot(db: Session, repo_ids: set) -> dict:
+def _fleet_snapshot(db: Session, repo_ids: set, *, unlinked_for_user_id=None) -> dict:
     """Build the fleet snapshot scoped to ``repo_ids`` (the caller's accessible repos):
     active runs attributable to those repos + a matching summary strip. A run whose
-    issue/repo can't be resolved into ``repo_ids`` is omitted (never leak other tenants)."""
+    issue/repo can't be resolved into ``repo_ids`` is omitted (never leak other tenants).
+
+    ``unlinked_for_user_id``: count the caller's OWN running runs that have no task
+    linkage (orphans) into ``summary.unlinked_runs`` — these are dropped from the scoped
+    run list (no repo to attribute), so the count is how the fleet surfaces agents that
+    are working but never reported which task."""
+    unlinked_runs = 0
+    if unlinked_for_user_id is not None:
+        unlinked_runs = (
+            db.query(AgentRun)
+            .filter(
+                AgentRun.status == "running",
+                AgentRun.agent_user_id == unlinked_for_user_id,
+                AgentRun.issue_id.is_(None),
+                ~db.query(RunBead).filter(RunBead.run_id == AgentRun.id).exists(),
+            )
+            .count()
+        )
     if not repo_ids:
         return {
             "runs": [],
-            "summary": {"active_runs": 0, "in_progress": 0, "blocked": 0, "stuck": 0},
+            "summary": {"active_runs": 0, "in_progress": 0, "blocked": 0, "stuck": 0,
+                        "unlinked_runs": unlinked_runs},
             "stuck_ttl_seconds": STUCK_LOCK_TTL_SECS,
             "as_of": str(_now()),
         }
@@ -231,6 +249,7 @@ def _fleet_snapshot(db: Session, repo_ids: set) -> dict:
             "in_progress": in_progress,
             "blocked": blocked,
             "stuck": stuck_count,
+            "unlinked_runs": unlinked_runs,
         },
         "stuck_ttl_seconds": STUCK_LOCK_TTL_SECS,
         "as_of": str(_now()),
@@ -245,7 +264,10 @@ async def get_fleet(
     """Fleet snapshot — active runs + a summary strip, scoped to the repos the caller can
     access (repos they own or whose workspace they belong to). Never leaks other tenants'
     running agents."""
-    return _fleet_snapshot(db, _accessible_repo_ids(db, current_user))
+    return _fleet_snapshot(
+        db, _accessible_repo_ids(db, current_user),
+        unlinked_for_user_id=current_user.id,
+    )
 
 
 class ForceReleaseLockRequest(BaseModel):

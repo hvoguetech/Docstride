@@ -7,6 +7,7 @@ against the bound bead's external_ref (best-effort; never fails the caller).
 """
 
 import logging
+import re
 from typing import Optional
 
 from sqlalchemy.orm import Session
@@ -97,6 +98,27 @@ def open_run(
         run.cwd = run.cwd or cwd
         return run
 
+    # No session match. If the caller gave no session_id (e.g. an MCP claim whose
+    # session default is empty), avoid minting a duplicate "split-brain" run when the
+    # agent already has exactly one running run — adopt it so the claim binds to the
+    # same run the hook telemetry is populating. Guarded to a single candidate to
+    # avoid wrongly merging concurrent sessions.
+    if not session_id and agent_user_id is not None:
+        candidates = (
+            db.query(AgentRun)
+            .filter(AgentRun.agent_user_id == agent_user_id, AgentRun.status == "running")
+            .order_by(AgentRun.started_at.desc())
+            .all()
+        )
+        if len(candidates) == 1:
+            run = candidates[0]
+            run.agent_name = run.agent_name or agent_name
+            run.model = run.model or model
+            run.git_branch = run.git_branch or git_branch
+            run.git_commit = run.git_commit or git_commit
+            run.cwd = run.cwd or cwd
+            return run
+
     run = AgentRun(
         session_id=session_id,
         agent_user_id=agent_user_id,
@@ -154,6 +176,83 @@ def bind_bead(db: Session, run: AgentRun, *, issue=None,
     return link
 
 
+_CLAIM_PATTERNS = (
+    re.compile(r"\bbd\s+update\s+(\S+)\b[^\n]*--claim\b"),
+    re.compile(r"\bbd\s+(?:update\s+)?--claim\s+(\S+)"),
+    re.compile(r"\bbd\s+claim\s+(\S+)"),
+)
+
+
+def parse_claimed_bead(command: Optional[str]) -> Optional[str]:
+    """Extract a bead id from a `bd ... --claim` / `bd claim <id>` shell command, if present.
+
+    Lets the telemetry ingest auto-derive the task an agent claimed via the documented
+    `bd` CLI fallback (rather than only via the /agent/claim-issue API)."""
+    if not command:
+        return None
+    for pat in _CLAIM_PATTERNS:
+        m = pat.search(command)
+        if m:
+            return m.group(1).strip().strip("'\"")
+    return None
+
+
+def is_linked(db: Session, run: AgentRun) -> bool:
+    """True if the run already carries a task linkage (primary issue or any RunBead)."""
+    if run.issue_id is not None:
+        return True
+    return db.query(RunBead).filter(RunBead.run_id == run.id).first() is not None
+
+
+def autobind(
+    db: Session,
+    run: AgentRun,
+    *,
+    owner: Optional[str] = None,
+    repo: Optional[str] = None,
+    issue_number: Optional[int] = None,
+    bead_ref: Optional[str] = None,
+    bash_command: Optional[str] = None,
+) -> Optional[RunBead]:
+    """Best-effort: link an UNBOUND run to the task it's working, so task linkage no
+    longer depends solely on a separate voluntary /agent/claim-issue call.
+
+    Resolution order: explicit (owner/repo/issue_number) -> explicit bead_ref ->
+    a bead id parsed from a `bd ... --claim` command. Resolves to a Postgres Issue
+    when possible (full linkage incl. fleet repo-scoping); otherwise records the bead
+    ref alone. Idempotent and never raises — safe to call on every ingest event."""
+    try:
+        if is_linked(db, run):
+            return None
+        from ..models.repository import Repository
+        from ..models.user import User
+
+        issue = None
+        if owner and repo and issue_number is not None:
+            issue = (
+                db.query(Issue)
+                .join(Repository, Issue.repository_id == Repository.id)
+                .join(User, Repository.owner_id == User.id)
+                .filter(User.username == owner, Repository.name == repo,
+                        Issue.number == issue_number)
+                .first()
+            )
+
+        ref = bead_ref
+        if issue is None and not ref and bash_command:
+            ref = parse_claimed_bead(bash_command)
+        if issue is None and ref:
+            issue = db.query(Issue).filter(Issue.external_ref == ref).first()
+
+        if issue is not None:
+            return bind_bead(db, run, issue=issue)
+        if ref:
+            return bind_bead(db, run, bead_external_ref=ref)
+    except Exception as e:  # pragma: no cover - linkage heal must never fail ingest
+        logger.debug("run_lifecycle.autobind skipped: %s", e)
+    return None
+
+
 def close_run(db: Session, run: AgentRun, *, status: str = "completed",
               outcome: Optional[str] = None) -> AgentRun:
     """Close a running run (idempotent: a non-running run is left as-is except for a
@@ -163,6 +262,15 @@ def close_run(db: Session, run: AgentRun, *, status: str = "completed",
         run.ended_at = func.now()
     if outcome:
         run.outcome = outcome
+
+    # Backstop: populate cost at close if not already computed (e.g. a run with token
+    # counts but no transcript backfill). Best-effort — never fail a close.
+    if run.total_cost is None and run.total_tokens:
+        try:
+            from .cost_service import compute_total_cost
+            run.total_cost = compute_total_cost(db, run.model, run.total_tokens)
+        except Exception as e:  # pragma: no cover - cost is non-critical
+            logger.debug("run_lifecycle cost compute at close skipped: %s", e)
 
     for link in db.query(RunBead).filter(RunBead.run_id == run.id).all():
         link_issue = db.get(Issue, link.issue_id) if link.issue_id else None

@@ -11,7 +11,7 @@ import json
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
-from sqlalchemy import func
+from sqlalchemy import func, or_, and_
 from sqlalchemy.orm import Session
 from starlette.responses import StreamingResponse
 
@@ -68,6 +68,12 @@ class RunOpenRequest(BaseModel):
     git_branch: Optional[str] = None
     git_commit: Optional[str] = None
     cwd: Optional[str] = None
+    # optional task correlation so any agent (web-user / MCP / codex) can link its run
+    # to a task at open time, not only via /agent/claim-issue.
+    owner: Optional[str] = None
+    repo: Optional[str] = None
+    issue_number: Optional[int] = None
+    bead_ref: Optional[str] = None
 
 
 class RunCloseRequest(BaseModel):
@@ -119,8 +125,12 @@ def _run_summary(db: Session, run: AgentRun) -> dict:
         "ended_at": str(run.ended_at) if run.ended_at else None,
         "outcome": run.outcome,
         "total_tokens": run.total_tokens,
+        "total_cost": float(run.total_cost) if run.total_cost is not None else None,
         "event_count": event_count,
         "beads": beads,
+        # True when the run has no task linkage at all (no primary issue, no RunBead).
+        # Surfaces orphan runs that report work but never reported which task.
+        "unlinked": run.issue_id is None and not beads,
     }
 
 
@@ -140,6 +150,10 @@ async def open_run(
         git_branch=data.git_branch,
         git_commit=data.git_commit,
         cwd=data.cwd,
+    )
+    run_lifecycle.autobind(
+        db, run, owner=data.owner, repo=data.repo,
+        issue_number=data.issue_number, bead_ref=data.bead_ref,
     )
     db.commit()
     db.refresh(run)
@@ -620,15 +634,45 @@ async def get_event_blob(
 async def list_runs(
     session_id: Optional[str] = Query(None),
     status: Optional[str] = Query(None),
+    owner: Optional[str] = Query(None),
+    repo: Optional[str] = Query(None),
     limit: int = Query(50, le=200),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """List recent runs, optionally filtered by session or status."""
+    """List recent runs, scoped to the caller's accessible repos (tenant isolation —
+    the global, unscoped list previously leaked run metadata across tenants). Optionally
+    filtered by session/status and narrowed to a single owner/repo. The caller's OWN
+    not-yet-linked runs are always included so 'no task' orphans still surface."""
+    from .fleet import _accessible_repo_ids
+    accessible = _accessible_repo_ids(db, current_user)
+
+    target_repo_ids = set(accessible)
+    if owner and repo:
+        row = (
+            db.query(Repository.id)
+            .join(User, Repository.owner_id == User.id)
+            .filter(User.username == owner, Repository.name == repo)
+            .first()
+        )
+        rid = row[0] if row else None
+        target_repo_ids = {rid} & accessible if rid is not None else set()
+
     q = db.query(AgentRun)
     if session_id:
         q = q.filter(AgentRun.session_id == session_id)
     if status:
         q = q.filter(AgentRun.status == status)
+
+    # Scope: runs attributable to a repo the caller can access (via the run's bound
+    # issue), PLUS the caller's own not-yet-linked runs (so orphans aren't hidden).
+    scope_conds = []
+    if target_repo_ids:
+        scoped_issue_ids = db.query(Issue.id).filter(Issue.repository_id.in_(target_repo_ids))
+        scope_conds.append(AgentRun.issue_id.in_(scoped_issue_ids))
+    scope_conds.append(and_(AgentRun.issue_id.is_(None),
+                            AgentRun.agent_user_id == current_user.id))
+    q = q.filter(or_(*scope_conds))
+
     runs = q.order_by(AgentRun.started_at.desc()).limit(limit).all()
     return {"runs": [_run_summary(db, r) for r in runs], "total": len(runs)}

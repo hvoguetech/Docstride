@@ -18,6 +18,7 @@ import {
   Loader2,
   Lock,
   ShieldAlert,
+  Unlink,
   Unlock,
   Workflow,
 } from 'lucide-react';
@@ -283,7 +284,7 @@ export default function FleetPage() {
       </div>
 
       {/* Summary strip */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
         <SummaryStat
           icon={Bot}
           label="Active"
@@ -305,6 +306,12 @@ export default function FleetPage() {
           label="Stuck"
           value={summary?.stuck ?? 0}
           tone={summary && summary.stuck > 0 ? 'danger' : 'default'}
+        />
+        <SummaryStat
+          icon={Unlink}
+          label="No task"
+          value={summary?.unlinked_runs ?? 0}
+          tone={summary && (summary.unlinked_runs ?? 0) > 0 ? 'warn' : 'default'}
         />
       </div>
 

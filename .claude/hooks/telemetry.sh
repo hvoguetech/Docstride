@@ -29,6 +29,19 @@ if command -v jq >/dev/null 2>&1; then
       fi
       ;;
   esac
+
+  # Self-report the claimed task (if the session exported it) so every event links to
+  # its task at ingest — no separate /agent/claim-issue call required.
+  ENR="$(printf '%s' "$INPUT" | jq \
+    --arg owner "${CLAUDE_TRACE_OWNER:-}" \
+    --arg repo  "${CLAUDE_TRACE_REPO:-}" \
+    --arg issue "${CLAUDE_TRACE_ISSUE:-}" \
+    --arg bead  "${CLAUDE_TRACE_BEAD:-}" \
+    '. + (if $owner != "" then {owner:$owner} else {} end)
+       + (if $repo  != "" then {repo:$repo}   else {} end)
+       + (if $issue != "" then {issue_number:($issue|tonumber? // empty)} else {} end)
+       + (if $bead  != "" then {bead_ref:$bead} else {} end)' 2>/dev/null)"
+  [ -n "$ENR" ] && INPUT="$ENR"
 fi
 
 ARGS=(-s -m "$TIMEOUT" -X POST "${URL%/}/event"
