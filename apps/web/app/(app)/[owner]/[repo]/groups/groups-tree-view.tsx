@@ -438,12 +438,12 @@ function CreateGroupDialog({
             {/* Parent */}
             <div className="space-y-2">
               <Label>Parent Group (optional)</Label>
-              <Select value={parentId} onValueChange={setParentId}>
+              <Select value={parentId || '__root__'} onValueChange={(v) => setParentId(v === '__root__' ? '' : v)}>
                 <SelectTrigger>
                   <SelectValue placeholder="None (top-level)" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="">None (top-level)</SelectItem>
+                  <SelectItem value="__root__">None (top-level)</SelectItem>
                   {flatGroups.map((g) => (
                     <SelectItem key={g.id} value={g.id}>
                       {'  '.repeat(g.depth) + g.name}

@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -495,11 +496,11 @@ export function DocumentsTreeView({
 
       {/* Quick actions */}
       <div className="space-y-1 pt-3 border-t">
-        <Button variant="ghost" size="sm" className="w-full justify-start h-7 text-xs text-muted-foreground" onClick={() => alert('Use the "New Document" button in the header to create a document.')}>
+        <Button variant="ghost" size="sm" className="w-full justify-start h-7 text-xs text-muted-foreground" onClick={() => toast.info('Use the "New Document" button in the header to create a document.')}>
           <FilePlus className="h-3.5 w-3.5 mr-2" />
           New Document
         </Button>
-        <Button variant="ghost" size="sm" className="w-full justify-start h-7 text-xs text-muted-foreground" onClick={() => alert('Use the "New Folder" button in the header to create a folder.')}>
+        <Button variant="ghost" size="sm" className="w-full justify-start h-7 text-xs text-muted-foreground" onClick={() => toast.info('Use the "New Folder" button in the header to create a folder.')}>
           <FolderPlus className="h-3.5 w-3.5 mr-2" />
           New Folder
         </Button>

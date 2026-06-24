@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Check, Plus, Trash2, Loader2 } from 'lucide-react';
+import { toast } from 'sonner';
 
 type ACStatus = 'not_met' | 'met' | 'waived';
 
@@ -91,7 +92,7 @@ export function AcceptanceCriteriaPanel({
     const evidence = (evidenceDraft[ac.id] ?? ac.evidence ?? '').trim();
     if ((status === 'met' || status === 'waived') && !evidence) {
       setEvidenceDraft((d) => ({ ...d, [ac.id]: '' }));
-      alert('Evidence (PR URL, test log, or CI link) is required to mark an AC met or waived.');
+      toast.error('Evidence (PR URL, test log, or CI link) is required to mark an AC met or waived.');
       return;
     }
     setBusyId(ac.id);

@@ -10,6 +10,7 @@ import { Input } from '@/components/ui/input';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { Progress } from '@/components/ui/progress';
+import { Skeleton } from '@/components/ui/skeleton';
 import {
   Plus,
   Search,
@@ -18,8 +19,7 @@ import {
   Users,
   MoreHorizontal,
   Clock,
-  CheckCircle2,
-  Loader2
+  CheckCircle2
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -256,8 +256,18 @@ export default function ProjectsPage() {
 
       {/* Loading state */}
       {loading && (
-        <div className="flex items-center justify-center py-12">
-          <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+        <div className="container mx-auto px-4 py-8 space-y-6">
+          {/* Header skeleton: title + primary action button */}
+          <div className="flex items-center justify-between">
+            <Skeleton className="h-8 w-40" />
+            <Skeleton className="h-9 w-32" />
+          </div>
+          {/* Card skeletons in the same grid the loaded list uses */}
+          <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <Skeleton key={i} className="h-28" />
+            ))}
+          </div>
         </div>
       )}
 

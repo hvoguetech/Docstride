@@ -23,6 +23,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { DocumentsTreeView } from './documents-tree-view';
+import { Skeleton } from '@/components/ui/skeleton';
 import {
   FileText,
   Folder,
@@ -37,9 +38,9 @@ import {
   Search,
   ChevronRight,
   MoreHorizontal,
-  Loader2,
 } from 'lucide-react';
 import Link from 'next/link';
+import { toast } from 'sonner';
 
 // --- Types ---
 
@@ -442,7 +443,7 @@ export default function DocsPage() {
       router.push(`/${owner}/${repo}/docs/${result.id}`);
     } catch (err) {
       console.error('Failed to create document:', err);
-      alert('Failed to create document. Please try again.');
+      toast.error('Failed to create document. Please try again.');
       setCreatingDoc(false);
     }
   };
@@ -480,7 +481,7 @@ export default function DocsPage() {
       await refetchFiles();
     } catch (err: any) {
       console.error('Failed to upload file(s):', err);
-      alert(err?.message || 'Failed to upload file(s). Please try again.');
+      toast.error(err?.message || 'Failed to upload file(s). Please try again.');
     } finally {
       setUploading(false);
       // Reset the input so selecting the same file again re-triggers onChange.
@@ -502,7 +503,7 @@ export default function DocsPage() {
       await refetchFolders();
     } catch (err: any) {
       console.error('Failed to create folder:', err);
-      alert(err?.message || 'Failed to create folder. Please try again.');
+      toast.error(err?.message || 'Failed to create folder. Please try again.');
     } finally {
       setCreatingFolder(false);
     }
@@ -610,8 +611,42 @@ export default function DocsPage() {
 
         {/* Loading state */}
         {loading && (
-          <div className="flex items-center justify-center py-12">
-            <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+          <div className="flex gap-6">
+            {/* Sidebar skeleton */}
+            <aside className="w-64 shrink-0">
+              <Card>
+                <CardContent className="p-3 space-y-3">
+                  <Skeleton className="h-6 w-full" />
+                  <Skeleton className="h-6 w-5/6" />
+                  <Skeleton className="h-6 w-4/6" />
+                  <Skeleton className="h-6 w-3/4" />
+                </CardContent>
+              </Card>
+            </aside>
+
+            {/* Content area skeleton */}
+            <div className="flex-1 min-w-0 space-y-6">
+              {/* Header / breadcrumb path */}
+              <Skeleton className="h-8 w-64" />
+
+              {/* Folder card grid */}
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                <Skeleton className="h-24 w-full" />
+                <Skeleton className="h-24 w-full" />
+                <Skeleton className="h-24 w-full" />
+              </div>
+
+              {/* Document list */}
+              <Card>
+                <div className="divide-y">
+                  <Skeleton className="h-14 w-full rounded-none" />
+                  <Skeleton className="h-14 w-full rounded-none" />
+                  <Skeleton className="h-14 w-full rounded-none" />
+                  <Skeleton className="h-14 w-full rounded-none" />
+                  <Skeleton className="h-14 w-full rounded-none" />
+                </div>
+              </Card>
+            </div>
           </div>
         )}
 

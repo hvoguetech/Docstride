@@ -31,6 +31,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import Link from 'next/link';
+import { toast } from 'sonner';
 
 // --- Types (match apps/api response shapes) ---
 
@@ -158,7 +159,7 @@ function NewFolderPage({ owner, repo }: { owner: string; repo: string }) {
       router.push(`/${owner}/${repo}/docs`);
     } catch (err: any) {
       console.error('Failed to create folder:', err);
-      alert(err?.message || 'Failed to create folder. Please try again.');
+      toast.error(err?.message || 'Failed to create folder. Please try again.');
       setCreating(false);
     }
   };
@@ -277,7 +278,7 @@ export default function FolderPage() {
       await refetchContents();
     } catch (err: any) {
       console.error('Failed to create folder:', err);
-      alert(err?.message || 'Failed to create folder. Please try again.');
+      toast.error(err?.message || 'Failed to create folder. Please try again.');
     } finally {
       setCreatingFolder(false);
     }
@@ -297,7 +298,7 @@ export default function FolderPage() {
       router.push(`/${owner}/${repo}/docs/${result.id}`);
     } catch (err: any) {
       console.error('Failed to create document:', err);
-      alert(err?.message || 'Failed to create document. Please try again.');
+      toast.error(err?.message || 'Failed to create document. Please try again.');
       setCreatingDoc(false);
     }
   };
@@ -313,7 +314,7 @@ export default function FolderPage() {
       await refetchFiles();
     } catch (err: any) {
       console.error('Failed to upload file(s):', err);
-      alert(err?.message || 'Failed to upload file(s). Please try again.');
+      toast.error(err?.message || 'Failed to upload file(s). Please try again.');
     } finally {
       setUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -325,7 +326,7 @@ export default function FolderPage() {
       await downloadFile(owner, repo, file);
     } catch (err: any) {
       console.error('Failed to download file:', err);
-      alert(err?.message || 'Failed to download file. Please try again.');
+      toast.error(err?.message || 'Failed to download file. Please try again.');
     }
   };
 

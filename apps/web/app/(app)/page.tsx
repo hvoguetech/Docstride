@@ -5,6 +5,7 @@ import { doltQuery } from '@/lib/dolt';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { Skeleton } from '@/components/ui/skeleton';
 import {
   FileText,
   Package,
@@ -12,7 +13,6 @@ import {
   CheckCircle,
   AlertCircle,
   Clock,
-  Loader2,
   Settings,
   ArrowRight,
 } from 'lucide-react';
@@ -44,7 +44,19 @@ export default function DashboardPage() {
       </div>
 
       {loading ? (
-        <div className="flex justify-center py-12"><Loader2 className="h-8 w-8 animate-spin text-muted-foreground" /></div>
+        <>
+          <Skeleton className="h-8 w-48" />
+          <div className="grid gap-4 md:grid-cols-5">
+            {Array.from({ length: 5 }).map((_, i) => (
+              <Skeleton key={i} className="h-24" />
+            ))}
+          </div>
+          <div className="grid gap-6 lg:grid-cols-2">
+            {Array.from({ length: 2 }).map((_, i) => (
+              <Skeleton key={i} className="h-64" />
+            ))}
+          </div>
+        </>
       ) : data ? (
         <>
           {/* Stats from Dolt */}

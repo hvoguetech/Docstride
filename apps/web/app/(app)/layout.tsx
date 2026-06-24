@@ -3,6 +3,7 @@ import { MainNav } from '@/components/navigation/main-nav';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { LogoutButton } from './logout-button';
 import { NotificationBell } from '@/components/navigation/notification-bell';
+import { ThemeToggle } from '@/components/theme-toggle';
 
 export default async function AppLayout({
   children,
@@ -42,6 +43,7 @@ export default async function AppLayout({
           {/* User menu */}
           <div className="flex flex-1 items-center justify-between space-x-2 md:justify-end">
             <div className="flex items-center space-x-4">
+              <ThemeToggle />
               <NotificationBell />
               <div className="flex items-center space-x-3">
                 <Avatar className="h-8 w-8">

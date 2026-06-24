@@ -1,101 +1,31 @@
 "use client"
 
 import * as React from "react"
+import * as PopoverPrimitive from "@radix-ui/react-popover"
+
 import { cn } from "@/lib/utils"
 
-interface PopoverContextType {
-  open: boolean
-  setOpen: (open: boolean) => void
-}
+const Popover = PopoverPrimitive.Root
+const PopoverTrigger = PopoverPrimitive.Trigger
+const PopoverAnchor = PopoverPrimitive.Anchor
 
-const PopoverContext = React.createContext<PopoverContextType | undefined>(undefined)
-
-function usePopover() {
-  const context = React.useContext(PopoverContext)
-  if (!context) {
-    throw new Error("Popover components must be used within a Popover provider")
-  }
-  return context
-}
-
-function Popover({ children }: { children: React.ReactNode }) {
-  const [open, setOpen] = React.useState(false)
-
-  return (
-    <PopoverContext.Provider value={{ open, setOpen }}>
-      <div className="relative inline-block">
-        {children}
-      </div>
-    </PopoverContext.Provider>
-  )
-}
-
-function PopoverTrigger({
-  children,
-  asChild,
-  ...props
-}: React.ButtonHTMLAttributes<HTMLButtonElement> & { asChild?: boolean }) {
-  const { open, setOpen } = usePopover()
-
-  if (asChild && React.isValidElement(children)) {
-    return React.cloneElement(children as React.ReactElement<any>, {
-      onClick: (e: React.MouseEvent) => {
-        setOpen(!open);
-        (children as React.ReactElement<any>).props?.onClick?.(e)
-      },
-    })
-  }
-
-  return (
-    <button type="button" onClick={() => setOpen(!open)} {...props}>
-      {children}
-    </button>
-  )
-}
-
-function PopoverContent({
-  children,
-  className,
-  align = "center",
-  ...props
-}: React.HTMLAttributes<HTMLDivElement> & { align?: "start" | "center" | "end" }) {
-  const { open, setOpen } = usePopover()
-
-  React.useEffect(() => {
-    if (!open) return
-
-    function handleClickOutside(e: MouseEvent) {
-      const target = e.target as HTMLElement
-      if (!target.closest('[data-popover-content]')) {
-        setOpen(false)
-      }
-    }
-
-    document.addEventListener('mousedown', handleClickOutside)
-    return () => document.removeEventListener('mousedown', handleClickOutside)
-  }, [open, setOpen])
-
-  if (!open) return null
-
-  const alignClasses = {
-    start: "left-0",
-    center: "left-1/2 -translate-x-1/2",
-    end: "right-0",
-  }
-
-  return (
-    <div
-      data-popover-content
+const PopoverContent = React.forwardRef<
+  React.ElementRef<typeof PopoverPrimitive.Content>,
+  React.ComponentPropsWithoutRef<typeof PopoverPrimitive.Content>
+>(({ className, align = "center", sideOffset = 4, ...props }, ref) => (
+  <PopoverPrimitive.Portal>
+    <PopoverPrimitive.Content
+      ref={ref}
+      align={align}
+      sideOffset={sideOffset}
       className={cn(
-        "absolute z-50 mt-2 w-72 rounded-md border bg-popover p-4 text-popover-foreground shadow-md outline-none",
-        alignClasses[align],
+        "z-50 w-72 rounded-md border bg-popover p-4 text-popover-foreground shadow-md outline-none data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2",
         className
       )}
       {...props}
-    >
-      {children}
-    </div>
-  )
-}
+    />
+  </PopoverPrimitive.Portal>
+))
+PopoverContent.displayName = PopoverPrimitive.Content.displayName
 
-export { Popover, PopoverTrigger, PopoverContent }
+export { Popover, PopoverTrigger, PopoverContent, PopoverAnchor }

@@ -8,6 +8,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import {
@@ -352,6 +353,7 @@ export default function IssuesPage() {
       });
   }, [owner, repo]);
 
+  const isLoading = apiIssues === null;  // fetch still in flight
   const issues = apiIssues ?? [];  // real data only; empty state handles none
 
   const openCount = issues.filter((i) => i.state === 'open').length;
@@ -452,6 +454,26 @@ export default function IssuesPage() {
           </Button>
         </div>
 
+        {/* Loading State */}
+        {isLoading && (
+          <>
+            {/* Toolbar skeleton */}
+            <div className="flex flex-wrap items-center gap-2">
+              <Skeleton className="h-9 w-28" />
+              <Skeleton className="h-9 w-28" />
+              <Skeleton className="h-9 w-28" />
+              <Skeleton className="h-9 w-28" />
+            </div>
+            {/* Issue-row skeletons */}
+            <div className="border rounded-lg divide-y overflow-hidden">
+              {Array.from({ length: 8 }).map((_, i) => (
+                <Skeleton key={i} className="h-14 w-full rounded-none" />
+              ))}
+            </div>
+          </>
+        )}
+
+        {!isLoading && (<>
         {/* Filter bar */}
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           {/* State tabs */}
@@ -811,6 +833,7 @@ export default function IssuesPage() {
             </div>
           </div>
         )}
+        </>)}
       </div>
     </div>
   );
