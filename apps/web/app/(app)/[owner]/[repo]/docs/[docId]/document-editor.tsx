@@ -73,6 +73,7 @@ import {
   Bot,
   Loader2,
 } from 'lucide-react';
+import { toast } from 'sonner';
 
 // --- Types ---
 
@@ -279,7 +280,8 @@ function ToolbarButton({
 // --- Spec Section Types ---
 
 interface SpecSectionFeedback {
-  body: string;
+  from?: string;
+  comment: string;
   resolved: boolean;
 }
 
@@ -288,9 +290,9 @@ interface SpecSection {
   title: string;
   content?: string;
   status: 'not_started' | 'in_progress' | 'implemented' | 'reviewed';
-  agent_assignment?: string | null;
+  assigned_agent?: string | null;
   issue_number?: number | null;
-  pr_url?: string | null;
+  linked_pr_url?: string | null;
   feedback: SpecSectionFeedback[];
   order_index?: number;
   created_at?: string;
@@ -384,8 +386,8 @@ function SpecSectionsPanel({
         method: 'POST',
         body: JSON.stringify({
           title: newTitle.trim(),
-          content: newContent.trim() || null,
-          agent_assignment: newAgent.trim() || null,
+          content: newContent.trim(),
+          assigned_agent: newAgent.trim() || null,
         }),
       });
       setShowAddDialog(false);
@@ -393,8 +395,9 @@ function SpecSectionsPanel({
       setNewContent('');
       setNewAgent('');
       onRefresh();
+      toast.success('Section added');
     } catch (error) {
-      console.error('Failed to add section:', error);
+      toast.error(error instanceof Error ? error.message : 'Failed to add section');
     } finally {
       setIsAddingSection(false);
     }
@@ -405,7 +408,7 @@ function SpecSectionsPanel({
     setEditTitle(section.title);
     setEditContent(section.content || '');
     setEditStatus(section.status);
-    setEditAgent(section.agent_assignment || '');
+    setEditAgent(section.assigned_agent || '');
   };
 
   const handleUpdateSection = async () => {
@@ -416,15 +419,16 @@ function SpecSectionsPanel({
         method: 'PATCH',
         body: JSON.stringify({
           title: editTitle.trim(),
-          content: editContent.trim() || null,
+          content: editContent.trim(),
           status: editStatus,
-          agent_assignment: editAgent.trim() || null,
+          assigned_agent: editAgent.trim() || null,
         }),
       });
       setEditingSection(null);
       onRefresh();
+      toast.success('Section updated');
     } catch (error) {
-      console.error('Failed to update section:', error);
+      toast.error(error instanceof Error ? error.message : 'Failed to update section');
     } finally {
       setIsUpdatingSection(false);
     }
@@ -436,8 +440,9 @@ function SpecSectionsPanel({
       await apiFetch(`${basePath}/${sectionId}`, { method: 'DELETE' });
       setEditingSection(null);
       onRefresh();
+      toast.success('Section deleted');
     } catch (error) {
-      console.error('Failed to delete section:', error);
+      toast.error(error instanceof Error ? error.message : 'Failed to delete section');
     } finally {
       setIsDeletingSection(false);
     }
@@ -454,7 +459,7 @@ function SpecSectionsPanel({
       setGenerateResult(result);
       onRefresh();
     } catch (error) {
-      console.error('Failed to generate issues:', error);
+      toast.error(error instanceof Error ? error.message : 'Failed to generate issues');
     } finally {
       setIsGeneratingIssues(false);
     }
@@ -552,10 +557,10 @@ function SpecSectionsPanel({
                       <SectionStatusBadge status={section.status} />
                     </div>
                     <div className="flex flex-wrap items-center gap-3 mt-1.5 text-xs text-muted-foreground">
-                      {section.agent_assignment ? (
+                      {section.assigned_agent ? (
                         <span className="flex items-center gap-1">
                           <Bot className="h-3 w-3" />
-                          {section.agent_assignment}
+                          {section.assigned_agent}
                         </span>
                       ) : (
                         <span className="flex items-center gap-1">
@@ -568,15 +573,15 @@ function SpecSectionsPanel({
                       </span>
                       <span>
                         PR:{' '}
-                        {section.pr_url ? (
+                        {section.linked_pr_url ? (
                           <a
-                            href={section.pr_url}
+                            href={section.linked_pr_url}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="text-primary underline"
                             onClick={(e) => e.stopPropagation()}
                           >
-                            {section.pr_url}
+                            {section.linked_pr_url}
                           </a>
                         ) : (
                           '\u2014'
@@ -630,7 +635,7 @@ function SpecSectionsPanel({
                           className="flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 rounded p-2"
                         >
                           <AlertTriangle className="h-3 w-3 mt-0.5 shrink-0" />
-                          <span>{fb.body}</span>
+                          <span>{fb.comment}</span>
                         </div>
                       ))}
                     </div>
@@ -978,22 +983,37 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
       localStorage.removeItem(`doc_${document.id}_draft`);
       // Refresh the document query so the parent page reflects the new revision.
       queryClient.invalidateQueries({ queryKey: queryKeys.docs.detail(owner, repo, document.id) });
+      toast.success('Document saved');
     } catch (error) {
-      console.error('Save failed:', error);
+      toast.error(error instanceof Error ? error.message : 'Save failed');
     } finally {
       setIsSaving(false);
     }
   };
 
   // --- Revert ---
-  const handleRevert = (revision: DocumentRevision) => {
-    if (revision.content) {
-      setContent(revision.content);
-      setTitle(revision.title);
-      setIsDirty(true);
+  const handleRevert = async (revision: DocumentRevision) => {
+    try {
+      // Server creates a NEW revision with the target revision's content and
+      // enforces the locked-document (423) guard.
+      await apiFetch(`/repos/${owner}/${repo}/documents/${document.id}/revert`, {
+        method: 'POST',
+        body: JSON.stringify({ revision_number: revision.revisionNumber }),
+      });
+      // Reflect the reverted content locally; it is now persisted, so not dirty.
+      if (revision.content) {
+        setContent(revision.content);
+        setTitle(revision.title);
+      }
+      setIsDirty(false);
+      setViewingRevision(null);
+      setShowHistory(false);
+      // Refresh so the current-revision badge and history list update.
+      queryClient.invalidateQueries({ queryKey: queryKeys.docs.detail(owner, repo, document.id) });
+      toast.success('Reverted to v' + revision.revisionNumber);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Revert failed');
     }
-    setViewingRevision(null);
-    setShowHistory(false);
   };
 
   // --- Lock ---
@@ -1007,8 +1027,9 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
         body: JSON.stringify({ scope: next }),
       });
       setWorkspaceScoped(next === 'workspace');
+      toast.success('Scope updated');
     } catch (err: any) {
-      alert(`Could not change scope: ${err?.message || 'Unknown error'}`);
+      toast.error(err instanceof Error ? err.message : 'Could not change scope');
     } finally {
       setScopeBusy(false);
     }
@@ -1030,8 +1051,9 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
       setIsEditing(false);
       setShowLockDialog(false);
       setLockReasonInput('');
+      toast.success('Document locked');
     } catch (error) {
-      console.error('Lock failed:', error);
+      toast.error(error instanceof Error ? error.message : 'Lock failed');
     } finally {
       setIsLocking(false);
     }
@@ -1050,8 +1072,9 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
       setLockReason(null);
       setShowUnlockDialog(false);
       setUnlockReasonInput('');
+      toast.success('Document unlocked');
     } catch (error) {
-      console.error('Unlock failed:', error);
+      toast.error(error instanceof Error ? error.message : 'Unlock failed');
     } finally {
       setIsLocking(false);
     }
@@ -1077,8 +1100,9 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
       setReviewerUsernamesInput('');
       setRequestReviewMessage('');
       fetchReviews();
+      toast.success('Review requested');
     } catch (error) {
-      console.error('Request review failed:', error);
+      toast.error(error instanceof Error ? error.message : 'Request review failed');
     } finally {
       setIsRequestingReview(false);
     }
@@ -1105,8 +1129,9 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
       setReviewBody('');
       setReviewDecision('approved');
       fetchReviews();
+      toast.success('Review submitted');
     } catch (error) {
-      console.error('Submit review failed:', error);
+      toast.error(error instanceof Error ? error.message : 'Submit review failed');
     } finally {
       setIsSubmittingReview(false);
     }
@@ -1128,8 +1153,9 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
       setCommentBody('');
       setCommentSectionRef('');
       fetchComments();
+      toast.success('Comment added');
     } catch (error) {
-      console.error('Add comment failed:', error);
+      toast.error(error instanceof Error ? error.message : 'Add comment failed');
     } finally {
       setIsAddingComment(false);
     }
@@ -1146,7 +1172,7 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
       fetchComments();
       fetchReviews();
     } catch (error) {
-      console.error('Toggle resolve failed:', error);
+      toast.error(error instanceof Error ? error.message : 'Toggle resolve failed');
     }
   };
 
@@ -1270,11 +1296,11 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
                       );
 
                       setSentToAgents(true);
-                      alert(
+                      toast.success(
                         `✅ Sent to agents!\n\n${syncResult.synced || 0} sections synced to Beads.\nAgents can now pick up work via bd ready.`
                       );
                     } catch (err: any) {
-                      alert(`Failed to send to agents: ${err.message || 'Unknown error'}`);
+                      toast.error(err instanceof Error ? err.message : 'Failed to send to agents');
                     } finally {
                       setSendingToAgents(false);
                     }

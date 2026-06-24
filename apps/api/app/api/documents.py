@@ -1291,6 +1291,16 @@ async def list_sections(
         SpecSection.document_id == doc_id,
     ).order_by(SpecSection.position).all()
 
+    # Map each section's linked issue UUID -> its human-facing number so the UI can
+    # render "#42" (the editor reads `issue_number`, not the raw `linked_issue_id`).
+    linked_issue_ids = [s.linked_issue_id for s in sections if s.linked_issue_id]
+    issue_numbers: dict = {}
+    if linked_issue_ids:
+        for iid, num in db.query(Issue.id, Issue.number).filter(
+            Issue.id.in_(linked_issue_ids)
+        ).all():
+            issue_numbers[iid] = num
+
     result = []
     for sec in sections:
         comments = db.query(DocumentComment).filter(
@@ -1311,6 +1321,7 @@ async def list_sections(
             "status": sec.status,
             "assigned_agent": sec.assigned_agent,
             "linked_issue_id": str(sec.linked_issue_id) if sec.linked_issue_id else None,
+            "issue_number": issue_numbers.get(sec.linked_issue_id),
             "linked_pr_url": sec.linked_pr_url,
             "feedback": [
                 {"from": c.author.username, "comment": c.body, "resolved": c.resolved}
