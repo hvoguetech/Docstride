@@ -6,7 +6,7 @@ import { Providers } from "./providers";
 const inter = Inter({ subsets: ["latin"] });
 
 export const metadata: Metadata = {
-  title: "GitHub Projects Clone",
+  title: "Atlas",
   description: "A comprehensive project management system inspired by GitHub",
 };
 

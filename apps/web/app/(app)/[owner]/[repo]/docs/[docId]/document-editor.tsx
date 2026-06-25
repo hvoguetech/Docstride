@@ -1282,7 +1282,7 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
                     try {
                       // Step 1: Sync sections to Beads
                       const syncResult = await apiFetch<any>(
-                        `/repos/${owner}/${repo}/beads/sync-sections`,
+                        `/repos/${owner}/${repo}/tasks/sync-sections`,
                         {
                           method: 'POST',
                           body: JSON.stringify({ document_id: document.id }),
@@ -1297,7 +1297,7 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
 
                       setSentToAgents(true);
                       toast.success(
-                        `✅ Sent to agents!\n\n${syncResult.synced || 0} sections synced to Beads.\nAgents can now pick up work via bd ready.`
+                        `✅ Sent to agents!\n\n${syncResult.synced || 0} sections synced to Tasks.\nAgents can now pick up work via bd ready.`
                       );
                     } catch (err: any) {
                       toast.error(err instanceof Error ? err.message : 'Failed to send to agents');

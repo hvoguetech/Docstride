@@ -12,7 +12,7 @@ Run as streamable-HTTP (hosted, for remote agents):
 
 Config (env):
     GPM_API_URL   base API URL                      (default http://localhost:4000)
-    GPM_API_KEY   agent API key (gpc_...)            POST /repos/{owner}/{repo}/beads/api-key
+    GPM_API_KEY   agent API key (gpc_...)            POST /repos/{owner}/{repo}/tasks/api-key
     GPM_OWNER     default repository owner           (optional; tools accept owner too)
     GPM_REPO      default repository name            (optional; tools accept repo too)
     MCP_TRANSPORT stdio | streamable-http | sse      (default stdio)
@@ -82,9 +82,9 @@ def _request(method: str, path: str, *, params: Optional[dict] = None, json: Opt
 
 @mcp.tool()
 def list_ready_work(owner: str = "", repo: str = "") -> Any:
-    """List work items (beads) that are ready to be claimed — no unmet blockers."""
+    """List work items (tasks) that are ready to be claimed — no unmet blockers."""
     o, r = _repo(owner, repo)
-    return _request("GET", f"/repos/{o}/{r}/beads/queue")
+    return _request("GET", f"/repos/{o}/{r}/tasks/queue")
 
 
 @mcp.tool()
@@ -134,10 +134,10 @@ def update_acceptance_criterion(bead_id: str, ac_id: str, status: str, evidence:
 
 @mcp.tool()
 def close_work(bead_id: str, reason: str = "", owner: str = "", repo: str = "") -> Any:
-    """Close a bead. The close gate enforces that every linked acceptance criterion is
+    """Close a task. The close gate enforces that every linked acceptance criterion is
     met-with-evidence (or waived); on success the spec's readiness advances to done."""
     o, r = _repo(owner, repo)
-    return _request("POST", f"/repos/{o}/{r}/beads/{bead_id}/close", params={"reason": reason})
+    return _request("POST", f"/repos/{o}/{r}/tasks/{bead_id}/close", params={"reason": reason})
 
 
 @mcp.tool()

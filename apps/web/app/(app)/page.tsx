@@ -40,7 +40,7 @@ export default function DashboardPage() {
     <div className="container mx-auto px-4 py-8 space-y-8">
       <div>
         <h1 className="text-3xl font-bold tracking-tight">Dashboard</h1>
-        <p className="text-muted-foreground">Spec-driven development — powered by Beads</p>
+        <p className="text-muted-foreground">Spec-driven development — powered by Tasks</p>
       </div>
 
       {loading ? (
@@ -138,7 +138,7 @@ export default function DashboardPage() {
             <Card>
               <CardHeader>
                 <CardTitle className="flex items-center gap-2"><Bot className="h-5 w-5" /> Agent Activity</CardTitle>
-                <CardDescription>From Beads events table</CardDescription>
+                <CardDescription>From Tasks events table</CardDescription>
               </CardHeader>
               <CardContent className="space-y-2">
                 {data.recent_activity.length > 0 ? data.recent_activity.slice(0, 8).map((e, i) => (
@@ -175,8 +175,8 @@ export default function DashboardPage() {
       ) : (
         <div className="text-center py-12">
           <Bot className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
-          <h3 className="text-lg font-semibold">Could not connect to Beads</h3>
-          <p className="text-muted-foreground mt-1">Make sure the backend is running and Dolt is initialized.</p>
+          <h3 className="text-lg font-semibold">Could not connect to Tasks</h3>
+          <p className="text-muted-foreground mt-1">Make sure the backend is running.</p>
         </div>
       )}
     </div>

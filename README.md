@@ -1,4 +1,4 @@
-# GitHub Projects Clone
+# Atlas
 
 A comprehensive project management system inspired by GitHub's Issues and Projects, built with modern web technologies.
 

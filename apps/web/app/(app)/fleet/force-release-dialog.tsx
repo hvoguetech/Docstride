@@ -105,7 +105,7 @@ export function ForceReleaseDialog({
               </>
             ) : null}
             . Use this only when an agent has died or abandoned the work — the
-            lock is blocking the bead without active progress behind it.
+            lock is blocking the task without active progress behind it.
           </DialogDescription>
         </DialogHeader>
 

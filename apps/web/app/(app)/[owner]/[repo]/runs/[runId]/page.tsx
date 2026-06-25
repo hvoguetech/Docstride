@@ -329,7 +329,7 @@ export default function RunDetailPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
                     <Hash className="h-3 w-3" />
-                    Bound beads:
+                    Bound tasks:
                   </span>
                   {issues.map((n) => (
                     <Link key={n} href={`/${owner}/${repo}/issues/${n}`}>

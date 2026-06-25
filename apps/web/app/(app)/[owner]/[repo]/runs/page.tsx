@@ -246,7 +246,7 @@ export default function RunsListPage() {
                         <Badge
                           variant="outline"
                           className="gap-1 border-amber-300 text-[10px] text-amber-600"
-                          title="This run reported work but is not linked to any task (issue/bead)"
+                          title="This run reported work but is not linked to any task (issue/task)"
                         >
                           no task
                         </Badge>

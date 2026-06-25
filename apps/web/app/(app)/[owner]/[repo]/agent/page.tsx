@@ -186,7 +186,7 @@ export default function AgentContextPage() {
 
   // Load queue and check Beads status on mount
   useState(() => {
-    apiFetch<{ available: boolean }>(`/repos/${owner}/${repo}/beads/status`)
+    apiFetch<{ available: boolean }>(`/repos/${owner}/${repo}/tasks/status`)
       .then((d) => setBeadsAvailable(d.available))
       .catch(() => setBeadsAvailable(false));
     loadQueue();
@@ -195,7 +195,7 @@ export default function AgentContextPage() {
   async function loadQueue() {
     setQueueLoading(true);
     try {
-      const data = await apiFetch<{ tasks: any[] }>(`/repos/${owner}/${repo}/beads/queue`);
+      const data = await apiFetch<{ tasks: any[] }>(`/repos/${owner}/${repo}/tasks/queue`);
       setQueue(data.tasks || []);
     } catch { setQueue([]); }
     finally { setQueueLoading(false); }
@@ -215,7 +215,7 @@ export default function AgentContextPage() {
 
   async function generateApiKey() {
     try {
-      const data = await apiFetch<{ api_key: string }>(`/repos/${owner}/${repo}/beads/api-key`, { method: 'POST' });
+      const data = await apiFetch<{ api_key: string }>(`/repos/${owner}/${repo}/tasks/api-key`, { method: 'POST' });
       setApiKey(data.api_key);
     } catch {}
   }
@@ -276,7 +276,7 @@ export default function AgentContextPage() {
               <div className="flex items-center gap-2">
                 {beadsAvailable !== null && (
                   <Badge variant={beadsAvailable ? 'default' : 'secondary'} className="text-[10px]">
-                    {beadsAvailable ? 'Beads connected' : 'Beads offline'}
+                    {beadsAvailable ? 'Tasks connected' : 'Tasks offline'}
                   </Badge>
                 )}
                 <Button variant="ghost" size="sm" onClick={loadQueue} disabled={queueLoading}>
@@ -290,7 +290,7 @@ export default function AgentContextPage() {
               <div key={task.id} className="flex items-center justify-between p-2 border rounded text-sm">
                 <div className="min-w-0 flex-1">
                   <span className="font-medium truncate block">{task.title}</span>
-                  <span className="text-xs text-muted-foreground">{task.bead_id || 'No bead'} · pos {task.position}</span>
+                  <span className="text-xs text-muted-foreground">{task.bead_id || 'No task'} · pos {task.position}</span>
                 </div>
                 <Button
                   variant="outline"
@@ -335,7 +335,7 @@ export default function AgentContextPage() {
               <code className="text-[10px] bg-muted px-2 py-1 rounded block">GET /agent/context?issue_number=N</code>
               <code className="text-[10px] bg-muted px-2 py-1 rounded block">POST /agent/claim-issue?issue_number=N</code>
               <code className="text-[10px] bg-muted px-2 py-1 rounded block">PATCH /agent/sections/ID/status</code>
-              <code className="text-[10px] bg-muted px-2 py-1 rounded block">GET /beads/queue</code>
+              <code className="text-[10px] bg-muted px-2 py-1 rounded block">GET /tasks/queue</code>
               <code className="text-[10px] bg-muted px-2 py-1 rounded block">POST /agent/report-blocker?issue_number=N</code>
             </div>
           </CardContent>

@@ -113,7 +113,7 @@ def test_list_ready_work_path(api):
     server.list_ready_work(owner="alice", repo="repo")
     req = api.requests[0]
     assert req.method == "GET"
-    assert req.url.path == "/api/v1/repos/alice/repo/beads/queue"
+    assert req.url.path == "/api/v1/repos/alice/repo/tasks/queue"
 
 
 def test_get_issue_context_passes_issue_number_query(api):
@@ -128,7 +128,7 @@ def test_close_work_puts_reason_in_query_not_body(api):
     server.close_work(bead_id="bd-1", reason="all done", owner="alice", repo="repo")
     req = api.requests[0]
     assert req.method == "POST"
-    assert req.url.path == "/api/v1/repos/alice/repo/beads/bd-1/close"
+    assert req.url.path == "/api/v1/repos/alice/repo/tasks/bd-1/close"
     assert req.url.params["reason"] == "all done"
     assert _body(req) is None  # close_work sends no JSON body
 
@@ -241,13 +241,13 @@ def test_owner_repo_default_from_env(api):
     # _repo_defaults set DEFAULT_OWNER/REPO; calling with no args should use them.
     server.list_ready_work()
     req = api.requests[0]
-    assert req.url.path == "/api/v1/repos/alice/repo/beads/queue"
+    assert req.url.path == "/api/v1/repos/alice/repo/tasks/queue"
 
 
 def test_explicit_owner_repo_override_defaults(api):
     server.list_ready_work(owner="bob", repo="other")
     req = api.requests[0]
-    assert req.url.path == "/api/v1/repos/bob/other/beads/queue"
+    assert req.url.path == "/api/v1/repos/bob/other/tasks/queue"
 
 
 def test_missing_owner_repo_raises(api, monkeypatch):

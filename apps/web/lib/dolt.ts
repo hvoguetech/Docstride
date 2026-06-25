@@ -27,7 +27,7 @@ export async function doltQuery<T = any>(
     headers['Authorization'] = `Bearer ${token}`;
   }
 
-  const res = await fetch(`${API_URL}/api/v1/repos/${owner}/${repo}/beads${endpoint}`, {
+  const res = await fetch(`${API_URL}/api/v1/repos/${owner}/${repo}/tasks${endpoint}`, {
     ...options,
     headers,
   });
@@ -47,7 +47,7 @@ export async function doltQuery<T = any>(
         }
         // Retry
         headers['Authorization'] = `Bearer ${data.access_token}`;
-        const retry = await fetch(`${API_URL}/api/v1/repos/${owner}/${repo}/beads${endpoint}`, {
+        const retry = await fetch(`${API_URL}/api/v1/repos/${owner}/${repo}/tasks${endpoint}`, {
           ...options,
           headers,
         });

@@ -380,7 +380,7 @@ function GenericBody({ node, blob, blobLoading }: RendererBodyProps) {
 
 const RENDERERS = {
   bash: { icon: Terminal, Body: BashBody, label: () => 'Bash' },
-  beads: { icon: Boxes, Body: BeadsBody, label: () => 'beads' },
+  beads: { icon: Boxes, Body: BeadsBody, label: () => 'tasks' },
   edit: { icon: FileEdit, Body: EditBody, label: () => 'Edit' },
   write: { icon: FilePlus2, Body: WriteBody, label: () => 'Write' },
   read: { icon: FileText, Body: ReadBody, label: () => 'Read' },

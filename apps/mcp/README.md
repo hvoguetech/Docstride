@@ -11,13 +11,13 @@ It is a thin wrapper: each tool calls an existing FastAPI endpoint over `httpx`.
 
 | Tool | Wraps | Purpose |
 |---|---|---|
-| `list_ready_work` | `GET /beads/queue` | work items ready to claim |
+| `list_ready_work` | `GET /tasks/queue` | work items ready to claim |
 | `get_issue_context` | `GET /agent/context` | spec sections + ACs + ranked context window + instructions |
 | `assemble_context` | `POST /context/assemble` | budgeted, trust-ranked retrieval for a free-text query |
 | `claim_issue` | `POST /agent/claim-issue` | claim work (claim gate + spec lock) |
 | `update_acceptance_criterion` | `POST /agent/update-ac-status` | mark an AC met/waived with evidence |
 | `pre_close_check` | `GET /agent/pre-close-check` | staleness / lock / AC check before closing |
-| `close_work` | `POST /beads/{id}/close` | close (AC close gate; advances readiness to done) |
+| `close_work` | `POST /tasks/{id}/close` | close (AC close gate; advances readiness to done) |
 | `report_blocker` | `POST /agent/report-blocker` | bounce an inadequate spec to needs_rework |
 | `update_section_status` | `PATCH /agent/sections/{id}/status` | set a section's implementation status |
 | `get_section_locks` | `GET /agent/section-locks` | who holds which section lock |
@@ -28,7 +28,7 @@ It is a thin wrapper: each tool calls an existing FastAPI endpoint over `httpx`.
 pip install -r apps/mcp/requirements.txt
 ```
 
-Generate an agent API key (one-time): `POST /api/v1/repos/{owner}/{repo}/beads/api-key`
+Generate an agent API key (one-time): `POST /api/v1/repos/{owner}/{repo}/tasks/api-key`
 → a `gpc_...` token.
 
 ## Configuration (env)
