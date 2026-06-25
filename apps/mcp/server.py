@@ -12,10 +12,16 @@ Run as streamable-HTTP (hosted, for remote agents):
 
 Config (env):
     GPM_API_URL   base API URL                      (default http://localhost:4000)
-    GPM_API_KEY   agent API key (gpc_...)            POST /repos/{owner}/{repo}/tasks/api-key
+    GPM_API_KEY   agent API key (gpc_...)            fallback credential (stdio/local)
     GPM_OWNER     default repository owner           (optional; tools accept owner too)
     GPM_REPO      default repository name            (optional; tools accept repo too)
     MCP_TRANSPORT stdio | streamable-http | sse      (default stdio)
+
+Auth:
+    Per-client when hosted over HTTP — each connecting agent sends its OWN credential as the
+    `X-API-Key: gpc_...` header (generate one in the web app under Settings → Agent Access),
+    and the server forwards it to the backend so every agent acts as ITSELF. If no per-request
+    header is present, the server falls back to GPM_API_KEY (used for stdio / local runs).
 """
 
 from __future__ import annotations
@@ -41,6 +47,10 @@ _fastmcp_kwargs: dict = {}
 if _TRANSPORT in ("streamable-http", "sse"):
     _fastmcp_kwargs["host"] = "0.0.0.0"
     _fastmcp_kwargs["port"] = int(os.environ.get("PORT", "8000"))
+    # Stateless HTTP: each request is independent, so a tool reliably sees the CURRENT
+    # request's headers — avoids the documented stale-session-context bug where tools
+    # keep seeing the first request's headers, which would break per-client auth.
+    _fastmcp_kwargs["stateless_http"] = True
     try:
         from mcp.server.transport_security import TransportSecuritySettings
         # Hosted behind Railway's edge and guarded by the API-key layer, so the
@@ -66,19 +76,64 @@ def _repo(owner: str, repo: str) -> tuple[str, str]:
     return o, r
 
 
+def _incoming_headers() -> dict:
+    """Lower-cased headers of the HTTP request currently being handled (hosted transports).
+
+    Returns {} for stdio or when no HTTP request is active. Tries the official mcp SDK's
+    request context first, then header-accessor helpers, so per-client auth keeps working
+    across SDK versions.
+    """
+    # 1) Official mcp SDK: the active request context carries the Starlette Request.
+    try:
+        req = mcp.get_context().request_context.request  # type: ignore[union-attr]
+        hdrs = getattr(req, "headers", None)
+        if hdrs is not None:
+            return {k.lower(): v for k, v in hdrs.items()}
+    except Exception:
+        pass
+    # 2) Header-accessor helper (official mcp SDK or the standalone fastmcp package).
+    for _modpath in ("mcp.server.fastmcp.server", "fastmcp.server.dependencies"):
+        try:
+            _mod = __import__(_modpath, fromlist=["get_http_headers"])
+            _fn = getattr(_mod, "get_http_headers", None)
+            if _fn is None:
+                continue
+            try:
+                hdrs = _fn(include_all=True)
+            except TypeError:
+                hdrs = _fn()
+            if hdrs:
+                return {str(k).lower(): v for k, v in dict(hdrs).items()}
+        except Exception:
+            pass
+    return {}
+
+
+def _auth_header() -> dict:
+    """The credential to forward to the backend for THIS call.
+
+    Per-client when hosted over HTTP: forward the caller's own X-API-Key / Authorization so
+    each agent authenticates as itself. Falls back to the configured GPM_API_KEY for stdio /
+    local use (or a single-tenant hosted setup). The backend recognizes gpc_ agent keys only
+    via X-API-Key; a real JWT goes via Authorization.
+    """
+    h = _incoming_headers()
+    xkey = h.get("x-api-key")
+    if xkey:
+        return {"X-API-Key": xkey}
+    authz = h.get("authorization")
+    if authz:
+        return {"Authorization": authz}
+    if API_KEY:
+        return {"X-API-Key": API_KEY} if API_KEY.startswith("gpc_") else {"Authorization": f"Bearer {API_KEY}"}
+    return {}
+
+
 def _request(method: str, path: str, *, params: Optional[dict] = None, json: Optional[dict] = None) -> Any:
     """Call the FastAPI backend. Returns parsed JSON on success, or a structured
     {error, status, detail} dict on a 4xx/5xx so the agent gets the gate's reason
     (e.g. unmet acceptance criteria) rather than an opaque failure."""
-    headers = {"Content-Type": "application/json"}
-    if API_KEY:
-        # The backend recognizes agent API keys (gpc_…) ONLY via the X-API-Key header
-        # (get_current_user_or_api_key). A gpc_ key sent as a Bearer token is treated as
-        # a JWT, fails to decode, and 401s. A real JWT still goes via Authorization.
-        if API_KEY.startswith("gpc_"):
-            headers["X-API-Key"] = API_KEY
-        else:
-            headers["Authorization"] = f"Bearer {API_KEY}"
+    headers = {"Content-Type": "application/json", **_auth_header()}
     # Drop None values from bodies so optional fields use server defaults.
     body = {k: v for k, v in json.items() if v is not None} if json else None
     try:
@@ -199,11 +254,7 @@ def _put_file(upload_url: str, is_presigned: bool, data: bytes, content_type: st
     url = upload_url
     if not is_presigned:
         url = f"{API_URL}/api/v1{upload_url}"
-        if API_KEY:
-            if API_KEY.startswith("gpc_"):
-                headers["X-API-Key"] = API_KEY
-            else:
-                headers["Authorization"] = f"Bearer {API_KEY}"
+        headers.update(_auth_header())
     try:
         with httpx.Client(timeout=120.0) as client:
             resp = client.put(url, content=data, headers=headers)
