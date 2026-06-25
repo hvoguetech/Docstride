@@ -17,10 +17,28 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 
+def _seed_enabled():
+    """Demo seeding is opt-in via SEED_DEMO_DATA so prod isn't populated by accident."""
+    return os.environ.get("SEED_DEMO_DATA", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def main():
     from app.core.database import provision_schema, engine
 
     provision_schema()
+
+    if _seed_enabled():
+        # seed.py is idempotent — its whole-DB guard (skip if any user exists) means this
+        # populates demo data exactly once and is a no-op on every later deploy, even with
+        # the flag left on. It catches its own errors and never raises, so a seed hiccup
+        # can't fail the deploy.
+        print("provision.py: SEED_DEMO_DATA enabled — running demo seed")
+        from seed import create_seed_data
+
+        create_seed_data()
+    else:
+        print("provision.py: SEED_DEMO_DATA not set — skipping demo seed")
+
     engine.dispose()
     print("provision.py: schema provisioning complete")
 
