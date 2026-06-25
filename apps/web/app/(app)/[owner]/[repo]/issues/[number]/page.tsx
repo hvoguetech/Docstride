@@ -403,7 +403,11 @@ export default function IssuePage() {
     let cancelled = false;
     Promise.all([
       apiFetch<any[]>(`/repos/${owner}/${repo}/issues/${issueNumber}/comments`).catch(() => []),
-      apiFetch<{ entries: any[] }>(`/repos/${owner}/${repo}/tasks/activity?bead_id=${issueNumber}`).catch(() => ({ entries: [] })),
+      // The activity endpoint resolves the issue by UUID/external_ref (NOT the number) —
+      // passing the number falls back to repo-wide activity, so wait for apiIssue.id.
+      apiIssue?.id
+        ? apiFetch<{ entries: any[] }>(`/repos/${owner}/${repo}/tasks/activity?bead_id=${apiIssue.id}`).catch(() => ({ entries: [] as any[] }))
+        : Promise.resolve({ entries: [] as any[] }),
     ]).then(([comments, act]) => {
       if (cancelled) return;
       const commentEvents: TimelineEvent[] = (comments || []).map((c: any) => ({
