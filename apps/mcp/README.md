@@ -12,6 +12,7 @@ It is a thin wrapper: each tool calls an existing FastAPI endpoint over `httpx`.
 | Tool | Wraps | Purpose |
 |---|---|---|
 | `list_ready_work` | `GET /tasks/queue` | work items ready to claim |
+| `create_task` | `POST /tasks/create` | file a new task / bug / sub-task (discovered work) |
 | `get_issue_context` | `GET /agent/context` | spec sections + ACs + ranked context window + instructions |
 | `assemble_context` | `POST /context/assemble` | budgeted, trust-ranked retrieval for a free-text query |
 | `claim_issue` | `POST /agent/claim-issue` | claim work (claim gate + spec lock) |

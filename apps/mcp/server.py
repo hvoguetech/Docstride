@@ -235,6 +235,37 @@ def update_section_status(section_id: str, status: str, linked_pr_url: str = "",
                     json={"status": status, "linked_pr_url": linked_pr_url or None})
 
 
+@mcp.tool()
+def create_task(
+    title: str,
+    description: str = "",
+    priority: int = 2,
+    task_type: str = "task",
+    parent_task_id: str = "",
+    external_ref: str = "",
+    spec_id: str = "",
+    owner: str = "",
+    repo: str = "",
+) -> Any:
+    """Create a new task/issue — e.g. a bug, sub-task, or decomposed work item discovered
+    while implementing.
+
+    priority: 0=urgent, 1=high, 2=normal, 3=low, 4=backlog. task_type: task | bug | epic |
+    message. parent_task_id links the new task as discovered-from / child-of an existing one;
+    external_ref / spec_id optionally link it to a spec section or issue. Returns the created task.
+    """
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/tasks/create", json={
+        "title": title,
+        "description": description,
+        "priority": priority,
+        "bead_type": task_type,
+        "parent_bead_id": parent_task_id or None,
+        "external_ref": external_ref or None,
+        "spec_id": spec_id or None,
+    })
+
+
 # ── artifacts & documents: agent uploads ───────────────────────────────────────
 
 _KIND_BY_EXT = {
