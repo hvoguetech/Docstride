@@ -11,9 +11,9 @@ class Settings(BaseSettings):
 
     # API settings
     API_V1_STR: str = "/api/v1"
-    PROJECT_NAME: str = "GitHub Projects Clone"
+    PROJECT_NAME: str = "Atlas"
     VERSION: str = "1.0.0"
-    DESCRIPTION: str = "GitHub-like project management system"
+    DESCRIPTION: str = "Atlas project management system"
 
     # CORS
     BACKEND_CORS_ORIGINS: List[AnyHttpUrl] = ["http://localhost:3000"]
@@ -32,6 +32,14 @@ class Settings(BaseSettings):
     JWT_REFRESH_SECRET: str = secrets.token_urlsafe(32)
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 8  # 8 days
     REFRESH_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 30  # 30 days
+
+    # Google OAuth (Sign in with Google) + multi-tenancy.
+    # One tenant = one workspace, keyed by the Google Workspace hosted-domain (hd).
+    GOOGLE_CLIENT_ID: Optional[str] = None
+    GOOGLE_CLIENT_SECRET: Optional[str] = None
+    GOOGLE_OAUTH_REDIRECT_URI: Optional[str] = None   # e.g. https://<api>/api/v1/auth/google/callback
+    FRONTEND_BASE_URL: str = "http://localhost:3000"  # where the callback returns the user with a token
+    # Consumer providers (no business hd) are rejected; allow-list extra domains if needed.
 
     # Database
     DATABASE_URL: str = "postgresql://postgres:postgres@localhost:5432/gh_projects_clone"

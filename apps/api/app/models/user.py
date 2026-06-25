@@ -33,7 +33,17 @@ class User(Base):
     )
     password_hash = Column(
         String(255),
-        nullable=False
+        nullable=True  # NULL for OAuth-only users (e.g. Google sign-in)
+    )
+    google_id = Column(
+        String(255),
+        nullable=True,
+        unique=True,
+        index=True  # Google OIDC 'sub' claim
+    )
+    oauth_provider = Column(
+        String(50),
+        nullable=True  # "google" for OAuth users; NULL for password users
     )
     avatar_url = Column(
         Text,

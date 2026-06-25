@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 
 from .core.config import settings
 from .auth.routes import router as auth_router
+from .auth.oauth import router as google_oauth_router
 from .middleware.rate_limit import limiter
 
 app = FastAPI(
@@ -74,7 +75,7 @@ async def _sqlalchemy_error_handler(request: Request, exc: SQLAlchemyError):
 async def root():
     """Root endpoint."""
     return {
-        "message": "GitHub Projects Clone API",
+        "message": "Atlas API",
         "version": settings.VERSION,
         "docs": "/docs"
     }
@@ -115,6 +116,7 @@ from .api.artifacts import router as artifacts_router, public_router as artifact
 
 # API routes
 app.include_router(auth_router, prefix=f"{settings.API_V1_STR}/auth", tags=["auth"])
+app.include_router(google_oauth_router, prefix=f"{settings.API_V1_STR}/auth", tags=["auth-oauth"])
 app.include_router(repositories_router, prefix=f"{settings.API_V1_STR}/repos", tags=["repositories"])
 app.include_router(workspaces_router, prefix=f"{settings.API_V1_STR}/workspaces", tags=["workspaces"])
 app.include_router(notifications_router, prefix=f"{settings.API_V1_STR}/notifications", tags=["notifications"])
@@ -134,7 +136,10 @@ app.include_router(linked_prs_router, prefix=f"{settings.API_V1_STR}/repos/{{own
 app.include_router(document_links_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}", tags=["document-links"])
 app.include_router(gates_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/gates", tags=["gates"])
 app.include_router(agent_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/agent", tags=["agent"])
-app.include_router(beads_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/beads", tags=["beads"])
+app.include_router(beads_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/tasks", tags=["tasks"])
+# Back-compat alias: the same router also answers on the legacy /beads path so old/cached
+# clients keep working during the rename rollout. Hidden from the OpenAPI docs (canonical = /tasks).
+app.include_router(beads_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/beads", tags=["tasks"], include_in_schema=False)
 app.include_router(context_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/context", tags=["context"])
 app.include_router(rework_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/rework", tags=["rework"])
 # run_analysis is a SECOND router on the /runs prefix (nhi.10 deep-debugging). It is

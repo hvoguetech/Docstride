@@ -31,6 +31,12 @@ class Workspace(Base):
         unique=True,
         index=True
     )
+    domain = Column(
+        String(255),
+        nullable=True,
+        unique=True,
+        index=True  # the email domain that owns this workspace (one tenant = one workspace)
+    )
     description = Column(
         Text,
         nullable=True
