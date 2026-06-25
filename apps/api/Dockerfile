@@ -26,9 +26,8 @@ COPY . .
 # Expose port
 EXPOSE 4000
 
-# Provision the full schema from the SQLAlchemy models (the alembic chain is out of sync
-# with the models and errors): create_all builds every table + enables the ltree extension,
-# then sql/manual/*.sql applies ALTERs for columns added to pre-existing tables. Idempotent.
-# Then seed dev data (self-skips if data already exists) and start the server.
-# Note: railway.json's startCommand overrides this CMD on Railway; kept in sync for parity.
-CMD python -c "from app.core.database import provision_schema; provision_schema()" && python seed.py && uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-4000} --workers 2
+# Start the server. Schema is provisioned out-of-band (see scripts/provision or run
+# `python -c "from app.core.database import provision_schema; provision_schema()"` once)
+# — chaining provision into the start command made the process hang on interpreter exit,
+# blocking startup, so the server now boots directly.
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-4000}"]
