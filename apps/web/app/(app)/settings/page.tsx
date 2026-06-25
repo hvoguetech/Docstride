@@ -39,6 +39,8 @@ import {
   FilePlus,
   FileText,
   Rocket,
+  Key,
+  Copy,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -108,6 +110,51 @@ export default function SettingsPage() {
   const [slackTesting, setSlackTesting] = useState(false);
   const [slackTestSent, setSlackTestSent] = useState(false);
   const [slackTestError, setSlackTestError] = useState('');
+
+  // Agent API key state
+  const [apiKeyStatus, setApiKeyStatus] = useState<{ has_key: boolean; hint: string | null } | null>(null);
+  const [generatedKey, setGeneratedKey] = useState<string | null>(null);
+  const [keyBusy, setKeyBusy] = useState(false);
+  const [keyCopied, setKeyCopied] = useState(false);
+
+  useEffect(() => {
+    apiFetch<{ has_key: boolean; hint: string | null }>('/auth/api-key')
+      .then(setApiKeyStatus)
+      .catch(() => setApiKeyStatus({ has_key: false, hint: null }));
+  }, []);
+
+  const generateApiKey = async () => {
+    setKeyBusy(true);
+    try {
+      const res = await apiFetch<{ api_key: string; hint: string | null }>('/auth/api-key', { method: 'POST' });
+      setGeneratedKey(res.api_key);
+      setApiKeyStatus({ has_key: true, hint: res.hint });
+      setKeyCopied(false);
+    } catch {
+      /* leave UI unchanged on failure */
+    } finally {
+      setKeyBusy(false);
+    }
+  };
+
+  const revokeApiKey = async () => {
+    if (!confirm('Revoke your agent API key? Any agent or MCP server using it will stop working.')) return;
+    setKeyBusy(true);
+    try {
+      await apiFetch('/auth/api-key', { method: 'DELETE' });
+      setApiKeyStatus({ has_key: false, hint: null });
+      setGeneratedKey(null);
+    } catch {
+      /* no-op */
+    } finally {
+      setKeyBusy(false);
+    }
+  };
+
+  const copyKey = () => {
+    if (!generatedKey) return;
+    navigator.clipboard.writeText(generatedKey).then(() => setKeyCopied(true), () => {});
+  };
 
   // Load saved GitHub token and imported repos
   useEffect(() => {
@@ -373,6 +420,65 @@ export default function SettingsPage() {
             if (!workspace) return;
             try { await apiFetch(`/workspaces/${workspace.slug}`, { method: 'PATCH', body: JSON.stringify({ name: workspace.name, description: workspace.description }) }); } catch {}
           }}>Save Changes</Button>
+        </CardContent>
+      </Card>
+
+      {/* Agent Access / API Key */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2"><Key className="h-5 w-5" /> Agent Access</CardTitle>
+          <CardDescription>
+            A personal API key for agents and the MCP server. Send it as the{' '}
+            <code className="text-xs bg-muted px-1 py-0.5 rounded">X-API-Key</code> header, or set it as{' '}
+            <code className="text-xs bg-muted px-1 py-0.5 rounded">GPM_API_KEY</code> for the MCP server.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {generatedKey ? (
+            <div className="space-y-2">
+              <div className="flex items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                Copy this key now — you won&apos;t be able to see it again.
+              </div>
+              <div className="flex items-center gap-2">
+                <Input
+                  readOnly
+                  value={generatedKey}
+                  className="font-mono text-xs"
+                  onFocus={(e) => e.currentTarget.select()}
+                />
+                <Button variant="outline" size="sm" onClick={copyKey}>
+                  {keyCopied ? <><Check className="h-4 w-4 mr-1" /> Copied</> : <><Copy className="h-4 w-4 mr-1" /> Copy</>}
+                </Button>
+              </div>
+            </div>
+          ) : apiKeyStatus?.has_key ? (
+            <div className="flex items-center gap-2 text-sm">
+              <Badge variant="outline" className="gap-1 text-green-600"><CheckCircle className="h-3 w-3" /> Key active</Badge>
+              <code className="text-xs text-muted-foreground">{apiKeyStatus.hint}</code>
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              No agent key yet. Generate one to connect agents or the MCP server.
+            </p>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" onClick={generateApiKey} disabled={keyBusy}>
+              {keyBusy ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Key className="h-4 w-4 mr-1" />}
+              {apiKeyStatus?.has_key ? 'Regenerate key' : 'Generate key'}
+            </Button>
+            {apiKeyStatus?.has_key && (
+              <Button size="sm" variant="outline" className="text-red-600" onClick={revokeApiKey} disabled={keyBusy}>
+                Revoke
+              </Button>
+            )}
+          </div>
+
+          <p className="text-xs text-muted-foreground">
+            Regenerating replaces the previous key (anything using the old one stops working). Hosted MCP endpoint:{' '}
+            <code className="text-xs bg-muted px-1 py-0.5 rounded">https://mcp-production-7a10.up.railway.app/mcp</code>
+          </p>
         </CardContent>
       </Card>
 

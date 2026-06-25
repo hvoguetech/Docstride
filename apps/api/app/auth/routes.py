@@ -1,5 +1,8 @@
 """Authentication routes."""
 
+import secrets
+from typing import Optional
+
 from fastapi import APIRouter, Depends, Request, HTTPException, status
 from sqlalchemy.orm import Session
 
@@ -71,3 +74,53 @@ async def logout(
     # In a production app, you might want to blacklist the tokens
     # For now, we'll just return success and let the client handle token removal
     return {"message": "Successfully logged out"}
+
+
+# ── Agent API key (for MCP / agent access) ──────────────────────────────────
+# User-scoped key (not repo-scoped) so it can be managed from Settings. Used by agents
+# as the X-API-Key header (and as GPM_API_KEY for the MCP server). Stored on User.api_key.
+
+
+def _key_hint(key: Optional[str]) -> Optional[str]:
+    """A non-secret display hint for an existing key (never the full value)."""
+    if not key:
+        return None
+    return f"gpc_…{key[-4:]}" if len(key) >= 4 else "gpc_…"
+
+
+@router.get("/api-key")
+@limiter.limit(get_rate_limit_string(authenticated=True))
+async def get_api_key_status(
+    request: Request,
+    current_user = Depends(get_current_user),
+):
+    """Whether the current user has an agent API key, plus a masked hint. Never returns the key."""
+    return {"has_key": bool(current_user.api_key), "hint": _key_hint(current_user.api_key)}
+
+
+@router.post("/api-key")
+@limiter.limit(get_rate_limit_string(authenticated=True))
+async def generate_user_api_key(
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user),
+):
+    """Generate (or rotate) the current user's agent API key. The full key is returned ONCE —
+    the UI must tell the user to copy it now, since only a masked hint is available afterwards."""
+    key = f"gpc_{secrets.token_urlsafe(32)}"
+    current_user.api_key = key
+    db.commit()
+    return {"api_key": key, "hint": _key_hint(key)}
+
+
+@router.delete("/api-key")
+@limiter.limit(get_rate_limit_string(authenticated=True))
+async def revoke_user_api_key(
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user),
+):
+    """Revoke the current user's agent API key (existing agents/MCP using it stop working)."""
+    current_user.api_key = None
+    db.commit()
+    return {"has_key": False, "hint": None}
