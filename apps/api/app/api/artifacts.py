@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from ..core.database import get_db
 from ..core.access import ensure_repo_access
 from ..core.config import settings
-from ..middleware.auth import get_current_user
+from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository, RepositoryVisibility
 from ..models.release import Release
@@ -177,7 +177,7 @@ def _init_upload(repo: Repository, owner: str, repo_name: str, owner_type: str, 
 
 @router.get("/releases/{release_id}/assets", response_model=list[ArtifactResponse])
 async def list_release_assets(owner: str, repo: str, release_id: str,
-                              db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+                              db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key)):
     repository = _get_repo(owner, repo, db, current_user)
     rel = _resolve_release(repository, release_id, db)
     arts = db.query(Artifact).filter(
@@ -188,7 +188,7 @@ async def list_release_assets(owner: str, repo: str, release_id: str,
 
 @router.post("/releases/{release_id}/assets", response_model=ArtifactInitResponse)
 async def init_release_asset(owner: str, repo: str, release_id: str, data: ArtifactInitRequest,
-                             db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+                             db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key)):
     repository = _get_repo(owner, repo, db, current_user)
     rel = _resolve_release(repository, release_id, db)
     return _init_upload(repository, owner, repo, "release", rel.id, data, db, current_user)
@@ -196,7 +196,7 @@ async def init_release_asset(owner: str, repo: str, release_id: str, data: Artif
 
 @router.get("/issues/{number}/assets", response_model=list[ArtifactResponse])
 async def list_issue_assets(owner: str, repo: str, number: int,
-                            db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+                            db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key)):
     repository = _get_repo(owner, repo, db, current_user)
     iss = _resolve_issue(repository, number, db)
     arts = db.query(Artifact).filter(
@@ -207,7 +207,7 @@ async def list_issue_assets(owner: str, repo: str, number: int,
 
 @router.post("/issues/{number}/assets", response_model=ArtifactInitResponse)
 async def init_issue_asset(owner: str, repo: str, number: int, data: ArtifactInitRequest,
-                           db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+                           db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key)):
     repository = _get_repo(owner, repo, db, current_user)
     iss = _resolve_issue(repository, number, db)
     return _init_upload(repository, owner, repo, "issue", iss.id, data, db, current_user)
@@ -217,7 +217,7 @@ async def init_issue_asset(owner: str, repo: str, number: int, data: ArtifactIni
 
 @router.put("/assets/{artifact_id}/upload-local")
 async def upload_local(owner: str, repo: str, artifact_id: str, request: Request,
-                       db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+                       db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key)):
     """Local-driver upload fallback (no S3 presign). Dev only; reads body into memory."""
     repository = _get_repo(owner, repo, db, current_user)
     artifact = _get_artifact(repository, artifact_id, db)
@@ -230,7 +230,7 @@ async def upload_local(owner: str, repo: str, artifact_id: str, request: Request
 
 @router.post("/assets/{artifact_id}/complete", response_model=ArtifactResponse)
 async def complete_asset(owner: str, repo: str, artifact_id: str, data: ArtifactCompleteRequest,
-                         db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+                         db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key)):
     repository = _get_repo(owner, repo, db, current_user)
     artifact = _get_artifact(repository, artifact_id, db)
     fa = db.query(FileAsset).filter(FileAsset.id == artifact.file_asset_id).first()
@@ -268,7 +268,7 @@ async def complete_asset(owner: str, repo: str, artifact_id: str, data: Artifact
 
 @router.patch("/assets/{artifact_id}", response_model=ArtifactResponse)
 async def update_asset(owner: str, repo: str, artifact_id: str, data: ArtifactUpdate,
-                       db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+                       db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key)):
     repository = _get_repo(owner, repo, db, current_user)
     artifact = _get_artifact(repository, artifact_id, db)
     if data.label is not None:
@@ -286,7 +286,7 @@ async def update_asset(owner: str, repo: str, artifact_id: str, data: ArtifactUp
 
 @router.post("/assets/{artifact_id}/share", response_model=ArtifactResponse)
 async def share_asset(owner: str, repo: str, artifact_id: str, data: ArtifactShareRequest,
-                      db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+                      db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key)):
     repository = _get_repo(owner, repo, db, current_user)
     artifact = _get_artifact(repository, artifact_id, db)
     artifact.is_public = data.is_public
@@ -299,7 +299,7 @@ async def share_asset(owner: str, repo: str, artifact_id: str, data: ArtifactSha
 
 @router.delete("/assets/{artifact_id}", status_code=204)
 async def delete_asset(owner: str, repo: str, artifact_id: str,
-                       db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+                       db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key)):
     repository = _get_repo(owner, repo, db, current_user)
     artifact = _get_artifact(repository, artifact_id, db)
     ver = _current_version(artifact.file_asset_id, db)

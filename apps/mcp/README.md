@@ -21,6 +21,8 @@ It is a thin wrapper: each tool calls an existing FastAPI endpoint over `httpx`.
 | `report_blocker` | `POST /agent/report-blocker` | bounce an inadequate spec to needs_rework |
 | `update_section_status` | `PATCH /agent/sections/{id}/status` | set a section's implementation status |
 | `get_section_locks` | `GET /agent/section-locks` | who holds which section lock |
+| `attach_artifact` | `POST .../{issues\|releases}/.../assets` → PUT → `/complete` | upload a file artifact (build/log/binary/archive) to an issue or release; optional public link |
+| `create_document` | `POST /documents` | create/upload a knowledge or spec document (text/markdown) |
 
 ## Setup
 

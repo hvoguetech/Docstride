@@ -20,6 +20,7 @@ Config (env):
 
 from __future__ import annotations
 
+import base64
 import os
 from typing import Any, Optional
 
@@ -177,6 +178,148 @@ def update_section_status(section_id: str, status: str, linked_pr_url: str = "",
     o, r = _repo(owner, repo)
     return _request("PATCH", f"/repos/{o}/{r}/agent/sections/{section_id}/status",
                     json={"status": status, "linked_pr_url": linked_pr_url or None})
+
+
+# ── artifacts & documents: agent uploads ───────────────────────────────────────
+
+_KIND_BY_EXT = {
+    "apk": ("apk", "android"), "aab": ("aab", "android"), "ipa": ("binary", "ios"),
+    "zip": ("archive", ""), "tar": ("archive", ""), "gz": ("archive", ""), "tgz": ("archive", ""),
+    "bin": ("binary", ""), "exe": ("binary", ""), "dmg": ("binary", ""), "app": ("binary", ""),
+}
+
+
+def _put_file(upload_url: str, is_presigned: bool, data: bytes, content_type: str) -> Optional[str]:
+    """PUT raw bytes for an initialized artifact. Returns None on success, else an error string.
+
+    Presigned (S3) uploads go straight to the bucket with no auth; the local-driver fallback
+    PUTs back to our API and must carry the agent's credential.
+    """
+    headers = {"Content-Type": content_type or "application/octet-stream"}
+    url = upload_url
+    if not is_presigned:
+        url = f"{API_URL}/api/v1{upload_url}"
+        if API_KEY:
+            if API_KEY.startswith("gpc_"):
+                headers["X-API-Key"] = API_KEY
+            else:
+                headers["Authorization"] = f"Bearer {API_KEY}"
+    try:
+        with httpx.Client(timeout=120.0) as client:
+            resp = client.put(url, content=data, headers=headers)
+        if resp.status_code >= 400:
+            return f"upload PUT failed (HTTP {resp.status_code}): {resp.text[:200]}"
+    except httpx.HTTPError as e:
+        return f"upload PUT error: {e}"
+    return None
+
+
+def _text_to_doc(text: str) -> dict:
+    """Minimal TipTap/ProseMirror content_json from plain text (one paragraph per line)."""
+    lines = text.split("\n") if text else []
+    content = [
+        {"type": "paragraph", "content": ([{"type": "text", "text": ln}] if ln else [])}
+        for ln in lines
+    ]
+    return {"type": "doc", "content": content or [{"type": "paragraph"}]}
+
+
+def _text_to_html(text: str) -> str:
+    import html as _html
+    if not text:
+        return "<p></p>"
+    return "".join(f"<p>{_html.escape(ln)}</p>" for ln in text.split("\n"))
+
+
+@mcp.tool()
+def attach_artifact(
+    filename: str,
+    content_text: str = "",
+    content_base64: str = "",
+    content_type: str = "",
+    kind: str = "",
+    platform: str = "",
+    make_public: bool = False,
+    issue_number: int = 0,
+    release_id: str = "",
+    owner: str = "",
+    repo: str = "",
+) -> Any:
+    """Attach a file artifact (build, log, report, archive, binary) to an issue OR a release.
+
+    Provide the bytes as content_text (UTF-8 text/logs) OR content_base64 (binary, e.g. an APK).
+    Pass EITHER issue_number OR release_id. kind (apk/aab/binary/archive/other) and platform
+    (android/ios) are auto-derived from the filename extension when omitted. make_public=True
+    also mints a public /d/<token> download link. Best for small/medium files — base64 travels
+    inside the MCP message, so very large builds should use a direct presigned upload instead.
+    Returns the finalized artifact (id, name, download_url, ...).
+    """
+    o, r = _repo(owner, repo)
+    if not issue_number and not release_id:
+        raise ValueError("pass either issue_number or release_id")
+    if content_base64:
+        try:
+            data = base64.b64decode(content_base64)
+        except Exception as e:  # noqa: BLE001
+            return {"error": True, "detail": f"invalid content_base64: {e}"}
+    else:
+        data = content_text.encode("utf-8")
+
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if not kind:
+        kind, derived_platform = _KIND_BY_EXT.get(ext, ("other", ""))
+        platform = platform or derived_platform
+
+    init_path = (
+        f"/repos/{o}/{r}/releases/{release_id}/assets" if release_id
+        else f"/repos/{o}/{r}/issues/{issue_number}/assets"
+    )
+    init = _request("POST", init_path, json={
+        "name": filename,
+        "content_type": content_type or "application/octet-stream",
+        "size_bytes": len(data),
+        "kind": kind,
+        "platform": platform or None,
+        "label": filename,
+    })
+    if isinstance(init, dict) and init.get("error"):
+        return init
+
+    err = _put_file(init["upload_url"], init["is_presigned"], data, content_type or "application/octet-stream")
+    if err:
+        return {"error": True, "detail": err}
+
+    artifact_id = init["artifact_id"]
+    result = _request("POST", f"/repos/{o}/{r}/assets/{artifact_id}/complete", json={})
+    if make_public and not (isinstance(result, dict) and result.get("error")):
+        result = _request("POST", f"/repos/{o}/{r}/assets/{artifact_id}/share", json={"is_public": True})
+    return result
+
+
+@mcp.tool()
+def create_document(
+    title: str,
+    content: str = "",
+    scope: str = "repo",
+    context_type: str = "durable_knowledge",
+    owner: str = "",
+    repo: str = "",
+) -> Any:
+    """Create/upload a knowledge or spec document (design note, decision record, report, etc.).
+
+    content is plain text/markdown (stored as the document body). scope="repo" (default) or
+    "workspace" to share it across the workspace. context_type: durable_knowledge | decision |
+    working_state | transcript. Returns the created document.
+    """
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/documents", json={
+        "title": title,
+        "content_json": _text_to_doc(content),
+        "content_html": _text_to_html(content),
+        "content_text": content,
+        "context_type": context_type,
+        "scope": scope,
+    })
 
 
 def main() -> None:

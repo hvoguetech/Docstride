@@ -7,7 +7,7 @@ from sqlalchemy import func
 
 from ..core.database import get_db
 from ..core.access import ensure_repo_access
-from ..middleware.auth import get_current_user
+from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository
 from ..models.document import Document, DocumentRevision, DocumentLockLog, Folder, DocumentReview, DocumentComment, SpecSection, AcceptanceCriterion, ACStatus, ContextType, ContextStatus, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, DocumentVerification
@@ -159,7 +159,10 @@ async def create_document(
     repo: str,
     doc_data: DocumentCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    # Agents (gpc_ API key) may create/upload docs — this is execution work, allowed by the
+    # accountability model. Human-only doc actions (approve/supersede/deprecate/verify) keep
+    # get_current_user + their internal _require_human checks.
+    current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Create a new document together with its first revision."""
     repository = get_repository_or_404(owner, repo, db, current_user)
