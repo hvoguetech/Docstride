@@ -65,99 +65,6 @@ interface Milestone {
   updatedAt: string;
 }
 
-const mockReleases: Release[] = [
-  { id: 'rel-1', name: 'v2.0.0 - Major Overhaul', state: 'in_progress' },
-  { id: 'rel-2', name: 'v2.1.0 - API Enhancements', state: 'planned' },
-  { id: 'rel-3', name: 'v1.5.0 - Search & Discovery', state: 'released' },
-];
-
-const initialMilestones: Milestone[] = [
-  {
-    id: '1',
-    title: 'Sprint 1 — Auth Foundation',
-    description: 'User registration, login, JWT tokens, and session management.',
-    state: 'closed',
-    dueDate: '2024-01-31',
-    openIssues: 0,
-    closedIssues: 8,
-    releaseId: 'rel-1',
-    createdAt: '2024-01-01',
-    updatedAt: '2024-01-31',
-  },
-  {
-    id: '2',
-    title: 'Sprint 2 — OAuth & Security',
-    description: 'OAuth2 integration (Google, GitHub), 2FA, and security hardening.',
-    state: 'open',
-    dueDate: '2024-02-14',
-    openIssues: 3,
-    closedIssues: 5,
-    releaseId: 'rel-1',
-    createdAt: '2024-01-15',
-    updatedAt: '2024-02-10',
-  },
-  {
-    id: '3',
-    title: 'Sprint 3 — UI Overhaul',
-    description: 'Dark mode, responsive design, keyboard shortcuts, and accessibility improvements.',
-    state: 'open',
-    dueDate: '2024-02-28',
-    openIssues: 6,
-    closedIssues: 2,
-    releaseId: 'rel-1',
-    createdAt: '2024-02-01',
-    updatedAt: '2024-02-12',
-  },
-  {
-    id: '4',
-    title: 'Sprint 4 — Performance',
-    description: 'Bundle optimization, lazy loading, API caching, and mobile performance.',
-    state: 'open',
-    dueDate: '2024-03-15',
-    openIssues: 4,
-    closedIssues: 1,
-    releaseId: 'rel-1',
-    createdAt: '2024-02-15',
-    updatedAt: '2024-02-20',
-  },
-  {
-    id: '5',
-    title: 'API v2 Planning',
-    description: 'GraphQL schema design, rate limiting strategy, and webhook architecture.',
-    state: 'open',
-    dueDate: '2024-04-30',
-    openIssues: 8,
-    closedIssues: 2,
-    releaseId: 'rel-2',
-    createdAt: '2024-02-15',
-    updatedAt: '2024-02-18',
-  },
-  {
-    id: '6',
-    title: 'Search Infrastructure',
-    description: 'Full-text search with PostgreSQL tsvector, indexing, and result ranking.',
-    state: 'closed',
-    dueDate: '2024-01-20',
-    openIssues: 0,
-    closedIssues: 10,
-    releaseId: 'rel-3',
-    createdAt: '2023-12-01',
-    updatedAt: '2024-01-20',
-  },
-  {
-    id: '7',
-    title: 'Documentation Sprint',
-    description: 'Comprehensive documentation for all features, API reference, and user guides.',
-    state: 'open',
-    dueDate: null,
-    openIssues: 3,
-    closedIssues: 1,
-    releaseId: null,
-    createdAt: '2024-01-15',
-    updatedAt: '2024-01-19',
-  },
-];
-
 function relativeTime(dateStr: string): string {
   const date = new Date(dateStr);
   const now = new Date();
@@ -191,7 +98,7 @@ export default function MilestonesPage() {
   const owner = params.owner as string;
   const repo = params.repo as string;
 
-  const [milestones, setMilestones] = useState<Milestone[]>(initialMilestones);
+  const [milestones, setMilestones] = useState<Milestone[]>([]);
 
   // Fetch milestones from API
   useEffect(() => {

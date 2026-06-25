@@ -31,144 +31,6 @@ import Link from 'next/link';
 
 type ViewMode = 'Quarter Day' | 'Half Day' | 'Day' | 'Week' | 'Month' | 'Year';
 
-// Mock data — matches the issues/project data from other pages
-const mockTasks: GanttTask[] = [
-  {
-    id: 'task-1',
-    name: 'Implement user registration flow',
-    start: new Date(2024, 0, 5),
-    end: new Date(2024, 0, 12),
-    progress: 100,
-    priority: 'high',
-    assignee: 'alice',
-    state: 'closed',
-    type: 'task',
-  },
-  {
-    id: 'task-2',
-    name: 'Fix login redirect bug',
-    start: new Date(2024, 0, 8),
-    end: new Date(2024, 0, 10),
-    progress: 100,
-    dependencies: ['task-1'],
-    priority: 'critical',
-    assignee: 'bob',
-    state: 'closed',
-    type: 'task',
-  },
-  {
-    id: 'task-3',
-    name: 'Add OAuth2 Google Sign-In',
-    start: new Date(2024, 0, 13),
-    end: new Date(2024, 1, 2),
-    progress: 35,
-    dependencies: ['task-1'],
-    priority: 'high',
-    assignee: 'charlie',
-    state: 'open',
-    type: 'task',
-  },
-  {
-    id: 'task-4',
-    name: 'Implement dark mode',
-    start: new Date(2024, 0, 15),
-    end: new Date(2024, 1, 5),
-    progress: 20,
-    priority: 'normal',
-    assignee: 'bob',
-    state: 'open',
-    type: 'task',
-  },
-  {
-    id: 'task-5',
-    name: 'Improve mobile performance',
-    start: new Date(2024, 0, 18),
-    end: new Date(2024, 1, 10),
-    progress: 45,
-    priority: 'high',
-    assignee: 'alice',
-    state: 'open',
-    type: 'task',
-  },
-  {
-    id: 'task-6',
-    name: 'Write API documentation',
-    start: new Date(2024, 1, 1),
-    end: new Date(2024, 1, 20),
-    progress: 10,
-    priority: 'normal',
-    assignee: 'alice',
-    state: 'open',
-    type: 'task',
-  },
-  {
-    id: 'task-7',
-    name: 'Two-factor authentication',
-    start: new Date(2024, 1, 5),
-    end: new Date(2024, 2, 1),
-    progress: 0,
-    dependencies: ['task-3'],
-    priority: 'normal',
-    state: 'open',
-    type: 'task',
-  },
-  {
-    id: 'task-8',
-    name: 'Keyboard shortcuts',
-    start: new Date(2024, 1, 10),
-    end: new Date(2024, 1, 25),
-    progress: 0,
-    priority: 'low',
-    state: 'open',
-    type: 'task',
-  },
-  {
-    id: 'task-9',
-    name: 'Fix memory leak in file upload',
-    start: new Date(2024, 0, 20),
-    end: new Date(2024, 0, 28),
-    progress: 60,
-    priority: 'critical',
-    assignee: 'charlie',
-    state: 'open',
-    type: 'task',
-  },
-  {
-    id: 'task-10',
-    name: 'Set up CI/CD pipeline',
-    start: new Date(2024, 0, 22),
-    end: new Date(2024, 1, 8),
-    progress: 40,
-    dependencies: ['task-1'],
-    priority: 'normal',
-    assignee: 'alice',
-    state: 'open',
-    type: 'task',
-  },
-  {
-    id: 'task-11',
-    name: 'Responsive design overhaul',
-    start: new Date(2024, 1, 12),
-    end: new Date(2024, 2, 5),
-    progress: 0,
-    dependencies: ['task-4'],
-    priority: 'normal',
-    assignee: 'bob',
-    state: 'open',
-    type: 'task',
-  },
-  {
-    id: 'task-12',
-    name: 'Database migration optimization',
-    start: new Date(2024, 1, 15),
-    end: new Date(2024, 1, 22),
-    progress: 0,
-    priority: 'high',
-    state: 'open',
-    type: 'task',
-  },
-];
-
 const viewModeOptions: { label: string; value: ViewMode }[] = [
   { label: 'Day', value: 'Day' },
   { label: 'Week', value: 'Week' },
@@ -195,32 +57,37 @@ export default function GanttViewPage() {
   const [filter, setFilter] = useState('all');
   const [selectedTask, setSelectedTask] = useState<GanttTask | null>(null);
 
+  // Real-or-empty: there is no backend gantt-tasks endpoint yet, so the timeline
+  // is empty rather than fabricated. Populated from a project's scheduled work
+  // once that data source exists.
+  const tasks: GanttTask[] = [];
+
   const filteredTasks = useMemo(() => {
     switch (filter) {
       case 'open':
-        return mockTasks.filter((t) => t.state === 'open');
+        return tasks.filter((t) => t.state === 'open');
       case 'closed':
-        return mockTasks.filter((t) => t.state === 'closed');
+        return tasks.filter((t) => t.state === 'closed');
       case 'critical':
-        return mockTasks.filter((t) => t.priority === 'critical');
+        return tasks.filter((t) => t.priority === 'critical');
       case 'high':
-        return mockTasks.filter((t) => t.priority === 'high' || t.priority === 'critical');
+        return tasks.filter((t) => t.priority === 'high' || t.priority === 'critical');
       case 'assigned':
-        return mockTasks.filter((t) => t.assignee);
+        return tasks.filter((t) => t.assignee);
       case 'unassigned':
-        return mockTasks.filter((t) => !t.assignee);
+        return tasks.filter((t) => !t.assignee);
       default:
-        return mockTasks;
+        return tasks;
     }
   }, [filter]);
 
   // Stats
-  const totalTasks = mockTasks.length;
-  const completedTasks = mockTasks.filter((t) => t.state === 'closed').length;
-  const overallProgress = Math.round(
-    mockTasks.reduce((sum, t) => sum + t.progress, 0) / totalTasks
-  );
-  const criticalCount = mockTasks.filter(
+  const totalTasks = tasks.length;
+  const completedTasks = tasks.filter((t) => t.state === 'closed').length;
+  const overallProgress = totalTasks > 0
+    ? Math.round(tasks.reduce((sum, t) => sum + t.progress, 0) / totalTasks)
+    : 0;
+  const criticalCount = tasks.filter(
     (t) => t.priority === 'critical' && t.state === 'open'
   ).length;
 
@@ -297,7 +164,7 @@ export default function GanttViewPage() {
               <span className="text-sm text-muted-foreground">Assignees</span>
             </div>
             <p className="text-xl font-bold mt-1">
-              {new Set(mockTasks.filter((t) => t.assignee).map((t) => t.assignee)).size}
+              {new Set(tasks.filter((t) => t.assignee).map((t) => t.assignee)).size}
             </p>
           </Card>
         </div>
@@ -374,18 +241,28 @@ export default function GanttViewPage() {
           </div>
         </div>
 
-        {/* Gantt Chart */}
-        <GanttChart
-          tasks={filteredTasks}
-          viewMode={viewMode}
-          onTaskClick={(task) => setSelectedTask(task)}
-          onDateChange={(task, start, end) => {
-            console.log('Date changed:', task.name, start, end);
-          }}
-          onProgressChange={(task, progress) => {
-            console.log('Progress changed:', task.name, progress);
-          }}
-        />
+        {/* Gantt Chart (real-or-empty) */}
+        {filteredTasks.length > 0 ? (
+          <GanttChart
+            tasks={filteredTasks}
+            viewMode={viewMode}
+            onTaskClick={(task) => setSelectedTask(task)}
+            onDateChange={(task, start, end) => {
+              console.log('Date changed:', task.name, start, end);
+            }}
+            onProgressChange={(task, progress) => {
+              console.log('Progress changed:', task.name, progress);
+            }}
+          />
+        ) : (
+          <div className="border rounded-lg py-16 text-center">
+            <BarChart3 className="h-10 w-10 text-muted-foreground mx-auto mb-3" />
+            <h3 className="text-lg font-semibold mb-1">No timeline data yet</h3>
+            <p className="text-muted-foreground text-sm">
+              Gantt is populated from a project&apos;s scheduled work.
+            </p>
+          </div>
+        )}
 
         {/* Selected task details */}
         {selectedTask && (

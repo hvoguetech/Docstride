@@ -3,7 +3,7 @@ import { formatDate, formatDateTime } from '@/lib/format-date';
 
 import { useState, useMemo, useEffect } from 'react';
 import { useParams } from 'next/navigation';
-import { apiFetch } from '@/lib/use-api';
+import { apiFetch, useApi } from '@/lib/use-api';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -39,32 +39,6 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 
-// ---------- Mock Data ----------
-
-const allLabels = [
-  { name: 'bug', color: '#EF4444', description: 'Something is broken' },
-  { name: 'enhancement', color: '#84CC16', description: 'New feature or request' },
-  { name: 'documentation', color: '#8B5CF6', description: 'Improvements or additions to documentation' },
-  { name: 'ui', color: '#3B82F6', description: 'User interface related' },
-  { name: 'priority:high', color: '#DC2626', description: 'High priority issue' },
-  { name: 'priority:critical', color: '#991B1B', description: 'Critical priority issue' },
-  { name: 'help wanted', color: '#0EA5E9', description: 'Extra attention is needed' },
-  { name: 'good first issue', color: '#10B981', description: 'Good for newcomers' },
-];
-
-const allAssignees = [
-  { username: 'alice', avatarUrl: null },
-  { username: 'bob', avatarUrl: null },
-  { username: 'charlie', avatarUrl: null },
-  { username: 'diana', avatarUrl: null },
-];
-
-const allMilestones = [
-  { title: 'v1.2.1', dueOn: '2024-02-01' },
-  { title: 'v2.0.0', dueOn: '2024-03-15' },
-  { title: 'Future', dueOn: null },
-];
-
 type Priority = 'critical' | 'high' | 'normal' | 'low';
 
 interface Issue {
@@ -82,188 +56,6 @@ interface Issue {
   createdAt: string;
   updatedAt: string;
 }
-
-const mockIssues: Issue[] = [
-  {
-    id: '1',
-    number: 42,
-    title: 'Add dark mode support across all components',
-    body: 'Users have requested the ability to switch between light and dark themes...',
-    state: 'open',
-    priority: 'high',
-    author: { username: 'alice', avatarUrl: null },
-    assignees: [
-      { username: 'bob', avatarUrl: null },
-      { username: 'diana', avatarUrl: null },
-    ],
-    labels: [
-      { name: 'enhancement', color: '#84CC16' },
-      { name: 'ui', color: '#3B82F6' },
-    ],
-    milestone: { title: 'v2.0.0', dueOn: '2024-03-15' },
-    comments: 8,
-    createdAt: '2024-01-20T10:00:00Z',
-    updatedAt: '2024-01-25T14:30:00Z',
-  },
-  {
-    id: '2',
-    number: 41,
-    title: 'Fix memory leak in file upload component',
-    body: 'There appears to be a memory leak when uploading large files...',
-    state: 'open',
-    priority: 'critical',
-    author: { username: 'charlie', avatarUrl: null },
-    assignees: [],
-    labels: [
-      { name: 'bug', color: '#EF4444' },
-      { name: 'priority:critical', color: '#991B1B' },
-    ],
-    milestone: { title: 'v1.2.1', dueOn: '2024-02-01' },
-    comments: 12,
-    createdAt: '2024-01-19T15:20:00Z',
-    updatedAt: '2024-01-26T09:15:00Z',
-  },
-  {
-    id: '3',
-    number: 40,
-    title: 'Implement real-time notifications via WebSocket',
-    body: 'We need real-time notification support...',
-    state: 'open',
-    priority: 'normal',
-    author: { username: 'bob', avatarUrl: null },
-    assignees: [{ username: 'alice', avatarUrl: null }],
-    labels: [
-      { name: 'enhancement', color: '#84CC16' },
-    ],
-    milestone: { title: 'v2.0.0', dueOn: '2024-03-15' },
-    comments: 5,
-    createdAt: '2024-01-18T09:00:00Z',
-    updatedAt: '2024-01-22T11:00:00Z',
-  },
-  {
-    id: '4',
-    number: 39,
-    title: 'Add keyboard shortcuts for common actions',
-    body: 'Keyboard shortcuts would improve power user experience...',
-    state: 'open',
-    priority: 'low',
-    author: { username: 'diana', avatarUrl: null },
-    assignees: [],
-    labels: [
-      { name: 'enhancement', color: '#84CC16' },
-      { name: 'good first issue', color: '#10B981' },
-    ],
-    milestone: null,
-    comments: 2,
-    createdAt: '2024-01-17T14:00:00Z',
-    updatedAt: '2024-01-18T10:00:00Z',
-  },
-  {
-    id: '5',
-    number: 38,
-    title: 'Update API documentation for v1.2 endpoints',
-    body: 'Documentation is out of date for several endpoints...',
-    state: 'open',
-    priority: 'normal',
-    author: { username: 'alice', avatarUrl: null },
-    assignees: [{ username: 'charlie', avatarUrl: null }],
-    labels: [
-      { name: 'documentation', color: '#8B5CF6' },
-      { name: 'help wanted', color: '#0EA5E9' },
-    ],
-    milestone: { title: 'v1.2.1', dueOn: '2024-02-01' },
-    comments: 1,
-    createdAt: '2024-01-16T11:00:00Z',
-    updatedAt: '2024-01-20T16:00:00Z',
-  },
-  {
-    id: '6',
-    number: 37,
-    title: 'Fix responsive layout on mobile devices',
-    body: 'Several pages do not render correctly on mobile...',
-    state: 'open',
-    priority: 'high',
-    author: { username: 'bob', avatarUrl: null },
-    assignees: [{ username: 'diana', avatarUrl: null }],
-    labels: [
-      { name: 'bug', color: '#EF4444' },
-      { name: 'ui', color: '#3B82F6' },
-      { name: 'priority:high', color: '#DC2626' },
-    ],
-    milestone: { title: 'v1.2.1', dueOn: '2024-02-01' },
-    comments: 4,
-    createdAt: '2024-01-15T08:30:00Z',
-    updatedAt: '2024-01-24T13:45:00Z',
-  },
-  {
-    id: '7',
-    number: 36,
-    title: 'Add API rate limiting middleware',
-    body: 'Need to implement rate limiting to prevent abuse...',
-    state: 'closed',
-    priority: 'high',
-    author: { username: 'charlie', avatarUrl: null },
-    assignees: [{ username: 'charlie', avatarUrl: null }],
-    labels: [
-      { name: 'enhancement', color: '#84CC16' },
-    ],
-    milestone: { title: 'v1.2.1', dueOn: '2024-02-01' },
-    comments: 6,
-    createdAt: '2024-01-10T10:00:00Z',
-    updatedAt: '2024-01-20T17:00:00Z',
-  },
-  {
-    id: '8',
-    number: 35,
-    title: 'Improve error handling in authentication flow',
-    body: 'Current error messages are not user-friendly...',
-    state: 'closed',
-    priority: 'normal',
-    author: { username: 'alice', avatarUrl: null },
-    assignees: [{ username: 'bob', avatarUrl: null }],
-    labels: [
-      { name: 'bug', color: '#EF4444' },
-    ],
-    milestone: { title: 'v1.2.1', dueOn: '2024-02-01' },
-    comments: 3,
-    createdAt: '2024-01-08T12:00:00Z',
-    updatedAt: '2024-01-18T09:00:00Z',
-  },
-  {
-    id: '9',
-    number: 34,
-    title: 'Add comprehensive API documentation',
-    body: 'We need full OpenAPI spec documentation...',
-    state: 'closed',
-    priority: 'normal',
-    author: { username: 'alice', avatarUrl: null },
-    assignees: [{ username: 'alice', avatarUrl: null }],
-    labels: [
-      { name: 'documentation', color: '#8B5CF6' },
-    ],
-    milestone: { title: 'v1.2.1', dueOn: '2024-02-01' },
-    comments: 2,
-    createdAt: '2024-01-05T11:00:00Z',
-    updatedAt: '2024-01-15T16:45:00Z',
-  },
-  {
-    id: '10',
-    number: 33,
-    title: 'Setup CI/CD pipeline with GitHub Actions',
-    body: 'Automate testing and deployment...',
-    state: 'closed',
-    priority: 'high',
-    author: { username: 'bob', avatarUrl: null },
-    assignees: [{ username: 'bob', avatarUrl: null }],
-    labels: [
-      { name: 'enhancement', color: '#84CC16' },
-    ],
-    milestone: null,
-    comments: 9,
-    createdAt: '2024-01-02T09:00:00Z',
-    updatedAt: '2024-01-12T14:00:00Z',
-  },
-];
 
 // ---------- Helpers ----------
 
@@ -327,7 +119,9 @@ export default function IssuesPage() {
   const [page, setPage] = useState(1);
   const [apiIssues, setApiIssues] = useState<Issue[] | null>(null);
 
-  // Fetch real data from API, fallback to mock data
+  // Fetch real issues from the API. A failed fetch leaves apiIssues null so the
+  // loading skeleton stays until the request settles; empty data is a real
+  // "no issues" state handled by the list below.
   useEffect(() => {
     apiFetch<{ issues: any[]; total: number }>(`/repos/${owner}/${repo}/issues?limit=100`)
       .then((data) => {
@@ -351,12 +145,29 @@ export default function IssuesPage() {
         setApiIssues(mapped);
       })
       .catch(() => {
-        // Fallback to mock data silently
+        // Treat a failed fetch as "no issues" rather than fabricating data.
+        setApiIssues([]);
       });
   }, [owner, repo]);
 
+  // Real filter-option data (these endpoints return bare arrays).
+  const { data: realLabels } = useApi<any[]>(`/repos/${owner}/${repo}/issues/labels`);
+  const { data: realMilestones } = useApi<any[]>(`/repos/${owner}/${repo}/issues/milestones`);
+  const allLabels = (realLabels ?? []).map((l: any) => ({ name: l.name, color: l.color, description: l.description || '' }));
+  const allMilestones = (realMilestones ?? []).map((m: any) => ({ title: m.title, dueOn: m.due_date || null }));
+
   const isLoading = apiIssues === null;  // fetch still in flight
   const issues = apiIssues ?? [];  // real data only; empty state handles none
+
+  // Assignees are derived from the issues we already loaded (deduped by username).
+  const allAssignees = Array.from(
+    new Map(
+      (issues ?? [])
+        .flatMap((i: any) => i.assignees || [])
+        .filter((a: any) => a && a.username)
+        .map((a: any) => [a.username, { username: a.username, avatarUrl: a.avatarUrl ?? null }])
+    ).values()
+  );
 
   const openCount = issues.filter((i) => i.state === 'open').length;
   const closedCount = issues.filter((i) => i.state === 'closed').length;

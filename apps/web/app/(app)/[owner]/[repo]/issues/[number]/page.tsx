@@ -205,58 +205,19 @@ function PriorityBadge({ priority }: { priority: Priority }) {
   );
 }
 
-// ---------- Mock Data ----------
+// ---------- Issue shape ----------
 
-function getMockIssue(issueNumber: number) {
-  return {
-    id: '1',
-    number: issueNumber,
-    title: 'Add dark mode support across all components',
-    body: `Users have requested the ability to switch between light and dark themes throughout the application.
-
-## Requirements
-
-- [ ] Add theme toggle in header
-- [ ] Persist theme preference in localStorage
-- [x] Update all components to support dark mode
-- [ ] Add dark mode variants for all colors
-
-## Additional Context
-
-This should integrate with the existing design system and not break any existing functionality.
-
-Screenshots and mockups would be helpful to ensure consistency across the application.
-
-## Acceptance Criteria
-
-1. Users can toggle between light and dark mode
-2. Theme preference persists across sessions
-3. All components render correctly in both themes
-4. No flash of unstyled content on page load`,
-    state: 'open' as IssueState,
-    priority: 'high' as Priority,
-    author: { id: undefined as string | undefined, username: 'alice', avatarUrl: null as string | null },
-    assignees: [] as UserData[],
-    labels: [] as LabelData[],
-    milestone: {
-      title: 'v2.0.0',
-      description: 'Major release with new features',
-      dueOn: '2024-03-15',
-      state: 'open' as const,
-      progress: 65,
-    },
-    release: {
-      title: 'v2.0.0-beta.1',
-      tagName: 'v2.0.0-beta.1',
-    },
-    groups: [
-      { name: 'Frontend', path: 'frontend' },
-      { name: 'UI / Design System', path: 'frontend/design-system' },
-    ],
-    createdAt: '2024-01-20T10:00:00Z',
-    updatedAt: '2024-01-25T14:30:00Z',
-    closedAt: null,
-  };
+interface IssueData {
+  id: string;
+  number: number;
+  title: string;
+  body: string;
+  state: IssueState;
+  priority: Priority;
+  author: { id?: string; username: string; avatarUrl: string | null };
+  assignees: UserData[];
+  labels: LabelData[];
+  createdAt: string;
 }
 
 // ---------- Component ----------
@@ -267,11 +228,11 @@ export default function IssuePage() {
   const repo = params.repo;
   const number = params.number;
   const issueNumber = parseInt(number);
-  const mockIssue = getMockIssue(issueNumber);
-  const [apiIssue, setApiIssue] = useState<typeof mockIssue | null>(null);
+  const [apiIssue, setApiIssue] = useState<IssueData | null>(null);
   const [issueId, setIssueId] = useState<string | null>(null);
   const [notFound, setNotFound] = useState(false);
-  const issue = apiIssue || mockIssue;
+  // Real data only — never a fabricated fallback. Null while loading / not found.
+  const issue = apiIssue;
 
   // Milestone assignment (real, wired to the API)
   const [milestones, setMilestones] = useState<{ id: string; title: string; due_date?: string | null }[]>([]);
@@ -296,15 +257,17 @@ export default function IssuePage() {
     apiFetch<any>(`/repos/${owner}/${repo}/issues/${issueNumber}`)
       .then((data) => {
         setApiIssue({
-          ...mockIssue,
+          id: data.id,
+          number: data.number,
           title: data.title,
           body: data.body || '',
           state: data.state as IssueState,
           priority: data.priority as Priority,
           labels: (data.labels || []).map((l: any) => ({ id: l.id, name: l.name, color: l.color, description: l.description || '' })),
           assignees: (data.assignees || []).map((a: any) => ({ id: a.id, username: a.username, avatarUrl: a.avatar_url })),
-          number: data.number,
-          author: mockIssue.author,
+          author: data.author
+            ? { id: data.author.id, username: data.author.username, avatarUrl: data.author.avatar_url ?? null }
+            : { username: 'unknown', avatarUrl: null },
           createdAt: data.created_at,
         });
         setMilestoneId(data.milestone_id || null);
@@ -357,10 +320,10 @@ export default function IssuePage() {
     };
   }, [owner, repo, issueNumber]);
 
-  // Editable state
-  const [issueState, setIssueState] = useState<IssueState>(issue.state);
-  const [title, setTitle] = useState(issue.title);
-  const [body, setBody] = useState(issue.body);
+  // Editable state — seeded empty and synced from apiIssue once it loads.
+  const [issueState, setIssueState] = useState<IssueState>('open');
+  const [title, setTitle] = useState('');
+  const [body, setBody] = useState('');
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [isEditingBody, setIsEditingBody] = useState(false);
   const [editTitle, setEditTitle] = useState(title);
@@ -378,9 +341,9 @@ export default function IssuePage() {
   const [uploading, setUploading] = useState(false);
   const [uploadedFiles, setUploadedFiles] = useState<{ name: string; id: string }[]>([]);
   const [showPreview, setShowPreview] = useState(false);
-  const [labels, setLabels] = useState<LabelData[]>(issue.labels);
-  const [assignees, setAssignees] = useState<UserData[]>(issue.assignees);
-  const [priority, setPriority] = useState<Priority>(issue.priority);
+  const [labels, setLabels] = useState<LabelData[]>([]);
+  const [assignees, setAssignees] = useState<UserData[]>([]);
+  const [priority, setPriority] = useState<Priority>('normal');
 
   // Gate blocker state
   const [showBlockerDialog, setShowBlockerDialog] = useState(false);
@@ -804,6 +767,21 @@ export default function IssuePage() {
     );
   }
 
+  // Still fetching the real issue — show a loading state, never fabricated data.
+  if (!issue) {
+    return (
+      <div className="space-y-6">
+        <div className="container mx-auto px-4 py-4">
+          <Breadcrumb items={breadcrumbs} />
+        </div>
+        <div className="flex flex-col items-center justify-center py-24 text-center">
+          <Loader2 className="h-6 w-6 animate-spin text-muted-foreground mb-3" />
+          <p className="text-sm text-muted-foreground">Loading issue #{number}…</p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       <div className="container mx-auto px-4 py-4">
@@ -871,8 +849,8 @@ export default function IssuePage() {
               {issueState === 'open' ? 'Open' : 'Closed'}
             </span>
             <span className="text-sm text-muted-foreground">
-              <strong>{mockIssue.author.username}</strong> opened this issue{' '}
-              {relativeTime(mockIssue.createdAt)}
+              <strong>{issue.author.username}</strong> opened this issue{' '}
+              {relativeTime(issue.createdAt)}
             </span>
             <span className="text-sm text-muted-foreground">
               - {commentCount} comment{commentCount !== 1 ? 's' : ''}
@@ -904,13 +882,13 @@ export default function IssuePage() {
                     <div className="flex items-center gap-3">
                       <Avatar className="h-8 w-8">
                         <AvatarFallback className="text-sm">
-                          {mockIssue.author.username.charAt(0).toUpperCase()}
+                          {issue.author.username.charAt(0).toUpperCase()}
                         </AvatarFallback>
                       </Avatar>
                       <div className="flex items-center gap-2 text-sm">
-                        <span className="font-semibold">{mockIssue.author.username}</span>
+                        <span className="font-semibold">{issue.author.username}</span>
                         <span className="text-muted-foreground">
-                          commented {relativeTime(mockIssue.createdAt)}
+                          commented {relativeTime(issue.createdAt)}
                         </span>
                       </div>
                     </div>
