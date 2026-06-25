@@ -48,7 +48,7 @@ export function RegisterForm() {
             required
             className="mt-1"
             placeholder="Choose a username"
-            pattern="^[a-zA-Z0-9_-]+$"
+            pattern={"^[a-zA-Z0-9_\\-]+$"}
             title="Username can only contain letters, numbers, underscores, and hyphens"
           />
         </div>

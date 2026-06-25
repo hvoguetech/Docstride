@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { doltQuery } from '@/lib/dolt';
+import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -15,6 +16,7 @@ import {
   Clock,
   Settings,
   ArrowRight,
+  FolderPlus,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -25,16 +27,48 @@ interface DashboardData {
   releases: any[];
 }
 
+interface ReposResponse {
+  repositories: { name: string; owner?: { username: string } | null }[];
+  total: number;
+}
+
 export default function DashboardPage() {
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
+  // The dashboard is scoped to the signed-in user's first repository (resolved at
+  // runtime) — never a hardcoded alice/demo-project. null repo = user has no repos.
+  const [repoRef, setRepoRef] = useState<{ owner: string; repo: string } | null>(null);
+  const [noRepos, setNoRepos] = useState(false);
 
   useEffect(() => {
-    doltQuery<DashboardData>('alice', 'demo-project', '/dashboard')
-      .then(setData)
-      .catch(() => {})
-      .finally(() => setLoading(false));
+    let cancelled = false;
+    (async () => {
+      try {
+        const reposRes = await apiFetch<ReposResponse>('/repos');
+        const repos = reposRes.repositories || [];
+        const first = repos.find((r) => r.owner?.username);
+        if (!first) {
+          if (!cancelled) { setNoRepos(true); setLoading(false); }
+          return;
+        }
+        const owner = first.owner!.username;
+        if (!cancelled) setRepoRef({ owner, repo: first.name });
+        const dash = await doltQuery<DashboardData>(owner, first.name, '/dashboard');
+        if (!cancelled) setData(dash);
+      } catch {
+        // Repo has no Tasks/Dolt data yet, or the call failed — fall through to the
+        // "could not load" state below (the repo links still work).
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
   }, []);
+
+  const base = repoRef ? `/${repoRef.owner}/${repoRef.repo}` : '';
+  const specs = Array.isArray(data?.specs) ? data!.specs : [];
+  const releases = Array.isArray(data?.releases) ? data!.releases : [];
+  const activity = Array.isArray(data?.recent_activity) ? data!.recent_activity : [];
 
   return (
     <div className="container mx-auto px-4 py-8 space-y-8">
@@ -57,43 +91,54 @@ export default function DashboardPage() {
             ))}
           </div>
         </>
+      ) : noRepos ? (
+        <div className="text-center py-16">
+          <FolderPlus className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
+          <h3 className="text-lg font-semibold">No repositories yet</h3>
+          <p className="text-muted-foreground mt-1 max-w-sm mx-auto">
+            Create your first repository to start tracking specs, releases, and agent work.
+          </p>
+          <Button className="mt-4" asChild>
+            <Link href="/repositories/new">Create a repository</Link>
+          </Button>
+        </div>
       ) : data ? (
         <>
-          {/* Stats from Dolt */}
+          {/* Stats from Tasks */}
           <div className="grid gap-4 md:grid-cols-5">
             <Card className="p-4">
               <div className="flex items-center gap-2 text-sm text-muted-foreground"><FileText className="h-4 w-4" /> Specs</div>
-              <p className="text-2xl font-bold mt-1">{data.stats.epics}</p>
+              <p className="text-2xl font-bold mt-1">{data.stats?.epics ?? 0}</p>
             </Card>
             <Card className="p-4">
               <div className="flex items-center gap-2 text-sm text-muted-foreground"><AlertCircle className="h-4 w-4" /> Open</div>
-              <p className="text-2xl font-bold mt-1">{data.stats.open}</p>
+              <p className="text-2xl font-bold mt-1">{data.stats?.open ?? 0}</p>
             </Card>
             <Card className="p-4">
               <div className="flex items-center gap-2 text-sm text-muted-foreground"><Clock className="h-4 w-4" /> In Progress</div>
-              <p className="text-2xl font-bold mt-1 text-blue-600">{data.stats.in_progress}</p>
+              <p className="text-2xl font-bold mt-1 text-blue-600">{data.stats?.in_progress ?? 0}</p>
             </Card>
             <Card className="p-4">
               <div className="flex items-center gap-2 text-sm text-muted-foreground"><CheckCircle className="h-4 w-4" /> Closed</div>
-              <p className="text-2xl font-bold mt-1 text-green-600">{data.stats.closed}</p>
+              <p className="text-2xl font-bold mt-1 text-green-600">{data.stats?.closed ?? 0}</p>
             </Card>
             <Card className="p-4">
               <div className="flex items-center gap-2 text-sm text-muted-foreground"><Package className="h-4 w-4" /> Releases</div>
-              <p className="text-2xl font-bold mt-1">{data.stats.releases}</p>
+              <p className="text-2xl font-bold mt-1">{data.stats?.releases ?? 0}</p>
             </Card>
           </div>
 
           <div className="grid gap-6 lg:grid-cols-2">
-            {/* Specs from Dolt */}
+            {/* Specs */}
             <Card>
               <CardHeader>
                 <div className="flex items-center justify-between">
                   <CardTitle className="flex items-center gap-2"><FileText className="h-5 w-5" /> Specs</CardTitle>
-                  <Button variant="outline" size="sm" asChild><Link href="/alice/demo-project/docs">View All</Link></Button>
+                  <Button variant="outline" size="sm" asChild><Link href={`${base}/docs`}>View All</Link></Button>
                 </div>
               </CardHeader>
               <CardContent className="space-y-3">
-                {data.specs.length > 0 ? data.specs.slice(0, 5).map((spec) => (
+                {specs.length > 0 ? specs.slice(0, 5).map((spec) => (
                   <div key={spec.id} className="flex items-center justify-between p-3 border rounded-lg hover:bg-muted/30">
                     <div className="flex items-center gap-3 min-w-0">
                       <FileText className="h-4 w-4 text-muted-foreground flex-shrink-0" />
@@ -110,17 +155,17 @@ export default function DashboardPage() {
               </CardContent>
             </Card>
 
-            {/* Releases from Dolt */}
+            {/* Releases */}
             <Card>
               <CardHeader>
                 <div className="flex items-center justify-between">
                   <CardTitle className="flex items-center gap-2"><Package className="h-5 w-5" /> Releases</CardTitle>
-                  <Button variant="outline" size="sm" asChild><Link href="/alice/demo-project/releases">View All</Link></Button>
+                  <Button variant="outline" size="sm" asChild><Link href={`${base}/releases`}>View All</Link></Button>
                 </div>
               </CardHeader>
               <CardContent className="space-y-3">
-                {data.releases.length > 0 ? data.releases.slice(0, 5).map((rel) => (
-                  <Link key={rel.id} href={`/alice/demo-project/releases/${rel.id}`} className="block p-3 border rounded-lg hover:bg-muted/50 transition-colors cursor-pointer">
+                {releases.length > 0 ? releases.slice(0, 5).map((rel) => (
+                  <Link key={rel.id} href={`${base}/releases/${rel.id}`} className="block p-3 border rounded-lg hover:bg-muted/50 transition-colors cursor-pointer">
                     <div className="flex items-center justify-between mb-1">
                       <span className="font-medium text-sm">{rel.title}</span>
                       <Badge variant={rel.status === 'closed' ? 'secondary' : 'default'} className="text-xs">{rel.status}</Badge>
@@ -134,14 +179,14 @@ export default function DashboardPage() {
               </CardContent>
             </Card>
 
-            {/* Activity from Dolt events */}
+            {/* Activity */}
             <Card>
               <CardHeader>
                 <CardTitle className="flex items-center gap-2"><Bot className="h-5 w-5" /> Agent Activity</CardTitle>
                 <CardDescription>From Tasks events table</CardDescription>
               </CardHeader>
               <CardContent className="space-y-2">
-                {data.recent_activity.length > 0 ? data.recent_activity.slice(0, 8).map((e, i) => (
+                {activity.length > 0 ? activity.slice(0, 8).map((e, i) => (
                   <div key={i} className="flex items-start gap-2 text-sm">
                     <div className="w-1.5 h-1.5 bg-primary rounded-full mt-2 flex-shrink-0" />
                     <span><strong>{e.actor || 'agent'}</strong> {e.event_type} {e.issue_title && `on ${e.issue_title}`}</span>
@@ -157,13 +202,13 @@ export default function DashboardPage() {
               <CardHeader><CardTitle>Quick Actions</CardTitle></CardHeader>
               <CardContent className="space-y-3">
                 <Button variant="outline" className="w-full justify-between" asChild>
-                  <Link href="/alice/demo-project/docs"><span className="flex items-center gap-2"><FileText className="h-4 w-4" /> Specs & Documents</span><ArrowRight className="h-4 w-4" /></Link>
+                  <Link href={`${base}/docs`}><span className="flex items-center gap-2"><FileText className="h-4 w-4" /> Specs & Documents</span><ArrowRight className="h-4 w-4" /></Link>
                 </Button>
                 <Button variant="outline" className="w-full justify-between" asChild>
-                  <Link href="/alice/demo-project/releases"><span className="flex items-center gap-2"><Package className="h-4 w-4" /> Releases</span><ArrowRight className="h-4 w-4" /></Link>
+                  <Link href={`${base}/releases`}><span className="flex items-center gap-2"><Package className="h-4 w-4" /> Releases</span><ArrowRight className="h-4 w-4" /></Link>
                 </Button>
                 <Button variant="outline" className="w-full justify-between" asChild>
-                  <Link href="/alice/demo-project/agent"><span className="flex items-center gap-2"><Bot className="h-4 w-4" /> Agent Dashboard</span><ArrowRight className="h-4 w-4" /></Link>
+                  <Link href={`${base}/agent`}><span className="flex items-center gap-2"><Bot className="h-4 w-4" /> Agent Dashboard</span><ArrowRight className="h-4 w-4" /></Link>
                 </Button>
                 <Button variant="outline" className="w-full justify-between" asChild>
                   <Link href="/settings"><span className="flex items-center gap-2"><Settings className="h-4 w-4" /> Settings</span><ArrowRight className="h-4 w-4" /></Link>
@@ -175,8 +220,17 @@ export default function DashboardPage() {
       ) : (
         <div className="text-center py-12">
           <Bot className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
-          <h3 className="text-lg font-semibold">Could not connect to Tasks</h3>
-          <p className="text-muted-foreground mt-1">Make sure the backend is running.</p>
+          <h3 className="text-lg font-semibold">Could not load Tasks data</h3>
+          <p className="text-muted-foreground mt-1">
+            {repoRef
+              ? `Tasks isn't initialized for ${repoRef.owner}/${repoRef.repo} yet.`
+              : 'Make sure the backend is running.'}
+          </p>
+          {repoRef && (
+            <Button variant="outline" className="mt-4" asChild>
+              <Link href={`${base}`}>Open {repoRef.repo}</Link>
+            </Button>
+          )}
         </div>
       )}
     </div>

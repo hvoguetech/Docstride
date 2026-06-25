@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useParams } from 'next/navigation';
 import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
@@ -184,13 +184,14 @@ export default function AgentContextPage() {
   const [beadsAvailable, setBeadsAvailable] = useState<boolean | null>(null);
   const [claimingId, setClaimingId] = useState<string | null>(null);
 
-  // Load queue and check Beads status on mount
-  useState(() => {
+  // Load queue and check Tasks status on mount (and when the repo changes).
+  useEffect(() => {
     apiFetch<{ available: boolean }>(`/repos/${owner}/${repo}/tasks/status`)
       .then((d) => setBeadsAvailable(d.available))
       .catch(() => setBeadsAvailable(false));
     loadQueue();
-  });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [owner, repo]);
 
   async function loadQueue() {
     setQueueLoading(true);

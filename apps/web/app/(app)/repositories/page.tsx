@@ -35,9 +35,6 @@ export default function ProjectsPage() {
   const [search, setSearch] = useState('');
   const { data, loading, error } = useApi<RepoListResponse>('/repos');
 
-  // Get username from first repo owner or default
-  const username = data?.repositories?.[0]?.owner?.username || 'alice';
-
   const filteredRepos = data?.repositories?.filter(
     (r) =>
       !search ||
@@ -96,7 +93,7 @@ export default function ProjectsPage() {
           {filteredRepos.map((repo) => (
             <div
               key={repo.id}
-              onClick={() => router.push(`/${username}/${repo.name}/issues`)}
+              onClick={() => router.push(`/${repo.owner?.username}/${repo.name}/issues`)}
               className="cursor-pointer"
             >
             <Card className="hover:shadow-md transition-shadow">
@@ -106,7 +103,7 @@ export default function ProjectsPage() {
                     <div className="flex items-center space-x-2">
                       <FolderOpen className="h-5 w-5 text-muted-foreground" />
                       <span className="text-xl font-semibold text-primary hover:underline">
-                        {username}/{repo.name}
+                        {repo.owner?.username}/{repo.name}
                       </span>
                       <Badge variant={repo.visibility === 'public' ? 'default' : 'secondary'}>
                         {repo.visibility === 'public' ? (

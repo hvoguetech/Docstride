@@ -69,7 +69,7 @@ export function CreateRepositoryForm({ user }: CreateRepositoryFormProps) {
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="my-awesome-project"
-            pattern="^[a-zA-Z0-9_-]+$"
+            pattern={"^[a-zA-Z0-9_\\-]+$"}
             required
             className="flex-1"
           />

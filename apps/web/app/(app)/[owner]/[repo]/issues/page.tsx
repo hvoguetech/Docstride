@@ -331,7 +331,7 @@ export default function IssuesPage() {
   useEffect(() => {
     apiFetch<{ issues: any[]; total: number }>(`/repos/${owner}/${repo}/issues?limit=100`)
       .then((data) => {
-        const mapped: Issue[] = data.issues.map((iss: any) => ({
+        const mapped: Issue[] = (data?.issues || []).map((iss: any) => ({
           id: iss.id,
           number: iss.number,
           title: iss.title,
@@ -342,7 +342,9 @@ export default function IssuesPage() {
           assignees: (iss.assignees || []).map((a: any) => ({ username: a.username, avatarUrl: a.avatar_url })),
           milestone: iss.milestone ? { title: iss.milestone.title, dueOn: iss.milestone.due_on ?? null } : null,
           comments: 0, // API doesn't return comment count yet
-          author: { username: 'alice', avatarUrl: null }, // Simplified
+          author: iss.author
+            ? { username: iss.author.username, avatarUrl: iss.author.avatar_url ?? null }
+            : { username: 'unknown', avatarUrl: null },
           createdAt: iss.created_at,
           updatedAt: iss.updated_at,
         }));

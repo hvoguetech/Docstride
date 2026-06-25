@@ -55,6 +55,7 @@ interface Repository {
   name: string;
   description: string | null;
   visibility: string;
+  owner?: { username: string } | null;
   github_owner: string | null;
   github_repo: string | null;
   github_url: string | null;
@@ -117,7 +118,13 @@ export default function SettingsPage() {
       setGithubUsername(savedUser);
       setGithubConnected(true);
     }
-    const savedRepos = JSON.parse(localStorage.getItem('githubRepos') || '[]');
+    let savedRepos: any[] = [];
+    try {
+      const parsed = JSON.parse(localStorage.getItem('githubRepos') || '[]');
+      if (Array.isArray(parsed)) savedRepos = parsed;
+    } catch {
+      /* corrupted value — treat as empty */
+    }
     setImportedRepos(new Set(savedRepos.map((r: any) => r.full_name)));
   }, []);
 
@@ -262,10 +269,13 @@ export default function SettingsPage() {
           : r
       )
     );
-    apiFetch(`/repos/alice/${linkingRepo.name}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ github_owner: githubOwner.trim(), github_repo: githubRepo.trim(), github_url: ghUrl }),
-    }).catch(() => {});
+    const repoOwner = linkingRepo.owner?.username;
+    if (repoOwner) {
+      apiFetch(`/repos/${repoOwner}/${linkingRepo.name}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ github_owner: githubOwner.trim(), github_repo: githubRepo.trim(), github_url: ghUrl }),
+      }).catch(() => {});
+    }
     setShowLinkDialog(false);
     setLinkingRepo(null);
     setGithubOwner('');

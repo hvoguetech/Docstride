@@ -152,7 +152,7 @@ export default function ReviewsPage() {
     reviewsApi
       .listMine()
       .then((data) => {
-        if (!cancelled) setReviews(data.reviews);
+        if (!cancelled) setReviews(Array.isArray(data?.reviews) ? data.reviews : []);
       })
       .catch((err) => {
         if (!cancelled) setError(err.message || 'Failed to load reviews');
