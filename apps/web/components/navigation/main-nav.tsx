@@ -56,7 +56,7 @@ const navigation: NavItem[] = [
   },
   {
     title: 'Workspace',
-    href: '/workspaces/acme-engineering',
+    href: '/workspaces',
     icon: Building2,
     description: 'Cross-project workspace'
   },

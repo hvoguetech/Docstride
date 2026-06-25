@@ -37,7 +37,7 @@ interface WorkspaceDashboard {
     projects: number;
     releases: number;
   };
-  repositories: { id: string; name: string; description: string }[];
+  repositories: { id: string; name: string; description: string; owner?: string | null }[];
 }
 
 interface WorkspaceDoc {
@@ -61,66 +61,70 @@ const CONTEXT_TYPE_META: Record<string, { label: string; className: string }> = 
   transcript: { label: 'Transcript', className: 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300' },
 };
 
-// Mock data
-const mockDashboard: WorkspaceDashboard = {
-  workspace: { id: 'ws-1', name: 'Acme Engineering', slug: 'acme-engineering', description: 'Main engineering workspace' },
-  stats: { repositories: 3, total_issues: 28, open_issues: 18, projects: 4, releases: 6 },
-  repositories: [
-    { id: '1', name: 'demo-project', description: 'Full-featured demo project' },
-    { id: '2', name: 'api-service', description: 'Backend API microservice' },
-    { id: '3', name: 'mobile-app', description: 'React Native mobile app' },
-  ],
-};
-
-const mockProjects = [
-  { id: 'p1', name: 'Q1 Release Board', state: 'open', scope: 'cross-repo', repos: ['web', 'api'], progress: 67 },
-  { id: 'p2', name: 'Bug Triage', state: 'open', scope: 'cross-repo', repos: ['web', 'api', 'mobile'], progress: 45 },
-];
-
-const mockReleases = [
-  { id: 'r1', name: 'v2.0.0', state: 'in_progress', repos: ['web', 'api'], milestones: 4, progress: 62 },
-  { id: 'r2', name: 'v2.1.0', state: 'planned', repos: ['web', 'api', 'mobile'], milestones: 2, progress: 15 },
-  { id: 'r3', name: 'v1.5.0', state: 'released', repos: ['web'], milestones: 2, progress: 100 },
-];
-
-const mockMilestones = [
-  { id: 'm1', title: 'Sprint 3 — UI Overhaul', release: 'v2.0.0', repos: ['web'], progress: 25, openIssues: 6, closedIssues: 2 },
-  { id: 'm2', title: 'Sprint 4 — Performance', release: 'v2.0.0', repos: ['web', 'api'], progress: 20, openIssues: 4, closedIssues: 1 },
-  { id: 'm3', title: 'API v2 Planning', release: 'v2.1.0', repos: ['api'], progress: 20, openIssues: 8, closedIssues: 2 },
-];
-
 export default function WorkspaceDashboardPage() {
   const params = useParams();
   const slug = params.slug as string;
 
-  const [dashboard, setDashboard] = useState<WorkspaceDashboard>(mockDashboard);
+  const [dashboard, setDashboard] = useState<WorkspaceDashboard | null>(null);
   const [loading, setLoading] = useState(true);
+  const [notFound, setNotFound] = useState(false);
   const [knowledge, setKnowledge] = useState<WorkspaceDoc[]>([]);
 
   useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setNotFound(false);
+    // No mock fallback: a failed dashboard fetch (e.g. 403 because this workspace
+    // belongs to another tenant, or 404) yields a not-found state — never the demo
+    // "Acme Engineering" data, which previously leaked to any signed-in user.
     apiFetch<WorkspaceDashboard>(`/workspaces/${slug}/dashboard`)
-      .then((data) => setDashboard(data))
-      .catch(() => {}) // fallback to mock
-      .finally(() => setLoading(false));
+      .then((data) => { if (!cancelled) setDashboard(data); })
+      .catch(() => { if (!cancelled) setNotFound(true); })
+      .finally(() => { if (!cancelled) setLoading(false); });
     apiFetch<WorkspaceDocsResponse>(`/workspaces/${slug}/documents`)
-      .then((data) => setKnowledge(data.documents || []))
-      .catch(() => setKnowledge([]));
+      .then((data) => { if (!cancelled) setKnowledge(data.documents || []); })
+      .catch(() => { if (!cancelled) setKnowledge([]); });
+    return () => { cancelled = true; };
   }, [slug]);
 
-  const stats = dashboard.stats;
-
-  // Real cross-repo data (shadows the mock arrays the cards render). Progress/repos
-  // aren't computed server-side yet, so default them; cards show real names/states.
+  // Real cross-repo data. Progress/repos aren't computed server-side yet, so default
+  // them; cards show real names/states.
   const { data: wsReleases } = useApi<{ releases: any[] }>(`/workspaces/${slug}/releases`);
   const { data: wsProjects } = useApi<{ projects: any[] }>(`/workspaces/${slug}/projects`);
   const { data: wsMilestones } = useApi<{ milestones: any[] }>(`/workspaces/${slug}/milestones`);
-  const mockReleases = (wsReleases?.releases ?? []).map((r: any) => ({
+
+  // Gates — every hook above runs unconditionally before these returns.
+  if (loading) {
+    return (
+      <div className="container mx-auto px-4 py-16 flex justify-center">
+        <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+      </div>
+    );
+  }
+
+  if (notFound || !dashboard) {
+    return (
+      <div className="container mx-auto px-4 py-16 flex flex-col items-center text-center">
+        <Building2 className="h-10 w-10 mb-3 text-muted-foreground/40" />
+        <h2 className="text-lg font-semibold mb-1">Workspace not found</h2>
+        <p className="text-sm text-muted-foreground">
+          It doesn&apos;t exist, or you don&apos;t have access to it.
+        </p>
+        <Button variant="outline" size="sm" className="mt-4" asChild>
+          <Link href="/workspaces">Back to workspaces</Link>
+        </Button>
+      </div>
+    );
+  }
+
+  const stats = dashboard.stats;
+  const releases = (wsReleases?.releases ?? []).map((r: any) => ({
     id: r.id, name: r.name, state: r.state || 'planned', milestones: 0, progress: 0, repos: [] as string[],
   }));
-  const mockProjects = (wsProjects?.projects ?? []).map((p: any) => ({
+  const projects = (wsProjects?.projects ?? []).map((p: any) => ({
     id: p.id, name: p.name, state: p.state || 'open', scope: 'workspace', progress: 0, repos: [] as string[],
   }));
-  const mockMilestones = (wsMilestones?.milestones ?? []).map((m: any) => ({
+  const milestones = (wsMilestones?.milestones ?? []).map((m: any) => ({
     id: m.id, title: m.title, release: '', progress: 0, openIssues: 0, closedIssues: 0, repos: [] as string[],
   }));
 
@@ -143,32 +147,28 @@ export default function WorkspaceDashboardPage() {
       </div>
 
       {/* Cross-repo stats */}
-      {loading ? (
-        <div className="flex justify-center py-8"><Loader2 className="h-6 w-6 animate-spin" /></div>
-      ) : (
-        <div className="grid gap-4 md:grid-cols-5">
-          <Card className="p-4">
-            <div className="flex items-center gap-2 text-sm text-muted-foreground"><FolderOpen className="h-4 w-4" /> Repositories</div>
-            <p className="text-2xl font-bold mt-1">{stats.repositories}</p>
-          </Card>
-          <Card className="p-4">
-            <div className="flex items-center gap-2 text-sm text-muted-foreground"><GitBranch className="h-4 w-4" /> Open Issues</div>
-            <p className="text-2xl font-bold mt-1">{stats.open_issues}<span className="text-sm font-normal text-muted-foreground">/{stats.total_issues}</span></p>
-          </Card>
-          <Card className="p-4">
-            <div className="flex items-center gap-2 text-sm text-muted-foreground"><Kanban className="h-4 w-4" /> Projects</div>
-            <p className="text-2xl font-bold mt-1">{stats.projects}</p>
-          </Card>
-          <Card className="p-4">
-            <div className="flex items-center gap-2 text-sm text-muted-foreground"><Package className="h-4 w-4" /> Releases</div>
-            <p className="text-2xl font-bold mt-1">{stats.releases}</p>
-          </Card>
-          <Card className="p-4">
-            <div className="flex items-center gap-2 text-sm text-muted-foreground"><Zap className="h-4 w-4" /> Automations</div>
-            <p className="text-2xl font-bold mt-1">4</p>
-          </Card>
-        </div>
-      )}
+      <div className="grid gap-4 md:grid-cols-5">
+        <Card className="p-4">
+          <div className="flex items-center gap-2 text-sm text-muted-foreground"><FolderOpen className="h-4 w-4" /> Repositories</div>
+          <p className="text-2xl font-bold mt-1">{stats.repositories}</p>
+        </Card>
+        <Card className="p-4">
+          <div className="flex items-center gap-2 text-sm text-muted-foreground"><GitBranch className="h-4 w-4" /> Open Issues</div>
+          <p className="text-2xl font-bold mt-1">{stats.open_issues}<span className="text-sm font-normal text-muted-foreground">/{stats.total_issues}</span></p>
+        </Card>
+        <Card className="p-4">
+          <div className="flex items-center gap-2 text-sm text-muted-foreground"><Kanban className="h-4 w-4" /> Projects</div>
+          <p className="text-2xl font-bold mt-1">{stats.projects}</p>
+        </Card>
+        <Card className="p-4">
+          <div className="flex items-center gap-2 text-sm text-muted-foreground"><Package className="h-4 w-4" /> Releases</div>
+          <p className="text-2xl font-bold mt-1">{stats.releases}</p>
+        </Card>
+        <Card className="p-4">
+          <div className="flex items-center gap-2 text-sm text-muted-foreground"><Zap className="h-4 w-4" /> Automations</div>
+          <p className="text-2xl font-bold mt-1">4</p>
+        </Card>
+      </div>
 
       <div className="grid gap-6 lg:grid-cols-2">
         {/* Cross-repo Releases */}
@@ -176,13 +176,16 @@ export default function WorkspaceDashboardPage() {
           <CardHeader>
             <div className="flex items-center justify-between">
               <CardTitle className="flex items-center gap-2"><Package className="h-5 w-5" /> Releases</CardTitle>
-              <Badge variant="secondary">{mockReleases.length} total</Badge>
+              <Badge variant="secondary">{releases.length} total</Badge>
             </div>
             <CardDescription>Cross-repo release tracking with milestone rollup</CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
-            {mockReleases.map((release) => (
-              <Link key={release.id} href={`/alice/demo-project/releases`} className="block p-3 border rounded-lg hover:bg-muted/50 transition-colors cursor-pointer">
+            {releases.length === 0 && (
+              <p className="text-sm text-muted-foreground py-2">No releases in this workspace yet.</p>
+            )}
+            {releases.map((release) => (
+              <div key={release.id} className="block p-3 border rounded-lg">
                 <div className="flex items-center justify-between mb-2">
                   <div className="flex items-center gap-2">
                     <span className="font-semibold">{release.name}</span>
@@ -201,7 +204,7 @@ export default function WorkspaceDashboardPage() {
                     ))}
                   </div>
                 </div>
-              </Link>
+              </div>
             ))}
           </CardContent>
         </Card>
@@ -216,7 +219,10 @@ export default function WorkspaceDashboardPage() {
             <CardDescription>Kanban boards spanning multiple repositories</CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
-            {mockProjects.map((project) => (
+            {projects.length === 0 && (
+              <p className="text-sm text-muted-foreground py-2">No project boards in this workspace yet.</p>
+            )}
+            {projects.map((project) => (
               <Link
                 key={project.id}
                 href={`/projects/${project.id}`}
@@ -250,7 +256,10 @@ export default function WorkspaceDashboardPage() {
             <CardDescription>Sprint progress across repositories</CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
-            {mockMilestones.map((ms) => (
+            {milestones.length === 0 && (
+              <p className="text-sm text-muted-foreground py-2">No active milestones in this workspace yet.</p>
+            )}
+            {milestones.map((ms) => (
               <div key={ms.id} className="p-3 border rounded-lg">
                 <div className="flex items-center justify-between mb-1">
                   <span className="font-medium text-sm">{ms.title}</span>
@@ -277,10 +286,13 @@ export default function WorkspaceDashboardPage() {
             <CardDescription>Code repos linked to this workspace</CardDescription>
           </CardHeader>
           <CardContent className="space-y-2">
+            {dashboard.repositories.length === 0 && (
+              <p className="text-sm text-muted-foreground py-2">No repositories linked to this workspace yet.</p>
+            )}
             {dashboard.repositories.map((repo) => (
               <Link
                 key={repo.id}
-                href={`/alice/${repo.name}`}
+                href={`/${repo.owner || 'unknown'}/${repo.name}`}
                 className="flex items-center justify-between p-3 border rounded-lg hover:bg-muted/30 transition-colors"
               >
                 <div className="flex items-center gap-3">

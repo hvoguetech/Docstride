@@ -384,11 +384,14 @@ async def workspace_dashboard(
     """Aggregate stats across all repos in a workspace."""
     workspace = get_workspace_or_404(slug, db, current_user)
 
-    repos = (
-        db.query(Repository)
+    repo_rows = (
+        db.query(Repository, User.username)
+        .join(User, Repository.owner_id == User.id)
         .filter(Repository.workspace_id == workspace.id)
         .all()
     )
+    repos = [r for (r, _u) in repo_rows]
+    owner_by_repo = {r.id: username for (r, username) in repo_rows}
     repo_ids = [r.id for r in repos]
 
     total_issues = (
@@ -458,6 +461,7 @@ async def workspace_dashboard(
                 "id": str(r.id),
                 "name": r.name,
                 "description": r.description,
+                "owner": owner_by_repo.get(r.id),
             }
             for r in repos
         ],
