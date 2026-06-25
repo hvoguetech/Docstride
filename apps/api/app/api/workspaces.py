@@ -4,11 +4,14 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from sqlalchemy import func as sa_func
 
+from sqlalchemy import or_
+
 from ..core.database import get_db
 from ..middleware.auth import get_current_user
 from ..models.user import User
 from ..models.workspace import Workspace
 from ..models.repository import Repository
+from ..rbac.enforcer import get_user_roles, get_user_workspace_slugs
 from ..schemas.workspace import (
     WorkspaceCreate,
     WorkspaceUpdate,
@@ -26,8 +29,15 @@ async def list_workspaces(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """List workspaces owned by the current user."""
-    query = db.query(Workspace).filter(Workspace.owner_id == current_user.id)
+    """List workspaces the current user owns or is a member of."""
+    # Scope by ownership OR membership: a user who auto-joined their domain workspace
+    # as a member (not its owner) must still see it. Without the membership clause,
+    # only the first user from a domain (the owner) ever saw any workspace.
+    conditions = [Workspace.owner_id == current_user.id]
+    member_slugs = get_user_workspace_slugs(current_user.username)
+    if member_slugs:
+        conditions.append(Workspace.slug.in_(member_slugs))
+    query = db.query(Workspace).filter(or_(*conditions))
 
     total = query.count()
     workspaces = query.order_by(Workspace.created_at.desc()).offset(skip).limit(limit).all()
@@ -93,8 +103,8 @@ async def get_workspace(
             detail="Workspace not found",
         )
 
-    # Check access permissions (only owner for now)
-    if workspace.owner_id != current_user.id:
+    # Access: owner OR any member (has a role in this workspace).
+    if workspace.owner_id != current_user.id and not get_user_roles(current_user.username, workspace.slug):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied",

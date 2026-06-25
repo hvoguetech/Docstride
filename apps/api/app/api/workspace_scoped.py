@@ -47,8 +47,9 @@ def get_workspace_or_404(slug: str, db: Session, current_user: User) -> Workspac
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Workspace not found",
         )
-    # Check access (owner only for now)
-    if workspace.owner_id != current_user.id:
+    # Access: owner OR any member (has a role in this workspace).
+    from ..rbac.enforcer import get_user_roles
+    if workspace.owner_id != current_user.id and not get_user_roles(current_user.username, workspace.slug):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied",

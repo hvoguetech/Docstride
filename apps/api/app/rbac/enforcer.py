@@ -97,3 +97,15 @@ def get_workspace_members(workspace_slug: str) -> list:
     e = get_enforcer()
     all_g = e.get_grouping_policy()
     return [{"username": p[0], "role": p[1]} for p in all_g if len(p) >= 3 and p[2] == workspace_slug]
+
+
+def get_user_workspace_slugs(username: str) -> list:
+    """All workspace slugs this user has any role in (membership, regardless of role).
+
+    Used to scope workspace listing/access by membership — not just ownership — so a
+    user who auto-joined their domain's workspace as a member (rather than creating it
+    as owner) can still see and open it.
+    """
+    e = get_enforcer()
+    all_g = e.get_grouping_policy()
+    return list({p[2] for p in all_g if p[0] == username and len(p) >= 3})
