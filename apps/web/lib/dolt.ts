@@ -33,27 +33,14 @@ export async function doltQuery<T = any>(
   });
 
   if (res.status === 401) {
-    // Auto-login
-    try {
-      const loginRes = await fetch(`${API_URL}/api/v1/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: 'alice@example.com', password: 'password123' }),
-      });
-      if (loginRes.ok) {
-        const data = await loginRes.json();
-        if (typeof window !== 'undefined') {
-          localStorage.setItem('authToken', data.access_token);
-        }
-        // Retry
-        headers['Authorization'] = `Bearer ${data.access_token}`;
-        const retry = await fetch(`${API_URL}/api/v1/repos/${owner}/${repo}/tasks${endpoint}`, {
-          ...options,
-          headers,
-        });
-        if (retry.ok) return retry.json();
-      }
-    } catch {}
+    // No silent demo auto-login: signing the caller in as alice@example.com here
+    // would hand any unauthenticated visitor alice's tasks. Drop the session and
+    // route to /login instead.
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem('authToken');
+      localStorage.removeItem('refreshToken');
+      if (window.location.pathname !== '/login') window.location.href = '/login';
+    }
     throw new Error('Unauthorized');
   }
 

@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { useParams } from 'next/navigation';
 import { useApi } from '@/lib/use-api';
+import { useCurrentUser } from '@/lib/use-current-user';
 import { KanbanBoard } from '@/app/(app)/projects/[id]/kanban-board';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -62,7 +63,10 @@ export default function BoardPage() {
   const repo = params.repo as string;
   const [view, setView] = useState<'board' | 'gantt'>('board');
 
-  const user = { username: 'alice', email: 'alice@example.com' };
+  // Real signed-in user (no demo alice). The board content below is still mock data —
+  // see follow-up to load it from the API — but the "current user" must be real.
+  const { user: currentUser } = useCurrentUser();
+  const user = currentUser ?? { username: '', email: '' };
 
   const project = {
     ...mockProject,

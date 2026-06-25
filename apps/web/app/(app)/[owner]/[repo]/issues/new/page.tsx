@@ -1,5 +1,4 @@
-import { getCurrentUser } from '@/lib/auth';
-import { redirect } from 'next/navigation';
+import { requireAuth } from '@/lib/auth';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { CreateIssueForm } from './create-issue-form';
 
@@ -12,12 +11,8 @@ interface NewIssuePageProps {
 
 export default async function NewIssuePage({ params }: NewIssuePageProps) {
   const { owner, repo } = await params;
-  const authUser = await getCurrentUser();
-  const user = authUser || { id: 'demo-user-id', username: 'alice', email: 'alice@example.com', createdAt: '2024-01-01T00:00:00Z', updatedAt: '2024-01-20T00:00:00Z' };
-
-  if (!user) {
-    redirect('/login');
-  }
+  // Real signed-in user (redirects to /login if unauthenticated).
+  const user = await requireAuth();
 
   const breadcrumbs = [
     { title: 'Repositories', href: '/repositories' },

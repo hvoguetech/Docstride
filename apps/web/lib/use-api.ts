@@ -4,47 +4,40 @@ import { useState, useEffect, useCallback } from 'react';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000';
 
-let autoLoginPromise: Promise<string | null> | null = null;
-
 function getToken(): string | null {
   if (typeof window === 'undefined') return null;
   return localStorage.getItem('authToken');
 }
 
-async function ensureToken(): Promise<string | null> {
-  const existing = getToken();
-  if (existing) return existing;
-
-  // Auto-login with demo credentials for seamless demo experience
-  if (!autoLoginPromise) {
-    autoLoginPromise = (async () => {
-      try {
-        const res = await fetch(`${API_URL}/api/v1/auth/login`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: 'alice@example.com', password: 'password123' }),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          localStorage.setItem('authToken', data.access_token);
-          return data.access_token;
-        }
-      } catch {}
-      return null;
-    })();
+/**
+ * Clear the client session and send the user to the login page.
+ *
+ * We deliberately do NOT auto-login with demo credentials here. Silently signing
+ * everyone in as alice@example.com defeats multi-tenancy: a real (e.g. Google)
+ * user with a momentarily-missing token, or a logged-out visitor, would be handed
+ * alice's workspace. Missing/expired auth must route to /login, never to a demo user.
+ */
+function clearSessionAndRedirect() {
+  if (typeof window === 'undefined') return;
+  localStorage.removeItem('authToken');
+  localStorage.removeItem('refreshToken');
+  if (window.location.pathname !== '/login') {
+    window.location.href = '/login';
   }
-  return autoLoginPromise;
 }
 
 export async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const token = await ensureToken();
+  const token = getToken();
+  if (!token) {
+    clearSessionAndRedirect();
+    throw new Error('Not authenticated');
+  }
+
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((options.headers as Record<string, string>) || {}),
+    Authorization: `Bearer ${token}`,
   };
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
-  }
 
   const res = await fetch(`${API_URL}/api/v1${path}`, {
     ...options,
@@ -52,21 +45,8 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
   });
 
   if (res.status === 401) {
-    // Token expired or invalid — clear and retry auto-login once
-    if (typeof window !== 'undefined') {
-      localStorage.removeItem('authToken');
-      autoLoginPromise = null;
-      const newToken = await ensureToken();
-      if (newToken) {
-        // Retry the request with new token
-        headers['Authorization'] = `Bearer ${newToken}`;
-        const retry = await fetch(`${API_URL}/api/v1${path}`, { ...options, headers });
-        if (retry.ok) {
-          if (retry.status === 204) return undefined as T;
-          return await retry.json() as T;
-        }
-      }
-    }
+    // Token expired or invalid — drop the session and bounce to login.
+    clearSessionAndRedirect();
     throw new Error('Unauthorized');
   }
 

@@ -1,11 +1,12 @@
-import { getCurrentUser } from '@/lib/auth';
+import { requireAuth } from '@/lib/auth';
 import { CreateRepositoryForm } from './create-repository-form';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
 
 export default async function NewRepositoryPage() {
-  const authUser = await getCurrentUser();
-  const user = authUser || { id: 'demo-user-id', username: 'alice', email: 'alice@example.com', createdAt: '2024-01-01T00:00:00Z', updatedAt: '2024-01-20T00:00:00Z' };
+  // Real signed-in user (redirects to /login if unauthenticated). The form uses
+  // user.username to build the post-create redirect, so it must be the real owner.
+  const user = await requireAuth();
 
   const breadcrumbs = [
     { title: 'Repositories', href: '/repositories' },

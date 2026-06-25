@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { establishSessionAction } from '@/lib/server-actions/auth';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000';
 
@@ -51,11 +52,13 @@ export function LoginForm() {
 
         const data = await res.json();
 
-        // Store token in localStorage
+        // Store token in localStorage (for the Bearer apiFetch client) and bridge it
+        // into the httpOnly session cookie (so server components show the real user).
         localStorage.setItem('authToken', data.access_token);
         if (data.refresh_token) {
           localStorage.setItem('refreshToken', data.refresh_token);
         }
+        await establishSessionAction(data.access_token).catch(() => {});
 
         router.push('/');
         router.refresh();
@@ -78,7 +81,6 @@ export function LoginForm() {
             required
             className="mt-1"
             placeholder="Enter your email"
-            defaultValue="alice@example.com"
           />
         </div>
         <div>
@@ -91,7 +93,6 @@ export function LoginForm() {
             required
             className="mt-1"
             placeholder="Enter your password"
-            defaultValue="password123"
           />
         </div>
       </div>

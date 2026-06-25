@@ -1,4 +1,4 @@
-import { getCurrentUser } from '@/lib/auth';
+import { requireAuth } from '@/lib/auth';
 import { MainNav } from '@/components/navigation/main-nav';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { LogoutButton } from './logout-button';
@@ -10,17 +10,10 @@ export default async function AppLayout({
 }: {
   children: React.ReactNode;
 }) {
-  // Get current user - demo mode returns mock user
-  const user = await getCurrentUser();
-
-  // For demo, use mock user if not authenticated
-  const displayUser = user || {
-    id: 'demo-user-id',
-    username: 'alice',
-    email: 'alice@example.com',
-    createdAt: '2024-01-01T00:00:00Z',
-    updatedAt: '2024-01-20T00:00:00Z'
-  };
+  // Resolve the real signed-in user from the session cookie. If there is no valid
+  // session, requireAuth() redirects to /login — we never fall back to a demo user,
+  // which previously made every visitor (incl. Google sign-ins) appear as "alice".
+  const displayUser = await requireAuth();
 
   return (
     <div className="min-h-screen bg-background">

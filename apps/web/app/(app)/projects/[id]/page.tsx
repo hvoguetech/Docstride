@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useParams, useSearchParams } from 'next/navigation';
 import { apiFetch } from '@/lib/use-api';
+import { useCurrentUser } from '@/lib/use-current-user';
 import { KanbanBoard } from './kanban-board';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { Loader2 } from 'lucide-react';
@@ -332,13 +333,11 @@ export default function ProjectPage() {
     };
   }, [id, owner, repo]);
 
-  const user = {
-    id: 'demo-user-id',
-    username: 'alice',
-    email: 'alice@example.com',
-    createdAt: '2024-01-01T00:00:00Z',
-    updatedAt: '2024-01-20T00:00:00Z'
-  };
+  // Real signed-in user for the board's "current user" context — no demo alice.
+  const { user: currentUser } = useCurrentUser();
+  const user = currentUser
+    ? { ...currentUser, createdAt: '', updatedAt: '' }
+    : { id: '', username: '', email: '', createdAt: '', updatedAt: '' };
 
   // Real API data only — a missing project shows a not-found state (no mock fallback).
   const project = apiProject && owner && repo ? mapApiProject(apiProject, id, owner, repo) : null;
