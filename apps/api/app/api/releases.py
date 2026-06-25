@@ -8,7 +8,7 @@ from datetime import datetime
 
 from ..core.database import get_db
 from ..core.access import ensure_repo_access
-from ..middleware.auth import get_current_user
+from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository
 from ..models.release import Release, ReleaseState
@@ -51,7 +51,7 @@ async def list_releases(
     repo: str,
     state: Optional[str] = Query(None, pattern="^(planned|in_progress|released|cancelled|all)$"),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user_or_api_key)
 ):
     """List all releases in a repository."""
     repository = get_repository_or_404(owner, repo, db, current_user)

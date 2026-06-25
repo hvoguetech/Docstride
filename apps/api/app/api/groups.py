@@ -7,7 +7,7 @@ from sqlalchemy import func, text
 
 from ..core.database import get_db
 from ..core.access import ensure_repo_access
-from ..middleware.auth import get_current_user
+from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository
 from ..models.group import Group
@@ -79,7 +79,7 @@ async def list_groups(
     owner: str,
     repo: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user_or_api_key)
 ):
     """List all groups in a repository (flat list)."""
     repository = get_repository_or_404(owner, repo, db, current_user)
