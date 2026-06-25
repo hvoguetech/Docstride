@@ -41,6 +41,7 @@ import {
   Rocket,
   Key,
   Copy,
+  Database,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -154,6 +155,50 @@ export default function SettingsPage() {
   const copyKey = () => {
     if (!generatedKey) return;
     navigator.clipboard.writeText(generatedKey).then(() => setKeyCopied(true), () => {});
+  };
+
+  // Object storage (BYO S3) — owner only. GET 403s for non-owners → card stays hidden.
+  interface StorageCfg { endpoint_url: string; region: string; bucket: string; access_key_id: string; use_ssl: boolean; has_secret: boolean; configured: boolean }
+  const [storage, setStorage] = useState<StorageCfg | null>(null);
+  const [storageSecret, setStorageSecret] = useState('');
+  const [storageBusy, setStorageBusy] = useState(false);
+  const [storageMsg, setStorageMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [storageCanManage, setStorageCanManage] = useState(false);
+
+  useEffect(() => {
+    if (!workspace?.slug) return;
+    apiFetch<StorageCfg>(`/workspaces/${workspace.slug}/storage`)
+      .then((d) => { setStorage(d); setStorageCanManage(true); })
+      .catch(() => setStorageCanManage(false));
+  }, [workspace?.slug]);
+
+  const storageBody = () => {
+    const b: any = {
+      endpoint_url: storage!.endpoint_url, region: storage!.region, bucket: storage!.bucket,
+      access_key_id: storage!.access_key_id, use_ssl: storage!.use_ssl,
+    };
+    if (storageSecret) b.secret_access_key = storageSecret;
+    return JSON.stringify(b);
+  };
+  const saveStorage = async () => {
+    if (!workspace || !storage) return;
+    setStorageBusy(true); setStorageMsg(null);
+    try {
+      const res = await apiFetch<{ configured: boolean; has_secret: boolean }>(`/workspaces/${workspace.slug}/storage`, { method: 'PATCH', body: storageBody() });
+      setStorage({ ...storage, configured: res.configured, has_secret: res.has_secret });
+      setStorageSecret('');
+      setStorageMsg({ ok: true, text: res.configured ? 'Saved — new artifacts now use your bucket.' : 'Saved — using shared storage.' });
+    } catch (e: any) { setStorageMsg({ ok: false, text: e.message || 'Save failed' }); }
+    finally { setStorageBusy(false); }
+  };
+  const testStorage = async () => {
+    if (!workspace || !storage) return;
+    setStorageBusy(true); setStorageMsg(null);
+    try {
+      const res = await apiFetch<{ ok: boolean; detail: string }>(`/workspaces/${workspace.slug}/storage/test`, { method: 'POST', body: storageBody() });
+      setStorageMsg({ ok: res.ok, text: res.detail });
+    } catch (e: any) { setStorageMsg({ ok: false, text: e.message || 'Test failed' }); }
+    finally { setStorageBusy(false); }
   };
 
   // Load saved GitHub token and imported repos
@@ -481,6 +526,75 @@ export default function SettingsPage() {
           </p>
         </CardContent>
       </Card>
+
+      {/* Object Storage (BYO S3) — owner only */}
+      {storageCanManage && storage && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2"><Database className="h-5 w-5" /> Object Storage</CardTitle>
+            <CardDescription>
+              Bring your own S3-compatible bucket for this workspace&apos;s uploaded artifacts.
+              Leave blank to use the platform&apos;s shared storage.{' '}
+              {storage.configured
+                ? `Currently using your bucket "${storage.bucket}".`
+                : 'Currently using shared storage.'}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="grid gap-4 md:grid-cols-2">
+              <div>
+                <label className="text-sm font-medium">Endpoint URL</label>
+                <Input value={storage.endpoint_url} onChange={(e) => setStorage({ ...storage, endpoint_url: e.target.value })}
+                  placeholder="https://s3.amazonaws.com" className="mt-1" />
+              </div>
+              <div>
+                <label className="text-sm font-medium">Bucket</label>
+                <Input value={storage.bucket} onChange={(e) => setStorage({ ...storage, bucket: e.target.value })}
+                  placeholder="my-artifacts" className="mt-1" />
+              </div>
+              <div>
+                <label className="text-sm font-medium">Region</label>
+                <Input value={storage.region} onChange={(e) => setStorage({ ...storage, region: e.target.value })}
+                  placeholder="us-east-1" className="mt-1" />
+              </div>
+              <div>
+                <label className="text-sm font-medium">Access Key ID</label>
+                <Input value={storage.access_key_id} onChange={(e) => setStorage({ ...storage, access_key_id: e.target.value })} className="mt-1" />
+              </div>
+              <div>
+                <label className="text-sm font-medium">Secret Access Key</label>
+                <Input type="password" value={storageSecret} onChange={(e) => setStorageSecret(e.target.value)}
+                  placeholder={storage.has_secret ? '•••••••• (unchanged)' : 'secret key'} className="mt-1" />
+              </div>
+              <div className="flex items-center gap-2 mt-6">
+                <input id="s3ssl" type="checkbox" checked={storage.use_ssl}
+                  onChange={(e) => setStorage({ ...storage, use_ssl: e.target.checked })} className="rounded" />
+                <label htmlFor="s3ssl" className="text-sm">Use TLS (https)</label>
+              </div>
+            </div>
+
+            {storageMsg && (
+              <div className={`text-sm rounded-md px-3 py-2 ${storageMsg.ok
+                ? 'bg-green-50 text-green-700 dark:bg-green-950 dark:text-green-300'
+                : 'bg-red-50 text-red-700 dark:bg-red-950 dark:text-red-300'}`}>
+                {storageMsg.text}
+              </div>
+            )}
+
+            <div className="flex gap-2">
+              <Button size="sm" onClick={saveStorage} disabled={storageBusy}>
+                {storageBusy && <Loader2 className="h-4 w-4 mr-1 animate-spin" />} Save
+              </Button>
+              <Button size="sm" variant="outline" onClick={testStorage} disabled={storageBusy}>Test connection</Button>
+            </div>
+
+            <p className="text-xs text-muted-foreground">
+              Changing the bucket affects <strong>new</strong> uploads only — files already stored in the previous
+              bucket remain there. The secret key is encrypted at rest and never shown again.
+            </p>
+          </CardContent>
+        </Card>
+      )}
 
       {/* GitHub Account Connection */}
       <Card>

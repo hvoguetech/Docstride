@@ -26,7 +26,9 @@ from ..models.release import Release
 from ..models.issue import Issue
 from ..models.file import FileAsset, FileVersion
 from ..models.artifact import Artifact, ARTIFACT_KINDS
-from ..services.object_store import blob_store, artifact_key
+from ..services.object_store import blob_store, artifact_key, make_s3_blob_store
+from ..models.workspace import Workspace
+from ..core.crypto import decrypt_secret
 from ..schemas.artifact import (
     ArtifactInitRequest,
     ArtifactInitResponse,
@@ -129,6 +131,38 @@ def _get_artifact(repo: Repository, artifact_id: str, db: Session) -> Artifact:
     return art
 
 
+_ws_store_cache: dict = {}  # workspace_id -> (config_fingerprint, BlobStore)
+
+
+def _store_for(repository: Repository, db: Session):
+    """Object store for this repository's artifacts: the workspace's own S3 bucket when fully
+    configured, else the central store. Cached per workspace-config so the minio client isn't
+    rebuilt every call. Any failure (undecryptable secret, bad config) falls back to central
+    rather than breaking uploads/downloads."""
+    ws_id = getattr(repository, "workspace_id", None)
+    if not ws_id:
+        return blob_store
+    ws = db.query(Workspace).filter(Workspace.id == ws_id).first()
+    if not (ws and ws.s3_endpoint_url and ws.s3_bucket and ws.s3_access_key_id and ws.s3_secret_access_key_enc):
+        return blob_store
+    fp = (ws.s3_endpoint_url, ws.s3_bucket, ws.s3_access_key_id, ws.s3_secret_access_key_enc, ws.s3_region, ws.s3_use_ssl)
+    cached = _ws_store_cache.get(str(ws_id))
+    if cached and cached[0] == fp:
+        return cached[1]
+    secret = decrypt_secret(ws.s3_secret_access_key_enc)
+    if not secret:
+        return blob_store
+    try:
+        store = make_s3_blob_store(
+            endpoint=ws.s3_endpoint_url, access_key=ws.s3_access_key_id, secret_key=secret,
+            bucket=ws.s3_bucket, region=ws.s3_region, use_ssl=ws.s3_use_ssl, ensure_bucket=False,
+        )
+    except Exception:
+        return blob_store
+    _ws_store_cache[str(ws_id)] = (fp, store)
+    return store
+
+
 def _init_upload(repo: Repository, owner: str, repo_name: str, owner_type: str, owner_id,
                  data: ArtifactInitRequest, db: Session, user: User) -> ArtifactInitResponse:
     if data.kind not in ARTIFACT_KINDS:
@@ -157,7 +191,7 @@ def _init_upload(repo: Repository, owner: str, repo_name: str, owner_type: str, 
     db.flush()
 
     key = _compute_key(owner, repo_name, artifact, data.name, db)
-    presigned = blob_store.presign_put(key, data.content_type, settings.S3_PRESIGN_UPLOAD_TTL)
+    presigned = _store_for(repo, db).presign_put(key, data.content_type, settings.S3_PRESIGN_UPLOAD_TTL)
     db.commit()
 
     if presigned:
@@ -224,7 +258,7 @@ async def upload_local(owner: str, repo: str, artifact_id: str, request: Request
     fa = db.query(FileAsset).filter(FileAsset.id == artifact.file_asset_id).first()
     key = _compute_key(owner, repo, artifact, fa.name, db)
     body = await request.body()
-    blob_store.put_bytes(key, body, artifact.content_type)
+    _store_for(repository, db).put_bytes(key, body, artifact.content_type)
     return {"ok": True, "size_bytes": len(body)}
 
 
@@ -236,14 +270,15 @@ async def complete_asset(owner: str, repo: str, artifact_id: str, data: Artifact
     fa = db.query(FileAsset).filter(FileAsset.id == artifact.file_asset_id).first()
     key = _compute_key(owner, repo, artifact, fa.name, db)
 
-    size = blob_store.size(key)
+    store = _store_for(repository, db)
+    size = store.size(key)
     if size is None:
         raise HTTPException(status_code=409, detail="Uploaded object not found — upload before completing")
 
     checksum = data.checksum or ""
     if not checksum and size <= _AUTO_CHECKSUM_LIMIT:
         try:
-            checksum = hashlib.sha256(blob_store.get_bytes(key)).hexdigest()
+            checksum = hashlib.sha256(store.get_bytes(key)).hexdigest()
         except Exception:
             checksum = ""
 
@@ -305,7 +340,7 @@ async def delete_asset(owner: str, repo: str, artifact_id: str,
     ver = _current_version(artifact.file_asset_id, db)
     if ver and ver.storage_key:
         try:
-            blob_store.delete(ver.storage_key)
+            _store_for(repository, db).delete(ver.storage_key)
         except Exception:
             pass
     fa = db.query(FileAsset).filter(FileAsset.id == artifact.file_asset_id).first()
@@ -340,12 +375,13 @@ async def public_download(share_token: str, db: Session = Depends(get_db)):
     db.commit()
 
     download_name = fa.name if fa else "artifact.bin"
-    presigned = blob_store.presign_get(ver.storage_key, settings.S3_PRESIGN_DOWNLOAD_TTL, download_name)
+    store = _store_for(repository, db) if repository else blob_store
+    presigned = store.presign_get(ver.storage_key, settings.S3_PRESIGN_DOWNLOAD_TTL, download_name)
     if presigned:
         return RedirectResponse(url=presigned, status_code=302)
 
     # Local driver: stream the bytes.
-    data = blob_store.get_bytes(ver.storage_key)
+    data = store.get_bytes(ver.storage_key)
     return StreamingResponse(
         io.BytesIO(data),
         media_type=ver.mime_type or "application/octet-stream",

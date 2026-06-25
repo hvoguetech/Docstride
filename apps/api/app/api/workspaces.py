@@ -12,6 +12,8 @@ from ..models.user import User
 from ..models.workspace import Workspace
 from ..models.repository import Repository
 from ..rbac.enforcer import get_user_roles, get_user_workspace_slugs
+from ..core.crypto import encrypt_secret, decrypt_secret
+from ..services.object_store import make_s3_blob_store
 from ..schemas.workspace import (
     WorkspaceCreate,
     WorkspaceUpdate,
@@ -289,6 +291,98 @@ async def test_agent_webhook(
         webhook_secret=workspace.agent_webhook_secret,
     )
     return result
+
+
+# ── Object Storage: bring-your-own S3 for artifacts (owner only) ────────────────
+
+def _ws_owner_or_403(slug: str, db: Session, current_user: User) -> Workspace:
+    ws = db.query(Workspace).filter(Workspace.slug == slug).first()
+    if not ws:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found")
+    if ws.owner_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the workspace owner can manage storage")
+    return ws
+
+
+@router.get("/{slug}/storage")
+async def get_storage_settings(
+    slug: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Workspace object-storage config (owner only). Never returns the secret key — only a flag."""
+    ws = _ws_owner_or_403(slug, db, current_user)
+    return {
+        "endpoint_url": ws.s3_endpoint_url or "",
+        "region": ws.s3_region or "",
+        "bucket": ws.s3_bucket or "",
+        "access_key_id": ws.s3_access_key_id or "",
+        "use_ssl": ws.s3_use_ssl if ws.s3_use_ssl is not None else True,
+        "has_secret": bool(ws.s3_secret_access_key_enc),
+        "configured": bool(ws.s3_endpoint_url and ws.s3_bucket and ws.s3_access_key_id and ws.s3_secret_access_key_enc),
+    }
+
+
+@router.patch("/{slug}/storage")
+async def update_storage_settings(
+    slug: str,
+    data: dict,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Set/clear the workspace's BYO S3 config (owner only). Secret is encrypted at rest; omit
+    secret_access_key to keep the existing one, or send empty to clear. Affects NEW artifact
+    uploads/downloads; files already in the previous bucket stay there."""
+    ws = _ws_owner_or_403(slug, db, current_user)
+    if "endpoint_url" in data:
+        ws.s3_endpoint_url = (data["endpoint_url"] or "").strip() or None
+    if "region" in data:
+        ws.s3_region = (data["region"] or "").strip() or None
+    if "bucket" in data:
+        ws.s3_bucket = (data["bucket"] or "").strip() or None
+    if "access_key_id" in data:
+        ws.s3_access_key_id = (data["access_key_id"] or "").strip() or None
+    if "use_ssl" in data:
+        ws.s3_use_ssl = bool(data["use_ssl"])
+    if "secret_access_key" in data:
+        sk = (data["secret_access_key"] or "").strip()
+        ws.s3_secret_access_key_enc = encrypt_secret(sk) if sk else None
+    db.commit()
+    return {
+        "status": "updated",
+        "has_secret": bool(ws.s3_secret_access_key_enc),
+        "configured": bool(ws.s3_endpoint_url and ws.s3_bucket and ws.s3_access_key_id and ws.s3_secret_access_key_enc),
+    }
+
+
+@router.post("/{slug}/storage/test")
+async def test_storage(
+    slug: str,
+    data: dict,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Verify connectivity to the workspace's S3 (owner only). Uses request-body values
+    (incl. secret_access_key) when provided, else the saved config."""
+    ws = _ws_owner_or_403(slug, db, current_user)
+    endpoint = (data.get("endpoint_url") or ws.s3_endpoint_url or "").strip()
+    bucket = (data.get("bucket") or ws.s3_bucket or "").strip()
+    access_key = (data.get("access_key_id") or ws.s3_access_key_id or "").strip()
+    region = (data.get("region") or ws.s3_region or "") or None
+    use_ssl = data.get("use_ssl") if "use_ssl" in data else ws.s3_use_ssl
+    secret = (data.get("secret_access_key") or "").strip() or decrypt_secret(ws.s3_secret_access_key_enc)
+    if not (endpoint and bucket and access_key and secret):
+        return {"ok": False, "detail": "Provide an endpoint, bucket, access key, and secret key."}
+    try:
+        store = make_s3_blob_store(
+            endpoint=endpoint, access_key=access_key, secret_key=secret, bucket=bucket,
+            region=region, use_ssl=use_ssl, ensure_bucket=False,
+        )
+        exists = store.driver.client.bucket_exists(store.driver.bucket)
+        return {"ok": True, "bucket_exists": bool(exists),
+                "detail": "Connected." if exists else "Connected, but the bucket was not found."}
+    except Exception as e:
+        return {"ok": False, "detail": str(e)[:300]}
 
 
 @router.delete("/{slug}", status_code=status.HTTP_204_NO_CONTENT)

@@ -117,12 +117,13 @@ class _S3Driver:
     values so existing deployments keep working.
     """
 
-    def __init__(self):
+    def __init__(self, *, endpoint: str, access_key: str, secret_key: str, bucket: str,
+                 region: Optional[str] = None, use_ssl: Optional[bool] = None,
+                 ensure_bucket: bool = True):
         from minio import Minio  # lazy import — only needed for this driver
-        from datetime import timedelta  # noqa: F401 (used in presign methods)
 
-        endpoint = (settings.S3_ENDPOINT_URL or settings.MINIO_ENDPOINT or "").strip()
-        secure = settings.MINIO_USE_SSL if settings.S3_USE_SSL is None else settings.S3_USE_SSL
+        endpoint = (endpoint or "").strip()
+        secure = True if use_ssl is None else bool(use_ssl)
         # Accept full URLs (strip scheme, infer TLS); the minio client wants host[:port].
         if endpoint.startswith("https://"):
             endpoint, secure = endpoint[len("https://"):], True
@@ -130,16 +131,30 @@ class _S3Driver:
             endpoint, secure = endpoint[len("http://"):], False
         endpoint = endpoint.rstrip("/")
 
-        self.bucket = settings.S3_BUCKET or settings.MINIO_BUCKET_NAME
+        self.bucket = bucket
         self.client = Minio(
             endpoint,
+            access_key=access_key,
+            secret_key=secret_key,
+            secure=bool(secure),
+            region=region or None,
+        )
+        # Only auto-create for the central bucket; a workspace's BYO bucket must already
+        # exist (their key may lack CreateBucket, and we don't want to probe every request).
+        if ensure_bucket and not self.client.bucket_exists(self.bucket):
+            self.client.make_bucket(self.bucket)
+
+    @classmethod
+    def from_settings(cls) -> "_S3Driver":
+        return cls(
+            endpoint=settings.S3_ENDPOINT_URL or settings.MINIO_ENDPOINT or "",
             access_key=settings.S3_ACCESS_KEY_ID or settings.MINIO_ACCESS_KEY,
             secret_key=settings.S3_SECRET_ACCESS_KEY or settings.MINIO_SECRET_KEY,
-            secure=bool(secure),
+            bucket=settings.S3_BUCKET or settings.MINIO_BUCKET_NAME,
             region=settings.S3_REGION or None,
+            use_ssl=settings.MINIO_USE_SSL if settings.S3_USE_SSL is None else settings.S3_USE_SSL,
+            ensure_bucket=True,
         )
-        if not self.client.bucket_exists(self.bucket):
-            self.client.make_bucket(self.bucket)
 
     def put(self, key: str, data: bytes, content_type: Optional[str] = None) -> str:
         self.client.put_object(
@@ -211,7 +226,7 @@ class BlobStore:
     def driver(self):
         if self._driver is None:
             if settings.STORAGE_DRIVER in ("s3", "minio"):
-                self._driver = _S3Driver()
+                self._driver = _S3Driver.from_settings()
             else:
                 self._driver = _LocalDriver(settings.LOCAL_STORAGE_PATH)
         return self._driver
@@ -265,5 +280,21 @@ class BlobStore:
         return key, truncate_preview(text, preview_limit)
 
 
-# Module-level singleton.
+def make_s3_blob_store(*, endpoint: str, access_key: str, secret_key: str, bucket: str,
+                       region: Optional[str] = None, use_ssl: Optional[bool] = None,
+                       ensure_bucket: bool = False) -> "BlobStore":
+    """A BlobStore backed by an explicit S3 config (e.g. a workspace's own bucket).
+
+    Raises if the minio client can't be built. Used for bring-your-own-storage; callers
+    pass the DECRYPTED secret. ensure_bucket defaults False (don't auto-create a BYO bucket).
+    """
+    store = BlobStore()
+    store._driver = _S3Driver(
+        endpoint=endpoint, access_key=access_key, secret_key=secret_key, bucket=bucket,
+        region=region, use_ssl=use_ssl, ensure_bucket=ensure_bucket,
+    )
+    return store
+
+
+# Module-level singleton (central storage from settings).
 blob_store = BlobStore()

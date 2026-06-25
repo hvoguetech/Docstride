@@ -52,6 +52,17 @@ class Workspace(Base):
     notifications_enabled = Column(Boolean, default=True, nullable=False, server_default="true")
     agent_webhook_url = Column(String(500), nullable=True)  # URL to notify agents of new work
     agent_webhook_secret = Column(String(200), nullable=True)  # shared secret for HMAC signing
+
+    # Bring-your-own object storage (artifacts/files). When fully set, the workspace's repos
+    # upload/download artifacts to THIS bucket instead of the central one. Secret is encrypted
+    # at rest (Fernet). All NULL/blank ⇒ fall back to central storage.
+    s3_endpoint_url = Column(String(500), nullable=True)
+    s3_region = Column(String(100), nullable=True)
+    s3_bucket = Column(String(255), nullable=True)
+    s3_access_key_id = Column(String(255), nullable=True)
+    s3_secret_access_key_enc = Column(Text, nullable=True)  # Fernet-encrypted secret key
+    s3_use_ssl = Column(Boolean, nullable=True)
+
     created_at = Column(
         DateTime(timezone=True),
         server_default=func.now(),
