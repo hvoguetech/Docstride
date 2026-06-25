@@ -161,7 +161,16 @@ def update_section_status(section_id: str, status: str, linked_pr_url: str = "",
 
 
 def main() -> None:
-    mcp.run(transport=os.environ.get("MCP_TRANSPORT", "stdio"))
+    transport = os.environ.get("MCP_TRANSPORT", "stdio")
+    if transport in ("streamable-http", "sse"):
+        # Hosted/remote (e.g. Railway): bind every interface on the platform-provided
+        # port. FastMCP otherwise defaults to 127.0.0.1:8000, which Railway can't route.
+        try:
+            mcp.settings.host = "0.0.0.0"
+            mcp.settings.port = int(os.environ.get("PORT", "8000"))
+        except Exception:
+            pass
+    mcp.run(transport=transport)
 
 
 if __name__ == "__main__":
