@@ -278,7 +278,8 @@ export function CreateIssueForm({ owner, repo, user }: CreateIssueFormProps) {
   // Real releases & groups (shadow the mock lists). Release selection stores the real id
   // in `tagName`; groups map selected ltree paths back to ids for the payload.
   const { data: realReleases } = useApi<{ releases: any[] }>(`/repos/${owner}/${repo}/releases`);
-  const { data: realGroups } = useApi<any[]>(`/repos/${owner}/${repo}/groups`);
+  // /groups returns GroupListResponse ({ groups, total }), NOT a bare array — read .groups.
+  const { data: realGroups } = useApi<{ groups: any[] }>(`/repos/${owner}/${repo}/groups`);
 
   // Real assignees: the backend has no user-list endpoint that exposes ids, so we derive
   // candidate assignees (id + username) from the assignees already present on this repo's
@@ -298,7 +299,7 @@ export function CreateIssueForm({ owner, repo, user }: CreateIssueFormProps) {
     if (n.path && n.id) groupPathToId[n.path] = n.id;
     return { name: n.name, path: n.path, children: (n.children || []).map(mapGroupNode) };
   };
-  const availableGroups = (realGroups ?? []).map(mapGroupNode);
+  const availableGroups = (realGroups?.groups ?? []).map(mapGroupNode);
 
   const selectedGroupPaths = new Set(selectedGroups.map((g) => g.path));
 
