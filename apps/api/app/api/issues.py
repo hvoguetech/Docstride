@@ -9,6 +9,7 @@ from sqlalchemy import or_, and_, func
 from ..core.database import get_db
 from ..core.access import ensure_repo_access
 from ..services import cost_service
+from ..services import activity_log
 from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository
@@ -227,6 +228,12 @@ async def create_issue(
             Group.repository_id == repository.id
         ).all()
         issue.groups = groups
+
+    # Audit trail: record the creation (durable issue_events history).
+    activity_log.record_event(
+        db, "created", issue=issue, repository_id=repository.id,
+        actor=current_user.username, actor_id=current_user.id,
+    )
 
     db.commit()
     db.refresh(issue)
@@ -538,6 +545,18 @@ async def update_issue(
     # Capture old state before update for event emission
     old_state = str(issue.state.value) if issue.state else None
 
+    # Snapshot old values for the durable audit trail (issue_events). Read associations
+    # now, before any reassignment, so the diff at the end reflects the real change.
+    _old_audit = {
+        "title": issue.title,
+        "body": issue.body,
+        "priority": str(issue.priority.value) if issue.priority else None,
+        "milestone_id": str(issue.milestone_id) if issue.milestone_id else None,
+        "release_id": str(issue.release_id) if issue.release_id else None,
+        "assignees": sorted(a.username for a in issue.assignees),
+        "labels": sorted(l.name for l in issue.labels),
+    }
+
     # Update basic fields
     update_dict = issue_data.dict(exclude_unset=True)
     label_ids = update_dict.pop('label_ids', None)
@@ -636,6 +655,39 @@ async def update_issue(
         from ..services.gate_checker import gate_checker as _gate_checker
         if new_state_str in _gate_checker.CLOSE_STATES:
             _gate_checker.advance_specs_to_done(issue, db)
+
+    # ── Audit trail: record each changed field to issue_events (durable history). The
+    # author stays whoever edited; an X-API-Key (agent) edit is still attributed to them.
+    def _audit(event_type, old, new, comment=None):
+        activity_log.record_event(
+            db, event_type, issue=issue, repository_id=repository.id,
+            actor=current_user.username, actor_id=current_user.id,
+            old_value=old, new_value=new, comment=comment,
+        )
+    if state_change_requested:
+        _ns = str(issue.state.value) if issue.state else None
+        if _ns and _ns != old_state:
+            _audit("closed" if _ns == "closed" else ("reopened" if old_state == "closed" else "state_changed"), old_state, _ns)
+    if "title" in update_dict and issue.title != _old_audit["title"]:
+        _audit("title_changed", _old_audit["title"], issue.title)
+    if "body" in update_dict and issue.body != _old_audit["body"]:
+        _audit("body_changed", None, None, comment="Description edited")
+    _np = str(issue.priority.value) if issue.priority else None
+    if _np != _old_audit["priority"]:
+        _audit("priority_changed", _old_audit["priority"], _np)
+    _nm = str(issue.milestone_id) if issue.milestone_id else None
+    if _nm != _old_audit["milestone_id"]:
+        _audit("milestoned", _old_audit["milestone_id"], _nm, comment="Milestone changed")
+    if (str(issue.release_id) if issue.release_id else None) != _old_audit["release_id"]:
+        _audit("release_changed", None, None, comment="Release changed")
+    if assignee_ids is not None:
+        _na = sorted(a.username for a in issue.assignees)
+        if _na != _old_audit["assignees"]:
+            _audit("assigned", ", ".join(_old_audit["assignees"]) or "(none)", ", ".join(_na) or "(none)")
+    if label_ids is not None:
+        _nl = sorted(l.name for l in issue.labels)
+        if _nl != _old_audit["labels"]:
+            _audit("labeled", ", ".join(_old_audit["labels"]) or "(none)", ", ".join(_nl) or "(none)")
 
     db.commit()
     db.refresh(issue)

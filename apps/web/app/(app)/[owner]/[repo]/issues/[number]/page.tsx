@@ -78,7 +78,9 @@ interface UserData {
 
 interface TimelineEvent {
   id: string;
-  type: 'comment' | 'assigned' | 'unassigned' | 'labeled' | 'unlabeled' | 'closed' | 'reopened' | 'milestoned' | 'priority_changed';
+  // 'comment', or any server event_type from the audit log (created/closed/reopened/
+  // assigned/labeled/priority_changed/milestoned/title_changed/body_changed/...).
+  type: string;
   user: UserData;
   body?: string;
   assignee?: UserData;
@@ -86,6 +88,7 @@ interface TimelineEvent {
   milestone?: string;
   oldPriority?: Priority;
   newPriority?: Priority;
+  summary?: string;  // pre-rendered description for server audit events
   createdAt: string;
 }
 
@@ -393,28 +396,52 @@ export default function IssuePage() {
     return 'user';
   };
 
-  // Fetch real comments on load and render them as timeline comment events.
+  // Build the timeline from BOTH the comments endpoint and the durable audit log
+  // (issue_events) so field changes — who/when/old→new for state, title, labels,
+  // assignees, priority, milestone — show up, not just comments.
   useEffect(() => {
     let cancelled = false;
-    apiFetch<any[]>(`/repos/${owner}/${repo}/issues/${issueNumber}/comments`)
-      .then((data) => {
-        if (cancelled) return;
-        const commentEvents: TimelineEvent[] = (data || []).map((c) => ({
-          id: c.id,
-          type: 'comment' as const,
-          user: { username: usernameForId(c.author_id), avatarUrl: null },
-          body: c.body,
-          createdAt: c.created_at,
-        }));
-        // Keep any non-comment (state transition) events accumulated this session.
-        setTimeline((prev) => {
-          const transitions = prev.filter((e) => e.type !== 'comment');
-          return [...commentEvents, ...transitions].sort(
-            (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
-          );
-        });
-      })
-      .catch(() => {});
+    Promise.all([
+      apiFetch<any[]>(`/repos/${owner}/${repo}/issues/${issueNumber}/comments`).catch(() => []),
+      apiFetch<{ entries: any[] }>(`/repos/${owner}/${repo}/tasks/activity?bead_id=${issueNumber}`).catch(() => ({ entries: [] })),
+    ]).then(([comments, act]) => {
+      if (cancelled) return;
+      const commentEvents: TimelineEvent[] = (comments || []).map((c: any) => ({
+        id: c.id,
+        type: 'comment',
+        user: { username: usernameForId(c.author_id), avatarUrl: null },
+        body: c.body,
+        createdAt: c.created_at,
+      }));
+      const LABELS: Record<string, string> = {
+        created: 'created this issue', closed: 'closed this issue', reopened: 'reopened this issue',
+        state_changed: 'changed the state', assigned: 'changed assignees', labeled: 'changed labels',
+        priority_changed: 'changed the priority', milestoned: 'changed the milestone',
+        title_changed: 'edited the title', body_changed: 'edited the description',
+        release_changed: 'changed the release', status_changed: 'changed the status',
+        blocker_reported: 'reported a blocker', run_started: 'started a run', run_completed: 'completed a run',
+        run_cancelled: 'cancelled a run', run_requeued: 'requeued the issue',
+      };
+      const activityEvents: TimelineEvent[] = ((act && act.entries) || []).map((e: any, i: number) => {
+        const base = LABELS[e.event_type] || String(e.event_type).replace(/_/g, ' ');
+        let extra = '';
+        if (e.old_value && e.new_value) extra = `: ${e.old_value} → ${e.new_value}`;
+        else if (e.new_value) extra = `: ${e.new_value}`;
+        else if (e.comment) extra = ` — ${e.comment}`;
+        return {
+          id: e.id || `act-${i}`,
+          type: e.event_type || 'event',
+          user: { username: e.actor || 'system', avatarUrl: null },
+          summary: base + extra,
+          createdAt: e.created_at,
+        } as TimelineEvent;
+      });
+      setTimeline(
+        [...commentEvents, ...activityEvents].sort(
+          (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+        )
+      );
+    });
     return () => {
       cancelled = true;
     };
@@ -986,7 +1013,8 @@ export default function IssuePage() {
                       </div>
                       <div className="flex-1 flex items-center gap-1 flex-wrap">
                         <strong className="text-foreground">{event.user.username}</strong>
-                        {event.type === 'assigned' && event.assignee && (
+                        {event.summary && <span>{event.summary}</span>}
+                        {!event.summary && event.type === 'assigned' && event.assignee && (
                           <>
                             <span>assigned</span>
                             <strong className="text-foreground">{event.assignee.username}</strong>
@@ -1027,8 +1055,8 @@ export default function IssuePage() {
                             <PriorityBadge priority={event.newPriority!} />
                           </>
                         )}
-                        {event.type === 'closed' && <span>closed this issue</span>}
-                        {event.type === 'reopened' && <span>reopened this issue</span>}
+                        {!event.summary && event.type === 'closed' && <span>closed this issue</span>}
+                        {!event.summary && event.type === 'reopened' && <span>reopened this issue</span>}
                       </div>
                       <span className="text-xs flex-shrink-0">{relativeTime(event.createdAt)}</span>
                     </div>
