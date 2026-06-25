@@ -31,7 +31,26 @@ API_KEY = os.environ.get("GPM_API_KEY", "")
 DEFAULT_OWNER = os.environ.get("GPM_OWNER", "")
 DEFAULT_REPO = os.environ.get("GPM_REPO", "")
 
-mcp = FastMCP("gpm-agent")
+# DNS-rebinding protection is decided inside FastMCP.__init__ from the host arg, so the
+# hosted-transport config (bind host/port + disabling the localhost-only Host check) MUST
+# be passed to the CONSTRUCTOR — mutating mcp.settings.* afterwards is too late and the
+# public Host header gets rejected with HTTP 421.
+_TRANSPORT = os.environ.get("MCP_TRANSPORT", "stdio")
+_fastmcp_kwargs: dict = {}
+if _TRANSPORT in ("streamable-http", "sse"):
+    _fastmcp_kwargs["host"] = "0.0.0.0"
+    _fastmcp_kwargs["port"] = int(os.environ.get("PORT", "8000"))
+    try:
+        from mcp.server.transport_security import TransportSecuritySettings
+        # Hosted behind Railway's edge and guarded by the API-key layer, so the
+        # localhost DNS-rebinding check (which 421s the public Host header) is disabled.
+        _fastmcp_kwargs["transport_security"] = TransportSecuritySettings(
+            enable_dns_rebinding_protection=False
+        )
+    except Exception:
+        pass  # a non-localhost host alone already makes the SDK skip the check
+
+mcp = FastMCP("gpm-agent", **_fastmcp_kwargs)
 
 
 # ── transport helpers ─────────────────────────────────────────────────────────
@@ -161,16 +180,8 @@ def update_section_status(section_id: str, status: str, linked_pr_url: str = "",
 
 
 def main() -> None:
-    transport = os.environ.get("MCP_TRANSPORT", "stdio")
-    if transport in ("streamable-http", "sse"):
-        # Hosted/remote (e.g. Railway): bind every interface on the platform-provided
-        # port. FastMCP otherwise defaults to 127.0.0.1:8000, which Railway can't route.
-        try:
-            mcp.settings.host = "0.0.0.0"
-            mcp.settings.port = int(os.environ.get("PORT", "8000"))
-        except Exception:
-            pass
-    mcp.run(transport=transport)
+    # Transport + hosted bind config were resolved at construction (see _fastmcp_kwargs).
+    mcp.run(transport=_TRANSPORT)
 
 
 if __name__ == "__main__":
