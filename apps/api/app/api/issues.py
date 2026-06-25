@@ -1,7 +1,7 @@
 """Issue API routes."""
 
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, status, Query
+from fastapi import APIRouter, Depends, HTTPException, status, Query, Header
 from pydantic import BaseModel
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import or_, and_, func
@@ -9,7 +9,7 @@ from sqlalchemy import or_, and_, func
 from ..core.database import get_db
 from ..core.access import ensure_repo_access
 from ..services import cost_service
-from ..middleware.auth import get_current_user
+from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository
 from ..models.issue import Issue, Label, Milestone, Comment
@@ -172,9 +172,11 @@ async def create_issue(
     repo: str,
     issue_data: IssueCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user_or_api_key),
+    x_api_key: Optional[str] = Header(None),
 ):
-    """Create a new issue."""
+    """Create a new issue. Accepts an agent API key (X-API-Key) as well as a JWT; an
+    API-key request is recorded as agent-created (created_via='agent')."""
     repository = get_repository_or_404(owner, repo, db, current_user)
 
     # Get next issue number for this repository
@@ -195,7 +197,11 @@ async def create_issue(
         **issue_dict,
         repository_id=repository.id,
         number=next_number,
-        author_id=current_user.id
+        author_id=current_user.id,
+        # X-API-Key requests come from agents/automation (incl. the MCP server); the web
+        # UI uses a JWT. Author stays the key's owner (accountability), created_via records
+        # that an agent did it.
+        created_via="agent" if x_api_key else "human",
     )
 
     db.add(issue)

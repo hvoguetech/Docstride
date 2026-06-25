@@ -166,6 +166,12 @@ class Issue(Base):
         nullable=True,
         index=True,
     )
+    # How the issue was created: "agent" (via an X-API-Key / MCP call) or "human" (web JWT).
+    # NULL on rows predating this column — treated as human.
+    created_via = Column(
+        String(16),
+        nullable=True,
+    )
     created_at = Column(
         DateTime(timezone=True),
         server_default=func.now(),

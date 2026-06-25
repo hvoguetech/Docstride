@@ -235,6 +235,25 @@ def update_section_status(section_id: str, status: str, linked_pr_url: str = "",
                     json={"status": status, "linked_pr_url": linked_pr_url or None})
 
 
+_PRIORITY_ENUM = {0: "critical", 1: "high", 2: "normal", 3: "low", 4: "low"}
+
+
+def _match_ids(items: Any, wanted: Optional[list], keys: tuple) -> list:
+    """Map wanted names to ids from `items` (a list of dicts), matching any of `keys`
+    case-insensitively. Unmatched names are skipped (best-effort resolution)."""
+    if not wanted:
+        return []
+    index: dict = {}
+    for it in (items if isinstance(items, list) else []):
+        if not isinstance(it, dict):
+            continue
+        for k in keys:
+            v = it.get(k)
+            if v:
+                index[str(v).strip().lower()] = it.get("id")
+    return [index[str(w).strip().lower()] for w in wanted if str(w).strip().lower() in index]
+
+
 @mcp.tool()
 def create_task(
     title: str,
@@ -244,17 +263,37 @@ def create_task(
     parent_task_id: str = "",
     external_ref: str = "",
     spec_id: str = "",
+    labels: Optional[list[str]] = None,
+    milestone: str = "",
+    release: str = "",
+    groups: Optional[list[str]] = None,
     owner: str = "",
     repo: str = "",
 ) -> Any:
     """Create a new task/issue — e.g. a bug, sub-task, or decomposed work item discovered
-    while implementing.
+    while implementing. The created issue is recorded as agent-created (created_via='agent').
 
-    priority: 0=urgent, 1=high, 2=normal, 3=low, 4=backlog. task_type: task | bug | epic |
-    message. parent_task_id links the new task as discovered-from / child-of an existing one;
-    external_ref / spec_id optionally link it to a spec section or issue. Returns the created task.
+    priority: 0=urgent, 1=high, 2=normal, 3=low, 4=backlog. task_type: task | bug | epic | message.
+
+    Rich fields — labels (names), milestone (title), release (name), groups (names or paths) —
+    are resolved to ids against this repo and attached. Passing ANY of them routes through the
+    full issue-create endpoint that supports them; in that mode task_type / parent_task_id /
+    external_ref / spec_id are NOT applied (use a plain create, no rich fields, for those).
+    Assignees aren't settable here (no username→id lookup is exposed). Returns the created task.
     """
     o, r = _repo(owner, repo)
+    if labels or milestone or release or groups:
+        rel_resp = _request("GET", f"/repos/{o}/{r}/releases")
+        grp_resp = _request("GET", f"/repos/{o}/{r}/groups")
+        return _request("POST", f"/repos/{o}/{r}/issues", json={
+            "title": title,
+            "body": description or None,
+            "priority": _PRIORITY_ENUM.get(priority, "normal"),
+            "label_ids": _match_ids(_request("GET", f"/repos/{o}/{r}/issues/labels"), labels, ("name",)),
+            "milestone_id": next(iter(_match_ids(_request("GET", f"/repos/{o}/{r}/issues/milestones"), [milestone] if milestone else None, ("title", "name"))), None),
+            "release_id": next(iter(_match_ids((rel_resp or {}).get("releases") if isinstance(rel_resp, dict) else rel_resp, [release] if release else None, ("name",))), None),
+            "group_ids": _match_ids((grp_resp or {}).get("groups") if isinstance(grp_resp, dict) else grp_resp, groups, ("name", "path")),
+        })
     return _request("POST", f"/repos/{o}/{r}/tasks/create", json={
         "title": title,
         "description": description,

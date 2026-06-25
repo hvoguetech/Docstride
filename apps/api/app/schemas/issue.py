@@ -118,6 +118,7 @@ class IssueResponse(IssueBase):
     release_id: Optional[uuid.UUID] = None
     closed_at: Optional[datetime] = None
     external_ref: Optional[str] = None
+    created_via: Optional[str] = None  # "agent" | "human" — how the issue was created
     created_at: datetime
     updated_at: datetime
 

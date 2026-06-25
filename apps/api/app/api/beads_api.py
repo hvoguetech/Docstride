@@ -1,6 +1,6 @@
 """Beads integration API — direct Dolt database connection, no duplication."""
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Header
 from pydantic import BaseModel
 from typing import Optional
 from sqlalchemy.orm import Session
@@ -601,9 +601,11 @@ async def create_bead(
     data: CreateBeadRequest,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
+    x_api_key: Optional[str] = Header(None),
 ):
     """Agent creates a new issue (discovered bug, sub-task, decomposed work) directly in
-    Postgres. A parent_bead_id records an inert 'parent' edge (mirrors decompose)."""
+    Postgres. A parent_bead_id records an inert 'parent' edge (mirrors decompose).
+    An X-API-Key request is recorded as agent-created (created_via='agent')."""
     repository = _get_repository_or_404(owner, repo, db, current_user)
     max_number = (
         db.query(Issue.number)
@@ -624,6 +626,7 @@ async def create_bead(
         priority=_int_priority_to_enum(data.priority, IssuePriority.NORMAL),
         author_id=current_user.id,
         external_ref=data.external_ref,
+        created_via="agent" if x_api_key else "human",
     )
     db.add(issue)
     db.flush()

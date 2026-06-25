@@ -53,6 +53,7 @@ interface Issue {
   labels: { name: string; color: string }[];
   milestone: { title: string; dueOn: string | null } | null;
   comments: number;
+  createdVia: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -136,6 +137,7 @@ export default function IssuesPage() {
           assignees: (iss.assignees || []).map((a: any) => ({ username: a.username, avatarUrl: a.avatar_url })),
           milestone: iss.milestone ? { title: iss.milestone.title, dueOn: iss.milestone.due_on ?? null } : null,
           comments: 0, // API doesn't return comment count yet
+          createdVia: iss.created_via ?? null,
           author: iss.author
             ? { username: iss.author.username, avatarUrl: iss.author.avatar_url ?? null }
             : { username: 'unknown', avatarUrl: null },
@@ -508,6 +510,15 @@ export default function IssuesPage() {
                       >
                         {issue.title}
                       </span>
+                      {issue.createdVia === 'agent' && (
+                        <Badge
+                          variant="outline"
+                          className="gap-1 text-[10px] px-1.5 py-0 border-violet-300 text-violet-600 dark:border-violet-700 dark:text-violet-300"
+                          title="Created by an agent (via the API / MCP)"
+                        >
+                          🤖 agent
+                        </Badge>
+                      )}
                       {issue.labels.map((label) => (
                         <Badge
                           key={label.name}
