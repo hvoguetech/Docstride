@@ -111,8 +111,35 @@ class GateChecker:
             return self._check_spec_ready(issue, db)
         elif cond_type == "spec_locked":
             return self._check_spec_locked(issue, db)
+        elif cond_type == "ci_passed":
+            return self._check_ci_passed(issue, db)
         else:
             return {"passed": True, "message": ""}
+
+    def _check_ci_passed(self, issue: Issue, db: Session) -> dict:
+        """CI quality gate (c6g.6, plan §7.1). Every required stage's latest
+        issue-scoped run must be 'passed'. In 'annotate' mode a failure passes
+        but annotates (advisory); in 'block' mode it blocks the transition."""
+        from ..models.ci import resolve_ci_gate_mode
+        from .ci_gate import evaluate_issue_ci
+
+        repo = issue.repository
+        if repo is None:
+            return {"passed": True, "message": ""}
+        result = evaluate_issue_ci(db, issue)
+        if result["passed"]:
+            return {"passed": True, "message": ""}
+
+        failing = result["failing"]
+        if resolve_ci_gate_mode(repo) != "block":
+            # annotate: advisory only — surface the failure but allow the transition.
+            return {"passed": True, "message": "",
+                    "details": {"ci_advisory": True, "failing_stages": failing}}
+        return {
+            "passed": False,
+            "message": "Required CI stages not passing: " + ", ".join(failing),
+            "details": {"failing_stages": failing},
+        }
 
     def _check_document_approved(self, issue: Issue, params: dict, db: Session) -> dict:
         """Check that a specific document (by title match) is approved."""

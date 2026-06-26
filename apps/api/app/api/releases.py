@@ -281,6 +281,24 @@ async def ship_release(
                 },
             )
 
+    # Release CI gate (c6g.6, plan §7.2): both-rollup — the release-scoped run AND
+    # every member issue's issue-scoped run must pass their required stages. In
+    # 'block' mode a failure blocks the ship (force overrides); in 'annotate' mode
+    # it is advisory and the ship proceeds.
+    from ..models.ci import resolve_ci_gate_mode
+    from ..services.ci_gate import evaluate_release_ci
+
+    ci_eval = evaluate_release_ci(db, release)
+    if not ci_eval["passed"] and resolve_ci_gate_mode(repository) == "block" and not ship_data.force:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": "Cannot ship: release CI gate failed.",
+                "reason": "release_ci_not_passed",
+                "ci": ci_eval,
+            },
+        )
+
     # Transition to released state
     release.state = ReleaseState.RELEASED
     release.released_at = datetime.utcnow()

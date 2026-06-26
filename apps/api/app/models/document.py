@@ -621,6 +621,13 @@ class AcceptanceCriterion(Base):
     )
     verified_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     evidence = Column(Text, nullable=True)  # PR URL, test log, CI link — required for met/waived
+    # How this criterion is verified (c6g.5, plan §5):
+    #   "manual"                      — human-only, CI never touches it
+    #   "automated:<test_identifier>" — auto-flips met/not_met from CI test results
+    #   "automated:<metric_query>"    — reserved for metric-based verification
+    # NULL is treated as "manual". The agent that extracts AC proposes the mapping;
+    # a human ratifies it at approve_spec.
+    verification_method = Column(Text, nullable=True)
     position = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import func, or_
 
 from ..core.database import get_db
+from ..core.access import accessible_repo_ids
 from ..middleware.auth import get_current_user
 from ..models.user import User
 from ..models.workspace import Workspace
@@ -70,19 +71,27 @@ async def list_workspace_projects(
     """List all projects in a workspace (cross-repo)."""
     workspace = get_workspace_or_404(slug, db, current_user)
 
-    repo_ids = [
-        r.id
-        for r in db.query(Repository.id)
-        .filter(Repository.workspace_id == workspace.id)
-        .all()
-    ]
-
-    query = db.query(Project).filter(
-        or_(
-            Project.workspace_id == workspace.id,
-            Project.repository_id.in_(repo_ids),
+    visible = accessible_repo_ids(db, workspace, current_user)
+    if visible is None:
+        # Full-access role: every repo in the workspace, plus workspace-level boards.
+        repo_ids = [
+            r.id
+            for r in db.query(Repository.id)
+            .filter(Repository.workspace_id == workspace.id)
+            .all()
+        ]
+        query = db.query(Project).filter(
+            or_(
+                Project.workspace_id == workspace.id,
+                Project.repository_id.in_(repo_ids),
+            )
         )
-    )
+    elif not visible:
+        # Confined role with no assigned projects — nothing to show.
+        return ProjectListResponse(projects=[], total=0)
+    else:
+        # Confined role: only projects in repos assigned to / owned by the user.
+        query = db.query(Project).filter(Project.repository_id.in_(visible))
 
     if state and state != "all":
         query = query.filter(Project.state == state)
@@ -150,19 +159,27 @@ async def list_workspace_releases(
     """List all releases in a workspace (cross-repo)."""
     workspace = get_workspace_or_404(slug, db, current_user)
 
-    repo_ids = [
-        r.id
-        for r in db.query(Repository.id)
-        .filter(Repository.workspace_id == workspace.id)
-        .all()
-    ]
-
-    query = db.query(Release).filter(
-        or_(
-            Release.workspace_id == workspace.id,
-            Release.repository_id.in_(repo_ids),
+    visible = accessible_repo_ids(db, workspace, current_user)
+    if visible is None:
+        # Full-access role: every repo in the workspace, plus workspace-level releases.
+        repo_ids = [
+            r.id
+            for r in db.query(Repository.id)
+            .filter(Repository.workspace_id == workspace.id)
+            .all()
+        ]
+        query = db.query(Release).filter(
+            or_(
+                Release.workspace_id == workspace.id,
+                Release.repository_id.in_(repo_ids),
+            )
         )
-    )
+    elif not visible:
+        # Confined role with no assigned projects.
+        return ReleaseListResponse(releases=[], total=0)
+    else:
+        # Confined role: only releases tied to projects assigned to / owned by the user.
+        query = db.query(Release).filter(Release.repository_id.in_(visible))
 
     if state and state != "all":
         query = query.filter(Release.state == state)
@@ -236,19 +253,27 @@ async def list_workspace_milestones(
     """List all milestones in a workspace (cross-repo)."""
     workspace = get_workspace_or_404(slug, db, current_user)
 
-    repo_ids = [
-        r.id
-        for r in db.query(Repository.id)
-        .filter(Repository.workspace_id == workspace.id)
-        .all()
-    ]
-
-    query = db.query(Milestone).filter(
-        or_(
-            Milestone.workspace_id == workspace.id,
-            Milestone.repository_id.in_(repo_ids),
+    visible = accessible_repo_ids(db, workspace, current_user)
+    if visible is None:
+        # Full-access role: every repo in the workspace, plus workspace-level milestones.
+        repo_ids = [
+            r.id
+            for r in db.query(Repository.id)
+            .filter(Repository.workspace_id == workspace.id)
+            .all()
+        ]
+        query = db.query(Milestone).filter(
+            or_(
+                Milestone.workspace_id == workspace.id,
+                Milestone.repository_id.in_(repo_ids),
+            )
         )
-    )
+    elif not visible:
+        # Confined role with no assigned projects.
+        return {"milestones": [], "total": 0}
+    else:
+        # Confined role: only milestones tied to projects assigned to / owned by the user.
+        query = db.query(Milestone).filter(Milestone.repository_id.in_(visible))
 
     if state and state != "all":
         query = query.filter(Milestone.state == state)
@@ -319,12 +344,20 @@ async def list_workspace_documents(
 ):
     """List all documents in a workspace."""
     workspace = get_workspace_or_404(slug, db, current_user)
-    docs = (
-        db.query(Document)
-        .filter(Document.workspace_id == workspace.id)
-        .order_by(Document.updated_at.desc())
-        .all()
-    )
+
+    visible = accessible_repo_ids(db, workspace, current_user)
+    query = db.query(Document).filter(Document.workspace_id == workspace.id)
+    if visible is not None:
+        # Confined role: workspace-level knowledge (no repository) is shared and stays
+        # visible; only docs tied to a project the user can't access are hidden.
+        query = query.filter(
+            or_(
+                Document.repository_id.is_(None),
+                Document.repository_id.in_(visible) if visible else False,
+            )
+        )
+
+    docs = query.order_by(Document.updated_at.desc()).all()
     return DocumentListResponse(
         documents=[DocumentResponse.model_validate(d) for d in docs],
         total=len(docs),
@@ -385,12 +418,20 @@ async def workspace_dashboard(
     """Aggregate stats across all repos in a workspace."""
     workspace = get_workspace_or_404(slug, db, current_user)
 
-    repo_rows = (
-        db.query(Repository, User.username)
-        .join(User, Repository.owner_id == User.id)
-        .filter(Repository.workspace_id == workspace.id)
-        .all()
-    )
+    visible = accessible_repo_ids(db, workspace, current_user)
+    if visible is not None and not visible:
+        # Confined role with no assigned projects.
+        repo_rows = []
+    else:
+        repo_query = (
+            db.query(Repository, User.username)
+            .join(User, Repository.owner_id == User.id)
+            .filter(Repository.workspace_id == workspace.id)
+        )
+        if visible is not None:
+            # Confined role: only show projects assigned to / owned by the user.
+            repo_query = repo_query.filter(Repository.id.in_(visible))
+        repo_rows = repo_query.all()
     repos = [r for (r, _u) in repo_rows]
     owner_by_repo = {r.id: username for (r, username) in repo_rows}
     repo_ids = [r.id for r in repos]

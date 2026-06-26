@@ -1,0 +1,262 @@
+---
+title: CI/CD Quality Gates
+description: Wire GitHub Actions into Atlas so passing tests gate issue closes, flip acceptance criteria, and build per-test history.
+---
+
+This is the end-to-end setup for connecting your test pipeline to Atlas. When it's
+done, a passing CI run on the head commit can flip acceptance criteria and unblock
+the close gate — so "done" means *verified*, not *dragged to a column*.
+
+## Concepts
+
+- **Stage** — a normalized category of CI work, from a fixed vocabulary:
+  `BUILD, LINT, UNIT_TEST, INTEGRATION_TEST, E2E_TEST, SECURITY_SCAN, COVERAGE`.
+  Stages are Atlas's concept, layered on top of GitHub's free-form job names so the
+  gate can ask "did every *required* stage pass" regardless of what you named jobs.
+- **Run (`CIRun`)** — one stage's result for one commit, scoped to an **issue**
+  (gates the issue close) or a **release** (gates `Release → RELEASED`).
+- **Test case / test result** — per-test identity (`sha256(file::class::test[params])`)
+  and one outcome per run, giving you failure history and flakiness.
+
+### Recommended convention: one GitHub job per stage
+
+Map each GitHub Actions **job** to exactly one Atlas **stage**, and have each job
+POST its own result. This gives you:
+
+- **Failure isolation** — a `LINT` failure doesn't abort the job that would have
+  reported `UNIT_TEST`. With one combined job, an early `set -e` failure means the
+  later stage *never reports a row at all*, which the gate can't distinguish from
+  "didn't run."
+- **Independent retry** — re-running just the failed job re-POSTs just that stage.
+- **A trivial emit step** — each job passes its `stage` as a literal.
+
+The trade-off is setup cost: separate jobs are separate runners, so shared build
+artifacts must be passed via `actions/upload-artifact`/`download-artifact`. Teams
+that are cost-sensitive can still combine stages into one job (the ingest is
+idempotent on `(github_run_id, job)` and accepts multiple stages per POST) — but
+one-job-per-stage is the recommended default.
+
+## Step 1 — Provision the signing secret
+
+The ingest endpoint is authenticated by a **per-repo HMAC signature** over the raw
+request body (not a user API key — the caller is a pipeline). A workspace owner
+generates the secret once:
+
+```bash
+curl -sf -X POST \
+  "$ATLAS_API/api/v1/repos/<owner>/<repo>/ci/secret" \
+  -H "Authorization: Bearer <your-user-token>"
+# => { "repository": "<owner>/<repo>", "ci_ingest_secret": "cis_..." }
+```
+
+<Callout type="warn">
+  The `cis_...` secret is shown **once**. Store it as a GitHub Actions secret named
+  `ATLAS_CI_SECRET`. Rotating it (re-running this call) invalidates the previous one.
+</Callout>
+
+Also store your Atlas base URL as a variable, e.g. `ATLAS_API`.
+
+## Step 2 — Choose what gates
+
+On the repository, set the gating policy (see [Configuration](/docs/configuration)):
+
+- `required_ci_stages` — e.g. `["LINT", "UNIT_TEST"]`. Empty ⇒ nothing gates.
+- `ci_gate_mode` — `block` to hard-block closure on a missing/failing required
+  stage, or `annotate` (default) for advisory-only.
+
+## Step 3 — Report from GitHub Actions
+
+### The payload
+
+Each job sends a JSON body to `POST /api/v1/ci/runs`. Key fields:
+
+```json
+{
+  "scope": "issue",
+  "repository": "<owner>/<repo>",
+  "issue_number": 123,
+  "commit_sha": "<sha>",
+  "branch": "<branch>",
+  "pr_number": 42,
+  "github_run_id": "<run id>",
+  "github_run_url": "<run url>",
+  "workflow": "CI",
+  "job": "unit-test",
+  "stages": [{ "name": "UNIT_TEST", "status": "passed" }],
+  "tests": [
+    {
+      "file_path": "tests/test_orders.py",
+      "class_name": "TestOrders",
+      "test_name": "test_total",
+      "status": "passed",
+      "duration_ms": 12
+    }
+  ]
+}
+```
+
+- `scope` is `issue` (needs `issue_number`) or `release` (needs `release_name`).
+- Stage `status` is one of `queued | running | passed | failed | error`.
+- Test `status` is one of `passed | failed | skipped | error`.
+- `tests[]` is optional; include it (parsed from JUnit) on test stages to get
+  per-test history and acceptance-criterion auto-flip.
+
+<Callout type="info">
+  How does Atlas know the `issue_number`? Use a branch convention like
+  `issue-123-...` and derive it in the workflow, or read it from the linked PR.
+  The examples below parse it from the head branch.
+</Callout>
+
+### Signing the request
+
+The body must be signed with HMAC-SHA256 using `ATLAS_CI_SECRET`, sent as
+`X-CI-Signature: sha256=<hexdigest>`. Sign and send the **exact same bytes**:
+
+```bash
+# body.json has been written by an earlier step
+SIG="sha256=$(openssl dgst -sha256 -hmac "$ATLAS_CI_SECRET" body.json | awk '{print $NF}')"
+
+curl -sf -X POST "$ATLAS_API/api/v1/ci/runs" \
+  -H "Content-Type: application/json" \
+  -H "X-CI-Signature: $SIG" \
+  --data-binary @body.json
+```
+
+### A helper to build the body (with JUnit)
+
+Drop this at `.github/scripts/atlas_report.py`. It builds the JSON body, optionally
+folding in a JUnit XML report's per-test results:
+
+```python
+# .github/scripts/atlas_report.py
+import json, os, sys, xml.etree.ElementTree as ET
+
+stage = sys.argv[1]                 # e.g. UNIT_TEST
+status = sys.argv[2]                # passed | failed | ...
+junit = sys.argv[3] if len(sys.argv) > 3 else None
+
+def issue_from_branch(branch: str):
+    # issue-123-foo -> 123
+    parts = (branch or "").split("-")
+    return int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
+
+tests = []
+if junit and os.path.exists(junit):
+    for case in ET.parse(junit).getroot().iter("testcase"):
+        child = next(iter(case), None)
+        st = "passed"
+        if child is not None:
+            tag = child.tag
+            st = {"failure": "failed", "error": "error", "skipped": "skipped"}.get(tag, "passed")
+        tests.append({
+            "file_path": case.get("file") or case.get("classname", "").replace(".", "/"),
+            "class_name": case.get("classname"),
+            "test_name": case.get("name"),
+            "status": st,
+            "duration_ms": int(float(case.get("time", "0")) * 1000),
+        })
+
+branch = os.environ.get("BRANCH", "")
+body = {
+    "scope": "issue",
+    "repository": os.environ["REPO_SLUG"],
+    "issue_number": issue_from_branch(branch),
+    "commit_sha": os.environ.get("COMMIT_SHA"),
+    "branch": branch,
+    "pr_number": int(os.environ["PR_NUMBER"]) if os.environ.get("PR_NUMBER") else None,
+    "github_run_id": os.environ.get("GITHUB_RUN_ID"),
+    "github_run_url": os.environ.get("RUN_URL"),
+    "workflow": os.environ.get("GITHUB_WORKFLOW"),
+    "job": os.environ.get("GITHUB_JOB"),
+    "stages": [{"name": stage, "status": status}],
+    "tests": tests,
+}
+with open("body.json", "w") as f:
+    json.dump(body, f)
+```
+
+### The workflow
+
+One job per stage. Note `if: always()` on the report steps so **failures report
+too** (you want the red status and the flakiness data):
+
+```yaml
+# .github/workflows/atlas-ci.yml
+name: CI
+on:
+  pull_request:
+
+env:
+  ATLAS_API: ${{ vars.ATLAS_API }}
+  REPO_SLUG: ${{ github.repository }}
+  BRANCH: ${{ github.head_ref }}
+  COMMIT_SHA: ${{ github.event.pull_request.head.sha }}
+  PR_NUMBER: ${{ github.event.pull_request.number }}
+  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: lint
+        run: ruff check .            # your linter
+      - name: Report LINT
+        if: always()
+        env:
+          ATLAS_CI_SECRET: ${{ secrets.ATLAS_CI_SECRET }}
+        run: |
+          STATUS=${{ steps.lint.outcome == 'success' && 'passed' || 'failed' }}
+          python .github/scripts/atlas_report.py LINT "$STATUS"
+          SIG="sha256=$(openssl dgst -sha256 -hmac "$ATLAS_CI_SECRET" body.json | awk '{print $NF}')"
+          curl -sf -X POST "$ATLAS_API/api/v1/ci/runs" \
+            -H "Content-Type: application/json" -H "X-CI-Signature: $SIG" \
+            --data-binary @body.json
+
+  unit-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: tests
+        run: pytest --junitxml=results.xml
+      - name: Report UNIT_TEST
+        if: always()
+        env:
+          ATLAS_CI_SECRET: ${{ secrets.ATLAS_CI_SECRET }}
+        run: |
+          STATUS=${{ steps.tests.outcome == 'success' && 'passed' || 'failed' }}
+          python .github/scripts/atlas_report.py UNIT_TEST "$STATUS" results.xml
+          SIG="sha256=$(openssl dgst -sha256 -hmac "$ATLAS_CI_SECRET" body.json | awk '{print $NF}')"
+          curl -sf -X POST "$ATLAS_API/api/v1/ci/runs" \
+            -H "Content-Type: application/json" -H "X-CI-Signature: $SIG" \
+            --data-binary @body.json
+```
+
+## Step 4 — How it closes the loop
+
+```text
+workflow tests pass on the head commit
+  → POST results → CIRun(stage=UNIT_TEST, status=passed) + per-test rows
+  → automated acceptance criteria auto-flip to "met" (evidence = the CI run)
+  → the close gate now allows the issue to close
+```
+
+The ingest is **idempotent on `(github_run_id, job)`**, so re-running a job re-upserts
+its stage rows and replaces that run's test results — no duplicates.
+
+## Gotchas
+
+- **Head-pinned gating.** The gate checks each required stage on the issue's *head
+  commit*. A stage that passed only on an older commit does **not** count — so don't
+  path-filter a *required* stage out of a run, or have the skipped job report a
+  `passed` no-op. (See [Configuration → Head-pinned evaluation](/docs/configuration).)
+- **`annotate` is the default.** It won't block. Set `ci_gate_mode = block` for hard
+  gating.
+- **Signature mismatches (401).** The HMAC must be over the exact bytes you send.
+  Always sign a file and post it with `--data-binary @file`; don't let your shell
+  re-encode or add a trailing newline between signing and sending.
+- **403 "CI ingest not provisioned".** You skipped Step 1 for this repo, or rotated
+  the secret without updating `ATLAS_CI_SECRET`.
+- **Releases.** For release gating, POST with `scope: "release"` and `release_name`.
+  A release passes only when its release-scoped required stages pass **and** every
+  member issue's own CI passes.

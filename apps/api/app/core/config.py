@@ -70,6 +70,13 @@ class Settings(BaseSettings):
     RATE_LIMIT_PER_MINUTE: int = 60
     RATE_LIMIT_PER_MINUTE_AUTHENTICATED: int = 1000
 
+    # LLM / spec-extraction agent (c6g.7 / PRD→test_case_spec, plan §9).
+    # Extraction no-ops when ANTHROPIC_API_KEY is unset, so the platform runs fine
+    # without it; set the key to activate the server-side extraction agent.
+    ANTHROPIC_API_KEY: Optional[str] = None
+    SPEC_EXTRACTION_MODEL: str = "claude-opus-4-8"  # plan default; sonnet for cost at scale
+    SPEC_EXTRACTION_ENABLED: bool = True            # master switch (independent of key presence)
+
     # Development
     DEBUG: bool = True
     LOG_LEVEL: str = "INFO"

@@ -1,0 +1,79 @@
+---
+title: Configuration
+description: Agent API keys, bring-your-own object storage, and the quality-gate settings that control closure.
+---
+
+## Agent API keys
+
+Each agent authenticates as itself with a per-client key (prefix `gpc_`), generated
+under **Settings → Agent API keys**. The MCP server forwards the caller's key to
+the backend, so every action is attributed to the agent that performed it.
+
+- Keys are scoped to a workspace.
+- Revoking a key immediately cuts off that agent.
+- For local stdio use, the key can also be supplied via environment variable.
+
+## Bring-your-own object storage
+
+Artifacts (build outputs, logs, reports) are stored in S3-compatible object
+storage. By default Atlas uses central storage; a workspace **owner** can point a
+workspace at its own bucket under **Settings → Storage**:
+
+| Field | Notes |
+| --- | --- |
+| `s3_endpoint_url` | S3/MinIO/R2 endpoint |
+| `s3_region` | Bucket region |
+| `s3_bucket` | Target bucket |
+| `s3_access_key_id` | Access key |
+| `s3_secret_access_key` | Stored **encrypted at rest** (Fernet) |
+
+If a workspace bucket isn't configured, uploads fall through to central storage.
+
+## Quality-gate settings
+
+These two repository settings decide how strictly CI gates closure. They are the
+heart of "evidence-gated done" — see [CI/CD Quality Gates](/docs/ci-cd) for the
+full flow.
+
+### `required_ci_stages`
+
+The subset of CI stages that **gate** for this repository. Stages not in the list
+are recorded but informational. Allowed stages:
+
+```
+BUILD, LINT, UNIT_TEST, INTEGRATION_TEST, E2E_TEST, SECURITY_SCAN, COVERAGE
+```
+
+An empty list means **nothing gates** — CI is recorded but never blocks.
+
+### `ci_gate_mode`
+
+Posture when a required stage is **not** passing on the gated commit:
+
+| Mode | Behavior |
+| --- | --- |
+| `annotate` *(default)* | Advisory — records the failure and annotates, but lets the transition through. |
+| `block` | Hard-blocks the transition until the stage passes (or a human overrides). |
+
+Resolution order is **repo override → workspace default → `annotate`**.
+
+<Callout type="warn">
+  The default is `annotate`, which does **not** block. If "you can't close without
+  passing CI" is the behavior you want, set `ci_gate_mode = block` (per repo or as
+  the workspace default) and populate `required_ci_stages`.
+</Callout>
+
+### Head-pinned evaluation
+
+The issue gate asks: *did every required stage pass on the issue's **head commit**?*
+— not merely "did each stage's most recent run ever pass." A stage that passed only
+on an older commit does **not** count. This prevents a stale pass (e.g. a
+path-filtered job that didn't re-run on the latest commit) from masking unverified
+code.
+
+<Callout type="info">
+  Consequence: don't path-filter a **required** stage out of a run. If a required
+  stage is skipped on the head commit, it has no passing run there and the gate
+  treats it as not-passed (fail-closed). Either keep required stages unconditional,
+  or have skipped-but-required jobs report a `passed` no-op.
+</Callout>

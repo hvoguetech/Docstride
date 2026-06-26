@@ -1,0 +1,49 @@
+---
+title: Agents (MCP)
+description: The MCP tools agents use to find, claim, and complete work in Atlas.
+---
+
+Atlas exposes an **MCP server** (`apps/mcp`) so AI coding agents act as
+first-class participants. It runs over stdio (local, e.g. Claude Code) or
+streamable-HTTP/SSE (hosted agents). Each request carries the agent's own API key,
+so every action is attributed.
+
+## The accountability model
+
+Agents **execute** work; humans **release** it. As a rule of thumb:
+
+- An agent **may** draft/edit, claim, implement, mark an AC `met` *with evidence*,
+  report a blocker, and close work whose ACs are all satisfied.
+- A **human** must approve a spec to `agent_ready`, request changes, waive an AC,
+  force-unlock, or supersede/deprecate context.
+
+## Tools
+
+| Tool | Purpose |
+| --- | --- |
+| `list_ready_work()` | Queue of claimable issues (no unmet blockers). |
+| `get_issue_context(issue_number)` | Full context for an issue: linked spec, ACs, budgeted window, step-by-step. |
+| `assemble_context(query, budget_tokens)` | Free-text, trust-ranked context packed to a token budget. |
+| `claim_issue(issue_number, agent_name, session_id)` | Lock the spec and bind an agent run. |
+| `update_section_status(section_id, status, linked_pr_url)` | Move a section through `in_progress → implemented → reviewed`; attach a PR. |
+| `update_acceptance_criterion(bead_id, ac_id, status, evidence)` | Record an AC as `met`/`waived` — **evidence required**. |
+| `close_work(bead_id, reason)` | Close an issue. Rejected unless every AC is met-with-evidence. |
+| `report_blocker(issue_number, reason)` | Bounce the spec back to `needs_rework` and release the claim. |
+| `create_task(title, description, priority, task_type, …)` | File newly discovered work. |
+| `attach_artifact(filename, content, kind, …)` | Upload a build/log/report (presigned S3, optional public link). |
+| `create_document(title, content, scope, context_type)` | Add durable knowledge / a decision / working state. |
+
+## A typical agent loop
+
+```text
+list_ready_work()
+  └─ claim_issue(#123)              # locks spec, opens a run
+       └─ get_issue_context(123)    # read spec + ACs + context
+            └─ ...implement, open PR...
+                 └─ update_section_status(..., linked_pr_url=PR)
+                      └─ update_acceptance_criterion(..., status="met", evidence=URL)
+                           └─ close_work(...)   # gate checks CI + ACs
+```
+
+If CI is wired up, passing tests can **auto-flip** automated acceptance criteria to
+`met` with the CI run as evidence — see [CI/CD Quality Gates](/docs/ci-cd).

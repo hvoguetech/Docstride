@@ -1,28 +1,123 @@
-"""Shared repository access control.
+"""Shared repository (project) access control.
 
-Allows the repo owner OR a member of the repo's workspace (casbin roles keyed by
-workspace slug). Replaces the previous owner-only checks so non-owner collaborators
-can read/write repos in workspaces they belong to.
+Two tiers of workspace role:
+
+* Full-access roles — owner / admin / agent — can reach every repository
+  ("project") in their workspace.
+* Confined roles — user / customer — can only reach a project they own or one an
+  admin has explicitly granted them via the ``repository_members`` table.
+
+All repo/project/issue/document access funnels through ``ensure_repo_access``,
+so the confinement is enforced in one place. List endpoints use
+``accessible_repo_ids`` to hide projects a confined user can't open.
 """
 
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
 from ..models.workspace import Workspace
+from ..models.repository import Repository, RepositoryMember
 from ..rbac.enforcer import get_user_roles
+
+# Roles that see every project in a workspace.
+FULL_ACCESS_ROLES = {"owner", "admin", "agent"}
+# Roles confined to projects they own or were assigned to.
+CONFINED_ROLES = {"user", "customer"}
+
+
+def is_repo_member(db: Session, repository_id, user_id) -> bool:
+    """True if the user has an explicit per-project access grant."""
+    return (
+        db.query(RepositoryMember)
+        .filter(
+            RepositoryMember.repository_id == repository_id,
+            RepositoryMember.user_id == user_id,
+        )
+        .first()
+        is not None
+    )
+
+
+def _has_full_access(roles) -> bool:
+    return any(r in FULL_ACCESS_ROLES for r in roles)
 
 
 def ensure_repo_access(repository, current_user, db: Session) -> None:
-    """Raise 403 unless the user owns the repo or is a member of its workspace."""
-    if repository is not None and repository.owner_id == current_user.id:
+    """Raise 403 unless the user may access this repository (project).
+
+    Allowed when the user:
+      * owns the repo, or
+      * holds a full-access role (owner/admin/agent) in its workspace, or
+      * is a confined member (user/customer) with an explicit grant for it.
+    """
+    if repository is None:
         return
+    if repository.owner_id == current_user.id:
+        return
+
     workspace_id = getattr(repository, "workspace_id", None)
-    if workspace_id:
-        ws = db.query(Workspace).filter(Workspace.id == workspace_id).first()
-        if ws is not None:
-            try:
-                if get_user_roles(current_user.username, ws.slug):
-                    return
-            except Exception:
-                pass
-    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    if not workspace_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+    ws = db.query(Workspace).filter(Workspace.id == workspace_id).first()
+    if ws is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+    try:
+        roles = get_user_roles(current_user.username, ws.slug) or []
+    except Exception:
+        roles = []
+
+    if not roles:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+    # Full-access roles see every project in the workspace.
+    if _has_full_access(roles):
+        return
+
+    # Confined roles need an explicit per-project grant.
+    if is_repo_member(db, repository.id, current_user.id):
+        return
+
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Your role is limited to projects assigned to you",
+    )
+
+
+def accessible_repo_ids(db: Session, workspace, current_user):
+    """Repo ids in ``workspace`` the user may see, or ``None`` meaning "all".
+
+    Use in list endpoints to scope cross-repo results. Returning ``None`` lets
+    callers skip filtering entirely for full-access users.
+    """
+    if workspace.owner_id == current_user.id:
+        return None
+    try:
+        roles = get_user_roles(current_user.username, workspace.slug) or []
+    except Exception:
+        roles = []
+    if _has_full_access(roles):
+        return None
+
+    # Confined: projects they own in this workspace + explicit grants.
+    owned = {
+        r.id
+        for r in db.query(Repository.id)
+        .filter(
+            Repository.workspace_id == workspace.id,
+            Repository.owner_id == current_user.id,
+        )
+        .all()
+    }
+    assigned = {
+        rm.repository_id
+        for rm in db.query(RepositoryMember.repository_id)
+        .join(Repository, Repository.id == RepositoryMember.repository_id)
+        .filter(
+            Repository.workspace_id == workspace.id,
+            RepositoryMember.user_id == current_user.id,
+        )
+        .all()
+    }
+    return list(owned | assigned)

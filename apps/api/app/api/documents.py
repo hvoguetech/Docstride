@@ -1,5 +1,7 @@
 """Document API routes."""
 
+import asyncio
+import logging
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.orm import Session
@@ -38,8 +40,11 @@ from ..schemas.document import (
     AcceptanceCriterionUpdate,
     AcceptanceCriterionSetStatus,
     AcceptanceCriterionResponse,
+    TestCaseSpecResponse,
+    TestCaseSpecStatusUpdate,
     DocumentVerificationResponse,
 )
+from ..models.test_case_spec import TestCaseSpec
 from ..models.issue import Issue
 from ..models.reference import issue_document_table
 from ..services.event_bus import event_bus
@@ -48,6 +53,19 @@ from ..rbac.enforcer import get_user_roles
 from pydantic import BaseModel
 
 router = APIRouter()
+
+logger = logging.getLogger(__name__)
+
+
+def _schedule_spec_extraction(document_id) -> None:
+    """Kick off the spec-extraction agent (c6g.7 / plan §9) non-blocking, so the
+    create/revision request returns immediately. Best-effort: no-ops when there is
+    no running loop or extraction is disabled (the service guards on the API key)."""
+    from ..services.spec_extraction import run_extraction_for_document
+    try:
+        asyncio.create_task(asyncio.to_thread(run_extraction_for_document, str(document_id)))
+    except RuntimeError:
+        logger.debug("no running loop; skipping background spec extraction")
 
 
 def get_repository_or_404(owner: str, repo: str, db: Session, current_user: User) -> Repository:
@@ -105,7 +123,7 @@ async def list_documents(
     type: Optional[str] = Query(None, description="Filter by context_type: durable_knowledge|decision|working_state|transcript"),
     include_archived: bool = Query(False, description="Include superseded/deprecated documents"),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),  # agents may read linked docs (repo-access still enforced)
 ):
     """List documents in a repository, optionally filtered by folder, search, or context type.
 
@@ -179,6 +197,61 @@ async def create_document(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Folder not found in this repository",
             )
+
+    # Option B (same-name upload = new version): if an active document with the same
+    # (folder, title) already exists, append a new REVISION to it instead of creating a
+    # duplicate. If that document is LOCKED (an agent has picked it up), reject — its
+    # working version must not change underneath the agent; revise after it is unlocked.
+    existing_q = db.query(Document).filter(
+        Document.repository_id == repository.id,
+        Document.title == doc_data.title,
+        Document.context_status == ContextStatus.active,
+    )
+    existing_q = (
+        existing_q.filter(Document.folder_id.is_(None))
+        if doc_data.folder_id is None
+        else existing_q.filter(Document.folder_id == doc_data.folder_id)
+    )
+    existing = existing_q.first()
+    if existing is not None:
+        if existing.is_locked:
+            locked_username = existing.locked_by.username if existing.locked_by else "an agent"
+            raise HTTPException(
+                status_code=status.HTTP_423_LOCKED,
+                detail=(
+                    f"A document named '{doc_data.title}' is checked out by {locked_username}; "
+                    "revise it after it is unlocked."
+                ),
+            )
+        max_rev = db.query(func.max(DocumentRevision.revision_number)).filter(
+            DocumentRevision.document_id == existing.id,
+        ).scalar() or 0
+        new_rev = DocumentRevision(
+            document_id=existing.id,
+            revision_number=max_rev + 1,
+            editor_id=current_user.id,
+            title=existing.title,
+            content_json=doc_data.content_json,
+            content_html=doc_data.content_html,
+            content_text=doc_data.content_text,
+            summary=doc_data.summary or f"Re-upload (revision {max_rev + 1})",
+        )
+        db.add(new_rev)
+        db.flush()
+        existing.current_revision_id = new_rev.id
+        chunking.reindex_document(db, existing)
+        activity_log.record_event(
+            db, "document_revised", repository_id=repository.id,
+            actor=current_user.username, actor_id=current_user.id,
+            new_value=existing.title, comment="same-name re-upload → new revision",
+        )
+        db.commit()
+        db.refresh(existing)
+        db.refresh(new_rev)
+        _schedule_spec_extraction(existing.id)
+        resp = DocumentDetailResponse.model_validate(existing)
+        resp.current_revision = DocumentRevisionResponse.model_validate(new_rev)
+        return resp
 
     # Resolve context taxonomy + provenance
     try:
@@ -261,6 +334,8 @@ async def create_document(
     db.refresh(document)
     db.refresh(revision)
 
+    _schedule_spec_extraction(document.id)  # draft AC + test specs for human review
+
     resp = DocumentDetailResponse.model_validate(document)
     resp.current_revision = DocumentRevisionResponse.model_validate(revision)
     return resp
@@ -272,7 +347,7 @@ async def get_document(
     repo: str,
     doc_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),  # agents may read linked docs (repo-access still enforced)
 ):
     """Get a document with its current revision content."""
     repository = get_repo_for_reviewer(owner, repo, doc_id, db, current_user)
@@ -382,6 +457,25 @@ async def delete_document(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Document not found",
+        )
+
+    # Soft-delete invariant: a document an agent has PICKED UP — locked (agent_ready),
+    # or referenced by an agent run's pinned spec revision — must not be hard-deleted.
+    # Deprecate it instead so provenance/history survive. Untouched drafts may still be
+    # hard-deleted.
+    from ..models.agent_trace import AgentRun
+    picked_up = bool(document.is_locked)
+    if not picked_up:
+        picked_up = db.query(AgentRun.id).join(
+            DocumentRevision, AgentRun.spec_revision_id == DocumentRevision.id
+        ).filter(DocumentRevision.document_id == document.id).first() is not None
+    if picked_up:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "Document has been picked up by an agent and cannot be hard-deleted. "
+                "Deprecate it instead (soft delete)."
+            ),
         )
 
     # Delete all revisions first (cascade should handle, but be explicit)
@@ -680,6 +774,8 @@ async def create_revision(
     db.commit()
     db.refresh(revision)
 
+    _schedule_spec_extraction(document.id)  # re-draft AC + test specs for human review
+
     # Emit automation event so document_revised rules fire.
     await event_bus.emit("document_revised", {
         "document": {"id": str(document.id), "title": document.title},
@@ -701,7 +797,7 @@ async def list_revisions(
     repo: str,
     doc_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),  # agents may read linked docs (repo-access still enforced)
 ):
     """List revision history for a document (newest first, without content)."""
     repository = get_repository_or_404(owner, repo, db, current_user)
@@ -1646,6 +1742,7 @@ async def create_acceptance_criterion(
         description=data.description,
         category=data.category,
         position=data.position,
+        verification_method=data.verification_method,
     )
     db.add(ac)
     db.commit()
@@ -1765,6 +1862,60 @@ async def delete_acceptance_criterion(
 
     db.delete(ac)
     db.commit()
+
+
+# ──────────────────────────────────────────────────────────────────────────
+# Test-case specs (plan §9): agent-drafted, human-ratified verification plan.
+# ──────────────────────────────────────────────────────────────────────────
+
+@router.get("/{doc_id}/test-case-specs", response_model=list[TestCaseSpecResponse])
+async def list_test_case_specs(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    status_filter: Optional[str] = Query(None, alias="status", pattern="^(proposed|confirmed|rejected)$"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """List the extracted test-case specs for a document (plan §9.5)."""
+    get_repository_or_404(owner, repo, db, current_user)
+    q = db.query(TestCaseSpec).filter(TestCaseSpec.document_id == doc_id)
+    if status_filter:
+        q = q.filter(TestCaseSpec.status == status_filter)
+    specs = q.order_by(TestCaseSpec.created_at.asc()).all()
+    return [TestCaseSpecResponse.model_validate(s) for s in specs]
+
+
+@router.patch("/{doc_id}/test-case-specs/{spec_id}", response_model=TestCaseSpecResponse)
+async def update_test_case_spec_status(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    spec_id: str,
+    data: TestCaseSpecStatusUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Confirm / reject an extracted test-case spec, or bind it to an implemented
+    test. The proposed→confirmed/rejected transition is HUMAN-OWNED (plan §9): the
+    agent only ever drafts in 'proposed'."""
+    get_repository_or_404(owner, repo, db, current_user)
+    if data.status in ("confirmed", "rejected"):
+        _require_human(current_user)
+
+    spec = db.query(TestCaseSpec).filter(
+        TestCaseSpec.id == spec_id,
+        TestCaseSpec.document_id == doc_id,
+    ).first()
+    if not spec:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Test-case spec not found")
+
+    spec.status = data.status
+    if data.bound_test_identifier is not None:
+        spec.bound_test_identifier = data.bound_test_identifier
+    db.commit()
+    db.refresh(spec)
+    return TestCaseSpecResponse.model_validate(spec)
 
 
 # ──────────────────────────────────────────────────────────────────────────

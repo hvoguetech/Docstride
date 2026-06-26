@@ -10,6 +10,12 @@ rootDir = "apps/web"
 builder = "railpack"
 
 [[services]]
+name = "docs"
+rootDir = "apps/docs"
+builder = "dockerfile"
+dockerfilePath = "Dockerfile"
+
+[[services]]
 name = "postgres"
 builder = "database"
 type = "postgres"

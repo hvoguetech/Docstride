@@ -2,7 +2,7 @@
 
 from .user import User
 from .workspace import Workspace
-from .repository import Repository
+from .repository import Repository, RepositoryMember
 from .issue import Issue, Label, Milestone, Comment
 from .issue_dependency import IssueDependency
 from .issue_event import IssueEvent
@@ -25,6 +25,21 @@ from .automation import AutomationRule, AutomationExecution
 from .linked_pr import LinkedPullRequest
 from .gate import TransitionGate
 from .agent_trace import AgentRun, AgentTraceEvent, RunBead, AgentEventAnnotation, RUN_STATUSES, EVENT_TYPES
+from .ci import (
+    CIRun,
+    TestCase,
+    TestResult,
+    compute_test_identifier,
+    CI_STAGES,
+    CI_RUN_SCOPES,
+    CI_RUN_STATUSES,
+    TEST_RESULT_STATUSES,
+)
+from .test_case_spec import (
+    TestCaseSpec,
+    TEST_CASE_SPEC_STATUSES,
+    TEST_CASE_SPEC_CATEGORIES,
+)
 # BeadMapping import removed — mappings now live in Dolt via external_ref on the issues table.
 # The bead_mappings table still exists in the DB but is no longer used.
 
@@ -36,6 +51,7 @@ __all__ = [
     "User",
     "Workspace",
     "Repository",
+    "RepositoryMember",
     "Issue",
     "IssueDependency",
     "IssueEvent",
@@ -82,4 +98,15 @@ __all__ = [
     "AgentEventAnnotation",
     "RUN_STATUSES",
     "EVENT_TYPES",
+    "CIRun",
+    "TestCase",
+    "TestResult",
+    "compute_test_identifier",
+    "CI_STAGES",
+    "CI_RUN_SCOPES",
+    "CI_RUN_STATUSES",
+    "TEST_RESULT_STATUSES",
+    "TestCaseSpec",
+    "TEST_CASE_SPEC_STATUSES",
+    "TEST_CASE_SPEC_CATEGORIES",
 ]

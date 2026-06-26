@@ -25,6 +25,7 @@ import {
   ExternalLink,
   FileText,
   BookOpen,
+  Users,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -140,6 +141,11 @@ export default function WorkspaceDashboardPage() {
           <p className="text-muted-foreground mt-1">{dashboard.workspace.description}</p>
         </div>
         <div className="flex items-center gap-2">
+          <Button variant="outline" asChild>
+            <Link href={`/workspaces/${slug}/team`}>
+              <Users className="h-4 w-4 mr-1.5" /> Team
+            </Link>
+          </Button>
           <Button variant="outline" asChild>
             <Link href="/settings">Settings</Link>
           </Button>

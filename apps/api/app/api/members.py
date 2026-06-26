@@ -1,24 +1,40 @@
-"""Workspace members API — manage roles via Casbin."""
+"""Workspace team members API — manage roles via Casbin.
+
+Team roles are admin / user / customer (see rbac/enforcer.py for the permission
+sets). owner and agent are structural roles and are not assignable through this
+API. Only the workspace owner or an admin may mutate membership.
+"""
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from typing import List
+from typing import List, Optional
 from sqlalchemy.orm import Session
 
 from ..core.database import get_db
+from ..core.access import FULL_ACCESS_ROLES
 from ..middleware.auth import get_current_user
 from ..models.user import User
 from ..models.workspace import Workspace
-from ..rbac.enforcer import assign_role, remove_role, get_user_roles, get_workspace_members, check_permission
+from ..models.repository import Repository, RepositoryMember
+from ..rbac.enforcer import (
+    assign_role,
+    remove_role,
+    get_user_roles,
+    get_workspace_members,
+    check_permission,
+    can_manage_members,
+)
 
 router = APIRouter()
 
-VALID_ROLES = ["owner", "admin", "member", "viewer", "agent"]
+# Roles assignable to team members. owner/agent are structural and excluded.
+VALID_ROLES = ["admin", "user", "customer"]
+DEFAULT_ROLE = "user"
 
 
 class AddMemberRequest(BaseModel):
     username: str
-    role: str = "member"
+    role: str = DEFAULT_ROLE
 
 
 class UpdateRoleRequest(BaseModel):
@@ -28,13 +44,39 @@ class UpdateRoleRequest(BaseModel):
 class MemberResponse(BaseModel):
     username: str
     role: str
+    email: Optional[str] = None
+    user_type: Optional[str] = None
 
 
-def get_workspace_or_404(slug: str, db: Session):
+def get_workspace_or_404(slug: str, db: Session) -> Workspace:
     ws = db.query(Workspace).filter(Workspace.slug == slug).first()
     if not ws:
         raise HTTPException(404, "Workspace not found")
     return ws
+
+
+def _require_member_admin(ws: Workspace, current_user: User):
+    """Only the workspace owner or an admin may manage team membership."""
+    if ws.owner_id == current_user.id:
+        return
+    if can_manage_members(current_user.username, ws.slug):
+        return
+    raise HTTPException(403, "Only the workspace owner or an admin can manage members")
+
+
+def _validate_role(role: str):
+    if role not in VALID_ROLES:
+        raise HTTPException(400, f"Invalid role. Must be one of: {VALID_ROLES}")
+
+
+def _enrich(slug: str, username: str, role: str, db: Session) -> dict:
+    user = db.query(User).filter(User.username == username).first()
+    return {
+        "username": username,
+        "role": role,
+        "email": getattr(user, "email", None),
+        "user_type": getattr(user, "user_type", None),
+    }
 
 
 @router.get("", response_model=List[MemberResponse])
@@ -43,9 +85,9 @@ async def list_members(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """List all members of a workspace."""
+    """List all members of a workspace and their team roles."""
     get_workspace_or_404(slug, db)
-    return get_workspace_members(slug)
+    return [_enrich(slug, m["username"], m["role"], db) for m in get_workspace_members(slug)]
 
 
 @router.post("", response_model=MemberResponse)
@@ -55,18 +97,21 @@ async def add_member(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Add a member to a workspace with a role."""
-    get_workspace_or_404(slug, db)
+    """Add a member to a workspace with a team role (owner/admin only)."""
+    ws = get_workspace_or_404(slug, db)
+    _require_member_admin(ws, current_user)
+    _validate_role(data.role)
 
     user = db.query(User).filter(User.username == data.username).first()
     if not user:
         raise HTTPException(404, f"User '{data.username}' not found")
 
-    if data.role not in VALID_ROLES:
-        raise HTTPException(400, f"Invalid role. Must be one of: {VALID_ROLES}")
-
+    # A member holds at most one team role — clear any existing ones first so
+    # re-adding doesn't stack roles.
+    for old_role in get_user_roles(data.username, slug):
+        remove_role(data.username, old_role, slug)
     assign_role(data.username, data.role, slug)
-    return {"username": data.username, "role": data.role}
+    return _enrich(slug, data.username, data.role, db)
 
 
 @router.patch("/{username}", response_model=MemberResponse)
@@ -77,17 +122,15 @@ async def update_member_role(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Update a member's role."""
-    get_workspace_or_404(slug, db)
-
-    if data.role not in VALID_ROLES:
-        raise HTTPException(400, f"Invalid role. Must be one of: {VALID_ROLES}")
+    """Update a member's team role (owner/admin only)."""
+    ws = get_workspace_or_404(slug, db)
+    _require_member_admin(ws, current_user)
+    _validate_role(data.role)
 
     for old_role in get_user_roles(username, slug):
         remove_role(username, old_role, slug)
-
     assign_role(username, data.role, slug)
-    return {"username": username, "role": data.role}
+    return _enrich(slug, username, data.role, db)
 
 
 @router.delete("/{username}")
@@ -97,13 +140,142 @@ async def remove_member(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Remove a member from a workspace."""
-    get_workspace_or_404(slug, db)
+    """Remove a member from a workspace (owner/admin only)."""
+    ws = get_workspace_or_404(slug, db)
+    _require_member_admin(ws, current_user)
+
+    # Guard: don't let the workspace owner be stripped of access via this API.
+    owner = db.query(User).filter(User.id == ws.owner_id).first()
+    if owner and owner.username == username:
+        raise HTTPException(400, "Cannot remove the workspace owner")
 
     for role in get_user_roles(username, slug):
         remove_role(username, role, slug)
 
     return {"status": "removed"}
+
+
+class MemberProjectResponse(BaseModel):
+    repository_id: str
+    name: str
+    owner: Optional[str] = None
+    assigned: bool
+
+
+class AssignProjectRequest(BaseModel):
+    repository_id: str
+
+
+def _get_user_or_404(username: str, db: Session) -> User:
+    user = db.query(User).filter(User.username == username).first()
+    if not user:
+        raise HTTPException(404, f"User '{username}' not found")
+    return user
+
+
+@router.get("/{username}/projects", response_model=List[MemberProjectResponse])
+async def list_member_projects(
+    slug: str,
+    username: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List the workspace's projects and whether this member can access each.
+
+    A member is considered to have access if they own the project, hold a
+    full-access role (owner/admin/agent), or have an explicit grant.
+    """
+    ws = get_workspace_or_404(slug, db)
+    _require_member_admin(ws, current_user)
+    user = _get_user_or_404(username, db)
+
+    roles = get_user_roles(username, slug) or []
+    full_access = any(r in FULL_ACCESS_ROLES for r in roles)
+
+    granted = {
+        rm.repository_id
+        for rm in db.query(RepositoryMember.repository_id)
+        .filter(RepositoryMember.user_id == user.id)
+        .all()
+    }
+
+    repos = (
+        db.query(Repository, User.username)
+        .join(User, Repository.owner_id == User.id)
+        .filter(Repository.workspace_id == ws.id)
+        .all()
+    )
+    return [
+        MemberProjectResponse(
+            repository_id=str(r.id),
+            name=r.name,
+            owner=owner,
+            assigned=full_access or r.owner_id == user.id or r.id in granted,
+        )
+        for (r, owner) in repos
+    ]
+
+
+@router.post("/{username}/projects")
+async def assign_member_project(
+    slug: str,
+    username: str,
+    data: AssignProjectRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Grant a member access to a specific project (owner/admin only)."""
+    ws = get_workspace_or_404(slug, db)
+    _require_member_admin(ws, current_user)
+    user = _get_user_or_404(username, db)
+
+    repo = (
+        db.query(Repository)
+        .filter(Repository.id == data.repository_id, Repository.workspace_id == ws.id)
+        .first()
+    )
+    if not repo:
+        raise HTTPException(404, "Project not found in this workspace")
+
+    exists = (
+        db.query(RepositoryMember)
+        .filter(
+            RepositoryMember.repository_id == repo.id,
+            RepositoryMember.user_id == user.id,
+        )
+        .first()
+    )
+    if not exists:
+        db.add(
+            RepositoryMember(
+                repository_id=repo.id,
+                user_id=user.id,
+                granted_by=current_user.id,
+            )
+        )
+        db.commit()
+    return {"status": "assigned", "repository_id": str(repo.id), "username": username}
+
+
+@router.delete("/{username}/projects/{repository_id}")
+async def unassign_member_project(
+    slug: str,
+    username: str,
+    repository_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Revoke a member's access to a specific project (owner/admin only)."""
+    ws = get_workspace_or_404(slug, db)
+    _require_member_admin(ws, current_user)
+    user = _get_user_or_404(username, db)
+
+    db.query(RepositoryMember).filter(
+        RepositoryMember.repository_id == repository_id,
+        RepositoryMember.user_id == user.id,
+    ).delete()
+    db.commit()
+    return {"status": "unassigned", "repository_id": repository_id, "username": username}
 
 
 @router.get("/{username}/permissions")
@@ -113,7 +285,7 @@ async def get_member_permissions(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Check what permissions a user has."""
+    """Check what permissions a user has in this workspace."""
     get_workspace_or_404(slug, db)
 
     roles = get_user_roles(username, slug)

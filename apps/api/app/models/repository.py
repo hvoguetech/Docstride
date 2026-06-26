@@ -1,7 +1,7 @@
 """Repository model."""
 
 from sqlalchemy import Column, String, DateTime, Text, Enum, ForeignKey, UniqueConstraint
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import UUID, ARRAY
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
 import uuid
@@ -87,6 +87,27 @@ class Repository(Base):
         default="main"
     )
 
+    # CI/CD quality-gate config (c6g.2, plan §5 / §7.3). Only stages listed in
+    # required_ci_stages gate the issue/release transition; the rest are
+    # informational. ci_gate_mode (one of CI_GATE_MODES) overrides the workspace
+    # default; NULL ⇒ inherit the workspace, then fall back to 'annotate'. See
+    # resolve_ci_gate_mode() / resolve_required_ci_stages() in models/ci.py.
+    required_ci_stages = Column(
+        ARRAY(String(32)),
+        nullable=True
+    )
+    ci_gate_mode = Column(
+        String(16),
+        nullable=True
+    )
+    # Shared secret for verifying inbound POST /api/ci/runs HMAC signatures
+    # (plan §6), mirroring workspace.agent_webhook_secret. NULL ⇒ CI ingest not
+    # yet provisioned for this repo.
+    ci_ingest_secret = Column(
+        String(200),
+        nullable=True
+    )
+
     # Relationships
     owner = relationship("User", backref="repositories")
     workspace = relationship("Workspace", backref="repositories")
@@ -98,3 +119,40 @@ class Repository(Base):
 
     def __repr__(self) -> str:
         return f"<Repository(id={self.id}, name={self.name}, owner_id={self.owner_id})>"
+
+
+class RepositoryMember(Base):
+    """Per-project access grant.
+
+    Confined team roles (``user`` / ``customer``) can only reach a repository
+    (the product's "project") if they own it or an admin has granted them access
+    here. Full-access roles (owner / admin / agent) ignore this table and see
+    every repo in the workspace. Enforced in app/core/access.py.
+    """
+
+    __tablename__ = "repository_members"
+
+    repository_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("repositories.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    user_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+        index=True,
+    )
+    granted_by = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id"),
+        nullable=True,
+    )
+    created_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+    def __repr__(self) -> str:
+        return f"<RepositoryMember(repository_id={self.repository_id}, user_id={self.user_id})>"

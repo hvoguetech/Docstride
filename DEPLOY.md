@@ -3,17 +3,23 @@
 ## Architecture
 
 ```
-┌─────────────┐     ┌─────────────┐     ┌──────────────┐
-│   Web (Next) │────▶│  API (Fast)  │────▶│  PostgreSQL   │
-│   Port 3000  │     │  Port 4000   │     │  Port 5432    │
-└─────────────┘     └──────┬───────┘     └──────────────┘
-                           │
-                           ▼
-                    ┌──────────────┐
-                    │  Dolt (embed) │
-                    │  .beads/      │
-                    └──────────────┘
+┌──────────────┐     ┌─────────────┐     ┌──────────────┐
+│  Web (Next)  │────▶│  API (Fast)  │────▶│  PostgreSQL   │
+│  Port 3000   │     │  Port 4000   │     │  Port 5432    │
+└──────┬───────┘     └──────┬───────┘     └──────────────┘
+       │ proxy /docs/*      │
+       ▼                    ▼
+┌──────────────┐     ┌──────────────┐
+│  Docs (Next) │     │ Dolt (embed) │
+│  Port 3100   │     │  .beads/     │
+│  basePath    │     └──────────────┘
+│   /docs      │
+└──────────────┘
 ```
+
+The **Docs** service is a standalone Fumadocs/Next app. Users reach it at
+`<web-domain>/docs` — the Web service proxies `/docs/*` to it (set via `DOCS_URL`),
+so it shares the main domain and is never exposed on a separate port to users.
 
 ## Step 1: Create Railway Project
 
@@ -56,21 +62,61 @@ railway variables set \
 railway up
 ```
 
-## Step 4: Deploy Web Service
+## Step 4: Deploy Docs Service
+
+The docs app builds from `apps/docs/Dockerfile` (Next standalone output) and is
+already declared in `railway.toml`. Deploy it before the web service so its domain
+is available for `DOCS_URL`.
+
+`apps/docs/railway.json` pins the builder to the Dockerfile. Because the Railway
+CLI archives from the **git root**, you must pass the app path as the archive root
+so Railway builds with `apps/docs` (and its Dockerfile) at the root — otherwise it
+falls back to monorepo auto-detection and fails:
+
+```bash
+# Create the service (one-time) and deploy from the repo root:
+railway add --service docs
+railway up apps/docs --path-as-root --service docs --ci
+
+# Generate a public domain (port 3100 matches the Dockerfile's PORT):
+railway domain --service docs --port 3100
+# → https://docs-<...>.up.railway.app
+```
+
+No app env vars are required. The domain is only used by the Web service's proxy,
+so you can keep it un-advertised or restrict it to private networking (see below).
+
+<details>
+<summary>Optional: keep docs off the public internet (private networking)</summary>
+
+The Web service reaches docs server-side, so docs needn't be public. Instead of a
+public domain, use Railway's private networking and point the Web service at
+`http://docs.railway.internal:${PORT}` (the docs service's internal hostname/port).
+All browser traffic still flows through the Web domain at `/docs`.
+</details>
+
+## Step 5: Deploy Web Service
 
 ```bash
 cd apps/web
 railway link
 
-# Set environment variables (use the API's Railway domain)
+# Set environment variables.
+#   NEXT_PUBLIC_API_URL → the API's Railway domain
+#   DOCS_URL            → the Docs service domain from Step 4 (web proxies /docs/* here)
 railway variables set \
-  NEXT_PUBLIC_API_URL='https://<api-service>.up.railway.app'
+  NEXT_PUBLIC_API_URL='https://<api-service>.up.railway.app' \
+  DOCS_URL='https://<docs-service>.up.railway.app'
 
 # Deploy
 railway up
 ```
 
-## Step 5: Configure CORS on API
+> `DOCS_URL` is read at server startup by the `rewrites()` rule in
+> `apps/web/next.config.js`. If you change it later, redeploy/restart the Web
+> service. It defaults to `http://localhost:3100` for local development.
+
+## Step 6: Configure CORS on API
 
 After deploying the web service, add the web domain to API's CORS:
 
@@ -103,6 +149,13 @@ railway variables set \
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `NEXT_PUBLIC_API_URL` | Yes | http://localhost:4000 | API base URL |
+| `DOCS_URL` | No | http://localhost:3100 | Docs service URL; web proxies `/docs/*` here |
+
+### Docs Service
+
+The docs app requires **no application environment variables** — it's a static
+documentation site mounted at `/docs` (via `basePath`). Railway injects `PORT`,
+which Next's standalone server honors automatically.
 
 ## Custom Domain
 

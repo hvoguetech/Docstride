@@ -1,0 +1,47 @@
+# Example consumer of the reusable ci-quality-gates action (c6g.9).
+# Copy/adapt into a real workflow in repos that should report to the platform.
+#
+# Prereqs:
+#   - Provision a per-repo HMAC secret once:
+#       POST /api/v1/repos/{owner}/{repo}/ci/secret
+#     and store the returned `cis_...` value as the repo secret GPM_CI_SECRET.
+#   - Configure which stages gate via the repo's required_ci_stages (c6g.2).
+
+name: CI Quality Gates (example)
+
+on:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Produce JUnit XML. `|| true` lets us report failures instead of aborting
+      # the job before the report step runs; the platform gate decides blocking.
+      - name: Run tests
+        id: tests
+        run: |
+          pip install -e . pytest
+          pytest --junitxml=junit.xml || echo "tests_failed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Report to platform quality gate
+        if: always()
+        uses: ./.github/actions/ci-quality-gates
+        with:
+          api-url: ${{ vars.GPM_API_URL }}
+          repository: ${{ vars.GPM_REPOSITORY }}        # e.g. "marut/atlas"
+          ci-secret: ${{ secrets.GPM_CI_SECRET }}
+          scope: issue
+          issue-number: ${{ github.event.pull_request.number }}  # adapt to your issue linkage
+          pr-number: ${{ github.event.pull_request.number }}
+          junit-glob: "**/junit*.xml"
+          stages: >-
+            [{"name":"UNIT_TEST","status":"${{ steps.tests.outputs.tests_failed == 'true' && 'failed' || 'passed' }}"}]
+          allure: "true"

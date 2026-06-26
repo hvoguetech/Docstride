@@ -1926,6 +1926,7 @@ function GitHubSection({ owner, repo, issueNumber, issueId }: { owner: string; r
     title: p.title,
     state: p.state,
     html_url: p.github_pr_url,
+    ci_status: p.ci_status,  // CI quality-gate status (c6g.8), populated by /api/ci/runs ingest
   });
 
   // Fetch the issue's linked PRs on load.
@@ -2066,6 +2067,19 @@ function GitHubSection({ owner, repo, issueNumber, issueId }: { owner: string; r
                   <GitBranch className="h-3 w-3 text-muted-foreground flex-shrink-0" />
                   <span className="truncate">#{pr.number} {pr.title}</span>
                   <Badge variant={pr.state === 'open' ? 'default' : 'secondary'} className="text-[9px] px-1 py-0 flex-shrink-0">{pr.state}</Badge>
+                  {pr.ci_status && (
+                    <Badge
+                      variant="outline"
+                      className="text-[9px] px-1 py-0 flex-shrink-0 capitalize"
+                      title={`CI: ${pr.ci_status}`}
+                      style={{
+                        borderColor: pr.ci_status === 'passed' ? '#10B981' : pr.ci_status === 'failed' ? '#EF4444' : '#F59E0B',
+                        color: pr.ci_status === 'passed' ? '#10B981' : pr.ci_status === 'failed' ? '#EF4444' : '#F59E0B',
+                      }}
+                    >
+                      CI: {pr.ci_status}
+                    </Badge>
+                  )}
                 </a>
                 {pr.id && (
                   <button

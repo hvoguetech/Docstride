@@ -1,0 +1,10 @@
+{
+  "title": "Atlas",
+  "pages": [
+    "index",
+    "getting-started",
+    "configuration",
+    "agents",
+    "ci-cd"
+  ]
+}

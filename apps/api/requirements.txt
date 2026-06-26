@@ -32,6 +32,11 @@ langchain-text-splitters==0.2.4
 # context snapshots). Imported lazily — only required when STORAGE_DRIVER=minio.
 minio==7.2.7
 
+# LLM client for the server-side spec-extraction agent (c6g.7, plan §9).
+# Imported lazily — only required when ANTHROPIC_API_KEY is set; the platform
+# runs without it (extraction simply no-ops).
+anthropic==0.40.0
+
 # Rate limiting
 slowapi==0.1.9
 

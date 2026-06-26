@@ -21,36 +21,56 @@ def get_enforcer():
     return _enforcer
 
 
-def _setup_default_policies(e):
-    """Set up default role permissions."""
+# Content resources a team member can act on. Member-management and workspace
+# settings are handled separately below because they carry different guarantees.
+CONTENT_OBJECTS = [
+    "issues", "documents", "sections", "comments", "groups", "releases",
+    "milestones", "labels", "projects", "folders", "automations", "gates",
+]
 
-    # Owner — everything
+
+def _setup_default_policies(e):
+    """Set up default role permissions.
+
+    Team-facing roles are admin / user / customer:
+      - admin:    full management — all content actions, plus member management
+                  and workspace settings.
+      - user:     create / edit / DELETE content.
+      - customer: create / edit content, but may NOT delete anything.
+
+    owner and agent are structural (non-team) roles kept intact: owner is the
+    workspace creator (full access), agent is the permission set for AI actors.
+    Keep this in sync with sql/manual/2026-07-07_replace_roles_with_team_roles.sql
+    so fresh and already-deployed databases converge on the same policy set.
+    """
+
+    # Owner — everything (workspace creator)
     e.add_policy("owner", "*", "*", "*")
 
-    # Admin — everything except workspace delete
-    for obj in ["issues", "documents", "groups", "releases", "milestones", "labels",
-                 "projects", "automations", "gates", "folders", "comments", "sections"]:
+    # Admin — full management of content + members + workspace settings
+    for obj in CONTENT_OBJECTS:
         e.add_policy("admin", "*", obj, "*")
     e.add_policy("admin", "*", "workspace", "read")
     e.add_policy("admin", "*", "workspace", "update")
-    e.add_policy("admin", "*", "members", "read")
-    e.add_policy("admin", "*", "members", "update")
+    e.add_policy("admin", "*", "members", "*")
 
-    # Member — create/edit issues and docs, read everything else
-    for obj in ["issues", "comments", "documents", "sections"]:
+    # User — create / edit / delete content
+    for obj in CONTENT_OBJECTS:
+        for act in ["read", "create", "update", "delete"]:
+            e.add_policy("user", "*", obj, act)
+    e.add_policy("user", "*", "documents", "review")
+    e.add_policy("user", "*", "documents", "comment")
+    e.add_policy("user", "*", "workspace", "read")
+    e.add_policy("user", "*", "members", "read")
+
+    # Customer — create / edit content, but NO delete on anything
+    for obj in CONTENT_OBJECTS:
         for act in ["read", "create", "update"]:
-            e.add_policy("member", "*", obj, act)
-    for obj in ["groups", "releases", "milestones", "labels", "projects", "folders"]:
-        e.add_policy("member", "*", obj, "read")
-    e.add_policy("member", "*", "documents", "review")
-    e.add_policy("member", "*", "documents", "comment")
-    e.add_policy("member", "*", "workspace", "read")
-    e.add_policy("member", "*", "members", "read")
-
-    # Viewer — read only
-    for obj in ["issues", "documents", "groups", "releases", "milestones", "labels",
-                 "projects", "folders", "comments", "sections", "workspace", "members"]:
-        e.add_policy("viewer", "*", obj, "read")
+            e.add_policy("customer", "*", obj, act)
+    e.add_policy("customer", "*", "documents", "review")
+    e.add_policy("customer", "*", "documents", "comment")
+    e.add_policy("customer", "*", "workspace", "read")
+    e.add_policy("customer", "*", "members", "read")
 
     # Agent — read + update issues/sections/docs, create comments
     for obj in ["issues", "documents", "sections"]:
@@ -97,6 +117,54 @@ def get_workspace_members(workspace_slug: str) -> list:
     e = get_enforcer()
     all_g = e.get_grouping_policy()
     return [{"username": p[0], "role": p[1]} for p in all_g if len(p) >= 3 and p[2] == workspace_slug]
+
+
+def can_manage_members(username: str, workspace_slug: str) -> bool:
+    """True if the user may add/remove members or change roles in this workspace.
+
+    Granted to anyone holding the ``members:update`` permission — i.e. owner and
+    admin under the default policy set.
+    """
+    return check_permission(username, workspace_slug, "members", "update")
+
+
+def require_permission(resource: str, action: str):
+    """FastAPI dependency factory that enforces a Casbin permission.
+
+    Usage in a route that lives under ``/workspaces/{slug}/...``::
+
+        @router.delete("/{id}")
+        async def delete_thing(
+            slug: str, id: str,
+            _: None = Depends(require_permission("issues", "delete")),
+        ): ...
+
+    The workspace owner always passes. Otherwise the user's Casbin roles in the
+    workspace decide. This is what makes "customer cannot delete" real on any
+    route that opts in by adding the dependency.
+    """
+    from fastapi import Depends, HTTPException, Path
+    from sqlalchemy.orm import Session
+    from ..core.database import get_db
+    from ..middleware.auth import get_current_user
+    from ..models.user import User
+    from ..models.workspace import Workspace
+
+    def _dep(
+        slug: str = Path(...),
+        db: Session = Depends(get_db),
+        current_user: User = Depends(get_current_user),
+    ):
+        ws = db.query(Workspace).filter(Workspace.slug == slug).first()
+        if ws and ws.owner_id == current_user.id:
+            return  # workspace owner bypasses role checks
+        if not check_permission(current_user.username, slug, resource, action):
+            raise HTTPException(
+                status_code=403,
+                detail=f"Your role does not allow {action} on {resource}",
+            )
+
+    return _dep
 
 
 def get_user_workspace_slugs(username: str) -> list:

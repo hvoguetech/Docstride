@@ -6,9 +6,10 @@ from sqlalchemy.orm import Session
 from sqlalchemy import or_
 
 from ..core.database import get_db
+from ..core.access import ensure_repo_access
 from ..middleware.auth import get_current_user
 from ..models.user import User
-from ..models.repository import Repository
+from ..models.repository import Repository, RepositoryMember
 from ..schemas.repository import (
     RepositoryCreate,
     RepositoryUpdate,
@@ -39,9 +40,21 @@ async def list_repositories(
             )
         )
 
-    # For now, only return user's own repositories
-    # TODO: Add collaborator access when implemented
-    query = query.filter(Repository.owner_id == current_user.id)
+    # Return repositories the user owns or has been explicitly granted access to
+    # (confined user/customer roles). Full workspace visibility for admins is via
+    # the workspace dashboard, which scopes with accessible_repo_ids.
+    assigned_ids = [
+        rm.repository_id
+        for rm in db.query(RepositoryMember.repository_id)
+        .filter(RepositoryMember.user_id == current_user.id)
+        .all()
+    ]
+    query = query.filter(
+        or_(
+            Repository.owner_id == current_user.id,
+            Repository.id.in_(assigned_ids) if assigned_ids else False,
+        )
+    )
 
     total = query.count()
     repositories = query.offset(skip).limit(limit).all()
@@ -107,14 +120,8 @@ async def get_repository(
             detail="Repository not found"
         )
 
-    # Check access permissions
-    # For now, only owner can access
-    # TODO: Add collaborator access when implemented
-    if repository.owner_id != current_user.id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access denied"
-        )
+    # Owner, full-access roles, or an assigned confined member may view it.
+    ensure_repo_access(repository, current_user, db)
 
     return RepositoryResponse.from_orm(repository)
 

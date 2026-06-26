@@ -1,14 +1,24 @@
 #!/usr/bin/env python3
-"""Idempotent schema provisioning for deploys.
+"""Idempotent schema provisioning for deploys — Alembic-driven.
 
-Wired into the Railway ``deploy.preDeployCommand`` so it runs as a separate one-off
-step BEFORE the server container boots — never chained into the startCommand. Chaining
-``python -c "...provision_schema()"`` into the start command made the process hang on
-interpreter exit and blocked uvicorn from binding the port; running it as a pre-deploy
-step keeps boot clean. provision_schema() is idempotent (create_all + ADD COLUMN IF NOT
-EXISTS migrations), so this is safe to run on every deploy, including an already-
-provisioned database. We dispose the engine and hard-exit to guarantee no lingering
-connection-pool state stalls the step.
+Wired into the Railway ``deploy.preDeployCommand`` so it runs as a one-off step
+BEFORE the server container boots. Migrations are managed by **Alembic only**
+(``alembic/versions``); there is no more ``create_all`` + ``sql/manual`` path.
+
+Adoption safety: this project's databases were originally provisioned without
+Alembic, so an existing DB has the full schema but no ``alembic_version`` table.
+Running ``alembic upgrade head`` from base against such a DB would try to CREATE
+tables that already exist and fail. To make the cutover automatic and crash-free,
+we detect that case (schema present, no version table) and ``stamp`` the baseline
+revision first — recording that the baseline is already applied without emitting
+DDL — then upgrade. The matrix:
+
+  * existing DB (has tables, no alembic_version) -> stamp baseline, then upgrade
+  * fresh DB    (no tables)                      -> upgrade from base (full schema)
+  * adopted DB  (alembic_version present)        -> upgrade head (pending only)
+
+We dispose the engine and hard-exit to guarantee no lingering connection-pool
+state stalls the step.
 """
 
 import os
@@ -16,16 +26,51 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+# Revision that represents the pre-Alembic ("legacy") schema. Existing DBs are
+# stamped here so only later deltas run against them.
+BASELINE_REVISION = "0001"
+# A table that exists in the baseline schema — its presence (with no
+# alembic_version table) identifies a legacy DB that needs stamping.
+SENTINEL_TABLE = "workspaces"
+
 
 def _seed_enabled():
     """Demo seeding is opt-in via SEED_DEMO_DATA so prod isn't populated by accident."""
     return os.environ.get("SEED_DEMO_DATA", "").strip().lower() in ("1", "true", "yes", "on")
 
 
-def main():
-    from app.core.database import provision_schema, engine
+def _alembic_config():
+    from alembic.config import Config
 
-    provision_schema()
+    return Config(os.path.join(os.path.dirname(os.path.abspath(__file__)), "alembic.ini"))
+
+
+def _run_migrations():
+    from alembic import command
+    from sqlalchemy import inspect
+    from app.core.database import engine
+
+    insp = inspect(engine)
+    has_version = insp.has_table("alembic_version")
+    has_schema = insp.has_table(SENTINEL_TABLE)
+
+    cfg = _alembic_config()
+
+    if not has_version and has_schema:
+        # Legacy DB: full schema present but never managed by Alembic. Record the
+        # baseline as already applied (no DDL), then run later deltas on top.
+        print(
+            f"provision.py: legacy DB detected (schema present, no alembic_version) "
+            f"— stamping baseline {BASELINE_REVISION}"
+        )
+        command.stamp(cfg, BASELINE_REVISION)
+
+    command.upgrade(cfg, "head")
+    print("provision.py: alembic upgrade head complete")
+
+
+def main():
+    _run_migrations()
 
     if _seed_enabled():
         # seed.py is idempotent — its whole-DB guard (skip if any user exists) means this
@@ -38,6 +83,8 @@ def main():
         create_seed_data()
     else:
         print("provision.py: SEED_DEMO_DATA not set — skipping demo seed")
+
+    from app.core.database import engine
 
     engine.dispose()
     print("provision.py: schema provisioning complete")

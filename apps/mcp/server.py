@@ -180,6 +180,31 @@ def assemble_context(query: str, budget_tokens: int = 6000, owner: str = "", rep
 
 
 @mcp.tool()
+def list_documents(q: str = "", folder_id: str = "", type: str = "",
+                   owner: str = "", repo: str = "") -> Any:
+    """List documents in the repo (id + title + metadata, no body). Use to discover
+    documents to read in full with get_document — e.g. specs/PRDs linked to your issue."""
+    o, r = _repo(owner, repo)
+    params: dict = {}
+    if q:
+        params["q"] = q
+    if folder_id:
+        params["folderId"] = folder_id
+    if type:
+        params["type"] = type
+    return _request("GET", f"/repos/{o}/{r}/documents", params=params)
+
+
+@mcp.tool()
+def get_document(doc_id: str, owner: str = "", repo: str = "") -> Any:
+    """Fetch a full document by id, including its current revision content (the raw
+    text/markdown). Use to read a linked spec/PRD in full when the budgeted context
+    window from get_issue_context is not enough for implementation."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/documents/{doc_id}")
+
+
+@mcp.tool()
 def claim_issue(issue_number: int, agent_name: str = "", session_id: str = "",
                 owner: str = "", repo: str = "") -> Any:
     """Claim an issue to start work. Passes the claim gate and locks the linked spec

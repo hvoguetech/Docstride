@@ -53,6 +53,10 @@ class Workspace(Base):
     agent_webhook_url = Column(String(500), nullable=True)  # URL to notify agents of new work
     agent_webhook_secret = Column(String(200), nullable=True)  # shared secret for HMAC signing
 
+    # CI/CD quality-gate default for the workspace's repos (c6g.2, plan §7.3).
+    # A repo's own ci_gate_mode overrides this; NULL here ⇒ fall back to 'annotate'.
+    ci_gate_mode = Column(String(16), nullable=True)  # one of CI_GATE_MODES
+
     # Bring-your-own object storage (artifacts/files). When fully set, the workspace's repos
     # upload/download artifacts to THIS bucket instead of the central one. Secret is encrypted
     # at rest (Fernet). All NULL/blank ⇒ fall back to central storage.

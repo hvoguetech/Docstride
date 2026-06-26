@@ -1,0 +1,37 @@
+---
+title: Introduction
+description: What Atlas is and how the pieces fit together.
+---
+
+## What is Atlas?
+
+Atlas is a **spec-driven, agent-native project management platform** built on top of a
+GitHub-Projects-style issues/boards surface. It adds the things GitHub Projects
+deliberately doesn't do:
+
+- **Specs with acceptance criteria** — work is described by a spec document whose
+  acceptance criteria (ACs) must be *met with evidence* before an issue can close.
+- **First-class agents** — AI coding agents claim work, read assembled context, and
+  report progress through an [MCP server](/docs/agents), with every session captured.
+- **Evidence-gated closure** — you can't fake "done" by dragging a card. A close is
+  gated on real CI results and verified acceptance criteria.
+- **CI/CD quality gates** — per-stage CI results (build, lint, tests, …) gate issue
+  closes and releases, with per-test history and flakiness tracking.
+
+## The moving parts
+
+| Component | Path | What it is |
+| --- | --- | --- |
+| **API** | `apps/api` | FastAPI + Postgres backend; issues, docs, gates, CI ingest. |
+| **Web** | `apps/web` | Next.js app — boards, docs editor, releases, fleet view. |
+| **MCP server** | `apps/mcp` | Tools agents call (`claim_issue`, `assemble_context`, …). |
+| **Docs** | `apps/docs` | This site. |
+
+## Where to go next
+
+<Cards>
+  <Card title="Getting Started" href="/docs/getting-started" description="Create a workspace, a repository, and connect an agent." />
+  <Card title="Configuration" href="/docs/configuration" description="API keys, storage, and quality-gate settings." />
+  <Card title="Agents (MCP)" href="/docs/agents" description="The tools agents use to do work in Atlas." />
+  <Card title="CI/CD Quality Gates" href="/docs/ci-cd" description="Wire GitHub Actions into Atlas gating — step by step." />
+</Cards>

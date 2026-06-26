@@ -312,11 +312,23 @@ class SpecSectionResponse(BaseModel):
 # ── Acceptance Criteria schemas ──────────────────────────────────────
 
 
+def _validate_verification_method(value):
+    """Allow NULL/'manual' or 'automated:<ref>' (c6g.5, plan §5)."""
+    if value is None or value == "manual":
+        return value
+    if not value.startswith("automated:") or len(value) <= len("automated:"):
+        raise ValueError("verification_method must be 'manual' or 'automated:<test_ref>'")
+    return value
+
+
 class AcceptanceCriterionCreate(BaseModel):
     """Schema for creating an acceptance criterion."""
     description: str = Field(..., min_length=1)
     category: str = "functional"  # functional, performance, security, ux
     position: int = 0
+    verification_method: Optional[str] = None
+
+    _v_vm = field_validator("verification_method")(_validate_verification_method)
 
 
 class AcceptanceCriterionUpdate(BaseModel):
@@ -324,6 +336,9 @@ class AcceptanceCriterionUpdate(BaseModel):
     description: Optional[str] = None
     category: Optional[str] = None
     position: Optional[int] = None
+    verification_method: Optional[str] = None
+
+    _v_vm = field_validator("verification_method")(_validate_verification_method)
 
 
 class AcceptanceCriterionSetStatus(BaseModel):
@@ -347,12 +362,47 @@ class AcceptanceCriterionResponse(BaseModel):
     status: str
     verified_by: Optional[uuid.UUID] = None
     evidence: Optional[str] = None
+    verification_method: Optional[str] = None
     position: int
     created_at: datetime
     updated_at: datetime
 
     class Config:
         from_attributes = True
+
+
+class TestCaseSpecResponse(BaseModel):
+    """A specified, not-yet-implemented check extracted from a spec (plan §9)."""
+    id: uuid.UUID
+    document_id: uuid.UUID
+    section_id: Optional[uuid.UUID] = None
+    repository_id: uuid.UUID
+    title: str
+    steps: Optional[str] = None
+    category: str
+    source_span: Optional[str] = None
+    acceptance_criterion_id: Optional[uuid.UUID] = None
+    bound_test_identifier: Optional[str] = None
+    status: str
+    authored_by_type: str
+    created_at: datetime
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class TestCaseSpecStatusUpdate(BaseModel):
+    """Human-owned transition for an extracted test-case spec (plan §9)."""
+    status: str = Field(..., description="proposed | confirmed | rejected")
+    bound_test_identifier: Optional[str] = None
+
+    @field_validator("status")
+    @classmethod
+    def _v_status(cls, v: str):
+        if v not in ("proposed", "confirmed", "rejected"):
+            raise ValueError("status must be proposed | confirmed | rejected")
+        return v
 
 
 class DocumentVerificationResponse(BaseModel):

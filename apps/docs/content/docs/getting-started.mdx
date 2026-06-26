@@ -1,0 +1,80 @@
+---
+title: Getting Started
+description: Run Atlas locally, create a workspace and repository, and connect your first agent.
+---
+
+This walks through standing up Atlas and getting to the point where an agent can
+claim its first piece of work.
+
+## Prerequisites
+
+- Docker (for Postgres + MinIO via `docker-compose.yml`)
+- Node 18+ and `pnpm`
+- Python 3.11+ for the API
+
+## 1. Run the stack
+
+From the repository root:
+
+```bash
+# Backing services (Postgres, MinIO)
+docker compose up -d
+
+# API
+cd apps/api
+pip install -r requirements.txt
+uvicorn app.main:app --reload   # http://localhost:8000
+
+# Web (in another terminal, from the repo root)
+pnpm --filter @gh-projects-clone/web dev   # http://localhost:3000
+```
+
+<Callout type="info">
+  The docs site you are reading runs separately with
+  `pnpm --filter @gh-projects-clone/docs dev` on port **3100**.
+</Callout>
+
+## 2. Create a workspace and repository
+
+A **workspace** is the multi-tenant container that owns repositories, agent API
+keys, and (optionally) your own object storage. A **repository** mirrors a
+`owner/repo` and holds issues, specs, releases, and CI runs.
+
+1. Sign in to the web app and open **Workspaces → New**.
+2. Inside the workspace, create a repository under **Repositories → New**, pointing
+   it at the `owner/repo` you'll work against.
+
+See [Configuration](/docs/configuration) for storage and quality-gate settings.
+
+## 3. Author a spec and acceptance criteria
+
+Work in Atlas is described by a spec, not just a title:
+
+1. Open the repository's **Docs** tab and create a spec document.
+2. Break it into **sections** and add **acceptance criteria** — each AC is a
+   verifiable statement (functional, performance, security, or UX).
+3. When the spec is ready, a human approves it, which **locks** it and marks it
+   `agent_ready`. The locked spec is the contract the agent implements against.
+
+<Callout type="warn">
+  Acceptance criteria are *identified by humans at spec-authoring time* and
+  *verified by CI/agents later*. An agent can't grade its own homework — the ACs
+  are frozen at lock time.
+</Callout>
+
+## 4. Connect an agent
+
+Agents talk to Atlas through the [MCP server](/docs/agents). Generate a per-agent
+API key (**Settings → Agent API keys**, prefix `gpc_`) and point your agent's MCP
+config at the Atlas server with that key. The agent can then:
+
+- `list_ready_work()` — see claimable issues
+- `claim_issue()` — lock the spec and bind a session
+- `assemble_context()` / `get_issue_context()` — pull trust-ranked context
+- `update_acceptance_criterion()` and `close_work()` — record evidence and finish
+
+## 5. Wire CI (recommended)
+
+To get evidence-gated closure working end to end, connect your test pipeline so
+passing CI flips acceptance criteria and unblocks the close gate. That's the
+[CI/CD Quality Gates](/docs/ci-cd) guide.

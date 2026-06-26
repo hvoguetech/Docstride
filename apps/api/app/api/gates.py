@@ -65,6 +65,15 @@ AVAILABLE_CONDITIONS = [
         "description": "Issue must have at least one person assigned",
         "params": [],
     },
+    {
+        "type": "ci_passed",
+        "name": "CI quality gate passed",
+        "description": (
+            "Every required CI stage's latest run must pass. Enforced when the repo's "
+            "ci_gate_mode is 'block'; advisory (annotate) otherwise."
+        ),
+        "params": [],
+    },
 ]
 
 
