@@ -29,6 +29,7 @@ from ..models.artifact import Artifact, ARTIFACT_KINDS
 from ..services.object_store import blob_store, artifact_key, make_s3_blob_store
 from ..models.workspace import Workspace
 from ..core.crypto import decrypt_secret
+from ..services import activity_log
 from ..schemas.artifact import (
     ArtifactInitRequest,
     ArtifactInitResponse,
@@ -296,6 +297,18 @@ async def complete_asset(owner: str, repo: str, artifact_id: str, data: Artifact
         existing.storage_key, existing.size_bytes, existing.checksum = key, size, checksum
 
     artifact.upload_state = "ready"
+    # Audit (gpm / MCP): log the artifact attachment. Issue-owned → on the issue's trail;
+    # release-owned → repo-scoped.
+    _art_issue = (
+        db.query(Issue).filter(Issue.id == artifact.owner_id).first()
+        if artifact.owner_type == "issue" else None
+    )
+    activity_log.record_event(
+        db, "artifact_added", issue=_art_issue, repository_id=repository.id,
+        actor=current_user.username, actor_id=current_user.id,
+        new_value=(fa.name if fa else str(artifact.id)),
+        comment=f"{artifact.kind} attached to {artifact.owner_type}",
+    )
     db.commit()
     db.refresh(artifact)
     return _serialize(artifact, db)

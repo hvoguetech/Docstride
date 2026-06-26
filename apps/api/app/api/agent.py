@@ -636,7 +636,7 @@ async def update_section_status(
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Update a spec section's status with validation."""
-    get_repository_or_404(owner, repo, db, current_user)
+    repository = get_repository_or_404(owner, repo, db, current_user)
 
     if data.status not in VALID_SECTION_STATUSES:
         raise HTTPException(
@@ -666,6 +666,13 @@ async def update_section_status(
     if data.linked_pr_url:
         section.linked_pr_url = data.linked_pr_url
 
+    # Audit (gpm / MCP): record the section status change in the shared issue_events trail.
+    activity_log.record_event(
+        db, "section_status_changed", repository_id=repository.id,
+        actor=current_user.username, actor_id=current_user.id,
+        old_value=current, new_value=data.status,
+        comment=f"Section: {section.title}" + (f" (PR: {data.linked_pr_url})" if data.linked_pr_url else ""),
+    )
     db.commit()
 
     return {
@@ -693,7 +700,7 @@ async def update_ac_status_on_bead(
 ):
     """Agent marks an acceptance criterion as met/not_met on a Dolt bead.
     Evidence is required for 'met'. Only humans can set 'waived'."""
-    _verify_repo_access(owner, repo, db, current_user)
+    repository = _verify_repo_access(owner, repo, db, current_user)
 
     if data.status not in ("not_met", "met", "waived"):
         raise HTTPException(status_code=422, detail="Status must be one of: not_met, met, waived")
@@ -720,9 +727,18 @@ async def update_ac_status_on_bead(
     if _is_uuid(data.ac_id):
         pg_ac = db.query(ACModel).filter(ACModel.id == data.ac_id).first()
         if pg_ac:
+            _old_ac = pg_ac.status.value if hasattr(pg_ac.status, "value") else (str(pg_ac.status) if pg_ac.status else None)
             pg_ac.status = data.status
             pg_ac.evidence = data.evidence
             pg_ac.verified_by = current_user.id
+            # Audit (gpm / MCP): log the AC status change on the linked issue's trail.
+            _ac_issue = issue_graph.resolve_issue(db, repository.id, bead_id)
+            activity_log.record_event(
+                db, "ac_status_changed", issue=_ac_issue, repository_id=repository.id,
+                actor=current_user.username, actor_id=current_user.id,
+                old_value=_old_ac, new_value=data.status,
+                comment=f"AC {str(data.ac_id)[:8]} → {data.status}" + (f" — {data.evidence}" if data.evidence else ""),
+            )
             db.commit()
 
             # Compute all_met across the sibling ACs in the same section.

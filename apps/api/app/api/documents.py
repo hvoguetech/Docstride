@@ -8,6 +8,7 @@ from sqlalchemy import func
 from ..core.database import get_db
 from ..core.access import ensure_repo_access
 from ..middleware.auth import get_current_user, get_current_user_or_api_key
+from ..services import activity_log
 from ..models.user import User
 from ..models.repository import Repository
 from ..models.document import Document, DocumentRevision, DocumentLockLog, Folder, DocumentReview, DocumentComment, SpecSection, AcceptanceCriterion, ACStatus, ContextType, ContextStatus, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, DocumentVerification
@@ -226,6 +227,14 @@ async def create_document(
     )
     db.add(document)
     db.flush()  # get document.id
+
+    # Audit (gpm / MCP): log document creation to the shared activity trail (repo-scoped).
+    activity_log.record_event(
+        db, "document_created", repository_id=repository.id,
+        actor=current_user.username, actor_id=current_user.id,
+        new_value=document.title,
+        comment=("workspace doc" if workspace_id else "repo doc"),
+    )
 
     # Mark the superseded document so it drops out of default retrieval
     if superseded is not None:
