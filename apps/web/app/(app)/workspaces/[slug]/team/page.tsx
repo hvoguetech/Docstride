@@ -54,6 +54,20 @@ interface MemberProject {
 // Roles confined to assigned projects (mirrors CONFINED_ROLES in core/access.py).
 const CONFINED_ROLES = new Set(['user', 'customer']);
 
+interface RolesResponse {
+  roles: { role: string; permissions: Record<string, string[]> }[];
+  resources: string[];
+  actions: string[];
+}
+
+// Short labels for the action columns in the permissions matrix.
+const ACTION_LABEL: Record<string, string> = {
+  read: 'R',
+  create: 'C',
+  update: 'U',
+  delete: 'D',
+};
+
 // Team-assignable roles. Mirrors VALID_ROLES in apps/api/app/api/members.py.
 const ROLES = [
   {
@@ -203,6 +217,9 @@ export default function TeamPage() {
           );
         })}
       </div>
+
+      {/* Role → permissions matrix */}
+      <RolePermissionsMatrix slug={slug} />
 
       {/* Add member */}
       <Card>
@@ -449,5 +466,79 @@ function ProjectAccessDialog({
         )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+function RolePermissionsMatrix({ slug }: { slug: string }) {
+  const { data, loading, error } = useApi<RolesResponse>(`/workspaces/${slug}/roles`);
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-base">
+          <ShieldCheck className="h-4 w-4" /> Role permissions
+        </CardTitle>
+        <CardDescription>
+          What each role can do per resource — R(ead) · C(reate) · U(pdate) · D(elete).
+          The key difference: customers can create &amp; edit but never delete.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        {loading ? (
+          <div className="py-8 flex justify-center">
+            <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+          </div>
+        ) : error || !data ? (
+          <p className="text-sm text-red-600 py-2">{error || 'Failed to load role permissions'}</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm border-collapse">
+              <thead>
+                <tr className="border-b">
+                  <th className="text-left font-medium py-2 pr-4">Resource</th>
+                  {data.roles.map((r) => (
+                    <th key={r.role} className="text-left font-medium py-2 px-3 capitalize">
+                      {r.role}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {data.resources.map((res) => (
+                  <tr key={res} className="border-b last:border-0">
+                    <td className="py-2 pr-4 font-medium capitalize text-muted-foreground">{res}</td>
+                    {data.roles.map((r) => {
+                      const allowed = new Set(r.permissions[res] || []);
+                      return (
+                        <td key={r.role} className="py-2 px-3">
+                          <div className="flex gap-1">
+                            {data.actions.map((act) => {
+                              const on = allowed.has(act);
+                              return (
+                                <span
+                                  key={act}
+                                  title={`${act}${on ? '' : ' (not allowed)'}`}
+                                  className={`inline-flex h-5 w-5 items-center justify-center rounded text-[10px] font-semibold ${
+                                    on
+                                      ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
+                                      : 'bg-muted text-muted-foreground/40'
+                                  }`}
+                                >
+                                  {ACTION_LABEL[act] ?? act[0].toUpperCase()}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </CardContent>
+    </Card>
   );
 }

@@ -23,6 +23,7 @@ import {
   Repeat,
   BookOpen,
   CircleDot,
+  Users,
 } from 'lucide-react';
 
 interface NavItem {
@@ -169,6 +170,60 @@ export function MainNav() {
           </Link>
         );
       })}
+    </nav>
+  );
+}
+
+// Workspace-scoped navigation (shown when inside a workspace)
+export function getWorkspaceNavigation(slug: string): NavItem[] {
+  return [
+    {
+      title: 'Overview',
+      href: `/workspaces/${slug}`,
+      icon: Building2,
+    },
+    {
+      title: 'Team',
+      href: `/workspaces/${slug}/team`,
+      icon: Users,
+    },
+  ];
+}
+
+export function WorkspaceNav({ slug }: { slug: string }) {
+  const pathname = usePathname();
+  const items = getWorkspaceNavigation(slug);
+
+  return (
+    <nav className="flex items-center space-x-6 lg:space-x-8 border-b">
+      <div className="flex items-center space-x-2 py-4">
+        <Building2 className="h-5 w-5 text-muted-foreground" />
+        <span className="font-semibold">{slug}</span>
+      </div>
+      <div className="flex items-center space-x-4 ml-8">
+        {items.map((item) => {
+          const Icon = item.icon;
+          // Overview is active only on the exact workspace root; other tabs match by prefix.
+          const isOverview = item.href === `/workspaces/${slug}`;
+          const isActive = isOverview
+            ? pathname === item.href
+            : pathname.startsWith(item.href);
+
+          return (
+            <Link
+              key={item.href}
+              href={item.href}
+              className={cn(
+                "flex items-center space-x-2 text-sm font-medium transition-colors hover:text-primary py-4 border-b-2 border-transparent",
+                isActive ? "text-primary border-primary" : "text-muted-foreground"
+              )}
+            >
+              <Icon className="h-4 w-4" />
+              <span>{item.title}</span>
+            </Link>
+          );
+        })}
+      </div>
     </nav>
   );
 }

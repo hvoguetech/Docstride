@@ -58,6 +58,58 @@ def get_workspace_or_404(slug: str, db: Session, current_user: User) -> Workspac
     return workspace
 
 
+# ── Workspace Roles (permission matrix) ───────────────────────
+
+# Team-assignable roles and the resources/actions shown in the permissions matrix.
+_TEAM_ROLES = ["admin", "user", "customer"]
+_MATRIX_RESOURCES = [
+    "issues", "documents", "sections", "comments", "groups", "releases",
+    "milestones", "labels", "projects", "folders", "automations", "gates",
+    "workspace", "members",
+]
+_MATRIX_ACTIONS = ["read", "create", "update", "delete"]
+
+
+@router.get("/roles")
+async def list_workspace_roles(
+    slug: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Permission matrix per team role, derived from the live Casbin policies.
+
+    Returns, for each of admin/user/customer, which actions are allowed on each
+    resource — so the UI can show what every role can actually do.
+    """
+    get_workspace_or_404(slug, db, current_user)
+
+    from ..rbac.enforcer import get_enforcer
+
+    e = get_enforcer()
+    roles_out = []
+    for role in _TEAM_ROLES:
+        # Policies for this role: rows of [sub, workspace, obj, act].
+        pols = e.get_filtered_policy(0, role)
+        perms = {}
+        for res in _MATRIX_RESOURCES:
+            allowed = [
+                act
+                for act in _MATRIX_ACTIONS
+                if any(
+                    (p[2] == res or p[2] == "*") and (p[3] == act or p[3] == "*")
+                    for p in pols
+                )
+            ]
+            perms[res] = allowed
+        roles_out.append({"role": role, "permissions": perms})
+
+    return {
+        "roles": roles_out,
+        "resources": _MATRIX_RESOURCES,
+        "actions": _MATRIX_ACTIONS,
+    }
+
+
 # ── Workspace Projects ────────────────────────────────────────
 
 
