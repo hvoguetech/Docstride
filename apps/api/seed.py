@@ -599,7 +599,7 @@ def create_seed_data():
             revision_number=1,
             editor_id=user_alice.id,
             title="API Reference",
-            content_json={"type": "doc", "content": [{"type": "heading", "attrs": {"level": 1}, "content": [{"type": "text", "text": "API Reference"}]}, {"type": "paragraph", "content": [{"type": "text", "text": "Complete API documentation for the GitHub Projects Clone."}]}, {"type": "heading", "attrs": {"level": 2}, "content": [{"type": "text", "text": "Authentication"}]}, {"type": "paragraph", "content": [{"type": "text", "text": "All API endpoints require a Bearer token."}]}]},
+            content_json={"type": "doc", "content": [{"type": "heading", "attrs": {"level": 1}, "content": [{"type": "text", "text": "API Reference"}]}, {"type": "paragraph", "content": [{"type": "text", "text": "Complete API documentation for Ramanaos."}]}, {"type": "heading", "attrs": {"level": 2}, "content": [{"type": "text", "text": "Authentication"}]}, {"type": "paragraph", "content": [{"type": "text", "text": "All API endpoints require a Bearer token."}]}]},
             content_html="<h1>API Reference</h1><p>Complete API documentation.</p><h2>Authentication</h2><p>All API endpoints require a Bearer token.</p>",
             content_text="API Reference\nComplete API documentation.\nAuthentication\nAll API endpoints require a Bearer token.",
             summary="Initial API docs"

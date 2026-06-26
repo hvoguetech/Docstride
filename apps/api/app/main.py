@@ -75,7 +75,7 @@ async def _sqlalchemy_error_handler(request: Request, exc: SQLAlchemyError):
 async def root():
     """Root endpoint."""
     return {
-        "message": "Atlas API",
+        "message": "Ramanaos API",
         "version": settings.VERSION,
         "docs": "/docs"
     }
@@ -113,6 +113,7 @@ from .api.telemetry import router as telemetry_router
 from .api.rework import router as rework_router
 from .api.fleet import router as fleet_router
 from .api.artifacts import router as artifacts_router, public_router as artifacts_public_router
+from .api.ci import ci_router, ci_admin_router
 
 # API routes
 app.include_router(auth_router, prefix=f"{settings.API_V1_STR}/auth", tags=["auth"])
@@ -149,6 +150,9 @@ app.include_router(run_analysis_router, prefix=f"{settings.API_V1_STR}/runs", ta
 app.include_router(runs_router, prefix=f"{settings.API_V1_STR}/runs", tags=["runs"])
 app.include_router(telemetry_router, prefix=f"{settings.API_V1_STR}/telemetry", tags=["telemetry"])
 app.include_router(fleet_router, prefix=f"{settings.API_V1_STR}/fleet", tags=["fleet"])
+# CI/CD quality gates (c6g.3): flat HMAC-authenticated ingest + repo-scoped admin.
+app.include_router(ci_router, prefix=f"{settings.API_V1_STR}/ci", tags=["ci"])
+app.include_router(ci_admin_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/ci", tags=["ci"])
 # Artifacts: release/issue asset endpoints under the repo prefix; public share links at root.
 app.include_router(artifacts_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}", tags=["artifacts"])
 app.include_router(artifacts_public_router, tags=["artifacts-public"])

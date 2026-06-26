@@ -11,9 +11,9 @@ class Settings(BaseSettings):
 
     # API settings
     API_V1_STR: str = "/api/v1"
-    PROJECT_NAME: str = "Atlas"
+    PROJECT_NAME: str = "Ramanaos"
     VERSION: str = "1.0.0"
-    DESCRIPTION: str = "Atlas project management system"
+    DESCRIPTION: str = "Ramanaos project management system"
 
     # CORS
     BACKEND_CORS_ORIGINS: List[AnyHttpUrl] = ["http://localhost:3000"]

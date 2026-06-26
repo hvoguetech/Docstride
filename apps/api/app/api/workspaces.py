@@ -211,7 +211,7 @@ async def test_slack(
     from ..services.notifications import send_slack_notification
     await send_slack_notification(
         workspace.slack_webhook_url,
-        "Test notification from Atlas!",
+        "Test notification from Ramanaos!",
         workspace.slack_channel,
     )
     return {"status": "sent"}

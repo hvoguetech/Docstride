@@ -7,7 +7,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 def main():
-    print("Setting up GitHub Projects Clone database...")
+    print("Setting up Ramanaos database...")
 
     from app.core.database import engine, Base
 

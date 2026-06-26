@@ -6,8 +6,8 @@ import { Providers } from "./providers";
 const inter = Inter({ subsets: ["latin"] });
 
 export const metadata: Metadata = {
-  title: "Atlas",
-  description: "A comprehensive project management system inspired by GitHub",
+  title: "Ramanaos",
+  description: "Ramanaos — spec-driven project management for humans and agents",
 };
 
 export default function RootLayout({

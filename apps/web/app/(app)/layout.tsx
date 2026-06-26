@@ -24,10 +24,10 @@ export default async function AppLayout({
           <div className="flex items-center space-x-8">
             <div className="flex items-center space-x-2">
               <div className="h-8 w-8 rounded bg-primary flex items-center justify-center">
-                <span className="text-primary-foreground font-bold text-sm">A</span>
+                <span className="text-primary-foreground font-bold text-sm">R</span>
               </div>
               <span className="hidden font-bold sm:inline-block">
-                Atlas
+                Ramanaos
               </span>
             </div>
             <MainNav />
