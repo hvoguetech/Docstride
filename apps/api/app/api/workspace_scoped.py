@@ -1,6 +1,7 @@
 """Workspace-scoped API routes for cross-repo projects, releases, and milestones."""
 
 from typing import Optional
+from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import func, or_
@@ -58,16 +59,21 @@ def get_workspace_or_404(slug: str, db: Session, current_user: User) -> Workspac
     return workspace
 
 
-# ── Workspace Roles (permission matrix) ───────────────────────
+# ── Workspace Roles (per-workspace, owner-editable permission matrix) ──
 
-# Team-assignable roles and the resources/actions shown in the permissions matrix.
-_TEAM_ROLES = ["admin", "user", "customer"]
-_MATRIX_RESOURCES = [
-    "issues", "documents", "sections", "comments", "groups", "releases",
-    "milestones", "labels", "projects", "folders", "automations", "gates",
-    "workspace", "members",
-]
-_MATRIX_ACTIONS = ["read", "create", "update", "delete"]
+from ..rbac.enforcer import (
+    EDITABLE_ROLES,
+    MATRIX_RESOURCES,
+    MATRIX_ACTIONS,
+    ROLE_INVARIANTS,
+    get_workspace_role_matrix,
+    set_workspace_role_permissions,
+)
+
+
+class RolePermissionsUpdate(BaseModel):
+    # {role: {resource: [actions]}} for one or more editable roles.
+    roles: dict
 
 
 @router.get("/roles")
@@ -76,37 +82,53 @@ async def list_workspace_roles(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Permission matrix per team role, derived from the live Casbin policies.
+    """Per-workspace permission matrix for admin/user/customer.
 
-    Returns, for each of admin/user/customer, which actions are allowed on each
-    resource — so the UI can show what every role can actually do.
+    Returns the live (editable) matrix plus ``is_owner`` so the UI knows whether
+    to render edit controls, and ``invariants`` (locked cells) the owner can't remove.
     """
-    get_workspace_or_404(slug, db, current_user)
-
-    from ..rbac.enforcer import get_enforcer
-
-    e = get_enforcer()
-    roles_out = []
-    for role in _TEAM_ROLES:
-        # Policies for this role: rows of [sub, workspace, obj, act].
-        pols = e.get_filtered_policy(0, role)
-        perms = {}
-        for res in _MATRIX_RESOURCES:
-            allowed = [
-                act
-                for act in _MATRIX_ACTIONS
-                if any(
-                    (p[2] == res or p[2] == "*") and (p[3] == act or p[3] == "*")
-                    for p in pols
-                )
-            ]
-            perms[res] = allowed
-        roles_out.append({"role": role, "permissions": perms})
-
+    workspace = get_workspace_or_404(slug, db, current_user)
+    matrix = get_workspace_role_matrix(slug)
+    roles_out = [{"role": role, "permissions": matrix[role]} for role in EDITABLE_ROLES]
     return {
         "roles": roles_out,
-        "resources": _MATRIX_RESOURCES,
-        "actions": _MATRIX_ACTIONS,
+        "resources": MATRIX_RESOURCES,
+        "actions": MATRIX_ACTIONS,
+        "invariants": ROLE_INVARIANTS,
+        "is_owner": workspace.owner_id == current_user.id,
+    }
+
+
+@router.put("/roles")
+async def update_workspace_roles(
+    slug: str,
+    data: RolePermissionsUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Edit the per-workspace permission matrix — workspace OWNER only.
+
+    Scoped to this workspace only (other tenants unaffected). Invariants are
+    re-applied server-side so management rights can't be removed.
+    """
+    workspace = get_workspace_or_404(slug, db, current_user)
+    if workspace.owner_id != current_user.id:
+        raise HTTPException(403, "Only the workspace owner can edit role permissions")
+
+    for role, perms in data.roles.items():
+        if role not in EDITABLE_ROLES:
+            raise HTTPException(400, f"Role '{role}' is not editable")
+        if not isinstance(perms, dict):
+            raise HTTPException(400, f"Permissions for '{role}' must be an object")
+        set_workspace_role_permissions(slug, role, perms)
+
+    matrix = get_workspace_role_matrix(slug)
+    return {
+        "roles": [{"role": role, "permissions": matrix[role]} for role in EDITABLE_ROLES],
+        "resources": MATRIX_RESOURCES,
+        "actions": MATRIX_ACTIONS,
+        "invariants": ROLE_INVARIANTS,
+        "is_owner": True,
     }
 
 

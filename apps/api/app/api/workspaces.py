@@ -87,6 +87,12 @@ async def create_workspace(
     db.commit()
     db.refresh(workspace)
 
+    # Seed the per-workspace editable role policies and grant the creator the
+    # owner role so the workspace is manageable from the start.
+    from ..rbac.enforcer import seed_workspace_roles, assign_role
+    seed_workspace_roles(workspace.slug)
+    assign_role(current_user.username, "owner", workspace.slug)
+
     return WorkspaceResponse.from_orm(workspace)
 
 

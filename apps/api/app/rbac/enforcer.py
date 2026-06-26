@@ -28,49 +28,54 @@ CONTENT_OBJECTS = [
     "milestones", "labels", "projects", "folders", "automations", "gates",
 ]
 
+# Team roles whose permissions are PER-WORKSPACE and editable by the workspace
+# owner. owner/agent are structural and remain global ("*"), not editable.
+EDITABLE_ROLES = ["admin", "user", "customer"]
+
+# Rows / columns of the editable permission matrix.
+MATRIX_RESOURCES = CONTENT_OBJECTS + ["workspace", "members"]
+MATRIX_ACTIONS = ["read", "create", "update", "delete"]
+
+# Non-matrix grants always attached to every editable role (document sign-off /
+# commenting). Preserved across edits since they aren't part of MATRIX_ACTIONS.
+_DOC_EXTRAS = [("documents", "review"), ("documents", "comment")]
+
+# Minimum permissions a role must always keep — an owner cannot remove these, so
+# the workspace can never be left unmanageable.
+ROLE_INVARIANTS = {
+    "admin": {
+        "members": ["read", "create", "update", "delete"],
+        "workspace": ["read", "update"],
+    },
+}
+
+
+def default_role_permissions():
+    """The seed matrix (resource -> actions) for each editable role."""
+    admin = {r: ["read", "create", "update", "delete"] for r in CONTENT_OBJECTS}
+    admin["workspace"] = ["read", "update"]
+    admin["members"] = ["read", "create", "update", "delete"]
+
+    user = {r: ["read", "create", "update", "delete"] for r in CONTENT_OBJECTS}
+    user["workspace"] = ["read"]
+    user["members"] = ["read"]
+
+    customer = {r: ["read", "create", "update"] for r in CONTENT_OBJECTS}
+    customer["workspace"] = ["read"]
+    customer["members"] = ["read"]
+
+    return {"admin": admin, "user": user, "customer": customer}
+
 
 def _setup_default_policies(e):
-    """Set up default role permissions.
+    """Seed the GLOBAL structural roles (owner, agent).
 
-    Team-facing roles are admin / user / customer:
-      - admin:    full management — all content actions, plus member management
-                  and workspace settings.
-      - user:     create / edit / DELETE content.
-      - customer: create / edit content, but may NOT delete anything.
-
-    owner and agent are structural (non-team) roles kept intact: owner is the
-    workspace creator (full access), agent is the permission set for AI actors.
-    Keep this in sync with sql/manual/2026-07-07_replace_roles_with_team_roles.sql
-    so fresh and already-deployed databases converge on the same policy set.
+    Editable team roles (admin/user/customer) are seeded PER WORKSPACE — see
+    seed_workspace_roles, called on workspace creation and by the 0005 migration.
+    Keep owner/agent in sync with the migrations so fresh and deployed DBs match.
     """
-
     # Owner — everything (workspace creator)
     e.add_policy("owner", "*", "*", "*")
-
-    # Admin — full management of content + members + workspace settings
-    for obj in CONTENT_OBJECTS:
-        e.add_policy("admin", "*", obj, "*")
-    e.add_policy("admin", "*", "workspace", "read")
-    e.add_policy("admin", "*", "workspace", "update")
-    e.add_policy("admin", "*", "members", "*")
-
-    # User — create / edit / delete content
-    for obj in CONTENT_OBJECTS:
-        for act in ["read", "create", "update", "delete"]:
-            e.add_policy("user", "*", obj, act)
-    e.add_policy("user", "*", "documents", "review")
-    e.add_policy("user", "*", "documents", "comment")
-    e.add_policy("user", "*", "workspace", "read")
-    e.add_policy("user", "*", "members", "read")
-
-    # Customer — create / edit content, but NO delete on anything
-    for obj in CONTENT_OBJECTS:
-        for act in ["read", "create", "update"]:
-            e.add_policy("customer", "*", obj, act)
-    e.add_policy("customer", "*", "documents", "review")
-    e.add_policy("customer", "*", "documents", "comment")
-    e.add_policy("customer", "*", "workspace", "read")
-    e.add_policy("customer", "*", "members", "read")
 
     # Agent — read + update issues/sections/docs, create comments
     for obj in ["issues", "documents", "sections"]:
@@ -81,6 +86,73 @@ def _setup_default_policies(e):
     for obj in ["groups", "releases", "milestones", "labels", "workspace"]:
         e.add_policy("agent", "*", obj, "read")
 
+    e.save_policy()
+
+
+def seed_workspace_roles(slug: str, overwrite: bool = False):
+    """Seed (or reset) the per-workspace policies for the editable roles.
+
+    Idempotent: skips roles that already have policies for this workspace unless
+    ``overwrite`` is set. Called on workspace creation; also a lazy safety net.
+    """
+    e = get_enforcer()
+    defaults = default_role_permissions()
+    changed = False
+    for role in EDITABLE_ROLES:
+        existing = e.get_filtered_policy(0, role, slug)
+        if existing and not overwrite:
+            continue
+        for p in existing:
+            e.remove_policy(*p)
+        for res, acts in defaults[role].items():
+            for act in acts:
+                e.add_policy(role, slug, res, act)
+        for res, act in _DOC_EXTRAS:
+            e.add_policy(role, slug, res, act)
+        changed = True
+    if changed:
+        e.save_policy()
+
+
+def get_workspace_role_matrix(slug: str) -> dict:
+    """Return {role: {resource: [actions]}} for the editable roles in a workspace.
+
+    Lazily seeds defaults if the workspace has no policies yet (safety net for
+    workspaces created before per-workspace roles existed).
+    """
+    e = get_enforcer()
+    if not any(e.get_filtered_policy(0, role, slug) for role in EDITABLE_ROLES):
+        seed_workspace_roles(slug)
+    out = {}
+    for role in EDITABLE_ROLES:
+        pols = e.get_filtered_policy(0, role, slug)
+        out[role] = {
+            res: [a for a in MATRIX_ACTIONS if any(p[2] == res and p[3] == a for p in pols)]
+            for res in MATRIX_RESOURCES
+        }
+    return out
+
+
+def set_workspace_role_permissions(slug: str, role: str, perms: dict):
+    """Replace the matrix-managed permissions for one editable role in a workspace.
+
+    ``perms`` is {resource: [actions]}. Invariants (ROLE_INVARIANTS) are always
+    re-applied so a role can't be stripped of required management rights. Non-matrix
+    grants (document review/comment) are left untouched.
+    """
+    if role not in EDITABLE_ROLES:
+        raise ValueError(f"Role '{role}' is not editable")
+    e = get_enforcer()
+    inv = ROLE_INVARIANTS.get(role, {})
+    # Remove only the matrix-managed rows for this role+workspace.
+    for p in e.get_filtered_policy(0, role, slug):
+        if p[2] in MATRIX_RESOURCES and p[3] in MATRIX_ACTIONS:
+            e.remove_policy(*p)
+    for res in MATRIX_RESOURCES:
+        acts = {a for a in perms.get(res, []) if a in MATRIX_ACTIONS}
+        acts |= set(inv.get(res, []))  # force invariants
+        for act in acts:
+            e.add_policy(role, slug, res, act)
     e.save_policy()
 
 

@@ -23,7 +23,7 @@ from ..core.database import get_db
 from ..core.security import create_access_token, create_refresh_token
 from ..models.user import User
 from ..models.workspace import Workspace
-from ..rbac.enforcer import assign_role, get_user_roles
+from ..rbac.enforcer import assign_role, get_user_roles, seed_workspace_roles
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -156,9 +156,11 @@ def _provision_tenant(db: Session, user: User, domain: str) -> Workspace:
         )
         db.add(ws)
         db.flush()
+        seed_workspace_roles(ws.slug)  # per-workspace editable role policies
         assign_role(user.username, "owner", ws.slug)  # first user from the domain = owner/admin
     elif not get_user_roles(user.username, ws.slug):
-        assign_role(user.username, "member", ws.slug)
+        # Subsequent domain users auto-join as 'user' (the former 'member' tier).
+        assign_role(user.username, "user", ws.slug)
     return ws
 
 
