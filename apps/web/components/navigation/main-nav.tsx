@@ -19,7 +19,10 @@ import {
   Bot,
   MessageSquare,
   Activity,
+  ShieldCheck,
   Repeat,
+  BookOpen,
+  CircleDot,
 } from 'lucide-react';
 
 interface NavItem {
@@ -27,6 +30,9 @@ interface NavItem {
   href: string;
   icon: React.ComponentType<{ className?: string }>;
   description?: string;
+  // Rendered as a plain <a> (full navigation) — used for routes served by a
+  // different app behind a rewrite, e.g. the docs site at /docs.
+  external?: boolean;
 }
 
 const navigation: NavItem[] = [
@@ -65,12 +71,29 @@ const navigation: NavItem[] = [
     href: '/settings',
     icon: Settings,
     description: 'Settings and integrations'
+  },
+  {
+    title: 'Docs',
+    href: '/docs',
+    icon: BookOpen,
+    description: 'Product documentation',
+    external: true
   }
 ];
 
 // Project-specific navigation (shown when inside a project)
 export function getRepoNavigation(owner: string, repo: string): NavItem[] {
   return [
+    {
+      title: 'Issues',
+      href: `/${owner}/${repo}/issues`,
+      icon: CircleDot
+    },
+    {
+      title: 'Board',
+      href: `/${owner}/${repo}/board`,
+      icon: Kanban
+    },
     {
       title: 'Specs',
       href: `/${owner}/${repo}/docs`,
@@ -90,6 +113,11 @@ export function getRepoNavigation(owner: string, repo: string): NavItem[] {
       title: 'Runs',
       href: `/${owner}/${repo}/runs`,
       icon: Activity
+    },
+    {
+      title: 'CI',
+      href: `/${owner}/${repo}/ci`,
+      icon: ShieldCheck
     },
     {
       title: 'Rework',
@@ -114,14 +142,27 @@ export function MainNav() {
         const isActive = pathname === item.href ||
           (item.href !== '/' && pathname.startsWith(item.href));
 
+        const className = cn(
+          "flex items-center space-x-2 text-sm font-medium transition-colors hover:text-primary",
+          isActive ? "text-primary" : "text-muted-foreground"
+        );
+
+        // The docs site is a separate app behind a rewrite — use a full
+        // navigation so we don't attempt a client-side RSC transition into it.
+        if (item.external) {
+          return (
+            <a key={item.href} href={item.href} className={className}>
+              <Icon className="h-4 w-4" />
+              <span>{item.title}</span>
+            </a>
+          );
+        }
+
         return (
           <Link
             key={item.href}
             href={item.href}
-            className={cn(
-              "flex items-center space-x-2 text-sm font-medium transition-colors hover:text-primary",
-              isActive ? "text-primary" : "text-muted-foreground"
-            )}
+            className={className}
           >
             <Icon className="h-4 w-4" />
             <span>{item.title}</span>
