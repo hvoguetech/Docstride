@@ -310,13 +310,21 @@ def create_task(
     if labels or milestone or release or groups:
         rel_resp = _request("GET", f"/repos/{o}/{r}/releases")
         grp_resp = _request("GET", f"/repos/{o}/{r}/groups")
+        # Resolve the release by name; if it doesn't exist yet, create it so the
+        # issue is actually attached (previously an unknown name was silently dropped).
+        release_id = next(iter(_match_ids(
+            (rel_resp or {}).get("releases") if isinstance(rel_resp, dict) else rel_resp,
+            [release] if release else None, ("name",))), None)
+        if release and not release_id:
+            created = _request("POST", f"/repos/{o}/{r}/releases", json={"name": release})
+            release_id = created.get("id") if isinstance(created, dict) else None
         return _request("POST", f"/repos/{o}/{r}/issues", json={
             "title": title,
             "body": description or None,
             "priority": _PRIORITY_ENUM.get(priority, "normal"),
             "label_ids": _match_ids(_request("GET", f"/repos/{o}/{r}/issues/labels"), labels, ("name",)),
             "milestone_id": next(iter(_match_ids(_request("GET", f"/repos/{o}/{r}/issues/milestones"), [milestone] if milestone else None, ("title", "name"))), None),
-            "release_id": next(iter(_match_ids((rel_resp or {}).get("releases") if isinstance(rel_resp, dict) else rel_resp, [release] if release else None, ("name",))), None),
+            "release_id": release_id,
             "group_ids": _match_ids((grp_resp or {}).get("groups") if isinstance(grp_resp, dict) else grp_resp, groups, ("name", "path")),
         })
     return _request("POST", f"/repos/{o}/{r}/tasks/create", json={
@@ -327,6 +335,67 @@ def create_task(
         "parent_bead_id": parent_task_id or None,
         "external_ref": external_ref or None,
         "spec_id": spec_id or None,
+    })
+
+
+@mcp.tool()
+def list_releases(state: str = "all", owner: str = "", repo: str = "") -> Any:
+    """List releases in a repository, with issue counts and progress per release.
+
+    state: all | planned | in_progress | released | cancelled. Returns {releases, total}.
+    """
+    o, r = _repo(owner, repo)
+    params = {"state": state} if state and state != "all" else None
+    return _request("GET", f"/repos/{o}/{r}/releases", params=params)
+
+
+@mcp.tool()
+def create_release(
+    name: str,
+    description: str = "",
+    target_date: str = "",
+    owner: str = "",
+    repo: str = "",
+) -> Any:
+    """Create a release (a planning container that groups issues).
+
+    target_date is an optional ISO-8601 datetime. Release names are unique per repo —
+    creating an existing name returns a 409. Agents may create releases; SHIPPING a
+    release (marking it released) remains a human-only action. Returns the created release.
+    """
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/releases", json={
+        "name": name,
+        "description": description or None,
+        "target_date": target_date or None,
+    })
+
+
+@mcp.tool()
+def attach_issue_to_release(
+    issue_number: int,
+    release: str,
+    owner: str = "",
+    repo: str = "",
+) -> Any:
+    """Group an issue under a release. ``release`` is the release NAME (resolved against
+    this repo); if it doesn't exist yet it is created. Use to organize issues into a
+    release after the fact. Returns {status, issue_number, release_id}.
+    """
+    o, r = _repo(owner, repo)
+    rel_resp = _request("GET", f"/repos/{o}/{r}/releases")
+    release_id = next(iter(_match_ids(
+        (rel_resp or {}).get("releases") if isinstance(rel_resp, dict) else rel_resp,
+        [release], ("name",))), None)
+    if not release_id:
+        created = _request("POST", f"/repos/{o}/{r}/releases", json={"name": release})
+        if isinstance(created, dict) and created.get("error"):
+            return created
+        release_id = created.get("id") if isinstance(created, dict) else None
+    if not release_id:
+        return {"error": True, "detail": f"Could not resolve or create release '{release}'"}
+    return _request("POST", f"/repos/{o}/{r}/releases/{release_id}/issues", json={
+        "issue_number": issue_number,
     })
 
 

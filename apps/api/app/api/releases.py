@@ -2,6 +2,7 @@
 
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Query
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from datetime import datetime
@@ -102,9 +103,13 @@ async def create_release(
     repo: str,
     release_data: ReleaseCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user_or_api_key)
 ):
-    """Create a new release."""
+    """Create a new release.
+
+    Agents (X-API-Key) may create releases — a release is a planning container, an
+    organizing action. Shipping a release (marking it released) stays human-only.
+    """
     repository = get_repository_or_404(owner, repo, db, current_user)
 
     # Check if release name already exists
@@ -386,6 +391,101 @@ async def get_release_issues(
     # Return using existing issue schema
     from ..schemas.issue import IssueResponse
     return [IssueResponse.from_orm(issue) for issue in issues]
+
+
+class ReleaseAttachIssue(BaseModel):
+    issue_number: int
+
+
+def _get_release_or_404(repository, release_id: str, db: Session) -> Release:
+    release = db.query(Release).filter(
+        Release.id == release_id,
+        Release.repository_id == repository.id,
+    ).first()
+    if not release:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Release not found")
+    return release
+
+
+@router.post("/{release_id}/issues", status_code=status.HTTP_201_CREATED)
+async def add_issue_to_release(
+    owner: str,
+    repo: str,
+    release_id: str,
+    data: ReleaseAttachIssue,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Attach an issue (by number) to a release.
+
+    Organizing action — agents (X-API-Key) may do this. Records a release_changed
+    event on the issue's timeline for auditability.
+    """
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    release = _get_release_or_404(repository, release_id, db)
+
+    issue = db.query(Issue).filter(
+        Issue.repository_id == repository.id,
+        Issue.number == data.issue_number,
+    ).first()
+    if not issue:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Issue not found")
+
+    if issue.release_id != release.id:
+        old = str(issue.release_id) if issue.release_id else None
+        issue.release_id = release.id
+        db.commit()
+        db.refresh(issue)
+        try:
+            from ..services import activity_log
+            activity_log.record_event(
+                db, "release_changed", issue=issue, repository_id=repository.id,
+                actor=current_user.username, actor_id=current_user.id,
+                old_value=old, new_value=str(release.id),
+                comment=f"Added to release '{release.name}'",
+            )
+        except Exception:
+            pass  # auditing is best-effort; never fail the attach on a log hiccup
+
+    return {"status": "attached", "issue_number": issue.number, "release_id": str(release.id)}
+
+
+@router.delete("/{release_id}/issues/{issue_number}")
+async def remove_issue_from_release(
+    owner: str,
+    repo: str,
+    release_id: str,
+    issue_number: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Detach an issue from a release (clears its release_id if it points here)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    release = _get_release_or_404(repository, release_id, db)
+
+    issue = db.query(Issue).filter(
+        Issue.repository_id == repository.id,
+        Issue.number == issue_number,
+    ).first()
+    if not issue:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Issue not found")
+
+    if issue.release_id == release.id:
+        issue.release_id = None
+        db.commit()
+        db.refresh(issue)
+        try:
+            from ..services import activity_log
+            activity_log.record_event(
+                db, "release_changed", issue=issue, repository_id=repository.id,
+                actor=current_user.username, actor_id=current_user.id,
+                old_value=str(release.id), new_value=None,
+                comment=f"Removed from release '{release.name}'",
+            )
+        except Exception:
+            pass
+
+    return {"status": "detached", "issue_number": issue.number}
 
 
 @router.post("/{release_id}/documents/{document_id}", status_code=status.HTTP_201_CREATED)
