@@ -114,6 +114,7 @@ from .api.rework import router as rework_router
 from .api.fleet import router as fleet_router
 from .api.artifacts import router as artifacts_router, public_router as artifacts_public_router
 from .api.ci import ci_router, ci_admin_router
+from .api.support import connectors_router, support_router
 
 # API routes
 app.include_router(auth_router, prefix=f"{settings.API_V1_STR}/auth", tags=["auth"])
@@ -153,6 +154,9 @@ app.include_router(fleet_router, prefix=f"{settings.API_V1_STR}/fleet", tags=["f
 # CI/CD quality gates (c6g.3): flat HMAC-authenticated ingest + repo-scoped admin.
 app.include_router(ci_router, prefix=f"{settings.API_V1_STR}/ci", tags=["ci"])
 app.include_router(ci_admin_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/ci", tags=["ci"])
+# Customer-support connectors (Slack/Gmail intake) + ticket reads.
+app.include_router(connectors_router, prefix=f"{settings.API_V1_STR}/connectors", tags=["connectors"])
+app.include_router(support_router, prefix=f"{settings.API_V1_STR}/support", tags=["support"])
 # Artifacts: release/issue asset endpoints under the repo prefix; public share links at root.
 app.include_router(artifacts_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}", tags=["artifacts"])
 app.include_router(artifacts_public_router, tags=["artifacts-public"])

@@ -1,0 +1,161 @@
+"""Customer-support intake models — tickets created from channel connectors.
+
+A :class:`SupportTicket` is one normalized issue ingested from a channel (Slack /
+Gmail / Teams) after the intake classifier decides it's a support request. This is
+the table the dedup service will later operate on (embeddings + similarity added in
+a follow-up migration). Kept deliberately separate from the gpm ``Issue`` model —
+this is the customer-support product's own record.
+
+Idempotency: one ticket per ``(channel, source_message_id)`` so webhook
+redelivery (every channel does it) never creates duplicates.
+"""
+
+from sqlalchemy import (
+    Column,
+    String,
+    Text,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    UniqueConstraint,
+    Index,
+)
+from sqlalchemy.dialects.postgresql import UUID, JSONB
+from sqlalchemy.sql import func
+from sqlalchemy.orm import relationship
+import uuid
+
+from ..core.database import Base
+
+SUPPORT_CHANNELS = ("slack", "gmail", "teams", "manual")
+SUPPORT_TICKET_STATUSES = ("open", "pending", "resolved", "closed")
+# What the intake classifier decided about an inbound message.
+SUPPORT_CLASSIFICATIONS = ("issue", "not_issue", "low_confidence")
+# Connector lifecycle status (surfaced in the settings UI).
+SUPPORT_CONNECTOR_STATUSES = ("not_configured", "connected", "error")
+
+
+class SupportCustomer(Base):
+    """A customer/account a ticket can be attributed to (tenant for the support product)."""
+
+    __tablename__ = "support_customers"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    name = Column(String(255), nullable=False)
+    external_ref = Column(String(255), nullable=True, index=True)  # CRM id / domain / etc.
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    def __repr__(self) -> str:
+        return f"<SupportCustomer(id={self.id}, name={self.name})>"
+
+
+class SupportTicket(Base):
+    """A support issue ingested from a channel connector."""
+
+    __tablename__ = "support_tickets"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+
+    customer_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("support_customers.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+
+    channel = Column(String(16), nullable=False)             # one of SUPPORT_CHANNELS
+    source_message_id = Column(String(255), nullable=False)  # provider message id (idempotency)
+
+    reporter_external_id = Column(String(255), nullable=True)  # slack user id / email
+    reporter_display = Column(String(255), nullable=True)
+
+    subject = Column(String(500), nullable=True)
+    body_normalized = Column(Text, nullable=False)
+    raw_meta = Column(JSONB, nullable=True)  # thread refs, channel id, headers, etc.
+
+    status = Column(String(16), nullable=False, default="open")
+    classification = Column(String(16), nullable=True)  # one of SUPPORT_CLASSIFICATIONS
+
+    # For future cross-customer linking / dedup (FR-2.4) — the shared parent.
+    parent_ticket_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("support_tickets.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    # Relationships
+    customer = relationship("SupportCustomer", backref="tickets")
+    parent = relationship("SupportTicket", remote_side=[id], backref="linked_reports")
+
+    __table_args__ = (
+        # Webhook redelivery safety: one ticket per (channel, source message).
+        UniqueConstraint("channel", "source_message_id", name="uq_support_tickets_channel_msg"),
+        Index("ix_support_tickets_status", "status"),
+        Index("ix_support_tickets_created_at", "created_at"),
+    )
+
+    def __repr__(self) -> str:
+        return f"<SupportTicket(id={self.id}, channel={self.channel}, status={self.status})>"
+
+
+class SupportConnector(Base):
+    """A per-customer channel connector, configured from the Settings UI.
+
+    Inbound webhooks route to the right customer via ``webhook_token`` in the URL
+    (each customer pastes their own URL into Slack/Google), and are verified with
+    that connector's own secret. Secrets are Fernet-encrypted at rest
+    (see core/crypto.py), mirroring workspace.s3_secret_access_key_enc.
+    """
+
+    __tablename__ = "support_connectors"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    customer_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("support_customers.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    channel = Column(String(16), nullable=False)             # one of SUPPORT_CHANNELS
+    enabled = Column(Boolean, nullable=False, default=False)
+
+    # Opaque token embedded in the inbound webhook URL → routes to this connector/customer.
+    webhook_token = Column(String(64), nullable=False, unique=True, index=True)
+
+    # Encrypted secrets (NULL = unset). Never returned to the client in plaintext.
+    signing_secret_enc = Column(Text, nullable=True)   # Slack signing secret
+    bot_token_enc = Column(Text, nullable=True)        # Slack bot token (post acks)
+    oauth_token_enc = Column(Text, nullable=True)      # Gmail/Teams OAuth (future)
+
+    routing_ref = Column(String(255), nullable=True)   # slack team_id / gmail address (reference)
+    config = Column(JSONB, nullable=True)              # {support_channels:[], keywords:[], trigger:""}
+
+    status = Column(String(32), nullable=False, default="not_configured")
+    last_verified_at = Column(DateTime(timezone=True), nullable=True)
+
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    customer = relationship("SupportCustomer", backref="connectors")
+
+    __table_args__ = (
+        # One connector per channel per customer.
+        UniqueConstraint("customer_id", "channel", name="uq_support_connectors_customer_channel"),
+    )
+
+    def __repr__(self) -> str:
+        return f"<SupportConnector(customer={self.customer_id}, channel={self.channel}, enabled={self.enabled})>"

@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { useParams } from 'next/navigation';
+import Link from 'next/link';
 import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -20,6 +21,8 @@ import {
   Loader2,
   CheckCircle2,
   AlertTriangle,
+  Zap,
+  ArrowRight,
 } from 'lucide-react';
 
 // --- Types ---
@@ -178,41 +181,16 @@ export default function AgentContextPage() {
   const [copied, setCopied] = useState<'json' | 'prompt' | null>(null);
 
   // Beads integration state
-  const [queue, setQueue] = useState<any[]>([]);
-  const [queueLoading, setQueueLoading] = useState(false);
   const [apiKey, setApiKey] = useState<string | null>(null);
   const [beadsAvailable, setBeadsAvailable] = useState<boolean | null>(null);
-  const [claimingId, setClaimingId] = useState<string | null>(null);
 
-  // Load queue and check Tasks status on mount (and when the repo changes).
+  // Check Tasks status on mount (and when the repo changes). The work queue itself
+  // now lives on the Issues page ("Ready to work" view) — see the pointer card below.
   useEffect(() => {
     apiFetch<{ available: boolean }>(`/repos/${owner}/${repo}/tasks/status`)
       .then((d) => setBeadsAvailable(d.available))
       .catch(() => setBeadsAvailable(false));
-    loadQueue();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [owner, repo]);
-
-  async function loadQueue() {
-    setQueueLoading(true);
-    try {
-      const data = await apiFetch<{ tasks: any[] }>(`/repos/${owner}/${repo}/tasks/queue`);
-      setQueue(data.tasks || []);
-    } catch { setQueue([]); }
-    finally { setQueueLoading(false); }
-  }
-
-  async function handleClaim(sectionId: string, issueNum?: number) {
-    setClaimingId(sectionId);
-    try {
-      await apiFetch(`/repos/${owner}/${repo}/agent/claim-issue?issue_number=${issueNum || 0}`, {
-        method: 'POST',
-        body: JSON.stringify({ agent_name: 'web-user' }),
-      });
-      loadQueue();
-    } catch {}
-    finally { setClaimingId(null); }
-  }
 
   async function generateApiKey() {
     try {
@@ -267,47 +245,34 @@ export default function AgentContextPage() {
         </div>
       </div>
 
-      {/* Beads Status + Work Queue */}
+      {/* Beads Status + Work Queue pointer */}
       <div className="grid gap-4 md:grid-cols-2">
-        {/* Work Queue */}
+        {/* Work Queue moved to the Issues page */}
         <Card>
           <CardHeader className="pb-3">
             <div className="flex items-center justify-between">
               <CardTitle className="text-sm font-semibold">Work Queue</CardTitle>
-              <div className="flex items-center gap-2">
-                {beadsAvailable !== null && (
-                  <Badge variant={beadsAvailable ? 'default' : 'secondary'} className="text-[10px]">
-                    {beadsAvailable ? 'Tasks connected' : 'Tasks offline'}
-                  </Badge>
-                )}
-                <Button variant="ghost" size="sm" onClick={loadQueue} disabled={queueLoading}>
-                  {queueLoading ? <Loader2 className="h-3 w-3 animate-spin" /> : '↻'}
-                </Button>
-              </div>
+              {beadsAvailable !== null && (
+                <Badge variant={beadsAvailable ? 'default' : 'secondary'} className="text-[10px]">
+                  {beadsAvailable ? 'Tasks connected' : 'Tasks offline'}
+                </Badge>
+              )}
             </div>
           </CardHeader>
-          <CardContent className="space-y-2">
-            {queue.length > 0 ? queue.map((task) => (
-              <div key={task.id} className="flex items-center justify-between p-2 border rounded text-sm">
-                <div className="min-w-0 flex-1">
-                  <span className="font-medium truncate block">{task.title}</span>
-                  <span className="text-xs text-muted-foreground">{task.bead_id || 'No task'} · pos {task.position}</span>
-                </div>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={claimingId === task.id || !task.issue_number}
-                  title={!task.issue_number ? 'No linked issue to claim' : undefined}
-                  onClick={() => handleClaim(task.id, task.issue_number)}
-                >
-                  {claimingId === task.id ? <Loader2 className="h-3 w-3 animate-spin" /> : 'Claim'}
-                </Button>
-              </div>
-            )) : (
-              <p className="text-xs text-muted-foreground py-4 text-center">
-                {queueLoading ? 'Loading...' : 'No tasks in queue. All sections are claimed or completed.'}
-              </p>
-            )}
+          <CardContent className="space-y-3">
+            <p className="text-xs text-muted-foreground">
+              The ready-to-work queue now lives on the Issues page. The{' '}
+              <span className="inline-flex items-center gap-0.5 font-medium text-amber-600 dark:text-amber-300">
+                <Zap className="h-3 w-3" /> Ready to work
+              </span>{' '}
+              view shows open, unblocked issues in priority order, each with a Claim action.
+            </p>
+            <Button asChild variant="outline" size="sm" className="w-full">
+              <Link href={`/${owner}/${repo}/issues`}>
+                Open Ready to work
+                <ArrowRight className="h-3.5 w-3.5 ml-1.5" />
+              </Link>
+            </Button>
           </CardContent>
         </Card>
 

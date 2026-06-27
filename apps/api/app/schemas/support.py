@@ -1,0 +1,88 @@
+"""Schemas for customer-support intake (connectors → normalized event → ticket)."""
+
+from typing import Optional, Any, Dict
+from datetime import datetime
+from pydantic import BaseModel, Field
+import uuid
+
+
+class IssueEvent(BaseModel):
+    """Channel-agnostic normalized inbound message (FR-1.7). Every connector emits this."""
+    channel: str                                  # slack | gmail | teams
+    source_message_id: str                        # provider message id (idempotency key)
+    reporter_external_id: Optional[str] = None    # slack user id / email address
+    reporter_display: Optional[str] = None
+    subject: Optional[str] = None
+    body: str                                     # normalized plain text
+    raw_meta: Dict[str, Any] = Field(default_factory=dict)
+    timestamp: Optional[datetime] = None
+
+
+class IngestResult(BaseModel):
+    """Outcome of running an IssueEvent through intake."""
+    classification: str                  # issue | not_issue | low_confidence
+    created: bool                        # was a new ticket created
+    idempotent_replay: bool = False      # the (channel, source_message_id) already existed
+    ticket_id: Optional[uuid.UUID] = None
+    reason: Optional[str] = None
+
+
+class SupportCustomerCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=255)
+    external_ref: Optional[str] = Field(None, max_length=255)
+
+
+class SupportCustomerResponse(BaseModel):
+    id: uuid.UUID
+    name: str
+    external_ref: Optional[str] = None
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class ConnectorUpsert(BaseModel):
+    """Create/update a connector. Secrets are write-only (never returned)."""
+    channel: str = Field(..., pattern="^(slack|gmail|teams)$")
+    enabled: Optional[bool] = None
+    signing_secret: Optional[str] = None      # write-only
+    bot_token: Optional[str] = None           # write-only
+    routing_ref: Optional[str] = None
+    config: Optional[Dict[str, Any]] = None   # {support_channels:[], keywords:[], trigger:""}
+
+
+class ConnectorResponse(BaseModel):
+    """Connector view for the UI — secrets shown only as has_* booleans."""
+    id: uuid.UUID
+    customer_id: uuid.UUID
+    channel: str
+    enabled: bool
+    webhook_url: str                           # the URL to paste into Slack/Google
+    has_signing_secret: bool
+    has_bot_token: bool
+    routing_ref: Optional[str] = None
+    config: Optional[Dict[str, Any]] = None
+    status: str
+    last_verified_at: Optional[datetime] = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class SupportTicketResponse(BaseModel):
+    id: uuid.UUID
+    customer_id: Optional[uuid.UUID] = None
+    channel: str
+    source_message_id: str
+    reporter_external_id: Optional[str] = None
+    reporter_display: Optional[str] = None
+    subject: Optional[str] = None
+    body_normalized: str
+    status: str
+    classification: Optional[str] = None
+    parent_ticket_id: Optional[uuid.UUID] = None
+    created_at: datetime
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True

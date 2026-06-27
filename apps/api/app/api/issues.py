@@ -10,6 +10,7 @@ from ..core.database import get_db
 from ..core.access import ensure_repo_access
 from ..services import cost_service
 from ..services import activity_log
+from ..services import issue_graph
 from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository
@@ -92,11 +93,42 @@ async def list_issues(
     group: Optional[str] = None,
     release: Optional[str] = None,
     search: Optional[str] = None,
+    ready: bool = Query(False, description="Only ready-to-work issues (open, no open blocker), priority-ordered"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    """List issues in a repository."""
+    """List issues in a repository.
+
+    When ``ready=true`` the list is the agent work queue: open issues with no
+    still-open ``blocks`` dependency, ordered by priority then age
+    (services.issue_graph.get_ready_issues) — the same source the /tasks/queue
+    endpoint uses. Other filters (state/sort) don't apply in ready mode; ``release``
+    still scopes it. This lets the Issues page offer a "Ready to work" view + Claim
+    action without a separate queue surface.
+    """
     repository = get_repository_or_404(owner, repo, db, current_user)
+
+    if ready:
+        release_id = None
+        if release:
+            release_obj = db.query(Release).filter(
+                Release.repository_id == repository.id,
+                Release.name == release,
+            ).first()
+            # Unknown release name => empty queue (rather than the whole repo).
+            if not release_obj:
+                return IssueListResponse(issues=[], total=0, skip=skip, limit=limit)
+            release_id = release_obj.id
+        ready_issues = issue_graph.get_ready_issues(db, repository.id, release_id=release_id)
+        total = len(ready_issues)
+        # Slice before serialising so only the page's relationships load.
+        page = ready_issues[skip: skip + limit]
+        return IssueListResponse(
+            issues=[IssueResponse.from_orm(issue) for issue in page],
+            total=total,
+            skip=skip,
+            limit=limit,
+        )
 
     # Build query with eager loading
     query = db.query(Issue)\

@@ -40,6 +40,15 @@ from .test_case_spec import (
     TEST_CASE_SPEC_STATUSES,
     TEST_CASE_SPEC_CATEGORIES,
 )
+from .support import (
+    SupportCustomer,
+    SupportTicket,
+    SupportConnector,
+    SUPPORT_CHANNELS,
+    SUPPORT_TICKET_STATUSES,
+    SUPPORT_CLASSIFICATIONS,
+    SUPPORT_CONNECTOR_STATUSES,
+)
 # BeadMapping import removed — mappings now live in Dolt via external_ref on the issues table.
 # The bead_mappings table still exists in the DB but is no longer used.
 
@@ -109,4 +118,11 @@ __all__ = [
     "TestCaseSpec",
     "TEST_CASE_SPEC_STATUSES",
     "TEST_CASE_SPEC_CATEGORIES",
+    "SupportCustomer",
+    "SupportTicket",
+    "SupportConnector",
+    "SUPPORT_CHANNELS",
+    "SUPPORT_TICKET_STATUSES",
+    "SUPPORT_CLASSIFICATIONS",
+    "SUPPORT_CONNECTOR_STATUSES",
 ]

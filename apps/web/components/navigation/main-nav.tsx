@@ -24,6 +24,7 @@ import {
   BookOpen,
   CircleDot,
   Users,
+  LifeBuoy,
 } from 'lucide-react';
 
 interface NavItem {
@@ -66,6 +67,12 @@ const navigation: NavItem[] = [
     href: '/workspaces',
     icon: Building2,
     description: 'Cross-project workspace'
+  },
+  {
+    title: 'Support',
+    href: '/support',
+    icon: LifeBuoy,
+    description: 'Customer-support intake & connectors'
   },
   {
     title: 'Settings',

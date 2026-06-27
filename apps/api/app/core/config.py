@@ -77,6 +77,17 @@ class Settings(BaseSettings):
     SPEC_EXTRACTION_MODEL: str = "claude-opus-4-8"  # plan default; sonnet for cost at scale
     SPEC_EXTRACTION_ENABLED: bool = True            # master switch (independent of key presence)
 
+    # Customer-support connectors (Slack / Gmail intake → support tickets).
+    # Each is optional; a connector no-ops/401s without its config.
+    SLACK_SIGNING_SECRET: Optional[str] = None   # verifies inbound Slack Events API requests
+    SLACK_BOT_TOKEN: Optional[str] = None        # xoxb-… ; used to post acks back to the thread
+    SLACK_SUPPORT_CHANNELS: Optional[str] = None  # comma-sep channel ids treated as support intake
+    GMAIL_PUBSUB_AUDIENCE: Optional[str] = None  # expected aud for Pub/Sub push OIDC token (verify)
+    # Rule-based intake classifier (until the LLM classifier is wired). Comma-sep keywords;
+    # a message in a support channel, or matching a keyword, or using the trigger, is an issue.
+    SUPPORT_ISSUE_KEYWORDS: str = "issue,bug,error,broken,not working,can't,cannot,failed,outage,help"
+    SUPPORT_ISSUE_TRIGGER: str = "/issue"        # explicit opt-in trigger token
+
     # Development
     DEBUG: bool = True
     LOG_LEVEL: str = "INFO"

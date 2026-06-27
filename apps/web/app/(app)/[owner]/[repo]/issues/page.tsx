@@ -36,6 +36,9 @@ import {
   ArrowUp,
   ArrowDown,
   Minus,
+  Zap,
+  Lock,
+  Loader2,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -50,12 +53,39 @@ interface Issue {
   priority: Priority;
   author: { username: string; avatarUrl: string | null };
   assignees: { username: string; avatarUrl: string | null }[];
-  labels: { name: string; color: string }[];
+  labels: { name: string; color: string; description?: string }[];
   milestone: { title: string; dueOn: string | null } | null;
   comments: number;
   createdVia: string | null;
   createdAt: string;
   updatedAt: string;
+  isLocked: boolean;
+  lockedAt: string | null;
+}
+
+// Maps a raw API issue (snake_case) to the client Issue shape. Shared by the
+// normal list fetch and the "ready to work" fetch.
+function mapIssue(iss: any): Issue {
+  return {
+    id: iss.id,
+    number: iss.number,
+    title: iss.title,
+    body: iss.body || '',
+    state: iss.state as 'open' | 'closed',
+    priority: iss.priority || 'normal',
+    labels: (iss.labels || []).map((l: any) => ({ name: l.name, color: l.color, description: l.description || '' })),
+    assignees: (iss.assignees || []).map((a: any) => ({ username: a.username, avatarUrl: a.avatar_url })),
+    milestone: iss.milestone ? { title: iss.milestone.title, dueOn: iss.milestone.due_on ?? null } : null,
+    comments: 0, // API doesn't return comment count yet
+    createdVia: iss.created_via ?? null,
+    author: iss.author
+      ? { username: iss.author.username, avatarUrl: iss.author.avatar_url ?? null }
+      : { username: 'unknown', avatarUrl: null },
+    createdAt: iss.created_at,
+    updatedAt: iss.updated_at,
+    isLocked: !!iss.is_locked,
+    lockedAt: iss.locked_at ?? null,
+  };
 }
 
 // ---------- Helpers ----------
@@ -120,37 +150,72 @@ export default function IssuesPage() {
   const [page, setPage] = useState(1);
   const [apiIssues, setApiIssues] = useState<Issue[] | null>(null);
 
+  // "Ready to work" mode: the dependency-aware, priority-ordered agent queue
+  // (?ready=true), shown with a Claim action. Kept as a separate dataset so the
+  // Open/Closed counts stay correct from the full list.
+  const [readyMode, setReadyMode] = useState(false);
+  const [readyIssues, setReadyIssues] = useState<Issue[] | null>(null);
+  const [claimingNum, setClaimingNum] = useState<number | null>(null);
+  const [claimError, setClaimError] = useState<string | null>(null);
+
   // Fetch real issues from the API. A failed fetch leaves apiIssues null so the
   // loading skeleton stays until the request settles; empty data is a real
   // "no issues" state handled by the list below.
   useEffect(() => {
     apiFetch<{ issues: any[]; total: number }>(`/repos/${owner}/${repo}/issues?limit=100`)
-      .then((data) => {
-        const mapped: Issue[] = (data?.issues || []).map((iss: any) => ({
-          id: iss.id,
-          number: iss.number,
-          title: iss.title,
-          body: iss.body || '',
-          state: iss.state as 'open' | 'closed',
-          priority: iss.priority || 'normal',
-          labels: (iss.labels || []).map((l: any) => ({ name: l.name, color: l.color, description: l.description || '' })),
-          assignees: (iss.assignees || []).map((a: any) => ({ username: a.username, avatarUrl: a.avatar_url })),
-          milestone: iss.milestone ? { title: iss.milestone.title, dueOn: iss.milestone.due_on ?? null } : null,
-          comments: 0, // API doesn't return comment count yet
-          createdVia: iss.created_via ?? null,
-          author: iss.author
-            ? { username: iss.author.username, avatarUrl: iss.author.avatar_url ?? null }
-            : { username: 'unknown', avatarUrl: null },
-          createdAt: iss.created_at,
-          updatedAt: iss.updated_at,
-        }));
-        setApiIssues(mapped);
-      })
+      .then((data) => setApiIssues((data?.issues || []).map(mapIssue)))
       .catch(() => {
         // Treat a failed fetch as "no issues" rather than fabricating data.
         setApiIssues([]);
       });
   }, [owner, repo]);
+
+  // Ready-to-work queue (lazy: only fetched once Ready mode is on, and after a claim).
+  const loadReady = useMemo(
+    () => () => {
+      setReadyIssues(null);
+      apiFetch<{ issues: any[] }>(`/repos/${owner}/${repo}/issues?ready=true&limit=100`)
+        .then((data) => setReadyIssues((data?.issues || []).map(mapIssue)))
+        .catch(() => setReadyIssues([]));
+    },
+    [owner, repo]
+  );
+
+  useEffect(() => {
+    if (readyMode) loadReady();
+  }, [readyMode, loadReady]);
+
+  async function handleClaim(e: React.MouseEvent, issueNumber: number) {
+    e.preventDefault();
+    e.stopPropagation();
+    setClaimError(null);
+    setClaimingNum(issueNumber);
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/agent/claim-issue?issue_number=${issueNumber}`, {
+        method: 'POST',
+        body: JSON.stringify({ agent_name: 'web-user' }),
+      });
+      loadReady(); // claimed issue is now locked/in-progress and leaves the queue
+    } catch (err: any) {
+      // 423 = spec not agent-ready, or already claimed by someone else.
+      setClaimError(
+        err?.message?.includes('423') || /lock|ready/i.test(err?.message || '')
+          ? `Couldn't claim #${issueNumber}: its spec isn't agent-ready or it's already claimed.`
+          : `Couldn't claim #${issueNumber}: ${err?.message || 'request failed'}`
+      );
+    } finally {
+      setClaimingNum(null);
+    }
+  }
+
+  const selectState = (s: 'open' | 'closed' | 'all') => {
+    setReadyMode(false);
+    handleFilterChange(setStateFilter, s);
+  };
+  const selectReady = () => {
+    setReadyMode(true);
+    setPage(1);
+  };
 
   // Real filter-option data (these endpoints return bare arrays).
   const { data: realLabels } = useApi<any[]>(`/repos/${owner}/${repo}/issues/labels`);
@@ -158,8 +223,10 @@ export default function IssuesPage() {
   const allLabels = (realLabels ?? []).map((l: any) => ({ name: l.name, color: l.color, description: l.description || '' }));
   const allMilestones = (realMilestones ?? []).map((m: any) => ({ title: m.title, dueOn: m.due_date || null }));
 
-  const isLoading = apiIssues === null;  // fetch still in flight
-  const issues = apiIssues ?? [];  // real data only; empty state handles none
+  const isLoading = readyMode ? readyIssues === null : apiIssues === null;  // fetch still in flight
+  const issues = apiIssues ?? [];  // full list — drives Open/Closed counts + assignee options
+  // The list actually shown: the ready queue in Ready mode, else the full list.
+  const baseList = readyMode ? (readyIssues ?? []) : issues;
 
   // Assignees are derived from the issues we already loaded (deduped by username).
   const allAssignees = Array.from(
@@ -175,10 +242,11 @@ export default function IssuesPage() {
   const closedCount = issues.filter((i) => i.state === 'closed').length;
 
   const filteredAndSorted = useMemo(() => {
-    let result = [...issues];
+    let result = [...baseList];
 
-    // State filter
-    if (stateFilter !== 'all') {
+    // State filter — skipped in Ready mode (the queue is open + unblocked already,
+    // and we preserve the server's priority ordering).
+    if (!readyMode && stateFilter !== 'all') {
       result = result.filter((i) => i.state === stateFilter);
     }
 
@@ -210,24 +278,26 @@ export default function IssuesPage() {
       result = result.filter((i) => i.milestone?.title === milestoneFilter);
     }
 
-    // Sort
-    result.sort((a, b) => {
-      switch (sortBy) {
-        case 'newest':
-          return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-        case 'oldest':
-          return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
-        case 'recently-updated':
-          return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
-        case 'most-commented':
-          return b.comments - a.comments;
-        default:
-          return 0;
-      }
-    });
+    // Sort — skipped in Ready mode to preserve the server's priority-then-age order.
+    if (!readyMode) {
+      result.sort((a, b) => {
+        switch (sortBy) {
+          case 'newest':
+            return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+          case 'oldest':
+            return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+          case 'recently-updated':
+            return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+          case 'most-commented':
+            return b.comments - a.comments;
+          default:
+            return 0;
+        }
+      });
+    }
 
     return result;
-  }, [issues, stateFilter, searchQuery, labelFilter, assigneeFilter, milestoneFilter, sortBy]);
+  }, [baseList, readyMode, stateFilter, searchQuery, labelFilter, assigneeFilter, milestoneFilter, sortBy]);
 
   const totalPages = Math.max(1, Math.ceil(filteredAndSorted.length / ITEMS_PER_PAGE));
   const currentPage = Math.min(page, totalPages);
@@ -294,9 +364,9 @@ export default function IssuesPage() {
           {/* State tabs */}
           <div className="flex items-center gap-1 border rounded-lg p-1 bg-muted/40 self-start">
             <button
-              onClick={() => handleFilterChange(setStateFilter, 'open')}
+              onClick={() => selectState('open')}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
-                stateFilter === 'open'
+                !readyMode && stateFilter === 'open'
                   ? 'bg-background text-foreground shadow-sm'
                   : 'text-muted-foreground hover:text-foreground'
               }`}
@@ -305,9 +375,9 @@ export default function IssuesPage() {
               {openCount} Open
             </button>
             <button
-              onClick={() => handleFilterChange(setStateFilter, 'closed')}
+              onClick={() => selectState('closed')}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
-                stateFilter === 'closed'
+                !readyMode && stateFilter === 'closed'
                   ? 'bg-background text-foreground shadow-sm'
                   : 'text-muted-foreground hover:text-foreground'
               }`}
@@ -316,15 +386,28 @@ export default function IssuesPage() {
               {closedCount} Closed
             </button>
             <button
-              onClick={() => handleFilterChange(setStateFilter, 'all')}
+              onClick={() => selectState('all')}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
-                stateFilter === 'all'
+                !readyMode && stateFilter === 'all'
                   ? 'bg-background text-foreground shadow-sm'
                   : 'text-muted-foreground hover:text-foreground'
               }`}
             >
               <CircleDot className="h-4 w-4" />
               All
+            </button>
+            <div className="w-px self-stretch bg-border mx-0.5" />
+            <button
+              onClick={selectReady}
+              title="Ready to work: open issues with no open blockers, priority-ordered — claimable by an agent."
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
+                readyMode
+                  ? 'bg-background text-foreground shadow-sm'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <Zap className="h-4 w-4 text-amber-500" />
+              Ready to work
             </button>
           </div>
 
@@ -478,11 +561,24 @@ export default function IssuesPage() {
         {/* Issues list */}
         <div className="border rounded-lg overflow-hidden">
           {/* List header */}
-          <div className="flex items-center gap-4 px-4 py-3 bg-muted/50 border-b text-sm text-muted-foreground font-medium">
+          <div className="flex items-center gap-2 px-4 py-3 bg-muted/50 border-b text-sm text-muted-foreground font-medium">
             <span>
               {filteredAndSorted.length} issue{filteredAndSorted.length !== 1 ? 's' : ''}
             </span>
+            {readyMode && (
+              <span className="flex items-center gap-1 text-xs font-normal text-amber-600 dark:text-amber-300">
+                <Zap className="h-3.5 w-3.5" />
+                Ready to work — open & unblocked, priority-ordered. Blocked issues are hidden until their dependencies close.
+              </span>
+            )}
           </div>
+
+          {/* Claim error */}
+          {claimError && (
+            <div className="px-4 py-2 bg-red-50 dark:bg-red-950/30 border-b border-red-200 dark:border-red-900 text-sm text-red-700 dark:text-red-300">
+              {claimError}
+            </div>
+          )}
 
           {/* Issue rows */}
           {paginatedIssues.length > 0 ? (
@@ -551,6 +647,35 @@ export default function IssuesPage() {
 
                   {/* Right-side indicators */}
                   <div className="flex items-center gap-4 flex-shrink-0 mt-0.5">
+                    {/* Lock state */}
+                    {issue.isLocked && (
+                      <Badge
+                        variant="outline"
+                        className="gap-1 text-[10px] px-1.5 py-0 border-amber-300 text-amber-600 dark:border-amber-700 dark:text-amber-300"
+                        title={issue.lockedAt ? `Claimed ${relativeTime(issue.lockedAt)}` : 'Claimed'}
+                      >
+                        <Lock className="h-3 w-3" />
+                        Claimed
+                      </Badge>
+                    )}
+
+                    {/* Claim action — only in Ready mode, only for unclaimed issues */}
+                    {readyMode && !issue.isLocked && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-7"
+                        disabled={claimingNum === issue.number}
+                        onClick={(e) => handleClaim(e, issue.number)}
+                      >
+                        {claimingNum === issue.number ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          'Claim'
+                        )}
+                      </Button>
+                    )}
+
                     {/* Priority */}
                     <div title={`Priority: ${issue.priority}`}>
                       <PriorityIcon priority={issue.priority} />
@@ -598,6 +723,8 @@ export default function IssuesPage() {
               <p className="text-muted-foreground text-sm mb-4">
                 {hasActiveFilters
                   ? 'Try adjusting your filters or search query.'
+                  : readyMode
+                  ? 'Nothing is ready to work right now — issues are either closed, already claimed, or blocked by open dependencies.'
                   : stateFilter === 'open'
                   ? 'There are no open issues. Great job!'
                   : stateFilter === 'closed'
