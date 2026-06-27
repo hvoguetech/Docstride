@@ -134,8 +134,10 @@ def _request(method: str, path: str, *, params: Optional[dict] = None, json: Opt
     {error, status, detail} dict on a 4xx/5xx so the agent gets the gate's reason
     (e.g. unmet acceptance criteria) rather than an opaque failure."""
     headers = {"Content-Type": "application/json", **_auth_header()}
-    # Drop None values from bodies so optional fields use server defaults.
-    body = {k: v for k, v in json.items() if v is not None} if json else None
+    # Drop None values from bodies so optional fields use server defaults. Note: an
+    # explicit empty dict ({}) is still sent as a body — endpoints that require a body
+    # of all-optional fields (e.g. asset /complete) need {} present, not omitted.
+    body = {k: v for k, v in json.items() if v is not None} if json is not None else None
     try:
         with httpx.Client(base_url=f"{API_URL}/api/v1", headers=headers, timeout=30.0) as client:
             resp = client.request(method, path, params=params, json=body)
