@@ -19,13 +19,18 @@ from ..core.database import get_db
 from ..core.crypto import encrypt_secret
 from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
+from ..models.repository import Repository
+from ..models.issue import Issue
 from ..models.support import SupportTicket, SupportCustomer, SupportConnector
+from ..core.access import ensure_repo_access
 from ..schemas.support import (
     SupportTicketResponse,
     SupportCustomerCreate,
     SupportCustomerResponse,
     ConnectorUpsert,
     ConnectorResponse,
+    PromoteTicketRequest,
+    PromoteTicketResponse,
 )
 from ..services.support_intake import ingest_event
 from ..services import connector_config
@@ -213,6 +218,55 @@ async def delete_connector(customer_id: str, connector_id: str, db: Session = De
 # --------------------------------------------------------------------------- #
 # Tickets (read)
 # --------------------------------------------------------------------------- #
+
+@support_router.post("/tickets/{ticket_id}/promote", response_model=PromoteTicketResponse)
+async def promote_ticket(ticket_id: str, data: PromoteTicketRequest, db: Session = Depends(get_db),
+                         current_user: User = Depends(get_current_user)):
+    """Promote a support ticket into a tracked gpm Issue(type='ticket') in the chosen
+    repo. Human-driven (the promoter becomes the issue author — accountability). The
+    external reporter stays recorded on the support ticket. Idempotent: re-promoting
+    returns the existing issue."""
+    ticket = db.query(SupportTicket).filter(SupportTicket.id == ticket_id).first()
+    if not ticket:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+
+    if ticket.promoted_issue_id:
+        issue = db.query(Issue).filter(Issue.id == ticket.promoted_issue_id).first()
+        if issue:
+            return PromoteTicketResponse(ticket_id=ticket.id, issue_id=issue.id,
+                                         issue_number=issue.number, repo=data.repo,
+                                         already_promoted=True)
+
+    repository = (
+        db.query(Repository).join(User, Repository.owner_id == User.id)
+        .filter(User.username == data.owner, Repository.name == data.repo).first()
+    )
+    if not repository:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository not found")
+    ensure_repo_access(repository, current_user, db)
+
+    max_number = (db.query(Issue.number).filter(Issue.repository_id == repository.id)
+                  .order_by(Issue.number.desc()).first())
+    next_number = (max_number[0] if max_number else 0) + 1
+
+    title = (ticket.subject or ticket.body_normalized or "Support ticket")[:255]
+    body = (
+        f"{ticket.body_normalized}\n\n---\n"
+        f"_Promoted from {ticket.channel} support ticket "
+        f"(reporter: {ticket.reporter_display or ticket.reporter_external_id or 'unknown'})._"
+    )
+    issue = Issue(
+        repository_id=repository.id, number=next_number, title=title, body=body,
+        type="ticket", author_id=current_user.id, created_via="human",
+    )
+    db.add(issue)
+    db.flush()
+    ticket.promoted_issue_id = issue.id
+    db.commit()
+    db.refresh(issue)
+    return PromoteTicketResponse(ticket_id=ticket.id, issue_id=issue.id,
+                                 issue_number=issue.number, repo=data.repo)
+
 
 @support_router.get("/tickets", response_model=list[SupportTicketResponse])
 async def list_support_tickets(

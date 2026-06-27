@@ -102,21 +102,26 @@ export default function SupportCustomersPage() {
 
       <div className="space-y-2">
         {customers.map((c) => (
-          <Link key={c.id} href={`/support/${c.id}/connectors`} className="block">
-            <Card className="transition-colors hover:border-primary/50 hover:bg-accent/40">
-              <CardContent className="flex items-center justify-between py-3">
-                <div>
-                  <div className="font-semibold">{c.name}</div>
-                  {c.external_ref && (
-                    <div className="text-xs text-muted-foreground">{c.external_ref}</div>
-                  )}
-                </div>
-                <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                  Connectors <ChevronRight className="h-4 w-4" />
-                </div>
-              </CardContent>
-            </Card>
-          </Link>
+          <Card key={c.id}>
+            <CardContent className="flex items-center justify-between py-3">
+              <div>
+                <div className="font-semibold">{c.name}</div>
+                {c.external_ref && (
+                  <div className="text-xs text-muted-foreground">{c.external_ref}</div>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <Link href={`/support/${c.id}/connectors`}>
+                  <Button variant="outline" size="sm">Connectors</Button>
+                </Link>
+                <Link href={`/support/${c.id}/tickets`}>
+                  <Button variant="outline" size="sm" className="gap-1">
+                    Tickets <ChevronRight className="h-4 w-4" />
+                  </Button>
+                </Link>
+              </div>
+            </CardContent>
+          </Card>
         ))}
       </div>
     </div>

@@ -118,6 +118,15 @@ def ingest_event(
     db.refresh(ticket)
     logger.info("support ticket %s created from %s msg %s (%s)",
                 ticket.id, event.channel, event.source_message_id, reason)
+
+    # Hand dedup off to the async queue (embed → ANN → adjudicate → link). Defensive:
+    # a missing broker (e.g. in tests/dev without Redis) must never fail intake.
+    try:
+        from ..tasks.support_tasks import dedup_ticket
+        dedup_ticket.delay(str(ticket.id))
+    except Exception:
+        logger.warning("could not enqueue dedup for ticket %s", ticket.id, exc_info=True)
+
     return IngestResult(
         classification=classification, created=True, ticket_id=ticket.id, reason=reason
     )

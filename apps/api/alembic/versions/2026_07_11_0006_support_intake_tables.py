@@ -46,6 +46,7 @@ def upgrade() -> None:
         sa.Column("raw_meta", postgresql.JSONB(astext_type=sa.Text()), nullable=True),
         sa.Column("status", sa.String(length=16), nullable=False, server_default="open"),
         sa.Column("classification", sa.String(length=16), nullable=True),
+        sa.Column("promoted_issue_id", sa.UUID(), nullable=True),
         sa.Column("parent_ticket_id", sa.UUID(), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True),
                   server_default=sa.text("now()"), nullable=False),
@@ -53,6 +54,9 @@ def upgrade() -> None:
                   server_default=sa.text("now()"), nullable=False),
         sa.ForeignKeyConstraint(["customer_id"], ["support_customers.id"],
                                 name=op.f("fk_support_tickets_customer_id_support_customers"),
+                                ondelete="SET NULL"),
+        sa.ForeignKeyConstraint(["promoted_issue_id"], ["issues.id"],
+                                name=op.f("fk_support_tickets_promoted_issue_id_issues"),
                                 ondelete="SET NULL"),
         sa.ForeignKeyConstraint(["parent_ticket_id"], ["support_tickets.id"],
                                 name=op.f("fk_support_tickets_parent_ticket_id_support_tickets"),
@@ -63,6 +67,7 @@ def upgrade() -> None:
     )
     op.create_index(op.f("ix_support_tickets_id"), "support_tickets", ["id"])
     op.create_index(op.f("ix_support_tickets_customer_id"), "support_tickets", ["customer_id"])
+    op.create_index(op.f("ix_support_tickets_promoted_issue_id"), "support_tickets", ["promoted_issue_id"])
     op.create_index(op.f("ix_support_tickets_parent_ticket_id"), "support_tickets", ["parent_ticket_id"])
     op.create_index("ix_support_tickets_status", "support_tickets", ["status"])
     op.create_index("ix_support_tickets_created_at", "support_tickets", ["created_at"])

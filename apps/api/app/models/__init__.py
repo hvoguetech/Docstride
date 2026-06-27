@@ -44,10 +44,13 @@ from .support import (
     SupportCustomer,
     SupportTicket,
     SupportConnector,
+    SupportNotification,
     SUPPORT_CHANNELS,
     SUPPORT_TICKET_STATUSES,
     SUPPORT_CLASSIFICATIONS,
     SUPPORT_CONNECTOR_STATUSES,
+    SUPPORT_NOTIFICATION_STATUSES,
+    SUPPORT_ACK_TEMPLATES,
 )
 # BeadMapping import removed — mappings now live in Dolt via external_ref on the issues table.
 # The bead_mappings table still exists in the DB but is no longer used.
@@ -121,8 +124,11 @@ __all__ = [
     "SupportCustomer",
     "SupportTicket",
     "SupportConnector",
+    "SupportNotification",
     "SUPPORT_CHANNELS",
     "SUPPORT_TICKET_STATUSES",
     "SUPPORT_CLASSIFICATIONS",
     "SUPPORT_CONNECTOR_STATUSES",
+    "SUPPORT_NOTIFICATION_STATUSES",
+    "SUPPORT_ACK_TEMPLATES",
 ]

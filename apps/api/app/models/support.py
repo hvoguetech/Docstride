@@ -23,9 +23,13 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
+from pgvector.sqlalchemy import Vector
 import uuid
 
 from ..core.database import Base
+
+# OpenAI text-embedding-3-small dimensionality (matches DEDUP_EMBEDDING_MODEL).
+EMBEDDING_DIM = 1536
 
 SUPPORT_CHANNELS = ("slack", "gmail", "teams", "manual")
 SUPPORT_TICKET_STATUSES = ("open", "pending", "resolved", "closed")
@@ -33,6 +37,10 @@ SUPPORT_TICKET_STATUSES = ("open", "pending", "resolved", "closed")
 SUPPORT_CLASSIFICATIONS = ("issue", "not_issue", "low_confidence")
 # Connector lifecycle status (surfaced in the settings UI).
 SUPPORT_CONNECTOR_STATUSES = ("not_configured", "connected", "error")
+# Outbound notification lifecycle (send-ledger).
+SUPPORT_NOTIFICATION_STATUSES = ("pending", "sent", "failed", "skipped")
+# Ack templates (PRD appendix A): A1 new, A2 same-customer dup, A3 cross-customer link, A4 review.
+SUPPORT_ACK_TEMPLATES = ("A1", "A2", "A3", "A4")
 
 
 class SupportCustomer(Base):
@@ -76,6 +84,30 @@ class SupportTicket(Base):
     status = Column(String(16), nullable=False, default="open")
     classification = Column(String(16), nullable=True)  # one of SUPPORT_CLASSIFICATIONS
 
+    # Dedup (FR-2.x): the body embedding + provenance. content_hash lets us skip
+    # re-embedding unchanged text; embedding_model lets us bulk re-embed on a model
+    # change. NULL embedding = not yet embedded (dedup fails open).
+    embedding = Column(Vector(EMBEDDING_DIM), nullable=True)
+    embedding_model = Column(String(64), nullable=True)
+    content_hash = Column(String(64), nullable=True)
+    # Dedup verdict recorded for audit/reversibility (FR-2.6): the matched ticket +
+    # confidence + decision (new|same_customer_dup|cross_customer_link|review).
+    dedup_decision = Column(String(32), nullable=True)
+    dedup_matched_ticket_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("support_tickets.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    # Hybrid model: a confirmed ticket is PROMOTED to a gpm Issue(type='ticket') for
+    # tracked work. This links back to that issue (NULL = not yet promoted).
+    promoted_issue_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("issues.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+
     # For future cross-customer linking / dedup (FR-2.4) — the shared parent.
     parent_ticket_id = Column(
         UUID(as_uuid=True),
@@ -94,7 +126,11 @@ class SupportTicket(Base):
 
     # Relationships
     customer = relationship("SupportCustomer", backref="tickets")
-    parent = relationship("SupportTicket", remote_side=[id], backref="linked_reports")
+    parent = relationship(
+        "SupportTicket", remote_side=[id], foreign_keys=[parent_ticket_id],
+        backref="linked_reports",
+    )
+    promoted_issue = relationship("Issue", backref="source_support_tickets")
 
     __table_args__ = (
         # Webhook redelivery safety: one ticket per (channel, source message).
@@ -159,3 +195,40 @@ class SupportConnector(Base):
 
     def __repr__(self) -> str:
         return f"<SupportConnector(customer={self.customer_id}, channel={self.channel}, enabled={self.enabled})>"
+
+
+class SupportNotification(Base):
+    """Outbound notification send-ledger (FR-5). One row per intended send; the unique
+    ``dedup_key`` makes the whole intake→dedup→notify chain safe against retries and
+    webhook redelivery (never double-send to a customer)."""
+
+    __tablename__ = "support_notifications"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    ticket_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("support_tickets.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    customer_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+
+    channel = Column(String(16), nullable=False)        # slack | email
+    recipient = Column(String(255), nullable=True)      # slack channel id / email address
+    template = Column(String(8), nullable=True)         # one of SUPPORT_ACK_TEMPLATES
+
+    # Idempotency: e.g. "ack:<ticket_id>" → exactly one ack per ticket.
+    dedup_key = Column(String(255), nullable=False, unique=True, index=True)
+
+    subject = Column(String(500), nullable=True)        # email
+    body = Column(Text, nullable=False)
+    status = Column(String(16), nullable=False, default="pending")  # SUPPORT_NOTIFICATION_STATUSES
+    error = Column(Text, nullable=True)
+
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    sent_at = Column(DateTime(timezone=True), nullable=True)
+
+    ticket = relationship("SupportTicket", backref="notifications")
+
+    def __repr__(self) -> str:
+        return f"<SupportNotification(id={self.id}, channel={self.channel}, status={self.status})>"

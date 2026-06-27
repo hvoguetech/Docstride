@@ -1,0 +1,55 @@
+"""Celery tasks for support intake — async, off the inbound request path."""
+
+import logging
+
+from ..celery_app import celery
+from ..core.database import SessionLocal
+from ..services.dedup import run_dedup
+
+logger = logging.getLogger(__name__)
+
+
+@celery.task(name="support.dedup_ticket", bind=True, max_retries=3, default_retry_delay=10)
+def dedup_ticket(self, ticket_id: str):
+    """Run duplicate detection for a freshly-created ticket, apply the verdict, then
+    enqueue the customer ack (decision-aware template).
+
+    Idempotent — re-running re-computes from the current candidates. Opens its own
+    DB session (it runs in a worker, not the request)."""
+    db = SessionLocal()
+    try:
+        result = run_dedup(db, ticket_id)
+        logger.info("dedup ticket %s → %s", ticket_id, result.get("decision"))
+        # Ack the customer with the template the dedup outcome selected (A1–A4).
+        from ..models.support import SupportTicket
+        from ..services.support_notifications import enqueue_ack
+        ticket = db.query(SupportTicket).filter(SupportTicket.id == ticket_id).first()
+        if ticket is not None:
+            enqueue_ack(db, ticket)
+        return result
+    except Exception as exc:  # transient (DB/LLM) → retry; permanent → give up after retries
+        logger.exception("dedup task failed for %s", ticket_id)
+        raise self.retry(exc=exc)
+    finally:
+        db.close()
+
+
+@celery.task(name="support.send_notification", bind=True, max_retries=5, default_retry_delay=15)
+def send_notification(self, notification_id: str):
+    """Dispatch one outbound notification (idempotent via its ledger row)."""
+    db = SessionLocal()
+    try:
+        from ..models.support import SupportNotification
+        from ..services.support_notifications import dispatch
+        notif = db.query(SupportNotification).filter(
+            SupportNotification.id == notification_id
+        ).first()
+        if notif is None:
+            return {"skipped": True, "reason": "notification missing"}
+        dispatch(db, notif)
+        return {"status": notif.status}
+    except Exception as exc:
+        logger.exception("send_notification failed for %s", notification_id)
+        raise self.retry(exc=exc)
+    finally:
+        db.close()

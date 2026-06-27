@@ -88,6 +88,22 @@ class Settings(BaseSettings):
     SUPPORT_ISSUE_KEYWORDS: str = "issue,bug,error,broken,not working,can't,cannot,failed,outage,help"
     SUPPORT_ISSUE_TRIGGER: str = "/issue"        # explicit opt-in trigger token
 
+    # Async task queue (Celery + Redis). Railway provides Redis; tests run eager.
+    REDIS_URL: str = "redis://localhost:6379/0"
+    CELERY_BROKER_URL: Optional[str] = None      # falls back to REDIS_URL
+    CELERY_RESULT_BACKEND: Optional[str] = None  # falls back to REDIS_URL
+    CELERY_TASK_ALWAYS_EAGER: bool = False       # True in tests → tasks run in-process
+
+    # Dedup (LLM duplicate detection). No-ops without an embeddings key (fail-open).
+    OPENAI_API_KEY: Optional[str] = None
+    DEDUP_ENABLED: bool = True
+    DEDUP_EMBEDDING_MODEL: str = "text-embedding-3-small"  # 1536 dims (matches the vector column)
+    DEDUP_ADJUDICATION_MODEL: str = "gpt-4o-mini"          # LiteLLM model id for adjudication
+    DEDUP_SIMILARITY_FLOOR: float = 0.70    # below this cosine sim → skip LLM, treat as new
+    DEDUP_CONFIDENCE_HIGH: float = 0.80     # ≥ → auto-act (dup/link); below → agent review
+    DEDUP_CANDIDATE_K: int = 10             # top-K candidates fed to adjudication
+    DEDUP_WINDOW_DAYS: int = 90             # only consider tickets created within this window
+
     # Development
     DEBUG: bool = True
     LOG_LEVEL: str = "INFO"

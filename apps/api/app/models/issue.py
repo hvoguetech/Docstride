@@ -31,7 +31,8 @@ class IssuePriority(str, enum.Enum):
 # Enum(IssueState) persists the member NAME (uppercase) while every dashboard/board
 # comparison is lowercase — see agent_trace.RUN_STATUSES for the same no-DB-enum precedent.
 ISSUE_STATUSES = ("open", "in_progress", "closed", "blocked")
-ISSUE_TYPES = ("task", "bug", "feature", "epic", "chore")
+# "ticket" = a support ticket promoted from intake (support_tickets) into tracked work.
+ISSUE_TYPES = ("task", "bug", "feature", "epic", "chore", "ticket")
 
 
 class LabelColor(str, enum.Enum):

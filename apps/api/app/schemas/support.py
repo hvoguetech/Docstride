@@ -80,9 +80,24 @@ class SupportTicketResponse(BaseModel):
     body_normalized: str
     status: str
     classification: Optional[str] = None
+    promoted_issue_id: Optional[uuid.UUID] = None
     parent_ticket_id: Optional[uuid.UUID] = None
     created_at: datetime
     updated_at: datetime
 
     class Config:
         from_attributes = True
+
+
+class PromoteTicketRequest(BaseModel):
+    """Promote a support ticket into a tracked gpm Issue(type='ticket')."""
+    owner: str = Field(..., description="repo owner username")
+    repo: str = Field(..., description="repo name the issue is created in")
+
+
+class PromoteTicketResponse(BaseModel):
+    ticket_id: uuid.UUID
+    issue_id: uuid.UUID
+    issue_number: int
+    repo: str
+    already_promoted: bool = False
