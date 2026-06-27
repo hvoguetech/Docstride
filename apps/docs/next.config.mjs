@@ -1,8 +1,12 @@
 import { createMDX } from 'fumadocs-mdx/next';
 import { fileURLToPath } from 'node:url';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+// In the pnpm workspace, dependencies (incl. `next`) are hoisted to the
+// monorepo root's .pnpm store and symlinked into each app. Turbopack and
+// output-file tracing must root there to resolve them.
+const monorepoRoot = join(__dirname, '..', '..');
 
 /** @type {import('next').NextConfig} */
 const config = {
@@ -13,9 +17,12 @@ const config = {
   basePath: '/docs',
   // Self-contained server bundle for the production Docker image.
   output: 'standalone',
-  // Scope dependency tracing to this app (the repo has sibling lockfiles that
-  // would otherwise be inferred as the workspace root).
-  outputFileTracingRoot: __dirname,
+  // Next 16 runs Turbopack: pin its project root to the workspace root so the
+  // hoisted `next` package (one level up in the .pnpm store) is resolvable.
+  turbopack: { root: monorepoRoot },
+  // Trace the standalone bundle from the workspace root so hoisted deps are
+  // included.
+  outputFileTracingRoot: monorepoRoot,
 };
 
 const withMDX = createMDX();
