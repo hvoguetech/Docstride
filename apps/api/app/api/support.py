@@ -9,6 +9,7 @@
 
 import json
 import logging
+import re
 import secrets as _secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status, Query
@@ -21,7 +22,7 @@ from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository
 from ..models.issue import Issue
-from ..models.support import SupportTicket, SupportCustomer, SupportConnector
+from ..models.support import SupportTicket, SupportCustomer, SupportConnector, SupportCustomerMember
 from ..core.access import ensure_repo_access
 from ..schemas.support import (
     SupportTicketResponse,
@@ -31,9 +32,15 @@ from ..schemas.support import (
     ConnectorResponse,
     PromoteTicketRequest,
     PromoteTicketResponse,
+    TicketStatusUpdate,
+    KbQueryResponse,
+    CustomerMemberAdd,
+    CustomerMemberResponse,
 )
 from ..services.support_intake import ingest_event
 from ..services import connector_config
+from ..services import onyx
+from ..services import support_access
 from ..services.connectors import slack as slack_connector
 from ..services.connectors import gmail as gmail_connector
 
@@ -41,6 +48,17 @@ logger = logging.getLogger(__name__)
 
 connectors_router = APIRouter()
 support_router = APIRouter()
+
+
+def _derive_username(email: str, db: Session) -> str:
+    """A unique username (≤20 chars) from an email local-part."""
+    base = re.sub(r"[^a-z0-9_-]", "", email.split("@")[0].lower())[:16] or "client"
+    candidate, i = base, 0
+    while db.query(User).filter(User.username == candidate).first() is not None:
+        i += 1
+        suffix = str(i)
+        candidate = base[: 20 - len(suffix)] + suffix
+    return candidate
 
 
 def _connector_response(c: SupportConnector) -> ConnectorResponse:
@@ -125,49 +143,165 @@ async def gmail_push_for_customer(webhook_token: str, request: Request, db: Sess
 
 
 # --------------------------------------------------------------------------- #
-# Config (user-authed) — customers + connectors for the Settings UI
+# Config + tickets (user-authed) — all under /workspaces/{slug}/support
 # --------------------------------------------------------------------------- #
 
+def _customer_in_ws_or_404(db: Session, workspace, customer_id) -> SupportCustomer:
+    c = (
+        db.query(SupportCustomer)
+        .filter(SupportCustomer.id == customer_id, SupportCustomer.workspace_id == workspace.id)
+        .first()
+    )
+    if not c:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Customer not found")
+    return c
+
+
+def _ticket_in_ws_or_404(db: Session, workspace, ticket_id) -> SupportTicket:
+    t = (
+        db.query(SupportTicket)
+        .join(SupportCustomer, SupportCustomer.id == SupportTicket.customer_id)
+        .filter(SupportTicket.id == ticket_id, SupportCustomer.workspace_id == workspace.id)
+        .first()
+    )
+    if not t:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+    return t
+
+
 @support_router.get("/customers", response_model=list[SupportCustomerResponse])
-async def list_customers(db: Session = Depends(get_db),
+async def list_customers(slug: str, db: Session = Depends(get_db),
                          current_user: User = Depends(get_current_user_or_api_key)):
-    rows = db.query(SupportCustomer).order_by(SupportCustomer.created_at.desc()).all()
+    """Staff: all client accounts in this workspace. Client: only the account(s) they belong to."""
+    ws = support_access.get_workspace_or_404(db, slug)
+    support_access.require_access(db, current_user, ws)
+    q = db.query(SupportCustomer).filter(SupportCustomer.workspace_id == ws.id)
+    if not support_access.is_workspace_staff(db, current_user, ws):
+        q = q.filter(SupportCustomer.id.in_(support_access.client_customer_ids(db, current_user, ws)))
+    rows = q.order_by(SupportCustomer.created_at.desc()).all()
     return [SupportCustomerResponse.from_orm(r) for r in rows]
 
 
 @support_router.post("/customers", response_model=SupportCustomerResponse,
                      status_code=status.HTTP_201_CREATED)
-async def create_customer(data: SupportCustomerCreate, db: Session = Depends(get_db),
+async def create_customer(slug: str, data: SupportCustomerCreate, db: Session = Depends(get_db),
                           current_user: User = Depends(get_current_user)):
-    customer = SupportCustomer(name=data.name, external_ref=data.external_ref)
+    ws = support_access.get_workspace_or_404(db, slug)
+    support_access.require_staff(db, current_user, ws)
+    customer = SupportCustomer(name=data.name, external_ref=data.external_ref, workspace_id=ws.id)
     db.add(customer)
     db.commit()
     db.refresh(customer)
     return SupportCustomerResponse.from_orm(customer)
 
 
-def _get_customer_or_404(db: Session, customer_id: str) -> SupportCustomer:
-    c = db.query(SupportCustomer).filter(SupportCustomer.id == customer_id).first()
-    if not c:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Customer not found")
-    return c
+@support_router.get("/customers/{customer_id}/members", response_model=list[CustomerMemberResponse])
+async def list_customer_members(slug: str, customer_id: str, db: Session = Depends(get_db),
+                                current_user: User = Depends(get_current_user)):
+    ws = support_access.get_workspace_or_404(db, slug)
+    support_access.require_staff(db, current_user, ws)
+    _customer_in_ws_or_404(db, ws, customer_id)
+    rows = db.query(SupportCustomerMember).filter(
+        SupportCustomerMember.customer_id == customer_id).all()
+    return [
+        CustomerMemberResponse(
+            customer_id=m.customer_id, user_id=m.user_id,
+            username=getattr(m.user, "username", None), email=getattr(m.user, "email", None),
+            created_at=m.created_at,
+        )
+        for m in rows
+    ]
+
+
+@support_router.post("/customers/{customer_id}/members", response_model=CustomerMemberResponse,
+                     status_code=status.HTTP_201_CREATED)
+async def add_customer_member(slug: str, customer_id: str, data: CustomerMemberAdd,
+                             db: Session = Depends(get_db),
+                             current_user: User = Depends(get_current_user)):
+    """Staff: link a client login user to this account (scoping them to its tickets).
+
+    Links an existing user (by username or email); if none exists and an email was
+    given, provisions an OAuth-ready login — the client signs in with Google using
+    that email (all clients have a business domain, so they also get their own
+    domain workspace; this account is where they're a support client)."""
+    ws = support_access.get_workspace_or_404(db, slug)
+    support_access.require_staff(db, current_user, ws)
+    _customer_in_ws_or_404(db, ws, customer_id)
+
+    user = (
+        db.query(User)
+        .filter((User.username == data.user) | (User.email == data.user))
+        .first()
+    )
+    created_user = False
+    if not user:
+        if "@" not in data.user:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="No such user. Provide an email address to provision a new client login.",
+            )
+        user = User(
+            username=_derive_username(data.user, db),
+            email=data.user.strip().lower(),
+            password_hash=None,          # OAuth-only — they sign in with Google
+            user_type="human",
+        )
+        db.add(user)
+        db.flush()
+        created_user = True
+
+    existing = db.query(SupportCustomerMember).filter(
+        SupportCustomerMember.customer_id == customer_id,
+        SupportCustomerMember.user_id == user.id,
+    ).first()
+    if existing is None:
+        existing = SupportCustomerMember(customer_id=customer_id, user_id=user.id)
+        db.add(existing)
+    db.commit()
+    db.refresh(existing)
+    return CustomerMemberResponse(
+        customer_id=existing.customer_id, user_id=existing.user_id,
+        username=user.username, email=user.email, created_at=existing.created_at,
+        created_user=created_user,
+    )
+
+
+@support_router.delete("/customers/{customer_id}/members/{user_id}",
+                       status_code=status.HTTP_204_NO_CONTENT)
+async def remove_customer_member(slug: str, customer_id: str, user_id: str,
+                                db: Session = Depends(get_db),
+                                current_user: User = Depends(get_current_user)):
+    ws = support_access.get_workspace_or_404(db, slug)
+    support_access.require_staff(db, current_user, ws)
+    _customer_in_ws_or_404(db, ws, customer_id)
+    m = db.query(SupportCustomerMember).filter(
+        SupportCustomerMember.customer_id == customer_id,
+        SupportCustomerMember.user_id == user_id,
+    ).first()
+    if m:
+        db.delete(m)
+        db.commit()
 
 
 @support_router.get("/customers/{customer_id}/connectors", response_model=list[ConnectorResponse])
-async def list_connectors(customer_id: str, db: Session = Depends(get_db),
-                          current_user: User = Depends(get_current_user_or_api_key)):
-    _get_customer_or_404(db, customer_id)
+async def list_connectors(slug: str, customer_id: str, db: Session = Depends(get_db),
+                          current_user: User = Depends(get_current_user)):
+    ws = support_access.get_workspace_or_404(db, slug)
+    support_access.require_staff(db, current_user, ws)
+    _customer_in_ws_or_404(db, ws, customer_id)
     rows = db.query(SupportConnector).filter(SupportConnector.customer_id == customer_id).all()
     return [_connector_response(c) for c in rows]
 
 
 @support_router.put("/customers/{customer_id}/connectors", response_model=ConnectorResponse)
-async def upsert_connector(customer_id: str, data: ConnectorUpsert, db: Session = Depends(get_db),
+async def upsert_connector(slug: str, customer_id: str, data: ConnectorUpsert,
+                           db: Session = Depends(get_db),
                            current_user: User = Depends(get_current_user)):
-    """Create or update the customer's connector for a channel. Secrets are encrypted;
-    a webhook token is minted on first create and shown back as a URL to paste into
-    Slack/Google."""
-    _get_customer_or_404(db, customer_id)
+    """Create or update the customer's connector for a channel. Secrets encrypted; a
+    webhook token is minted on first create and returned as a URL to paste into Slack/Google."""
+    ws = support_access.get_workspace_or_404(db, slug)
+    support_access.require_staff(db, current_user, ws)
+    _customer_in_ws_or_404(db, ws, customer_id)
     connector = (
         db.query(SupportConnector)
         .filter(SupportConnector.customer_id == customer_id, SupportConnector.channel == data.channel)
@@ -191,7 +325,6 @@ async def upsert_connector(customer_id: str, data: ConnectorUpsert, db: Session 
     if data.config is not None:
         connector.config = data.config
 
-    # Status: connected once a verifying secret exists (Slack) / oauth (gmail).
     if connector.channel == "slack":
         connector.status = "connected" if connector.signing_secret_enc else "not_configured"
     else:
@@ -204,8 +337,12 @@ async def upsert_connector(customer_id: str, data: ConnectorUpsert, db: Session 
 
 @support_router.delete("/customers/{customer_id}/connectors/{connector_id}",
                        status_code=status.HTTP_204_NO_CONTENT)
-async def delete_connector(customer_id: str, connector_id: str, db: Session = Depends(get_db),
+async def delete_connector(slug: str, customer_id: str, connector_id: str,
+                           db: Session = Depends(get_db),
                            current_user: User = Depends(get_current_user)):
+    ws = support_access.get_workspace_or_404(db, slug)
+    support_access.require_staff(db, current_user, ws)
+    _customer_in_ws_or_404(db, ws, customer_id)
     c = (db.query(SupportConnector)
          .filter(SupportConnector.id == connector_id, SupportConnector.customer_id == customer_id)
          .first())
@@ -215,20 +352,15 @@ async def delete_connector(customer_id: str, connector_id: str, db: Session = De
     db.commit()
 
 
-# --------------------------------------------------------------------------- #
-# Tickets (read)
-# --------------------------------------------------------------------------- #
-
 @support_router.post("/tickets/{ticket_id}/promote", response_model=PromoteTicketResponse)
-async def promote_ticket(ticket_id: str, data: PromoteTicketRequest, db: Session = Depends(get_db),
+async def promote_ticket(slug: str, ticket_id: str, data: PromoteTicketRequest,
+                         db: Session = Depends(get_db),
                          current_user: User = Depends(get_current_user)):
-    """Promote a support ticket into a tracked gpm Issue(type='ticket') in the chosen
-    repo. Human-driven (the promoter becomes the issue author — accountability). The
-    external reporter stays recorded on the support ticket. Idempotent: re-promoting
-    returns the existing issue."""
-    ticket = db.query(SupportTicket).filter(SupportTicket.id == ticket_id).first()
-    if not ticket:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+    """Promote a support ticket into a tracked gpm Issue(type='ticket'). Staff-only;
+    the promoter becomes the issue author. Idempotent."""
+    ws = support_access.get_workspace_or_404(db, slug)
+    support_access.require_staff(db, current_user, ws)
+    ticket = _ticket_in_ws_or_404(db, ws, ticket_id)
 
     if ticket.promoted_issue_id:
         issue = db.query(Issue).filter(Issue.id == ticket.promoted_issue_id).first()
@@ -268,8 +400,48 @@ async def promote_ticket(ticket_id: str, data: PromoteTicketRequest, db: Session
                                  issue_number=issue.number, repo=data.repo)
 
 
+@support_router.patch("/tickets/{ticket_id}", response_model=SupportTicketResponse)
+async def update_ticket_status(slug: str, ticket_id: str, data: TicketStatusUpdate,
+                               db: Session = Depends(get_db),
+                               current_user: User = Depends(get_current_user)):
+    """Update a ticket's status. On → resolved, ingest into the customer's KnowledgeHub
+    (Onyx) via the queue. Staff-only."""
+    ws = support_access.get_workspace_or_404(db, slug)
+    support_access.require_staff(db, current_user, ws)
+    ticket = _ticket_in_ws_or_404(db, ws, ticket_id)
+    became_resolved = data.status == "resolved" and ticket.status != "resolved"
+    ticket.status = data.status
+    db.commit()
+    db.refresh(ticket)
+    if became_resolved and ticket.customer_id is not None:
+        try:
+            from ..tasks.support_tasks import onyx_ingest_ticket
+            onyx_ingest_ticket.delay(str(ticket.id))
+        except Exception:
+            logger.warning("could not enqueue onyx ingest for ticket %s", ticket.id, exc_info=True)
+    return SupportTicketResponse.from_orm(ticket)
+
+
+@support_router.get("/customers/{customer_id}/kb/query", response_model=KbQueryResponse)
+async def kb_query(slug: str, customer_id: str, q: str = Query(..., min_length=1),
+                   db: Session = Depends(get_db),
+                   current_user: User = Depends(get_current_user_or_api_key)):
+    """Query the customer's KnowledgeHub (Onyx). Staff of the workspace or a client of
+    this account; retrieval isolated to this customer's document set (+ org)."""
+    ws = support_access.get_workspace_or_404(db, slug)
+    _customer_in_ws_or_404(db, ws, customer_id)
+    support_access.require_customer_access(db, current_user, ws, customer_id)
+    if not onyx.is_enabled():
+        return KbQueryResponse(enabled=False)
+    result = onyx.query(customer_id, q)
+    if result is None:
+        return KbQueryResponse(enabled=True, answer=None)
+    return KbQueryResponse(enabled=True, answer=result.get("answer"), citations=result.get("citations") or [])
+
+
 @support_router.get("/tickets", response_model=list[SupportTicketResponse])
 async def list_support_tickets(
+    slug: str,
     customer_id: str | None = Query(None),
     channel: str | None = Query(None, pattern="^(slack|gmail|teams|manual)$"),
     status_filter: str | None = Query(None, alias="status"),
@@ -277,9 +449,19 @@ async def list_support_tickets(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """List ingested support tickets (newest first)."""
-    q = db.query(SupportTicket)
-    if customer_id:
+    """Tickets in this workspace (newest first). Staff see all; a client sees only the
+    tickets of the account(s) they belong to (the portal)."""
+    ws = support_access.get_workspace_or_404(db, slug)
+    support_access.require_access(db, current_user, ws)
+    q = (
+        db.query(SupportTicket)
+        .join(SupportCustomer, SupportCustomer.id == SupportTicket.customer_id)
+        .filter(SupportCustomer.workspace_id == ws.id)
+    )
+    if not support_access.is_workspace_staff(db, current_user, ws):
+        scoped = support_access.client_customer_ids(db, current_user, ws)
+        q = q.filter(SupportTicket.customer_id.in_(scoped))
+    elif customer_id:
         q = q.filter(SupportTicket.customer_id == customer_id)
     if channel:
         q = q.filter(SupportTicket.channel == channel)

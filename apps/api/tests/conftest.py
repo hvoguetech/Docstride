@@ -158,6 +158,16 @@ def repo(db, owner):
 
 
 @pytest.fixture()
+def support_ws(db, owner):
+    """A workspace owned by `owner` — so the default client-fixture user is support STAFF."""
+    from app.models.workspace import Workspace
+    ws = Workspace(name=_uniq("WS "), slug=_uniq("ws-"), owner_id=owner.id)
+    db.add(ws)
+    db.flush()
+    return ws
+
+
+@pytest.fixture()
 def make_issue(db, repo, owner):
     _counter = {"n": 1000}
 

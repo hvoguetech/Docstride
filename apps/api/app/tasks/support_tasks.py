@@ -34,6 +34,32 @@ def dedup_ticket(self, ticket_id: str):
         db.close()
 
 
+@celery.task(name="support.onyx_ingest_ticket", bind=True, max_retries=3, default_retry_delay=20)
+def onyx_ingest_ticket(self, ticket_id: str):
+    """Ingest a resolved ticket into its customer's Onyx KnowledgeHub document set."""
+    db = SessionLocal()
+    try:
+        from ..models.support import SupportTicket
+        from ..services import onyx
+        if not onyx.is_enabled():
+            return {"skipped": True, "reason": "onyx disabled"}
+        t = db.query(SupportTicket).filter(SupportTicket.id == ticket_id).first()
+        if t is None or t.customer_id is None:
+            return {"skipped": True, "reason": "ticket/customer missing"}
+        ok = onyx.ingest_document(
+            t.customer_id, doc_id=f"ticket-{t.id}",
+            title=t.subject or (t.body_normalized or "")[:80],
+            text=t.body_normalized or "",
+            extra_metadata={"channel": t.channel, "status": t.status},
+        )
+        return {"ingested": ok}
+    except Exception as exc:
+        logger.exception("onyx ingest failed for %s", ticket_id)
+        raise self.retry(exc=exc)
+    finally:
+        db.close()
+
+
 @celery.task(name="support.send_notification", bind=True, max_retries=5, default_retry_delay=15)
 def send_notification(self, notification_id: str):
     """Dispatch one outbound notification (idempotent via its ledger row)."""

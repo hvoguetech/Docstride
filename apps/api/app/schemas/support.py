@@ -101,3 +101,33 @@ class PromoteTicketResponse(BaseModel):
     issue_number: int
     repo: str
     already_promoted: bool = False
+
+
+class TicketStatusUpdate(BaseModel):
+    status: str = Field(..., pattern="^(open|pending|resolved|closed)$")
+
+
+class CustomerMemberAdd(BaseModel):
+    """Link an existing login user to a client account (staff invite)."""
+    user: str = Field(..., description="username or email of the user to link")
+
+
+class CustomerMemberResponse(BaseModel):
+    customer_id: uuid.UUID
+    user_id: uuid.UUID
+    username: Optional[str] = None
+    email: Optional[str] = None
+    created_at: datetime
+    # Set only when a brand-new login was provisioned by this call (shown once).
+    created_user: bool = False
+    temp_password: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+
+class KbQueryResponse(BaseModel):
+    """Answer + citations from the customer's KnowledgeHub (Onyx)."""
+    answer: Optional[str] = None
+    citations: list = Field(default_factory=list)
+    enabled: bool = True   # False when Onyx isn't configured

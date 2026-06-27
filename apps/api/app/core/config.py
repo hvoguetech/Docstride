@@ -104,6 +104,14 @@ class Settings(BaseSettings):
     DEDUP_CANDIDATE_K: int = 10             # top-K candidates fed to adjudication
     DEDUP_WINDOW_DAYS: int = 90             # only consider tickets created within this window
 
+    # KnowledgeHub via Onyx Cloud (RAG search/answer). No-ops without an API key.
+    # Per-customer isolation = a document set per customer; queries are filtered to it
+    # (+ the org set). NOTE: KB content lives in Onyx (Onyx Cloud) — vet residency.
+    ONYX_API_URL: str = "https://cloud.onyx.app/api"
+    ONYX_API_KEY: Optional[str] = None
+    ONYX_ENABLED: bool = True
+    ONYX_ORG_DOCUMENT_SET: str = "org-knowledge"   # shared/org-wide workspace
+
     # Development
     DEBUG: bool = True
     LOG_LEVEL: str = "INFO"

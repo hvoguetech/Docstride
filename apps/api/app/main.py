@@ -154,9 +154,10 @@ app.include_router(fleet_router, prefix=f"{settings.API_V1_STR}/fleet", tags=["f
 # CI/CD quality gates (c6g.3): flat HMAC-authenticated ingest + repo-scoped admin.
 app.include_router(ci_router, prefix=f"{settings.API_V1_STR}/ci", tags=["ci"])
 app.include_router(ci_admin_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/ci", tags=["ci"])
-# Customer-support connectors (Slack/Gmail intake) + ticket reads.
+# Customer-support: inbound webhooks stay global (token-routed); the support console
+# + portal are scoped under a workspace.
 app.include_router(connectors_router, prefix=f"{settings.API_V1_STR}/connectors", tags=["connectors"])
-app.include_router(support_router, prefix=f"{settings.API_V1_STR}/support", tags=["support"])
+app.include_router(support_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/support", tags=["support"])
 # Artifacts: release/issue asset endpoints under the repo prefix; public share links at root.
 app.include_router(artifacts_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}", tags=["artifacts"])
 app.include_router(artifacts_public_router, tags=["artifacts-public"])

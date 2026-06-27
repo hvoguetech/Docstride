@@ -42,6 +42,7 @@ from .test_case_spec import (
 )
 from .support import (
     SupportCustomer,
+    SupportCustomerMember,
     SupportTicket,
     SupportConnector,
     SupportNotification,
@@ -122,6 +123,7 @@ __all__ = [
     "TEST_CASE_SPEC_STATUSES",
     "TEST_CASE_SPEC_CATEGORIES",
     "SupportCustomer",
+    "SupportCustomerMember",
     "SupportTicket",
     "SupportConnector",
     "SupportNotification",

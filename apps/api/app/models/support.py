@@ -44,17 +44,52 @@ SUPPORT_ACK_TEMPLATES = ("A1", "A2", "A3", "A4")
 
 
 class SupportCustomer(Base):
-    """A customer/account a ticket can be attributed to (tenant for the support product)."""
+    """A client account/company a ticket can be attributed to. Distinct from a
+    workspace MEMBER (a staff login user with an RBAC role): this is the external
+    client whose tickets are tracked and whose KB is isolated. Scoped to a
+    workspace so each operating tenant manages its own client accounts."""
 
     __tablename__ = "support_customers"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    workspace_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     name = Column(String(255), nullable=False)
     external_ref = Column(String(255), nullable=True, index=True)  # CRM id / domain / etc.
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     def __repr__(self) -> str:
         return f"<SupportCustomer(id={self.id}, name={self.name})>"
+
+
+class SupportCustomerMember(Base):
+    """Links a login user to a client account. A user with ≥1 membership is a CLIENT
+    (portal-scoped to those accounts' tickets); a user with none is STAFF (the
+    centralized team console — sees all tickets). Staff invite/link clients."""
+
+    __tablename__ = "support_customer_members"
+
+    customer_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("support_customers.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    user_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    customer = relationship("SupportCustomer", backref="members")
+    user = relationship("User")
+
+    def __repr__(self) -> str:
+        return f"<SupportCustomerMember(customer={self.customer_id}, user={self.user_id})>"
 
 
 class SupportTicket(Base):

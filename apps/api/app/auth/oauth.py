@@ -226,11 +226,13 @@ async def google_callback(
     email_verified = claims.get("email_verified")
 
     # Business-domain only: reject consumer Google accounts (no hd) and unverified emails.
+    # All users (incl. support clients — who always have a business domain) sign in the
+    # same way and get their own domain workspace; being a support client of ANOTHER
+    # workspace is a separate relationship that doesn't affect this flow.
     if not email or not email_verified:
         return RedirectResponse(_frontend("/login", query="auth_error=email_unverified"))
     if not hd:
         return RedirectResponse(_frontend("/login", query="auth_error=consumer_account"))
-    # Defensive: the email domain should match the hosted domain.
     if "@" in email and email.split("@")[1] != hd:
         return RedirectResponse(_frontend("/login", query="auth_error=domain_mismatch"))
 

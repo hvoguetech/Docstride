@@ -39,6 +39,12 @@ async def list_workspaces(
     member_slugs = get_user_workspace_slugs(current_user.username)
     if member_slugs:
         conditions.append(Workspace.slug.in_(member_slugs))
+    # Also include workspaces where the user is a SUPPORT CLIENT (they get a
+    # portal-only view there) — so the switcher shows their own + client workspaces.
+    from ..services.support_access import workspace_ids_user_is_client_of
+    client_ws_ids = workspace_ids_user_is_client_of(db, current_user)
+    if client_ws_ids:
+        conditions.append(Workspace.id.in_(client_ws_ids))
     query = db.query(Workspace).filter(or_(*conditions))
 
     total = query.count()
