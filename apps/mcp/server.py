@@ -457,21 +457,31 @@ def attach_artifact(
     make_public: bool = False,
     issue_number: int = 0,
     release_id: str = "",
+    release: str = "",
     owner: str = "",
     repo: str = "",
 ) -> Any:
     """Attach a file artifact (build, log, report, archive, binary) to an issue OR a release.
 
     Provide the bytes as content_text (UTF-8 text/logs) OR content_base64 (binary, e.g. an APK).
-    Pass EITHER issue_number OR release_id. kind (apk/aab/binary/archive/other) and platform
-    (android/ios) are auto-derived from the filename extension when omitted. make_public=True
-    also mints a public /d/<token> download link. Best for small/medium files — base64 travels
-    inside the MCP message, so very large builds should use a direct presigned upload instead.
-    Returns the finalized artifact (id, name, download_url, ...).
+    Target the release by NAME via ``release`` (resolved against this repo) or by UUID via
+    ``release_id``; or target an issue via ``issue_number``. Pass exactly one target. kind
+    (apk/aab/binary/archive/other) and platform (android/ios) are auto-derived from the filename
+    extension when omitted. make_public=True also mints a public /d/<token> download link. Best
+    for small/medium files — base64 travels inside the MCP message, so very large builds should
+    use a direct presigned upload instead. Returns the finalized artifact (id, name, download_url, ...).
     """
     o, r = _repo(owner, repo)
+    # Resolve a release NAME to its id (so callers don't need the UUID).
+    if release and not release_id:
+        rel_resp = _request("GET", f"/repos/{o}/{r}/releases")
+        release_id = next(iter(_match_ids(
+            (rel_resp or {}).get("releases") if isinstance(rel_resp, dict) else rel_resp,
+            [release], ("name",))), None) or ""
+        if not release_id:
+            return {"error": True, "detail": f"Release '{release}' not found in {o}/{r}"}
     if not issue_number and not release_id:
-        raise ValueError("pass either issue_number or release_id")
+        raise ValueError("pass one of: issue_number, release (name), or release_id")
     if content_base64:
         try:
             data = base64.b64decode(content_base64)
