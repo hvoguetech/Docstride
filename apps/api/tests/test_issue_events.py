@@ -115,6 +115,26 @@ def test_decompose_emits_created_events(client, db, repo, make_issue):
     assert all(e.issue_id is not None for e in created)
 
 
+def test_body_changed_event_stores_old_and_new_text(client, db, repo, make_issue):
+    """Editing an issue's description logs a body_changed event carrying the full
+    before/after text (not just a 'description edited' marker)."""
+    issue = make_issue()
+    issue.body = "original description"
+    db.flush()
+
+    resp = client.patch(
+        f"/api/v1/repos/{repo.owner.username}/{repo.name}/issues/{issue.number}",
+        json={"body": "rewritten description"},
+    )
+    assert resp.status_code == 200, resp.text
+
+    ev = db.query(IssueEvent).filter_by(
+        issue_id=issue.id, event_type="body_changed").first()
+    assert ev is not None
+    assert ev.payload["old_value"] == "original description"
+    assert ev.payload["new_value"] == "rewritten description"
+
+
 def test_activity_endpoint_repo_and_issue_scoped(client, db, repo, make_issue):
     a = make_issue(external_ref="bd-a")
     b = make_issue(external_ref="bd-b")

@@ -703,7 +703,9 @@ async def update_issue(
     if "title" in update_dict and issue.title != _old_audit["title"]:
         _audit("title_changed", _old_audit["title"], issue.title)
     if "body" in update_dict and issue.body != _old_audit["body"]:
-        _audit("body_changed", None, None, comment="Description edited")
+        # Store the full before/after body so the audit trail preserves description
+        # history (mirrors title_changed). Spec documents are versioned separately.
+        _audit("body_changed", _old_audit["body"], issue.body, comment="Description edited")
     _np = str(issue.priority.value) if issue.priority else None
     if _np != _old_audit["priority"]:
         _audit("priority_changed", _old_audit["priority"], _np)
