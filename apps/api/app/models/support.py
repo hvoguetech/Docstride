@@ -65,6 +65,10 @@ class SupportCustomer(Base):
     external_ref = Column(String(255), nullable=True, index=True)  # CRM id / domain / etc.
     # Drives triage impact/priority (enterprise|business|standard|free). NULL ⇒ standard.
     tier = Column(String(16), nullable=True)
+    # Channel acks: post a confirmation back into the client's channel on intake.
+    acks_enabled = Column(Boolean, nullable=False, default=True, server_default="true")
+    # Optional per-customer overrides of the A1–A4 ack templates ({"A1": "...", ...}).
+    ack_templates = Column(JSONB, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     def __repr__(self) -> str:
@@ -311,6 +315,34 @@ class SupportNotification(Base):
 
     def __repr__(self) -> str:
         return f"<SupportNotification(id={self.id}, channel={self.channel}, status={self.status})>"
+
+
+class WorkspaceSlackConfig(Base):
+    """Per-workspace Slack app credentials (configurable in Settings; encrypted).
+
+    Each workspace can run its own Slack app — its client_id/secret drive the OAuth
+    install, and its signing secret verifies that app's inbound Events. Any field left
+    blank falls back to the platform env (SLACK_CLIENT_ID / _SECRET / _SIGNING_SECRET)."""
+
+    __tablename__ = "workspace_slack_config"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    workspace_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False, unique=True, index=True,
+    )
+    client_id = Column(String(64), nullable=True)
+    client_secret_enc = Column(Text, nullable=True)     # Fernet-encrypted
+    signing_secret_enc = Column(Text, nullable=True)    # Fernet-encrypted
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(),
+                        onupdate=func.now(), nullable=False)
+
+    workspace = relationship("Workspace", backref="slack_config")
+
+    def __repr__(self) -> str:
+        return f"<WorkspaceSlackConfig(workspace={self.workspace_id})>"
 
 
 class WorkspaceSlackInstall(Base):

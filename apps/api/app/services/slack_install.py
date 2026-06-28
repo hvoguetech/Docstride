@@ -18,11 +18,37 @@ from sqlalchemy.orm import Session
 
 from ..core.config import settings
 from ..core.crypto import decrypt_secret
-from ..models.support import SupportConnector, SupportCustomer, WorkspaceSlackInstall
+from ..models.support import (
+    SupportConnector, SupportCustomer, WorkspaceSlackConfig, WorkspaceSlackInstall,
+)
 
 logger = logging.getLogger(__name__)
 
 _STATE_MAX_AGE = 600   # 10 min
+
+
+def get_config(db: Session, workspace_id) -> Optional[WorkspaceSlackConfig]:
+    return (db.query(WorkspaceSlackConfig)
+            .filter(WorkspaceSlackConfig.workspace_id == workspace_id).first())
+
+
+def workspace_credentials(db: Session, workspace_id) -> dict:
+    """Resolve a workspace's Slack app creds: per-workspace config over env fallback.
+    Returns {client_id, client_secret, signing_secret} (values may be None)."""
+    cfg = get_config(db, workspace_id)
+    client_id = (cfg.client_id if cfg and cfg.client_id else None) or settings.SLACK_CLIENT_ID
+    client_secret = (decrypt_secret(cfg.client_secret_enc) if cfg and cfg.client_secret_enc
+                     else None) or settings.SLACK_CLIENT_SECRET
+    signing_secret = (decrypt_secret(cfg.signing_secret_enc) if cfg and cfg.signing_secret_enc
+                      else None) or settings.SLACK_SIGNING_SECRET
+    return {"client_id": client_id, "client_secret": client_secret,
+            "signing_secret": signing_secret}
+
+
+def is_configured(db: Session, workspace_id) -> bool:
+    """True when both client id + secret resolve (workspace config or env)."""
+    creds = workspace_credentials(db, workspace_id)
+    return bool(creds["client_id"] and creds["client_secret"])
 
 
 def sign_state(workspace_id) -> str:
@@ -65,6 +91,19 @@ def resolve_install_by_team(db: Session, team_id: str) -> Optional[WorkspaceSlac
 
 def bot_token(install: WorkspaceSlackInstall) -> Optional[str]:
     return decrypt_secret(install.bot_token_enc) if install and install.bot_token_enc else None
+
+
+def bot_token_for_workspace(db: Session, workspace_id) -> Optional[str]:
+    return bot_token(get_install(db, workspace_id))
+
+
+def signing_secret_for_team(db: Session, team_id: str) -> Optional[str]:
+    """The signing secret to verify an inbound event from this Slack team — the
+    installed workspace's configured secret, else the platform env secret."""
+    install = resolve_install_by_team(db, team_id)
+    if install is None:
+        return settings.SLACK_SIGNING_SECRET
+    return workspace_credentials(db, install.workspace_id)["signing_secret"]
 
 
 def resolve_customer_by_team_channel(db: Session, team_id: str, channel_id: str

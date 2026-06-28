@@ -197,6 +197,32 @@ class SlackInstallStatus(BaseModel):
     authorize_url: Optional[str] = None    # "Add to Slack" URL when not connected (or to reinstall)
 
 
+class CustomerAckSettings(BaseModel):
+    """Per-customer channel-ack control (toggle + optional template overrides)."""
+    acks_enabled: bool = True
+    ack_templates: Optional[Dict[str, Any]] = None   # {"A1": "...{ref}...{summary}...", ...}
+
+
+class CustomerAckUpdate(BaseModel):
+    acks_enabled: Optional[bool] = None
+    ack_templates: Optional[Dict[str, Any]] = None
+
+
+class SlackCredentialsUpdate(BaseModel):
+    """Per-workspace Slack app credentials (write-only secrets). Blank/None keeps the
+    existing value; send empty string to clear and fall back to the platform env."""
+    client_id: Optional[str] = Field(None, max_length=64)
+    client_secret: Optional[str] = None      # write-only
+    signing_secret: Optional[str] = None     # write-only
+
+
+class SlackCredentialsStatus(BaseModel):
+    client_id: Optional[str] = None
+    has_client_secret: bool = False
+    has_signing_secret: bool = False
+    using_workspace_config: bool = False     # True if any field is set on the workspace (vs env)
+
+
 class SlackChannel(BaseModel):
     id: str
     name: Optional[str] = None

@@ -90,7 +90,9 @@ def test_channels_lists(client, db, support_ws, monkeypatch):
 
 
 def test_oauth_callback_creates_install(client, db, support_ws, monkeypatch):
-    monkeypatch.setattr(slack_api, "exchange_code", lambda code, ru: {
+    monkeypatch.setattr(settings, "SLACK_CLIENT_ID", "cid")
+    monkeypatch.setattr(settings, "SLACK_CLIENT_SECRET", "csec")
+    monkeypatch.setattr(slack_api, "exchange_code", lambda code, ru, **k: {
         "ok": True, "access_token": "xoxb-real", "bot_user_id": "UBOT",
         "scope": "channels:read", "team": {"id": "TNEW", "name": "New Team"},
         "authed_user": {"id": "UADMIN"},
@@ -136,3 +138,70 @@ def test_set_slack_channel_requires_install(client, db, support_ws):
         f"/api/v1/workspaces/{support_ws.slug}/support/customers/{c.id}/slack-channel",
         json={"channel_id": "C1"})
     assert resp.status_code == 400
+
+
+# --- per-workspace credentials (configurable) ---
+
+def test_credentials_set_and_resolve(client, db, support_ws, monkeypatch):
+    monkeypatch.setattr(settings, "SLACK_CLIENT_ID", None)
+    monkeypatch.setattr(settings, "SLACK_CLIENT_SECRET", None)
+    base = f"/api/v1/workspaces/{support_ws.slug}/slack-app/credentials"
+    # initially nothing
+    assert client.get(base).json()["using_workspace_config"] is False
+    # set workspace creds
+    r = client.put(base, json={"client_id": "cidX", "client_secret": "secX", "signing_secret": "sigX"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["client_id"] == "cidX" and body["has_client_secret"] and body["has_signing_secret"]
+    # resolver merges workspace config over env
+    creds = slack_install.workspace_credentials(db, support_ws.id)
+    assert creds["client_id"] == "cidX" and creds["client_secret"] == "secX"
+    assert slack_install.is_configured(db, support_ws.id) is True
+    # status now reports configured + an authorize url
+    st = client.get(f"/api/v1/workspaces/{support_ws.slug}/slack-app").json()
+    assert st["configured"] is True and st["authorize_url"]
+
+
+def test_signing_secret_for_team_uses_workspace_config(client, db, support_ws):
+    _install(db, support_ws, team_id="TSIG")
+    client.put(f"/api/v1/workspaces/{support_ws.slug}/slack-app/credentials",
+               json={"signing_secret": "wssig"})
+    assert slack_install.signing_secret_for_team(db, "TSIG") == "wssig"
+
+
+# --- per-customer acks ---
+
+def test_customer_ack_settings(client, db, support_ws):
+    c = SupportCustomer(name="Acme", workspace_id=support_ws.id)
+    db.add(c)
+    db.flush()
+    base = f"/api/v1/workspaces/{support_ws.slug}/support/customers/{c.id}/acks"
+    assert client.get(base).json()["acks_enabled"] is True
+    r = client.put(base, json={"acks_enabled": False, "ack_templates": {"A1": "Hi {ref}: {summary}"}})
+    assert r.status_code == 200 and r.json()["acks_enabled"] is False
+    db.refresh(c)
+    assert c.acks_enabled is False and c.ack_templates["A1"].startswith("Hi {ref}")
+
+
+def test_ack_disabled_skips_enqueue(db, support_ws):
+    from app.models.support import SupportTicket
+    from app.services.support_notifications import enqueue_ack
+    c = SupportCustomer(name="Acme", workspace_id=support_ws.id, acks_enabled=False)
+    db.add(c)
+    db.flush()
+    t = SupportTicket(customer_id=c.id, channel="slack", source_message_id="ack-off",
+                      body_normalized="x", status="open", dedup_decision="new")
+    db.add(t)
+    db.flush()
+    assert enqueue_ack(db, t) is None
+
+
+def test_ack_template_override_renders(db, support_ws):
+    from app.models.support import SupportTicket
+    from app.services.support_notifications import render_ack
+    t = SupportTicket(customer_id=None, channel="slack", source_message_id="ack-tpl",
+                      subject="CSV broken", body_normalized="x", status="open")
+    db.add(t)
+    db.flush()
+    subj, body = render_ack("A1", t, overrides={"A1": "Ref {ref} — {summary}"})
+    assert body == f"Ref {str(t.id)[:8]} — CSV broken"

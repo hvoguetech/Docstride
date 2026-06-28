@@ -18,8 +18,9 @@ import httpx
 from sqlalchemy.orm import Session
 
 from ..core.config import settings
-from ..models.support import SupportTicket, SupportConnector, SupportNotification
+from ..models.support import SupportTicket, SupportConnector, SupportNotification, SupportCustomer
 from . import connector_config
+from . import slack_install
 
 logger = logging.getLogger(__name__)
 
@@ -35,9 +36,16 @@ def _ref(ticket: SupportTicket) -> str:
     return str(ticket.id)[:8]
 
 
-def render_ack(template: str, ticket: SupportTicket) -> tuple[Optional[str], str]:
-    """Return (subject, body). Concise chat-friendly bodies; subject used for email."""
+def render_ack(template: str, ticket: SupportTicket,
+               overrides: Optional[dict] = None) -> tuple[Optional[str], str]:
+    """Return (subject, body). Concise chat-friendly bodies; subject used for email.
+
+    ``overrides`` is the customer's per-template text ({"A1": "...{ref}...{summary}..."}).
+    When a template is overridden, {ref} and {summary} placeholders are substituted."""
     summary = ticket.subject or (ticket.body_normalized or "")[:80]
+    if overrides and overrides.get(template):
+        body = (overrides[template].replace("{ref}", _ref(ticket)).replace("{summary}", summary))
+        return (f"Update on your request: {summary}", body)
     if template == "A2":  # duplicate of the customer's own issue
         return (f"You've already reported this — {summary}",
                 f"🔁 Looks like you've already reported this — no new ticket created.\n"
@@ -70,13 +78,20 @@ def enqueue_ack(db: Session, ticket: SupportTicket) -> Optional[SupportNotificat
     if existing is not None:
         return existing  # already enqueued/sent — never double-send
 
+    # Per-customer ack control: skip entirely when the client has acks disabled.
+    customer = (db.query(SupportCustomer).filter(SupportCustomer.id == ticket.customer_id).first()
+                if ticket.customer_id else None)
+    if customer is not None and not customer.acks_enabled:
+        return None
+
     template = _DECISION_TEMPLATE.get(ticket.dedup_decision or "new", "A1")
     channel = "slack" if ticket.channel == "slack" else "email"
     recipient = (
         str((ticket.raw_meta or {}).get("channel_id") or "")
         if channel == "slack" else (ticket.reporter_external_id or "")
     )
-    subject, body = render_ack(template, ticket)
+    subject, body = render_ack(template, ticket,
+                               overrides=(customer.ack_templates if customer else None))
 
     notif = SupportNotification(
         ticket_id=ticket.id, customer_id=ticket.customer_id, channel=channel,
@@ -98,8 +113,15 @@ def enqueue_ack(db: Session, ticket: SupportTicket) -> Optional[SupportNotificat
 # --- dispatch (channel senders) ------------------------------------------------
 
 def _slack_bot_token(db: Session, ticket: SupportTicket) -> Optional[str]:
-    """Per-customer connector bot token, falling back to the env default."""
+    """Bot token for posting acks: the workspace's Slack install (OAuth model) first,
+    then a legacy per-connector token, then the env default."""
     if ticket.customer_id:
+        customer = (db.query(SupportCustomer)
+                    .filter(SupportCustomer.id == ticket.customer_id).first())
+        if customer is not None and customer.workspace_id:
+            tok = slack_install.bot_token_for_workspace(db, customer.workspace_id)
+            if tok:
+                return tok
         connector = (
             db.query(SupportConnector)
             .filter(SupportConnector.customer_id == ticket.customer_id,

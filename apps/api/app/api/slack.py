@@ -21,8 +21,10 @@ from ..core.database import get_db
 from ..middleware.auth import get_current_user
 from ..models.user import User
 from ..models.workspace import Workspace
-from ..models.support import WorkspaceSlackInstall
-from ..schemas.support import SlackInstallStatus, SlackChannel
+from ..models.support import WorkspaceSlackInstall, WorkspaceSlackConfig
+from ..schemas.support import (
+    SlackInstallStatus, SlackChannel, SlackCredentialsUpdate, SlackCredentialsStatus,
+)
 from ..services import slack_install
 from ..services.connectors import slack_api
 
@@ -49,20 +51,66 @@ def _redirect_uri(request: Request) -> str:
 @slack_ws_router.get("", response_model=SlackInstallStatus)
 async def slack_status(slug: str, request: Request, db: Session = Depends(get_db),
                        current_user: User = Depends(get_current_user)):
-    """Install state + an "Add to Slack" URL (owner only)."""
+    """Install state + an "Add to Slack" URL (owner only). Uses the workspace's own
+    Slack credentials if configured, else the platform env."""
     ws = _ws_owner_or_403(slug, db, current_user)
     install = slack_install.get_install(db, ws.id)
+    creds = slack_install.workspace_credentials(db, ws.id)
+    configured = bool(creds["client_id"] and creds["client_secret"])
     authorize_url = None
-    if slack_api.is_configured():
+    if configured:
         state = slack_install.sign_state(ws.id)
-        authorize_url = slack_api.authorize_url(redirect_uri=_redirect_uri(request), state=state)
+        authorize_url = slack_api.authorize_url(
+            client_id=creds["client_id"], redirect_uri=_redirect_uri(request), state=state)
     return SlackInstallStatus(
-        configured=slack_api.is_configured(),
+        configured=configured,
         connected=install is not None,
         team_id=install.team_id if install else None,
         team_name=install.team_name if install else None,
         bot_user_id=install.bot_user_id if install else None,
         authorize_url=authorize_url,
+    )
+
+
+@slack_ws_router.get("/credentials", response_model=SlackCredentialsStatus)
+async def get_slack_credentials(slug: str, db: Session = Depends(get_db),
+                                current_user: User = Depends(get_current_user)):
+    """The workspace's Slack app credential state (owner only; secrets never returned)."""
+    ws = _ws_owner_or_403(slug, db, current_user)
+    cfg = slack_install.get_config(db, ws.id)
+    return SlackCredentialsStatus(
+        client_id=cfg.client_id if cfg else None,
+        has_client_secret=bool(cfg and cfg.client_secret_enc),
+        has_signing_secret=bool(cfg and cfg.signing_secret_enc),
+        using_workspace_config=bool(cfg and (cfg.client_id or cfg.client_secret_enc
+                                             or cfg.signing_secret_enc)),
+    )
+
+
+@slack_ws_router.put("/credentials", response_model=SlackCredentialsStatus)
+async def set_slack_credentials(slug: str, data: SlackCredentialsUpdate,
+                                db: Session = Depends(get_db),
+                                current_user: User = Depends(get_current_user)):
+    """Set this workspace's own Slack app credentials (owner only). Each field: None
+    keeps the current value; empty string clears it (falls back to platform env)."""
+    ws = _ws_owner_or_403(slug, db, current_user)
+    cfg = slack_install.get_config(db, ws.id)
+    if cfg is None:
+        cfg = WorkspaceSlackConfig(workspace_id=ws.id)
+        db.add(cfg)
+    if data.client_id is not None:
+        cfg.client_id = data.client_id.strip() or None
+    if data.client_secret is not None:
+        cfg.client_secret_enc = encrypt_secret(data.client_secret) if data.client_secret.strip() else None
+    if data.signing_secret is not None:
+        cfg.signing_secret_enc = encrypt_secret(data.signing_secret) if data.signing_secret.strip() else None
+    db.commit()
+    db.refresh(cfg)
+    return SlackCredentialsStatus(
+        client_id=cfg.client_id,
+        has_client_secret=bool(cfg.client_secret_enc),
+        has_signing_secret=bool(cfg.signing_secret_enc),
+        using_workspace_config=bool(cfg.client_id or cfg.client_secret_enc or cfg.signing_secret_enc),
     )
 
 
@@ -107,7 +155,11 @@ async def slack_oauth_callback(request: Request, code: str = None, state: str = 
     if ws is None:
         return RedirectResponse(f"{front}/settings?slack_error=workspace_missing")
 
-    data = slack_api.exchange_code(code, _redirect_uri(request))
+    creds = slack_install.workspace_credentials(db, ws.id)
+    if not (creds["client_id"] and creds["client_secret"]):
+        return RedirectResponse(f"{front}/settings?slack_error=not_configured")
+    data = slack_api.exchange_code(code, _redirect_uri(request),
+                                   client_id=creds["client_id"], client_secret=creds["client_secret"])
     if data is None:
         return RedirectResponse(f"{front}/settings?slack_error=exchange_failed")
 

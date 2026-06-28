@@ -45,6 +45,8 @@ from ..schemas.support import (
     KbDocumentIngest,
     KbIngestResponse,
     SlackChannelAssign,
+    CustomerAckSettings,
+    CustomerAckUpdate,
 )
 from ..models.ticket_analysis import TicketAnalysis
 from ..models.support import SupportCustomFieldDef
@@ -93,19 +95,24 @@ def _connector_response(c: SupportConnector) -> ConnectorResponse:
 
 async def _handle_slack(request: Request, db: Session, connector: SupportConnector | None,
                         signing_secret: str | None, customer_id, cfg: dict,
-                        customer_resolver=None):
-    if not signing_secret:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                            detail="Slack connector not configured")
+                        customer_resolver=None, signing_secret_resolver=None):
     raw = await request.body()
-    if not slack_connector.verify_signature(request.headers, raw, signing_secret):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid Slack signature")
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="invalid JSON")
+    # URL-verification handshake just echoes the challenge (no data is trusted/acted on).
     if payload.get("type") == "url_verification":
         return {"challenge": payload.get("challenge")}
+    # Resolve the signing secret (per-workspace apps resolve by team_id), then verify.
+    secret = signing_secret
+    if secret is None and signing_secret_resolver is not None:
+        secret = signing_secret_resolver(payload)
+    if not secret:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                            detail="Slack connector not configured")
+    if not slack_connector.verify_signature(request.headers, raw, secret):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid Slack signature")
     # App-level endpoint: attribute the message to a client by (team_id, channel_id).
     if customer_id is None and customer_resolver is not None:
         customer_id = customer_resolver(payload)
@@ -149,8 +156,11 @@ async def slack_events_default(request: Request, db: Session = Depends(get_db)):
             db, payload.get("team_id"), ev.get("channel"))
         return customer.id if customer else None
 
-    return await _handle_slack(request, db, None, settings.SLACK_SIGNING_SECRET, None, {},
-                               customer_resolver=_resolve)
+    def _resolve_secret(payload: dict):
+        return slack_install.signing_secret_for_team(db, payload.get("team_id"))
+
+    return await _handle_slack(request, db, None, None, None, {},
+                               customer_resolver=_resolve, signing_secret_resolver=_resolve_secret)
 
 
 # --------------------------------------------------------------------------- #
@@ -378,6 +388,34 @@ async def upsert_connector(slug: str, customer_id: str, data: ConnectorUpsert,
     db.commit()
     db.refresh(connector)
     return _connector_response(connector)
+
+
+@support_router.get("/customers/{customer_id}/acks", response_model=CustomerAckSettings)
+async def get_customer_acks(slug: str, customer_id: str, db: Session = Depends(get_db),
+                            current_user: User = Depends(get_current_user)):
+    """This client's channel-ack settings (staff)."""
+    ws = support_access.get_workspace_or_404(db, slug)
+    support_access.require_staff(db, current_user, ws)
+    c = _customer_in_ws_or_404(db, ws, customer_id)
+    return CustomerAckSettings(acks_enabled=c.acks_enabled, ack_templates=c.ack_templates)
+
+
+@support_router.put("/customers/{customer_id}/acks", response_model=CustomerAckSettings)
+async def set_customer_acks(slug: str, customer_id: str, data: CustomerAckUpdate,
+                            db: Session = Depends(get_db),
+                            current_user: User = Depends(get_current_user)):
+    """Toggle acks / set per-template overrides for this client (staff). Templates may
+    use {ref} and {summary} placeholders."""
+    ws = support_access.get_workspace_or_404(db, slug)
+    support_access.require_staff(db, current_user, ws)
+    c = _customer_in_ws_or_404(db, ws, customer_id)
+    if data.acks_enabled is not None:
+        c.acks_enabled = data.acks_enabled
+    if data.ack_templates is not None:
+        c.ack_templates = data.ack_templates or None
+    db.commit()
+    db.refresh(c)
+    return CustomerAckSettings(acks_enabled=c.acks_enabled, ack_templates=c.ack_templates)
 
 
 @support_router.put("/customers/{customer_id}/slack-channel", response_model=ConnectorResponse)
