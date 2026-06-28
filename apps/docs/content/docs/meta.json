@@ -2,9 +2,12 @@
   "title": "Atlas",
   "pages": [
     "index",
+    "why-spec-driven",
     "getting-started",
-    "configuration",
+    "spec-workflow",
+    "acceptance-criteria",
     "agents",
-    "ci-cd"
+    "ci-cd",
+    "configuration"
   ]
 }

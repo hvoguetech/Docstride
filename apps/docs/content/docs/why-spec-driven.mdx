@@ -1,0 +1,75 @@
+---
+title: Why Spec-Driven
+description: Agents made code cheap — which moved the constraint upstream onto the spec. The five seams where spec-driven agentic development stalls, and why today's tools don't catch them.
+---
+
+Agents made writing code cheap and fast. That didn't remove the constraint — it **moved it
+upstream, onto the spec.** An agent will faithfully build whatever the spec says, at machine
+speed and across a whole fleet of services at once. So a spec that is half-baked,
+domain-incomplete, or quietly contradicting its neighbours no longer produces a slow human
+misunderstanding you can catch in review — it produces **wrong code, fast, everywhere.** The
+spec is now the rate-limiting step, and it fails in ways that are **invisible until the agent
+has already shipped the defect.**
+
+## Where the pipeline stalls
+
+The spec-driven loop looks linear, but defects are injected — and throughput stalls — at
+specific seams. Each is a place where a human is currently the safety net, ad hoc, with no
+enforcement and no signal.
+
+```text
+Author spec → Review & approve → agent_ready & lock → Claim + context → Generate code → Verify / rework
+   ✕ B1            ✕ B2                                    ✕ B4                              ✕ B5
+                        └────────────── B3 · cross-spec consistency (fleet-level) ──────────────┘
+```
+
+## The five bottlenecks
+
+### B1 · The readiness handoff  *(author → approve)*
+- **Symptom** — PMs hand off half-baked specs. "Agent-ready" is a vibe, not a state; nothing enforces a bar, and nothing stops an agent starting on an under-specified spec.
+- **Why invisible** — the repair happens in Slack threads and doc comments, off-system. No record of *who* shipped an unready spec, or how often.
+- **Downstream cost** — engineers reverse-engineer intent; the agent burns a run on a spec that was never executable.
+
+> Checking that every section *has* an AC is **presence, never adequacy**. A spec can be syntactically complete and still impossible to build.
+
+### B2 · Domain adequacy  *(review & approve)*
+- **Symptom** — an approved spec still misses domain requirements, edge cases, and compliance obligations the reviewer didn't think to ask for — refunds, idempotency, suspension states, PHI handling, consent.
+- **Why invisible** — no single human carries the full domain rubric for e-commerce *and* fintech *and* healthcare. "Looks complete" is bounded by the reviewer's expertise, not the domain's.
+- **Downstream cost** — the agent builds exactly the happy path it was given; the gap surfaces in production.
+
+### B3 · Cross-spec consistency  *(fleet-level)*
+- **Symptom** — a fleet of specs that each look fine *alone* but contradict *one another*: shared keys with divergent values, two names for one concept, two payloads for one event, a state machine with dangling refs.
+- **Why invisible** — none of it is visible inside a single document, and none of it is a "missing acceptance criterion." Every doc passes its own review; the contradiction lives in the *gap between* documents.
+- **Downstream cost** — the agent inherits the contradiction and generates two services that can't talk to each other. This is the failure mode that actually breaks codegen at scale.
+
+### B4 · Context supply  *(claim → generate)*
+- **Symptom** — at claim time the agent needs the *right* slice of spec, decisions, and durable knowledge — token-budgeted, freshness- and authority-ranked. Hand it everything and it drowns; hand it the wrong thing and it builds the wrong thing.
+- **Why invisible** — context assembly is implicit; working from stale or partial context produces plausible-looking output with no trace of the missing input.
+- **Downstream cost** — plausible-but-wrong code grounded in superseded decisions, with no provenance trail back to *why* it built what it built.
+
+### B5 · The accountability vacuum  *(verify / feedback)*
+- **Symptom** — when agent output is wrong because the *spec* was wrong, no one owns it and nothing feeds the failure back upstream. The rework loop is invisible.
+- **Why invisible** — the bounce-back lives in chat, not the system of record. No metric for which PMs ship agent-unready specs, or how often a spec was reworked after an agent already claimed it.
+- **Downstream cost** — the same upstream defect recurs forever, with no learning loop and no clear line of who is answerable.
+
+## Why today's tools don't catch this
+
+| Approach | Why it fails the job |
+|---|---|
+| **Jira / Linear workflows** | Spec lives elsewhere. They move a ticket but can't gate on spec adequacy or lock spec *content* — the PRD sits in Confluence/Notion, invisible to the tracker. |
+| **Confluence / Notion docs** | Presence, not adequacy. A doc can be "done" and still unbuildable. No enforced readiness state, no cross-doc contradiction check, no evidence-bound ACs. |
+| **Knowledge-graph tools** | Non-deterministic & recall-oriented. A gate that flips its verdict between runs can't block a transition; entity resolution collapses variants *within* one text, not *across* specs. |
+| **LLM "review my spec" prompt** | Advisory & amnesiac. Reasons well once, blocks nothing, remembers nothing, has no per-domain rubric — the same gap slips through next time. |
+
+<Callout type="info">
+  **The throughline.** Every bottleneck is a missing *enforced seam* between authoring a spec
+  and handing it to an agent. Agents *advise and execute*; humans *approve and assign
+  responsibility*. The fix is not "a smarter agent" — it is to make spec readiness, domain
+  adequacy, cross-spec consistency, context provenance, and accountability into **states the
+  system enforces**, so a spec cannot reach `agent_ready` until it is genuinely ready, and a
+  human is on record for saying so.
+</Callout>
+
+See the [Spec-Driven Workflow](/docs/spec-workflow) for how these seams become enforced
+states, and [Acceptance Criteria](/docs/acceptance-criteria) for the contract the close gate
+verifies.

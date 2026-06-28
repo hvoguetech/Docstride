@@ -1,0 +1,85 @@
+---
+title: Acceptance Criteria
+description: How to write acceptance criteria that Atlas can verify — atomic, observable, testable assertions that bind to tests and gate issue closure.
+---
+
+An **acceptance criterion** (AC) is the contract for a piece of work: the smallest unit
+the close gate adjudicates, and the anchor a test binds to. Its *format* is what makes
+verification possible — a vague prose AC can't be bound to a test or flipped to "met" by a
+CI run. This page is how to write ACs that actually carry their weight.
+
+## The shape of an AC
+
+Acceptance criteria live on a spec section. Each one has:
+
+| field | meaning |
+|---|---|
+| `ref` | A stable, short, per-document handle — `AC-1`, `AC-2`, … Assigned once and **never renumbered**, even if you edit or reorder. Tests bind to it and the traceability view points at it. |
+| `description` | One **atomic, observable, testable** assertion (the rules below). |
+| `category` | `functional` · `performance` · `security` · `ux`. |
+| `status` | `not_met` · `met` · `waived`. |
+| `verification_method` | `manual`, or `automated:<test>` / `automated:<metric_query>`. |
+| `evidence` | A PR / CI / test link — **required** to mark an AC `met` or `waived`. |
+
+<Callout type="info">
+  `ref` is the durable label; the internal UUID stays the canonical key. Because `ref`
+  never changes, a test can declare the criterion it verifies (e.g. a `@verifies("AC-3")`
+  marker) and the binding survives renames and reordering.
+</Callout>
+
+## The three rules for `description`
+
+Each rule maps to a guarantee downstream:
+
+1. **Atomic** — one verifiable claim per AC. Split "the user can log in **and** sees the
+   dashboard **and** the session persists" into three ACs. Atomic criteria map cleanly to
+   a single test, so "which test made this green?" always has one answer.
+2. **Observable outcome, not implementation** — "returns HTTP 403", not "the
+   `check_domain()` function raises". Observable ACs survive refactors and describe what
+   the *user* gets.
+3. **Measurable for non-functional** — `performance` and `security` ACs state the threshold
+   inline. That's what lets them be verified by a metric query rather than a human eyeball.
+
+## Format by category
+
+| category | write it as | example |
+|---|---|---|
+| **functional** | an atomic outcome statement | *"A user with a non-allowlisted email domain receives HTTP 403 on login."* |
+| **security** | an observable, verifiable effect | *"Every rejected login writes an audit row with the actor email and reason."* |
+| **performance** | metric + threshold + condition | *"`/auth/token` p95 latency is under 300 ms at 50 rps."* |
+| **ux** | an observable UI state | *"The Google sign-in button renders on first paint of `/login`."* |
+
+## AC, test spec, and executed test are three different things
+
+Keep them separate — conflating them is the most common modeling mistake:
+
+- **Acceptance criterion** — the *assertion*: what must be true.
+- **Test-case spec** — the *procedure*: the given/when/then steps that check it. Steps live
+  here, **not** on the AC.
+- **Executed test** — the *proof*: a real test that ran in CI, with a pass/fail result.
+
+One AC can be verified by several test specs; each spec, once implemented, binds to an
+executed test.
+
+## How an AC gets verified
+
+- `manual` (or empty) — a human verifies it and records evidence. Atlas never touches it.
+- `automated:<test>` — when the bound test **passes on the head commit** in CI, the AC
+  auto-flips to `met` with the CI run as evidence; if it fails, it flips back to `not_met`.
+  See [CI/CD Quality Gates](/docs/ci-cd) for the pipeline that drives this.
+
+<Callout type="info">
+  Auto-flip fires **only on a real CI run**, never on an agent's say-so. An agent may
+  *draft* acceptance criteria and *propose* the AC→test mapping; a human ratifies them at
+  spec approval. Accountability stays with people.
+</Callout>
+
+## Anti-patterns
+
+These are the criteria that look fine but can't be verified — avoid them (spec approval is
+the place to catch them):
+
+- **Compound** — "…and…and…". One assertion per AC.
+- **Vague / untestable** — "login works well", "the page is fast". No observable outcome.
+- **Implementation-coupled** — "the service returns a dict". Describe the effect, not the code.
+- **Threshold-less non-functional** — a `performance` AC with no number isn't measurable.

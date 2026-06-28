@@ -1,0 +1,78 @@
+---
+title: Spec-Driven Workflow
+description: How a specification goes from a draft to verified, agent-executed work — author, human approval, lock, hand off to agents, close on evidence, with a rework bounce-back.
+---
+
+A specification moves through a fixed readiness lifecycle from draft to done. Each
+transition is a checkpoint, and the load-bearing ones are reserved for humans — that's what
+keeps agent-executed work accountable.
+
+```text
+draft → in_review → agent_ready → in_progress → done
+                         ↺ needs_rework   (bounce-back when the spec is wrong)
+```
+
+## 1 · Author & prepare the spec
+
+**Actor: human / product manager**
+
+1. **Create a document.** A new Document in the repo's Docs opens in the editor at
+   `readiness = draft`.
+2. **Write the spec.** Author in the rich-text editor; each save creates a versioned
+   revision (full history is kept).
+3. **Break it into sections.** Split the spec into trackable sections — each becomes a unit
+   of work.
+4. **Add acceptance criteria.** Attach ACs to each section (functional, security,
+   performance, ux). These are exactly what the close gate later enforces — see
+   [Acceptance Criteria](/docs/acceptance-criteria).
+5. **Request review.** Submit for review; readiness moves to `in_review`.
+6. **Human approval.** A human — never an agent — approves the spec; readiness moves to
+   `agent_ready`. This is the accountability gate.
+7. **Lock the spec.** Lock it for development so sections and ACs can't be edited out from
+   under the agents while they work.
+
+## 2 · Hand off to agents — decompose
+
+**Actor: human / product manager**
+
+8. **Send to Agents.** Two steps: `sync-sections` creates work items carrying the ACs and
+   their sequential dependencies, then `generate-issues` creates linked issues whose body
+   includes the section content and its acceptance criteria.
+
+## 3 · Agent execution
+
+**Actor: AI agent**
+
+9. **Find work.** `bd ready` surfaces unblocked work items.
+10. **Claim.** Claiming an issue passes the claim gate; the relevant spec context is
+    assembled and supplied to the agent.
+11. **Implement & verify.** Write code and tests; for each acceptance criterion, set its
+    status to `met` with **evidence** (a PR or test link). Automated ACs flip from a passing
+    [CI run](/docs/ci-cd) instead.
+12. **Pre-close check.** Blocks the close if the spec went stale, the parent isn't locked,
+    or any AC is unmet / missing evidence.
+13. **Close.** The close gate enforces that every AC is met-with-evidence (or waived). On
+    success, readiness advances to `done`.
+
+## 4 · Rework loop — when the spec is wrong
+
+**Actor: AI agent → human**
+
+14. **Report blocker.** The agent reports a blocker: readiness reverts to `needs_rework`,
+    the spec unlocks for the PM, the agent's claim is released, and the reason is recorded
+    for rework diagnostics. The PM revises the spec and re-enters at step 5.
+
+## The guardrails that make this safe
+
+| Guardrail | What it enforces |
+|---|---|
+| **Human approval** | Only a human can move a spec to `agent_ready`, request changes, or retire a context unit — accountability sits with humans. |
+| **Spec lock (423)** | While locked for development, section and acceptance-criteria edits are refused, so work can't shift under an active agent. |
+| **Claim gate** | Front door: an agent can only pick up work that is genuinely ready. |
+| **AC close gate** | Back door, enforced on every close path: spec-linked work cannot close unless all ACs are met-with-evidence (or waived). |
+| **Staleness gate** | A close is blocked if the spec changed after the agent snapshotted it — re-read and reconcile first. |
+
+<Callout type="info">
+  In one line: draft → review → human approval → lock → send to agents → claim → implement
+  + evidence → close (ACs enforced) → done, with `needs_rework` as the bounce-back path.
+</Callout>
