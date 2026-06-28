@@ -7,8 +7,12 @@ import uuid
 
 
 class LinkedPRCreate(BaseModel):
-    """Schema for linking a pull request to an issue."""
-    issue_id: uuid.UUID
+    """Schema for linking a pull request to an issue.
+
+    ``issue_id`` is optional: the route already resolves the issue from
+    (owner, repo, number), so agents that only hold an issue number can omit it.
+    When provided it must match the resolved issue (a guard against mismatched ids)."""
+    issue_id: Optional[uuid.UUID] = None
     github_pr_number: int = Field(..., gt=0)
     github_pr_url: str = Field(..., max_length=500)
     title: str = Field(..., max_length=500)

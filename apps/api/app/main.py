@@ -99,6 +99,7 @@ from .api.automations import router as automations_router
 from .api.workspaces import router as workspaces_router
 from .api.workspace_scoped import router as workspace_scoped_router
 from .api.linked_prs import router as linked_prs_router
+from .api.linked_commits import router as linked_commits_router
 from .api.document_links import router as document_links_router
 from .api.notifications import router as notifications_router
 from .api.gates import router as gates_router
@@ -136,6 +137,7 @@ app.include_router(documents_router, prefix=f"{settings.API_V1_STR}/repos/{{owne
 app.include_router(folders_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/folders", tags=["folders"])
 app.include_router(automations_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/automations", tags=["automations"])
 app.include_router(linked_prs_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues/{{number}}/prs", tags=["linked-prs"])
+app.include_router(linked_commits_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues/{{number}}/commits", tags=["linked-commits"])
 app.include_router(document_links_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}", tags=["document-links"])
 app.include_router(gates_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/gates", tags=["gates"])
 app.include_router(agent_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/agent", tags=["agent"])

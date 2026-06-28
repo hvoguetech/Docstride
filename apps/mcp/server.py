@@ -262,6 +262,36 @@ def update_section_status(section_id: str, status: str, linked_pr_url: str = "",
                     json={"status": status, "linked_pr_url": linked_pr_url or None})
 
 
+@mcp.tool()
+def link_pull_request(issue_number: int, pr_number: int, pr_url: str, title: str,
+                      state: str = "open", author: str = "", branch: str = "",
+                      owner: str = "", repo: str = "") -> Any:
+    """Attach a pull request to an issue. Works for ANY issue — unlike a spec section's
+    linked_pr_url, this needs no spec/section, so use it to record the PR that implements
+    the work. state is one of open | closed | merged. Records a 'pr_linked' activity
+    event so the link surfaces on the issue's timeline."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/prs",
+                    json={"github_pr_number": pr_number, "github_pr_url": pr_url,
+                          "title": title, "state": state,
+                          "author": author or None, "branch": branch or None})
+
+
+@mcp.tool()
+def link_commit(issue_number: int, commit_sha: str, message: str = "", author: str = "",
+                commit_url: str = "", branch: str = "", pr_number: int = 0,
+                owner: str = "", repo: str = "") -> Any:
+    """Attach a git commit to an issue — record the commit(s) that implement the work.
+    Idempotent: re-linking the same sha updates the existing link rather than duplicating
+    it. Records a 'commit_linked' activity event so the link surfaces on the issue's
+    timeline. pass pr_number to associate the commit with the PR that carried it."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/commits",
+                    json={"commit_sha": commit_sha, "message": message or None,
+                          "author": author or None, "commit_url": commit_url or None,
+                          "branch": branch or None, "pr_number": pr_number or None})
+
+
 _PRIORITY_ENUM = {0: "critical", 1: "high", 2: "normal", 3: "low", 4: "low"}
 
 

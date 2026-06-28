@@ -1,6 +1,6 @@
 """Linked Pull Request model for GitHub PR tracking."""
 
-from sqlalchemy import Column, String, DateTime, Integer, ForeignKey
+from sqlalchemy import Column, String, DateTime, Integer, ForeignKey, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
@@ -13,6 +13,13 @@ class LinkedPullRequest(Base):
     """Linked pull request model for tracking GitHub PRs associated with issues."""
 
     __tablename__ = "linked_pull_requests"
+
+    # A PR is linked to an issue at most once — re-linking the same PR upserts the
+    # existing row rather than creating a duplicate (the link endpoint relies on this,
+    # as does the CI-ingest ci_status mirror which looks up by this pair).
+    __table_args__ = (
+        UniqueConstraint("issue_id", "github_pr_number", name="uq_linked_pr_issue_number"),
+    )
 
     id = Column(
         UUID(as_uuid=True),
