@@ -69,6 +69,17 @@ class ConnectorResponse(BaseModel):
     updated_at: datetime
 
 
+class TicketTriageSummary(BaseModel):
+    """Compact triage verdict for list/badge rendering (full detail via /analysis)."""
+    category: Optional[str] = None
+    priority: Optional[str] = None
+    routing_destination: Optional[str] = None
+    has_known_issue: bool = False
+
+    class Config:
+        from_attributes = True
+
+
 class SupportTicketResponse(BaseModel):
     id: uuid.UUID
     customer_id: Optional[uuid.UUID] = None
@@ -80,13 +91,42 @@ class SupportTicketResponse(BaseModel):
     body_normalized: str
     status: str
     classification: Optional[str] = None
+    custom_fields: Optional[Dict[str, Any]] = None
     promoted_issue_id: Optional[uuid.UUID] = None
     parent_ticket_id: Optional[uuid.UUID] = None
+    triage: Optional[TicketTriageSummary] = None   # populated on list endpoints
     created_at: datetime
     updated_at: datetime
 
     class Config:
         from_attributes = True
+
+
+class CustomFieldDefUpsert(BaseModel):
+    key: str = Field(..., pattern=r"^[a-zA-Z0-9_]+$", max_length=64)
+    label: str = Field(..., min_length=1, max_length=255)
+    field_type: str = Field("text", pattern="^(text|number|select|date|bool)$")
+    options: Optional[list] = None        # for select
+    required: bool = False
+    position: int = 0
+
+
+class CustomFieldDefResponse(BaseModel):
+    id: uuid.UUID
+    customer_id: uuid.UUID
+    key: str
+    label: str
+    field_type: str
+    options: Optional[list] = None
+    required: bool
+    position: int
+
+    class Config:
+        from_attributes = True
+
+
+class TicketCustomFieldsUpdate(BaseModel):
+    custom_fields: Dict[str, Any] = Field(default_factory=dict)
 
 
 class PromoteTicketRequest(BaseModel):
@@ -131,3 +171,70 @@ class KbQueryResponse(BaseModel):
     answer: Optional[str] = None
     citations: list = Field(default_factory=list)
     enabled: bool = True   # False when Onyx isn't configured
+
+
+class KbDocumentIngest(BaseModel):
+    """Push an arbitrary KB document (help article / runbook) into a customer's KnowledgeHub."""
+    title: str = Field(..., min_length=1, max_length=255)
+    text: str = Field(..., min_length=1)
+    url: Optional[str] = Field(None, max_length=2048)
+    doc_id: Optional[str] = Field(None, max_length=255, description="Stable id for upsert; auto if omitted")
+
+
+class KbIngestResponse(BaseModel):
+    enabled: bool
+    ingested: bool = False
+    doc_id: Optional[str] = None
+
+
+class SlackInstallStatus(BaseModel):
+    """Per-workspace Slack install state for the Settings UI."""
+    configured: bool                       # platform app credentials present (env)
+    connected: bool                        # this workspace has installed the bot
+    team_id: Optional[str] = None
+    team_name: Optional[str] = None
+    bot_user_id: Optional[str] = None
+    authorize_url: Optional[str] = None    # "Add to Slack" URL when not connected (or to reinstall)
+
+
+class SlackChannel(BaseModel):
+    id: str
+    name: Optional[str] = None
+    is_private: bool = False
+    is_member: bool = False
+
+
+class SlackChannelAssign(BaseModel):
+    """Map a Slack channel to a client (one channel per client)."""
+    channel_id: str = Field(..., min_length=1, max_length=32)
+    channel_name: Optional[str] = Field(None, max_length=255)
+    enabled: bool = True
+
+
+class SupportAccessResponse(BaseModel):
+    """The caller's support role in a workspace — drives role-aware UI."""
+    is_staff: bool
+    is_client: bool
+    customer_ids: list = Field(default_factory=list)
+
+
+class TicketAnalysisResponse(BaseModel):
+    """Triage pipeline output for a ticket."""
+    ticket_id: uuid.UUID
+    intent_summary: Optional[str] = None
+    category: Optional[str] = None
+    sentiment: Optional[str] = None
+    severity: Optional[str] = None
+    affected_functionality: Optional[str] = None
+    blast_radius: Optional[str] = None
+    understand_confidence: Optional[float] = None
+    known_issue_ticket_id: Optional[uuid.UUID] = None
+    kb_citations: Optional[Any] = None
+    customer_tier: Optional[str] = None
+    priority: Optional[str] = None
+    routing_destination: Optional[str] = None
+    routing_reason: Optional[str] = None
+    entities: Optional[Any] = None
+
+    class Config:
+        from_attributes = True

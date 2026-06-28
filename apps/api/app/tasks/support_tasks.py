@@ -26,9 +26,31 @@ def dedup_ticket(self, ticket_id: str):
         ticket = db.query(SupportTicket).filter(SupportTicket.id == ticket_id).first()
         if ticket is not None:
             enqueue_ack(db, ticket)
+        # Hand off to the triage pipeline (Understand → Impact → Route), which reuses
+        # the dedup verdict we just set for the Known-Issue step.
+        try:
+            triage_ticket.delay(str(ticket_id))
+        except Exception:
+            logger.warning("could not enqueue triage for ticket %s", ticket_id, exc_info=True)
         return result
     except Exception as exc:  # transient (DB/LLM) → retry; permanent → give up after retries
         logger.exception("dedup task failed for %s", ticket_id)
+        raise self.retry(exc=exc)
+    finally:
+        db.close()
+
+
+@celery.task(name="support.triage_ticket", bind=True, max_retries=3, default_retry_delay=10)
+def triage_ticket(self, ticket_id: str):
+    """Run the triage pipeline (Understand → Impact → Route) and persist the analysis."""
+    db = SessionLocal()
+    try:
+        from ..services.triage import run_triage
+        result = run_triage(db, ticket_id)
+        logger.info("triage ticket %s → %s", ticket_id, result)
+        return result or {"skipped": True}
+    except Exception as exc:
+        logger.exception("triage task failed for %s", ticket_id)
         raise self.retry(exc=exc)
     finally:
         db.close()

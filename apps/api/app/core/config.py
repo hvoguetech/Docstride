@@ -1,9 +1,17 @@
 """Application configuration settings."""
 
 import secrets
+from pathlib import Path
 from typing import Any, List, Optional, Union
 from pydantic import AnyHttpUrl, validator
 from pydantic_settings import BaseSettings
+
+# Resolve .env files by absolute path so they load no matter the process CWD
+# (uvicorn from apps/api, a worker, a cron, or a test from repo root). The
+# monorepo-root .env is read first; a local apps/api/.env overrides it.
+_API_DIR = Path(__file__).resolve().parents[2]      # apps/api
+_REPO_ROOT = Path(__file__).resolve().parents[4]    # monorepo root
+_ENV_FILES = (str(_REPO_ROOT / ".env"), str(_API_DIR / ".env"))
 
 
 class Settings(BaseSettings):
@@ -88,6 +96,16 @@ class Settings(BaseSettings):
     SUPPORT_ISSUE_KEYWORDS: str = "issue,bug,error,broken,not working,can't,cannot,failed,outage,help"
     SUPPORT_ISSUE_TRIGGER: str = "/issue"        # explicit opt-in trigger token
 
+    # Slack app (single platform app: "Add to Slack"). A workspace owner installs OUR
+    # bot into their Slack; we store the per-workspace bot token and read a per-client
+    # channel. SLACK_SIGNING_SECRET (above) verifies the one app-level Events endpoint.
+    SLACK_CLIENT_ID: Optional[str] = None
+    SLACK_CLIENT_SECRET: Optional[str] = None
+    SLACK_OAUTH_REDIRECT_URI: Optional[str] = None   # e.g. https://<api>/api/v1/slack/oauth/callback
+    # Bot scopes requested at install (read public+private channels, post acks, read team/users).
+    SLACK_OAUTH_SCOPES: str = ("channels:read,channels:history,groups:read,groups:history,"
+                               "chat:write,team:read,users:read")
+
     # Async task queue (Celery + Redis). Railway provides Redis; tests run eager.
     REDIS_URL: str = "redis://localhost:6379/0"
     CELERY_BROKER_URL: Optional[str] = None      # falls back to REDIS_URL
@@ -104,6 +122,13 @@ class Settings(BaseSettings):
     DEDUP_CANDIDATE_K: int = 10             # top-K candidates fed to adjudication
     DEDUP_WINDOW_DAYS: int = 90             # only consider tickets created within this window
 
+    # Known-Issue agent — an autonomous tool-using LLM loop (LiteLLM/OpenAI) that
+    # searches tickets + KB to decide if a ticket matches a known incident. No-ops
+    # without OPENAI_API_KEY (triage falls back to the single-shot dedup verdict).
+    KNOWN_ISSUE_AGENT_ENABLED: bool = True
+    KNOWN_ISSUE_AGENT_MODEL: str = "gpt-4o-mini"   # LiteLLM model id
+    KNOWN_ISSUE_AGENT_MAX_STEPS: int = 4           # tool-call iterations before forcing an answer
+
     # KnowledgeHub via Onyx Cloud (RAG search/answer). No-ops without an API key.
     # Per-customer isolation = a document set per customer; queries are filtered to it
     # (+ the org set). NOTE: KB content lives in Onyx (Onyx Cloud) — vet residency.
@@ -111,13 +136,20 @@ class Settings(BaseSettings):
     ONYX_API_KEY: Optional[str] = None
     ONYX_ENABLED: bool = True
     ONYX_ORG_DOCUMENT_SET: str = "org-knowledge"   # shared/org-wide workspace
+    # Connector-credential pair the ingestion API writes into. Optional — when unset
+    # Onyx routes to the default ingestion cc-pair. Isolation is by document_set/metadata.
+    ONYX_CC_PAIR_ID: Optional[int] = None
+    # Auto-index a workspace's documents/specs into a per-workspace Onyx project
+    # (document set named after the workspace) on create/revision. Set False to
+    # disable the hooks (manual /onyx/reindex still works).
+    ONYX_AUTO_INDEX_DOCS: bool = True
 
     # Development
     DEBUG: bool = True
     LOG_LEVEL: str = "INFO"
 
     class Config:
-        env_file = ".env"
+        env_file = _ENV_FILES
         case_sensitive = True
 
 

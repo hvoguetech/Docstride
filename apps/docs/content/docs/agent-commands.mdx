@@ -1,0 +1,63 @@
+---
+title: Agent Commands
+description: Drive Atlas by intent — the natural-language phrases that map to gpm MCP tools, including "move it to backlog".
+---
+
+An assistant connected to the **gpm MCP server** can manage issues from plain
+language — you say what you want, it calls the right tool. This page is the
+phrase → tool map. For each tool's parameters, see [Agents (MCP)](/docs/agents).
+
+<Callout type="info">
+  `owner`/`repo` default to the repository the MCP client is connected to, so you
+  rarely need to name them. Releases are referenced **by name** — and
+  `attach_issue_to_release` **creates the release if it doesn't exist yet**.
+</Callout>
+
+## What you can say
+
+| You say… | It calls | Effect |
+| --- | --- | --- |
+| "what's ready?", "what can I work on?" | `list_ready_work()` | The dependency-aware, priority-ordered queue of claimable issues. |
+| "claim #42", "I'll take 42" | `claim_issue(42)` | Locks the issue + freezes its spec, binds an agent run. |
+| "show context for 42", "what's the spec for 42?" | `get_issue_context(42)` | Linked spec, acceptance criteria, budgeted context, next steps. |
+| "find context about X" | `assemble_context("X")` | Free-text, trust-ranked context packed to a token budget. |
+| "file a bug: …", "create a task: …" | `create_task(...)` | Files newly discovered work (rich fields: labels, milestone, release, groups). |
+| "create a release called X" | `create_release("X")` | New planning container. **Shipping** a release stays human-only. |
+| **"move #42 to backlog", "move it to backlog", "put 42 in release X"** | `attach_issue_to_release(42, "backlog")` | Groups an existing issue under a release (created if absent). |
+| "this is blocked because …", "report a blocker on 42" | `report_blocker(42, reason)` | Bounces the spec to `needs_rework` and releases the claim. |
+| "mark AC … met, evidence …" | `update_acceptance_criterion(...)` | Records an AC `met`/`waived` — **evidence required**. |
+| "section … is implemented, PR …" | `update_section_status(...)` | Advances a section and attaches the PR. |
+| "close 42", "done with 42" | `close_work(bead_id, reason)` | Closes the issue — rejected unless every AC is met-with-evidence. |
+| "list releases", "show releases" | `list_releases()` | Releases with per-release issue counts + progress. |
+| "search docs for …", "show doc …" | `list_documents()` · `get_document(id)` | Browse and read documents. |
+| "upload this build/log" | `attach_artifact(...)` | Uploads an artifact (presigned S3, optional public link). |
+| "save this decision/knowledge" | `create_document(...)` | Records durable knowledge / a decision / working state. |
+
+## "Move it to backlog" — worked example
+
+```text
+You:  move #42 to backlog
+  → attach_issue_to_release(issue_number=42, release="backlog")
+     · resolves the "backlog" release by name (creates it if missing)
+     · groups issue #42 under it
+     → { status, issue_number: 42, release_id }
+```
+
+The same shape covers any release: *"move 42 to the Q3 launch release"* →
+`attach_issue_to_release(42, "Q3 launch")`.
+
+## Guardrails to remember
+
+- **Creating vs. releasing a release** — an agent may *create* a release and group
+  issues into it; **shipping** it (marking it released) is a human-only action.
+- **Claiming locks the contract** — `claim_issue` freezes the linked spec so it
+  can't shift mid-work; finish via `close_work` (or `report_blocker` to bounce it).
+- **Close is evidence-gated** — `close_work` is rejected until every acceptance
+  criterion is met-with-evidence. See [Acceptance Criteria](/docs/acceptance-criteria).
+
+## Using it as a Claude Code skill
+
+The same mapping can be installed as a project skill (`.claude/skills/gpm-issues/`)
+so these phrases work in any Claude Code session connected to the gpm MCP server —
+the skill simply tells the assistant which tool each intent maps to. The tool calls
+and guardrails are identical to the table above.

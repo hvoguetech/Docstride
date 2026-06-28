@@ -77,3 +77,38 @@ def test_resolving_ticket_updates_status(client, db, support_ws, customer):
                         json={"status": "resolved"})
     assert resp.status_code == 200
     assert resp.json()["status"] == "resolved"
+
+
+# --- ingestion endpoints ---
+
+def test_kb_ingest_document_disabled_without_key(client, db, support_ws, customer):
+    resp = client.post(
+        f"/api/v1/workspaces/{support_ws.slug}/support/customers/{customer.id}/kb/documents",
+        json={"title": "Reset guide", "text": "Click reset."})
+    assert resp.status_code == 201
+    assert resp.json()["enabled"] is False
+
+
+def test_kb_ingest_document_pushes_to_customer_set(client, db, support_ws, customer, onyx_on, monkeypatch):
+    captured = {}
+    monkeypatch.setattr(onyx, "_post",
+                        lambda path, payload: captured.update(path=path, payload=payload) or {})
+    resp = client.post(
+        f"/api/v1/workspaces/{support_ws.slug}/support/customers/{customer.id}/kb/documents",
+        json={"title": "Reset guide", "text": "Click reset.", "doc_id": "kb-1"})
+    assert resp.status_code == 201
+    body = resp.json()
+    assert body["enabled"] is True and body["ingested"] is True and body["doc_id"] == "kb-1"
+    assert captured["path"].endswith("/ingestion")
+    assert captured["payload"]["document_set"] == onyx.customer_document_set(customer.id)
+    assert captured["payload"]["document"]["metadata"]["kind"] == "kb_article"
+
+
+def test_ticket_ingest_endpoint_when_disabled(client, db, support_ws, customer):
+    t = SupportTicket(customer_id=customer.id, channel="slack", source_message_id="ing-1",
+                      body_normalized="broken", status="open")
+    db.add(t)
+    db.flush()
+    resp = client.post(f"/api/v1/workspaces/{support_ws.slug}/support/tickets/{t.id}/ingest")
+    assert resp.status_code == 202
+    assert resp.json()["enabled"] is False

@@ -35,19 +35,25 @@ def embed(text: str) -> Optional[list[float]]:
         return None
 
 
-def adjudicate(system: str, user: str) -> Optional[str]:
-    """Run the adjudication completion → raw text, or None when disabled/failed."""
+def complete(system: str, user: str, model: Optional[str] = None) -> Optional[str]:
+    """Generic single-shot completion → raw text, or None when disabled/failed.
+    Used by the triage Understand step (and dedup adjudication)."""
     if not is_enabled():
         return None
     try:
         import litellm
         resp = litellm.completion(
-            model=settings.DEDUP_ADJUDICATION_MODEL,
+            model=model or settings.DEDUP_ADJUDICATION_MODEL,
             messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
             api_key=settings.OPENAI_API_KEY,
             temperature=0,
         )
         return resp["choices"][0]["message"]["content"]
     except Exception:
-        logger.exception("adjudication failed")
+        logger.exception("LLM completion failed")
         return None
+
+
+def adjudicate(system: str, user: str) -> Optional[str]:
+    """Dedup adjudication completion (kept as a named seam for tests)."""
+    return complete(system, user)

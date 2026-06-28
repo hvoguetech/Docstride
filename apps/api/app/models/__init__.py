@@ -46,12 +46,23 @@ from .support import (
     SupportTicket,
     SupportConnector,
     SupportNotification,
+    SupportCustomFieldDef,
     SUPPORT_CHANNELS,
     SUPPORT_TICKET_STATUSES,
     SUPPORT_CLASSIFICATIONS,
     SUPPORT_CONNECTOR_STATUSES,
     SUPPORT_NOTIFICATION_STATUSES,
     SUPPORT_ACK_TEMPLATES,
+    SUPPORT_FIELD_TYPES,
+)
+from .ticket_analysis import (
+    TicketAnalysis,
+    TICKET_CATEGORIES,
+    SEVERITIES,
+    BLAST_RADII,
+    CUSTOMER_TIERS,
+    PRIORITIES,
+    ROUTING_DESTINATIONS,
 )
 # BeadMapping import removed — mappings now live in Dolt via external_ref on the issues table.
 # The bead_mappings table still exists in the DB but is no longer used.
@@ -133,4 +144,13 @@ __all__ = [
     "SUPPORT_CONNECTOR_STATUSES",
     "SUPPORT_NOTIFICATION_STATUSES",
     "SUPPORT_ACK_TEMPLATES",
+    "SupportCustomFieldDef",
+    "SUPPORT_FIELD_TYPES",
+    "TicketAnalysis",
+    "TICKET_CATEGORIES",
+    "SEVERITIES",
+    "BLAST_RADII",
+    "CUSTOMER_TIERS",
+    "PRIORITIES",
+    "ROUTING_DESTINATIONS",
 ]

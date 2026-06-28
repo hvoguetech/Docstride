@@ -172,6 +172,48 @@ export default function SettingsPage() {
       .catch(() => setStorageCanManage(false));
   }, [workspace?.slug]);
 
+  // KnowledgeHub (Onyx) — owner only (GET 403s for non-owners → card stays hidden).
+  interface OnyxCfg { enabled: boolean; project: string; auto_index: boolean }
+  const [onyx, setOnyx] = useState<OnyxCfg | null>(null);
+  const [onyxBusy, setOnyxBusy] = useState(false);
+  const [onyxMsg, setOnyxMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!workspace?.slug) return;
+    apiFetch<OnyxCfg>(`/workspaces/${workspace.slug}/onyx`)
+      .then(setOnyx)
+      .catch(() => setOnyx(null));
+  }, [workspace?.slug]);
+
+  const reindexOnyx = async () => {
+    if (!workspace) return;
+    setOnyxBusy(true); setOnyxMsg(null);
+    try {
+      const res = await apiFetch<{ project: string; total: number; indexed: number; skipped: number }>(
+        `/workspaces/${workspace.slug}/onyx/reindex`, { method: 'POST' });
+      setOnyxMsg({ ok: true, text: `Indexed ${res.indexed} of ${res.total} document(s) into "${res.project}" (${res.skipped} skipped).` });
+    } catch (e: any) {
+      setOnyxMsg({ ok: false, text: e.message || 'Reindex failed' });
+    } finally { setOnyxBusy(false); }
+  };
+
+  // Slack app install ("Add to Slack") — owner only.
+  interface SlackCfg { configured: boolean; connected: boolean; team_name?: string | null; authorize_url?: string | null }
+  const [slackApp, setSlackApp] = useState<SlackCfg | null>(null);
+  const loadSlackApp = () => {
+    if (!workspace?.slug) return;
+    apiFetch<SlackCfg>(`/workspaces/${workspace.slug}/slack-app`).then(setSlackApp).catch(() => setSlackApp(null));
+  };
+  useEffect(loadSlackApp, [workspace?.slug]);
+
+  const disconnectSlack = async () => {
+    if (!workspace) return;
+    try {
+      await apiFetch(`/workspaces/${workspace.slug}/slack-app`, { method: 'DELETE' });
+      loadSlackApp();
+    } catch { /* ignore */ }
+  };
+
   const storageBody = () => {
     const b: any = {
       endpoint_url: storage!.endpoint_url, region: storage!.region, bucket: storage!.bucket,
@@ -592,6 +634,63 @@ export default function SettingsPage() {
               Changing the bucket affects <strong>new</strong> uploads only — files already stored in the previous
               bucket remain there. The secret key is encrypted at rest and never shown again.
             </p>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Slack app install — "Add to Slack" (the bot that reads each client's channel) */}
+      {slackApp && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2"><Database className="h-5 w-5" /> Slack</CardTitle>
+            <CardDescription>
+              Install the support bot into your Slack workspace, then map one channel to each client
+              (Support → a customer → Slack channel). The bot reads those channels and files tickets.
+              {slackApp.connected
+                ? ` Connected to ${slackApp.team_name || 'your Slack'}.`
+                : (slackApp.configured ? ' Not connected yet.' : ' Slack app not configured on the server (set SLACK_CLIENT_ID / SLACK_CLIENT_SECRET).')}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex items-center gap-2">
+            {slackApp.connected ? (
+              <Button size="sm" variant="outline" onClick={disconnectSlack}>Disconnect Slack</Button>
+            ) : (
+              <Button size="sm" disabled={!slackApp.authorize_url}
+                onClick={() => { if (slackApp.authorize_url) window.location.href = slackApp.authorize_url; }}>
+                Add to Slack
+              </Button>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {/* KnowledgeHub (Onyx) — one project per workspace, named after it */}
+      {onyx && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2"><Database className="h-5 w-5" /> KnowledgeHub</CardTitle>
+            <CardDescription>
+              This workspace&apos;s documents &amp; specs are indexed into a dedicated Onyx project
+              named <strong>{onyx.project}</strong>{onyx.auto_index ? ', kept in sync on every edit.' : '.'}{' '}
+              {onyx.enabled ? '' : 'Set ONYX_API_KEY on the API to enable.'}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {onyxMsg && (
+              <div className={`text-sm rounded-md px-3 py-2 ${onyxMsg.ok
+                ? 'bg-green-50 text-green-700 dark:bg-green-950 dark:text-green-300'
+                : 'bg-red-50 text-red-700 dark:bg-red-950 dark:text-red-300'}`}>
+                {onyxMsg.text}
+              </div>
+            )}
+            <div className="flex items-center gap-2">
+              <Button size="sm" onClick={reindexOnyx} disabled={onyxBusy || !onyx.enabled}>
+                {onyxBusy && <Loader2 className="h-4 w-4 mr-1 animate-spin" />} Reindex now
+              </Button>
+              <span className="text-xs text-muted-foreground">
+                Ensures the project exists and re-indexes all documents in this workspace.
+              </span>
+            </div>
           </CardContent>
         </Card>
       )}

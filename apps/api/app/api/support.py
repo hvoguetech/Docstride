@@ -36,7 +36,19 @@ from ..schemas.support import (
     KbQueryResponse,
     CustomerMemberAdd,
     CustomerMemberResponse,
+    SupportAccessResponse,
+    TicketAnalysisResponse,
+    TicketTriageSummary,
+    CustomFieldDefUpsert,
+    CustomFieldDefResponse,
+    TicketCustomFieldsUpdate,
+    KbDocumentIngest,
+    KbIngestResponse,
+    SlackChannelAssign,
 )
+from ..models.ticket_analysis import TicketAnalysis
+from ..models.support import SupportCustomFieldDef
+from ..services.custom_fields import validate_custom_fields, CustomFieldError
 from ..services.support_intake import ingest_event
 from ..services import connector_config
 from ..services import onyx
@@ -80,7 +92,8 @@ def _connector_response(c: SupportConnector) -> ConnectorResponse:
 # --------------------------------------------------------------------------- #
 
 async def _handle_slack(request: Request, db: Session, connector: SupportConnector | None,
-                        signing_secret: str | None, customer_id, cfg: dict):
+                        signing_secret: str | None, customer_id, cfg: dict,
+                        customer_resolver=None):
     if not signing_secret:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                             detail="Slack connector not configured")
@@ -93,6 +106,11 @@ async def _handle_slack(request: Request, db: Session, connector: SupportConnect
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="invalid JSON")
     if payload.get("type") == "url_verification":
         return {"challenge": payload.get("challenge")}
+    # App-level endpoint: attribute the message to a client by (team_id, channel_id).
+    if customer_id is None and customer_resolver is not None:
+        customer_id = customer_resolver(payload)
+        if customer_id is None:
+            return Response(status_code=200)  # channel not mapped to a client → ignore
     event = slack_connector.parse_event(payload)
     if event is not None:
         try:
@@ -118,8 +136,21 @@ async def slack_events_for_customer(webhook_token: str, request: Request, db: Se
 
 @connectors_router.post("/slack/events")
 async def slack_events_default(request: Request, db: Session = Depends(get_db)):
-    """Single-tenant/dev Slack endpoint backed by env config (no customer attribution)."""
-    return await _handle_slack(request, db, None, settings.SLACK_SIGNING_SECRET, None, {})
+    """App-level Slack Events endpoint (the single URL configured in the Slack app).
+
+    Verified by the app signing secret; each message is attributed to a client by
+    (team_id → workspace install, channel_id → that client's slack connector). Messages
+    in unmapped channels are ignored. This is the endpoint for the OAuth-install model."""
+    from ..services import slack_install
+
+    def _resolve(payload: dict):
+        ev = payload.get("event") or {}
+        customer = slack_install.resolve_customer_by_team_channel(
+            db, payload.get("team_id"), ev.get("channel"))
+        return customer.id if customer else None
+
+    return await _handle_slack(request, db, None, settings.SLACK_SIGNING_SECRET, None, {},
+                               customer_resolver=_resolve)
 
 
 # --------------------------------------------------------------------------- #
@@ -167,6 +198,20 @@ def _ticket_in_ws_or_404(db: Session, workspace, ticket_id) -> SupportTicket:
     if not t:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
     return t
+
+
+@support_router.get("/access", response_model=SupportAccessResponse)
+async def support_access_info(slug: str, db: Session = Depends(get_db),
+                             current_user: User = Depends(get_current_user_or_api_key)):
+    """The caller's support role in this workspace (staff vs client) for the UI."""
+    ws = support_access.get_workspace_or_404(db, slug)
+    support_access.require_access(db, current_user, ws)
+    staff = support_access.is_workspace_staff(db, current_user, ws)
+    client_ids = support_access.client_customer_ids(db, current_user, ws)
+    return SupportAccessResponse(
+        is_staff=staff, is_client=bool(client_ids),
+        customer_ids=[str(i) for i in client_ids],
+    )
 
 
 @support_router.get("/customers", response_model=list[SupportCustomerResponse])
@@ -335,6 +380,52 @@ async def upsert_connector(slug: str, customer_id: str, data: ConnectorUpsert,
     return _connector_response(connector)
 
 
+@support_router.put("/customers/{customer_id}/slack-channel", response_model=ConnectorResponse)
+async def set_customer_slack_channel(slug: str, customer_id: str, data: SlackChannelAssign,
+                                     db: Session = Depends(get_db),
+                                     current_user: User = Depends(get_current_user)):
+    """Map one Slack channel to this client (OAuth-install model). The bot reads this
+    channel → tickets for this customer. Requires the workspace's Slack install; the
+    channel must not already be mapped to another client in the workspace (1 channel ↔ 1 client)."""
+    ws = support_access.get_workspace_or_404(db, slug)
+    support_access.require_staff(db, current_user, ws)
+    _customer_in_ws_or_404(db, ws, customer_id)
+
+    from ..services import slack_install
+    if slack_install.get_install(db, ws.id) is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="Connect Slack for this workspace first")
+
+    # Enforce one-channel-per-client across the workspace.
+    clash = (
+        db.query(SupportConnector)
+        .join(SupportCustomer, SupportCustomer.id == SupportConnector.customer_id)
+        .filter(SupportConnector.channel == "slack",
+                SupportConnector.routing_ref == data.channel_id,
+                SupportConnector.customer_id != customer_id,
+                SupportCustomer.workspace_id == ws.id)
+        .first()
+    )
+    if clash is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="That channel is already mapped to another client")
+
+    connector = (db.query(SupportConnector)
+                 .filter(SupportConnector.customer_id == customer_id,
+                         SupportConnector.channel == "slack").first())
+    if connector is None:
+        connector = SupportConnector(customer_id=customer_id, channel="slack",
+                                     webhook_token=_secrets.token_urlsafe(24))
+        db.add(connector)
+    connector.routing_ref = data.channel_id
+    connector.enabled = data.enabled
+    connector.config = {**(connector.config or {}), "channel_name": data.channel_name}
+    connector.status = "connected" if data.enabled else "not_configured"
+    db.commit()
+    db.refresh(connector)
+    return _connector_response(connector)
+
+
 @support_router.delete("/customers/{customer_id}/connectors/{connector_id}",
                        status_code=status.HTTP_204_NO_CONTENT)
 async def delete_connector(slug: str, customer_id: str, connector_id: str,
@@ -350,6 +441,80 @@ async def delete_connector(slug: str, customer_id: str, connector_id: str,
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Connector not found")
     db.delete(c)
     db.commit()
+
+
+# --- custom field catalog (per customer) + ticket values ---
+
+@support_router.get("/customers/{customer_id}/fields", response_model=list[CustomFieldDefResponse])
+async def list_custom_fields(slug: str, customer_id: str, db: Session = Depends(get_db),
+                             current_user: User = Depends(get_current_user_or_api_key)):
+    """The customer's custom-field catalog (staff, or a client of this account for portal rendering)."""
+    ws = support_access.get_workspace_or_404(db, slug)
+    _customer_in_ws_or_404(db, ws, customer_id)
+    support_access.require_customer_access(db, current_user, ws, customer_id)
+    rows = (db.query(SupportCustomFieldDef)
+            .filter(SupportCustomFieldDef.customer_id == customer_id)
+            .order_by(SupportCustomFieldDef.position.asc()).all())
+    return [CustomFieldDefResponse.from_orm(r) for r in rows]
+
+
+@support_router.put("/customers/{customer_id}/fields", response_model=CustomFieldDefResponse)
+async def upsert_custom_field(slug: str, customer_id: str, data: CustomFieldDefUpsert,
+                             db: Session = Depends(get_db),
+                             current_user: User = Depends(get_current_user)):
+    """Define/update a custom field for this customer (staff). Upsert on (customer, key)."""
+    ws = support_access.get_workspace_or_404(db, slug)
+    support_access.require_staff(db, current_user, ws)
+    _customer_in_ws_or_404(db, ws, customer_id)
+    if data.field_type == "select" and not data.options:
+        raise HTTPException(status_code=422, detail="select fields require options")
+    d = (db.query(SupportCustomFieldDef)
+         .filter(SupportCustomFieldDef.customer_id == customer_id, SupportCustomFieldDef.key == data.key)
+         .first())
+    if d is None:
+        d = SupportCustomFieldDef(customer_id=customer_id, key=data.key)
+        db.add(d)
+    d.label = data.label
+    d.field_type = data.field_type
+    d.options = data.options
+    d.required = data.required
+    d.position = data.position
+    db.commit()
+    db.refresh(d)
+    return CustomFieldDefResponse.from_orm(d)
+
+
+@support_router.delete("/customers/{customer_id}/fields/{field_id}",
+                       status_code=status.HTTP_204_NO_CONTENT)
+async def delete_custom_field(slug: str, customer_id: str, field_id: str,
+                             db: Session = Depends(get_db),
+                             current_user: User = Depends(get_current_user)):
+    ws = support_access.get_workspace_or_404(db, slug)
+    support_access.require_staff(db, current_user, ws)
+    d = (db.query(SupportCustomFieldDef)
+         .filter(SupportCustomFieldDef.id == field_id, SupportCustomFieldDef.customer_id == customer_id)
+         .first())
+    if d:
+        db.delete(d)
+        db.commit()
+
+
+@support_router.patch("/tickets/{ticket_id}/custom-fields", response_model=SupportTicketResponse)
+async def set_ticket_custom_fields(slug: str, ticket_id: str, data: TicketCustomFieldsUpdate,
+                                   db: Session = Depends(get_db),
+                                   current_user: User = Depends(get_current_user)):
+    """Set a ticket's custom-field values (staff), validated against the customer's catalog."""
+    ws = support_access.get_workspace_or_404(db, slug)
+    support_access.require_staff(db, current_user, ws)
+    ticket = _ticket_in_ws_or_404(db, ws, ticket_id)
+    try:
+        cleaned = validate_custom_fields(db, ticket.customer_id, data.custom_fields)
+    except CustomFieldError as e:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
+    ticket.custom_fields = {**(ticket.custom_fields or {}), **cleaned}
+    db.commit()
+    db.refresh(ticket)
+    return SupportTicketResponse.from_orm(ticket)
 
 
 @support_router.post("/tickets/{ticket_id}/promote", response_model=PromoteTicketResponse)
@@ -400,6 +565,20 @@ async def promote_ticket(slug: str, ticket_id: str, data: PromoteTicketRequest,
                                  issue_number=issue.number, repo=data.repo)
 
 
+@support_router.get("/tickets/{ticket_id}/analysis", response_model=TicketAnalysisResponse)
+async def get_ticket_analysis(slug: str, ticket_id: str, db: Session = Depends(get_db),
+                              current_user: User = Depends(get_current_user_or_api_key)):
+    """The triage verdict (category/priority/route/known-issue) for a ticket. Staff,
+    or a client who owns the ticket's account."""
+    ws = support_access.get_workspace_or_404(db, slug)
+    ticket = _ticket_in_ws_or_404(db, ws, ticket_id)
+    support_access.require_customer_access(db, current_user, ws, ticket.customer_id)
+    analysis = db.query(TicketAnalysis).filter(TicketAnalysis.ticket_id == ticket_id).first()
+    if not analysis:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not analyzed yet")
+    return TicketAnalysisResponse.from_orm(analysis)
+
+
 @support_router.patch("/tickets/{ticket_id}", response_model=SupportTicketResponse)
 async def update_ticket_status(slug: str, ticket_id: str, data: TicketStatusUpdate,
                                db: Session = Depends(get_db),
@@ -439,18 +618,59 @@ async def kb_query(slug: str, customer_id: str, q: str = Query(..., min_length=1
     return KbQueryResponse(enabled=True, answer=result.get("answer"), citations=result.get("citations") or [])
 
 
+@support_router.post("/customers/{customer_id}/kb/documents", response_model=KbIngestResponse,
+                     status_code=status.HTTP_201_CREATED)
+async def kb_ingest_document(slug: str, customer_id: str, data: KbDocumentIngest,
+                            db: Session = Depends(get_db),
+                            current_user: User = Depends(get_current_user)):
+    """Ingest a KB document (help article / runbook) into the customer's KnowledgeHub
+    (Onyx) document set. Staff-only. Idempotent on ``doc_id`` (upsert in Onyx)."""
+    ws = support_access.get_workspace_or_404(db, slug)
+    support_access.require_staff(db, current_user, ws)
+    _customer_in_ws_or_404(db, ws, customer_id)
+    if not onyx.is_enabled():
+        return KbIngestResponse(enabled=False)
+    doc_id = data.doc_id or f"kb-{customer_id}-{_secrets.token_hex(8)}"
+    ok = onyx.ingest_document(
+        customer_id, doc_id=doc_id, title=data.title, text=data.text, url=data.url,
+        extra_metadata={"kind": "kb_article", "ingested_by": current_user.username},
+    )
+    return KbIngestResponse(enabled=True, ingested=ok, doc_id=doc_id)
+
+
+@support_router.post("/tickets/{ticket_id}/ingest", response_model=KbIngestResponse,
+                     status_code=status.HTTP_202_ACCEPTED)
+async def ingest_ticket_to_kb(slug: str, ticket_id: str, db: Session = Depends(get_db),
+                             current_user: User = Depends(get_current_user)):
+    """Manually push a ticket into its customer's KnowledgeHub (Onyx), independent of
+    status. Staff-only. Enqueues the same task the resolve flow uses."""
+    ws = support_access.get_workspace_or_404(db, slug)
+    support_access.require_staff(db, current_user, ws)
+    ticket = _ticket_in_ws_or_404(db, ws, ticket_id)
+    if not onyx.is_enabled():
+        return KbIngestResponse(enabled=False)
+    try:
+        from ..tasks.support_tasks import onyx_ingest_ticket
+        onyx_ingest_ticket.delay(str(ticket.id))
+    except Exception:
+        logger.warning("could not enqueue onyx ingest for ticket %s", ticket.id, exc_info=True)
+    return KbIngestResponse(enabled=True, ingested=True, doc_id=f"ticket-{ticket.id}")
+
+
 @support_router.get("/tickets", response_model=list[SupportTicketResponse])
 async def list_support_tickets(
     slug: str,
     customer_id: str | None = Query(None),
     channel: str | None = Query(None, pattern="^(slack|gmail|teams|manual)$"),
     status_filter: str | None = Query(None, alias="status"),
+    cf: str | None = Query(None, description="JSON object of custom-field equality filters"),
     limit: int = Query(50, ge=1, le=200),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Tickets in this workspace (newest first). Staff see all; a client sees only the
-    tickets of the account(s) they belong to (the portal)."""
+    tickets of the account(s) they belong to (the portal). ``cf`` filters by custom
+    fields, e.g. cf={"region":"EU"} → custom_fields @> that object."""
     ws = support_access.get_workspace_or_404(db, slug)
     support_access.require_access(db, current_user, ws)
     q = (
@@ -467,5 +687,33 @@ async def list_support_tickets(
         q = q.filter(SupportTicket.channel == channel)
     if status_filter:
         q = q.filter(SupportTicket.status == status_filter)
+    if cf:
+        try:
+            cf_obj = json.loads(cf)
+            if not isinstance(cf_obj, dict):
+                raise ValueError
+        except ValueError:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="cf must be a JSON object")
+        q = q.filter(SupportTicket.custom_fields.contains(cf_obj))  # JSONB @>
     rows = q.order_by(SupportTicket.created_at.desc()).limit(limit).all()
-    return [SupportTicketResponse.from_orm(r) for r in rows]
+
+    # Attach the compact triage verdict (category/priority/route + known-issue) so the
+    # UI can badge tickets without an N+1 fetch of /analysis per row.
+    analyses = {}
+    if rows:
+        for a in (db.query(TicketAnalysis)
+                  .filter(TicketAnalysis.ticket_id.in_([r.id for r in rows])).all()):
+            analyses[a.ticket_id] = a
+
+    out = []
+    for r in rows:
+        resp = SupportTicketResponse.from_orm(r)
+        a = analyses.get(r.id)
+        if a is not None:
+            resp.triage = TicketTriageSummary(
+                category=a.category, priority=a.priority,
+                routing_destination=a.routing_destination,
+                has_known_issue=a.known_issue_ticket_id is not None,
+            )
+        out.append(resp)
+    return out

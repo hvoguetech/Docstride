@@ -2,6 +2,8 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { useQuery } from '@tanstack/react-query';
+import { apiFetch } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
 import {
   Home,
@@ -67,12 +69,6 @@ const navigation: NavItem[] = [
     href: '/workspaces',
     icon: Building2,
     description: 'Cross-project workspace'
-  },
-  {
-    title: 'Support',
-    href: '/support',
-    icon: LifeBuoy,
-    description: 'Customer-support intake & connectors'
   },
   {
     title: 'Settings',
@@ -194,12 +190,28 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
       href: `/workspaces/${slug}/team`,
       icon: Users,
     },
+    {
+      title: 'Support',
+      href: `/workspaces/${slug}/support`,
+      icon: LifeBuoy,
+    },
   ];
 }
 
 export function WorkspaceNav({ slug }: { slug: string }) {
   const pathname = usePathname();
-  const items = getWorkspaceNavigation(slug);
+  // Role-aware: a user who is ONLY a support client of this workspace (not a member)
+  // sees just the portal — not the PM/console tabs. Defaults to the full nav on any
+  // error so members are never under-served.
+  const { data: access } = useQuery<{ is_staff: boolean; is_client: boolean }>({
+    queryKey: ['support-access', slug],
+    queryFn: () => apiFetch(`/workspaces/${slug}/support/access`),
+    retry: false,
+  });
+  const clientOnly = !!access && access.is_client && !access.is_staff;
+  const items = clientOnly
+    ? [{ title: 'Support', href: `/workspaces/${slug}/support/portal`, icon: LifeBuoy }]
+    : getWorkspaceNavigation(slug);
 
   return (
     <nav className="flex items-center space-x-6 lg:space-x-8 border-b">

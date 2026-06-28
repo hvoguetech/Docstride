@@ -6,6 +6,7 @@ from sqlalchemy import func as sa_func
 
 from sqlalchemy import or_
 
+from ..core.config import settings
 from ..core.database import get_db
 from ..middleware.auth import get_current_user
 from ..models.user import User
@@ -98,6 +99,15 @@ async def create_workspace(
     from ..rbac.enforcer import seed_workspace_roles, assign_role
     seed_workspace_roles(workspace.slug)
     assign_role(current_user.username, "owner", workspace.slug)
+
+    # Provision this workspace's Onyx project (document set named after it), off the
+    # request path. Best-effort/fail-open: no broker or Onyx disabled → no-op.
+    if settings.ONYX_AUTO_INDEX_DOCS:
+        try:
+            from ..tasks.onyx_tasks import onyx_ensure_workspace_project
+            onyx_ensure_workspace_project.delay(str(workspace.id))
+        except Exception:
+            pass
 
     return WorkspaceResponse.from_orm(workspace)
 
@@ -395,6 +405,39 @@ async def test_storage(
                 "detail": "Connected." if exists else "Connected, but the bucket was not found."}
     except Exception as e:
         return {"ok": False, "detail": str(e)[:300]}
+
+
+@router.get("/{slug}/onyx")
+async def get_onyx_status(
+    slug: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """KnowledgeHub (Onyx) status + this workspace's project name (owner only)."""
+    ws = _ws_owner_or_403(slug, db, current_user)
+    from ..services import onyx
+    return {
+        "enabled": onyx.is_enabled(),
+        "project": onyx.workspace_project_name(ws),
+        "auto_index": settings.ONYX_AUTO_INDEX_DOCS,
+    }
+
+
+@router.post("/{slug}/onyx/reindex")
+async def reindex_onyx(
+    slug: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Ensure the workspace's Onyx project exists and (re)index all its documents/specs.
+    Runs synchronously and returns counts (owner only)."""
+    ws = _ws_owner_or_403(slug, db, current_user)
+    from ..services import onyx
+    if not onyx.is_enabled():
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="KnowledgeHub (Onyx) is not configured (set ONYX_API_KEY).")
+    from ..services.onyx_indexing import index_workspace
+    return index_workspace(db, ws.id)
 
 
 @router.delete("/{slug}", status_code=status.HTTP_204_NO_CONTENT)

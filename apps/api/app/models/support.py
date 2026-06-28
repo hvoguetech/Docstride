@@ -15,6 +15,7 @@ from sqlalchemy import (
     String,
     Text,
     Boolean,
+    Integer,
     DateTime,
     ForeignKey,
     UniqueConstraint,
@@ -41,6 +42,8 @@ SUPPORT_CONNECTOR_STATUSES = ("not_configured", "connected", "error")
 SUPPORT_NOTIFICATION_STATUSES = ("pending", "sent", "failed", "skipped")
 # Ack templates (PRD appendix A): A1 new, A2 same-customer dup, A3 cross-customer link, A4 review.
 SUPPORT_ACK_TEMPLATES = ("A1", "A2", "A3", "A4")
+# Per-customer custom-field types (catalog-defined; values live in ticket.custom_fields).
+SUPPORT_FIELD_TYPES = ("text", "number", "select", "date", "bool")
 
 
 class SupportCustomer(Base):
@@ -60,6 +63,8 @@ class SupportCustomer(Base):
     )
     name = Column(String(255), nullable=False)
     external_ref = Column(String(255), nullable=True, index=True)  # CRM id / domain / etc.
+    # Drives triage impact/priority (enterprise|business|standard|free). NULL ⇒ standard.
+    tier = Column(String(16), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     def __repr__(self) -> str:
@@ -115,6 +120,10 @@ class SupportTicket(Base):
     subject = Column(String(500), nullable=True)
     body_normalized = Column(Text, nullable=False)
     raw_meta = Column(JSONB, nullable=True)  # thread refs, channel id, headers, etc.
+
+    # Per-customer custom attribute VALUES, keyed by support_custom_field_def.key.
+    # The catalog (defs) defines what's allowed; writes are validated against it.
+    custom_fields = Column(JSONB, nullable=True)
 
     status = Column(String(16), nullable=False, default="open")
     classification = Column(String(16), nullable=True)  # one of SUPPORT_CLASSIFICATIONS
@@ -176,6 +185,41 @@ class SupportTicket(Base):
 
     def __repr__(self) -> str:
         return f"<SupportTicket(id={self.id}, channel={self.channel}, status={self.status})>"
+
+
+class SupportCustomFieldDef(Base):
+    """Per-customer custom-field catalog. Defines what attributes a customer's tickets
+    may carry; the values live in SupportTicket.custom_fields (JSONB), validated
+    against these defs. Avoids per-customer columns / schema churn."""
+
+    __tablename__ = "support_custom_field_def"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    customer_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("support_customers.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    key = Column(String(64), nullable=False)            # JSON key in ticket.custom_fields
+    label = Column(String(255), nullable=False)
+    field_type = Column(String(16), nullable=False, default="text")  # SUPPORT_FIELD_TYPES
+    options = Column(JSONB, nullable=True)              # for type=select: ["a","b",...]
+    required = Column(Boolean, nullable=False, default=False)
+    position = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False,
+    )
+
+    customer = relationship("SupportCustomer", backref="custom_field_defs")
+
+    __table_args__ = (
+        UniqueConstraint("customer_id", "key", name="uq_support_custom_field_customer_key"),
+    )
+
+    def __repr__(self) -> str:
+        return f"<SupportCustomFieldDef(customer={self.customer_id}, key={self.key}, type={self.field_type})>"
 
 
 class SupportConnector(Base):
@@ -267,3 +311,39 @@ class SupportNotification(Base):
 
     def __repr__(self) -> str:
         return f"<SupportNotification(id={self.id}, channel={self.channel}, status={self.status})>"
+
+
+class WorkspaceSlackInstall(Base):
+    """A Slack app install for a workspace (one platform app, "Add to Slack").
+
+    The workspace owner authorizes OUR Slack app into their Slack workspace; we keep
+    the per-workspace bot token (encrypted) and identify inbound events by ``team_id``.
+    Per-client channel mapping lives on SupportConnector (channel='slack',
+    routing_ref=<slack channel id>). One install per workspace AND per Slack team."""
+
+    __tablename__ = "workspace_slack_installs"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    workspace_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False, unique=True, index=True,
+    )
+    team_id = Column(String(32), nullable=False, unique=True, index=True)   # Slack team/workspace id
+    team_name = Column(String(255), nullable=True)
+    bot_user_id = Column(String(32), nullable=True)
+    bot_token_enc = Column(Text, nullable=False)        # xoxb-… (Fernet-encrypted)
+    authed_user_id = Column(String(32), nullable=True)  # the installing Slack user
+    scope = Column(Text, nullable=True)                 # granted scopes (comma-sep from Slack)
+    installed_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
+    raw = Column(JSONB, nullable=True)                  # full oauth.v2.access response (minus secrets)
+
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(),
+                        onupdate=func.now(), nullable=False)
+
+    workspace = relationship("Workspace", backref="slack_install")
+    installed_by = relationship("User")
+
+    def __repr__(self) -> str:
+        return f"<WorkspaceSlackInstall(workspace={self.workspace_id}, team={self.team_id})>"

@@ -111,6 +111,19 @@ def db(_connection):
             trans.rollback()
 
 
+# ── hermetic external services ────────────────────────────────────────────────
+
+
+@pytest.fixture(autouse=True)
+def _onyx_disabled_by_default(monkeypatch):
+    """Config now loads the monorepo-root .env (which carries a real ONYX_API_KEY),
+    so neutralize Onyx for the suite — tests must not make live KnowledgeHub calls.
+    Tests that exercise Onyx opt back in via their own ``onyx_on`` fixture, which
+    runs after this autouse one and re-sets the key."""
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "ONYX_API_KEY", None, raising=False)
+
+
 # ── object factories ────────────────────────────────────────────────────────
 
 
