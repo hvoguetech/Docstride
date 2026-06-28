@@ -15,7 +15,7 @@ Agents **execute** work; humans **release** it. As a rule of thumb:
 - An agent **may** draft/edit, claim, implement, mark an AC `met` *with evidence*,
   report a blocker, and close work whose ACs are all satisfied.
 - A **human** must approve a spec to `agent_ready`, request changes, waive an AC,
-  force-unlock, or supersede/deprecate context.
+  force-unlock, supersede/deprecate context, or **ship a release** (mark it released).
 
 ## Tools
 
@@ -32,6 +32,9 @@ Agents **execute** work; humans **release** it. As a rule of thumb:
 | `create_task(title, description, priority, task_type, …)` | File newly discovered work. |
 | `attach_artifact(filename, content, kind, …)` | Upload a build/log/report (presigned S3, optional public link). |
 | `create_document(title, content, scope, context_type)` | Add durable knowledge / a decision / working state. |
+| `create_release(name, description, target_date)` | Create a release (a planning container that groups issues). Agents may create; **shipping stays human-only**. |
+| `attach_issue_to_release(issue_number, release)` | Group an existing issue under a release (by name; created if absent). |
+| `list_releases()` · `list_documents()` · `get_document(id)` | Read-only: browse releases and documents, and fetch a document's content. |
 
 ## A typical agent loop
 
