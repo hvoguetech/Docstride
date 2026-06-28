@@ -9,8 +9,13 @@ from pydantic_settings import BaseSettings
 # Resolve .env files by absolute path so they load no matter the process CWD
 # (uvicorn from apps/api, a worker, a cron, or a test from repo root). The
 # monorepo-root .env is read first; a local apps/api/.env overrides it.
-_API_DIR = Path(__file__).resolve().parents[2]      # apps/api
-_REPO_ROOT = Path(__file__).resolve().parents[4]    # monorepo root
+# In the Docker image the code lives at /app/app/core/config.py — far shallower
+# than the dev tree — so parents[4] would IndexError. Guard the depth and fall
+# back to the app dir (there's no .env in the container anyway; env comes from
+# the platform), so import never crashes at boot.
+_parents = Path(__file__).resolve().parents
+_API_DIR = _parents[2] if len(_parents) > 2 else _parents[-1]       # apps/api (dev) / /app (docker)
+_REPO_ROOT = _parents[4] if len(_parents) > 4 else _API_DIR         # monorepo root (dev); app dir (docker)
 _ENV_FILES = (str(_REPO_ROOT / ".env"), str(_API_DIR / ".env"))
 
 
