@@ -726,29 +726,31 @@ export default function SettingsPage() {
                 </Button>
               </div>
             </div>
-          ) : githubApp?.configured ? (
+          ) : (
             <div className="space-y-3">
               <p className="text-sm text-muted-foreground">
-                The GitHub App is configured. Install it on the org/account whose repositories you want to link to issues.
+                {githubApp?.configured
+                  ? "Install the GitHub App on the org or account whose repositories you want to link to issues. You'll be sent to GitHub to choose the repositories — no token needed."
+                  : "The GitHub App isn't set up on the server yet. Once an admin configures it, installing is one click. You can also point this workspace at your own GitHub App under Advanced."}
               </p>
-              <Button onClick={installGithubApp} disabled={!githubApp.install_url}>
+              <Button onClick={installGithubApp} disabled={!githubApp?.install_url}>
                 <Github className="h-4 w-4 mr-2" />
                 Install GitHub App
               </Button>
             </div>
-          ) : (
-            <div className="space-y-3">
-              <p className="text-sm text-muted-foreground">
-                No GitHub App credentials yet. Add this workspace's GitHub App details (App ID, slug, and private key) to enable the tokenless install.
-              </p>
-              <Button variant="outline" onClick={() => setShowGhCreds((v) => !v)}>
-                {showGhCreds ? 'Hide credentials' : 'Add App credentials'}
-              </Button>
-            </div>
+          )}
+
+          {/* Advanced: bring-your-own GitHub App (per-workspace credentials). Collapsed by
+              default — the common path is the platform App + the Install button above. */}
+          {!githubApp?.connected && (
+            <button type="button" className="text-xs text-muted-foreground hover:text-foreground underline"
+              onClick={() => setShowGhCreds((v) => !v)}>
+              {showGhCreds ? 'Hide advanced' : 'Advanced: use your own GitHub App'}
+            </button>
           )}
 
           {/* Per-workspace App credentials form (owner-only; secrets write-only) */}
-          {(showGhCreds || (githubApp && !githubApp.configured)) && (
+          {showGhCreds && (
             <div className="space-y-2 border rounded-lg p-4 bg-muted/20">
               <p className="text-xs text-muted-foreground">
                 {ghCreds?.using_workspace_config ? 'Using this workspace’s own GitHub App.' : 'Falling back to the platform GitHub App (if configured on the server).'}
