@@ -56,7 +56,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Loader2, Lock, Search, Upload, ExternalLink, GitBranch, Shield, Bot } from 'lucide-react';
+import { Loader2, Lock, Search, Upload, ExternalLink, GitBranch, GitCommit, GitPullRequest, Shield, Bot } from 'lucide-react';
 
 // ---------- Types ----------
 
@@ -89,6 +89,8 @@ interface TimelineEvent {
   oldPriority?: Priority;
   newPriority?: Priority;
   summary?: string;  // pre-rendered description for server audit events
+  linkUrl?: string;  // pr_linked: the PR URL (clickable)
+  linkRef?: string;  // pr_linked: short PR ref; commit_linked: short sha
   createdAt: string;
 }
 
@@ -425,9 +427,15 @@ export default function IssuePage() {
         release_changed: 'changed the release', status_changed: 'changed the status',
         blocker_reported: 'reported a blocker', run_started: 'started a run', run_completed: 'completed a run',
         run_cancelled: 'cancelled a run', run_requeued: 'requeued the issue',
+        pr_linked: 'linked a pull request', commit_linked: 'linked a commit',
+        artifact_added: 'attached an artifact',
       };
       const activityEvents: TimelineEvent[] = ((act && act.entries) || []).map((e: any, i: number) => {
         const base = LABELS[e.event_type] || String(e.event_type).replace(/_/g, ' ');
+        // PR/commit links render as a clickable ref instead of dumping the raw URL/sha
+        // into the summary text.
+        const isPrLink = e.event_type === 'pr_linked';
+        const isCommitLink = e.event_type === 'commit_linked';
         let extra = '';
         if (e.old_value && e.new_value) extra = `: ${e.old_value} → ${e.new_value}`;
         else if (e.new_value) extra = `: ${e.new_value}`;
@@ -436,7 +444,11 @@ export default function IssuePage() {
           id: e.id || `act-${i}`,
           type: e.event_type || 'event',
           user: { username: e.actor || 'system', avatarUrl: null },
-          summary: base + extra,
+          summary: (isPrLink || isCommitLink) ? base : base + extra,
+          linkUrl: isPrLink ? (e.new_value || undefined) : undefined,
+          linkRef: isPrLink ? (e.comment || 'pull request')
+                 : isCommitLink ? String(e.new_value || '').slice(0, 8)
+                 : undefined,
           createdAt: e.created_at,
         } as TimelineEvent;
       });
@@ -1014,6 +1026,8 @@ export default function IssuePage() {
                         {event.type === 'reopened' && <RotateCcw className="h-3.5 w-3.5 text-green-600" />}
                         {event.type === 'milestoned' && <Calendar className="h-3.5 w-3.5" />}
                         {event.type === 'priority_changed' && <Flag className="h-3.5 w-3.5" />}
+                        {event.type === 'pr_linked' && <GitPullRequest className="h-3.5 w-3.5 text-blue-600" />}
+                        {event.type === 'commit_linked' && <GitCommit className="h-3.5 w-3.5 text-amber-600" />}
                       </div>
                       <div className="flex-1 flex items-center gap-1 flex-wrap">
                         <strong className="text-foreground">{event.user.username}</strong>
@@ -1061,6 +1075,20 @@ export default function IssuePage() {
                         )}
                         {!event.summary && event.type === 'closed' && <span>closed this issue</span>}
                         {!event.summary && event.type === 'reopened' && <span>reopened this issue</span>}
+                        {event.type === 'pr_linked' && event.linkUrl && (
+                          <a
+                            href={event.linkUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-primary hover:underline inline-flex items-center gap-1"
+                          >
+                            {event.linkRef}
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
+                        {event.type === 'commit_linked' && event.linkRef && (
+                          <code className="bg-muted px-1 py-0.5 rounded text-[11px]">{event.linkRef}</code>
+                        )}
                       </div>
                       <span className="text-xs flex-shrink-0">{relativeTime(event.createdAt)}</span>
                     </div>
@@ -1562,6 +1590,9 @@ export default function IssuePage() {
 
             {/* GitHub: PRs & Branches */}
             <GitHubSection owner={owner} repo={repo} issueNumber={issueNumber} issueId={issueId} />
+
+            {/* Linked commits (agent- or human-linked; independent of the GitHub App) */}
+            <LinkedCommitsSection owner={owner} repo={repo} issueNumber={issueNumber} />
 
             {/* Notifications */}
             <div className="py-4">
@@ -2211,6 +2242,86 @@ function GitHubSection({ owner, repo, issueNumber, issueId }: { owner: string; r
           </DialogContent>
         </Dialog>
       )}
+    </div>
+  );
+}
+
+// Linked commits sidebar — read-only list of commits attached to this issue (agents link
+// them via MCP; humans can unlink). Independent of the GitHub App: commits are linked
+// through the backend regardless of whether a GitHub App is installed.
+function LinkedCommitsSection({ owner, repo, issueNumber }: { owner: string; repo: string; issueNumber: number }) {
+  const [commits, setCommits] = useState<any[]>([]);
+  const [unlinkingId, setUnlinkingId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch<any[]>(`/repos/${owner}/${repo}/issues/${issueNumber}/commits`)
+      .then((data) => { if (!cancelled) setCommits(data || []); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [owner, repo, issueNumber]);
+
+  const unlink = async (id: string) => {
+    setError(null);
+    setUnlinkingId(id);
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/issues/${issueNumber}/commits/${id}`, { method: 'DELETE' });
+      setCommits((prev) => prev.filter((c) => c.id !== id));
+    } catch (err: any) {
+      setError(err?.message || 'Failed to unlink commit');
+    } finally {
+      setUnlinkingId(null);
+    }
+  };
+
+  // Nothing to show and nothing to add (linking is agent-driven) → stay out of the way.
+  if (commits.length === 0) return null;
+
+  return (
+    <div className="py-4 border-b">
+      <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Commits</h3>
+      <div className="space-y-1">
+        {commits.map((c) => {
+          const shortSha = String(c.commit_sha || '').slice(0, 8);
+          const firstLine = String(c.message || '').split('\n')[0];
+          return (
+            <div key={c.id ?? c.commit_sha} className="flex items-center gap-1.5">
+              {c.commit_url ? (
+                <a
+                  href={c.commit_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center gap-1.5 text-xs hover:text-primary transition-colors min-w-0 flex-1"
+                >
+                  <GitCommit className="h-3 w-3 text-muted-foreground flex-shrink-0" />
+                  <code className="bg-muted px-1 py-0.5 rounded text-[11px] flex-shrink-0">{shortSha}</code>
+                  {firstLine && <span className="truncate">{firstLine}</span>}
+                  <ExternalLink className="h-2.5 w-2.5 flex-shrink-0" />
+                </a>
+              ) : (
+                <span className="flex items-center gap-1.5 text-xs min-w-0 flex-1">
+                  <GitCommit className="h-3 w-3 text-muted-foreground flex-shrink-0" />
+                  <code className="bg-muted px-1 py-0.5 rounded text-[11px] flex-shrink-0">{shortSha}</code>
+                  {firstLine && <span className="truncate">{firstLine}</span>}
+                </span>
+              )}
+              {c.id && (
+                <button
+                  type="button"
+                  title="Unlink commit"
+                  disabled={unlinkingId === c.id}
+                  className="p-0.5 rounded hover:bg-muted text-muted-foreground hover:text-red-600 transition-colors flex-shrink-0 disabled:opacity-50"
+                  onClick={() => unlink(c.id)}
+                >
+                  {unlinkingId === c.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <X className="h-3 w-3" />}
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {error && <p className="mt-1 text-[11px] text-red-600">{error}</p>}
     </div>
   );
 }
