@@ -149,6 +149,54 @@ criteria stay human-only. This plugs straight into the existing
 `all_acceptance_criteria_met` baseline. The agent that extracts AC (§2) also *proposes* the
 AC→test mapping; the human ratifies it in `approve_spec`.
 
+### 5.1 Acceptance criterion format
+
+An acceptance criterion is the **contract** — the smallest unit the gate adjudicates and
+the anchor a test binds to. Its format is what makes mechanical verification possible; a
+vague prose AC cannot be bound to a test or auto-flipped.
+
+**Schema** (`AcceptanceCriterion` on `SpecSection`):
+
+```
+ref                  # NEW: stable, per-document, human ref ("AC-1", "AC-2", ...).
+                     #      Assigned once at creation, NEVER renumbered on edit/reorder.
+                     #      Tests bind to it (@verifies("AC-3")) and the traceability UI
+                     #      points at it. The UUID id stays the canonical key.
+description          # one ATOMIC, OBSERVABLE, TESTABLE assertion (see rules below)
+category             # functional | performance | security | ux
+status               # not_met | met | waived
+verification_method  # manual | automated:<test_identifier> | automated:<metric_query>
+evidence             # PR/CI/test URL — required for met & waived
+```
+
+**Content rules for `description`** (each maps to a downstream guarantee):
+
+1. **Atomic** — one verifiable claim per AC. A compound "…and…and…" splits into multiple
+   ACs, so a single test maps to a single criterion unambiguously.
+2. **Observable outcome, not implementation** — "returns HTTP 403", not "the
+   `check_domain()` function raises". Survives refactors; describes what the user gets.
+3. **Measurable for non-functional** — `performance`/`security` ACs carry the threshold
+   inline, which is what makes them `automated:<metric_query>`-able.
+
+**Format by category:**
+
+| category | format | example |
+|---|---|---|
+| functional | atomic outcome statement | "A user with a non-allowlisted email domain receives HTTP 403 on login." |
+| security | observable, verifiable effect | "Every rejected login writes an audit row with actor email + reason." |
+| performance | metric + threshold + condition | "`/auth/token` p95 latency < 300 ms at 50 rps." |
+| ux | observable UI state | "The Google sign-in button renders on first paint of `/login`." |
+
+**Separation of concerns:** the AC is the *assertion* (what must be true); the
+*procedure* (given/when/then steps) lives on the bound `test_case_spec.steps` (§9), not on
+the AC. The executed proof lives on `test_case`/`test_result` (§4). Three entities, one per
+layer — do not conflate.
+
+**Anti-patterns rejected at `approve_spec`:** compound ACs, vague/untestable ("login works
+well"), implementation-coupled ("returns a dict"), and `performance` ACs with no threshold.
+(Authoring validation — beyond the existing `verification_method` check — is tracked
+separately; `ref` generation is implemented in `next_ac_ref`.)
+
 ## 6. Ingest endpoint
 
 GitHub Actions parses JUnit XML to JSON **in-pipeline** (keeps the API out of XML parsing

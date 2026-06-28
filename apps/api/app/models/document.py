@@ -608,6 +608,10 @@ class AcceptanceCriterion(Base):
         nullable=False,
         index=True,
     )
+    # Stable, per-document human ref ('AC-1', 'AC-2', ...). Assigned at creation,
+    # NEVER renumbered on edit/reorder — tests bind to it (@verifies("AC-3")) and
+    # the traceability/UI surfaces point at it. The UUID stays the canonical key.
+    ref = Column(Text, nullable=True, index=True)
     description = Column(Text, nullable=False)
     category = Column(
         Enum(ACCategory, name="ac_category", create_type=True),
@@ -637,6 +641,32 @@ class AcceptanceCriterion(Base):
 
     def __repr__(self) -> str:
         return f"<AcceptanceCriterion(id={self.id}, status={self.status})>"
+
+
+def next_ac_ref(db, document_id) -> str:
+    """Next stable per-document acceptance-criterion ref ('AC-1', 'AC-2', ...).
+
+    Numbered across every section of a document and computed from the max existing
+    numeric suffix, so deletions never cause reuse/collision. Assigned once at
+    creation and never renumbered — test tags (@verifies("AC-3")) and the
+    traceability UI bind to it.
+    """
+    import re
+
+    rows = (
+        db.query(AcceptanceCriterion.ref)
+        .join(SpecSection, AcceptanceCriterion.section_id == SpecSection.id)
+        .filter(SpecSection.document_id == document_id)
+        .all()
+    )
+    max_n = 0
+    for (ref,) in rows:
+        if not ref:
+            continue
+        m = re.match(r"AC-(\d+)$", ref.strip())
+        if m:
+            max_n = max(max_n, int(m.group(1)))
+    return f"AC-{max_n + 1}"
 
 
 class DocumentVerification(Base):

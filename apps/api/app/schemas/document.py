@@ -357,6 +357,7 @@ class AcceptanceCriterionResponse(BaseModel):
     """Schema for acceptance criterion response."""
     id: uuid.UUID
     section_id: uuid.UUID
+    ref: Optional[str] = None  # stable per-document ref, e.g. "AC-3"
     description: str
     category: str
     status: str

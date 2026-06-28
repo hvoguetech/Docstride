@@ -7,13 +7,14 @@ from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
+from ..core.config import settings
 from ..core.database import get_db
 from ..core.access import ensure_repo_access
 from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..services import activity_log
 from ..models.user import User
 from ..models.repository import Repository
-from ..models.document import Document, DocumentRevision, DocumentLockLog, Folder, DocumentReview, DocumentComment, SpecSection, AcceptanceCriterion, ACStatus, ContextType, ContextStatus, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, DocumentVerification
+from ..models.document import Document, DocumentRevision, DocumentLockLog, Folder, DocumentReview, DocumentComment, SpecSection, AcceptanceCriterion, ACStatus, ContextType, ContextStatus, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, DocumentVerification, next_ac_ref
 from ..services import context_taxonomy
 from ..schemas.document import (
     DocumentCreate,
@@ -66,6 +67,18 @@ def _schedule_spec_extraction(document_id) -> None:
         asyncio.create_task(asyncio.to_thread(run_extraction_for_document, str(document_id)))
     except RuntimeError:
         logger.debug("no running loop; skipping background spec extraction")
+
+
+def _schedule_onyx_index(document_id) -> None:
+    """Index this document into its workspace's Onyx project (one project per workspace),
+    off the request path. Best-effort/fail-open: no broker or Onyx disabled → no-op."""
+    if not settings.ONYX_AUTO_INDEX_DOCS:
+        return
+    try:
+        from ..tasks.onyx_tasks import onyx_index_document
+        onyx_index_document.delay(str(document_id))
+    except Exception:
+        logger.debug("could not enqueue onyx index for document %s", document_id, exc_info=True)
 
 
 def get_repository_or_404(owner: str, repo: str, db: Session, current_user: User) -> Repository:
@@ -335,6 +348,7 @@ async def create_document(
     db.refresh(revision)
 
     _schedule_spec_extraction(document.id)  # draft AC + test specs for human review
+    _schedule_onyx_index(document.id)        # index into the workspace KB (per-workspace project)
 
     resp = DocumentDetailResponse.model_validate(document)
     resp.current_revision = DocumentRevisionResponse.model_validate(revision)
@@ -775,6 +789,7 @@ async def create_revision(
     db.refresh(revision)
 
     _schedule_spec_extraction(document.id)  # re-draft AC + test specs for human review
+    _schedule_onyx_index(document.id)        # re-index new content into the workspace KB
 
     # Emit automation event so document_revised rules fire.
     await event_bus.emit("document_revised", {
@@ -889,6 +904,8 @@ async def revert_document(
     chunking.reindex_document(db, document)  # rebuild retrieval chunks after revert
     db.commit()
     db.refresh(new_revision)
+
+    _schedule_onyx_index(document.id)  # re-index reverted content into the workspace KB
 
     return DocumentRevisionResponse.model_validate(new_revision)
 
@@ -1739,6 +1756,7 @@ async def create_acceptance_criterion(
 
     ac = AcceptanceCriterion(
         section_id=section_id,
+        ref=next_ac_ref(db, section.document_id),
         description=data.description,
         category=data.category,
         position=data.position,

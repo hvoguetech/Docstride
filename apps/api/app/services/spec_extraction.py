@@ -28,6 +28,7 @@ from ..models.document import (
     AcceptanceCriterion,
     ACCategory,
     ACStatus,
+    next_ac_ref,
 )
 from ..models.test_case_spec import TestCaseSpec, TEST_CASE_SPEC_CATEGORIES
 from .llm import call_llm, is_enabled
@@ -204,6 +205,7 @@ def persist_extraction(db, document: Document, parsed: dict) -> dict:
                 continue
             new_ac = AcceptanceCriterion(
                 section_id=section.id,
+                ref=next_ac_ref(db, document.id),
                 description=desc,
                 category=_coerce_ac_category(ac.get("category", "functional")),
                 status=ACStatus.not_met,  # agent never marks met
