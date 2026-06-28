@@ -111,6 +111,21 @@ class Settings(BaseSettings):
     SLACK_OAUTH_SCOPES: str = ("channels:read,channels:history,groups:read,groups:history,"
                                "chat:write,team:read,users:read")
 
+    # GitHub App (tokenless integration). A workspace owner installs OUR (or their own,
+    # per-workspace-configured) GitHub App via GitHub's install portal; we store the
+    # per-workspace installation_id and mint short-lived installation tokens (RS256 JWT
+    # signed with the App private key) to list repos/PRs server-side and verify webhooks.
+    # Any field left blank falls back to these platform-env defaults. The private key is
+    # the full PEM (use \n-escaped or a real multiline value in the env).
+    GITHUB_APP_ID: Optional[str] = None
+    GITHUB_APP_SLUG: Optional[str] = None              # github.com/apps/<slug> — drives the install URL
+    GITHUB_APP_CLIENT_ID: Optional[str] = None
+    GITHUB_APP_CLIENT_SECRET: Optional[str] = None
+    GITHUB_APP_PRIVATE_KEY: Optional[str] = None       # PEM (RSA); \n-escaped allowed
+    GITHUB_APP_WEBHOOK_SECRET: Optional[str] = None    # verifies X-Hub-Signature-256 on /github/webhooks
+    GITHUB_SETUP_REDIRECT_URI: Optional[str] = None    # e.g. https://<api>/api/v1/github/setup/callback
+    GITHUB_API_BASE: str = "https://api.github.com"
+
     # Async task queue (Celery + Redis). Railway provides Redis; tests run eager.
     REDIS_URL: str = "redis://localhost:6379/0"
     CELERY_BROKER_URL: Optional[str] = None      # falls back to REDIS_URL

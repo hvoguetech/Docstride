@@ -1,0 +1,90 @@
+"""GitHub App integration models (tokenless): per-workspace App config + install.
+
+One GitHub App (ours, or a workspace's own when configured): a workspace owner installs
+it via GitHub's portal, picks repos, and GitHub redirects back with an ``installation_id``.
+We store the installation per workspace and mint short-lived installation tokens on demand
+(RS256 JWT signed with the App private key) — no PAT, no long-lived secret in the browser.
+
+Mirrors the Slack pattern: ``WorkspaceGitHubConfig`` ≈ WorkspaceSlackConfig (per-workspace
+app credentials), ``WorkspaceGitHubInstall`` ≈ WorkspaceSlackInstall (the install + id we
+authenticate as). Any config field left blank falls back to the platform env.
+"""
+
+import uuid
+
+from sqlalchemy import Column, String, DateTime, Text, ForeignKey, BigInteger
+from sqlalchemy.dialects.postgresql import UUID, JSONB
+from sqlalchemy.orm import relationship
+from sqlalchemy.sql import func
+
+from ..core.database import Base
+
+
+class WorkspaceGitHubConfig(Base):
+    """Per-workspace GitHub App credentials (configurable in Settings; encrypted).
+
+    Each workspace can run its own GitHub App — its app id + private key sign the
+    installation-token JWT, its client id/secret back the install URL, and its webhook
+    secret verifies inbound events. Any field left blank falls back to the platform env
+    (GITHUB_APP_ID / _PRIVATE_KEY / _CLIENT_ID / _CLIENT_SECRET / _WEBHOOK_SECRET / _SLUG).
+    """
+
+    __tablename__ = "workspace_github_config"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    workspace_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False, unique=True, index=True,
+    )
+    app_id = Column(String(32), nullable=True)
+    app_slug = Column(String(100), nullable=True)        # github.com/apps/<slug> for the install URL
+    client_id = Column(String(64), nullable=True)
+    client_secret_enc = Column(Text, nullable=True)      # Fernet-encrypted
+    private_key_enc = Column(Text, nullable=True)        # Fernet-encrypted PEM
+    webhook_secret_enc = Column(Text, nullable=True)     # Fernet-encrypted
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(),
+                        onupdate=func.now(), nullable=False)
+
+    workspace = relationship("Workspace", backref="github_config")
+
+    def __repr__(self) -> str:
+        return f"<WorkspaceGitHubConfig(workspace={self.workspace_id}, app_id={self.app_id})>"
+
+
+class WorkspaceGitHubInstall(Base):
+    """A GitHub App installation bound to a workspace.
+
+    The owner authorizes the App into their org/user account; GitHub gives us an
+    ``installation_id`` (the thing we mint tokens for). One install per workspace AND
+    per GitHub installation. Inbound webhooks route to the workspace by ``installation_id``.
+    """
+
+    __tablename__ = "workspace_github_installs"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    workspace_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False, unique=True, index=True,
+    )
+    installation_id = Column(BigInteger, nullable=False, unique=True, index=True)
+    account_login = Column(String(255), nullable=True)   # org/user the app is installed on
+    account_type = Column(String(32), nullable=True)     # "Organization" | "User"
+    account_id = Column(BigInteger, nullable=True)
+    target_type = Column(String(32), nullable=True)
+    repository_selection = Column(String(16), nullable=True)  # "all" | "selected"
+    installed_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
+    raw = Column(JSONB, nullable=True)                   # installation payload (no secrets)
+
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(),
+                        onupdate=func.now(), nullable=False)
+
+    workspace = relationship("Workspace", backref="github_install")
+    installed_by = relationship("User")
+
+    def __repr__(self) -> str:
+        return (f"<WorkspaceGitHubInstall(workspace={self.workspace_id}, "
+                f"installation_id={self.installation_id}, account={self.account_login})>")

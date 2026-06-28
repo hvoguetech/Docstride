@@ -1894,8 +1894,10 @@ function BeadsWorkTree({ owner, repo, issueNumber }: { owner: string; repo: stri
 
 // GitHub section for issue sidebar
 function GitHubSection({ owner, repo, issueNumber, issueId }: { owner: string; repo: string; issueNumber: number; issueId: string | null }) {
-  const [ghRepos, setGhRepos] = useState<any[]>([]);
-  const [selectedRepo, setSelectedRepo] = useState<string>('');
+  // The GitHub repo this internal repo is linked to ("ghOwner/ghRepo"), resolved by the
+  // backend from the workspace's GitHub App install — no browser token.
+  const [ghFullName, setGhFullName] = useState<string>('');
+  const [linked, setLinked] = useState(false);
   const [prs, setPrs] = useState<any[]>([]);
   const [branches, setBranches] = useState<any[]>([]);
   // Linked PRs are persisted server-side; normalized to { id, number, title, state, html_url }.
@@ -1905,19 +1907,26 @@ function GitHubSection({ owner, repo, issueNumber, issueId }: { owner: string; r
   const [loadingBranches, setLoadingBranches] = useState(false);
   const [showPRPicker, setShowPRPicker] = useState(false);
   const [showBranchPicker, setShowBranchPicker] = useState(false);
-  const [connected, setConnected] = useState(false);
+  const [connected, setConnected] = useState(false);   // App installed for this repo's workspace
   const [linkingPRNumber, setLinkingPRNumber] = useState<number | null>(null);
   const [unlinkingPRId, setUnlinkingPRId] = useState<string | null>(null);
   const [prError, setPrError] = useState<string | null>(null);
 
+  // Resolve install + link state from the backend (tokenless GitHub App).
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const token = localStorage.getItem('githubToken');
-    setConnected(!!token);
-    const saved = JSON.parse(localStorage.getItem('githubRepos') || '[]');
-    setGhRepos(saved);
-    if (saved.length > 0) setSelectedRepo(saved[0].full_name);
-  }, []);
+    let cancelled = false;
+    import('@/lib/github').then(({ getRepoGitHubStatus }) =>
+      getRepoGitHubStatus(owner, repo)
+        .then((s) => {
+          if (cancelled) return;
+          setConnected(s.connected);
+          setLinked(s.linked);
+          if (s.github_owner && s.github_repo) setGhFullName(`${s.github_owner}/${s.github_repo}`);
+        })
+        .catch(() => { if (!cancelled) { setConnected(false); setLinked(false); } })
+    );
+    return () => { cancelled = true; };
+  }, [owner, repo]);
 
   // Normalize a LinkedPRResponse into the shape the render uses.
   const normalizePR = (p: any) => ({
@@ -1952,17 +1961,16 @@ function GitHubSection({ owner, repo, issueNumber, issueId }: { owner: string; r
     setPrError(null);
     setLinkingPRNumber(pr.number);
     try {
-      const [ghOwner, ghRepo] = selectedRepo.split('/');
       const created = await apiFetch<any>(`/repos/${owner}/${repo}/issues/${issueNumber}/prs`, {
         method: 'POST',
         body: JSON.stringify({
           issue_id: issueId,
           github_pr_number: pr.number,
-          github_pr_url: pr.html_url || `https://github.com/${ghOwner}/${ghRepo}/pull/${pr.number}`,
+          github_pr_url: pr.html_url || (ghFullName ? `https://github.com/${ghFullName}/pull/${pr.number}` : ''),
           title: pr.title,
           state: pr.state === 'closed' || pr.state === 'merged' ? pr.state : 'open',
-          author: pr.user?.login ?? null,
-          branch: pr.head?.ref ?? null,
+          author: pr.author ?? null,
+          branch: pr.branch ?? null,
         }),
       });
       const normalized = normalizePR(created);
@@ -1990,37 +1998,48 @@ function GitHubSection({ owner, repo, issueNumber, issueId }: { owner: string; r
   };
 
   const fetchPRs = async () => {
-    if (!selectedRepo) return;
+    if (!linked) return;
     setShowPRPicker(true);
     setLoadingPRs(true);
     try {
       const { listPRs } = await import('@/lib/github');
-      const [ghOwner, ghRepo] = selectedRepo.split('/');
-      const data = await listPRs(ghOwner, ghRepo, 'open');
+      const data = await listPRs(owner, repo, 'open');
       setPrs(data);
     } catch { setPrs([]); }
     finally { setLoadingPRs(false); }
   };
 
   const fetchBranches = async () => {
-    if (!selectedRepo) return;
+    if (!linked) return;
     setShowBranchPicker(true);
     setLoadingBranches(true);
     try {
       const { listBranches } = await import('@/lib/github');
-      const [ghOwner, ghRepo] = selectedRepo.split('/');
-      const data = await listBranches(ghOwner, ghRepo);
+      const data = await listBranches(owner, repo);
       setBranches(data);
     } catch { setBranches([]); }
     finally { setLoadingBranches(false); }
   };
 
-  if (!connected || ghRepos.length === 0) {
+  // App not installed for this repo's workspace → point the owner at Settings to install it.
+  if (!connected) {
     return (
       <div className="py-4 border-b">
         <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">GitHub</h3>
         <p className="text-xs text-muted-foreground">
-          <Link href="/settings" className="text-primary hover:underline">Connect GitHub</Link> to link PRs and branches.
+          <Link href="/settings" className="text-primary hover:underline">Install the GitHub App</Link> to link PRs and branches.
+        </p>
+      </div>
+    );
+  }
+
+  // App installed, but this repo isn't linked to a GitHub repo yet.
+  if (!linked) {
+    return (
+      <div className="py-4 border-b">
+        <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">GitHub</h3>
+        <p className="text-xs text-muted-foreground">
+          Link this repo to a GitHub repository in <Link href="/settings" className="text-primary hover:underline">Settings</Link> to attach PRs and branches.
         </p>
       </div>
     );
@@ -2030,20 +2049,8 @@ function GitHubSection({ owner, repo, issueNumber, issueId }: { owner: string; r
     <div className="py-4 border-b space-y-3">
       <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">GitHub</h3>
 
-      {/* Repo selector */}
-      {ghRepos.length > 1 && (
-        <select
-          className="w-full text-xs border rounded px-2 py-1 bg-background"
-          value={selectedRepo}
-          onChange={(e) => setSelectedRepo(e.target.value)}
-        >
-          {ghRepos.map((r: any) => (
-            <option key={r.full_name} value={r.full_name}>{r.full_name}</option>
-          ))}
-        </select>
-      )}
-      {ghRepos.length === 1 && (
-        <p className="text-xs text-muted-foreground">{ghRepos[0].full_name}</p>
+      {ghFullName && (
+        <p className="text-xs text-muted-foreground">{ghFullName}</p>
       )}
 
       {/* Linked PRs */}
@@ -2111,7 +2118,7 @@ function GitHubSection({ owner, repo, issueNumber, issueId }: { owner: string; r
         </div>
         {linkedBranch ? (
           <a
-            href={`https://github.com/${selectedRepo}/tree/${linkedBranch}`}
+            href={`https://github.com/${ghFullName}/tree/${linkedBranch}`}
             target="_blank"
             rel="noopener noreferrer"
             className="flex items-center gap-1.5 text-xs hover:text-primary"
@@ -2131,7 +2138,7 @@ function GitHubSection({ owner, repo, issueNumber, issueId }: { owner: string; r
           <DialogContent className="max-w-lg">
             <DialogHeader>
               <DialogTitle className="text-base">Link Pull Request</DialogTitle>
-              <DialogDescription>Select a PR from {selectedRepo}</DialogDescription>
+              <DialogDescription>Select a PR from {ghFullName}</DialogDescription>
             </DialogHeader>
             {prError && (
               <p className="text-xs text-red-600 px-1">{prError}</p>
@@ -2175,7 +2182,7 @@ function GitHubSection({ owner, repo, issueNumber, issueId }: { owner: string; r
           <DialogContent className="max-w-md">
             <DialogHeader>
               <DialogTitle className="text-base">Link Branch</DialogTitle>
-              <DialogDescription>Select a branch from {selectedRepo}</DialogDescription>
+              <DialogDescription>Select a branch from {ghFullName}</DialogDescription>
             </DialogHeader>
             <div className="overflow-y-auto space-y-1" style={{ maxHeight: '40vh' }}>
               {loadingBranches && (

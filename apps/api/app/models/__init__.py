@@ -24,6 +24,7 @@ from .reference import (
 from .automation import AutomationRule, AutomationExecution
 from .linked_pr import LinkedPullRequest
 from .linked_commit import LinkedCommit
+from .github_integration import WorkspaceGitHubConfig, WorkspaceGitHubInstall
 from .gate import TransitionGate
 from .agent_trace import AgentRun, AgentTraceEvent, RunBead, AgentEventAnnotation, RUN_STATUSES, EVENT_TYPES
 from .ci import (
@@ -117,6 +118,8 @@ __all__ = [
     "AutomationExecution",
     "LinkedPullRequest",
     "LinkedCommit",
+    "WorkspaceGitHubConfig",
+    "WorkspaceGitHubInstall",
     "TransitionGate",
     "AgentRun",
     "AgentTraceEvent",

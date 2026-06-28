@@ -86,13 +86,8 @@ export default function SettingsPage() {
   const [githubOwner, setGithubOwner] = useState('');
   const [githubRepo, setGithubRepo] = useState('');
 
-  // GitHub connection state
-  const [githubToken, setGithubToken] = useState('');
+  // GitHub App connection state (tokenless; details live in githubApp/ghCreds below)
   const [githubConnected, setGithubConnected] = useState(false);
-  const [githubUsername, setGithubUsername] = useState('');
-  const [showConnectDialog, setShowConnectDialog] = useState(false);
-  const [connecting, setConnecting] = useState(false);
-  const [connectError, setConnectError] = useState('');
 
   // Import repos state
   const [showImportDialog, setShowImportDialog] = useState(false);
@@ -214,6 +209,49 @@ export default function SettingsPage() {
     } catch { /* ignore */ }
   };
 
+  // GitHub App install (tokenless) — owner only. The workspace installs OUR (or its own
+  // configured) GitHub App; the backend mints installation tokens server-side.
+  interface GitHubAppCfg { configured: boolean; connected: boolean; account_login?: string | null; account_type?: string | null; install_url?: string | null }
+  interface GitHubCredsStatus { app_id?: string | null; app_slug?: string | null; client_id?: string | null; has_client_secret: boolean; has_private_key: boolean; has_webhook_secret: boolean; using_workspace_config: boolean }
+  const [githubApp, setGithubApp] = useState<GitHubAppCfg | null>(null);
+  const [ghCreds, setGhCreds] = useState<GitHubCredsStatus | null>(null);
+  const [showGhCreds, setShowGhCreds] = useState(false);
+  const [ghForm, setGhForm] = useState({ app_id: '', app_slug: '', client_id: '', client_secret: '', private_key: '', webhook_secret: '' });
+  const [ghSaving, setGhSaving] = useState(false);
+
+  const loadGithubApp = () => {
+    if (!workspace?.slug) return;
+    apiFetch<GitHubAppCfg>(`/workspaces/${workspace.slug}/github`)
+      .then((g) => { setGithubApp(g); setGithubConnected(!!g.connected); })
+      .catch(() => setGithubApp(null));
+    apiFetch<GitHubCredsStatus>(`/workspaces/${workspace.slug}/github/credentials`)
+      .then(setGhCreds).catch(() => setGhCreds(null));
+  };
+  useEffect(loadGithubApp, [workspace?.slug]);
+
+  const saveGhCreds = async () => {
+    if (!workspace) return;
+    setGhSaving(true);
+    try {
+      // Send only non-empty fields; empty string would clear a saved value.
+      const body: any = {};
+      for (const [k, v] of Object.entries(ghForm)) if (v.trim()) body[k] = v.trim();
+      await apiFetch(`/workspaces/${workspace.slug}/github/credentials`, { method: 'PUT', body: JSON.stringify(body) });
+      setGhForm({ app_id: '', app_slug: '', client_id: '', client_secret: '', private_key: '', webhook_secret: '' });
+      setShowGhCreds(false);
+      loadGithubApp();
+    } catch { /* surfaced via reload */ }
+    finally { setGhSaving(false); }
+  };
+
+  const disconnectGithubApp = async () => {
+    if (!workspace) return;
+    try {
+      await apiFetch(`/workspaces/${workspace.slug}/github`, { method: 'DELETE' });
+      loadGithubApp();
+    } catch { /* ignore */ }
+  };
+
   const storageBody = () => {
     const b: any = {
       endpoint_url: storage!.endpoint_url, region: storage!.region, bucket: storage!.bucket,
@@ -242,25 +280,6 @@ export default function SettingsPage() {
     } catch (e: any) { setStorageMsg({ ok: false, text: e.message || 'Test failed' }); }
     finally { setStorageBusy(false); }
   };
-
-  // Load saved GitHub token and imported repos
-  useEffect(() => {
-    const saved = localStorage.getItem('githubToken');
-    const savedUser = localStorage.getItem('githubUsername');
-    if (saved && savedUser) {
-      setGithubToken(saved);
-      setGithubUsername(savedUser);
-      setGithubConnected(true);
-    }
-    let savedRepos: any[] = [];
-    try {
-      const parsed = JSON.parse(localStorage.getItem('githubRepos') || '[]');
-      if (Array.isArray(parsed)) savedRepos = parsed;
-    } catch {
-      /* corrupted value — treat as empty */
-    }
-    setImportedRepos(new Set(savedRepos.map((r: any) => r.full_name)));
-  }, []);
 
   // Fetch the current user's workspace from our API
   useEffect(() => {
@@ -312,54 +331,25 @@ export default function SettingsPage() {
       .catch(() => {});
   }, [workspace?.slug]);
 
-  // Connect to GitHub
-  const handleConnect = async () => {
-    if (!githubToken.trim()) return;
-    setConnecting(true);
-    setConnectError('');
-    try {
-      const res = await fetch('https://api.github.com/user', {
-        headers: { Authorization: `Bearer ${githubToken.trim()}` },
-      });
-      if (!res.ok) {
-        setConnectError('Invalid token. Make sure it has repo access.');
-        return;
-      }
-      const user = await res.json();
-      setGithubUsername(user.login);
-      setGithubConnected(true);
-      localStorage.setItem('githubToken', githubToken.trim());
-      localStorage.setItem('githubUsername', user.login);
-      setShowConnectDialog(false);
-    } catch {
-      setConnectError('Failed to connect. Check your token and try again.');
-    } finally {
-      setConnecting(false);
-    }
+  // Install the GitHub App (tokenless): send the owner to GitHub's install portal.
+  const installGithubApp = () => {
+    if (githubApp?.install_url) window.location.href = githubApp.install_url;
   };
 
-  const handleDisconnect = () => {
-    setGithubConnected(false);
-    setGithubToken('');
-    setGithubUsername('');
-    localStorage.removeItem('githubToken');
-    localStorage.removeItem('githubUsername');
-  };
-
-  // Fetch GitHub repos
+  // Fetch the repos the installation can see (server-side, tokenless).
   const fetchGithubRepos = async () => {
+    if (!workspace) return;
     setShowImportDialog(true);
     setLoadingGithubRepos(true);
     setRepoSearch('');
     try {
-      const token = localStorage.getItem('githubToken');
-      const res = await fetch('https://api.github.com/user/repos?per_page=100&sort=updated', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setGithubRepos(data);
-      }
+      const data = await apiFetch<any[]>(`/workspaces/${workspace.slug}/github/repos`);
+      // Map the backend GitHubRepo shape onto the dialog's expected fields.
+      setGithubRepos((data || []).map((r) => ({
+        id: r.id, full_name: r.full_name, name: r.name, description: r.description ?? null,
+        private: r.private, html_url: r.html_url, default_branch: r.default_branch || 'main',
+        language: r.language ?? null, stargazers_count: 0, updated_at: '',
+      })));
     } catch {
       setGithubRepos([]);
     } finally {
@@ -367,26 +357,25 @@ export default function SettingsPage() {
     }
   };
 
-  // Save a GitHub repo reference locally (no project creation)
-  const handleImportRepo = (ghRepo: GitHubRepo) => {
+  // "Import" a GitHub repo == link it to a backend repository of the same name (if one
+  // exists), persisting github_owner/github_repo so issues can attach PRs/branches.
+  const handleImportRepo = async (ghRepo: GitHubRepo) => {
     setImportingRepoId(ghRepo.id);
     try {
-      // Save to localStorage as a lightweight reference
-      const saved = JSON.parse(localStorage.getItem('githubRepos') || '[]');
-      if (!saved.some((r: any) => r.full_name === ghRepo.full_name)) {
-        saved.push({
-          id: ghRepo.id,
-          full_name: ghRepo.full_name,
-          name: ghRepo.name,
-          description: ghRepo.description,
-          private: ghRepo.private,
-          html_url: ghRepo.html_url,
-          default_branch: ghRepo.default_branch,
-          language: ghRepo.language,
+      const [ghOwner, ghName] = ghRepo.full_name.split('/');
+      const target = repos.find((r) => r.name === ghName);
+      if (target?.owner?.username) {
+        await apiFetch(`/repos/${target.owner.username}/${target.name}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ github_owner: ghOwner, github_repo: ghName, github_url: ghRepo.html_url }),
         });
-        localStorage.setItem('githubRepos', JSON.stringify(saved));
+        setRepos((prev) => prev.map((r) => r.id === target.id
+          ? { ...r, github_owner: ghOwner, github_repo: ghName, github_url: ghRepo.html_url, github_default_branch: ghRepo.default_branch }
+          : r));
       }
       setImportedRepos((prev) => new Set(prev).add(ghRepo.full_name));
+    } catch {
+      /* leave UI unchanged on failure */
     } finally {
       setImportingRepoId(null);
     }
@@ -695,60 +684,96 @@ export default function SettingsPage() {
         </Card>
       )}
 
-      {/* GitHub Account Connection */}
+      {/* GitHub App (tokenless install) */}
       <Card>
         <CardHeader>
           <div className="flex items-center justify-between">
             <div>
-              <CardTitle className="flex items-center gap-2"><Github className="h-5 w-5" /> GitHub Account</CardTitle>
-              <CardDescription>Connect your GitHub account to import repositories and track pull requests.</CardDescription>
+              <CardTitle className="flex items-center gap-2"><Github className="h-5 w-5" /> GitHub App</CardTitle>
+              <CardDescription>Install the GitHub App on your org to list repositories and track pull requests — no personal access token.</CardDescription>
             </div>
-            {githubConnected ? (
+            {githubApp?.connected ? (
               <Badge className="bg-green-100 text-green-700 border-green-200">
-                <CheckCircle className="h-3 w-3 mr-1" /> Connected
+                <CheckCircle className="h-3 w-3 mr-1" /> Installed
               </Badge>
             ) : (
-              <Badge variant="secondary">Not connected</Badge>
+              <Badge variant="secondary">Not installed</Badge>
             )}
           </div>
         </CardHeader>
-        <CardContent>
-          {githubConnected ? (
-            <div className="space-y-4">
-              <div className="flex items-center justify-between p-4 border rounded-lg bg-muted/30">
-                <div className="flex items-center gap-3">
-                  <div className="h-10 w-10 rounded-full bg-gray-800 flex items-center justify-center">
-                    <Github className="h-5 w-5 text-white" />
-                  </div>
-                  <div>
-                    <p className="font-medium">{githubUsername}</p>
-                    <p className="text-xs text-muted-foreground">github.com/{githubUsername}</p>
-                  </div>
+        <CardContent className="space-y-4">
+          {githubApp?.connected ? (
+            <div className="flex items-center justify-between p-4 border rounded-lg bg-muted/30">
+              <div className="flex items-center gap-3">
+                <div className="h-10 w-10 rounded-full bg-gray-800 flex items-center justify-center">
+                  <Github className="h-5 w-5 text-white" />
                 </div>
-                <div className="flex items-center gap-2">
-                  <Button variant="outline" size="sm" onClick={fetchGithubRepos}>
-                    <Download className="h-4 w-4 mr-1" />
-                    Import Repos
-                  </Button>
-                  <Button variant="ghost" size="sm" className="text-red-500 hover:text-red-600" onClick={handleDisconnect}>
-                    Disconnect
-                  </Button>
+                <div>
+                  <p className="font-medium">{githubApp.account_login || 'Installed'}</p>
+                  <p className="text-xs text-muted-foreground">{githubApp.account_type || 'GitHub App installed'}</p>
                 </div>
               </div>
-
-              <p className="text-xs text-muted-foreground">
-                Your GitHub personal access token is stored locally in your browser. It's used to list your repositories and is never sent to our servers.
+              <div className="flex items-center gap-2">
+                <Button variant="outline" size="sm" onClick={fetchGithubRepos}>
+                  <Download className="h-4 w-4 mr-1" />
+                  Link Repos
+                </Button>
+                {githubApp.install_url && (
+                  <Button variant="outline" size="sm" onClick={installGithubApp}>Reconfigure</Button>
+                )}
+                <Button variant="ghost" size="sm" className="text-red-500 hover:text-red-600" onClick={disconnectGithubApp}>
+                  Disconnect
+                </Button>
+              </div>
+            </div>
+          ) : githubApp?.configured ? (
+            <div className="space-y-3">
+              <p className="text-sm text-muted-foreground">
+                The GitHub App is configured. Install it on the org/account whose repositories you want to link to issues.
               </p>
+              <Button onClick={installGithubApp} disabled={!githubApp.install_url}>
+                <Github className="h-4 w-4 mr-2" />
+                Install GitHub App
+              </Button>
             </div>
           ) : (
             <div className="space-y-3">
               <p className="text-sm text-muted-foreground">
-                Connect your GitHub account to import repositories as projects. You'll need a Personal Access Token with <code className="bg-muted px-1 py-0.5 rounded text-xs">repo</code> scope.
+                No GitHub App credentials yet. Add this workspace's GitHub App details (App ID, slug, and private key) to enable the tokenless install.
               </p>
-              <Button onClick={() => setShowConnectDialog(true)}>
-                <Github className="h-4 w-4 mr-2" />
-                Connect GitHub Account
+              <Button variant="outline" onClick={() => setShowGhCreds((v) => !v)}>
+                {showGhCreds ? 'Hide credentials' : 'Add App credentials'}
               </Button>
+            </div>
+          )}
+
+          {/* Per-workspace App credentials form (owner-only; secrets write-only) */}
+          {(showGhCreds || (githubApp && !githubApp.configured)) && (
+            <div className="space-y-2 border rounded-lg p-4 bg-muted/20">
+              <p className="text-xs text-muted-foreground">
+                {ghCreds?.using_workspace_config ? 'Using this workspace’s own GitHub App.' : 'Falling back to the platform GitHub App (if configured on the server).'}
+                {' '}Leave a field blank to keep its current value.
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                <input className="text-sm border rounded px-2 py-1 bg-background" placeholder={ghCreds?.app_id ? `App ID (set)` : 'App ID'}
+                  value={ghForm.app_id} onChange={(e) => setGhForm({ ...ghForm, app_id: e.target.value })} />
+                <input className="text-sm border rounded px-2 py-1 bg-background" placeholder={ghCreds?.app_slug ? `App slug (${ghCreds.app_slug})` : 'App slug (github.com/apps/<slug>)'}
+                  value={ghForm.app_slug} onChange={(e) => setGhForm({ ...ghForm, app_slug: e.target.value })} />
+                <input className="text-sm border rounded px-2 py-1 bg-background" placeholder={ghCreds?.client_id ? `Client ID (set)` : 'Client ID'}
+                  value={ghForm.client_id} onChange={(e) => setGhForm({ ...ghForm, client_id: e.target.value })} />
+                <input className="text-sm border rounded px-2 py-1 bg-background" type="password" placeholder={ghCreds?.has_client_secret ? 'Client secret (set)' : 'Client secret'}
+                  value={ghForm.client_secret} onChange={(e) => setGhForm({ ...ghForm, client_secret: e.target.value })} />
+                <input className="text-sm border rounded px-2 py-1 bg-background" type="password" placeholder={ghCreds?.has_webhook_secret ? 'Webhook secret (set)' : 'Webhook secret'}
+                  value={ghForm.webhook_secret} onChange={(e) => setGhForm({ ...ghForm, webhook_secret: e.target.value })} />
+              </div>
+              <textarea className="w-full text-sm border rounded px-2 py-1 bg-background font-mono" rows={3}
+                placeholder={ghCreds?.has_private_key ? 'Private key PEM (set — paste to replace)' : 'Private key PEM (-----BEGIN RSA PRIVATE KEY-----)'}
+                value={ghForm.private_key} onChange={(e) => setGhForm({ ...ghForm, private_key: e.target.value })} />
+              <div className="flex justify-end">
+                <Button size="sm" onClick={saveGhCreds} disabled={ghSaving}>
+                  {ghSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Save credentials'}
+                </Button>
+              </div>
             </div>
           )}
         </CardContent>
@@ -947,49 +972,6 @@ export default function SettingsPage() {
           </div>
         </CardContent>
       </Card>
-
-      {/* Connect GitHub Dialog */}
-      <Dialog open={showConnectDialog} onOpenChange={setShowConnectDialog}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2"><Github className="h-5 w-5" /> Connect GitHub</DialogTitle>
-            <DialogDescription>
-              Enter a GitHub Personal Access Token to connect your account.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4 py-2">
-            <div className="space-y-1">
-              <label className="text-sm font-medium">Personal Access Token</label>
-              <Input
-                type="password"
-                placeholder="ghp_xxxxxxxxxxxxxxxxxxxx"
-                value={githubToken}
-                onChange={(e) => setGithubToken(e.target.value)}
-              />
-              <p className="text-xs text-muted-foreground">
-                Create a token at{' '}
-                <a href="https://github.com/settings/tokens/new" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
-                  github.com/settings/tokens
-                </a>
-                {' '}with <code className="bg-muted px-1 py-0.5 rounded">repo</code> scope.
-              </p>
-            </div>
-            {connectError && (
-              <div className="flex items-center gap-2 text-sm text-red-600 bg-red-50 p-2 rounded">
-                <AlertCircle className="h-4 w-4 flex-shrink-0" />
-                {connectError}
-              </div>
-            )}
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setShowConnectDialog(false)}>Cancel</Button>
-            <Button onClick={handleConnect} disabled={!githubToken.trim() || connecting}>
-              {connecting ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Github className="h-4 w-4 mr-2" />}
-              Connect
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
 
       {/* Import GitHub Repos Dialog */}
       <Dialog open={showImportDialog} onOpenChange={setShowImportDialog}>

@@ -1,90 +1,61 @@
 /**
- * GitHub integration utilities.
- * Reads saved token and repo references from localStorage.
- * Calls GitHub API directly from the browser.
+ * GitHub integration utilities (tokenless GitHub App).
+ *
+ * All GitHub access now goes through OUR backend, which holds a per-workspace GitHub
+ * App installation and mints short-lived installation tokens server-side. The browser
+ * never sees a token. These helpers call the repo-scoped read endpoints
+ * (/repos/{owner}/{repo}/github/...) using the internal owner/repo from the URL — the
+ * backend resolves the linked GitHub repo and the workspace's installation.
  */
 
-export interface GitHubRepoRef {
-  id: number;
-  full_name: string;
-  name: string;
-  description: string | null;
-  private: boolean;
-  html_url: string;
-  default_branch: string;
-  language: string | null;
-}
+import { apiFetch } from '@/lib/use-api';
 
 export interface GitHubPR {
   number: number;
   title: string;
-  state: string;  // open, closed
-  html_url: string;
-  user: { login: string; avatar_url: string };
-  head: { ref: string };  // branch name
-  base: { ref: string };
-  created_at: string;
-  merged_at: string | null;
+  state: string;            // open | closed | merged
+  html_url: string | null;
+  author: string | null;
+  branch: string | null;    // head ref
+  base: string | null;
   draft: boolean;
+  merged_at: string | null;
+  created_at: string | null;
 }
 
 export interface GitHubBranch {
   name: string;
-  commit: { sha: string };
+  sha: string | null;
   protected: boolean;
 }
 
-function getToken(): string | null {
-  if (typeof window === 'undefined') return null;
-  return localStorage.getItem('githubToken');
+export interface GitHubRepoLinkStatus {
+  connected: boolean;       // the repo's workspace has the App installed
+  linked: boolean;          // this repo has a github_owner/repo link
+  github_owner: string | null;
+  github_repo: string | null;
+  github_default_branch: string | null;
 }
 
-export function isGitHubConnected(): boolean {
-  return !!getToken();
+/** Repo-scoped GitHub status: is the App installed for this repo's workspace + is it linked. */
+export async function getRepoGitHubStatus(owner: string, repo: string): Promise<GitHubRepoLinkStatus> {
+  return apiFetch<GitHubRepoLinkStatus>(`/repos/${owner}/${repo}/github/status`);
 }
 
-export function getGitHubUsername(): string | null {
-  if (typeof window === 'undefined') return null;
-  return localStorage.getItem('githubUsername');
+/** List PRs for the GitHub repo this repository is linked to (server-side, tokenless). */
+export async function listPRs(owner: string, repo: string,
+                              state: 'open' | 'closed' | 'all' = 'open'): Promise<GitHubPR[]> {
+  return apiFetch<GitHubPR[]>(`/repos/${owner}/${repo}/github/pulls?state=${state}`);
 }
 
-export function getSavedRepos(): GitHubRepoRef[] {
-  if (typeof window === 'undefined') return [];
-  return JSON.parse(localStorage.getItem('githubRepos') || '[]');
-}
-
-async function ghFetch<T>(path: string): Promise<T> {
-  const token = getToken();
-  if (!token) throw new Error('GitHub not connected');
-
-  const res = await fetch(`https://api.github.com${path}`, {
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: 'application/vnd.github.v3+json',
-    },
-  });
-
-  if (!res.ok) {
-    throw new Error(`GitHub API error: ${res.status}`);
-  }
-
-  return res.json();
-}
-
-/** List PRs for a repo */
-export async function listPRs(owner: string, repo: string, state: 'open' | 'closed' | 'all' = 'open'): Promise<GitHubPR[]> {
-  return ghFetch<GitHubPR[]>(`/repos/${owner}/${repo}/pulls?state=${state}&per_page=30&sort=updated`);
-}
-
-/** List branches for a repo */
+/** List branches for the linked GitHub repo (server-side, tokenless). */
 export async function listBranches(owner: string, repo: string): Promise<GitHubBranch[]> {
-  return ghFetch<GitHubBranch[]>(`/repos/${owner}/${repo}/branches?per_page=50`);
+  return apiFetch<GitHubBranch[]>(`/repos/${owner}/${repo}/github/branches`);
 }
 
-/** Search PRs by title */
-export async function searchPRs(owner: string, repo: string, query: string): Promise<GitHubPR[]> {
-  const prs = await listPRs(owner, repo, 'all');
+/** Client-side title/number filter over a fetched PR list. */
+export function filterPRs(prs: GitHubPR[], query: string): GitHubPR[] {
   if (!query) return prs;
   const q = query.toLowerCase();
-  return prs.filter(pr => pr.title.toLowerCase().includes(q) || String(pr.number).includes(q));
+  return prs.filter((pr) => pr.title.toLowerCase().includes(q) || String(pr.number).includes(q));
 }

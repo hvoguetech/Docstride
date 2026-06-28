@@ -1,0 +1,156 @@
+"""GitHub App API client — JWT minting, installation tokens, repo/PR reads, webhook verify.
+
+Thin httpx wrapper around the GitHub REST endpoints the App flow needs. All network/HTTP
+details are isolated here so the routes stay declarative and tests can monkeypatch.
+
+Auth model (no PAT):
+  App private key  --RS256 JWT-->  app-level auth (list installations, read an installation)
+  app JWT + installation_id  -->  POST /app/installations/{id}/access_tokens  -->  installation token (1h)
+  installation token  -->  read repos / PRs / branches the install was granted
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import logging
+import time
+from typing import Optional
+from urllib.parse import urlencode
+
+import httpx
+from jose import jwt
+
+from ...core.config import settings
+
+logger = logging.getLogger(__name__)
+
+GITHUB_API_BASE = settings.GITHUB_API_BASE.rstrip("/")
+_ACCEPT = "application/vnd.github+json"
+
+
+def install_url(*, app_slug: str, state: str) -> str:
+    """The "Install GitHub App" URL the workspace owner is sent to. GitHub redirects
+    back to the App's configured callback with ?installation_id=&setup_action=&state=."""
+    q = urlencode({"state": state})
+    return f"https://github.com/apps/{app_slug}/installations/new?{q}"
+
+
+def app_jwt(*, app_id: str, private_key: str) -> str:
+    """A short-lived (10 min) app-level JWT, RS256-signed with the App private key.
+    `iat` is backdated 60s to tolerate clock skew (GitHub rejects future iat)."""
+    now = int(time.time())
+    claims = {"iat": now - 60, "exp": now + 540, "iss": str(app_id)}
+    return jwt.encode(claims, private_key, algorithm="RS256")
+
+
+def _app_headers(*, app_id: str, private_key: str) -> dict:
+    return {"Authorization": f"Bearer {app_jwt(app_id=app_id, private_key=private_key)}",
+            "Accept": _ACCEPT, "X-GitHub-Api-Version": "2022-11-28"}
+
+
+def get_installation(installation_id: int, *, app_id: str, private_key: str) -> Optional[dict]:
+    """Read an installation (account login/type, repo selection) using the app JWT."""
+    try:
+        resp = httpx.get(f"{GITHUB_API_BASE}/app/installations/{installation_id}",
+                         headers=_app_headers(app_id=app_id, private_key=private_key), timeout=20.0)
+        if resp.status_code != 200:
+            logger.warning("github get_installation %s → %s", installation_id, resp.status_code)
+            return None
+        return resp.json()
+    except (httpx.HTTPError, ValueError):
+        logger.exception("github get_installation failed")
+        return None
+
+
+def create_installation_token(installation_id: int, *, app_id: str, private_key: str
+                              ) -> Optional[dict]:
+    """Mint a ~1h installation access token. Returns {token, expires_at, ...} or None."""
+    try:
+        resp = httpx.post(
+            f"{GITHUB_API_BASE}/app/installations/{installation_id}/access_tokens",
+            headers=_app_headers(app_id=app_id, private_key=private_key), timeout=20.0,
+        )
+        if resp.status_code not in (200, 201):
+            logger.warning("github create_installation_token %s → %s: %s",
+                           installation_id, resp.status_code, resp.text[:200])
+            return None
+        return resp.json()
+    except (httpx.HTTPError, ValueError):
+        logger.exception("github create_installation_token failed")
+        return None
+
+
+def _token_headers(token: str) -> dict:
+    return {"Authorization": f"Bearer {token}", "Accept": _ACCEPT,
+            "X-GitHub-Api-Version": "2022-11-28"}
+
+
+def list_installation_repositories(token: str, *, limit: int = 500) -> list[dict]:
+    """List repositories the installation was granted (paginated). Returns the raw
+    GitHub repo objects (full_name, name, owner, default_branch, private, html_url, …)."""
+    out: list[dict] = []
+    page = 1
+    try:
+        while len(out) < limit:
+            resp = httpx.get(
+                f"{GITHUB_API_BASE}/installation/repositories",
+                headers=_token_headers(token),
+                params={"per_page": 100, "page": page}, timeout=20.0,
+            )
+            if resp.status_code != 200:
+                logger.warning("github list_installation_repositories → %s", resp.status_code)
+                break
+            data = resp.json()
+            repos = data.get("repositories", [])
+            out.extend(repos)
+            if len(repos) < 100:
+                break
+            page += 1
+    except (httpx.HTTPError, ValueError):
+        logger.exception("github list_installation_repositories failed")
+    return out[:limit]
+
+
+def list_pull_requests(token: str, owner: str, repo: str, *, state: str = "open",
+                       limit: int = 50) -> list[dict]:
+    """List PRs for a repo using the installation token."""
+    try:
+        resp = httpx.get(
+            f"{GITHUB_API_BASE}/repos/{owner}/{repo}/pulls",
+            headers=_token_headers(token),
+            params={"state": state, "per_page": min(limit, 100), "sort": "updated",
+                    "direction": "desc"}, timeout=20.0,
+        )
+        if resp.status_code != 200:
+            logger.warning("github list_pull_requests %s/%s → %s", owner, repo, resp.status_code)
+            return []
+        return resp.json()[:limit]
+    except (httpx.HTTPError, ValueError):
+        logger.exception("github list_pull_requests failed")
+        return []
+
+
+def list_branches(token: str, owner: str, repo: str, *, limit: int = 100) -> list[dict]:
+    """List branches for a repo using the installation token."""
+    try:
+        resp = httpx.get(
+            f"{GITHUB_API_BASE}/repos/{owner}/{repo}/branches",
+            headers=_token_headers(token),
+            params={"per_page": min(limit, 100)}, timeout=20.0,
+        )
+        if resp.status_code != 200:
+            logger.warning("github list_branches %s/%s → %s", owner, repo, resp.status_code)
+            return []
+        return resp.json()[:limit]
+    except (httpx.HTTPError, ValueError):
+        logger.exception("github list_branches failed")
+        return []
+
+
+def verify_webhook_signature(secret: str, body: bytes, signature_header: Optional[str]) -> bool:
+    """Verify GitHub's X-Hub-Signature-256 (HMAC-SHA256 of the raw body) in constant time."""
+    if not secret or not signature_header or not signature_header.startswith("sha256="):
+        return False
+    expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature_header)
