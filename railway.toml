@@ -9,11 +9,14 @@ name = "web"
 rootDir = "apps/web"
 builder = "railpack"
 
-[[services]]
-name = "docs"
-rootDir = "apps/docs"
-builder = "dockerfile"
-dockerfilePath = "Dockerfile"
+# docs service temporarily removed — the Fumadocs app is excluded from the workspace
+# (see pnpm-workspace.yaml) while documentation is deferred. Restore this block and the
+# workspace entry together when docs work resumes.
+# [[services]]
+# name = "docs"
+# rootDir = "apps/docs"
+# builder = "dockerfile"
+# dockerfilePath = "Dockerfile"
 
 [[services]]
 name = "postgres"

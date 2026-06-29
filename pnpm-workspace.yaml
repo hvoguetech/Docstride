@@ -1,3 +1,7 @@
 packages:
   - 'apps/*'
+  # Temporarily excluded: the Fumadocs docs app pulls React 19 + its @types into the
+  # shared store, colliding with the React 18 web app and breaking `next build`.
+  # Files are kept on disk; re-add this entry when documentation work resumes.
+  - '!apps/docs'
   - 'packages/*'
