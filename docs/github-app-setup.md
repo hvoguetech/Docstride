@@ -69,6 +69,35 @@ cd apps/api && alembic upgrade head
 
 ---
 
+## 2b. (Optional) OAuth App — the "Connect with GitHub" alternative
+
+If you also want the simpler, Gmail-style **Connect with GitHub** button (user-scoped,
+no private key), register an **OAuth App** (GitHub → Developer settings → **OAuth Apps**
+→ New OAuth App):
+
+| Field | Value |
+|-------|-------|
+| **Authorization callback URL** | `https://<your-api-host>/api/v1/github/oauth/callback` |
+
+Then set:
+
+```bash
+GITHUB_OAUTH_CLIENT_ID=...
+GITHUB_OAUTH_CLIENT_SECRET=...
+GITHUB_OAUTH_REDIRECT_URI=https://<your-api-host>/api/v1/github/oauth/callback   # optional
+GITHUB_OAUTH_SCOPES=repo,read:user                                              # default
+```
+
+Differences vs the GitHub App:
+- **User-scoped token** — acts as the connecting user and sees *their* repos (`/user/repos`),
+  not an org installation with per-repo selection.
+- **No PR webhook auto-sync** — that stays App-only. OAuth users link PRs/commits manually
+  (or via the MCP tools), which still works.
+- Token resolution **prefers an App installation** when both exist for a workspace.
+
+If both are configured, Settings shows **Install GitHub App** (recommended) *and*
+**Connect with GitHub**.
+
 ## 3. What users do (zero setup)
 
 1. Workspace owner opens **Settings → GitHub App** → clicks **Install GitHub App**.

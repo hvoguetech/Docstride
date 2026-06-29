@@ -15,9 +15,13 @@ import pytest
 from app.core.config import settings
 from app.models.workspace import Workspace
 from app.models.linked_pr import LinkedPullRequest
-from app.models.github_integration import WorkspaceGitHubConfig, WorkspaceGitHubInstall
+from app.models.linked_commit import LinkedCommit
+from app.models.github_integration import (
+    WorkspaceGitHubConfig, WorkspaceGitHubInstall, WorkspaceGitHubOAuth,
+)
 from app.services import github_install
 from app.services.connectors import github_api
+from app.core.crypto import encrypt_secret as _enc
 
 
 def _uniq(p):
@@ -48,6 +52,13 @@ def platform_app(monkeypatch):
     monkeypatch.setattr(settings, "GITHUB_APP_SLUG", "my-app", raising=False)
     monkeypatch.setattr(settings, "GITHUB_APP_PRIVATE_KEY", "-----FAKE KEY-----", raising=False)
     monkeypatch.setattr(settings, "GITHUB_APP_WEBHOOK_SECRET", "whsec", raising=False)
+
+
+@pytest.fixture()
+def platform_oauth(monkeypatch):
+    """Resolve platform-env OAuth App credentials (the "Connect with GitHub" path)."""
+    monkeypatch.setattr(settings, "GITHUB_OAUTH_CLIENT_ID", "Iv1.oauth", raising=False)
+    monkeypatch.setattr(settings, "GITHUB_OAUTH_CLIENT_SECRET", "oauthsecret", raising=False)
 
 
 # ── credentials ──────────────────────────────────────────────────────────────
@@ -208,6 +219,69 @@ def test_webhook_ignores_non_pr_events(client, platform_app):
     assert resp.json()["ok"] is True
 
 
+def _link_repo(db, repo, workspace):
+    repo.workspace_id = workspace.id
+    repo.github_owner, repo.github_repo = "acme", "web"
+    db.add(WorkspaceGitHubInstall(workspace_id=workspace.id, installation_id=777))
+    db.flush()
+
+
+def test_webhook_push_autolinks_commit_by_ref(client, db, repo, make_issue, workspace, platform_app):
+    """A push whose commit message says '#N' auto-links that commit to issue N."""
+    _link_repo(db, repo, workspace)
+    issue = make_issue()
+    payload = {
+        "installation": {"id": 777},
+        "ref": "refs/heads/main",
+        "repository": {"name": "web", "owner": {"login": "acme"}},
+        "commits": [{"id": "abc1234def", "message": f"fix the bug (#{issue.number})",
+                     "url": "https://github.com/acme/web/commit/abc1234def",
+                     "author": {"username": "dev"}, "timestamp": "2099-01-01T00:00:00Z"}],
+    }
+    body = json.dumps(payload).encode()
+    resp = client.post("/api/v1/github/webhooks", content=body,
+                       headers={"X-GitHub-Event": "push", "X-Hub-Signature-256": _sign("whsec", body)})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["linked"] == 1
+    lc = db.query(LinkedCommit).filter_by(issue_id=issue.id, commit_sha="abc1234def").first()
+    assert lc is not None and lc.author == "dev"
+
+
+def test_webhook_push_ignores_unknown_issue_ref(client, db, repo, workspace, platform_app):
+    """A '#N' that doesn't resolve to a repo issue creates no link (no junk)."""
+    _link_repo(db, repo, workspace)
+    payload = {
+        "installation": {"id": 777}, "ref": "refs/heads/main",
+        "repository": {"name": "web", "owner": {"login": "acme"}},
+        "commits": [{"id": "deadbeef", "message": "chore: bump deps (#999999)"}],
+    }
+    body = json.dumps(payload).encode()
+    resp = client.post("/api/v1/github/webhooks", content=body,
+                       headers={"X-GitHub-Event": "push", "X-Hub-Signature-256": _sign("whsec", body)})
+    assert resp.json()["linked"] == 0
+    assert db.query(LinkedCommit).filter_by(commit_sha="deadbeef").first() is None
+
+
+def test_webhook_pull_request_autolinks_by_ref(client, db, repo, make_issue, workspace, platform_app):
+    """A PR whose title references '#N' is auto-linked to issue N when not already linked."""
+    _link_repo(db, repo, workspace)
+    issue = make_issue()
+    payload = {
+        "installation": {"id": 777},
+        "pull_request": {"number": 12, "title": f"Implements #{issue.number}", "state": "open",
+                         "html_url": "https://github.com/acme/web/pull/12",
+                         "head": {"ref": "feat/x"}, "user": {"login": "dev"}, "body": ""},
+        "repository": {"name": "web", "owner": {"login": "acme"}},
+    }
+    body = json.dumps(payload).encode()
+    resp = client.post("/api/v1/github/webhooks", content=body,
+                       headers={"X-GitHub-Event": "pull_request", "X-Hub-Signature-256": _sign("whsec", body)})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["linked"] == 1
+    pr = db.query(LinkedPullRequest).filter_by(issue_id=issue.id, github_pr_number=12).first()
+    assert pr is not None and pr.title == f"Implements #{issue.number}"
+
+
 # ── repo-scoped reads (issue PR/branch picker) ──────────────────────────────
 
 def test_repo_status_reports_connection_and_link(client, db, repo, workspace, platform_app):
@@ -248,3 +322,88 @@ def test_repo_pulls_empty_when_not_linked(client, db, repo, workspace, platform_
     resp = client.get(f"/api/v1/repos/{repo.owner.username}/{repo.name}/github/pulls")
     assert resp.status_code == 200
     assert resp.json() == []
+
+
+# ── OAuth App ("Connect with GitHub") ────────────────────────────────────────
+
+def test_status_offers_oauth_authorize_url(client, workspace, platform_oauth):
+    body = client.get(f"/api/v1/workspaces/{workspace.slug}/github").json()
+    assert body["oauth_configured"] is True
+    assert body["oauth_connected"] is False
+    assert "github.com/login/oauth/authorize" in body["oauth_authorize_url"]
+    assert "state=" in body["oauth_authorize_url"]
+
+
+def test_oauth_callback_stores_token(client, db, workspace, platform_oauth, monkeypatch):
+    monkeypatch.setattr(github_api, "exchange_oauth_code",
+                        lambda *a, **k: {"access_token": "gho_user", "scope": "repo"})
+    monkeypatch.setattr(github_api, "get_authenticated_user",
+                        lambda *a, **k: {"login": "devperson", "id": 99})
+    state = github_install.sign_state(str(workspace.id))
+    resp = client.get(f"/api/v1/github/oauth/callback?code=abc&state={state}", follow_redirects=False)
+    assert resp.status_code in (302, 307)
+    assert f"github_connected={workspace.slug}" in resp.headers["location"]
+
+    row = db.query(WorkspaceGitHubOAuth).filter_by(workspace_id=workspace.id).first()
+    assert row is not None
+    assert row.github_login == "devperson"
+    assert row.access_token_enc and row.access_token_enc != "gho_user"   # encrypted at rest
+
+
+def test_oauth_callback_bad_state(client, workspace, platform_oauth):
+    resp = client.get("/api/v1/github/oauth/callback?code=abc&state=forged", follow_redirects=False)
+    assert resp.status_code in (302, 307)
+    assert "github_error=bad_state" in resp.headers["location"]
+
+
+def test_repos_listing_via_oauth(client, db, workspace, platform_oauth, monkeypatch):
+    """No App install, but an OAuth token → repo listing uses /user/repos."""
+    db.add(WorkspaceGitHubOAuth(workspace_id=workspace.id, github_login="dev",
+                                access_token_enc=_enc("gho_user")))
+    db.flush()
+    called = {"user": False, "install": False}
+    monkeypatch.setattr(github_api, "list_user_repositories",
+                        lambda *a, **k: (called.__setitem__("user", True) or
+                                         [{"id": 3, "full_name": "dev/proj", "name": "proj",
+                                           "owner": {"login": "dev"}, "private": False}]))
+    monkeypatch.setattr(github_api, "list_installation_repositories",
+                        lambda *a, **k: (called.__setitem__("install", True) or []))
+    resp = client.get(f"/api/v1/workspaces/{workspace.slug}/github/repos")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()[0]["full_name"] == "dev/proj"
+    assert called["user"] is True and called["install"] is False
+
+
+def test_app_install_preferred_over_oauth(client, db, workspace, platform_app, platform_oauth, monkeypatch):
+    """When both an App install and OAuth exist, the App installation token wins."""
+    db.add(WorkspaceGitHubInstall(workspace_id=workspace.id, installation_id=777))
+    db.add(WorkspaceGitHubOAuth(workspace_id=workspace.id, access_token_enc=_enc("gho_user")))
+    db.flush()
+    monkeypatch.setattr(github_api, "create_installation_token",
+                        lambda *a, **k: {"token": "ghs_x", "expires_at": "2099-01-01T00:00:00Z"})
+    used = {"install": False, "user": False}
+    monkeypatch.setattr(github_api, "list_installation_repositories",
+                        lambda *a, **k: (used.__setitem__("install", True) or []))
+    monkeypatch.setattr(github_api, "list_user_repositories",
+                        lambda *a, **k: (used.__setitem__("user", True) or []))
+    client.get(f"/api/v1/workspaces/{workspace.slug}/github/repos")
+    assert used["install"] is True and used["user"] is False
+
+
+def test_oauth_disconnect(client, db, workspace, platform_oauth):
+    db.add(WorkspaceGitHubOAuth(workspace_id=workspace.id, access_token_enc=_enc("gho_user")))
+    db.flush()
+    resp = client.delete(f"/api/v1/workspaces/{workspace.slug}/github/oauth")
+    assert resp.status_code == 204
+    assert db.query(WorkspaceGitHubOAuth).filter_by(workspace_id=workspace.id).first() is None
+
+
+def test_repo_status_connected_via_oauth(client, db, repo, workspace, platform_oauth):
+    """Repo-scoped status reports connected when only OAuth (no App) is present."""
+    repo.workspace_id = workspace.id
+    repo.github_owner, repo.github_repo = "dev", "proj"
+    db.add(WorkspaceGitHubOAuth(workspace_id=workspace.id, access_token_enc=_enc("gho_user")))
+    db.flush()
+    body = client.get(f"/api/v1/repos/{repo.owner.username}/{repo.name}/github/status").json()
+    assert body["connected"] is True
+    assert body["linked"] is True

@@ -26,18 +26,21 @@ from ..models.user import User
 from ..models.workspace import Workspace
 from ..models.repository import Repository
 from ..models.linked_pr import LinkedPullRequest
-from ..models.github_integration import WorkspaceGitHubConfig, WorkspaceGitHubInstall
+from ..models.github_integration import (
+    WorkspaceGitHubConfig, WorkspaceGitHubInstall, WorkspaceGitHubOAuth,
+)
 from ..schemas.github import (
     GitHubInstallStatus, GitHubCredentialsUpdate, GitHubCredentialsStatus,
     GitHubRepo, GitHubPR, GitHubBranch, GitHubRepoLinkStatus,
 )
-from ..services import github_install
+from ..services import github_install, issue_ref_linker
 from ..services.connectors import github_api
 
 logger = logging.getLogger(__name__)
 
 github_ws_router = APIRouter()
 github_repo_router = APIRouter()
+github_oauth_router = APIRouter()
 github_setup_router = APIRouter()
 github_webhook_router = APIRouter()
 
@@ -52,31 +55,43 @@ def _ws_owner_or_403(slug: str, db: Session, current_user: User) -> Workspace:
     return ws
 
 
-def _require_token(slug: str, db: Session, current_user: User) -> tuple[Workspace, str]:
-    """Owner-authed + a live installation token, else 400 with a clear reason."""
+def _require_token(slug: str, db: Session, current_user: User) -> tuple[Workspace, str, str]:
+    """Owner-authed + an active token as ``(ws, token, kind)`` — App install token or
+    OAuth user token. 400 with a clear reason when neither is connected."""
     ws = _ws_owner_or_403(slug, db, current_user)
-    if github_install.get_install(db, ws.id) is None:
+    pair = github_install.workspace_token(db, ws.id)
+    if pair is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
-                            detail="GitHub App is not installed for this workspace")
-    token = github_install.installation_token(db, ws.id)
-    if not token:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
-                            detail="Could not mint a GitHub installation token (check App credentials)")
-    return ws, token
+                            detail="GitHub is not connected for this workspace (install the App or connect via OAuth)")
+    token, kind = pair
+    return ws, token, kind
+
+
+def _oauth_redirect_uri(request: Request) -> str:
+    return settings.GITHUB_OAUTH_REDIRECT_URI or str(request.url_for("github_oauth_callback"))
 
 
 @github_ws_router.get("", response_model=GitHubInstallStatus)
-async def github_status(slug: str, db: Session = Depends(get_db),
+async def github_status(slug: str, request: Request, db: Session = Depends(get_db),
                         current_user: User = Depends(get_current_user)):
-    """Install state + an "Install GitHub App" URL (owner only)."""
+    """Connection state (owner only) — App install URL + OAuth authorize URL."""
     ws = _ws_owner_or_403(slug, db, current_user)
     install = github_install.get_install(db, ws.id)
     creds = github_install.workspace_credentials(db, ws.id)
     configured = bool(creds["app_id"] and creds["private_key"] and creds["app_slug"])
     install_url = None
     if configured:
-        state = github_install.sign_state(ws.id)
-        install_url = github_api.install_url(app_slug=creds["app_slug"], state=state)
+        install_url = github_api.install_url(app_slug=creds["app_slug"], state=github_install.sign_state(ws.id))
+
+    oauth = github_install.get_oauth(db, ws.id)
+    oauth_configured = github_install.oauth_configured()
+    oauth_authorize_url = None
+    if oauth_configured:
+        oc = github_install.oauth_credentials()
+        oauth_authorize_url = github_api.oauth_authorize_url(
+            client_id=oc["client_id"], redirect_uri=_oauth_redirect_uri(request),
+            state=github_install.sign_state(ws.id), scopes=oc["scopes"])
+
     return GitHubInstallStatus(
         configured=configured,
         connected=install is not None,
@@ -84,6 +99,10 @@ async def github_status(slug: str, db: Session = Depends(get_db),
         account_type=install.account_type if install else None,
         repository_selection=install.repository_selection if install else None,
         install_url=install_url,
+        oauth_configured=oauth_configured,
+        oauth_connected=oauth is not None,
+        oauth_login=oauth.github_login if oauth else None,
+        oauth_authorize_url=oauth_authorize_url,
     )
 
 
@@ -153,13 +172,27 @@ async def github_uninstall(slug: str, db: Session = Depends(get_db),
         db.commit()
 
 
+@github_ws_router.delete("/oauth", status_code=status.HTTP_204_NO_CONTENT)
+async def github_oauth_disconnect(slug: str, db: Session = Depends(get_db),
+                                  current_user: User = Depends(get_current_user)):
+    """Drop the workspace's OAuth ("Connect with GitHub") token."""
+    ws = _ws_owner_or_403(slug, db, current_user)
+    oauth = github_install.get_oauth(db, ws.id)
+    if oauth:
+        db.delete(oauth)
+        db.commit()
+
+
 @github_ws_router.get("/repos", response_model=list[GitHubRepo])
 async def github_repos(slug: str, db: Session = Depends(get_db),
                        current_user: User = Depends(get_current_user)):
-    """All repositories the installation can see — the picker for issue↔repo linking."""
-    ws, token = _require_token(slug, db, current_user)
+    """All repositories we can see — the picker for issue↔repo linking. Uses the App
+    installation's repos when installed, else the OAuth user's repos."""
+    ws, token, kind = _require_token(slug, db, current_user)
+    raw = (github_api.list_installation_repositories(token) if kind == "app"
+           else github_api.list_user_repositories(token))
     out: list[GitHubRepo] = []
-    for r in github_api.list_installation_repositories(token):
+    for r in raw:
         owner = (r.get("owner") or {}).get("login") or (r.get("full_name") or "/").split("/")[0]
         out.append(GitHubRepo(
             id=r.get("id"),
@@ -180,7 +213,7 @@ async def github_pulls(slug: str, owner: str, repo: str, state: str = "open",
                        db: Session = Depends(get_db),
                        current_user: User = Depends(get_current_user)):
     """List PRs for a repo (server-side) — feeds the PR-link picker on an issue."""
-    ws, token = _require_token(slug, db, current_user)
+    ws, token, _kind = _require_token(slug, db, current_user)
     out: list[GitHubPR] = []
     for p in github_api.list_pull_requests(token, owner, repo, state=state):
         out.append(GitHubPR(
@@ -202,7 +235,7 @@ async def github_pulls(slug: str, owner: str, repo: str, state: str = "open",
 async def github_branches(slug: str, owner: str, repo: str, db: Session = Depends(get_db),
                           current_user: User = Depends(get_current_user)):
     """List branches for a repo (server-side)."""
-    ws, token = _require_token(slug, db, current_user)
+    ws, token, _kind = _require_token(slug, db, current_user)
     return [GitHubBranch(name=b.get("name"), sha=(b.get("commit") or {}).get("sha"),
                          protected=bool(b.get("protected")))
             for b in github_api.list_branches(token, owner, repo)]
@@ -225,22 +258,21 @@ def _repo_or_404(owner: str, repo: str, db: Session, current_user: User) -> Repo
 
 
 def _repo_token(repository: Repository, db: Session):
-    """The installation token for this repo's workspace, or None when not connected."""
+    """The GitHub token for this repo's workspace (App install or OAuth), or None."""
     if not repository.workspace_id:
         return None
-    if github_install.get_install(db, repository.workspace_id) is None:
-        return None
-    return github_install.installation_token(db, repository.workspace_id)
+    pair = github_install.workspace_token(db, repository.workspace_id)
+    return pair[0] if pair else None
 
 
 @github_repo_router.get("/status", response_model=GitHubRepoLinkStatus)
 async def github_repo_status(owner: str, repo: str, db: Session = Depends(get_db),
                              current_user: User = Depends(get_current_user)):
-    """Whether this repo's workspace has the GitHub App installed, plus the linked
-    GitHub owner/repo — drives the PR/branch picker on the issue page."""
+    """Whether this repo's workspace is connected to GitHub (App install or OAuth), plus
+    the linked GitHub owner/repo — drives the PR/branch picker on the issue page."""
     repository = _repo_or_404(owner, repo, db, current_user)
     connected = bool(repository.workspace_id
-                     and github_install.get_install(db, repository.workspace_id) is not None)
+                     and github_install.workspace_connected(db, repository.workspace_id))
     return GitHubRepoLinkStatus(
         connected=connected,
         github_owner=repository.github_owner,
@@ -329,12 +361,70 @@ async def github_setup_callback(request: Request, installation_id: int = None,
     return RedirectResponse(f"{front}/settings?github_connected={ws.slug}")
 
 
+@github_oauth_router.get("/oauth/callback", name="github_oauth_callback")
+async def github_oauth_callback(request: Request, code: str = None, state: str = None,
+                                error: str = None, db: Session = Depends(get_db)):
+    """GitHub redirects here after the owner authorizes the OAuth App ("Connect with
+    GitHub"). Exchanges the code for a user token, stores it per workspace (encrypted),
+    then bounces back to Settings."""
+    front = settings.FRONTEND_BASE_URL.rstrip("/")
+    if error or not code or not state:
+        return RedirectResponse(f"{front}/settings?github_error={error or 'missing_code'}")
+    workspace_id = github_install.verify_state(state)
+    if not workspace_id:
+        return RedirectResponse(f"{front}/settings?github_error=bad_state")
+    ws = db.query(Workspace).filter(Workspace.id == workspace_id).first()
+    if ws is None:
+        return RedirectResponse(f"{front}/settings?github_error=workspace_missing")
+
+    oc = github_install.oauth_credentials()
+    if not (oc["client_id"] and oc["client_secret"]):
+        return RedirectResponse(f"{front}/settings?github_error=oauth_not_configured")
+    data = github_api.exchange_oauth_code(
+        code, client_id=oc["client_id"], client_secret=oc["client_secret"],
+        redirect_uri=_oauth_redirect_uri(request))
+    if data is None:
+        return RedirectResponse(f"{front}/settings?github_error=exchange_failed")
+
+    token = data["access_token"]
+    user = github_api.get_authenticated_user(token) or {}
+    oauth = github_install.get_oauth(db, ws.id)
+    if oauth is None:
+        oauth = WorkspaceGitHubOAuth(workspace_id=ws.id)
+        db.add(oauth)
+    oauth.access_token_enc = encrypt_secret(token)
+    oauth.github_login = user.get("login")
+    oauth.github_user_id = user.get("id")
+    oauth.scope = data.get("scope")
+    db.commit()
+    return RedirectResponse(f"{front}/settings?github_connected={ws.slug}")
+
+
+def _parse_gh_ts(value):
+    """Parse a GitHub ISO-8601 timestamp ('...Z') to a datetime, or None."""
+    if not value:
+        return None
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (ValueError, TypeError):
+        return None
+
+
 @github_webhook_router.post("/webhooks")
 async def github_webhook(request: Request, db: Session = Depends(get_db)):
     """Single GitHub App webhook endpoint. Verifies the HMAC signature against the
-    installation's webhook secret, then syncs ``pull_request`` events onto any linked
-    PRs we already track (state/title/branch/merge). We never auto-create issue links —
-    only refresh PRs that were explicitly linked to an issue."""
+    installation's webhook secret, then:
+
+    * ``push``         → auto-links each commit to any issue its message references via
+                         ``#N`` (link-only; never closes the issue — accountability for
+                         releasing work sits with humans).
+    * ``pull_request`` → refreshes state/title/branch/merge of PRs already linked to an
+                         issue, AND auto-links the PR to any issue its title/body
+                         references via ``#N``.
+
+    Auto-linking is idempotent and scoped to issue numbers that exist in the repo, so
+    replays and unrelated ``#N`` noise don't create junk links."""
     body = await request.body()
     event = request.headers.get("X-GitHub-Event", "")
     sig = request.headers.get("X-Hub-Signature-256")
@@ -353,15 +443,13 @@ async def github_webhook(request: Request, db: Session = Depends(get_db)):
 
     if event == "ping":
         return {"ok": True}
-    if event != "pull_request":
+    if event not in ("push", "pull_request"):
         return {"ok": True, "ignored": event}
 
-    pr = payload.get("pull_request") or {}
     repo_obj = payload.get("repository") or {}
     owner = (repo_obj.get("owner") or {}).get("login")
     repo_name = repo_obj.get("name")
-    pr_number = pr.get("number")
-    if not (owner and repo_name and pr_number):
+    if not (owner and repo_name):
         return {"ok": True, "ignored": "incomplete"}
 
     repository = (db.query(Repository)
@@ -370,22 +458,62 @@ async def github_webhook(request: Request, db: Session = Depends(get_db)):
     if repository is None:
         return {"ok": True, "matched": 0}
 
+    if event == "push":
+        branch = (payload.get("ref") or "").split("/")[-1] or None
+        linked = 0
+        for c in (payload.get("commits") or []):
+            sha = c.get("id") or c.get("sha")
+            if not sha:
+                continue
+            linked += issue_ref_linker.autolink_commit(
+                db, repository,
+                commit_sha=sha,
+                message=c.get("message"),
+                author=((c.get("author") or {}).get("username")
+                        or (c.get("author") or {}).get("name")),
+                commit_url=c.get("url"),
+                branch=branch,
+                committed_at=_parse_gh_ts(c.get("timestamp")),
+            )
+        if linked:
+            db.commit()
+        return {"ok": True, "event": "push", "linked": linked}
+
+    # event == "pull_request"
+    pr = payload.get("pull_request") or {}
+    pr_number = pr.get("number")
+    if not pr_number:
+        return {"ok": True, "ignored": "incomplete"}
+
+    new_state = "merged" if pr.get("merged") else pr.get("state", "open")
+    merged_at = _parse_gh_ts(pr.get("merged_at"))
+
+    # 1) Refresh any PRs already linked to an issue (explicit or prior auto-link).
     rows = (db.query(LinkedPullRequest)
             .filter(LinkedPullRequest.repository_id == repository.id,
                     LinkedPullRequest.github_pr_number == pr_number)
             .all())
-    new_state = "merged" if pr.get("merged") else pr.get("state", "open")
     for row in rows:
         row.state = new_state
         row.title = pr.get("title") or row.title
         row.branch = (pr.get("head") or {}).get("ref") or row.branch
         row.author = (pr.get("user") or {}).get("login") or row.author
-        if pr.get("merged_at") and row.merged_at is None:
-            from datetime import datetime
-            try:
-                row.merged_at = datetime.fromisoformat(pr["merged_at"].replace("Z", "+00:00"))
-            except (ValueError, TypeError):
-                pass
-    if rows:
+        if merged_at and row.merged_at is None:
+            row.merged_at = merged_at
+
+    # 2) Auto-link the PR to any issue its title/body references (idempotent — skips the
+    #    issues already covered by step 1).
+    linked = issue_ref_linker.autolink_pull_request(
+        db, repository,
+        github_pr_number=pr_number,
+        github_pr_url=pr.get("html_url") or pr.get("url") or "",
+        title=pr.get("title") or f"PR #{pr_number}",
+        state=new_state,
+        author=(pr.get("user") or {}).get("login"),
+        branch=(pr.get("head") or {}).get("ref"),
+        body=pr.get("body"),
+        merged_at=merged_at,
+    )
+    if rows or linked:
         db.commit()
-    return {"ok": True, "matched": len(rows)}
+    return {"ok": True, "event": "pull_request", "matched": len(rows), "linked": linked}

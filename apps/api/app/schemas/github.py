@@ -6,13 +6,19 @@ from pydantic import BaseModel, Field
 
 
 class GitHubInstallStatus(BaseModel):
-    """Per-workspace GitHub App install state for the Settings UI."""
+    """Per-workspace GitHub connection state for the Settings UI — covers BOTH the
+    GitHub App install and the OAuth ("Connect with GitHub") path."""
     configured: bool                        # app credentials resolve (workspace config or env)
     connected: bool                         # this workspace has an installation on file
     account_login: Optional[str] = None     # org/user the app is installed on
     account_type: Optional[str] = None      # "Organization" | "User"
     repository_selection: Optional[str] = None  # "all" | "selected"
     install_url: Optional[str] = None        # "Install GitHub App" URL when configured
+    # OAuth App ("Connect with GitHub") — the simpler, user-scoped alternative.
+    oauth_configured: bool = False           # platform OAuth client id/secret present
+    oauth_connected: bool = False            # this workspace has an OAuth token on file
+    oauth_login: Optional[str] = None        # the connected GitHub user
+    oauth_authorize_url: Optional[str] = None
 
 
 class GitHubCredentialsUpdate(BaseModel):

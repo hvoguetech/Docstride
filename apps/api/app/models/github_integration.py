@@ -88,3 +88,35 @@ class WorkspaceGitHubInstall(Base):
     def __repr__(self) -> str:
         return (f"<WorkspaceGitHubInstall(workspace={self.workspace_id}, "
                 f"installation_id={self.installation_id}, account={self.account_login})>")
+
+
+class WorkspaceGitHubOAuth(Base):
+    """A user-scoped GitHub OAuth connection for a workspace (the "Connect with GitHub"
+    path — the Gmail-style alternative to installing the App).
+
+    The workspace owner authorizes our OAuth App; we store the resulting user access
+    token (encrypted) and act AS that user to list their repos / read PRs. One per
+    workspace. Token resolution prefers an App install over this when both exist."""
+
+    __tablename__ = "workspace_github_oauth"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    workspace_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False, unique=True, index=True,
+    )
+    github_login = Column(String(255), nullable=True)    # the authorizing GitHub user
+    github_user_id = Column(BigInteger, nullable=True)
+    access_token_enc = Column(Text, nullable=False)      # Fernet-encrypted OAuth access token
+    scope = Column(Text, nullable=True)                  # granted scopes (comma-sep)
+    connected_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(),
+                        onupdate=func.now(), nullable=False)
+
+    workspace = relationship("Workspace", backref="github_oauth")
+    connected_by = relationship("User")
+
+    def __repr__(self) -> str:
+        return f"<WorkspaceGitHubOAuth(workspace={self.workspace_id}, login={self.github_login})>"

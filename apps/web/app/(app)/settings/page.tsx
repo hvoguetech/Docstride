@@ -211,7 +211,7 @@ export default function SettingsPage() {
 
   // GitHub App install (tokenless) — owner only. The workspace installs OUR (or its own
   // configured) GitHub App; the backend mints installation tokens server-side.
-  interface GitHubAppCfg { configured: boolean; connected: boolean; account_login?: string | null; account_type?: string | null; install_url?: string | null }
+  interface GitHubAppCfg { configured: boolean; connected: boolean; account_login?: string | null; account_type?: string | null; install_url?: string | null; oauth_configured?: boolean; oauth_connected?: boolean; oauth_login?: string | null; oauth_authorize_url?: string | null }
   interface GitHubCredsStatus { app_id?: string | null; app_slug?: string | null; client_id?: string | null; has_client_secret: boolean; has_private_key: boolean; has_webhook_secret: boolean; using_workspace_config: boolean }
   const [githubApp, setGithubApp] = useState<GitHubAppCfg | null>(null);
   const [ghCreds, setGhCreds] = useState<GitHubCredsStatus | null>(null);
@@ -222,7 +222,7 @@ export default function SettingsPage() {
   const loadGithubApp = () => {
     if (!workspace?.slug) return;
     apiFetch<GitHubAppCfg>(`/workspaces/${workspace.slug}/github`)
-      .then((g) => { setGithubApp(g); setGithubConnected(!!g.connected); })
+      .then((g) => { setGithubApp(g); setGithubConnected(!!g.connected || !!g.oauth_connected); })
       .catch(() => setGithubApp(null));
     apiFetch<GitHubCredsStatus>(`/workspaces/${workspace.slug}/github/credentials`)
       .then(setGhCreds).catch(() => setGhCreds(null));
@@ -248,6 +248,18 @@ export default function SettingsPage() {
     if (!workspace) return;
     try {
       await apiFetch(`/workspaces/${workspace.slug}/github`, { method: 'DELETE' });
+      loadGithubApp();
+    } catch { /* ignore */ }
+  };
+
+  // OAuth ("Connect with GitHub") — the simpler, user-scoped alternative to installing.
+  const connectGithubOauth = () => {
+    if (githubApp?.oauth_authorize_url) window.location.href = githubApp.oauth_authorize_url;
+  };
+  const disconnectGithubOauth = async () => {
+    if (!workspace) return;
+    try {
+      await apiFetch(`/workspaces/${workspace.slug}/github/oauth`, { method: 'DELETE' });
       loadGithubApp();
     } catch { /* ignore */ }
   };
@@ -726,23 +738,63 @@ export default function SettingsPage() {
                 </Button>
               </div>
             </div>
+          ) : githubApp?.oauth_connected ? (
+            <div className="flex items-center justify-between p-4 border rounded-lg bg-muted/30">
+              <div className="flex items-center gap-3">
+                <div className="h-10 w-10 rounded-full bg-gray-800 flex items-center justify-center">
+                  <Github className="h-5 w-5 text-white" />
+                </div>
+                <div>
+                  <p className="font-medium">{githubApp.oauth_login || 'Connected'}</p>
+                  <p className="text-xs text-muted-foreground">Connected with GitHub (OAuth)</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button variant="outline" size="sm" onClick={fetchGithubRepos}>
+                  <Download className="h-4 w-4 mr-1" />
+                  Link Repos
+                </Button>
+                <Button variant="ghost" size="sm" className="text-red-500 hover:text-red-600" onClick={disconnectGithubOauth}>
+                  Disconnect
+                </Button>
+              </div>
+            </div>
           ) : (
             <div className="space-y-3">
               <p className="text-sm text-muted-foreground">
-                {githubApp?.configured
-                  ? "Install the GitHub App on the org or account whose repositories you want to link to issues. You'll be sent to GitHub to choose the repositories — no token needed."
-                  : "The GitHub App isn't set up on the server yet. Once an admin configures it, installing is one click. You can also point this workspace at your own GitHub App under Advanced."}
+                {(githubApp?.configured || githubApp?.oauth_configured)
+                  ? "Connect GitHub to link repositories to issues and track pull requests. You'll be sent to GitHub — no token needed."
+                  : "GitHub isn't set up on the server yet. Once an admin configures it, connecting is one click. You can also point this workspace at your own GitHub App under Advanced."}
               </p>
-              <Button onClick={installGithubApp} disabled={!githubApp?.install_url}>
-                <Github className="h-4 w-4 mr-2" />
-                Install GitHub App
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                {githubApp?.install_url && (
+                  <Button onClick={installGithubApp}>
+                    <Github className="h-4 w-4 mr-2" />
+                    Install GitHub App
+                  </Button>
+                )}
+                {githubApp?.oauth_configured && (
+                  <Button variant={githubApp?.install_url ? 'outline' : 'default'} onClick={connectGithubOauth} disabled={!githubApp?.oauth_authorize_url}>
+                    <Github className="h-4 w-4 mr-2" />
+                    Connect with GitHub
+                  </Button>
+                )}
+                {!githubApp?.install_url && !githubApp?.oauth_configured && (
+                  <Button disabled><Github className="h-4 w-4 mr-2" /> Connect GitHub</Button>
+                )}
+              </div>
+              {githubApp?.install_url && githubApp?.oauth_configured && (
+                <p className="text-xs text-muted-foreground">
+                  <strong>Install GitHub App</strong> (recommended): org-level, pick specific repos, PR auto-sync.
+                  {' '}<strong>Connect with GitHub</strong>: quick OAuth using your own account access.
+                </p>
+              )}
             </div>
           )}
 
           {/* Advanced: bring-your-own GitHub App (per-workspace credentials). Collapsed by
               default — the common path is the platform App + the Install button above. */}
-          {!githubApp?.connected && (
+          {!githubApp?.connected && !githubApp?.oauth_connected && (
             <button type="button" className="text-xs text-muted-foreground hover:text-foreground underline"
               onClick={() => setShowGhCreds((v) => !v)}>
               {showGhCreds ? 'Hide advanced' : 'Advanced: use your own GitHub App'}

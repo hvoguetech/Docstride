@@ -154,3 +154,75 @@ def verify_webhook_signature(secret: str, body: bytes, signature_header: Optiona
         return False
     expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected, signature_header)
+
+
+# ── OAuth App ("Connect with GitHub") ───────────────────────────────────────
+
+GITHUB_OAUTH_AUTHORIZE_URL = "https://github.com/login/oauth/authorize"
+GITHUB_OAUTH_TOKEN_URL = "https://github.com/login/oauth/access_token"
+
+
+def oauth_authorize_url(*, client_id: str, redirect_uri: str, state: str, scopes: str) -> str:
+    """The "Connect with GitHub" URL the workspace owner is sent to."""
+    q = urlencode({"client_id": client_id or "", "redirect_uri": redirect_uri,
+                   "scope": (scopes or "").replace(",", " "), "state": state})
+    return f"{GITHUB_OAUTH_AUTHORIZE_URL}?{q}"
+
+
+def exchange_oauth_code(code: str, *, client_id: str, client_secret: str,
+                        redirect_uri: str) -> Optional[dict]:
+    """Exchange an OAuth code for a user access token. Returns parsed JSON
+    ({access_token, scope, token_type}) or None on failure."""
+    try:
+        resp = httpx.post(
+            GITHUB_OAUTH_TOKEN_URL,
+            data={"client_id": client_id, "client_secret": client_secret,
+                  "code": code, "redirect_uri": redirect_uri},
+            headers={"Accept": "application/json"}, timeout=20.0,
+        )
+        data = resp.json()
+    except (httpx.HTTPError, ValueError):
+        logger.exception("github oauth token exchange failed")
+        return None
+    if not data.get("access_token"):
+        logger.warning("github oauth token exchange: no access_token (%s)", data.get("error"))
+        return None
+    return data
+
+
+def get_authenticated_user(token: str) -> Optional[dict]:
+    """GET /user with a user token — identifies the OAuth connection (login, id)."""
+    try:
+        resp = httpx.get(f"{GITHUB_API_BASE}/user", headers=_token_headers(token), timeout=20.0)
+        if resp.status_code != 200:
+            return None
+        return resp.json()
+    except (httpx.HTTPError, ValueError):
+        logger.exception("github get_authenticated_user failed")
+        return None
+
+
+def list_user_repositories(token: str, *, limit: int = 500) -> list[dict]:
+    """List repos the authenticated user can access (OAuth path). Paginated."""
+    out: list[dict] = []
+    page = 1
+    try:
+        while len(out) < limit:
+            resp = httpx.get(
+                f"{GITHUB_API_BASE}/user/repos",
+                headers=_token_headers(token),
+                params={"per_page": 100, "page": page, "sort": "updated",
+                        "affiliation": "owner,collaborator,organization_member"},
+                timeout=20.0,
+            )
+            if resp.status_code != 200:
+                logger.warning("github list_user_repositories → %s", resp.status_code)
+                break
+            batch = resp.json()
+            out.extend(batch)
+            if len(batch) < 100:
+                break
+            page += 1
+    except (httpx.HTTPError, ValueError):
+        logger.exception("github list_user_repositories failed")
+    return out[:limit]

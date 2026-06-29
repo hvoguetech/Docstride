@@ -119,6 +119,7 @@ from .api.support import connectors_router, support_router
 from .api.slack import slack_ws_router, slack_oauth_router
 from .api.github import (
     github_ws_router, github_repo_router, github_setup_router, github_webhook_router,
+    github_oauth_router,
 )
 
 # API routes
@@ -174,6 +175,7 @@ app.include_router(slack_oauth_router, prefix=f"{settings.API_V1_STR}/slack", ta
 app.include_router(github_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/github", tags=["github"])
 app.include_router(github_repo_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/github", tags=["github"])
 app.include_router(github_setup_router, prefix=f"{settings.API_V1_STR}/github", tags=["github"])
+app.include_router(github_oauth_router, prefix=f"{settings.API_V1_STR}/github", tags=["github"])
 app.include_router(github_webhook_router, prefix=f"{settings.API_V1_STR}/github", tags=["github"])
 # Artifacts: release/issue asset endpoints under the repo prefix; public share links at root.
 app.include_router(artifacts_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}", tags=["artifacts"])

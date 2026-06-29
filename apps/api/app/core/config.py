@@ -126,6 +126,15 @@ class Settings(BaseSettings):
     GITHUB_SETUP_REDIRECT_URI: Optional[str] = None    # e.g. https://<api>/api/v1/github/setup/callback
     GITHUB_API_BASE: str = "https://api.github.com"
 
+    # GitHub OAuth App (the Gmail-style "Connect with GitHub" alternative to the App).
+    # Only a client id + secret — no private key. The connecting user authorizes; we store
+    # a per-workspace user-scoped token and list/read the user's repos. Token resolution
+    # prefers an App installation when present, else falls back to this OAuth token.
+    GITHUB_OAUTH_CLIENT_ID: Optional[str] = None
+    GITHUB_OAUTH_CLIENT_SECRET: Optional[str] = None
+    GITHUB_OAUTH_REDIRECT_URI: Optional[str] = None    # e.g. https://<api>/api/v1/github/oauth/callback
+    GITHUB_OAUTH_SCOPES: str = "repo,read:user"        # repo read/write + identify the user
+
     # Async task queue (Celery + Redis). Railway provides Redis; tests run eager.
     REDIS_URL: str = "redis://localhost:6379/0"
     CELERY_BROKER_URL: Optional[str] = None      # falls back to REDIS_URL

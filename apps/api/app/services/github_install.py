@@ -21,7 +21,9 @@ from sqlalchemy.orm import Session
 
 from ..core.config import settings
 from ..core.crypto import decrypt_secret
-from ..models.github_integration import WorkspaceGitHubConfig, WorkspaceGitHubInstall
+from ..models.github_integration import (
+    WorkspaceGitHubConfig, WorkspaceGitHubInstall, WorkspaceGitHubOAuth,
+)
 from .connectors import github_api
 
 logger = logging.getLogger(__name__)
@@ -118,8 +120,12 @@ def installation_token(db: Session, workspace_id) -> Optional[str]:
     if cached and cached["expires"] - _TOKEN_SKEW > int(time.time()):
         return cached["token"]
 
-    data = github_api.create_installation_token(
-        install.installation_id, app_id=creds["app_id"], private_key=creds["private_key"])
+    try:
+        data = github_api.create_installation_token(
+            install.installation_id, app_id=creds["app_id"], private_key=creds["private_key"])
+    except Exception:  # e.g. a malformed/unparseable private key (jose JWSError) — fail soft.
+        logger.exception("github installation token minting failed for workspace %s", workspace_id)
+        return None
     if not data or not data.get("token"):
         return None
     # expires_at is ISO8601; fall back to now+3000s if it won't parse.
@@ -146,3 +152,47 @@ def webhook_secret_for_installation(db: Session, installation_id: int) -> Option
     if install is None:
         return settings.GITHUB_APP_WEBHOOK_SECRET
     return workspace_credentials(db, install.workspace_id)["webhook_secret"]
+
+
+# ── OAuth App ("Connect with GitHub") ───────────────────────────────────────
+
+def oauth_credentials() -> dict:
+    """Platform OAuth App creds (env only — OAuth has no per-workspace config)."""
+    return {"client_id": settings.GITHUB_OAUTH_CLIENT_ID,
+            "client_secret": settings.GITHUB_OAUTH_CLIENT_SECRET,
+            "scopes": settings.GITHUB_OAUTH_SCOPES}
+
+
+def oauth_configured() -> bool:
+    creds = oauth_credentials()
+    return bool(creds["client_id"] and creds["client_secret"])
+
+
+def get_oauth(db: Session, workspace_id) -> Optional[WorkspaceGitHubOAuth]:
+    return (db.query(WorkspaceGitHubOAuth)
+            .filter(WorkspaceGitHubOAuth.workspace_id == workspace_id).first())
+
+
+def oauth_token(db: Session, workspace_id) -> Optional[str]:
+    row = get_oauth(db, workspace_id)
+    return decrypt_secret(row.access_token_enc) if row and row.access_token_enc else None
+
+
+def workspace_token(db: Session, workspace_id) -> Optional[tuple[str, str]]:
+    """The active GitHub token for a workspace as ``(token, kind)`` — an App installation
+    token if installed, else an OAuth user token, else None. ``kind`` is 'app' | 'oauth'
+    and tells callers which repo-listing endpoint to use."""
+    if get_install(db, workspace_id) is not None:
+        tok = installation_token(db, workspace_id)
+        if tok:
+            return tok, "app"
+    tok = oauth_token(db, workspace_id)
+    if tok:
+        return tok, "oauth"
+    return None
+
+
+def workspace_connected(db: Session, workspace_id) -> bool:
+    """True if the workspace has a GitHub connection on file (App install or OAuth).
+    A cheap existence check — does NOT mint a token (use for status/UI gating)."""
+    return get_install(db, workspace_id) is not None or get_oauth(db, workspace_id) is not None
