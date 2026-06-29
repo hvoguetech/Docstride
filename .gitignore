@@ -29,6 +29,8 @@ pnpm-debug.log*
 !.env.example
 .claude/telemetry.env
 *.pem
+# Local MCP config — holds a gpc_ agent key (commit .mcp.json.example instead)
+.mcp.json
 
 # Testing / coverage
 coverage/
