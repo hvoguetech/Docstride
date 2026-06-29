@@ -28,6 +28,14 @@ import {
   Users,
 } from 'lucide-react';
 import Link from 'next/link';
+import { useCurrentUser } from '@/lib/use-current-user';
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+} from '@/components/ui/dialog';
 
 interface WorkspaceDashboard {
   workspace: { id: string; name: string; slug: string; description: string };
@@ -70,6 +78,8 @@ export default function WorkspaceDashboardPage() {
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [knowledge, setKnowledge] = useState<WorkspaceDoc[]>([]);
+  const [showAddProject, setShowAddProject] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -86,7 +96,7 @@ export default function WorkspaceDashboardPage() {
       .then((data) => { if (!cancelled) setKnowledge(data.documents || []); })
       .catch(() => { if (!cancelled) setKnowledge([]); });
     return () => { cancelled = true; };
-  }, [slug]);
+  }, [slug, refreshKey]);
 
   // Real cross-repo data. Progress/repos aren't computed server-side yet, so default
   // them; cards show real names/states.
@@ -141,6 +151,9 @@ export default function WorkspaceDashboardPage() {
           <p className="text-muted-foreground mt-1">{dashboard.workspace.description}</p>
         </div>
         <div className="flex items-center gap-2">
+          <Button variant="outline" onClick={() => setShowAddProject(true)}>
+            <Plus className="h-4 w-4 mr-1.5" /> Add project
+          </Button>
           <Button variant="outline" asChild>
             <Link href={`/workspaces/${slug}/team`}>
               <Users className="h-4 w-4 mr-1.5" /> Team
@@ -151,6 +164,13 @@ export default function WorkspaceDashboardPage() {
           </Button>
         </div>
       </div>
+
+      <AddProjectDialog
+        open={showAddProject}
+        onClose={() => setShowAddProject(false)}
+        workspaceId={dashboard.workspace.id}
+        onAttached={() => setRefreshKey((k) => k + 1)}
+      />
 
       {/* Cross-repo stats */}
       <div className="grid gap-4 md:grid-cols-5">
@@ -361,5 +381,110 @@ export default function WorkspaceDashboardPage() {
         </CardContent>
       </Card>
     </div>
+  );
+}
+
+
+// Attach an existing project (repository) to this workspace, so it becomes available for
+// per-member access grants on the Team page. Lists projects the current user OWNS that
+// aren't already in this workspace — PATCH /repos/{owner}/{repo} is owner-only, and owned
+// repos resolve under the user's own username namespace.
+function AddProjectDialog({
+  open,
+  onClose,
+  workspaceId,
+  onAttached,
+}: {
+  open: boolean;
+  onClose: () => void;
+  workspaceId: string;
+  onAttached: () => void;
+}) {
+  const { user } = useCurrentUser();
+  const [repos, setRepos] = useState<any[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open || !user) return;
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    apiFetch<{ repositories: any[] }>(`/repos?limit=200`)
+      .then((d) => {
+        if (cancelled) return;
+        const mine = (d.repositories || []).filter(
+          (r) => r.owner_id === user.id && r.workspace_id !== workspaceId,
+        );
+        setRepos(mine);
+      })
+      .catch((e: any) => { if (!cancelled) setError(e.message || 'Failed to load projects'); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [open, user, workspaceId]);
+
+  async function attach(r: any) {
+    if (!user) return;
+    setBusyId(r.id);
+    setError(null);
+    try {
+      await apiFetch(`/repos/${user.username}/${r.name}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ workspace_id: workspaceId }),
+      });
+      setRepos((prev) => prev.filter((x) => x.id !== r.id));
+      onAttached();
+    } catch (e: any) {
+      setError(e.message || 'Failed to add project');
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={(o) => { if (!o) onClose(); }}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Add a project to this workspace</DialogTitle>
+          <DialogDescription>
+            Projects you own that aren&apos;t in this workspace yet. Adding one makes it
+            available to grant members access on the Team page.
+          </DialogDescription>
+        </DialogHeader>
+        {loading ? (
+          <div className="py-6 flex justify-center">
+            <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+          </div>
+        ) : repos.length === 0 ? (
+          <p className="text-sm text-muted-foreground py-4">
+            No projects you own are available to add (they may already be in this workspace).
+          </p>
+        ) : (
+          <div className="space-y-1 max-h-80 overflow-y-auto">
+            {repos.map((r) => (
+              <div
+                key={r.id}
+                className="flex items-center justify-between gap-2 rounded-md border px-3 py-2"
+              >
+                <span className="text-sm truncate flex items-center gap-1.5">
+                  <FolderOpen className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
+                  {r.name}
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busyId === r.id}
+                  onClick={() => attach(r)}
+                >
+                  {busyId === r.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Add'}
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+        {error && <p className="text-xs text-red-600 mt-1">{error}</p>}
+      </DialogContent>
+    </Dialog>
   );
 }
