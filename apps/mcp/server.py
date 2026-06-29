@@ -13,15 +13,21 @@ Run as streamable-HTTP (hosted, for remote agents):
 Config (env):
     GPM_API_URL   base API URL                      (default http://localhost:4000)
     GPM_API_KEY   agent API key (gpc_...)            fallback credential (stdio/local)
-    GPM_OWNER     default repository owner           (optional; tools accept owner too)
-    GPM_REPO      default repository name            (optional; tools accept repo too)
+    GPM_OWNER     default repository owner           (optional; tools/headers override)
+    GPM_REPO      default repository name            (optional; tools/headers override)
     MCP_TRANSPORT stdio | streamable-http | sse      (default stdio)
 
-Auth:
-    Per-client when hosted over HTTP — each connecting agent sends its OWN credential as the
-    `X-API-Key: gpc_...` header (generate one in the web app under Settings → Agent Access),
-    and the server forwards it to the backend so every agent acts as ITSELF. If no per-request
-    header is present, the server falls back to GPM_API_KEY (used for stdio / local runs).
+Auth + scope (per-client when hosted over HTTP):
+    Each connecting agent sends its OWN credential as the `X-API-Key: gpc_...` header
+    (generate one in the web app under Settings → Agent Access); the server forwards it to
+    the backend so every agent acts as ITSELF. If no per-request header is present, it falls
+    back to GPM_API_KEY (stdio / local runs).
+
+    Target repository is resolved per call as: explicit tool args → `X-GPM-Owner` /
+    `X-GPM-Repo` headers → GPM_OWNER / GPM_REPO env. The headers let ONE hosted MCP serve
+    many projects, each scoping itself via its own local .mcp.json — so owner/repo is a
+    per-project client concern, NOT a server-wide default. Do not bake a real owner/repo
+    into a shared hosted server's env.
 """
 
 from __future__ import annotations
@@ -68,10 +74,20 @@ mcp = FastMCP("gpm-agent", **_fastmcp_kwargs)
 
 
 def _repo(owner: str, repo: str) -> tuple[str, str]:
-    o, r = owner or DEFAULT_OWNER, repo or DEFAULT_REPO
+    """Resolve the target repository, in priority order:
+      1. explicit tool args (``owner``/``repo``),
+      2. per-request ``X-GPM-Owner`` / ``X-GPM-Repo`` headers — set per project in the
+         client's .mcp.json, so one hosted MCP can serve many projects, each scoped by
+         its own local config,
+      3. the ``GPM_OWNER`` / ``GPM_REPO`` env defaults (stdio / single-project use).
+    """
+    h = _incoming_headers()
+    o = owner or h.get("x-gpm-owner") or DEFAULT_OWNER
+    r = repo or h.get("x-gpm-repo") or DEFAULT_REPO
     if not o or not r:
         raise ValueError(
-            "owner and repo are required — set GPM_OWNER/GPM_REPO or pass them explicitly"
+            "owner and repo are required — pass them as tool args, send X-GPM-Owner/"
+            "X-GPM-Repo headers (per-project .mcp.json), or set GPM_OWNER/GPM_REPO"
         )
     return o, r
 
