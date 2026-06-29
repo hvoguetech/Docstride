@@ -7,6 +7,7 @@ import { queryKeys } from '@/lib/query-keys';
 import { useQueryClient } from '@tanstack/react-query';
 import { ReadinessControls } from './readiness-controls';
 import { AcceptanceCriteriaPanel } from './acceptance-criteria-panel';
+import { SpecQualityPanel } from './spec-quality-panel';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -1410,6 +1411,9 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
               specSections.find((s) => s.issue_number != null)?.issue_number ?? null
             }
           />
+
+          {/* Advisory spec quality scores + project-overridable scoring prompt */}
+          <SpecQualityPanel owner={owner} repo={repo} docId={document.id} />
 
           {/* Lock banner */}
           {isLocked && (
