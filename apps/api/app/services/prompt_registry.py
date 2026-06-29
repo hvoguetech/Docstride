@@ -1,0 +1,160 @@
+"""Prompt registry resolver + publisher (docs/prompt-registry-plan.md).
+
+Stages resolve their editable prompt (system_text + user_preamble) through `resolve`, with
+precedence repository → workspace → platform → code default. Only the rubric is editable;
+each stage composes its locked structural tail in code.
+
+Publishing is human-only/owner-only (enforced at the API layer) and append-only: a new
+version deactivates the prior active row for that (key, scope-instance).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Optional
+
+from sqlalchemy.orm import Session
+
+from ..models.prompt_template import PromptTemplate
+from ..models.repository import Repository
+
+# ── Code defaults (always-present fallback; the seed for what an override starts from) ──
+# Keep only the editable rubric here; the structural JSON contract lives in each stage.
+DEFAULTS: dict[str, dict] = {
+    "spec.scoring": {
+        "system_text": (
+            "You are a senior reviewer scoring the QUALITY of a software specification "
+            "document. Score each attribute from 0 (poor) to 100 (excellent). Be critical "
+            "and specific. For each attribute give a one-line rationale and quote a short "
+            "verbatim span copied exactly from the document as `source_span`. Respond with "
+            "ONLY a JSON object, no prose, no code fences."
+        ),
+        "user_preamble": "",
+    },
+}
+
+
+@dataclass
+class ResolvedPrompt:
+    key: str
+    system: str
+    preamble: str
+    version: int          # 0 == code default (no DB row)
+    scope: str            # repository | workspace | platform | code
+
+
+def _active(db: Session, key: str, scope_type: str, *, workspace_id=None, repository_id=None):
+    q = db.query(PromptTemplate).filter(
+        PromptTemplate.key == key,
+        PromptTemplate.scope_type == scope_type,
+        PromptTemplate.is_active.is_(True),
+    )
+    q = q.filter(PromptTemplate.workspace_id == workspace_id)
+    q = q.filter(PromptTemplate.repository_id == repository_id)
+    return q.order_by(PromptTemplate.version.desc()).first()
+
+
+def resolve(db: Session, key: str, repository: Optional[Repository]) -> ResolvedPrompt:
+    """Most-specific active prompt for `key` given a repository, falling back to code."""
+    if repository is not None:
+        row = _active(db, key, "repository", repository_id=repository.id)
+        if row:
+            return ResolvedPrompt(key, row.system_text, row.user_preamble or "", row.version, "repository")
+        if repository.workspace_id is not None:
+            row = _active(db, key, "workspace", workspace_id=repository.workspace_id)
+            if row:
+                return ResolvedPrompt(key, row.system_text, row.user_preamble or "", row.version, "workspace")
+    row = _active(db, key, "platform")
+    if row:
+        return ResolvedPrompt(key, row.system_text, row.user_preamble or "", row.version, "platform")
+
+    d = DEFAULTS.get(key)
+    if d is None:
+        raise KeyError(f"unknown prompt key: {key}")
+    return ResolvedPrompt(key, d["system_text"], d.get("user_preamble", ""), 0, "code")
+
+
+def resolve_for_workspace(db: Session, key: str, workspace) -> ResolvedPrompt:
+    """Effective prompt at the workspace level (workspace → platform → code), ignoring any
+    repository overrides. Used by the workspace-scope editor view."""
+    if workspace is not None:
+        row = _active(db, key, "workspace", workspace_id=workspace.id)
+        if row:
+            return ResolvedPrompt(key, row.system_text, row.user_preamble or "", row.version, "workspace")
+    row = _active(db, key, "platform")
+    if row:
+        return ResolvedPrompt(key, row.system_text, row.user_preamble or "", row.version, "platform")
+    d = DEFAULTS.get(key)
+    if d is None:
+        raise KeyError(f"unknown prompt key: {key}")
+    return ResolvedPrompt(key, d["system_text"], d.get("user_preamble", ""), 0, "code")
+
+
+def active_override(db: Session, key: str, scope_type: str, *, workspace_id=None, repository_id=None):
+    """The active row published directly at one scope-instance (or None)."""
+    return _active(db, key, scope_type, workspace_id=workspace_id, repository_id=repository_id)
+
+
+def history(db: Session, key: str, scope_type: str, *, workspace_id=None, repository_id=None):
+    """All versions for one (key, scope-instance), newest first — the audit trail."""
+    return (
+        db.query(PromptTemplate)
+        .filter(
+            PromptTemplate.key == key,
+            PromptTemplate.scope_type == scope_type,
+            PromptTemplate.workspace_id == workspace_id,
+            PromptTemplate.repository_id == repository_id,
+        )
+        .order_by(PromptTemplate.version.desc())
+        .all()
+    )
+
+
+def publish(
+    db: Session,
+    *,
+    key: str,
+    scope_type: str,
+    system_text: str,
+    user_preamble: Optional[str],
+    created_by_id,
+    note: Optional[str] = None,
+    workspace_id=None,
+    repository_id=None,
+) -> PromptTemplate:
+    """Publish a new active version for (key, scope-instance); deactivate the prior active.
+
+    Append-only: never mutates an existing row. Caller enforces human-only / owner-only and
+    owns the transaction (commits)."""
+    if key not in DEFAULTS:
+        raise KeyError(f"unknown prompt key: {key}")
+    prior = _active(db, key, scope_type, workspace_id=workspace_id, repository_id=repository_id)
+    next_version = (prior.version + 1) if prior else 1
+    if prior is not None:
+        prior.is_active = False
+    row = PromptTemplate(
+        key=key,
+        scope_type=scope_type,
+        workspace_id=workspace_id,
+        repository_id=repository_id,
+        version=next_version,
+        system_text=system_text,
+        user_preamble=user_preamble,
+        is_active=True,
+        note=note,
+        created_by_id=created_by_id,
+    )
+    db.add(row)
+    db.flush()
+    return row
+
+
+def clear_override(db: Session, *, key: str, scope_type: str, workspace_id=None, repository_id=None) -> int:
+    """Deactivate the active override at one scope-instance (fall back to the next level up).
+    Returns the number of rows deactivated."""
+    row = _active(db, key, scope_type, workspace_id=workspace_id, repository_id=repository_id)
+    if row is None:
+        return 0
+    row.is_active = False
+    db.flush()
+    return 1

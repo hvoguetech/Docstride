@@ -50,6 +50,8 @@ from ..models.issue import Issue
 from ..models.reference import issue_document_table
 from ..services.event_bus import event_bus
 from ..services import chunking
+from ..services import spec_scoring
+from ..schemas.spec_quality_score import SpecQualityScoreResponse, SpecQualityReport
 from ..rbac.enforcer import get_user_roles
 from pydantic import BaseModel
 
@@ -67,6 +69,16 @@ def _schedule_spec_extraction(document_id) -> None:
         asyncio.create_task(asyncio.to_thread(run_extraction_for_document, str(document_id)))
     except RuntimeError:
         logger.debug("no running loop; skipping background spec extraction")
+
+
+def _schedule_spec_scoring(document_id) -> None:
+    """Kick off advisory spec attribute scoring non-blocking (docs/spec-attribute-scoring-plan.md).
+    Best-effort: no-ops when there is no running loop or scoring is disabled."""
+    from ..services.spec_scoring import run_scoring_for_document
+    try:
+        asyncio.create_task(asyncio.to_thread(run_scoring_for_document, str(document_id)))
+    except RuntimeError:
+        logger.debug("no running loop; skipping background spec scoring")
 
 
 def _schedule_onyx_index(document_id) -> None:
@@ -262,6 +274,7 @@ async def create_document(
         db.refresh(existing)
         db.refresh(new_rev)
         _schedule_spec_extraction(existing.id)
+        _schedule_spec_scoring(existing.id)
         resp = DocumentDetailResponse.model_validate(existing)
         resp.current_revision = DocumentRevisionResponse.model_validate(new_rev)
         return resp
@@ -348,6 +361,7 @@ async def create_document(
     db.refresh(revision)
 
     _schedule_spec_extraction(document.id)  # draft AC + test specs for human review
+    _schedule_spec_scoring(document.id)     # advisory quality scores (non-blocking)
     _schedule_onyx_index(document.id)        # index into the workspace KB (per-workspace project)
 
     resp = DocumentDetailResponse.model_validate(document)
@@ -397,6 +411,60 @@ async def get_document(
     ]
 
     return resp
+
+
+def _build_quality_report(db: Session, document: Document) -> SpecQualityReport:
+    rows = spec_scoring.latest_scores(db, document.id)
+    aggregate = round(sum(r.score for r in rows) / len(rows)) if rows else None
+    return SpecQualityReport(
+        document_id=document.id,
+        revision_id=document.current_revision_id,
+        aggregate=aggregate,
+        scores=[SpecQualityScoreResponse.model_validate(r) for r in rows],
+    )
+
+
+def _resolve_document_or_404(owner: str, repo: str, doc_id: str, db: Session, current_user: User) -> Document:
+    repository = get_repo_for_reviewer(owner, repo, doc_id, db, current_user)
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    return document
+
+
+@router.get("/{doc_id}/quality-scores", response_model=SpecQualityReport)
+async def get_quality_scores(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Latest-revision advisory quality scores for a spec document (empty until scored)."""
+    document = _resolve_document_or_404(owner, repo, doc_id, db, current_user)
+    return _build_quality_report(db, document)
+
+
+@router.post("/{doc_id}/quality-score", response_model=SpecQualityReport)
+async def score_quality_now(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """On-demand: score the current revision synchronously and return the report.
+
+    Advisory only — never gates a transition. No-ops (returns existing/empty scores) when
+    the spec LLM is disabled."""
+    document = _resolve_document_or_404(owner, repo, doc_id, db, current_user)
+    if spec_scoring.is_enabled():
+        spec_scoring.score_document(db, document)
+        db.commit()
+    return _build_quality_report(db, document)
 
 
 @router.patch("/{doc_id}", response_model=DocumentResponse)
@@ -789,6 +857,7 @@ async def create_revision(
     db.refresh(revision)
 
     _schedule_spec_extraction(document.id)  # re-draft AC + test specs for human review
+    _schedule_spec_scoring(document.id)     # re-score quality for the new revision
     _schedule_onyx_index(document.id)        # re-index new content into the workspace KB
 
     # Emit automation event so document_revised rules fire.

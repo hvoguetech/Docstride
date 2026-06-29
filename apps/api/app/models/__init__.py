@@ -24,6 +24,8 @@ from .reference import (
 from .automation import AutomationRule, AutomationExecution
 from .linked_pr import LinkedPullRequest
 from .linked_commit import LinkedCommit
+from .spec_quality_score import SpecQualityScore, SPEC_QUALITY_ATTRIBUTES
+from .prompt_template import PromptTemplate, PROMPT_SCOPES
 from .github_integration import WorkspaceGitHubConfig, WorkspaceGitHubInstall, WorkspaceGitHubOAuth
 from .gate import TransitionGate
 from .agent_trace import AgentRun, AgentTraceEvent, RunBead, AgentEventAnnotation, RUN_STATUSES, EVENT_TYPES
@@ -118,6 +120,10 @@ __all__ = [
     "AutomationExecution",
     "LinkedPullRequest",
     "LinkedCommit",
+    "SpecQualityScore",
+    "SPEC_QUALITY_ATTRIBUTES",
+    "PromptTemplate",
+    "PROMPT_SCOPES",
     "WorkspaceGitHubConfig",
     "WorkspaceGitHubInstall",
     "WorkspaceGitHubOAuth",

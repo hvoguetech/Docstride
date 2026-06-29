@@ -89,6 +89,10 @@ class Settings(BaseSettings):
     ANTHROPIC_API_KEY: Optional[str] = None
     SPEC_EXTRACTION_MODEL: str = "claude-opus-4-8"  # plan default; sonnet for cost at scale
     SPEC_EXTRACTION_ENABLED: bool = True            # master switch (independent of key presence)
+    # Advisory spec attribute scoring (docs/spec-attribute-scoring-plan.md). Shares the
+    # extraction LLM boundary/key; this toggle turns scoring off independently. Advisory
+    # only — scores never gate a transition.
+    SPEC_SCORING_ENABLED: bool = True
 
     # Customer-support connectors (Slack / Gmail intake → support tickets).
     # Each is optional; a connector no-ops/401s without its config.
