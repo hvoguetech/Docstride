@@ -30,6 +30,9 @@ class RepositoryCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=100, pattern="^[a-zA-Z0-9_-]+$")
     description: Optional[str] = None
     visibility: RepositoryVisibility = RepositoryVisibility.PRIVATE
+    # Put the project in a workspace so the whole org (every full-access member) can reach
+    # it — not just the creator. Omit for a personal, owner-only project.
+    workspace_id: Optional[uuid.UUID] = None
     github_owner: Optional[str] = Field(None, max_length=100)
     github_repo: Optional[str] = Field(None, max_length=100)
     github_url: Optional[str] = Field(None, max_length=500)
@@ -40,6 +43,8 @@ class RepositoryUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=100, pattern="^[a-zA-Z0-9_-]+$")
     description: Optional[str] = None
     visibility: Optional[RepositoryVisibility] = None
+    # Attach to (or move into) a workspace, or null to detach back to owner-only.
+    workspace_id: Optional[uuid.UUID] = None
     github_owner: Optional[str] = Field(None, max_length=100)
     github_repo: Optional[str] = Field(None, max_length=100)
     github_url: Optional[str] = Field(None, max_length=500)

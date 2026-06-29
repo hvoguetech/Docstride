@@ -42,6 +42,28 @@ def _has_full_access(roles) -> bool:
     return any(r in FULL_ACCESS_ROLES for r in roles)
 
 
+def ensure_workspace_full_access(db: Session, workspace_id, current_user) -> Workspace:
+    """Raise unless the user may place/own projects in this workspace — i.e. they own
+    the workspace or hold a full-access role (owner/admin/agent) in it. Returns the
+    Workspace. Used to gate attaching a repository to a workspace so it becomes visible
+    to the whole org (every full-access member), not just the repo's creator."""
+    ws = db.query(Workspace).filter(Workspace.id == workspace_id).first()
+    if ws is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found")
+    if ws.owner_id == current_user.id:
+        return ws
+    try:
+        roles = get_user_roles(current_user.username, ws.slug) or []
+    except Exception:
+        roles = []
+    if not _has_full_access(roles):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You need an owner/admin/agent role in this workspace to put a project in it",
+        )
+    return ws
+
+
 def ensure_repo_access(repository, current_user, db: Session) -> None:
     """Raise 403 unless the user may access this repository (project).
 

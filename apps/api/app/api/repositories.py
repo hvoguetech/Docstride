@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import or_
 
 from ..core.database import get_db
-from ..core.access import ensure_repo_access
+from ..core.access import ensure_repo_access, ensure_workspace_full_access
 from ..middleware.auth import get_current_user
 from ..models.user import User
 from ..models.repository import Repository, RepositoryMember
@@ -87,10 +87,19 @@ async def create_repository(
             detail="Repository with this name already exists"
         )
 
+    # If a workspace is requested, the creator must have full access to it (so a repo
+    # can't be slipped into a workspace the user can't administer). The repo is still
+    # owned by the creator, but becomes visible to every full-access member of the workspace.
+    data = repository_data.dict()
+    workspace_id = data.pop("workspace_id", None)
+    if workspace_id is not None:
+        ensure_workspace_full_access(db, workspace_id, current_user)
+
     # Create repository
     repository = Repository(
-        **repository_data.dict(),
-        owner_id=current_user.id
+        **data,
+        owner_id=current_user.id,
+        workspace_id=workspace_id,
     )
     db.add(repository)
     db.commit()
@@ -155,8 +164,11 @@ async def update_repository(
             detail="Only repository owner can update"
         )
 
-    # Update fields
+    # Update fields. Moving the repo INTO a workspace requires full access to that
+    # workspace; detaching (workspace_id=null) is the owner's prerogative.
     update_data = repository_data.dict(exclude_unset=True)
+    if update_data.get("workspace_id") is not None:
+        ensure_workspace_full_access(db, update_data["workspace_id"], current_user)
     for field, value in update_data.items():
         setattr(repository, field, value)
 
