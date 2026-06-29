@@ -550,7 +550,10 @@ async def update_issue(
     number: int,
     issue_data: IssueUpdate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    # Agents (X-API-Key) may update/transition issues; the transition gates in
+    # gate_checker still enforce ACs/CI regardless of auth, and human-only actions
+    # (spec approval, AC waiver, force-unlock) live on their own guarded endpoints.
+    current_user: User = Depends(get_current_user_or_api_key)
 ):
     """Update an issue."""
     repository = get_repository_or_404(owner, repo, db, current_user)
@@ -910,7 +913,7 @@ async def create_comment(
     number: int,
     comment_data: CommentCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user_or_api_key)  # agents may comment (collaboration)
 ):
     """Create a new comment."""
     repository = get_repository_or_404(owner, repo, db, current_user)

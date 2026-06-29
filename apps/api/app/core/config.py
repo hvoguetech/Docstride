@@ -184,6 +184,10 @@ class Settings(BaseSettings):
     class Config:
         env_file = _ENV_FILES
         case_sensitive = True
+        # Tolerate unknown vars: the monorepo-root .env is shared across services (api,
+        # worker, mcp client, etc.), so it carries keys this service doesn't define (e.g.
+        # the MCP client's GPM_API_KEY). 'forbid' would crash boot on any such var.
+        extra = "ignore"
 
 
 # Create global settings instance
