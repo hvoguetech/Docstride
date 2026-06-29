@@ -131,6 +131,36 @@ export default function TeamPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyUser, setBusyUser] = useState<string | null>(null);
   const [manageUser, setManageUser] = useState<string | null>(null);
+  // Per-member granted project names (confined members only; full-access roles see all).
+  const [memberProjects, setMemberProjects] = useState<Record<string, string[]>>({});
+
+  // Load each confined member's granted projects so the list shows what they already
+  // have access to. Full-access roles (owner/admin/agent) implicitly see every project.
+  useEffect(() => {
+    if (!members || members.length === 0) return;
+    let cancelled = false;
+    const confined = members.filter((m) => CONFINED_ROLES.has(m.role));
+    Promise.all(
+      confined.map((m) =>
+        apiFetch<MemberProject[]>(`/workspaces/${slug}/members/${m.username}/projects`)
+          .then((ps) => [m.username, ps.filter((p) => p.assigned).map((p) => p.name)] as const)
+          .catch(() => [m.username, [] as string[]] as const),
+      ),
+    ).then((entries) => { if (!cancelled) setMemberProjects(Object.fromEntries(entries)); });
+    return () => { cancelled = true; };
+  }, [members, slug]);
+
+  async function refreshMemberProjects(username: string) {
+    try {
+      const ps = await apiFetch<MemberProject[]>(`/workspaces/${slug}/members/${username}/projects`);
+      setMemberProjects((prev) => ({
+        ...prev,
+        [username]: ps.filter((p) => p.assigned).map((p) => p.name),
+      }));
+    } catch {
+      /* leave prior value */
+    }
+  }
 
   async function handleAdd() {
     const username = newUsername.trim();
@@ -301,6 +331,26 @@ export default function TeamPage() {
                       {m.email && (
                         <p className="text-xs text-muted-foreground truncate">{m.email}</p>
                       )}
+                      {/* Projects this member already has access to */}
+                      {!CONFINED_ROLES.has(m.role) ? (
+                        <Badge variant="outline" className="text-[10px] px-1.5 mt-1">
+                          All projects
+                        </Badge>
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-1 mt-1">
+                          {(memberProjects[m.username] ?? []).length === 0 ? (
+                            <span className="text-[11px] text-muted-foreground">
+                              No project access yet
+                            </span>
+                          ) : (
+                            (memberProjects[m.username] ?? []).map((n) => (
+                              <Badge key={n} variant="secondary" className="text-[10px] px-1.5">
+                                {n}
+                              </Badge>
+                            ))
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     {busy ? (
@@ -355,7 +405,11 @@ export default function TeamPage() {
       <ProjectAccessDialog
         slug={slug}
         username={manageUser}
-        onClose={() => setManageUser(null)}
+        onClose={() => {
+          const u = manageUser;
+          setManageUser(null);
+          if (u) refreshMemberProjects(u);
+        }}
       />
     </div>
   );
