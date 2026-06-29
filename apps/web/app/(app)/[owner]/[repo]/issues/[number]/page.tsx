@@ -1594,6 +1594,9 @@ export default function IssuePage() {
             {/* Linked commits (agent- or human-linked; independent of the GitHub App) */}
             <LinkedCommitsSection owner={owner} repo={repo} issueNumber={issueNumber} />
 
+            {/* Linked pull requests (explicit links + webhook auto-links from #refs) */}
+            <LinkedPRsSection owner={owner} repo={repo} issueNumber={issueNumber} />
+
             {/* Notifications */}
             <div className="py-4">
               <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">
@@ -2315,6 +2318,89 @@ function LinkedCommitsSection({ owner, repo, issueNumber }: { owner: string; rep
                   onClick={() => unlink(c.id)}
                 >
                   {unlinkingId === c.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <X className="h-3 w-3" />}
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {error && <p className="mt-1 text-[11px] text-red-600">{error}</p>}
+    </div>
+  );
+}
+
+// Linked pull requests sidebar — the PR-level analogue of LinkedCommitsSection.
+// Lists PRs attached to this issue (explicitly linked, or auto-linked by the GitHub
+// webhook from #refs), with state badge + unlink. Hidden when there are none.
+function LinkedPRsSection({ owner, repo, issueNumber }: { owner: string; repo: string; issueNumber: number }) {
+  const [prs, setPrs] = useState<any[]>([]);
+  const [unlinkingId, setUnlinkingId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch<any[]>(`/repos/${owner}/${repo}/issues/${issueNumber}/prs`)
+      .then((data) => { if (!cancelled) setPrs(data || []); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [owner, repo, issueNumber]);
+
+  const unlink = async (id: string) => {
+    setError(null);
+    setUnlinkingId(id);
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/issues/${issueNumber}/prs/${id}`, { method: 'DELETE' });
+      setPrs((prev) => prev.filter((p) => p.id !== id));
+    } catch (err: any) {
+      setError(err?.message || 'Failed to unlink pull request');
+    } finally {
+      setUnlinkingId(null);
+    }
+  };
+
+  // Nothing to show and nothing to add (linking is agent-/webhook-driven) → stay out of the way.
+  if (prs.length === 0) return null;
+
+  const stateColor = (s: string) =>
+    s === 'merged' ? 'text-purple-600' : s === 'closed' ? 'text-red-600' : 'text-green-600';
+
+  return (
+    <div className="py-4 border-b">
+      <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Pull Requests</h3>
+      <div className="space-y-1">
+        {prs.map((p) => {
+          const label = `#${p.github_pr_number}`;
+          const inner = (
+            <>
+              <GitPullRequest className={`h-3 w-3 flex-shrink-0 ${stateColor(p.state)}`} />
+              <code className="bg-muted px-1 py-0.5 rounded text-[11px] flex-shrink-0">{label}</code>
+              {p.title && <span className="truncate">{p.title}</span>}
+            </>
+          );
+          return (
+            <div key={p.id ?? p.github_pr_number} className="flex items-center gap-1.5">
+              {p.github_pr_url ? (
+                <a
+                  href={p.github_pr_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center gap-1.5 text-xs hover:text-primary transition-colors min-w-0 flex-1"
+                >
+                  {inner}
+                  <ExternalLink className="h-2.5 w-2.5 flex-shrink-0" />
+                </a>
+              ) : (
+                <span className="flex items-center gap-1.5 text-xs min-w-0 flex-1">{inner}</span>
+              )}
+              {p.id && (
+                <button
+                  type="button"
+                  title="Unlink pull request"
+                  disabled={unlinkingId === p.id}
+                  className="p-0.5 rounded hover:bg-muted text-muted-foreground hover:text-red-600 transition-colors flex-shrink-0 disabled:opacity-50"
+                  onClick={() => unlink(p.id)}
+                >
+                  {unlinkingId === p.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <X className="h-3 w-3" />}
                 </button>
               )}
             </div>

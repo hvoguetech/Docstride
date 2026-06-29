@@ -33,7 +33,10 @@ GitHub → **Settings → Developer settings → GitHub Apps → New GitHub App*
 - **Metadata** → Read-only (auto-selected)
 
 ### Subscribe to events
-- **Pull request** (drives the linked-PR auto-sync webhook)
+- **Pull request** (drives linked-PR state auto-sync + auto-linking a PR to any issue its
+  title/body references via `#N`)
+- **Push** (drives commit auto-linking: each pushed commit whose message references `#N` is
+  linked to issue N — link-only, it never closes the issue)
 
 Create the App. GitHub then shows the **App ID** and a button to **Generate a private key**
 (downloads a `.pem`). Also note the **Client ID** and generate a **Client secret**.
