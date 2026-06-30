@@ -38,6 +38,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import {
   Save,
   History,
+  Info,
   Eye,
   EyeOff,
   Edit,
@@ -933,6 +934,7 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
 
   // Spec sections state
   const [showSectionsPanel, setShowSectionsPanel] = useState(false);
+  const [showInfo, setShowInfo] = useState(false);
   const [sendingToAgents, setSendingToAgents] = useState(false);
   const [sentToAgents, setSentToAgents] = useState(false);
   const { data: sectionsData } = useApiQuery<SpecSection[]>(
@@ -1389,6 +1391,15 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
                 <Layers className="h-4 w-4 mr-1.5" />
                 Sections{specSections.length > 0 ? ` (${specSections.length})` : ''}
               </Button>
+              <Button
+                variant={showInfo ? 'default' : 'outline'}
+                size="sm"
+                onClick={() => setShowInfo((v) => !v)}
+                title="Document info, quality & structure"
+              >
+                <Info className="h-4 w-4 mr-1.5" />
+                Info
+              </Button>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button variant="ghost" size="sm" className="h-9 w-9 p-0">
@@ -1431,11 +1442,6 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
             }
           />
 
-          {/* Advisory spec quality scores + project-overridable scoring prompt */}
-          <SpecQualityPanel owner={owner} repo={repo} docId={document.id} />
-
-          {/* Required-structure coverage for the spec's type */}
-          <SpecStructurePanel owner={owner} repo={repo} docId={document.id} />
 
           {/* Lock banner */}
           {isLocked && (
@@ -1791,8 +1797,11 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
           )}
         </div>
 
-        {/* Sidebar */}
-        <aside className="w-72 shrink-0 space-y-4">
+        {/* Document info — shown on demand (keeps the editor full-width by default) */}
+        {showInfo && (
+        <aside className="w-80 shrink-0 space-y-4">
+          <SpecQualityPanel owner={owner} repo={repo} docId={document.id} />
+          <SpecStructurePanel owner={owner} repo={repo} docId={document.id} />
           {/* Document metadata */}
           <Card>
             <CardHeader className="pb-3">
@@ -1931,6 +1940,7 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
             </Card>
           )}
         </aside>
+        )}
       </div>
 
       {/* Save Dialog */}
