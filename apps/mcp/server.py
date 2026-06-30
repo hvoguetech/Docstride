@@ -199,9 +199,14 @@ def assemble_context(query: str, budget_tokens: int = 6000, owner: str = "", rep
 
 @mcp.tool()
 def list_documents(q: str = "", folder_id: str = "", type: str = "",
+                   category: str = "", is_template: Optional[bool] = None,
                    owner: str = "", repo: str = "") -> Any:
     """List documents in the repo (id + title + metadata, no body). Use to discover
-    documents to read in full with get_document — e.g. specs/PRDs linked to your issue."""
+    documents to read in full with get_document — e.g. specs/PRDs linked to your issue.
+
+    Filter by `category` (slug or name, e.g. 'product-spec' / 'Design Doc' — see
+    list_document_categories) and/or `is_template` (True for reusable templates only,
+    False to exclude them)."""
     o, r = _repo(owner, repo)
     params: dict = {}
     if q:
@@ -210,7 +215,20 @@ def list_documents(q: str = "", folder_id: str = "", type: str = "",
         params["folderId"] = folder_id
     if type:
         params["type"] = type
+    if category:
+        params["category"] = category
+    if is_template is not None:
+        params["is_template"] = is_template
     return _request("GET", f"/repos/{o}/{r}/documents", params=params)
+
+
+@mcp.tool()
+def list_document_categories(owner: str = "", repo: str = "") -> Any:
+    """List the document categories available in this repo (platform built-ins +
+    the workspace's own — e.g. Architecture, Product Spec, Design Doc). Use to pick a
+    valid `category` for create_document or to filter list_documents."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/document-categories")
 
 
 @mcp.tool()
@@ -574,15 +592,23 @@ def create_document(
     title: str,
     content: str = "",
     scope: str = "repo",
-    context_type: str = "durable_knowledge",
+    context_type: str = "",
+    category: str = "",
+    is_template: bool = False,
     owner: str = "",
     repo: str = "",
 ) -> Any:
     """Create/upload a knowledge or spec document (design note, decision record, report, etc.).
 
     content is plain text/markdown (stored as the document body). scope="repo" (default) or
-    "workspace" to share it across the workspace. context_type: durable_knowledge | decision |
-    working_state | transcript. Returns the created document.
+    "workspace" to share it across the workspace.
+
+    `category` is the human-facing classification (slug or name, e.g. 'architecture' /
+    'Product Spec' / 'Design Doc' — call list_document_categories for the valid set); it is
+    distinct from `context_type` (the internal retrieval taxonomy: durable_knowledge |
+    decision | working_state | transcript), and the category supplies a sensible default
+    context_type if you omit one. Set `is_template=True` when uploading a reusable
+    template/skeleton rather than real content. Returns the created document.
     """
     o, r = _repo(owner, repo)
     return _request("POST", f"/repos/{o}/{r}/documents", json={
@@ -590,8 +616,11 @@ def create_document(
         "content_json": _text_to_doc(content),
         "content_html": _text_to_html(content),
         "content_text": content,
-        "context_type": context_type,
+        # Omitted (empty) → server inherits the category's default context_type.
+        "context_type": context_type or None,
         "scope": scope,
+        "category": category or None,
+        "is_template": is_template,
     })
 
 

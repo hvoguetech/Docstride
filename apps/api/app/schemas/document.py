@@ -86,14 +86,20 @@ class DocumentCreate(BaseModel):
     content_html: str = Field(default="", description="Rendered HTML (empty for a blank doc)")
     content_text: str = Field(default="")
     summary: Optional[str] = Field(None, max_length=500)
-    # Context supply chain (Phase 0): taxonomy + provenance
-    context_type: str = Field("durable_knowledge", description="durable_knowledge | decision | working_state | transcript")
+    # Context supply chain (Phase 0): taxonomy + provenance. Omit to inherit the category's
+    # default_context_type (or durable_knowledge when uncategorized).
+    context_type: Optional[str] = Field(None, description="durable_knowledge | decision | working_state | transcript")
     source_session_id: Optional[str] = Field(None, max_length=128)
     derived_from: Optional[Any] = Field(None, description="Provenance lineage: list of {type,id,note}")
     confidence: Optional[float] = Field(None, ge=0.0, le=1.0)
     expires_at: Optional[datetime] = Field(None, description="TTL override; defaults per type")
     supersedes_id: Optional[uuid.UUID] = Field(None, description="Doc this one supersedes (marked superseded)")
     scope: str = Field("repo", description="repo (default) | workspace — workspace shares this doc across the workspace")
+    # Human-facing editorial classification (distinct from context_type). Accept either a
+    # category slug/name (resolved against the repo's available categories) or an explicit id.
+    category: Optional[str] = Field(None, description="Category slug or name, e.g. 'architecture' / 'Product Spec'")
+    category_id: Optional[uuid.UUID] = Field(None, description="Explicit category id (overrides 'category')")
+    is_template: bool = Field(False, description="This doc is a reusable template/skeleton, not real content")
 
 
 class DocumentUpdate(BaseModel):
@@ -103,6 +109,9 @@ class DocumentUpdate(BaseModel):
     context_type: Optional[str] = Field(None, description="durable_knowledge | decision | working_state | transcript")
     confidence: Optional[float] = Field(None, ge=0.0, le=1.0)
     expires_at: Optional[datetime] = None
+    category: Optional[str] = Field(None, description="Category slug or name (resolved); empty string clears it")
+    category_id: Optional[uuid.UUID] = Field(None, description="Explicit category id (overrides 'category')")
+    is_template: Optional[bool] = None
 
 
 class DocumentSupersedeRequest(BaseModel):
@@ -148,6 +157,11 @@ class DocumentResponse(BaseModel):
     verified_at: Optional[datetime] = None
     expires_at: Optional[datetime] = None
     supersedes_id: Optional[uuid.UUID] = None
+    # Human-facing editorial classification (distinct from context_type)
+    category_id: Optional[uuid.UUID] = None
+    category_slug: Optional[str] = None
+    category_name: Optional[str] = None
+    is_template: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -162,10 +176,13 @@ class DocumentResponse(BaseModel):
     @model_validator(mode="wrap")
     @classmethod
     def _populate_locked_by_username(cls, values, handler):
-        # If coming from an ORM model, extract locked_by.username
+        # If coming from an ORM model, extract locked_by.username + denormalize category.
         obj = handler(values)
         if hasattr(values, "locked_by") and values.locked_by is not None:
             obj.locked_by_username = values.locked_by.username
+        if hasattr(values, "category") and values.category is not None:
+            obj.category_slug = values.category.slug
+            obj.category_name = values.category.name
         return obj
 
 

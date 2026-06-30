@@ -197,6 +197,11 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
       icon: Users,
     },
     {
+      title: 'Doc Categories',
+      href: `/workspaces/${slug}/document-categories`,
+      icon: Tags,
+    },
+    {
       title: 'Support',
       href: `/workspaces/${slug}/support`,
       icon: LifeBuoy,

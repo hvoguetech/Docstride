@@ -12,6 +12,15 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Checkbox } from '@/components/ui/checkbox';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { Separator } from '@/components/ui/separator';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import {
@@ -484,13 +493,22 @@ export default function DocsPage() {
     `/repos/${owner}/${repo}/documents/templates`,
   );
 
-  const createDocWithContent = async (title: string, content: string) => {
+  const createDocWithContent = async (
+    title: string,
+    content: string,
+    opts?: { category?: string; isTemplate?: boolean },
+  ) => {
     if (creatingDoc) return;
     setCreatingDoc(true);
     try {
       const result = await apiFetch<any>(`/repos/${owner}/${repo}/documents`, {
         method: 'POST',
-        body: JSON.stringify({ title, content_text: content }),
+        body: JSON.stringify({
+          title,
+          content_text: content,
+          category: opts?.category || null,
+          is_template: opts?.isTemplate ?? false,
+        }),
       });
       router.push(`/${owner}/${repo}/docs/${result.id}`);
     } catch (err) {
@@ -500,11 +518,33 @@ export default function DocsPage() {
     }
   };
 
-  const handleCreateDocument = () => createDocWithContent('Untitled Document', '');
+  // New-document dialog (lets the author pick a category + template flag at create time).
+  const [showNewDoc, setShowNewDoc] = useState(false);
+  const [newDocTitle, setNewDocTitle] = useState('Untitled Document');
+  const [newDocCategory, setNewDocCategory] = useState<string>('none');
+  const [newDocIsTemplate, setNewDocIsTemplate] = useState(false);
 
+  const openNewDoc = () => {
+    setNewDocTitle('Untitled Document');
+    setNewDocCategory('none');
+    setNewDocIsTemplate(false);
+    setShowNewDoc(true);
+  };
+  const submitNewDoc = () => {
+    setShowNewDoc(false);
+    createDocWithContent(newDocTitle.trim() || 'Untitled Document', '', {
+      category: newDocCategory === 'none' ? undefined : newDocCategory,
+      isTemplate: newDocIsTemplate,
+    });
+  };
+
+  // Template dropdown keeps creating from a skeleton; carry the chosen category if one is set.
   const handleCreateFromTemplate = (tmpl: { name: string; content: string }) => {
     const title = 'Untitled Document';
-    createDocWithContent(title, (tmpl.content || '').replace(/\{title\}/g, title));
+    createDocWithContent(title, (tmpl.content || '').replace(/\{title\}/g, title), {
+      category: newDocCategory === 'none' ? undefined : newDocCategory,
+      isTemplate: newDocIsTemplate,
+    });
   };
 
   // Fetch documents and folders from API (TanStack Query is the single data layer).
@@ -672,7 +712,7 @@ export default function DocsPage() {
               {uploading ? 'Uploading...' : 'Upload File'}
             </Button>
             <div className="flex items-center">
-              <Button size="sm" className="rounded-r-none" onClick={handleCreateDocument} disabled={creatingDoc}>
+              <Button size="sm" className="rounded-r-none" onClick={openNewDoc} disabled={creatingDoc}>
                 <FilePlus className="h-4 w-4 mr-2" />
                 {creatingDoc ? 'Creating...' : 'New Document'}
               </Button>
@@ -686,7 +726,7 @@ export default function DocsPage() {
                 <DropdownMenuContent align="end" className="w-64">
                   {(specTemplates || []).map((t) => (
                     <DropdownMenuItem key={t.key} onClick={() => (
-                      t.key === 'blank' ? handleCreateDocument() : handleCreateFromTemplate(t)
+                      t.key === 'blank' ? openNewDoc() : handleCreateFromTemplate(t)
                     )}>
                       <FileText className="h-4 w-4 mr-2 mt-0.5 shrink-0" />
                       <div className="flex flex-col">
@@ -1090,7 +1130,7 @@ export default function DocsPage() {
                         Get started by creating your first document or uploading a file.
                       </p>
                       <div className="flex items-center space-x-2">
-                        <Button onClick={handleCreateDocument} disabled={creatingDoc}>
+                        <Button onClick={openNewDoc} disabled={creatingDoc}>
                           <FilePlus className="h-4 w-4 mr-2" />
                           {creatingDoc ? 'Creating...' : 'New Document'}
                         </Button>
@@ -1110,6 +1150,63 @@ export default function DocsPage() {
             </div>
           </>
         )}
+
+        {/* New Document Dialog (pick a category + template flag at create time) */}
+        <Dialog open={showNewDoc} onOpenChange={setShowNewDoc}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>New Document</DialogTitle>
+              <DialogDescription>
+                Give it a title and (optionally) a category, then start editing.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-4 py-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="new-doc-title">Title</Label>
+                <Input
+                  id="new-doc-title"
+                  value={newDocTitle}
+                  onChange={(e) => setNewDocTitle(e.target.value)}
+                  autoFocus
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label>Category</Label>
+                <Select value={newDocCategory} onValueChange={setNewDocCategory}>
+                  <SelectTrigger>
+                    <SelectValue placeholder="No category" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">No category</SelectItem>
+                    {categories.map((c) => (
+                      <SelectItem key={c.id} value={c.slug}>
+                        {c.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="flex items-center gap-2">
+                <Checkbox
+                  id="new-doc-template"
+                  checked={newDocIsTemplate}
+                  onCheckedChange={(v) => setNewDocIsTemplate(v === true)}
+                />
+                <Label htmlFor="new-doc-template" className="font-normal">
+                  This is a reusable template
+                </Label>
+              </div>
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setShowNewDoc(false)} disabled={creatingDoc}>
+                Cancel
+              </Button>
+              <Button onClick={submitNewDoc} disabled={creatingDoc}>
+                {creatingDoc ? 'Creating…' : 'Create'}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
 
         {/* New Folder Dialog */}
         <Dialog open={showNewFolder} onOpenChange={setShowNewFolder}>

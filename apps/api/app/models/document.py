@@ -270,6 +270,24 @@ class Document(Base):
         nullable=True,  # TTL — primarily for working_state
     )
 
+    # ── Human-facing editorial classification (distinct from context_type) ──
+    # What KIND of doc this is (Architecture, Product Spec, …). Per-workspace
+    # configurable; see DocumentCategory. SET NULL so deleting a category keeps the doc.
+    category_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("document_categories.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    # Orthogonal to category: this doc is a reusable template/skeleton, not real content.
+    is_template = Column(
+        Boolean,
+        nullable=False,
+        server_default="false",
+        default=False,
+        index=True,
+    )
+
     # Relationships
     repository = relationship("Repository", backref="documents")
     workspace = relationship("Workspace", backref="documents")
@@ -277,6 +295,7 @@ class Document(Base):
     author = relationship("User", backref="authored_documents", foreign_keys=[author_id])
     locked_by = relationship("User", foreign_keys=[locked_by_id])
     verified_by = relationship("User", foreign_keys=[verified_by_id])
+    category = relationship("DocumentCategory", foreign_keys=[category_id])
     superseded_doc = relationship(
         "Document",
         remote_side=[id],
