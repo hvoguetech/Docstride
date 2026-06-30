@@ -48,7 +48,7 @@ def _enable(monkeypatch):
 
 
 def _mock_llm(monkeypatch, raw):
-    monkeypatch.setattr(spec_scoring, "call_llm", lambda system, user, model=None: raw)
+    monkeypatch.setattr(spec_scoring, "call_llm", lambda system, user, model=None, api_key=None: raw)
 
 
 def test_scores_one_row_per_attribute(db, make_spec_doc, monkeypatch):

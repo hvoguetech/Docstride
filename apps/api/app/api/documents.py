@@ -461,9 +461,9 @@ async def score_quality_now(
     Advisory only — never gates a transition. No-ops (returns existing/empty scores) when
     the spec LLM is disabled."""
     document = _resolve_document_or_404(owner, repo, doc_id, db, current_user)
-    if spec_scoring.is_enabled():
-        spec_scoring.score_document(db, document)
-        db.commit()
+    # score_document self-gates on the resolved per-workspace (or env) key; no-ops otherwise.
+    spec_scoring.score_document(db, document)
+    db.commit()
     return _build_quality_report(db, document)
 
 

@@ -31,6 +31,8 @@ from ..models.document import (
     next_ac_ref,
 )
 from ..models.test_case_spec import TestCaseSpec, TEST_CASE_SPEC_CATEGORIES
+from ..core.config import settings
+from . import workspace_llm
 from .llm import call_llm, is_enabled
 
 logger = logging.getLogger(__name__)
@@ -123,11 +125,15 @@ def _valid_verification_method(value: Optional[str]) -> Optional[str]:
     return None
 
 
-def extract_from_text(title: str, content: str, model: Optional[str] = None) -> Optional[dict]:
-    """Run the LLM extraction and return the parsed (unverified) structure, or None."""
+def extract_from_text(
+    title: str, content: str, model: Optional[str] = None, api_key: Optional[str] = None,
+) -> Optional[dict]:
+    """Run the LLM extraction and return the parsed (unverified) structure, or None.
+    ``api_key`` is the resolved per-workspace (or env) key."""
     if not content or not content.strip():
         return None
-    raw = call_llm(_SYSTEM, _USER_TEMPLATE.format(title=title, content=content), model=model)
+    raw = call_llm(_SYSTEM, _USER_TEMPLATE.format(title=title, content=content),
+                   model=model, api_key=api_key)
     if raw is None:
         return None
     return _parse_json(raw)
@@ -250,22 +256,24 @@ def run_extraction_for_document(document_id: str) -> dict:
     """Entry point for the background task: own session, load, extract, persist, commit.
 
     Never raises into the caller — extraction is best-effort and must not affect the
-    request that triggered it.
+    request that triggered it. Resolves the per-workspace Anthropic key (BYO → env
+    fallback) and self-gates, so a workspace with its own key works even with no env key.
     """
-    if not is_enabled():
-        return {"skipped": True}
     db = SessionLocal()
     try:
         document = db.query(Document).filter(Document.id == document_id).first()
         if document is None:
             return {"skipped": True, "reason": "document not found"}
+        creds = workspace_llm.resolve_for_document(db, document)
+        if not (settings.SPEC_EXTRACTION_ENABLED and creds.api_key):
+            return {"skipped": True, "reason": "extraction disabled or no Anthropic key"}
         revision = (
             db.query(DocumentRevision)
             .filter(DocumentRevision.id == document.current_revision_id)
             .first()
         )
         content = revision.content_text if revision else None
-        parsed = extract_from_text(document.title, content or "")
+        parsed = extract_from_text(document.title, content or "", api_key=creds.api_key, model=creds.model)
         if not parsed:
             return {"skipped": True, "reason": "no extraction"}
         summary = persist_extraction(db, document, parsed)

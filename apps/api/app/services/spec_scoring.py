@@ -22,6 +22,7 @@ from ..models.document import Document, DocumentRevision
 from ..models.repository import Repository
 from ..models.spec_quality_score import SpecQualityScore, SPEC_QUALITY_ATTRIBUTES
 from . import prompt_registry
+from . import workspace_llm
 from .llm import call_llm, is_enabled as _llm_enabled
 
 logger = logging.getLogger(__name__)
@@ -105,13 +106,14 @@ def _span_verified(span: str, normalized_doc: str) -> bool:
 
 def score_from_text(
     title: str, content: str, *,
-    system: str, preamble: str = "", model: Optional[str] = None,
+    system: str, preamble: str = "", model: Optional[str] = None, api_key: Optional[str] = None,
 ) -> Optional[dict]:
     """Run the LLM scoring with the resolved (editable) system + preamble and the locked
-    structural tail; return the parsed (unverified) structure, or None."""
+    structural tail; return the parsed (unverified) structure, or None. ``api_key`` is the
+    resolved per-workspace (or env) key."""
     if not content or not content.strip():
         return None
-    raw = call_llm(system, _compose_user(preamble, title, content), model=model)
+    raw = call_llm(system, _compose_user(preamble, title, content), model=model, api_key=api_key)
     if raw is None:
         return None
     return _parse_json(raw)
@@ -196,10 +198,16 @@ def score_document(db, document: Document, model: Optional[str] = None) -> dict:
     repository = (
         db.query(Repository).filter(Repository.id == document.repository_id).first()
     )
+    # Resolve the workspace's Anthropic key (BYO → env fallback). Self-gates here so both
+    # the background trigger and the on-demand endpoint share one enablement check.
+    creds = workspace_llm.resolve_for_repository(db, repository)
+    if not (settings.SPEC_SCORING_ENABLED and creds.api_key):
+        return {"scored": 0, "reason": "scoring disabled or no Anthropic key"}
     resolved = prompt_registry.resolve(db, PROMPT_KEY, repository)
     parsed = score_from_text(
         document.title, content or "",
-        system=resolved.system, preamble=resolved.preamble, model=model,
+        system=resolved.system, preamble=resolved.preamble,
+        model=model or creds.model, api_key=creds.api_key,
     )
     if not parsed:
         return {"scored": 0, "reason": "no scoring"}
@@ -223,9 +231,10 @@ def latest_scores(db, document_id) -> list[SpecQualityScore]:
 
 
 def run_scoring_for_document(document_id: str) -> dict:
-    """Background entry point: own session, load, score, persist, commit. Never raises."""
-    if not is_enabled():
-        return {"skipped": True}
+    """Background entry point: own session, load, score, persist, commit. Never raises.
+
+    No env-only gate here — score_document resolves the per-workspace key and self-gates,
+    so a workspace with its own key still scores even when the platform env key is unset."""
     db = SessionLocal()
     try:
         document = db.query(Document).filter(Document.id == document_id).first()
