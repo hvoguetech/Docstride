@@ -25,7 +25,9 @@ from .automation import AutomationRule, AutomationExecution
 from .linked_pr import LinkedPullRequest
 from .linked_commit import LinkedCommit
 from .spec_quality_score import SpecQualityScore, SPEC_QUALITY_ATTRIBUTES
+from .spec_structure import SpecStructureCheck, STRUCTURE_STATUSES
 from .prompt_template import PromptTemplate, PROMPT_SCOPES
+from .document_category import DocumentCategory, BUILTIN_CATEGORIES
 from .workspace_llm import WorkspaceLLMConfig
 from .github_integration import WorkspaceGitHubConfig, WorkspaceGitHubInstall, WorkspaceGitHubOAuth
 from .gate import TransitionGate
@@ -123,8 +125,12 @@ __all__ = [
     "LinkedCommit",
     "SpecQualityScore",
     "SPEC_QUALITY_ATTRIBUTES",
+    "SpecStructureCheck",
+    "STRUCTURE_STATUSES",
     "PromptTemplate",
     "PROMPT_SCOPES",
+    "DocumentCategory",
+    "BUILTIN_CATEGORIES",
     "WorkspaceLLMConfig",
     "WorkspaceGitHubConfig",
     "WorkspaceGitHubInstall",

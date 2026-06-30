@@ -16,6 +16,7 @@ from ..models.user import User
 from ..models.repository import Repository
 from ..models.document import Document, DocumentRevision, DocumentLockLog, Folder, DocumentReview, DocumentComment, SpecSection, AcceptanceCriterion, ACStatus, ContextType, ContextStatus, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, DocumentVerification, next_ac_ref
 from ..services import context_taxonomy
+from ..services import document_categories
 from ..schemas.document import (
     DocumentCreate,
     DocumentUpdate,
@@ -79,6 +80,16 @@ def _schedule_spec_scoring(document_id) -> None:
         asyncio.create_task(asyncio.to_thread(run_scoring_for_document, str(document_id)))
     except RuntimeError:
         logger.debug("no running loop; skipping background spec scoring")
+
+
+def _schedule_spec_structure(document_id) -> None:
+    """Kick off advisory spec STRUCTURE analysis (required-element coverage for the spec's
+    type) non-blocking. Best-effort; no-ops when disabled / no running loop."""
+    from ..services.spec_structure import run_for_document
+    try:
+        asyncio.create_task(asyncio.to_thread(run_for_document, str(document_id)))
+    except RuntimeError:
+        logger.debug("no running loop; skipping background spec structure analysis")
 
 
 def _schedule_onyx_index(document_id) -> None:
@@ -146,6 +157,8 @@ async def list_documents(
     folderId: Optional[str] = Query(None, description="Filter by folder id"),
     q: Optional[str] = Query(None, description="Search documents by title or content"),
     type: Optional[str] = Query(None, description="Filter by context_type: durable_knowledge|decision|working_state|transcript"),
+    category: Optional[str] = Query(None, description="Filter by category slug or name"),
+    is_template: Optional[bool] = Query(None, description="Filter to (or exclude) template documents"),
     include_archived: bool = Query(False, description="Include superseded/deprecated documents"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),  # agents may read linked docs (repo-access still enforced)
@@ -164,6 +177,18 @@ async def list_documents(
             query = query.filter(Document.context_type == context_taxonomy.coerce_type(type))
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e))
+
+    # Category filter (slug/name, scoped to what this repo can see)
+    if category is not None:
+        try:
+            cat = document_categories.resolve(db, repository.workspace_id, category=category)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        query = query.filter(Document.category_id == (cat.id if cat else None))
+
+    # Template filter
+    if is_template is not None:
+        query = query.filter(Document.is_template.is_(is_template))
 
     # Hide superseded/deprecated units by default
     if not include_archived:
@@ -348,6 +373,18 @@ async def create_document(
         db.add(new_rev)
         db.flush()
         existing.current_revision_id = new_rev.id
+        # Update category / template flag on re-upload when explicitly provided.
+        if doc_data.category is not None or doc_data.category_id is not None:
+            try:
+                cat = document_categories.resolve(
+                    db, repository.workspace_id,
+                    category=doc_data.category, category_id=doc_data.category_id,
+                )
+            except ValueError as e:
+                raise HTTPException(status_code=422, detail=str(e))
+            existing.category_id = cat.id if cat else None
+        if doc_data.is_template:
+            existing.is_template = True
         chunking.reindex_document(db, existing)
         activity_log.record_event(
             db, "document_revised", repository_id=repository.id,
@@ -359,13 +396,29 @@ async def create_document(
         db.refresh(new_rev)
         _schedule_spec_extraction(existing.id)
         _schedule_spec_scoring(existing.id)
+        _schedule_spec_structure(existing.id)
         resp = DocumentDetailResponse.model_validate(existing)
         resp.current_revision = DocumentRevisionResponse.model_validate(new_rev)
         return resp
 
-    # Resolve context taxonomy + provenance
+    # Resolve the editorial category (slug/name/id) against what this repo can see.
     try:
-        ctype = context_taxonomy.coerce_type(doc_data.context_type or "durable_knowledge")
+        category = document_categories.resolve(
+            db, repository.workspace_id,
+            category=doc_data.category, category_id=doc_data.category_id,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+    # Resolve context taxonomy + provenance. When context_type is omitted, fall back to the
+    # category's default_context_type (if categorized), else durable_knowledge.
+    try:
+        if doc_data.context_type:
+            ctype = context_taxonomy.coerce_type(doc_data.context_type)
+        elif category is not None:
+            ctype = category.default_context_type
+        else:
+            ctype = context_taxonomy.coerce_type("durable_knowledge")
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
 
@@ -407,6 +460,8 @@ async def create_document(
         confidence=doc_data.confidence,
         expires_at=expires_at,
         supersedes_id=doc_data.supersedes_id,
+        category_id=category.id if category else None,
+        is_template=bool(doc_data.is_template),
     )
     db.add(document)
     db.flush()  # get document.id
@@ -446,6 +501,7 @@ async def create_document(
 
     _schedule_spec_extraction(document.id)  # draft AC + test specs for human review
     _schedule_spec_scoring(document.id)     # advisory quality scores (non-blocking)
+    _schedule_spec_structure(document.id)   # required-structure coverage for the spec type
     _schedule_onyx_index(document.id)        # index into the workspace KB (per-workspace project)
 
     resp = DocumentDetailResponse.model_validate(document)
@@ -551,6 +607,62 @@ async def score_quality_now(
     return _build_quality_report(db, document)
 
 
+def _build_structure_report(db: Session, document: Document) -> dict:
+    from ..services import spec_structure
+    slug = document.category.slug if getattr(document, "category", None) else None
+    slug_used, rubric = spec_structure.get_rubric(slug)
+    checks = {c.element_key: c for c in spec_structure.latest_checks(db, document.id)}
+    elements = []
+    present = 0
+    for pos, e in enumerate(rubric):
+        c = checks.get(e["key"])
+        st = c.status if c else None
+        if st == "present":
+            present += 1
+        elements.append({
+            "key": e["key"], "title": e["title"], "hint": e["hint"], "position": pos,
+            "status": st,  # present | weak | missing | None (not yet analyzed)
+            "rationale": c.rationale if c else None,
+            "suggestion": c.suggestion if c else None,
+            "evidence_span": c.evidence_span if c else None,
+        })
+    return {
+        "document_id": str(document.id),
+        "category_slug": slug_used,
+        "present": present,
+        "total": len(rubric),
+        "analyzed": bool(checks),
+        "elements": elements,
+    }
+
+
+@router.get("/{doc_id}/structure")
+async def get_structure(
+    owner: str, repo: str, doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Required-structure coverage for this spec's type (present/weak/missing per element +
+    suggestions). The rubric is resolved from the document's category; advisory only."""
+    document = _resolve_document_or_404(owner, repo, doc_id, db, current_user)
+    return _build_structure_report(db, document)
+
+
+@router.post("/{doc_id}/structure-check")
+async def run_structure_check(
+    owner: str, repo: str, doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """On-demand: analyze the current revision against its type's required structure and
+    return coverage. Self-gates on the resolved Anthropic key; no-ops otherwise."""
+    from ..services import spec_structure
+    document = _resolve_document_or_404(owner, repo, doc_id, db, current_user)
+    spec_structure.analyze_document(db, document)
+    db.commit()
+    return _build_structure_report(db, document)
+
+
 @router.patch("/{doc_id}", response_model=DocumentResponse)
 async def update_document(
     owner: str,
@@ -593,6 +705,22 @@ async def update_document(
             update_dict["context_type"] = context_taxonomy.coerce_type(update_dict["context_type"])
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e))
+
+    # Category is not a plain column: resolve slug/name/id → category_id. An empty-string
+    # 'category' (or explicit category_id=None) clears the category.
+    cat_provided = "category" in update_dict or "category_id" in update_dict
+    cat_str = update_dict.pop("category", None)
+    cat_id = update_dict.pop("category_id", None)
+    if cat_provided:
+        if not cat_str and cat_id is None:
+            document.category_id = None
+        else:
+            try:
+                cat = document_categories.resolve(
+                    db, repository.workspace_id, category=cat_str, category_id=cat_id)
+            except ValueError as e:
+                raise HTTPException(status_code=422, detail=str(e))
+            document.category_id = cat.id if cat else None
 
     for field, value in update_dict.items():
         setattr(document, field, value)
@@ -942,6 +1070,7 @@ async def create_revision(
 
     _schedule_spec_extraction(document.id)  # re-draft AC + test specs for human review
     _schedule_spec_scoring(document.id)     # re-score quality for the new revision
+    _schedule_spec_structure(document.id)   # re-check required-structure coverage
     _schedule_onyx_index(document.id)        # re-index new content into the workspace KB
 
     # Emit automation event so document_revised rules fire.

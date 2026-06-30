@@ -31,6 +31,17 @@ DEFAULTS: dict[str, dict] = {
         ),
         "user_preamble": "",
     },
+    "spec.structure": {
+        "system_text": (
+            "You audit whether a software specification contains the required structural "
+            "elements for its type. For each required element decide present / weak / missing, "
+            "quote a verbatim span as evidence when present or weak, and give a concrete "
+            "suggestion to add or strengthen it. Be strict: 'present' means the element is "
+            "clearly and substantively covered. Respond with ONLY a JSON object, no prose, "
+            "no code fences."
+        ),
+        "user_preamble": "",
+    },
 }
 
 

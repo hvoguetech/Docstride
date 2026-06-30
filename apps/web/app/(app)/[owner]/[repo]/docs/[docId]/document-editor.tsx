@@ -8,6 +8,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ReadinessControls } from './readiness-controls';
 import { AcceptanceCriteriaPanel } from './acceptance-criteria-panel';
 import { SpecQualityPanel } from './spec-quality-panel';
+import { SpecStructurePanel } from './spec-structure-panel';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -1459,6 +1460,9 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
 
           {/* Advisory spec quality scores + project-overridable scoring prompt */}
           <SpecQualityPanel owner={owner} repo={repo} docId={document.id} />
+
+          {/* Required-structure coverage for the spec's type */}
+          <SpecStructurePanel owner={owner} repo={repo} docId={document.id} />
 
           {/* Lock banner */}
           {isLocked && (
