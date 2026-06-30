@@ -1,5 +1,5 @@
 'use client';
-import { formatDate, formatDateTime } from '@/lib/format-date';
+import { formatDate } from '@/lib/format-date';
 
 import { useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
@@ -32,6 +32,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { DocumentsTreeView } from './documents-tree-view';
+import { DocsOverview } from './docs-overview';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   DropdownMenu,
@@ -43,18 +44,14 @@ import {
 import {
   FileText,
   Folder,
-  FolderOpen,
   File,
   Image,
   FileCode,
   FilePlus,
   FolderPlus,
   Upload,
-  Clock,
   Search,
-  ChevronRight,
   ChevronDown,
-  MoreHorizontal,
 } from 'lucide-react';
 import Link from 'next/link';
 import { toast } from 'sonner';
@@ -98,32 +95,6 @@ interface DocCategory {
   description?: string | null;
   default_context_type: string;
   is_builtin: boolean;
-}
-
-// Context supply chain (Phase 0): taxonomy badge metadata
-const CONTEXT_TYPE_META: Record<string, { label: string; className: string }> = {
-  durable_knowledge: { label: 'Durable', className: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950 dark:text-emerald-300' },
-  decision: { label: 'Decision', className: 'bg-violet-50 text-violet-700 border-violet-200 dark:bg-violet-950 dark:text-violet-300' },
-  working_state: { label: 'Working', className: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950 dark:text-amber-300' },
-  transcript: { label: 'Transcript', className: 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300' },
-};
-
-const CONTEXT_TYPE_FILTERS: { value: string | null; label: string }[] = [
-  { value: null, label: 'All' },
-  { value: 'durable_knowledge', label: 'Durable' },
-  { value: 'decision', label: 'Decisions' },
-  { value: 'working_state', label: 'Working' },
-  { value: 'transcript', label: 'Transcripts' },
-];
-
-function ContextTypeBadge({ type }: { type?: string }) {
-  const meta = type ? CONTEXT_TYPE_META[type] : undefined;
-  if (!meta) return null;
-  return (
-    <Badge variant="outline" className={`text-[10px] px-1.5 shrink-0 ${meta.className}`}>
-      {meta.label}
-    </Badge>
-  );
 }
 
 // Human-facing editorial category (distinct from the context-type taxonomy above).
@@ -474,13 +445,6 @@ export default function DocsPage() {
   const repo = params.repo;
   const router = useRouter();
   const [creatingDoc, setCreatingDoc] = useState(false);
-  const [typeFilter, setTypeFilter] = useState<string | null>(null);
-  const [categoryFilter, setCategoryFilter] = useState<string | null>(null);
-  // Combined client-side predicate: a doc must match both the active type and category filters.
-  const matchesType = (d: any) =>
-    (!typeFilter || d.contextType === typeFilter) &&
-    (!categoryFilter || d.categorySlug === categoryFilter);
-
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [showNewFolder, setShowNewFolder] = useState(false);
@@ -649,11 +613,6 @@ export default function DocsPage() {
   };
   const totalFolders = countFolders(documentsData.folders);
 
-  // Current folder items (root level)
-  const rootDocuments = documentsData.documents.filter((d) => d.folderId === null && matchesType(d));
-  const rootFiles = documentsData.files.filter((f) => f.folderId === null);
-  const rootFolders = documentsData.folders;
-
   // For the tree view, flatten document and file references
   const treeDocuments = documentsData.documents.map((d) => ({
     id: d.id,
@@ -821,52 +780,6 @@ export default function DocsPage() {
               </div>
             </div>
 
-            {/* Context type filter (Phase 0) */}
-            <div className="flex items-center gap-2">
-              {CONTEXT_TYPE_FILTERS.map((f) => (
-                <button
-                  key={f.label}
-                  onClick={() => setTypeFilter(f.value)}
-                  className={`text-xs rounded-full border px-3 py-1 transition-colors ${
-                    typeFilter === f.value
-                      ? 'bg-primary text-primary-foreground border-primary'
-                      : 'bg-background text-muted-foreground hover:bg-muted'
-                  }`}
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
-
-            {/* Category filter (editorial classification) */}
-            {categories.length > 0 && (
-              <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  onClick={() => setCategoryFilter(null)}
-                  className={`text-xs rounded-full border px-3 py-1 transition-colors ${
-                    categoryFilter === null
-                      ? 'bg-primary text-primary-foreground border-primary'
-                      : 'bg-background text-muted-foreground hover:bg-muted'
-                  }`}
-                >
-                  All categories
-                </button>
-                {categories.map((c) => (
-                  <button
-                    key={c.id}
-                    onClick={() => setCategoryFilter(c.slug)}
-                    className={`text-xs rounded-full border px-3 py-1 transition-colors ${
-                      categoryFilter === c.slug
-                        ? 'bg-primary text-primary-foreground border-primary'
-                        : 'bg-background text-muted-foreground hover:bg-muted'
-                    }`}
-                  >
-                    {c.name}
-                  </button>
-                ))}
-              </div>
-            )}
-
             {/* Main layout: sidebar + content */}
             <div className="flex gap-6">
               {/* Sidebar: folder tree */}
@@ -884,268 +797,9 @@ export default function DocsPage() {
                 </Card>
               </aside>
 
-              {/* Content area */}
-              <div className="flex-1 min-w-0 space-y-6">
-                {/* Breadcrumb path for current folder */}
-                <div className="flex items-center space-x-1 text-sm text-muted-foreground">
-                  <Folder className="h-4 w-4" />
-                  <span className="font-medium text-foreground">Root</span>
-                  <span className="text-muted-foreground">/</span>
-                </div>
-
-                {/* Subfolders */}
-                {rootFolders.length > 0 && (
-                  <div>
-                    <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">
-                      Folders
-                    </h2>
-                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                      {rootFolders.map((folder) => (
-                        <Link
-                          key={folder.id}
-                          href={`/${owner}/${repo}/docs/folders/${folder.id}`}
-                          className="group"
-                        >
-                          <Card className="transition-colors hover:border-primary/50">
-                            <CardContent className="p-4 flex items-center space-x-3">
-                              <div className="h-10 w-10 rounded-lg bg-blue-50 dark:bg-blue-950 flex items-center justify-center shrink-0">
-                                <FolderOpen className="h-5 w-5 text-blue-500" />
-                              </div>
-                              <div className="min-w-0 flex-1">
-                                <p className="text-sm font-medium truncate group-hover:text-primary transition-colors">
-                                  {folder.name}
-                                </p>
-                                <p className="text-xs text-muted-foreground">
-                                  {folder.documentCount} items
-                                </p>
-                              </div>
-                              <ChevronRight className="h-4 w-4 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity" />
-                            </CardContent>
-                          </Card>
-                        </Link>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* Documents */}
-                {rootDocuments.length > 0 && (
-                  <div>
-                    <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">
-                      Documents
-                    </h2>
-                    <Card>
-                      <div className="divide-y">
-                        {rootDocuments.map((doc) => (
-                          <Link
-                            key={doc.id}
-                            href={`/${owner}/${repo}/docs/${doc.id}`}
-                            className="flex items-center px-4 py-3 hover:bg-muted/50 transition-colors group"
-                          >
-                            <div className="h-9 w-9 rounded-lg bg-blue-50 dark:bg-blue-950 flex items-center justify-center shrink-0 mr-3">
-                              <FileText className="h-4 w-4 text-blue-500" />
-                            </div>
-                            <div className="flex-1 min-w-0">
-                              <div className="flex items-center space-x-2">
-                                <p className="text-sm font-medium truncate group-hover:text-primary transition-colors">
-                                  {doc.title}
-                                </p>
-                                <ContextTypeBadge type={doc.contextType} />
-                                <CategoryBadge name={doc.categoryName} isTemplate={doc.isTemplate} />
-                                <Badge variant="outline" className="text-[10px] px-1.5 shrink-0">
-                                  v{doc.currentRevision.revisionNumber}
-                                </Badge>
-                              </div>
-                              <p className="text-xs text-muted-foreground mt-0.5 truncate">
-                                {doc.currentRevision.summary}
-                              </p>
-                            </div>
-                            <div className="flex items-center space-x-4 ml-4 shrink-0">
-                              <div className="flex items-center space-x-1.5">
-                                <Avatar className="h-5 w-5">
-                                  <AvatarFallback className="text-[10px]">
-                                    {doc.author.username.charAt(0).toUpperCase()}
-                                  </AvatarFallback>
-                                </Avatar>
-                                <span className="text-xs text-muted-foreground">
-                                  {doc.author.username}
-                                </span>
-                              </div>
-                              <div className="flex items-center space-x-1 text-xs text-muted-foreground">
-                                <Clock className="h-3.5 w-3.5" />
-                                <span>{formatRelativeDate(doc.updatedAt)}</span>
-                              </div>
-                            </div>
-                          </Link>
-                        ))}
-                      </div>
-                    </Card>
-                  </div>
-                )}
-
-                {/* Files */}
-                {rootFiles.length > 0 && (
-                  <div>
-                    <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">
-                      Files
-                    </h2>
-                    <Card>
-                      <div className="divide-y">
-                        {rootFiles.map((file) => (
-                          <div
-                            key={file.id}
-                            className="flex items-center px-4 py-3 hover:bg-muted/50 transition-colors"
-                          >
-                            <div className="h-9 w-9 rounded-lg bg-muted flex items-center justify-center shrink-0 mr-3">
-                              {getFileTypeIcon(file.mimeType)}
-                            </div>
-                            <div className="flex-1 min-w-0">
-                              <p className="text-sm font-medium truncate">
-                                {file.name}
-                              </p>
-                              <div className="flex items-center space-x-2 mt-0.5">
-                                <Badge variant="secondary" className="text-[10px] px-1.5">
-                                  {getFileTypeLabel(file.mimeType)}
-                                </Badge>
-                                <span className="text-xs text-muted-foreground">
-                                  {formatFileSize(file.sizeBytes)}
-                                </span>
-                              </div>
-                            </div>
-                            <div className="flex items-center space-x-4 ml-4 shrink-0">
-                              <div className="flex items-center space-x-1.5">
-                                <Avatar className="h-5 w-5">
-                                  <AvatarFallback className="text-[10px]">
-                                    {file.uploader.username.charAt(0).toUpperCase()}
-                                  </AvatarFallback>
-                                </Avatar>
-                                <span className="text-xs text-muted-foreground">
-                                  {file.uploader.username}
-                                </span>
-                              </div>
-                              <div className="flex items-center space-x-1 text-xs text-muted-foreground">
-                                <Clock className="h-3.5 w-3.5" />
-                                <span>{formatRelativeDate(file.updatedAt)}</span>
-                              </div>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </Card>
-                  </div>
-                )}
-
-                {/* All documents across folders (recent activity) */}
-                <div>
-                  <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">
-                    Recent Activity
-                  </h2>
-                  <Card>
-                    <div className="divide-y">
-                      {documentsData.documents
-                        .filter(matchesType)
-                        .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
-                        .slice(0, 5)
-                        .map((doc) => {
-                          // Find folder name for path display
-                          const findFolderName = (
-                            folders: typeof documentsData.folders,
-                            folderId: string | null
-                          ): string | null => {
-                            if (!folderId) return null;
-                            for (const f of folders) {
-                              if (f.id === folderId) return f.name;
-                              const found = findFolderName(f.children, folderId);
-                              if (found) return found;
-                            }
-                            return null;
-                          };
-                          const folderName = findFolderName(documentsData.folders, doc.folderId);
-
-                          return (
-                            <Link
-                              key={doc.id}
-                              href={`/${owner}/${repo}/docs/${doc.id}`}
-                              className="flex items-center px-4 py-3 hover:bg-muted/50 transition-colors group"
-                            >
-                              <div className="h-9 w-9 rounded-lg bg-blue-50 dark:bg-blue-950 flex items-center justify-center shrink-0 mr-3">
-                                <FileText className="h-4 w-4 text-blue-500" />
-                              </div>
-                              <div className="flex-1 min-w-0">
-                                <div className="flex items-center space-x-2">
-                                  <p className="text-sm font-medium truncate group-hover:text-primary transition-colors">
-                                    {doc.title}
-                                  </p>
-                                  <ContextTypeBadge type={doc.contextType} />
-                                  <CategoryBadge name={doc.categoryName} isTemplate={doc.isTemplate} />
-                                  <Badge variant="outline" className="text-[10px] px-1.5 shrink-0">
-                                    v{doc.currentRevision.revisionNumber}
-                                  </Badge>
-                                </div>
-                                <div className="flex items-center space-x-1 mt-0.5">
-                                  {folderName && (
-                                    <span className="text-xs text-muted-foreground flex items-center space-x-1">
-                                      <Folder className="h-3 w-3" />
-                                      <span>{folderName}</span>
-                                      <span className="mx-1">-</span>
-                                    </span>
-                                  )}
-                                  <span className="text-xs text-muted-foreground truncate">
-                                    {doc.currentRevision.summary}
-                                  </span>
-                                </div>
-                              </div>
-                              <div className="flex items-center space-x-4 ml-4 shrink-0">
-                                <div className="flex items-center space-x-1.5">
-                                  <Avatar className="h-5 w-5">
-                                    <AvatarFallback className="text-[10px]">
-                                      {doc.author.username.charAt(0).toUpperCase()}
-                                    </AvatarFallback>
-                                  </Avatar>
-                                  <span className="text-xs text-muted-foreground">
-                                    {doc.author.username}
-                                  </span>
-                                </div>
-                                <div className="flex items-center space-x-1 text-xs text-muted-foreground">
-                                  <Clock className="h-3.5 w-3.5" />
-                                  <span>{formatRelativeDate(doc.updatedAt)}</span>
-                                </div>
-                              </div>
-                            </Link>
-                          );
-                        })}
-                    </div>
-                  </Card>
-                </div>
-
-                {/* Empty state */}
-                {documentsData.documents.length === 0 && documentsData.files.length === 0 && (
-                  <Card>
-                    <CardContent className="flex flex-col items-center justify-center py-16">
-                      <div className="h-16 w-16 rounded-full bg-muted flex items-center justify-center mb-4">
-                        <FileText className="h-8 w-8 text-muted-foreground" />
-                      </div>
-                      <h3 className="text-lg font-semibold mb-1">No documents yet</h3>
-                      <p className="text-sm text-muted-foreground mb-4 text-center max-w-sm">
-                        Get started by creating your first document or uploading a file.
-                      </p>
-                      <div className="flex items-center space-x-2">
-                        <Button onClick={openNewDoc} disabled={creatingDoc}>
-                          <FilePlus className="h-4 w-4 mr-2" />
-                          {creatingDoc ? 'Creating...' : 'New Document'}
-                        </Button>
-                        <Button
-                          variant="outline"
-                          onClick={() => fileInputRef.current?.click()}
-                          disabled={uploading}
-                        >
-                          <Upload className="h-4 w-4 mr-2" />
-                          {uploading ? 'Uploading...' : 'Upload File'}
-                        </Button>
-                      </div>
-                    </CardContent>
-                  </Card>
-                )}
+              {/* Content area: overview dashboard (browsing lives in the left tree) */}
+              <div className="flex-1 min-w-0">
+                <DocsOverview owner={owner} repo={repo} />
               </div>
             </div>
           </>
