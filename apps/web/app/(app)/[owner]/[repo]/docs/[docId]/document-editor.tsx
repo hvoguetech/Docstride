@@ -1261,30 +1261,6 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
               <span className="text-foreground font-medium">{document.title}</span>
             </div>
             <div className="flex flex-wrap items-center justify-end gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setShowHistory(!showHistory)}
-              >
-                <History className="h-4 w-4 mr-1.5" />
-                History
-              </Button>
-              <Button
-                variant={workspaceScoped ? 'secondary' : 'outline'}
-                size="sm"
-                onClick={handleToggleScope}
-                disabled={scopeBusy}
-                title={workspaceScoped
-                  ? 'Shared across the workspace — click to make repo-only'
-                  : 'Share this doc across every repo in the workspace'}
-              >
-                {scopeBusy ? (
-                  <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />
-                ) : (
-                  <Globe className="h-4 w-4 mr-1.5" />
-                )}
-                {workspaceScoped ? 'Workspace' : 'Promote to workspace'}
-              </Button>
               {!isLocked && (
                 <Button
                   variant={isEditing ? 'default' : 'outline'}
@@ -1305,16 +1281,6 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
                       Edit
                     </>
                   )}
-                </Button>
-              )}
-              {!isLocked && !isEditing && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setShowLockDialog(true)}
-                >
-                  <Lock className="h-4 w-4 mr-1.5" />
-                  Lock
                 </Button>
               )}
               {/* Send to Agents — visible when locked and has sections */}
@@ -1382,30 +1348,26 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
                   </kbd>
                 </Button>
               )}
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setShowRequestReviewDialog(true)}
-              >
-                <Users className="h-4 w-4 mr-1.5" />
-                Request Review
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setShowSubmitReviewDialog(true)}
-              >
-                <CheckCircle2 className="h-4 w-4 mr-1.5" />
-                Submit Review
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setShowAddCommentDialog(true)}
-              >
-                <MessageSquare className="h-4 w-4 mr-1.5" />
-                Comment
-              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="outline" size="sm">
+                    <Users className="h-4 w-4 mr-1.5" />
+                    Review
+                    <ChevronDown className="h-4 w-4 ml-1" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem onClick={() => setShowRequestReviewDialog(true)}>
+                    <Users className="h-4 w-4 mr-2" /> Request review
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setShowSubmitReviewDialog(true)}>
+                    <CheckCircle2 className="h-4 w-4 mr-2" /> Submit review
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setShowAddCommentDialog(true)}>
+                    <MessageSquare className="h-4 w-4 mr-2" /> Add comment
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
               <Button
                 variant={showReviewPanel ? 'default' : 'outline'}
                 size="sm"
@@ -1433,11 +1395,21 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  <DropdownMenuItem>Export as Markdown</DropdownMenuItem>
-                  <DropdownMenuItem>Export as PDF</DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem>Share Document</DropdownMenuItem>
-                  <DropdownMenuItem>Document Settings</DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setShowHistory(true)}>
+                    <History className="h-4 w-4 mr-2" /> Version history
+                  </DropdownMenuItem>
+                  {!isLocked ? (
+                    <DropdownMenuItem onClick={() => setShowLockDialog(true)}>
+                      <Lock className="h-4 w-4 mr-2" /> Lock
+                    </DropdownMenuItem>
+                  ) : (
+                    <DropdownMenuItem onClick={() => setShowUnlockDialog(true)}>
+                      <Unlock className="h-4 w-4 mr-2" /> Unlock
+                    </DropdownMenuItem>
+                  )}
+                  <DropdownMenuItem onClick={handleToggleScope} disabled={scopeBusy}>
+                    <Globe className="h-4 w-4 mr-2" /> {workspaceScoped ? 'Make repo-only' : 'Promote to workspace'}
+                  </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
             </div>
