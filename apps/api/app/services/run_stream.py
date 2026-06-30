@@ -1,4 +1,4 @@
-"""In-process async pub/sub broker for live run streaming (nhi.5).
+"""Async pub/sub broker for live run streaming (nhi.5).
 
 This is the fan-out layer behind the run inspector's live SSE endpoint
 (``GET /api/v1/runs/{run_id}/stream``). Telemetry ingest (nhi.3) and transcript
@@ -8,32 +8,33 @@ relayed to the browser. A separate global ``fleet`` topic
 (:func:`publish_fleet` / :func:`subscribe_fleet`) lets nhi.12's fleet view watch
 all runs at once without subscribing to each run id.
 
-Design constraints (kept deliberately minimal):
+FAN-OUT MODES (``settings.RUN_STREAM_FANOUT``)
+----------------------------------------------
+- **memory** (default; dev/test/single-worker): pure in-process asyncio queues.
+  Subscribers only see publishes from the *same* process.
+- **redis**: publishes go to a Redis pub/sub channel; every process runs a
+  background listener (started in the app lifespan) that relays messages from
+  Redis into its local queues. This makes SSE correct across multiple API
+  replicas — a publish on worker B reaches an SSE client pinned to worker A, and
+  the Celery reaper (a separate process) can push fleet frames too. The
+  ``subscribe`` / ``unsubscribe`` / ``publish`` surface is identical in both
+  modes; only the transport changes. If Redis is unreachable, publishes fall
+  back to in-process delivery (degraded, per-process) rather than raising.
 
-- **Dependency-free**: pure :mod:`asyncio`. No Redis, no extra packages.
-- **Best-effort delivery**: :func:`publish` never blocks and never raises. If a
-  subscriber's queue is full (a slow/stuck client), the payload is dropped for
-  that subscriber rather than back-pressuring ingest. The canonical timeline
-  still lands in Postgres, and clients refetch ``/events`` on the ``reconciled``
-  signal, so a dropped live frame is cosmetic, not data loss.
-
-SINGLE-PROCESS LIMITATION
--------------------------
-This broker lives in one Python process's memory. It only fans out to
-subscribers *attached to the same worker that received the publish*. With a
-single Uvicorn worker (the current deployment) that is every subscriber. Under
-multiple workers / replicas (gunicorn ``-w N``, a multi-instance cloud deploy),
-an SSE client pinned to worker A will NOT see events ingested on worker B.
-Going multi-worker requires swapping this in-memory fan-out for a shared
-broker (Redis pub/sub, Postgres ``LISTEN/NOTIFY``, or NATS) while keeping the
-same ``subscribe`` / ``unsubscribe`` / ``publish`` surface.
+Best-effort delivery: :func:`publish` never blocks and never raises. A full
+subscriber queue drops the frame for that subscriber; the canonical timeline
+still lands in Postgres and clients refetch ``/events``, so a dropped live frame
+is cosmetic, not data loss.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
-from typing import Dict, Set
+from typing import Dict, Optional, Set
+
+from ..core.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,17 @@ _FLEET_TOPIC = "__fleet__"
 
 # topic (run_id or _FLEET_TOPIC) -> set of subscriber queues.
 _subscribers: Dict[str, Set["asyncio.Queue[dict]"]] = {}
+
+# Redis pub/sub plumbing (only used when RUN_STREAM_FANOUT == "redis").
+_REDIS_CHANNEL = "run_stream:events"
+_redis_pub = None            # sync redis client for publishing (lazy)
+_redis_pub_broken = False    # set if a publish fails → degrade to in-process
+_listener_task = None        # asyncio.Task running the per-process Redis listener
+_listener_redis = None       # async redis client owned by the listener
+
+
+def _redis_mode() -> bool:
+    return (settings.RUN_STREAM_FANOUT or "memory").lower() == "redis"
 
 
 def subscribe(run_id: str) -> "asyncio.Queue[dict]":
@@ -74,10 +86,10 @@ def publish(run_id: str, payload: dict, *, repo_id=None) -> None:
     scope frames to a caller's accessible repos (7i5.8); the run-topic copy delivered
     to the run inspector is unchanged.
     """
-    _publish_topic(str(run_id), payload)
+    _route(str(run_id), payload)
     # Mirror onto the global fleet feed so nhi.12 sees every run's events — tagged with
     # the owning repo so the fleet stream can drop frames a caller can't access (7i5.8).
-    _publish_topic(_FLEET_TOPIC, _with_repo(payload, repo_id))
+    _route(_FLEET_TOPIC, _with_repo(payload, repo_id))
 
 
 def subscribe_fleet() -> "asyncio.Queue[dict]":
@@ -100,7 +112,7 @@ def publish_fleet(payload: dict, *, repo_id=None) -> None:
     ``repo_id`` tags the frame (``_repo_id``) for the fleet stream's tenant scoping
     (7i5.8); an untagged frame is dropped fail-closed by the stream.
     """
-    _publish_topic(_FLEET_TOPIC, _with_repo(payload, repo_id))
+    _route(_FLEET_TOPIC, _with_repo(payload, repo_id))
 
 
 # ── internals ───────────────────────────────────────────────────────────────
@@ -143,3 +155,100 @@ def _publish_topic(topic: str, payload: dict) -> None:
             logger.debug("run_stream: dropped frame for full queue on topic %s", topic)
         except Exception:  # pragma: no cover - defensive; publish must never raise
             logger.debug("run_stream: publish to a subscriber failed on topic %s", topic)
+
+
+def _route(topic: str, payload: dict) -> None:
+    """Deliver ``payload`` to ``topic``: via Redis when in redis mode (so all replicas
+    receive it through their listeners), else straight to this process's queues.
+
+    In redis mode we do NOT also fan out locally here — this process's own listener
+    receives the published message and calls :func:`_publish_topic`, giving exactly-once
+    local delivery. If the Redis publish fails, we fall back to local delivery so a
+    Redis outage degrades to per-process streaming instead of dropping everything.
+    """
+    if _redis_mode() and _emit(topic, payload):
+        return
+    _publish_topic(topic, payload)
+
+
+def _emit(topic: str, payload: dict) -> bool:
+    """Publish one ``{topic, payload}`` message to the Redis channel. Returns True on
+    success, False (→ caller falls back to in-process) if Redis is unavailable."""
+    global _redis_pub, _redis_pub_broken
+    if _redis_pub_broken:
+        return False
+    try:
+        if _redis_pub is None:
+            import redis  # redis-py (sync); only imported in redis mode
+            _redis_pub = redis.Redis.from_url(
+                settings.REDIS_URL, socket_connect_timeout=2, socket_timeout=2)
+        _redis_pub.publish(_REDIS_CHANNEL, json.dumps({"topic": topic, "payload": payload}))
+        return True
+    except Exception:
+        # Degrade once and stop hammering a dead Redis on every publish.
+        logger.warning("run_stream: Redis publish failed; falling back to in-process fan-out")
+        _redis_pub_broken = True
+        return False
+
+
+async def start_listener() -> None:
+    """Start the per-process Redis listener (called from the app lifespan). No-op in
+    memory mode or if Redis can't be reached — publishes then stay in-process."""
+    global _listener_task, _listener_redis
+    if not _redis_mode() or _listener_task is not None:
+        return
+    try:
+        import redis.asyncio as aredis
+        _listener_redis = aredis.Redis.from_url(settings.REDIS_URL)
+        # Probe connectivity up front so a dead Redis is logged at boot, not per-message.
+        await _listener_redis.ping()
+    except Exception:
+        logger.warning("run_stream: Redis listener unavailable; live streaming is per-process only")
+        _listener_redis = None
+        return
+    _listener_task = asyncio.create_task(_listen(_listener_redis), name="run_stream_listener")
+    logger.info("run_stream: Redis fan-out listener started on %s", _REDIS_CHANNEL)
+
+
+async def _listen(client) -> None:
+    """Relay every Redis message into this process's local subscriber queues."""
+    pubsub = client.pubsub()
+    await pubsub.subscribe(_REDIS_CHANNEL)
+    try:
+        async for msg in pubsub.listen():
+            if msg.get("type") != "message":
+                continue
+            try:
+                data = msg["data"]
+                if isinstance(data, (bytes, bytearray)):
+                    data = data.decode()
+                frame = json.loads(data)
+                _publish_topic(frame["topic"], frame["payload"])
+            except Exception:  # pragma: no cover - never let one bad frame kill the loop
+                logger.debug("run_stream: dropped a malformed Redis frame")
+    except asyncio.CancelledError:
+        pass
+    finally:
+        try:
+            await pubsub.unsubscribe(_REDIS_CHANNEL)
+            await pubsub.aclose()
+        except Exception:
+            pass
+
+
+async def stop_listener() -> None:
+    """Cancel the listener and close its Redis client (called from app lifespan)."""
+    global _listener_task, _listener_redis
+    if _listener_task is not None:
+        _listener_task.cancel()
+        try:
+            await _listener_task
+        except (asyncio.CancelledError, Exception):
+            pass
+        _listener_task = None
+    if _listener_redis is not None:
+        try:
+            await _listener_redis.aclose()
+        except Exception:
+            pass
+        _listener_redis = None

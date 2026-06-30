@@ -13,7 +13,7 @@ celery = Celery(
     "support",
     broker=settings.CELERY_BROKER_URL or settings.REDIS_URL,
     backend=settings.CELERY_RESULT_BACKEND or settings.REDIS_URL,
-    include=["app.tasks.support_tasks", "app.tasks.onyx_tasks"],
+    include=["app.tasks.support_tasks", "app.tasks.onyx_tasks", "app.tasks.run_reaper"],
 )
 
 celery.conf.update(
@@ -24,4 +24,13 @@ celery.conf.update(
     accept_content=["json"],
     task_acks_late=True,               # redeliver on worker crash (idempotency handles dups)
     worker_max_tasks_per_child=500,
+    # Single-schedule liveness reaper: beat emits ONE task per interval (not per-replica),
+    # marking runs with no heartbeat/event past the timeout as 'stale'. Requires a beat
+    # process:  celery -A app.celery_app.celery beat -l info
+    beat_schedule={
+        "reap-stale-runs": {
+            "task": "runs.reap_stale",
+            "schedule": float(settings.RUN_REAPER_INTERVAL_SECS),
+        },
+    },
 )

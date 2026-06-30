@@ -281,6 +281,14 @@ def close_run(db: Session, run: AgentRun, *, status: str = "completed",
     return run
 
 
+def touch_run(db: Session, run: AgentRun) -> None:
+    """Mark a run as alive now (bump ``last_seen``). Called by the heartbeat endpoint and
+    on telemetry-event ingest. Only meaningful while running; a closed run is left as-is
+    so a late stray event can't resurrect a finished run's liveness."""
+    if run is not None and run.status == "running":
+        run.last_seen = func.now()
+
+
 def close_by_session(db: Session, session_id: str, *, status: str = "completed",
                      outcome: Optional[str] = None) -> list:
     """Close all running runs for a session (used by the SessionEnd hook, which only

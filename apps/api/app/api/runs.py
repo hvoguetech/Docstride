@@ -123,6 +123,7 @@ def _run_summary(db: Session, run: AgentRun) -> dict:
         "cwd": run.cwd,
         "started_at": str(run.started_at) if run.started_at else None,
         "ended_at": str(run.ended_at) if run.ended_at else None,
+        "last_seen": str(run.last_seen) if getattr(run, "last_seen", None) else None,
         "outcome": run.outcome,
         "total_tokens": run.total_tokens,
         "total_cost": float(run.total_cost) if run.total_cost is not None else None,
@@ -190,6 +191,34 @@ async def close_run(
     except Exception:  # pragma: no cover - streaming is non-critical
         pass
     return _run_summary(db, run)
+
+
+@router.post("/{run_id}/heartbeat")
+async def heartbeat_run(
+    run_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Liveness ping from a running agent. Bumps ``last_seen`` so the reaper doesn't mark
+    the run stale, and pushes a fleet frame so the UI updates live. Idempotent and cheap —
+    safe to call on a short interval. A non-running run is returned unchanged (no resurrect)."""
+    run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+    run_lifecycle.touch_run(db, run)
+    db.commit()
+    db.refresh(run)
+    if run.status == "running":
+        try:
+            run_stream.publish_fleet(
+                {"type": "heartbeat", "run_id": str(run.id),
+                 "last_seen": str(run.last_seen) if run.last_seen else None},
+                repo_id=run_lifecycle.repo_id_for_run(db, run),
+            )
+        except Exception:  # pragma: no cover - streaming is non-critical
+            pass
+    return {"run_id": str(run.id), "status": run.status,
+            "last_seen": str(run.last_seen) if run.last_seen else None}
 
 
 @router.post("/close-by-session")

@@ -9,6 +9,8 @@ export interface FleetRun {
   model?: string | null;
   started_at?: string | null;
   run_age_seconds?: number | null;
+  /** Seconds since the agent's last heartbeat/event. Past heartbeat_timeout_seconds ⇒ idle. */
+  last_seen_seconds?: number | null;
   issue_number?: number | null;
   issue_title?: string | null;
   /** "owner/name" slug for the issue's repository, or null. */
@@ -33,7 +35,16 @@ export interface FleetResponse {
   runs: FleetRun[];
   summary: FleetSummary;
   stuck_ttl_seconds: number;
+  /** A run idle longer than this (no heartbeat/event) is shown as "idle"; the reaper
+   *  then flips it to "stale" and it drops off this list. */
+  heartbeat_timeout_seconds?: number;
   as_of: string;
+}
+
+/** True when a running agent hasn't been heard from within the heartbeat window. */
+export function isIdle(run: FleetRun, timeoutSeconds?: number): boolean {
+  if (run.last_seen_seconds == null || !timeoutSeconds) return false;
+  return run.last_seen_seconds > timeoutSeconds;
 }
 
 export interface ForceReleaseLockRequest {

@@ -27,6 +27,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from starlette.responses import StreamingResponse
 
+from ..core.config import settings
 from ..core.database import get_db
 from ..core.security import verify_token
 from ..middleware.auth import get_current_user_optional, get_current_user_or_api_key
@@ -174,6 +175,7 @@ def _fleet_snapshot(db: Session, repo_ids: set, *, unlinked_for_user_id=None) ->
             "summary": {"active_runs": 0, "in_progress": 0, "blocked": 0, "stuck": 0,
                         "unlinked_runs": unlinked_runs},
             "stuck_ttl_seconds": STUCK_LOCK_TTL_SECS,
+            "heartbeat_timeout_seconds": settings.RUN_HEARTBEAT_TIMEOUT_SECS,
             "as_of": str(_now()),
         }
 
@@ -223,6 +225,10 @@ def _fleet_snapshot(db: Session, repo_ids: set, *, unlinked_for_user_id=None) ->
             "model": run.model,
             "started_at": str(run.started_at) if run.started_at else None,
             "run_age_seconds": _age_seconds(run.started_at),
+            # Liveness: seconds since the last heartbeat/event. The UI flags a row as
+            # "idle" past the heartbeat timeout; the reaper flips it to 'stale' (off this
+            # list) once it's truly abandoned.
+            "last_seen_seconds": _age_seconds(getattr(run, "last_seen", None)),
             "issue_number": issue.number if issue else None,
             "issue_title": issue.title if issue else None,
             "repo": repo_slug,
@@ -252,6 +258,7 @@ def _fleet_snapshot(db: Session, repo_ids: set, *, unlinked_for_user_id=None) ->
             "unlinked_runs": unlinked_runs,
         },
         "stuck_ttl_seconds": STUCK_LOCK_TTL_SECS,
+        "heartbeat_timeout_seconds": settings.RUN_HEARTBEAT_TIMEOUT_SECS,
         "as_of": str(_now()),
     }
 

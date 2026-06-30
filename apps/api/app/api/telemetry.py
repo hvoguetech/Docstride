@@ -289,6 +289,9 @@ async def ingest_event(
         )
 
     db.add(row)
+    # Liveness: an event means the agent is alive — bump last_seen so the reaper
+    # doesn't mark it stale even if it never calls /heartbeat explicitly.
+    run_lifecycle.touch_run(db, run)
     db.commit()
     db.refresh(row)
     # Push to any live SSE subscribers (nhi.5). Best-effort, post-commit.

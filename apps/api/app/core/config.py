@@ -145,6 +145,15 @@ class Settings(BaseSettings):
     CELERY_RESULT_BACKEND: Optional[str] = None  # falls back to REDIS_URL
     CELERY_TASK_ALWAYS_EAGER: bool = False       # True in tests → tasks run in-process
 
+    # Live run/fleet SSE fan-out. "memory" = in-process broker (single worker; default,
+    # dev/test). "redis" = Redis pub/sub fan-out so SSE works across multiple API
+    # replicas (set in prod when running >1 worker/instance). See services/run_stream.py.
+    RUN_STREAM_FANOUT: str = "memory"            # "memory" | "redis"
+    # Agent liveness: a run is "stale" when its last_seen is older than this. Heartbeats
+    # and telemetry events bump last_seen; the reaper flips timed-out running runs to stale.
+    RUN_HEARTBEAT_TIMEOUT_SECS: int = 300        # 5 min with no ping/event ⇒ stale
+    RUN_REAPER_INTERVAL_SECS: int = 60           # how often the celery-beat reaper sweeps
+
     # Dedup (LLM duplicate detection). No-ops without an embeddings key (fail-open).
     OPENAI_API_KEY: Optional[str] = None
     DEDUP_ENABLED: bool = True

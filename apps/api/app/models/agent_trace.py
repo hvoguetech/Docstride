@@ -29,7 +29,7 @@ from ..core.database import Base
 
 # Allowed values kept as plain strings (no DB enums) so create_all on a fresh
 # dev DB stays migration-free; values are validated at the API layer.
-RUN_STATUSES = ("running", "completed", "failed", "aborted")
+RUN_STATUSES = ("running", "completed", "failed", "aborted", "stale")
 EVENT_TYPES = (
     "message",
     "thinking",
@@ -87,6 +87,11 @@ class AgentRun(Base):
     status = Column(String(32), nullable=False, default="running", index=True)
     started_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     ended_at = Column(DateTime(timezone=True), nullable=True)
+    # Liveness anchor: bumped by heartbeats and telemetry events. The reaper flips a
+    # "running" run to "stale" when now - last_seen > RUN_HEARTBEAT_TIMEOUT_SECS.
+    last_seen = Column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+    )
 
     # Rollups / outcome.
     total_tokens = Column(Integer, nullable=False, default=0)

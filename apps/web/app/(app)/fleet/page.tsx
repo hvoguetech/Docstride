@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import {
   formatAge,
+  isIdle,
   splitRepoSlug,
   type FleetResponse,
   type FleetRun,
@@ -113,10 +114,13 @@ function MetaCell({
 function AgentRow({
   run,
   onForceRelease,
+  heartbeatTimeout,
 }: {
   run: FleetRun;
   onForceRelease: (run: FleetRun) => void;
+  heartbeatTimeout?: number;
 }) {
+  const idle = isIdle(run, heartbeatTimeout);
   const parts = splitRepoSlug(run.repo);
   const issueHref =
     parts && run.issue_number != null
@@ -128,7 +132,7 @@ function AgentRow({
       : null;
 
   return (
-    <Card className={run.stuck ? 'border-red-300 dark:border-red-800' : undefined}>
+    <Card className={run.stuck ? 'border-red-300 dark:border-red-800' : idle ? 'border-amber-300 dark:border-amber-800' : undefined}>
       <CardContent className="flex flex-col gap-3 py-3 lg:flex-row lg:items-center lg:gap-4">
         {/* Agent + model */}
         <div className="min-w-0 lg:w-48 lg:shrink-0">
@@ -184,9 +188,19 @@ function AgentRow({
           </div>
         </div>
 
-        {/* Ages */}
+        {/* Ages + liveness */}
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 lg:w-44 lg:shrink-0 lg:flex-col lg:items-start lg:gap-1">
           <MetaCell icon={Clock}>run {formatAge(run.run_age_seconds)}</MetaCell>
+          {run.last_seen_seconds != null && (
+            <MetaCell icon={Activity}>
+              <span
+                className={idle ? 'text-amber-600 dark:text-amber-400' : ''}
+                title={idle ? 'No heartbeat/event within the liveness window — may be dead (will be marked stale)' : 'Last heartbeat/event from the agent'}
+              >
+                seen {formatAge(run.last_seen_seconds)} ago{idle ? ' · idle' : ''}
+              </span>
+            </MetaCell>
+          )}
           {run.issue_locked ? (
             <MetaCell icon={Lock}>
               <span className={run.stuck ? 'text-red-600 dark:text-red-400' : ''}>
@@ -352,6 +366,7 @@ export default function FleetPage() {
               key={run.run_id}
               run={run}
               onForceRelease={openRelease}
+              heartbeatTimeout={data?.heartbeat_timeout_seconds}
             />
           ))}
         </div>

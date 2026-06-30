@@ -1,6 +1,7 @@
 """Main FastAPI application."""
 
 import logging
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,6 +17,19 @@ from .core.config import settings
 from .auth.routes import router as auth_router
 from .auth.oauth import router as google_oauth_router
 from .middleware.rate_limit import limiter
+from .services import run_stream
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Live run/fleet SSE fan-out: in redis mode, start this process's pub/sub listener
+    # so SSE clients here see publishes from other replicas (no-op in memory mode).
+    await run_stream.start_listener()
+    try:
+        yield
+    finally:
+        await run_stream.stop_listener()
+
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -23,7 +37,8 @@ app = FastAPI(
     version=settings.VERSION,
     openapi_url=f"{settings.API_V1_STR}/openapi.json",
     docs_url="/docs",
-    redoc_url="/redoc"
+    redoc_url="/redoc",
+    lifespan=lifespan,
 )
 
 # Rate limiting
@@ -106,6 +121,7 @@ from .api.gates import router as gates_router
 from .api.agent import router as agent_router
 from .api.members import router as members_router
 from .api.prompts import prompts_repo_router, prompts_ws_router
+from .api.document_categories import categories_repo_router, categories_ws_router
 from .api.workspace_llm import router as workspace_llm_router
 from .api.beads_api import router as beads_router
 from .api.reviews import router as reviews_router
@@ -148,6 +164,8 @@ app.include_router(document_links_router, prefix=f"{settings.API_V1_STR}/repos/{
 app.include_router(gates_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/gates", tags=["gates"])
 app.include_router(prompts_repo_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/prompts", tags=["prompts"])
 app.include_router(prompts_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/prompts", tags=["prompts"])
+app.include_router(categories_repo_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/document-categories", tags=["document-categories"])
+app.include_router(categories_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/document-categories", tags=["document-categories"])
 app.include_router(workspace_llm_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/llm", tags=["workspace-llm"])
 app.include_router(agent_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/agent", tags=["agent"])
 app.include_router(beads_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/tasks", tags=["tasks"])
