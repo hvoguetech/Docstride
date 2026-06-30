@@ -100,7 +100,7 @@ function FolderNodeComponent({
   const hasChildren = folder.children.length > 0;
   const folderDocs = documents.filter((d) => d.folderId === folder.id);
   const folderFiles = files.filter((f) => f.folderId === folder.id);
-  const hasContent = hasChildren || folderDocs.length > 0 || folderFiles.length > 0;
+  const hasContent = hasChildren || folderDocs.length > 0;
   const isActive = activeFolderId === folder.id;
 
   return (
@@ -180,9 +180,6 @@ function FolderNodeComponent({
           ))}
           {folderDocs.map((doc) => (
             <DocRow key={doc.id} doc={doc} owner={owner} repo={repo} level={level + 1} activeDocId={activeDocId} />
-          ))}
-          {folderFiles.map((file) => (
-            <FileRow key={file.id} file={file} level={level + 1} />
           ))}
         </div>
       )}
@@ -404,6 +401,7 @@ export function DocumentsTreeView({
           </div>
         </div>
 
+        <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">Documents</div>
         <div className="space-y-0.5">
           <Link
             href={`/${owner}/${repo}/docs`}
@@ -427,10 +425,21 @@ export function DocumentsTreeView({
           {rootDocs.map((doc) => (
             <DocRow key={doc.id} doc={doc} owner={owner} repo={repo} level={0} activeDocId={activeDocId} />
           ))}
-          {rootFiles.map((file) => (
-            <FileRow key={file.id} file={file} level={0} />
-          ))}
         </div>
+
+        {/* Attachments — uploaded files, kept separate from the spec documents above. */}
+        {files.length > 0 && (
+          <div className="pt-2">
+            <div className="px-1 mb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+              Attachments ({files.length})
+            </div>
+            <div className="space-y-0.5">
+              {files.map((file) => (
+                <FileRow key={file.id} file={file} level={0} />
+              ))}
+            </div>
+          </div>
+        )}
 
         <div className="space-y-1 pt-3 border-t">
           <Button variant="ghost" size="sm" className="w-full justify-start h-7 text-xs text-muted-foreground"
