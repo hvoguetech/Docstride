@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { useQueryClient } from '@tanstack/react-query';
@@ -242,6 +242,29 @@ export default function DocumentPage() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [agentOpen, setAgentOpen] = useState(true);
   const queryClient = useQueryClient();
+  const [treeWidth, setTreeWidth] = useState(264);
+  const [agentWidth, setAgentWidth] = useState(400);
+  const dragging = useRef(false);
+  const startDrag = (kind: 'tree' | 'agent') => (e: React.MouseEvent) => {
+    e.preventDefault();
+    dragging.current = true;
+    const startX = e.clientX;
+    const startTree = treeWidth, startAgent = agentWidth;
+    const onMove = (ev: MouseEvent) => {
+      const dx = ev.clientX - startX;
+      if (kind === 'tree') setTreeWidth(Math.min(560, Math.max(180, startTree + dx)));
+      else setAgentWidth(Math.min(720, Math.max(300, startAgent - dx)));
+    };
+    const onUp = () => {
+      dragging.current = false;
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      window.document.body.style.userSelect = '';
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    window.document.body.style.userSelect = 'none';
+  };
 
   // TanStack Query so readiness-gate mutations can invalidate and refresh this doc.
   const { data: apiDoc, isLoading: loading } = useApiQuery<ApiDocument>(
@@ -263,12 +286,15 @@ export default function DocumentPage() {
   ];
 
   return (
-    <div className="h-[calc(100vh-3.5rem)] flex bg-background overflow-hidden">
+    <div className="relative left-1/2 right-1/2 -ml-[50vw] -mr-[50vw] w-screen -mt-6 h-[calc(100vh-7rem)] flex bg-background overflow-hidden border-t">
       {/* Left: explorer tree (collapsible). The tree's doc links navigate in-place. */}
       {sidebarOpen && (
-        <aside className="hidden md:flex flex-col w-64 shrink-0 border-r bg-muted/10 overflow-y-auto p-3">
-          <DocsSidebar owner={owner} repo={repo} activeDocId={docId} />
-        </aside>
+        <>
+          <aside style={{ width: treeWidth }} className="hidden md:flex flex-col shrink-0 bg-muted/10 overflow-y-auto p-3">
+            <DocsSidebar owner={owner} repo={repo} activeDocId={docId} />
+          </aside>
+          <div onMouseDown={startDrag('tree')} className="hidden md:block w-1 shrink-0 cursor-col-resize bg-border hover:bg-primary/40 transition-colors" title="Drag to resize" />
+        </>
       )}
 
       {/* Center: the document */}
@@ -328,7 +354,10 @@ export default function DocumentPage() {
 
       {/* Right: Refinery Agent (collapsible) */}
       {agentOpen && !loading && document && (
-        <aside className="hidden lg:flex flex-col w-[400px] shrink-0 border-l bg-background overflow-hidden">
+        <div onMouseDown={startDrag('agent')} className="hidden lg:block w-1 shrink-0 cursor-col-resize bg-border hover:bg-primary/40 transition-colors" title="Drag to resize" />
+      )}
+      {agentOpen && !loading && document && (
+        <aside style={{ width: agentWidth }} className="hidden lg:flex flex-col shrink-0 border-l bg-background overflow-hidden">
           <RefineryAgentPane
             owner={owner}
             repo={repo}
