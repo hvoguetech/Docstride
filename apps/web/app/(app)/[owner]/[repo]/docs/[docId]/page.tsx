@@ -1,12 +1,15 @@
 'use client';
 
+import { useState } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { useApiQuery } from '@/lib/api-query';
 import { queryKeys } from '@/lib/query-keys';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
+import { Button } from '@/components/ui/button';
 import { DocumentEditor } from './document-editor';
-import { Loader2, FileText } from 'lucide-react';
+import { DocsSidebar } from '../docs-sidebar';
+import { Loader2, FileText, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 
 interface ApiRevision {
   id: string;
@@ -234,6 +237,7 @@ export default function DocumentPage() {
   const owner = params.owner;
   const repo = params.repo;
   const docId = params.docId;
+  const [sidebarOpen, setSidebarOpen] = useState(true);
 
   // TanStack Query so readiness-gate mutations can invalidate and refresh this doc.
   const { data: apiDoc, isLoading: loading } = useApiQuery<ApiDocument>(
@@ -256,44 +260,64 @@ export default function DocumentPage() {
 
   return (
     <div className="min-h-screen bg-background">
-      <div className="container mx-auto px-4 py-4">
-        <Breadcrumb items={breadcrumbs} />
-      </div>
+      <div className="flex">
+        {/* Left: explorer tree (collapsible). The tree's doc links navigate in-place. */}
+        {sidebarOpen && (
+          <aside className="hidden md:block w-72 shrink-0 border-r bg-muted/10 max-h-[calc(100vh-3.5rem)] overflow-y-auto p-3">
+            <DocsSidebar owner={owner} repo={repo} activeDocId={docId} />
+          </aside>
+        )}
 
-      {/* Loading state */}
-      {loading && (
-        <div className="flex items-center justify-center py-12">
-          <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
-        </div>
-      )}
-
-      {/* Not found / failed to load — no mock fallback */}
-      {!loading && !document && (
-        <div className="container mx-auto px-4 py-16 flex flex-col items-center text-center">
-          <div className="h-14 w-14 rounded-full bg-muted flex items-center justify-center mb-4">
-            <FileText className="h-7 w-7 text-muted-foreground" />
+        {/* Center: the document itself */}
+        <div className="flex-1 min-w-0">
+          <div className="container mx-auto px-4 py-4 flex items-center gap-2">
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-8 w-8 p-0 shrink-0"
+              onClick={() => setSidebarOpen((v) => !v)}
+              aria-label={sidebarOpen ? 'Hide explorer' : 'Show explorer'}
+              title={sidebarOpen ? 'Hide explorer' : 'Show explorer'}
+            >
+              {sidebarOpen ? <PanelLeftClose className="h-4 w-4" /> : <PanelLeftOpen className="h-4 w-4" />}
+            </Button>
+            <Breadcrumb items={breadcrumbs} />
           </div>
-          <h2 className="text-lg font-semibold mb-1">Document not found</h2>
-          <p className="text-sm text-muted-foreground mb-4 max-w-sm">
-            This document doesn&apos;t exist or may have been removed.
-          </p>
-          <Link
-            href={`/${owner}/${repo}/docs`}
-            className="text-sm rounded-md border px-3 py-1.5 hover:bg-muted transition-colors"
-          >
-            Back to Documents
-          </Link>
-        </div>
-      )}
 
-      {!loading && document && (
-        <DocumentEditor
-          document={document}
-          owner={owner}
-          repo={repo}
-          user={currentUser || null}
-        />
-      )}
+          {loading && (
+            <div className="flex items-center justify-center py-12">
+              <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+            </div>
+          )}
+
+          {!loading && !document && (
+            <div className="container mx-auto px-4 py-16 flex flex-col items-center text-center">
+              <div className="h-14 w-14 rounded-full bg-muted flex items-center justify-center mb-4">
+                <FileText className="h-7 w-7 text-muted-foreground" />
+              </div>
+              <h2 className="text-lg font-semibold mb-1">Document not found</h2>
+              <p className="text-sm text-muted-foreground mb-4 max-w-sm">
+                This document doesn&apos;t exist or may have been removed.
+              </p>
+              <Link
+                href={`/${owner}/${repo}/docs`}
+                className="text-sm rounded-md border px-3 py-1.5 hover:bg-muted transition-colors"
+              >
+                Back to Documents
+              </Link>
+            </div>
+          )}
+
+          {!loading && document && (
+            <DocumentEditor
+              document={document}
+              owner={owner}
+              repo={repo}
+              user={currentUser || null}
+            />
+          )}
+        </div>
+      </div>
     </div>
   );
 }
