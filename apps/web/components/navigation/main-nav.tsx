@@ -10,6 +10,7 @@ import {
   FolderOpen,
   GitBranch,
   Kanban,
+  LayoutGrid,
   Target,
   FileText,
   Tags,
@@ -102,6 +103,11 @@ export function getRepoNavigation(owner: string, repo: string): NavItem[] {
       title: 'Specs',
       href: `/${owner}/${repo}/docs`,
       icon: FileText
+    },
+    {
+      title: 'Spec Board',
+      href: `/${owner}/${repo}/specs`,
+      icon: LayoutGrid
     },
     {
       title: 'Releases',
