@@ -13,16 +13,16 @@ export default async function RepoLayout({ children, params }: RepoLayoutProps) 
   const { owner, repo } = await params;
 
   return (
-    <div className="min-h-screen bg-background">
-      {/* Repository Navigation */}
-      <div className="container mx-auto px-4">
-        <RepoNav owner={owner} repo={repo} />
-      </div>
+    <div className="flex min-h-[calc(100vh-4rem)] bg-background">
+      {/* Repository Navigation — collapsible left rail */}
+      <RepoNav owner={owner} repo={repo} />
 
       {/* Page Content */}
-      <div className="container mx-auto px-4 py-6">
-        {children}
-      </div>
+      <main className="min-w-0 flex-1">
+        <div className="container mx-auto px-4 py-6">
+          {children}
+        </div>
+      </main>
     </div>
   );
 }

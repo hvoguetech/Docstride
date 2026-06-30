@@ -258,37 +258,54 @@ export function WorkspaceNav({ slug }: { slug: string }) {
   );
 }
 
+// Vertical, collapsible left rail. Collapsed it shows only icons (w-14); on
+// hover the rail expands into a drawer (w-56) revealing labels. The expanded
+// panel is absolutely positioned so it overlays the page content instead of
+// reflowing it — the w-14 slot below stays reserved. Sits under the global
+// h-16 top header (sticky top-16).
 export function RepoNav({ owner, repo }: { owner: string; repo: string }) {
   const pathname = usePathname();
   const repoNav = getRepoNavigation(owner, repo);
 
   return (
-    <nav className="flex items-center space-x-6 lg:space-x-8 border-b">
-      <div className="flex items-center space-x-2 py-4">
-        <FolderOpen className="h-5 w-5 text-muted-foreground" />
-        <span className="font-semibold">{repo}</span>
-      </div>
-      <div className="flex items-center space-x-4 ml-8">
-        {repoNav.map((item) => {
-          const Icon = item.icon;
-          const isActive = pathname === item.href ||
-            (item.href !== `/${owner}/${repo}` && pathname.startsWith(item.href));
+    <div className="sticky top-16 h-[calc(100vh-4rem)] w-14 shrink-0 z-40">
+      <nav
+        className="group absolute inset-y-0 left-0 flex w-14 flex-col overflow-hidden border-r bg-background transition-[width] duration-200 ease-out hover:w-56 hover:shadow-lg"
+      >
+        {/* Repo header */}
+        <div className="flex h-14 shrink-0 items-center gap-2 px-[1.125rem] border-b">
+          <FolderOpen className="h-5 w-5 shrink-0 text-muted-foreground" />
+          <span className="whitespace-nowrap font-semibold opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+            {repo}
+          </span>
+        </div>
 
-          return (
-            <Link
-              key={item.href}
-              href={item.href}
-              className={cn(
-                "flex items-center space-x-2 text-sm font-medium transition-colors hover:text-primary py-4 border-b-2 border-transparent",
-                isActive ? "text-primary border-primary" : "text-muted-foreground"
-              )}
-            >
-              <Icon className="h-4 w-4" />
-              <span>{item.title}</span>
-            </Link>
-          );
-        })}
-      </div>
-    </nav>
+        {/* Items */}
+        <div className="flex flex-1 flex-col gap-1 overflow-y-auto py-2">
+          {repoNav.map((item) => {
+            const Icon = item.icon;
+            const isActive = pathname === item.href ||
+              (item.href !== `/${owner}/${repo}` && pathname.startsWith(item.href));
+
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                title={item.title}
+                className={cn(
+                  "mx-2 flex items-center gap-3 rounded-md px-[0.625rem] py-2 text-sm font-medium transition-colors hover:bg-muted",
+                  isActive ? "bg-muted text-primary" : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <Icon className="h-5 w-5 shrink-0" />
+                <span className="whitespace-nowrap opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+                  {item.title}
+                </span>
+              </Link>
+            );
+          })}
+        </div>
+      </nav>
+    </div>
   );
 }
