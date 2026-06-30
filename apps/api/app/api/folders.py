@@ -6,7 +6,9 @@ import hashlib
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form
 from fastapi.responses import FileResponse
+from sqlalchemy import func
 from sqlalchemy.orm import Session
+from pydantic import BaseModel
 
 from ..core.database import get_db
 from ..core.access import ensure_repo_access
@@ -199,20 +201,34 @@ async def upload_file(
 
     checksum = hashlib.sha256(contents).hexdigest()
     mime_type = file.content_type or "application/octet-stream"
+    name = file.filename or "untitled"
 
-    # Create the asset, then its first version, then point the asset at it.
-    asset = FileAsset(
-        repository_id=repository.id,
-        folder_id=folder_id if folder_id else None,
-        name=file.filename or "untitled",
-        uploader_id=current_user.id,
-    )
-    db.add(asset)
-    db.flush()
+    # Same-name upload = new version (mirrors create_document Option B): if an asset with the
+    # same (repository, folder, name) already exists, append a new FileVersion to it instead
+    # of creating a duplicate asset.
+    existing = db.query(FileAsset).filter(
+        FileAsset.repository_id == repository.id,
+        FileAsset.name == name,
+        (FileAsset.folder_id == folder_id) if folder_id else FileAsset.folder_id.is_(None),
+    ).first()
 
+    if existing is not None:
+        asset = existing
+    else:
+        asset = FileAsset(
+            repository_id=repository.id,
+            folder_id=folder_id if folder_id else None,
+            name=name,
+            uploader_id=current_user.id,
+        )
+        db.add(asset)
+        db.flush()
+
+    next_version = (db.query(func.max(FileVersion.version_number))
+                    .filter(FileVersion.file_asset_id == asset.id).scalar() or 0) + 1
     version = FileVersion(
         file_asset_id=asset.id,
-        version_number=1,
+        version_number=next_version,
         storage_key=storage_key,
         mime_type=mime_type,
         size_bytes=len(contents),
@@ -240,6 +256,100 @@ async def upload_file(
     })
 
     return _serialize_file(asset)
+
+
+class FileUpdate(BaseModel):
+    """Rename (name) and/or move (folder_id) a file asset. Omitted fields are unchanged;
+    folder_id may be set to null to move the file to the repository root."""
+    name: Optional[str] = None
+    folder_id: Optional[str] = None
+
+
+def _get_file_or_404(owner: str, repo: str, file_id: str, db: Session, current_user: User):
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    asset = db.query(FileAsset).filter(
+        FileAsset.id == file_id,
+        FileAsset.repository_id == repository.id,
+    ).first()
+    if not asset:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found")
+    return repository, asset
+
+
+@router.patch("/files/{file_id}")
+async def update_file(
+    owner: str,
+    repo: str,
+    file_id: str,
+    data: FileUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Rename and/or move a file. ``folder_id`` is sent only when moving; pass JSON null to
+    move to root. A new name/location must not collide with another file there."""
+    repository, asset = _get_file_or_404(owner, repo, file_id, db, current_user)
+
+    fields = data.model_dump(exclude_unset=True)
+    new_name = asset.name
+    new_folder = asset.folder_id
+    if "name" in fields and fields["name"] and fields["name"].strip():
+        new_name = fields["name"].strip()
+    if "folder_id" in fields:
+        target = fields["folder_id"]
+        if target:
+            folder = db.query(Folder).filter(
+                Folder.id == target, Folder.repository_id == repository.id,
+            ).first()
+            if not folder:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                                    detail="Target folder not found in this repository")
+            new_folder = target
+        else:
+            new_folder = None
+
+    # Guard against a same-name collision at the destination (excluding this asset).
+    clash = db.query(FileAsset).filter(
+        FileAsset.repository_id == repository.id,
+        FileAsset.name == new_name,
+        FileAsset.id != asset.id,
+        (FileAsset.folder_id == new_folder) if new_folder else FileAsset.folder_id.is_(None),
+    ).first()
+    if clash is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="A file with this name already exists in the destination")
+
+    asset.name = new_name
+    asset.folder_id = new_folder
+    db.commit()
+    db.refresh(asset)
+    return _serialize_file(asset)
+
+
+@router.delete("/files/{file_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_file(
+    owner: str,
+    repo: str,
+    file_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Delete a file asset and all its versions (the stored blobs are best-effort removed)."""
+    repository, asset = _get_file_or_404(owner, repo, file_id, db, current_user)
+    versions = db.query(FileVersion).filter(FileVersion.file_asset_id == asset.id).all()
+    for v in versions:
+        try:
+            if v.storage_key and os.path.exists(v.storage_key):
+                os.remove(v.storage_key)
+        except OSError:
+            pass  # best-effort blob cleanup; the DB rows are the source of truth
+    # Drop the asset's pointer first so the version FK can be removed, then delete rows.
+    asset.current_version_id = None
+    db.flush()
+    for v in versions:
+        db.delete(v)
+    db.delete(asset)
+    db.commit()
+    return
 
 
 @router.get("/files/{file_id}/download")
