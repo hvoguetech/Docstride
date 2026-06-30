@@ -68,6 +68,9 @@ interface ApiDocument {
   author_id: string;
   context_type?: string;
   context_status?: string;
+  category_slug?: string | null;
+  category_name?: string | null;
+  is_template?: boolean;
   current_revision?: {
     id: string;
     revision_number: number;
@@ -77,6 +80,15 @@ interface ApiDocument {
   } | null;
   created_at: string;
   updated_at: string;
+}
+
+interface DocCategory {
+  id: string;
+  slug: string;
+  name: string;
+  description?: string | null;
+  default_context_type: string;
+  is_builtin: boolean;
 }
 
 // Context supply chain (Phase 0): taxonomy badge metadata
@@ -102,6 +114,25 @@ function ContextTypeBadge({ type }: { type?: string }) {
     <Badge variant="outline" className={`text-[10px] px-1.5 shrink-0 ${meta.className}`}>
       {meta.label}
     </Badge>
+  );
+}
+
+// Human-facing editorial category (distinct from the context-type taxonomy above).
+function CategoryBadge({ name, isTemplate }: { name?: string | null; isTemplate?: boolean }) {
+  if (!name && !isTemplate) return null;
+  return (
+    <>
+      {name && (
+        <Badge variant="outline" className="text-[10px] px-1.5 shrink-0 bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950 dark:text-sky-300">
+          {name}
+        </Badge>
+      )}
+      {isTemplate && (
+        <Badge variant="outline" className="text-[10px] px-1.5 shrink-0 bg-muted text-muted-foreground">
+          Template
+        </Badge>
+      )}
+    </>
   );
 }
 
@@ -340,6 +371,9 @@ function mapApiDocument(d: ApiDocument): any {
     folderId: d.folder_id || null,
     contextType: d.context_type || 'durable_knowledge',
     contextStatus: d.context_status || 'active',
+    categorySlug: d.category_slug || null,
+    categoryName: d.category_name || null,
+    isTemplate: Boolean(d.is_template),
     author: { username: d.author_id || 'unknown', avatarUrl: null },
     currentRevision: d.current_revision
       ? {
@@ -432,7 +466,11 @@ export default function DocsPage() {
   const router = useRouter();
   const [creatingDoc, setCreatingDoc] = useState(false);
   const [typeFilter, setTypeFilter] = useState<string | null>(null);
-  const matchesType = (d: any) => !typeFilter || d.contextType === typeFilter;
+  const [categoryFilter, setCategoryFilter] = useState<string | null>(null);
+  // Combined client-side predicate: a doc must match both the active type and category filters.
+  const matchesType = (d: any) =>
+    (!typeFilter || d.contextType === typeFilter) &&
+    (!categoryFilter || d.categorySlug === categoryFilter);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
@@ -483,6 +521,12 @@ export default function DocsPage() {
     data: filesResponse,
     isLoading: filesLoading,
   } = useApiQuery<any[]>(queryKeys.folders.files(owner, repo), `/repos/${owner}/${repo}/folders/files`);
+  // Categories available to this repo (platform built-ins + workspace's own) for the filter chips.
+  const { data: categoriesResponse } = useApiQuery<DocCategory[]>(
+    ['doc-categories', owner, repo],
+    `/repos/${owner}/${repo}/document-categories`,
+  );
+  const categories = categoriesResponse ?? [];
 
   const queryClient = useQueryClient();
   const refetchFolders = () => queryClient.invalidateQueries({ queryKey: queryKeys.folders.list(owner, repo) });
@@ -599,6 +643,10 @@ export default function DocsPage() {
             </h1>
             <p className="text-sm text-muted-foreground mt-1">
               Create and manage project documentation with full revision history
+            </p>
+            <p className="text-xs text-muted-foreground/70 mt-1">
+              <span className="font-medium">Documents</span> are editable, governed specs (revisions, acceptance criteria, readiness).{' '}
+              <span className="font-medium">Files</span> are uploaded attachments.
             </p>
           </div>
           <div className="flex items-center space-x-2">
@@ -750,6 +798,35 @@ export default function DocsPage() {
               ))}
             </div>
 
+            {/* Category filter (editorial classification) */}
+            {categories.length > 0 && (
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  onClick={() => setCategoryFilter(null)}
+                  className={`text-xs rounded-full border px-3 py-1 transition-colors ${
+                    categoryFilter === null
+                      ? 'bg-primary text-primary-foreground border-primary'
+                      : 'bg-background text-muted-foreground hover:bg-muted'
+                  }`}
+                >
+                  All categories
+                </button>
+                {categories.map((c) => (
+                  <button
+                    key={c.id}
+                    onClick={() => setCategoryFilter(c.slug)}
+                    className={`text-xs rounded-full border px-3 py-1 transition-colors ${
+                      categoryFilter === c.slug
+                        ? 'bg-primary text-primary-foreground border-primary'
+                        : 'bg-background text-muted-foreground hover:bg-muted'
+                    }`}
+                  >
+                    {c.name}
+                  </button>
+                ))}
+              </div>
+            )}
+
             {/* Main layout: sidebar + content */}
             <div className="flex gap-6">
               {/* Sidebar: folder tree */}
@@ -834,6 +911,7 @@ export default function DocsPage() {
                                   {doc.title}
                                 </p>
                                 <ContextTypeBadge type={doc.contextType} />
+                                <CategoryBadge name={doc.categoryName} isTemplate={doc.isTemplate} />
                                 <Badge variant="outline" className="text-[10px] px-1.5 shrink-0">
                                   v{doc.currentRevision.revisionNumber}
                                 </Badge>
@@ -959,6 +1037,7 @@ export default function DocsPage() {
                                     {doc.title}
                                   </p>
                                   <ContextTypeBadge type={doc.contextType} />
+                                  <CategoryBadge name={doc.categoryName} isTemplate={doc.isTemplate} />
                                   <Badge variant="outline" className="text-[10px] px-1.5 shrink-0">
                                     v{doc.currentRevision.revisionNumber}
                                   </Badge>

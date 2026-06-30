@@ -241,6 +241,7 @@ function FileRow({ file, level }: { file: FileItem; level: number }) {
       <span className="w-5 shrink-0" />
       {getFileIcon(file.mimeType)}
       <span className="flex-1 text-sm truncate text-muted-foreground">{file.name}</span>
+      <Badge variant="outline" className="text-[9px] px-1 py-0 shrink-0 text-muted-foreground border-muted-foreground/30" title="Uploaded attachment (not a spec)">File</Badge>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button variant="ghost" size="sm" className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0">

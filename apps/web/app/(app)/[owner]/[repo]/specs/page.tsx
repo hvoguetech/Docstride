@@ -83,7 +83,10 @@ export default function SpecsPage() {
         <div className="flex items-center justify-between mt-4 mb-4">
           <div>
             <h1 className="text-xl font-semibold">Specs</h1>
-            <p className="text-sm text-muted-foreground">Readiness, acceptance-criteria coverage, and quality at a glance.</p>
+            <p className="text-sm text-muted-foreground">
+              {rows.length} spec{rows.length === 1 ? '' : 's'} · readiness, acceptance-criteria coverage &amp; quality.
+              {' '}<span className="text-muted-foreground/70">Uploaded files and folders aren&apos;t shown here.</span>
+            </p>
           </div>
           <div className="flex items-center gap-1">
             <Button variant={view === 'table' ? 'secondary' : 'ghost'} size="sm" className="h-8" onClick={() => setView('table')}>
