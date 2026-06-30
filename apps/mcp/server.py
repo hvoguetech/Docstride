@@ -417,13 +417,19 @@ def list_releases(state: str = "all", owner: str = "", repo: str = "") -> Any:
 
 @mcp.tool()
 def create_release(
-    name: str,
+    name: str = "",
     description: str = "",
     target_date: str = "",
+    spec_document_id: str = "",
     owner: str = "",
     repo: str = "",
 ) -> Any:
     """Create a release (a planning container that groups issues).
+
+    Pass spec_document_id to create the release FROM a spec: the release name falls back
+    to the spec's title (so `name` is optional then), the spec's section-linked issues are
+    attached as the release's scope, and the spec document is linked as the release's
+    reference. Otherwise pass a name to create an empty release.
 
     target_date is an optional ISO-8601 datetime. Release names are unique per repo —
     creating an existing name returns a 409. Agents may create releases; SHIPPING a
@@ -431,9 +437,10 @@ def create_release(
     """
     o, r = _repo(owner, repo)
     return _request("POST", f"/repos/{o}/{r}/releases", json={
-        "name": name,
+        "name": name or None,
         "description": description or None,
         "target_date": target_date or None,
+        "spec_document_id": spec_document_id or None,
     })
 
 

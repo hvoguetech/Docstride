@@ -16,8 +16,15 @@ class ReleaseBase(BaseModel):
 
 
 class ReleaseCreate(ReleaseBase):
-    """Schema for release creation."""
-    pass
+    """Schema for release creation.
+
+    Pass ``spec_document_id`` to create the release FROM a spec: the release is seeded
+    from the spec (``name`` falls back to the doc title), the spec's section-linked
+    issues are attached as the release's scope, and the spec document is linked as the
+    release's reference. ``name`` is optional when ``spec_document_id`` is given (the
+    endpoint enforces "name or spec required")."""
+    name: Optional[str] = Field(None, min_length=1, max_length=100)
+    spec_document_id: Optional[uuid.UUID] = None
 
 
 class ReleaseUpdate(BaseModel):

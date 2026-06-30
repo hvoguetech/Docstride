@@ -1,0 +1,103 @@
+"""Create-release-from-spec: the spec becomes ONE tracked issue (title/body seeded from
+the doc) attached to the new release, and the spec document is linked as the release's
+reference (doc → release pointer).
+"""
+
+import uuid
+
+from app.models.issue import Issue
+from app.models.release import Release
+from app.models.reference import issue_document_table, release_document_table
+from app.services import release_seed
+
+
+def _url(owner, repo):
+    return f"/api/v1/repos/{owner.username}/{repo.name}/releases"
+
+
+def _release_issues(client, owner, repo, release_id):
+    return client.get(f"{_url(owner, repo)}/{release_id}/issues").json()
+
+
+def test_create_from_spec_creates_one_issue(client, db, repo, owner, make_spec_doc):
+    doc = make_spec_doc()
+    resp = client.post(_url(owner, repo), json={"spec_document_id": str(doc.id)})
+    assert resp.status_code == 201, resp.text
+    rel_id = resp.json()["id"]
+
+    # Exactly one issue, seeded from the doc, attached to the release.
+    issues = db.query(Issue).filter(Issue.release_id == uuid.UUID(rel_id)).all()
+    assert len(issues) == 1
+    assert issues[0].title == doc.title
+    assert issues[0].body  # seeded body, not empty
+
+    # The issue is linked to the source doc, and the doc is the release's reference.
+    issue_link = db.execute(
+        issue_document_table.select().where(
+            issue_document_table.c.issue_id == issues[0].id,
+            issue_document_table.c.document_id == doc.id)
+    ).first()
+    assert issue_link is not None
+    rel_link = db.execute(
+        release_document_table.select().where(
+            release_document_table.c.release_id == uuid.UUID(rel_id),
+            release_document_table.c.document_id == doc.id)
+    ).first()
+    assert rel_link is not None
+
+
+def test_seeded_issue_visible_via_release_issues_api(client, repo, owner, make_spec_doc):
+    doc = make_spec_doc()
+    rel_id = client.post(_url(owner, repo), json={"spec_document_id": str(doc.id)}).json()["id"]
+    issues = _release_issues(client, owner, repo, rel_id)
+    nums = issues.get("issues", issues) if isinstance(issues, dict) else issues
+    assert len(nums) == 1
+
+
+def test_create_from_spec_seeds_name_from_doc_title(client, repo, owner, make_spec_doc):
+    doc = make_spec_doc()
+    resp = client.post(_url(owner, repo), json={"spec_document_id": str(doc.id)})
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["name"] == doc.title
+
+
+def test_explicit_name_overrides_spec_title(client, repo, owner, make_spec_doc):
+    doc = make_spec_doc()
+    resp = client.post(_url(owner, repo), json={"name": "v2.0", "spec_document_id": str(doc.id)})
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["name"] == "v2.0"
+
+
+def test_create_requires_name_or_spec(client, repo, owner):
+    resp = client.post(_url(owner, repo), json={"description": "no name, no spec"})
+    assert resp.status_code == 422
+
+
+def test_create_from_unknown_spec_404(client, repo, owner):
+    resp = client.post(_url(owner, repo), json={"spec_document_id": str(uuid.uuid4())})
+    assert resp.status_code == 404
+
+
+def test_plain_create_still_works(client, repo, owner):
+    resp = client.post(_url(owner, repo), json={"name": "v1.0", "description": "manual"})
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["name"] == "v1.0"
+
+
+def test_seed_is_idempotent(db, repo, owner, make_spec_doc):
+    """Re-seeding the same spec into the same release makes no second issue / dup link."""
+    doc = make_spec_doc()
+    rel = Release(name="rel-x", repository_id=repo.id)
+    db.add(rel); db.flush()
+
+    first = release_seed.seed_release_from_spec(db, rel, doc, author_id=owner.id)
+    second = release_seed.seed_release_from_spec(db, rel, doc, author_id=owner.id)
+    assert first is not None
+    assert second is None                      # already seeded → no new issue
+    issues = db.query(Issue).filter(Issue.release_id == rel.id).all()
+    assert len(issues) == 1                     # exactly one issue
+    links = db.execute(
+        release_document_table.select().where(
+            release_document_table.c.release_id == rel.id)
+    ).fetchall()
+    assert len(links) == 1                      # doc linked once

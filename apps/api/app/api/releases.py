@@ -16,6 +16,7 @@ from ..models.release import Release, ReleaseState
 from ..models.issue import Issue, IssueState
 from ..models.reference import release_document_table
 from ..models.document import Document
+from ..services import release_seed
 from ..services.event_bus import event_bus
 from ..schemas.release import (
     ReleaseCreate,
@@ -112,10 +113,30 @@ async def create_release(
     """
     repository = get_repository_or_404(owner, repo, db, current_user)
 
+    # "Create from spec": resolve the document, seed the name from its title when the
+    # caller didn't supply one, then (below) attach its section-linked issues + link it.
+    document = None
+    if release_data.spec_document_id is not None:
+        document = (
+            db.query(Document)
+            .filter(Document.id == release_data.spec_document_id,
+                    Document.repository_id == repository.id)
+            .first()
+        )
+        if document is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                                detail="Spec document not found in this repository")
+
+    name = (release_data.name or "").strip() or (document.title if document else None)
+    if not name:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="A release name is required (or pass spec_document_id to seed it from the spec)")
+
     # Check if release name already exists
     existing = db.query(Release).filter(
         Release.repository_id == repository.id,
-        Release.name == release_data.name
+        Release.name == name
     ).first()
 
     if existing:
@@ -124,8 +145,18 @@ async def create_release(
             detail="Release with this name already exists"
         )
 
-    release = Release(**release_data.dict(), repository_id=repository.id)
+    release = Release(
+        name=name,
+        description=release_data.description,
+        target_date=release_data.target_date,
+        repository_id=repository.id,
+    )
     db.add(release)
+    db.flush()  # assign release.id before seeding from the spec
+
+    if document is not None:
+        release_seed.seed_release_from_spec(db, release, document, author_id=current_user.id)
+
     db.commit()
     db.refresh(release)
 

@@ -1,17 +1,18 @@
 'use client';
 
 import { useState, useRef } from 'react';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useQueryClient } from '@tanstack/react-query';
 import { useApiQuery } from '@/lib/api-query';
+import { apiFetch } from '@/lib/use-api';
 import { queryKeys } from '@/lib/query-keys';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { Button } from '@/components/ui/button';
 import { DocumentEditor } from './document-editor';
 import { DocsSidebar } from '../docs-sidebar';
 import { RefineryAgentPane } from './refinery-agent-pane';
-import { Loader2, FileText, PanelLeftClose, PanelLeftOpen, Sparkles } from 'lucide-react';
+import { Loader2, FileText, PanelLeftClose, PanelLeftOpen, Sparkles, Rocket } from 'lucide-react';
 
 interface ApiRevision {
   id: string;
@@ -239,9 +240,31 @@ export default function DocumentPage() {
   const owner = params.owner;
   const repo = params.repo;
   const docId = params.docId;
+  const router = useRouter();
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [agentOpen, setAgentOpen] = useState(true);
+  const [creatingRelease, setCreatingRelease] = useState(false);
+  const [releaseError, setReleaseError] = useState<string | null>(null);
   const queryClient = useQueryClient();
+
+  // Create a release FROM this spec: the backend seeds the name from the spec, attaches
+  // the spec's section-linked issues as the release's scope, and links this doc as the
+  // release's reference. Then jump to the new release.
+  const createReleaseFromSpec = async () => {
+    if (creatingRelease) return;
+    setCreatingRelease(true);
+    setReleaseError(null);
+    try {
+      const rel = await apiFetch<{ id: string }>(`/repos/${owner}/${repo}/releases`, {
+        method: 'POST',
+        body: JSON.stringify({ spec_document_id: docId }),
+      });
+      router.push(`/${owner}/${repo}/releases/${rel.id}`);
+    } catch (e: any) {
+      setReleaseError(e?.message || 'Failed to create release from spec');
+      setCreatingRelease(false);
+    }
+  };
   const [treeWidth, setTreeWidth] = useState(264);
   const [agentWidth, setAgentWidth] = useState(400);
   const dragging = useRef(false);
@@ -308,6 +331,17 @@ export default function DocumentPage() {
             {sidebarOpen ? <PanelLeftClose className="h-4 w-4" /> : <PanelLeftOpen className="h-4 w-4" />}
           </Button>
           <div className="min-w-0 flex-1"><Breadcrumb items={breadcrumbs} /></div>
+          {document && (
+            <Button
+              variant="ghost" size="sm" className="h-8 shrink-0"
+              onClick={createReleaseFromSpec}
+              disabled={creatingRelease}
+              title={releaseError || 'Create a release from this spec (attaches its section-linked issues)'}
+            >
+              {creatingRelease ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <Rocket className="h-4 w-4 mr-1.5" />}
+              Release from spec
+            </Button>
+          )}
           <Button
             variant={agentOpen ? 'secondary' : 'ghost'} size="sm" className="h-8 shrink-0"
             onClick={() => setAgentOpen((v) => !v)}
