@@ -648,6 +648,30 @@ async def get_structure(
     return _build_structure_report(db, document)
 
 
+class AgentChatMessage(BaseModel):
+    role: str
+    content: str
+
+
+class AgentChatRequest(BaseModel):
+    messages: list[AgentChatMessage]
+
+
+@router.post("/{doc_id}/agent/chat")
+async def agent_chat(
+    owner: str, repo: str, doc_id: str,
+    body: AgentChatRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Refinery Agent: one conversational turn over the spec. Returns {reply,
+    proposed_content, enabled}. Generates only — applying a proposal creates a revision via
+    the normal save path (human applies)."""
+    from ..services import spec_agent
+    document = _resolve_document_or_404(owner, repo, doc_id, db, current_user)
+    return spec_agent.chat(db, document, [m.model_dump() for m in body.messages])
+
+
 @router.post("/{doc_id}/structure-check")
 async def run_structure_check(
     owner: str, repo: str, doc_id: str,

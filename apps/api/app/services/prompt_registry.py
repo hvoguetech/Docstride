@@ -31,6 +31,17 @@ DEFAULTS: dict[str, dict] = {
         ),
         "user_preamble": "",
     },
+    "spec.agent": {
+        "system_text": (
+            "You are a senior spec-refinement assistant. You help the user improve a "
+            "software specification: answer questions, suggest improvements, and when asked "
+            "to change the spec, rewrite it well (clear, complete, testable). When you "
+            "propose a change, output the FULL revised spec inside a single fenced block "
+            "```proposed-spec ... ``` and keep your prose reply short. Never invent facts "
+            "the user hasn't provided; ask if unsure."
+        ),
+        "user_preamble": "",
+    },
     "spec.structure": {
         "system_text": (
             "You audit whether a software specification contains the required structural "

@@ -165,6 +165,7 @@ interface DocumentEditorProps {
   owner: string;
   repo: string;
   user: User | null;
+  fullWidth?: boolean;
 }
 
 // --- Helpers ---
@@ -851,7 +852,7 @@ function lineDiff(oldText: string, newText: string): DiffLine[] {
 
 // --- Document Editor ---
 
-export function DocumentEditor({ document, owner, repo, user }: DocumentEditorProps) {
+export function DocumentEditor({ document, owner, repo, user, fullWidth }: DocumentEditorProps) {
   const [title, setTitle] = useState(document.currentRevision.title);
   const [content, setContent] = useState(document.currentRevision.contentText);
   const [isEditing, setIsEditing] = useState(false);
@@ -1224,7 +1225,7 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
   };
 
   return (
-    <div className="container mx-auto px-4 py-6">
+    <div className={fullWidth ? 'w-full px-5 py-5' : 'container mx-auto px-4 py-6'}>
       <div className="flex gap-6">
         {/* Main editor area */}
         <div className="flex-1 min-w-0 space-y-4">

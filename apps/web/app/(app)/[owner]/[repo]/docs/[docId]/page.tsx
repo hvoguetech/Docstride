@@ -3,13 +3,15 @@
 import { useState } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
+import { useQueryClient } from '@tanstack/react-query';
 import { useApiQuery } from '@/lib/api-query';
 import { queryKeys } from '@/lib/query-keys';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { Button } from '@/components/ui/button';
 import { DocumentEditor } from './document-editor';
 import { DocsSidebar } from '../docs-sidebar';
-import { Loader2, FileText, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { RefineryAgentPane } from './refinery-agent-pane';
+import { Loader2, FileText, PanelLeftClose, PanelLeftOpen, Sparkles } from 'lucide-react';
 
 interface ApiRevision {
   id: string;
@@ -238,6 +240,8 @@ export default function DocumentPage() {
   const repo = params.repo;
   const docId = params.docId;
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [agentOpen, setAgentOpen] = useState(true);
+  const queryClient = useQueryClient();
 
   // TanStack Query so readiness-gate mutations can invalidate and refresh this doc.
   const { data: apiDoc, isLoading: loading } = useApiQuery<ApiDocument>(
@@ -259,31 +263,35 @@ export default function DocumentPage() {
   ];
 
   return (
-    <div className="min-h-screen bg-background">
-      <div className="flex">
-        {/* Left: explorer tree (collapsible). The tree's doc links navigate in-place. */}
-        {sidebarOpen && (
-          <aside className="hidden md:block w-72 shrink-0 border-r bg-muted/10 max-h-[calc(100vh-3.5rem)] overflow-y-auto p-3">
-            <DocsSidebar owner={owner} repo={repo} activeDocId={docId} />
-          </aside>
-        )}
+    <div className="h-[calc(100vh-3.5rem)] flex bg-background overflow-hidden">
+      {/* Left: explorer tree (collapsible). The tree's doc links navigate in-place. */}
+      {sidebarOpen && (
+        <aside className="hidden md:flex flex-col w-64 shrink-0 border-r bg-muted/10 overflow-y-auto p-3">
+          <DocsSidebar owner={owner} repo={repo} activeDocId={docId} />
+        </aside>
+      )}
 
-        {/* Center: the document itself */}
-        <div className="flex-1 min-w-0">
-          <div className="container mx-auto px-4 py-4 flex items-center gap-2">
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-8 w-8 p-0 shrink-0"
-              onClick={() => setSidebarOpen((v) => !v)}
-              aria-label={sidebarOpen ? 'Hide explorer' : 'Show explorer'}
-              title={sidebarOpen ? 'Hide explorer' : 'Show explorer'}
-            >
-              {sidebarOpen ? <PanelLeftClose className="h-4 w-4" /> : <PanelLeftOpen className="h-4 w-4" />}
-            </Button>
-            <Breadcrumb items={breadcrumbs} />
-          </div>
+      {/* Center: the document */}
+      <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+        <div className="flex items-center gap-2 px-4 py-2 border-b shrink-0">
+          <Button
+            variant="ghost" size="sm" className="h-8 w-8 p-0 shrink-0"
+            onClick={() => setSidebarOpen((v) => !v)}
+            title={sidebarOpen ? 'Hide explorer' : 'Show explorer'}
+          >
+            {sidebarOpen ? <PanelLeftClose className="h-4 w-4" /> : <PanelLeftOpen className="h-4 w-4" />}
+          </Button>
+          <div className="min-w-0 flex-1"><Breadcrumb items={breadcrumbs} /></div>
+          <Button
+            variant={agentOpen ? 'secondary' : 'ghost'} size="sm" className="h-8 shrink-0"
+            onClick={() => setAgentOpen((v) => !v)}
+            title={agentOpen ? 'Hide Refinery Agent' : 'Show Refinery Agent'}
+          >
+            <Sparkles className="h-4 w-4 mr-1.5" /> Agent
+          </Button>
+        </div>
 
+        <div className="flex-1 overflow-y-auto">
           {loading && (
             <div className="flex items-center justify-center py-12">
               <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
@@ -291,7 +299,7 @@ export default function DocumentPage() {
           )}
 
           {!loading && !document && (
-            <div className="container mx-auto px-4 py-16 flex flex-col items-center text-center">
+            <div className="px-4 py-16 flex flex-col items-center text-center">
               <div className="h-14 w-14 rounded-full bg-muted flex items-center justify-center mb-4">
                 <FileText className="h-7 w-7 text-muted-foreground" />
               </div>
@@ -299,10 +307,7 @@ export default function DocumentPage() {
               <p className="text-sm text-muted-foreground mb-4 max-w-sm">
                 This document doesn&apos;t exist or may have been removed.
               </p>
-              <Link
-                href={`/${owner}/${repo}/docs`}
-                className="text-sm rounded-md border px-3 py-1.5 hover:bg-muted transition-colors"
-              >
+              <Link href={`/${owner}/${repo}/docs`} className="text-sm rounded-md border px-3 py-1.5 hover:bg-muted transition-colors">
                 Back to Documents
               </Link>
             </div>
@@ -310,14 +315,30 @@ export default function DocumentPage() {
 
           {!loading && document && (
             <DocumentEditor
+              key={document.currentRevision.id}
               document={document}
               owner={owner}
               repo={repo}
               user={currentUser || null}
+              fullWidth
             />
           )}
         </div>
       </div>
+
+      {/* Right: Refinery Agent (collapsible) */}
+      {agentOpen && !loading && document && (
+        <aside className="hidden lg:flex flex-col w-[400px] shrink-0 border-l bg-background overflow-hidden">
+          <RefineryAgentPane
+            owner={owner}
+            repo={repo}
+            docId={docId}
+            currentContent={document.currentRevision.contentText}
+            isLocked={!!document.isLocked}
+            onApplied={() => queryClient.invalidateQueries({ queryKey: queryKeys.docs.detail(owner, repo, docId) })}
+          />
+        </aside>
+      )}
     </div>
   );
 }
