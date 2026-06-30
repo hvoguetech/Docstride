@@ -25,6 +25,13 @@ import {
 import { DocumentsTreeView } from './documents-tree-view';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import {
   FileText,
   Folder,
   FolderOpen,
@@ -37,6 +44,7 @@ import {
   Clock,
   Search,
   ChevronRight,
+  ChevronDown,
   MoreHorizontal,
 } from 'lucide-react';
 import Link from 'next/link';
@@ -432,13 +440,19 @@ export default function DocsPage() {
   const [newFolderName, setNewFolderName] = useState('');
   const [creatingFolder, setCreatingFolder] = useState(false);
 
-  const handleCreateDocument = async () => {
+  // Built-in spec templates offered in the New Document dropdown.
+  const { data: specTemplates } = useApiQuery<{ key: string; name: string; description: string; content: string }[]>(
+    ['spec-templates', owner, repo],
+    `/repos/${owner}/${repo}/documents/templates`,
+  );
+
+  const createDocWithContent = async (title: string, content: string) => {
     if (creatingDoc) return;
     setCreatingDoc(true);
     try {
       const result = await apiFetch<any>(`/repos/${owner}/${repo}/documents`, {
         method: 'POST',
-        body: JSON.stringify({ title: 'Untitled Document', content_text: '' }),
+        body: JSON.stringify({ title, content_text: content }),
       });
       router.push(`/${owner}/${repo}/docs/${result.id}`);
     } catch (err) {
@@ -446,6 +460,13 @@ export default function DocsPage() {
       toast.error('Failed to create document. Please try again.');
       setCreatingDoc(false);
     }
+  };
+
+  const handleCreateDocument = () => createDocWithContent('Untitled Document', '');
+
+  const handleCreateFromTemplate = (tmpl: { name: string; content: string }) => {
+    const title = 'Untitled Document';
+    createDocWithContent(title, (tmpl.content || '').replace(/\{title\}/g, title));
   };
 
   // Fetch documents and folders from API (TanStack Query is the single data layer).
@@ -602,10 +623,36 @@ export default function DocsPage() {
               <Upload className="h-4 w-4 mr-2" />
               {uploading ? 'Uploading...' : 'Upload File'}
             </Button>
-            <Button size="sm" onClick={handleCreateDocument} disabled={creatingDoc}>
-              <FilePlus className="h-4 w-4 mr-2" />
-              {creatingDoc ? 'Creating...' : 'New Document'}
-            </Button>
+            <div className="flex items-center">
+              <Button size="sm" className="rounded-r-none" onClick={handleCreateDocument} disabled={creatingDoc}>
+                <FilePlus className="h-4 w-4 mr-2" />
+                {creatingDoc ? 'Creating...' : 'New Document'}
+              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button size="sm" className="rounded-l-none border-l border-primary-foreground/20 px-1.5"
+                          disabled={creatingDoc} aria-label="Choose a template">
+                    <ChevronDown className="h-4 w-4" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-64">
+                  {(specTemplates || []).map((t) => (
+                    <DropdownMenuItem key={t.key} onClick={() => (
+                      t.key === 'blank' ? handleCreateDocument() : handleCreateFromTemplate(t)
+                    )}>
+                      <FileText className="h-4 w-4 mr-2 mt-0.5 shrink-0" />
+                      <div className="flex flex-col">
+                        <span className="text-sm">{t.name}</span>
+                        <span className="text-[11px] text-muted-foreground">{t.description}</span>
+                      </div>
+                    </DropdownMenuItem>
+                  ))}
+                  {(!specTemplates || specTemplates.length === 0) && (
+                    <DropdownMenuItem disabled>No templates</DropdownMenuItem>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
           </div>
         </div>
 

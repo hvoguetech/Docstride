@@ -197,6 +197,20 @@ async def list_documents(
     )
 
 
+@router.get("/templates")
+async def list_spec_templates(
+    owner: str,
+    repo: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Built-in spec templates (skeletons) offered when creating a document. Defined BEFORE
+    the /{doc_id} route so 'templates' isn't captured as a document id."""
+    get_repository_or_404(owner, repo, db, current_user)
+    from ..services import spec_templates
+    return spec_templates.list_templates()
+
+
 @router.post("", response_model=DocumentDetailResponse, status_code=status.HTTP_201_CREATED)
 async def create_document(
     owner: str,
