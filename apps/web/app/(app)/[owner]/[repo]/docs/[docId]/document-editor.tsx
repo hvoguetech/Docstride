@@ -823,6 +823,31 @@ function SpecSectionsPanel({
   );
 }
 
+// --- Line diff (LCS) for the revision compare view ---
+
+type DiffLine = { type: 'same' | 'add' | 'del'; text: string };
+
+function lineDiff(oldText: string, newText: string): DiffLine[] {
+  const a = (oldText || '').split('\n');
+  const b = (newText || '').split('\n');
+  const n = a.length, m = b.length;
+  // LCS length table.
+  const lcs: number[][] = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--)
+    for (let j = m - 1; j >= 0; j--)
+      lcs[i][j] = a[i] === b[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
+  const out: DiffLine[] = [];
+  let i = 0, j = 0;
+  while (i < n && j < m) {
+    if (a[i] === b[j]) { out.push({ type: 'same', text: a[i] }); i++; j++; }
+    else if (lcs[i + 1][j] >= lcs[i][j + 1]) { out.push({ type: 'del', text: a[i] }); i++; }
+    else { out.push({ type: 'add', text: b[j] }); j++; }
+  }
+  while (i < n) out.push({ type: 'del', text: a[i++] });
+  while (j < m) out.push({ type: 'add', text: b[j++] });
+  return out;
+}
+
 // --- Document Editor ---
 
 export function DocumentEditor({ document, owner, repo, user }: DocumentEditorProps) {
@@ -837,6 +862,9 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
   const [showSaveDialog, setShowSaveDialog] = useState(false);
   const [saveMessage, setSaveMessage] = useState('');
   const [viewingRevision, setViewingRevision] = useState<DocumentRevision | null>(null);
+  const [viewRevContent, setViewRevContent] = useState<string | null>(null);
+  const [viewRevLoading, setViewRevLoading] = useState(false);
+  const [diffMode, setDiffMode] = useState(false);
   const [isLocked, setIsLocked] = useState(document.isLocked ?? false);
   const [workspaceScoped, setWorkspaceScoped] = useState(!!document.workspaceId);
   const [scopeBusy, setScopeBusy] = useState(false);
@@ -848,6 +876,23 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
   const [unlockReasonInput, setUnlockReasonInput] = useState('');
   const [isLocking, setIsLocking] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  // Fetch the full content of the revision being viewed (the summaries list omits it), so
+  // the View dialog can render it and diff it against the current content.
+  useEffect(() => {
+    if (!viewingRevision) { setViewRevContent(null); setDiffMode(false); return; }
+    if (viewingRevision.revisionNumber === document.currentRevision.revisionNumber) {
+      setViewRevContent(content);
+      return;
+    }
+    let cancelled = false;
+    setViewRevLoading(true);
+    apiFetch<any>(`/repos/${owner}/${repo}/documents/${document.id}/revisions/${viewingRevision.id}`)
+      .then((r) => { if (!cancelled) setViewRevContent(r.content_text ?? r.content ?? ''); })
+      .catch(() => { if (!cancelled) setViewRevContent(''); })
+      .finally(() => { if (!cancelled) setViewRevLoading(false); });
+    return () => { cancelled = true; };
+  }, [viewingRevision, owner, repo, document.id, document.currentRevision.revisionNumber, content]);
 
   // Review workflow state
   const [reviewStatus, setReviewStatus] = useState(document.reviewStatus ?? null);
@@ -2047,17 +2092,43 @@ export function DocumentEditor({ document, owner, repo, user }: DocumentEditorPr
               {viewingRevision ? formatDateTime(viewingRevision.createdAt) : ''}
             </DialogDescription>
           </DialogHeader>
+          {/* Rendered / Diff-vs-current toggle */}
+          {viewingRevision &&
+            viewingRevision.revisionNumber !== document.currentRevision.revisionNumber && (
+              <div className="flex items-center gap-1 text-xs">
+                <Button variant={diffMode ? 'ghost' : 'secondary'} size="sm" className="h-7 text-xs"
+                        onClick={() => setDiffMode(false)}>Rendered</Button>
+                <Button variant={diffMode ? 'secondary' : 'ghost'} size="sm" className="h-7 text-xs"
+                        onClick={() => setDiffMode(true)}>Diff vs current</Button>
+              </div>
+            )}
           <div className="max-h-[500px] overflow-y-auto border rounded-md p-4">
-            {viewingRevision?.content ? (
+            {viewRevLoading ? (
+              <p className="text-sm text-muted-foreground italic">Loading revision…</p>
+            ) : diffMode ? (
+              <pre className="text-xs font-mono whitespace-pre-wrap leading-5">
+                {lineDiff(viewRevContent ?? '', content).map((d, idx) => (
+                  <div
+                    key={idx}
+                    className={
+                      d.type === 'add' ? 'bg-green-500/15 text-green-700 dark:text-green-400'
+                      : d.type === 'del' ? 'bg-red-500/15 text-red-700 dark:text-red-400'
+                      : 'text-muted-foreground'
+                    }
+                  >
+                    <span className="select-none opacity-60 mr-2">{d.type === 'add' ? '+' : d.type === 'del' ? '-' : ' '}</span>
+                    {d.text || ' '}
+                  </div>
+                ))}
+              </pre>
+            ) : viewRevContent ? (
               <div
                 className="prose prose-sm dark:prose-invert max-w-none"
-                dangerouslySetInnerHTML={{
-                  __html: renderMarkdown(viewingRevision.content),
-                }}
+                dangerouslySetInnerHTML={{ __html: renderMarkdown(viewRevContent) }}
               />
             ) : (
               <p className="text-sm text-muted-foreground italic">
-                Content preview not available for this revision.
+                This revision has no content.
               </p>
             )}
           </div>

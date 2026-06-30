@@ -918,6 +918,33 @@ async def list_revisions(
     return [DocumentRevisionSummaryResponse.model_validate(r) for r in revisions]
 
 
+@router.get("/{doc_id}/revisions/{revision_id}", response_model=DocumentRevisionResponse)
+async def get_revision(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    revision_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Full content of one revision (the summaries list omits content; the diff/restore UI
+    fetches a specific revision's body through here)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    revision = (
+        db.query(DocumentRevision)
+        .join(Document, Document.id == DocumentRevision.document_id)
+        .filter(
+            DocumentRevision.id == revision_id,
+            DocumentRevision.document_id == doc_id,
+            Document.repository_id == repository.id,
+        )
+        .first()
+    )
+    if not revision:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Revision not found")
+    return DocumentRevisionResponse.model_validate(revision)
+
+
 @router.post("/{doc_id}/revert", response_model=DocumentRevisionResponse)
 async def revert_document(
     owner: str,
