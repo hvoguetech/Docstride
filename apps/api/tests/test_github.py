@@ -407,3 +407,72 @@ def test_repo_status_connected_via_oauth(client, db, repo, workspace, platform_o
     body = client.get(f"/api/v1/repos/{repo.owner.username}/{repo.name}/github/status").json()
     assert body["connected"] is True
     assert body["linked"] is True
+
+
+# ── robust install binding: installation webhook + stateless callback (bead 7gu) ──
+
+def test_resolve_workspace_by_app_id(db, workspace):
+    db.add(WorkspaceGitHubConfig(workspace_id=workspace.id, app_id="4242"))
+    db.flush()
+    assert github_install.resolve_workspace_by_app_id(db, 4242) == workspace.id
+    assert github_install.resolve_workspace_by_app_id(db, "4242") == workspace.id
+    assert github_install.resolve_workspace_by_app_id(db, 9999) is None
+    assert github_install.resolve_workspace_by_app_id(db, None) is None
+
+
+def test_installation_webhook_binds_by_app_id(client, db, workspace):
+    """An `installation` event (created directly on GitHub) binds the workspace by app_id,
+    verifying against that workspace's own webhook secret — no OAuth state needed."""
+    db.add(WorkspaceGitHubConfig(workspace_id=workspace.id, app_id="999", app_slug="acme-app",
+                                 webhook_secret_enc=_enc("wh"), private_key_enc=_enc("-----PEM-----")))
+    db.flush()
+    payload = {"action": "created",
+               "installation": {"id": 888, "app_id": 999,
+                                "account": {"login": "acme", "type": "Organization", "id": 42},
+                                "target_type": "Organization", "repository_selection": "all"}}
+    body = json.dumps(payload).encode()
+    resp = client.post("/api/v1/github/webhooks", content=body,
+                       headers={"X-GitHub-Event": "installation", "X-Hub-Signature-256": _sign("wh", body)})
+    assert resp.status_code == 200, resp.text
+    assert resp.json().get("bound") is True
+    install = db.query(WorkspaceGitHubInstall).filter_by(workspace_id=workspace.id).first()
+    assert install is not None
+    assert install.installation_id == 888 and install.account_login == "acme"
+
+
+def test_installation_webhook_deleted_unbinds(client, db, workspace):
+    db.add(WorkspaceGitHubConfig(workspace_id=workspace.id, app_id="999", webhook_secret_enc=_enc("wh")))
+    db.add(WorkspaceGitHubInstall(workspace_id=workspace.id, installation_id=888, account_login="acme"))
+    db.flush()
+    payload = {"action": "deleted", "installation": {"id": 888, "app_id": 999}}
+    body = json.dumps(payload).encode()
+    resp = client.post("/api/v1/github/webhooks", content=body,
+                       headers={"X-GitHub-Event": "installation", "X-Hub-Signature-256": _sign("wh", body)})
+    assert resp.status_code == 200, resp.text
+    assert resp.json().get("unbound") is True
+    assert db.query(WorkspaceGitHubInstall).filter_by(installation_id=888).first() is None
+
+
+def test_installation_webhook_bad_signature_rejected(client, db, workspace):
+    db.add(WorkspaceGitHubConfig(workspace_id=workspace.id, app_id="999", webhook_secret_enc=_enc("wh")))
+    db.flush()
+    payload = {"action": "created", "installation": {"id": 888, "app_id": 999, "account": {}}}
+    body = json.dumps(payload).encode()
+    resp = client.post("/api/v1/github/webhooks", content=body,
+                       headers={"X-GitHub-Event": "installation", "X-Hub-Signature-256": _sign("wrong", body)})
+    assert resp.status_code == 401
+
+
+def test_setup_callback_stateless_binds_without_state(client, db, workspace, monkeypatch):
+    """Installed directly on GitHub (callback arrives with no state): resolve the owning
+    workspace by which configured App authenticates for the installation, and bind."""
+    db.add(WorkspaceGitHubConfig(workspace_id=workspace.id, app_id="999", app_slug="acme-app",
+                                 private_key_enc=_enc("-----PEM-----"), webhook_secret_enc=_enc("wh")))
+    db.flush()
+    monkeypatch.setattr(github_api, "get_installation", lambda iid, app_id=None, private_key=None: {
+        "app_id": 999, "account": {"login": "acme", "type": "Organization", "id": 42},
+        "repository_selection": "all", "target_type": "Organization"})
+    resp = client.get("/api/v1/github/setup/callback?installation_id=888", follow_redirects=False)
+    assert resp.status_code in (302, 307)
+    assert f"github_connected={workspace.slug}" in resp.headers["location"]
+    assert db.query(WorkspaceGitHubInstall).filter_by(workspace_id=workspace.id).first() is not None

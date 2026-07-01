@@ -328,37 +328,32 @@ async def github_setup_callback(request: Request, installation_id: int = None,
     to the workspace (carried in ``state``), read its account info, and bounce back to
     the frontend Settings page."""
     front = settings.FRONTEND_BASE_URL.rstrip("/")
-    if not installation_id or not state:
+    if not installation_id:
         return RedirectResponse(f"{front}/settings?github_error=missing_params")
-    workspace_id = github_install.verify_state(state)
-    if not workspace_id:
-        return RedirectResponse(f"{front}/settings?github_error=bad_state")
-    ws = db.query(Workspace).filter(Workspace.id == workspace_id).first()
-    if ws is None:
-        return RedirectResponse(f"{front}/settings?github_error=workspace_missing")
 
-    creds = github_install.workspace_credentials(db, ws.id)
-    if not (creds["app_id"] and creds["private_key"]):
-        return RedirectResponse(f"{front}/settings?github_error=not_configured")
+    # Preferred path: the in-app Install button carries a signed state binding the workspace.
+    workspace_id = github_install.verify_state(state) if state else None
+    if workspace_id:
+        ws = db.query(Workspace).filter(Workspace.id == workspace_id).first()
+        if ws is None:
+            return RedirectResponse(f"{front}/settings?github_error=workspace_missing")
+        creds = github_install.workspace_credentials(db, ws.id)
+        if not (creds["app_id"] and creds["private_key"]):
+            return RedirectResponse(f"{front}/settings?github_error=not_configured")
+        info = github_api.get_installation(installation_id, app_id=creds["app_id"],
+                                           private_key=creds["private_key"]) or {}
+        github_install.bind_install(db, ws.id, installation_id, info)
+        db.commit()
+        return RedirectResponse(f"{front}/settings?github_connected={ws.slug}")
 
-    info = github_api.get_installation(installation_id, app_id=creds["app_id"],
-                                       private_key=creds["private_key"]) or {}
-    account = info.get("account") or {}
-
-    install = github_install.get_install(db, ws.id)
-    if install is None:
-        install = WorkspaceGitHubInstall(workspace_id=ws.id)
-        db.add(install)
-    github_install.invalidate_token(installation_id)
-    install.installation_id = installation_id
-    install.account_login = account.get("login")
-    install.account_type = account.get("type")
-    install.account_id = account.get("id")
-    install.target_type = info.get("target_type")
-    install.repository_selection = info.get("repository_selection")
-    install.raw = {k: v for k, v in info.items() if k != "account"} or None
-    db.commit()
-    return RedirectResponse(f"{front}/settings?github_connected={ws.slug}")
+    # Stateless fallback: installed/reconfigured directly on GitHub (no signed state).
+    # Resolve the owning workspace by which configured App authenticates for this install.
+    bound_ws_id = github_install.bind_installation_stateless(db, installation_id)
+    if bound_ws_id is not None:
+        db.commit()
+        ws = db.query(Workspace).filter(Workspace.id == bound_ws_id).first()
+        return RedirectResponse(f"{front}/settings?github_connected={ws.slug if ws else ''}")
+    return RedirectResponse(f"{front}/settings?github_error=bad_state")
 
 
 @github_oauth_router.get("/oauth/callback", name="github_oauth_callback")
@@ -411,6 +406,35 @@ def _parse_gh_ts(value):
         return None
 
 
+def _handle_installation_event(db: Session, payload: dict) -> dict:
+    """The ``installation`` webhook — bind/unbind the install WITHOUT the OAuth state, so
+    installing (or reconfiguring) directly on GitHub connects the workspace too. Routes to
+    the workspace by ``installation.app_id`` (verified upstream via the matching secret)."""
+    inst = payload.get("installation") or {}
+    installation_id = inst.get("id")
+    action = payload.get("action")
+    if not installation_id:
+        return {"ok": True, "event": "installation", "ignored": "no installation id"}
+
+    if action == "deleted":
+        removed = github_install.unbind_install(db, installation_id)
+        if removed:
+            db.commit()
+        return {"ok": True, "event": "installation", "action": action, "unbound": removed}
+
+    # created / new_permissions_accepted / suspend / unsuspend → (re)bind.
+    ws_id = github_install.resolve_workspace_by_app_id(db, inst.get("app_id"))
+    if ws_id is None:
+        row = github_install.resolve_install_by_installation_id(db, installation_id)
+        ws_id = row.workspace_id if row else None
+    if ws_id is None:
+        return {"ok": True, "event": "installation", "ignored": "no workspace for app_id"}
+
+    github_install.bind_install(db, ws_id, installation_id, inst)
+    db.commit()
+    return {"ok": True, "event": "installation", "action": action, "bound": True}
+
+
 @github_webhook_router.post("/webhooks")
 async def github_webhook(request: Request, db: Session = Depends(get_db)):
     """Single GitHub App webhook endpoint. Verifies the HMAC signature against the
@@ -435,14 +459,14 @@ async def github_webhook(request: Request, db: Session = Depends(get_db)):
     except (ValueError, TypeError):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON")
 
-    installation_id = (payload.get("installation") or {}).get("id")
-    secret = github_install.webhook_secret_for_installation(db, installation_id) if installation_id else \
-        settings.GITHUB_APP_WEBHOOK_SECRET
+    secret = github_install.webhook_secret_for_event(db, payload)
     if not github_api.verify_webhook_signature(secret or "", body, sig):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Bad signature")
 
     if event == "ping":
         return {"ok": True}
+    if event == "installation":
+        return _handle_installation_event(db, payload)
     if event not in ("push", "pull_request"):
         return {"ok": True, "ignored": event}
 

@@ -154,6 +154,99 @@ def webhook_secret_for_installation(db: Session, installation_id: int) -> Option
     return workspace_credentials(db, install.workspace_id)["webhook_secret"]
 
 
+def resolve_workspace_by_app_id(db: Session, app_id) -> Optional[str]:
+    """The workspace that configured a GitHub App with this numeric ``app_id``.
+
+    Used to route an ``installation`` webhook (which carries ``installation.app_id``) to
+    the right workspace even before any install row exists. Returns None for the platform
+    env App (no per-workspace config → workspace is ambiguous)."""
+    if app_id is None:
+        return None
+    cfg = (db.query(WorkspaceGitHubConfig)
+           .filter(WorkspaceGitHubConfig.app_id == str(app_id)).first())
+    return cfg.workspace_id if cfg else None
+
+
+def webhook_secret_for_event(db: Session, payload: dict) -> Optional[str]:
+    """Resolve the verifying secret for an inbound webhook. Prefers an existing install
+    row's workspace; else routes by ``installation.app_id`` (so a not-yet-bound
+    ``installation`` event still verifies against the right workspace's secret); else the
+    platform env secret."""
+    inst = payload.get("installation") or {}
+    installation_id = inst.get("id")
+    row = resolve_install_by_installation_id(db, installation_id) if installation_id else None
+    if row is not None:
+        return workspace_credentials(db, row.workspace_id)["webhook_secret"]
+    ws_id = resolve_workspace_by_app_id(db, inst.get("app_id"))
+    if ws_id is not None:
+        return workspace_credentials(db, ws_id)["webhook_secret"]
+    return settings.GITHUB_APP_WEBHOOK_SECRET
+
+
+def bind_install(db: Session, workspace_id, installation_id: int, info: dict,
+                 installed_by_id=None) -> WorkspaceGitHubInstall:
+    """Upsert the WorkspaceGitHubInstall for a workspace from an installation object
+    (GitHub's installation payload, from the setup callback or the ``installation``
+    webhook). ``info`` carries account/target_type/repository_selection."""
+    account = info.get("account") or {}
+    install = get_install(db, workspace_id)
+    if install is None:
+        install = WorkspaceGitHubInstall(workspace_id=workspace_id)
+        db.add(install)
+    invalidate_token(installation_id)
+    install.installation_id = installation_id
+    install.account_login = account.get("login")
+    install.account_type = account.get("type")
+    install.account_id = account.get("id")
+    install.target_type = info.get("target_type")
+    install.repository_selection = info.get("repository_selection")
+    install.raw = {k: v for k, v in info.items() if k != "account"} or None
+    if installed_by_id is not None:
+        install.installed_by_id = installed_by_id
+    db.flush()
+    return install
+
+
+def unbind_install(db: Session, installation_id: int) -> bool:
+    """Remove the install row for an installation (the ``installation.deleted`` event).
+    Returns True if a row was removed."""
+    row = resolve_install_by_installation_id(db, installation_id)
+    if row is None:
+        return False
+    invalidate_token(installation_id)
+    db.delete(row)
+    return True
+
+
+def bind_installation_stateless(db: Session, installation_id: int) -> Optional[str]:
+    """Bind an installation to its owning workspace WITHOUT a signed state, by finding the
+    configured App that owns it: for each workspace App config, ask GitHub for the
+    installation using that App's creds — only the owning App authenticates and returns it.
+
+    Powers the stateless setup-callback path (installing/reconfiguring directly on GitHub).
+    Returns the bound workspace id, or None if none owns it. Already-bound → returns as-is."""
+    if not installation_id:
+        return None
+    existing = resolve_install_by_installation_id(db, installation_id)
+    if existing is not None:
+        return existing.workspace_id
+    configs = (db.query(WorkspaceGitHubConfig)
+               .filter(WorkspaceGitHubConfig.app_id.isnot(None)).all())
+    for cfg in configs:
+        creds = workspace_credentials(db, cfg.workspace_id)
+        if not (creds["app_id"] and creds["private_key"]):
+            continue
+        try:
+            info = github_api.get_installation(installation_id, app_id=creds["app_id"],
+                                               private_key=creds["private_key"])
+        except Exception:  # wrong app → 404/error; try the next
+            info = None
+        if info and str(info.get("app_id") or creds["app_id"]) == str(creds["app_id"]):
+            bind_install(db, cfg.workspace_id, installation_id, info)
+            return cfg.workspace_id
+    return None
+
+
 # ── OAuth App ("Connect with GitHub") ───────────────────────────────────────
 
 def oauth_credentials() -> dict:
