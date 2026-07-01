@@ -1,13 +1,13 @@
 'use client';
 
 /**
- * Tech Stack Profile setup wizard (Architecture Phase 2b).
+ * Tech Stack Profile setup wizard (Architecture Phase 2b + s25.8).
  *
- * The workspace-default palette the Architect picks from (docs §6.2). Three
- * population paths: (1) Manual — edit providers/services + capability mapping
- * directly; (2) Seed with AI — describe your stack, an agent proposes a fragment
- * you confirm; (3) Auto-detect from Railway — deferred (needs per-workspace
- * Railway credentials; tracked separately). Saves via PUT /workspaces/{slug}/tech-stack.
+ * The workspace-default palette the Architect picks from (docs §6.2). You pick
+ * providers and the specific services you use; the platform already knows what each
+ * service is for (PROVIDER_CATALOG), so **capabilities are auto-derived** — no manual
+ * mapping. Population paths: pick providers (services pre-populate from the catalog),
+ * or Seed with AI. Saves via PUT /workspaces/{slug}/tech-stack (server derives caps).
  */
 
 import { useEffect, useState } from 'react';
@@ -18,35 +18,37 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { Checkbox } from '@/components/ui/checkbox';
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
 } from '@/components/ui/dialog';
-import { Boxes, Plus, X, Sparkles, Save, Cloud, Loader2 } from 'lucide-react';
+import { Boxes, Plus, X, Sparkles, Save, Cloud, Loader2, Wand2 } from 'lucide-react';
 import { toast } from 'sonner';
 
 type Providers = Record<string, { services: string[] }>;
-type Capabilities = Record<string, string[]>;
+type Catalog = Record<string, Record<string, string[]>>; // provider → service → capabilities
 interface Fragment {
   providers: Providers;
-  capabilities: Capabilities;
+  capabilities?: Record<string, string[]>;
   palette?: string[];
-  suggested_capabilities?: string[];
+  catalog?: Catalog;
 }
 
-const SUGGESTED_PROVIDERS = ['aws', 'gcp', 'azure', 'railway', 'vercel', 'cloudflare', 'supabase', 'fly'];
-
-const emptyFragment = (): Fragment => ({ providers: {}, capabilities: {} });
-
-// Flatten providers → "prov:Service" ids for capability mapping + palette preview.
-function paletteOf(providers: Providers): string[] {
-  const ids: string[] = [];
+// Derive the capability map from selected providers/services via the catalog — the
+// same rule the server applies on save (shown read-only so users see the result).
+function deriveCaps(providers: Providers, catalog: Catalog): Record<string, string[]> {
+  const caps: Record<string, string[]> = {};
   for (const [prov, entry] of Object.entries(providers)) {
-    for (const svc of entry.services || []) ids.push(`${prov}:${svc}`);
+    const svcMap = catalog[prov] || {};
+    for (const svc of entry.services || []) {
+      for (const cap of svcMap[svc] || []) {
+        const id = `${prov}:${svc}`;
+        (caps[cap] ||= []);
+        if (!caps[cap].includes(id)) caps[cap].push(id);
+      }
+    }
   }
-  return ids.sort();
+  return caps;
 }
 
 export default function TechStackPage() {
@@ -54,28 +56,27 @@ export default function TechStackPage() {
   const { data, isLoading } = useApiQuery<Fragment>(['ws-tech-stack', slug], `/workspaces/${slug}/tech-stack`);
 
   const [providers, setProviders] = useState<Providers>({});
-  const [capabilities, setCapabilities] = useState<Capabilities>({});
-  const [suggestedCaps, setSuggestedCaps] = useState<string[]>([]);
+  const [catalog, setCatalog] = useState<Catalog>({});
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  // Seed local editor state once the profile loads.
   useEffect(() => {
     if (data) {
       setProviders(data.providers ?? {});
-      setCapabilities(data.capabilities ?? {});
-      setSuggestedCaps(data.suggested_capabilities ?? []);
+      setCatalog(data.catalog ?? {});
     }
   }, [data]);
 
-  const palette = paletteOf(providers);
-  const capabilityKeys = Array.from(new Set([...suggestedCaps, ...Object.keys(capabilities)]));
+  const derived = deriveCaps(providers, catalog);
+  const knownProviders = Object.keys(catalog);
 
   // ── mutators ──
   const addProvider = (name: string) => {
     const p = name.trim().toLowerCase();
     if (!p || providers[p]) return;
-    setProviders({ ...providers, [p]: { services: [] } });
+    // Pre-populate with ALL known services for this provider (user trims what they don't use).
+    const preset = Object.keys(catalog[p] || {});
+    setProviders({ ...providers, [p]: { services: preset } });
     setDirty(true);
   };
   const removeProvider = (p: string) => {
@@ -95,29 +96,16 @@ export default function TechStackPage() {
   const removeService = (p: string, svc: string) => {
     const services = (providers[p]?.services ?? []).filter((x) => x !== svc);
     setProviders({ ...providers, [p]: { services } });
-    // Drop any capability entry that referenced it.
-    const id = `${p}:${svc}`;
-    const nextCaps: Capabilities = {};
-    for (const [c, vals] of Object.entries(capabilities)) nextCaps[c] = vals.filter((v) => v !== id);
-    setCapabilities(nextCaps);
-    setDirty(true);
-  };
-  const toggleCapability = (cap: string, id: string, on: boolean) => {
-    const vals = capabilities[cap] ?? [];
-    const next = on ? Array.from(new Set([...vals, id])) : vals.filter((v) => v !== id);
-    setCapabilities({ ...capabilities, [cap]: next });
     setDirty(true);
   };
 
   const save = async () => {
     setSaving(true);
     try {
-      // Prune empty capability lists before save.
-      const caps: Capabilities = {};
-      for (const [c, vals] of Object.entries(capabilities)) if (vals.length) caps[c] = vals;
+      // Send providers only — the server derives capabilities from the catalog.
       await apiFetch(`/workspaces/${slug}/tech-stack`, {
         method: 'PUT',
-        body: JSON.stringify({ providers, capabilities: caps }),
+        body: JSON.stringify({ providers }),
       });
       toast.success('Tech stack saved');
       setDirty(false);
@@ -128,6 +116,16 @@ export default function TechStackPage() {
     }
   };
 
+  const mergeProviders = (frag: Fragment) => {
+    const merged: Providers = { ...providers };
+    for (const [p, e] of Object.entries(frag.providers ?? {})) {
+      const existing = merged[p]?.services ?? [];
+      merged[p] = { services: Array.from(new Set([...existing, ...(e.services ?? [])])) };
+    }
+    setProviders(merged);
+    setDirty(true);
+  };
+
   return (
     <div className="container mx-auto px-4 py-6 space-y-6">
       <div className="flex items-start justify-between gap-4">
@@ -136,8 +134,9 @@ export default function TechStackPage() {
             <Boxes className="h-6 w-6" /> Tech Stack
           </h1>
           <p className="text-sm text-muted-foreground mt-1 max-w-2xl">
-            The palette of providers and services your team runs on. When planning architecture,
-            the Architect picks from this instead of inventing infra — and asks you when there's a gap.
+            The palette of providers and services your team runs on. Pick your providers and
+            services — we already know what each service does, so capabilities fill in
+            automatically. The Architect picks from this instead of inventing infra.
           </p>
         </div>
         <Button onClick={save} disabled={saving || !dirty}>
@@ -146,22 +145,7 @@ export default function TechStackPage() {
         </Button>
       </div>
 
-      {/* Population paths */}
-      <SeedRow slug={slug} onProposed={(frag) => {
-        // Merge proposed providers/capabilities into the editor (union).
-        const mergedProviders: Providers = { ...providers };
-        for (const [p, e] of Object.entries(frag.providers ?? {})) {
-          const existing = mergedProviders[p]?.services ?? [];
-          mergedProviders[p] = { services: Array.from(new Set([...existing, ...(e.services ?? [])])) };
-        }
-        const mergedCaps: Capabilities = { ...capabilities };
-        for (const [c, vals] of Object.entries(frag.capabilities ?? {})) {
-          mergedCaps[c] = Array.from(new Set([...(mergedCaps[c] ?? []), ...vals]));
-        }
-        setProviders(mergedProviders);
-        setCapabilities(mergedCaps);
-        setDirty(true);
-      }} />
+      <SeedRow slug={slug} onProposed={mergeProviders} />
 
       {isLoading ? (
         <div className="flex items-center text-muted-foreground text-sm">
@@ -169,72 +153,89 @@ export default function TechStackPage() {
         </div>
       ) : (
         <div className="grid gap-6 lg:grid-cols-2">
-          {/* Providers */}
+          {/* Providers & services */}
           <Card>
             <CardHeader>
               <CardTitle className="text-base">Providers &amp; services</CardTitle>
-              <CardDescription>What you run on, and the specific services you use.</CardDescription>
+              <CardDescription>Pick a provider — its services pre-populate; remove any you don't use.</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              <AddProvider onAdd={addProvider} existing={Object.keys(providers)} />
+              <AddProvider onAdd={addProvider} existing={Object.keys(providers)} known={knownProviders} />
               {Object.keys(providers).length === 0 && (
                 <p className="text-sm text-muted-foreground">No providers yet. Add one above or seed with AI.</p>
               )}
-              {Object.entries(providers).map(([prov, entry]) => (
-                <div key={prov} className="rounded-md border p-3 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="font-medium">{prov}</span>
-                    <Button variant="ghost" size="sm" onClick={() => removeProvider(prov)}>
-                      <X className="h-4 w-4" />
-                    </Button>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {(entry.services ?? []).map((svc) => (
-                      <Badge key={svc} variant="secondary" className="gap-1">
-                        {svc}
-                        <button onClick={() => removeService(prov, svc)} className="hover:text-destructive">
-                          <X className="h-3 w-3" />
-                        </button>
-                      </Badge>
-                    ))}
-                    {(entry.services ?? []).length === 0 && (
-                      <span className="text-xs text-muted-foreground">No services yet.</span>
+              {Object.entries(providers).map(([prov, entry]) => {
+                const catalogServices = Object.keys(catalog[prov] || {});
+                const unused = catalogServices.filter((s) => !(entry.services ?? []).includes(s));
+                return (
+                  <div key={prov} className="rounded-md border p-3 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="font-medium">{prov}</span>
+                      <Button variant="ghost" size="sm" onClick={() => removeProvider(prov)}>
+                        <X className="h-4 w-4" />
+                      </Button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(entry.services ?? []).map((svc) => (
+                        <Badge key={svc} variant="secondary" className="gap-1">
+                          {svc}
+                          <button onClick={() => removeService(prov, svc)} className="hover:text-destructive">
+                            <X className="h-3 w-3" />
+                          </button>
+                        </Badge>
+                      ))}
+                      {(entry.services ?? []).length === 0 && (
+                        <span className="text-xs text-muted-foreground">No services selected.</span>
+                      )}
+                    </div>
+                    {/* Quick-add known services from the catalog. */}
+                    {unused.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {unused.map((s) => (
+                          <button
+                            key={s}
+                            onClick={() => addService(prov, s)}
+                            className="text-[11px] rounded-full border px-2 py-0.5 text-muted-foreground hover:bg-muted"
+                          >
+                            + {s}
+                          </button>
+                        ))}
+                      </div>
                     )}
+                    <AddService onAdd={(svc) => addService(prov, svc)} />
                   </div>
-                  <AddService onAdd={(svc) => addService(prov, svc)} />
-                </div>
-              ))}
+                );
+              })}
             </CardContent>
           </Card>
 
-          {/* Capabilities */}
+          {/* Capabilities — auto-derived, read-only */}
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Capability mapping</CardTitle>
+              <CardTitle className="text-base flex items-center gap-1.5">
+                <Wand2 className="h-4 w-4 text-violet-500" /> Capabilities <span className="text-xs font-normal text-muted-foreground">(auto)</span>
+              </CardTitle>
               <CardDescription>
-                Which service provides each capability. These become the options the Architect chooses from.
+                Derived from your services — these are the options the Architect chooses from.
               </CardDescription>
             </CardHeader>
-            <CardContent className="space-y-3">
-              {palette.length === 0 && (
-                <p className="text-sm text-muted-foreground">Add providers &amp; services first.</p>
-              )}
-              {palette.length > 0 && capabilityKeys.map((cap) => (
-                <div key={cap} className="rounded-md border p-3">
-                  <div className="text-sm font-medium mb-2">{cap}</div>
-                  <div className="flex flex-wrap gap-x-4 gap-y-1.5">
-                    {palette.map((id) => {
-                      const on = (capabilities[cap] ?? []).includes(id);
-                      return (
-                        <label key={id} className="flex items-center gap-1.5 text-xs cursor-pointer">
-                          <Checkbox checked={on} onCheckedChange={(v) => toggleCapability(cap, id, !!v)} />
-                          {id}
-                        </label>
-                      );
-                    })}
+            <CardContent className="space-y-2">
+              {Object.keys(derived).length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  Add providers &amp; services and their capabilities appear here automatically.
+                </p>
+              ) : (
+                Object.entries(derived).sort().map(([cap, ids]) => (
+                  <div key={cap} className="flex items-start gap-2 rounded-md border p-2.5">
+                    <span className="text-sm font-medium min-w-[8rem]">{cap}</span>
+                    <div className="flex flex-wrap gap-1">
+                      {ids.map((id) => (
+                        <Badge key={id} variant="outline" className="text-[10px]">{id}</Badge>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              ))}
+                ))
+              )}
             </CardContent>
           </Card>
         </div>
@@ -243,7 +244,7 @@ export default function TechStackPage() {
   );
 }
 
-// ── The three population paths ──
+// ── population paths: pick providers (above) or Seed with AI ──
 function SeedRow({ slug, onProposed }: { slug: string; onProposed: (f: Fragment) => void }) {
   const [aiOpen, setAiOpen] = useState(false);
   const [desc, setDesc] = useState('');
@@ -276,7 +277,7 @@ function SeedRow({ slug, onProposed }: { slug: string; onProposed: (f: Fragment)
     <>
       <div className="flex flex-wrap gap-2">
         <span className="text-xs text-muted-foreground self-center mr-1">Populate:</span>
-        <Badge variant="outline" className="py-1">Manual (edit below)</Badge>
+        <Badge variant="outline" className="py-1">Pick providers below</Badge>
         <Button variant="outline" size="sm" onClick={() => setAiOpen(true)}>
           <Sparkles className="h-4 w-4 mr-1.5 text-violet-500" /> Seed with AI
         </Button>
@@ -291,8 +292,8 @@ function SeedRow({ slug, onProposed }: { slug: string; onProposed: (f: Fragment)
           <DialogHeader>
             <DialogTitle>Seed with AI</DialogTitle>
             <DialogDescription>
-              Describe your infrastructure in plain language. The agent proposes a palette you review
-              and edit before saving — nothing is saved automatically.
+              Describe your infrastructure in plain language. The agent proposes providers/services
+              you review and edit before saving — nothing is saved automatically.
             </DialogDescription>
           </DialogHeader>
           <Textarea
@@ -314,7 +315,7 @@ function SeedRow({ slug, onProposed }: { slug: string; onProposed: (f: Fragment)
   );
 }
 
-function AddProvider({ onAdd, existing }: { onAdd: (name: string) => void; existing: string[] }) {
+function AddProvider({ onAdd, existing, known }: { onAdd: (name: string) => void; existing: string[]; known: string[] }) {
   const [name, setName] = useState('');
   return (
     <div className="space-y-2">
@@ -331,7 +332,7 @@ function AddProvider({ onAdd, existing }: { onAdd: (name: string) => void; exist
         </Button>
       </div>
       <div className="flex flex-wrap gap-1">
-        {SUGGESTED_PROVIDERS.filter((p) => !existing.includes(p)).map((p) => (
+        {known.filter((p) => !existing.includes(p)).map((p) => (
           <button
             key={p}
             onClick={() => onAdd(p)}
@@ -353,7 +354,7 @@ function AddService({ onAdd }: { onAdd: (svc: string) => void }) {
         value={svc}
         onChange={(e) => setSvc(e.target.value)}
         onKeyDown={(e) => { if (e.key === 'Enter') { onAdd(svc); setSvc(''); } }}
-        placeholder="Add a service (e.g. S3)"
+        placeholder="Add another service…"
         className="h-8 text-sm"
       />
       <Button size="sm" variant="ghost" onClick={() => { onAdd(svc); setSvc(''); }}>

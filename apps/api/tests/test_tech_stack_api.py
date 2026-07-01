@@ -1,13 +1,13 @@
-"""Tech Stack Profile REST endpoints (Phase 2a, bead s25.3.1)."""
+"""Tech Stack Profile REST endpoints (Phase 2a, bead s25.3.1).
+
+Capabilities are auto-derived from services via PROVIDER_CATALOG (s25.8), so the
+client sends only providers/services and the server fills capabilities.
+"""
 
 WS_FRAGMENT = {
     "providers": {
         "aws": {"services": ["S3", "SQS"]},
         "railway": {"services": ["Postgres", "Redis"]},
-    },
-    "capabilities": {
-        "queue": ["aws:SQS"],
-        "cache": ["railway:Redis"],
     },
 }
 
@@ -30,10 +30,16 @@ def test_put_and_get_workspace_profile(client, support_ws, owner):
     assert body["providers"]["aws"]["services"] == ["S3", "SQS"]
     assert "aws:SQS" in body["palette"] and "railway:Redis" in body["palette"]
     assert "queue" in body["suggested_capabilities"]
+    # catalog is exposed so the wizard can pre-populate + derive
+    assert "aws" in body["catalog"] and body["catalog"]["aws"]["SQS"] == ["queue"]
+    # capabilities are AUTO-DERIVED from the selected services (not client-sent)
+    assert "aws:SQS" in body["capabilities"]["queue"]          # aws SQS → queue
+    assert "aws:S3" in body["capabilities"]["object_storage"]  # aws S3 → object_storage
+    assert "railway:Postgres" in body["capabilities"]["relational_db"]
 
     g = client.get(_ws_url(support_ws.slug))
     assert g.status_code == 200
-    assert g.json()["capabilities"]["queue"] == ["aws:SQS"]
+    assert "aws:SQS" in g.json()["capabilities"]["queue"]
 
 
 def test_workspace_profile_owner_only(client, support_ws, make_user):

@@ -32,9 +32,54 @@ logger = logging.getLogger(__name__)
 # workspace may use any capability key — but offered by the wizard for consistency
 # and so the Architect can reason generically.
 SUGGESTED_CAPABILITIES: tuple[str, ...] = (
-    "queue", "cache", "relational_db", "document_db", "object_storage",
+    "queue", "pubsub", "cache", "relational_db", "document_db", "object_storage",
     "compute", "search", "cdn", "secrets", "observability",
 )
+
+# Built-in knowledge of common providers → their services → the capabilities each
+# provides. Used to (a) pre-populate a provider's services in the wizard and (b)
+# AUTO-DERIVE the capability map, so users never hand-map capabilities. Services not
+# in the catalog simply carry no derived capability (a workspace can still list them).
+PROVIDER_CATALOG: dict[str, dict[str, list[str]]] = {
+    "aws": {
+        "S3": ["object_storage"], "SQS": ["queue"], "SNS": ["pubsub"],
+        "RDS": ["relational_db"], "Aurora": ["relational_db"], "DynamoDB": ["document_db"],
+        "ElastiCache": ["cache"], "Lambda": ["compute"], "ECS": ["compute"], "EC2": ["compute"],
+        "CloudFront": ["cdn"], "OpenSearch": ["search"], "Secrets Manager": ["secrets"],
+        "CloudWatch": ["observability"],
+    },
+    "gcp": {
+        "Cloud Storage": ["object_storage"], "Pub/Sub": ["queue", "pubsub"],
+        "Cloud SQL": ["relational_db"], "Firestore": ["document_db"], "Memorystore": ["cache"],
+        "Cloud Run": ["compute"], "GKE": ["compute"], "Cloud CDN": ["cdn"],
+        "Secret Manager": ["secrets"], "Cloud Logging": ["observability"],
+    },
+    "azure": {
+        "Blob Storage": ["object_storage"], "Service Bus": ["queue"], "Azure SQL": ["relational_db"],
+        "Cosmos DB": ["document_db"], "Cache for Redis": ["cache"], "Functions": ["compute"],
+        "AKS": ["compute"], "Front Door": ["cdn"], "Cognitive Search": ["search"],
+        "Key Vault": ["secrets"], "Monitor": ["observability"],
+    },
+    "railway": {
+        "Postgres": ["relational_db"], "Redis": ["cache", "queue"],
+        "Buckets": ["object_storage"], "Service": ["compute"],
+    },
+    "vercel": {
+        "Functions": ["compute"], "Edge Network": ["cdn"], "Postgres": ["relational_db"],
+        "KV": ["cache"], "Blob": ["object_storage"],
+    },
+    "cloudflare": {
+        "R2": ["object_storage"], "Workers": ["compute"], "KV": ["cache"],
+        "D1": ["relational_db"], "Queues": ["queue"], "CDN": ["cdn"],
+    },
+    "supabase": {
+        "Postgres": ["relational_db"], "Storage": ["object_storage"], "Realtime": ["pubsub"],
+        "Edge Functions": ["compute"],
+    },
+    "fly": {
+        "Machines": ["compute"], "Postgres": ["relational_db"], "Redis": ["cache"],
+    },
+}
 
 
 # ── Pure fragment algebra ────────────────────────────────────────────────────
@@ -163,6 +208,30 @@ def capability_options(fragment: Optional[dict], capability: str) -> list[str]:
     """Palette entries offered for a capability (e.g. 'queue' → ['aws:SQS', 'gcp:Pub/Sub'])."""
     vals = _capabilities(fragment).get(capability) or []
     return [v for v in vals if isinstance(v, str) and v]
+
+
+def derive_capabilities(fragment: Optional[dict]) -> dict:
+    """Auto-derive the capability map from a fragment's providers+services via
+    PROVIDER_CATALOG — so the user never hand-maps capabilities. Returns
+    {capability: ["prov:Svc", ...]} for every catalog-known service selected."""
+    caps: dict = {}
+    for prov, entry in _providers(fragment).items():
+        catalog = PROVIDER_CATALOG.get(prov, {})
+        for svc in _services_of(entry):
+            for cap in catalog.get(svc, []):
+                sid = f"{prov}:{svc}"
+                caps.setdefault(cap, [])
+                if sid not in caps[cap]:
+                    caps[cap].append(sid)
+    return caps
+
+
+def with_derived_capabilities(fragment: Optional[dict]) -> dict:
+    """A copy of the fragment with its ``capabilities`` replaced by the catalog-derived
+    map. Used at save time so the stored profile's capabilities are always authoritative
+    and consistent with the selected services (no manual mapping)."""
+    providers = {p: {"services": _services_of(e)} for p, e in _providers(fragment).items()}
+    return {"providers": providers, "capabilities": derive_capabilities(fragment)}
 
 
 # ── DB accessors (thin) ──────────────────────────────────────────────────────

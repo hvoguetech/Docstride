@@ -45,3 +45,6 @@ class ResolvedPalette(BaseModel):
     capabilities: Dict[str, List[str]] = Field(default_factory=dict)
     palette: List[str] = Field(default_factory=list)   # flattened "prov:Svc" ids
     suggested_capabilities: List[str] = Field(default_factory=list)
+    # Built-in provider → service → capabilities knowledge, so the wizard can
+    # pre-populate services and show auto-derived capabilities (no manual mapping).
+    catalog: Dict[str, Dict[str, List[str]]] = Field(default_factory=dict)

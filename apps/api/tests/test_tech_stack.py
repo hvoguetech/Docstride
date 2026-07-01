@@ -98,6 +98,30 @@ def test_capability_options():
     assert ts.capability_options(WS, "search") == []
 
 
+# ── catalog-driven capability derivation (s25.8) ─────────────────────────────
+
+def test_derive_capabilities_from_catalog():
+    frag = _frag(providers={"aws": {"services": ["S3", "SQS"]},
+                            "railway": {"services": ["Postgres", "Redis"]}})
+    caps = ts.derive_capabilities(frag)
+    assert caps["object_storage"] == ["aws:S3"]
+    assert caps["queue"] == ["aws:SQS", "railway:Redis"]   # Redis maps to cache+queue
+    assert caps["relational_db"] == ["railway:Postgres"]
+    assert "aws:S3" not in caps.get("queue", [])
+
+
+def test_derive_ignores_unknown_services():
+    frag = _frag(providers={"aws": {"services": ["MysteryService"]}})
+    assert ts.derive_capabilities(frag) == {}
+
+
+def test_with_derived_capabilities_replaces_map():
+    frag = _frag(providers={"aws": {"services": ["SQS"]}},
+                 capabilities={"queue": ["bogus:thing"]})  # client-sent junk
+    out = ts.with_derived_capabilities(frag)
+    assert out["capabilities"] == {"queue": ["aws:SQS"]}   # replaced by catalog-derived
+
+
 # ── DB accessors + resolution ────────────────────────────────────────────────
 
 def test_workspace_profile_upsert_and_get(db, support_ws):

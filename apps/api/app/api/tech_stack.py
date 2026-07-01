@@ -63,6 +63,7 @@ def _fragment_response(fragment: dict) -> ResolvedPalette:
         capabilities={c: list(v or []) for c, v in (fragment.get("capabilities") or {}).items()},
         palette=sorted(ts.palette(fragment)),
         suggested_capabilities=list(ts.SUGGESTED_CAPABILITIES),
+        catalog=ts.PROVIDER_CATALOG,
     )
 
 
@@ -87,9 +88,10 @@ async def put_workspace_profile(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Replace the workspace default palette (owner only)."""
+    """Replace the workspace default palette (owner only). Capabilities are auto-derived
+    from the selected services via the catalog — the client only sends providers/services."""
     ws = _ws_owner_or_403(slug, db, current_user)
-    row = ts.upsert_workspace_profile(db, ws.id, fragment.to_data())
+    row = ts.upsert_workspace_profile(db, ws.id, ts.with_derived_capabilities(fragment.to_data()))
     db.commit()
     return _fragment_response(row.data)
 
@@ -104,7 +106,7 @@ async def propose_workspace_profile(
     """Agent-proposes path: infer a palette fragment from a free-text description.
     Advisory — NOT saved; the owner reviews/edits then PUTs it."""
     ws = _ws_owner_or_403(slug, db, current_user)
-    return _fragment_response(ts.propose_fragment(db, ws.id, body.description))
+    return _fragment_response(ts.with_derived_capabilities(ts.propose_fragment(db, ws.id, body.description)))
 
 
 # ── repo scope ─────────────────────────────────────────────────────────────────
@@ -142,8 +144,11 @@ async def put_repo_override(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Set this repo's add/exclude override (owner only); returns the resolved palette."""
+    """Set this repo's add/exclude override (owner only); returns the resolved palette.
+    The 'add' fragment's capabilities are auto-derived from its services (catalog)."""
     repository = _repo_owner_or_403(owner, repo, db, current_user)
-    ts.upsert_repo_override(db, repository.id, override.to_data())
+    ov = override.to_data()
+    ov["add"] = ts.with_derived_capabilities(ov.get("add"))
+    ts.upsert_repo_override(db, repository.id, ov)
     db.commit()
     return _fragment_response(ts.resolve_for_repository(db, repository))
