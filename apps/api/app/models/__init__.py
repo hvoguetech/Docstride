@@ -28,6 +28,7 @@ from .spec_quality_score import SpecQualityScore, SPEC_QUALITY_ATTRIBUTES
 from .spec_structure import SpecStructureCheck, STRUCTURE_STATUSES
 from .prompt_template import PromptTemplate, PROMPT_SCOPES
 from .document_category import DocumentCategory, BUILTIN_CATEGORIES
+from .skill import Skill, render_skill_md
 from .workspace_llm import WorkspaceLLMConfig
 from .tech_stack import TechStackProfile
 from .repository_github_link import RepositoryGitHubLink
@@ -133,6 +134,8 @@ __all__ = [
     "PROMPT_SCOPES",
     "DocumentCategory",
     "BUILTIN_CATEGORIES",
+    "Skill",
+    "render_skill_md",
     "WorkspaceLLMConfig",
     "TechStackProfile",
     "RepositoryGitHubLink",

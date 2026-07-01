@@ -9,9 +9,9 @@ export default function RepoPage() {
   const owner = params.owner as string;
   const repo = params.repo as string;
 
-  // Redirect to Issues tab — no overview page
+  // Redirect to the Specs tab — the default landing view for a project.
   useEffect(() => {
-    router.replace(`/${owner}/${repo}/issues`);
+    router.replace(`/${owner}/${repo}/docs`);
   }, [owner, repo, router]);
 
   return null;

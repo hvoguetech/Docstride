@@ -29,6 +29,7 @@ import {
   Users,
   LifeBuoy,
   Boxes,
+  Sparkles,
 } from 'lucide-react';
 
 interface NavItem {
@@ -73,12 +74,6 @@ const navigation: NavItem[] = [
     description: 'Cross-project workspace'
   },
   {
-    title: 'Settings',
-    href: '/settings',
-    icon: Settings,
-    description: 'Settings and integrations'
-  },
-  {
     title: 'Docs',
     href: '/docs',
     icon: BookOpen,
@@ -91,16 +86,6 @@ const navigation: NavItem[] = [
 export function getRepoNavigation(owner: string, repo: string): NavItem[] {
   return [
     {
-      title: 'Issues',
-      href: `/${owner}/${repo}/issues`,
-      icon: CircleDot
-    },
-    {
-      title: 'Board',
-      href: `/${owner}/${repo}/board`,
-      icon: Kanban
-    },
-    {
       title: 'Specs',
       href: `/${owner}/${repo}/docs`,
       icon: FileText
@@ -109,6 +94,16 @@ export function getRepoNavigation(owner: string, repo: string): NavItem[] {
       title: 'Spec Board',
       href: `/${owner}/${repo}/specs`,
       icon: LayoutGrid
+    },
+    {
+      title: 'Issues',
+      href: `/${owner}/${repo}/issues`,
+      icon: CircleDot
+    },
+    {
+      title: 'Board',
+      href: `/${owner}/${repo}/board`,
+      icon: Kanban
     },
     {
       title: 'Releases',
@@ -208,9 +203,19 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
       icon: Boxes,
     },
     {
+      title: 'Skills',
+      href: `/workspaces/${slug}/skills`,
+      icon: Sparkles,
+    },
+    {
       title: 'Support',
       href: `/workspaces/${slug}/support`,
       icon: LifeBuoy,
+    },
+    {
+      title: 'Settings',
+      href: `/workspaces/${slug}/settings`,
+      icon: Settings,
     },
   ];
 }

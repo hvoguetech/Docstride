@@ -1,0 +1,113 @@
+"""Workspace skills: CRUD, repo-scoped agent reads, accountability gates, bundle guard."""
+
+import uuid
+import pytest
+
+from app.models.workspace import Workspace
+from app.models.skill import Skill, render_skill_md
+
+
+@pytest.fixture()
+def ws_repo(db, repo, owner):
+    """Attach the repo to a workspace owned by `owner`."""
+    ws = Workspace(name="WS Skills", slug=f"ws-sk-{uuid.uuid4().hex[:8]}", owner_id=owner.id)
+    db.add(ws); db.flush()
+    repo.workspace_id = ws.id; db.flush()
+    return ws
+
+
+def _create(client, slug, **over):
+    body = {"name": "Deploy to Railway", "description": "Use when deploying a service to Railway.",
+            "body": "## Steps\n1. railway up", **over}
+    return client.post(f"/api/v1/workspaces/{slug}/skills", json=body)
+
+
+def test_owner_creates_and_lists_skill(client, ws_repo):
+    r = _create(client, ws_repo.slug)
+    assert r.status_code == 201, r.text
+    assert r.json()["slug"] == "deploy-to-railway"
+    assert r.json()["version"] == 1
+    lst = client.get(f"/api/v1/workspaces/{ws_repo.slug}/skills")
+    assert lst.status_code == 200
+    assert any(s["slug"] == "deploy-to-railway" for s in lst.json())
+
+
+def test_repo_scoped_read_for_agents(client, repo, ws_repo, owner):
+    _create(client, ws_repo.slug)
+    o, rp = owner.username, repo.name
+    # list (summaries, no body)
+    lst = client.get(f"/api/v1/repos/{o}/{rp}/skills")
+    assert lst.status_code == 200, lst.text
+    assert any(s["slug"] == "deploy-to-railway" for s in lst.json())
+    assert "body" not in lst.json()[0]
+    # detail (full body)
+    det = client.get(f"/api/v1/repos/{o}/{rp}/skills/deploy-to-railway")
+    assert det.status_code == 200
+    assert det.json()["body"].startswith("## Steps")
+
+
+def test_inactive_skill_hidden_from_repo_read(client, repo, ws_repo, owner):
+    _create(client, ws_repo.slug, is_active=False)
+    o, rp = owner.username, repo.name
+    assert client.get(f"/api/v1/repos/{o}/{rp}/skills").json() == []
+    assert client.get(f"/api/v1/repos/{o}/{rp}/skills/deploy-to-railway").status_code == 404
+
+
+def test_agent_cannot_manage(client, agent_user, ws_repo):
+    client.set_user(agent_user)
+    assert _create(client, ws_repo.slug).status_code == 403
+
+
+def test_update_bumps_version(client, ws_repo):
+    _create(client, ws_repo.slug)
+    u = client.patch(f"/api/v1/workspaces/{ws_repo.slug}/skills/deploy-to-railway",
+                     json={"body": "## Steps\n1. railway up --service api"})
+    assert u.status_code == 200, u.text
+    assert u.json()["version"] == 2
+    assert u.json()["body"].endswith("--service api")
+
+
+def test_duplicate_slug_conflict(client, ws_repo):
+    _create(client, ws_repo.slug)
+    assert _create(client, ws_repo.slug).status_code == 409
+
+
+def test_delete_skill(client, db, ws_repo):
+    _create(client, ws_repo.slug)
+    d = client.delete(f"/api/v1/workspaces/{ws_repo.slug}/skills/deploy-to-railway")
+    assert d.status_code == 204
+    assert db.query(Skill).filter(Skill.workspace_id == ws_repo.id).count() == 0
+
+
+def test_bundle_requires_storage(client, ws_repo):
+    _create(client, ws_repo.slug)
+    # No S3 configured on this workspace → publish is a clean 422, not a 500.
+    r = client.post(f"/api/v1/workspaces/{ws_repo.slug}/skills/bundle")
+    assert r.status_code == 422
+    # GET bundle reports the contract key + storage_configured=false (no url).
+    g = client.get(f"/api/v1/workspaces/{ws_repo.slug}/skills/bundle")
+    assert g.status_code == 200
+    assert g.json()["storage_configured"] is False
+    assert g.json()["key"] == f"workspaces/{ws_repo.id}/skills.tar.gz"
+    assert g.json()["skill_count"] == 1
+    assert g.json()["download_url"] is None
+
+
+def test_build_skills_tar_layout():
+    """The tarball root entries must be '<slug>/SKILL.md' so it extracts into ~/.claude/skills."""
+    import io, gzip, tarfile
+    from app.api.skills import _build_skills_tar
+    from app.models.skill import Skill
+    blob = _build_skills_tar([
+        Skill(slug="deploy", name="Deploy", description="when deploying", body="## Steps"),
+    ])
+    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(blob))) as t:
+        names = t.getnames()
+    assert names == ["deploy/SKILL.md"]
+
+
+def test_render_skill_md():
+    md = render_skill_md("Deploy", "Use when deploying", "## Steps\n1. go")
+    assert md.startswith("---\nname: \"Deploy\"\n")
+    assert 'description: "Use when deploying"' in md
+    assert md.rstrip().endswith("1. go")

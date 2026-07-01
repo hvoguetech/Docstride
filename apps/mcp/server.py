@@ -232,6 +232,24 @@ def list_document_categories(owner: str = "", repo: str = "") -> Any:
 
 
 @mcp.tool()
+def list_skills(owner: str = "", repo: str = "") -> Any:
+    """List the reusable skills available to this repo's workspace — each with a name and a
+    when-to-use description (NOT the full body). Scan these first; when one is relevant to the
+    task, pull its full instructions with get_skill. Skills are human-authored capability
+    guides (SKILL.md-style)."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/skills")
+
+
+@mcp.tool()
+def get_skill(slug: str, owner: str = "", repo: str = "") -> Any:
+    """Fetch one skill's full body (SKILL.md markdown instructions) by its slug — call after
+    list_skills identifies a relevant skill, then follow the returned guidance."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/skills/{slug}")
+
+
+@mcp.tool()
 def get_document(doc_id: str, owner: str = "", repo: str = "") -> Any:
     """Fetch a full document by id, including its current revision content (the raw
     text/markdown). Use to read a linked spec/PRD in full when the budgeted context
