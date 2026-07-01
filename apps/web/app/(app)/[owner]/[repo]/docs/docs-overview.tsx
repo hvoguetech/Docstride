@@ -7,11 +7,15 @@
  * breakdown. Browsing lives in the left tree; this side is for insight + jumping in.
  */
 
+import { useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useApiQuery } from '@/lib/api-query';
+import { apiFetch } from '@/lib/use-api';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { Loader2, FileText, Lock, AlertTriangle, Clock } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Loader2, FileText, Lock, AlertTriangle, Clock, Rocket, Check, X } from 'lucide-react';
 
 interface SpecRow {
   id: string; title: string; readiness: string; is_locked: boolean;
@@ -37,8 +41,34 @@ function needsAttention(s: SpecRow): string | null {
 }
 
 export function DocsOverview({ owner, repo }: { owner: string; repo: string }) {
+  const router = useRouter();
   const { data, isLoading } = useApiQuery<SpecRow[]>(
     ['specs-overview', owner, repo], `/repos/${owner}/${repo}/documents/specs-overview`);
+
+  // Multi-select → "New release from specs".
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [creating, setCreating] = useState(false);
+
+  const toggle = (id: string) => setSelectedIds((prev) => {
+    const next = new Set(prev);
+    next.has(id) ? next.delete(id) : next.add(id);
+    return next;
+  });
+  const exitSelect = () => { setSelectMode(false); setSelectedIds(new Set()); };
+  const createReleaseFromSpecs = async () => {
+    if (selectedIds.size === 0 || creating) return;
+    setCreating(true);
+    try {
+      const rel = await apiFetch<{ id: string }>(`/repos/${owner}/${repo}/releases`, {
+        method: 'POST',
+        body: JSON.stringify({ spec_document_ids: Array.from(selectedIds) }),
+      });
+      exitSelect();
+      router.push(`/${owner}/${repo}/releases/${rel.id}`);
+    } catch { /* surfaced by staying on page */ }
+    finally { setCreating(false); }
+  };
 
   if (isLoading) {
     return <div className="flex items-center justify-center py-16"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>;
@@ -79,27 +109,71 @@ export function DocsOverview({ owner, repo }: { owner: string; repo: string }) {
     );
   };
 
+  // Selectable row for "New release from specs" mode.
+  const SelectRow = ({ s }: { s: SpecRow }) => {
+    const cfg = rcfg(s.readiness);
+    const on = selectedIds.has(s.id);
+    return (
+      <button type="button" onClick={() => toggle(s.id)}
+              className={`w-full flex items-center gap-2 px-3 py-2 text-left transition-colors ${on ? 'bg-primary/5' : 'hover:bg-muted/50'}`}>
+        <span className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${on ? 'bg-primary border-primary text-primary-foreground' : 'border-muted-foreground/40'}`}>
+          {on && <Check className="h-3 w-3" />}
+        </span>
+        <FileText className="h-4 w-4 text-blue-400 shrink-0" />
+        <span className="flex-1 text-sm truncate">{s.title}</span>
+        <Badge variant="outline" className="text-[10px] shrink-0" style={{ borderColor: cfg.color, color: cfg.color }}>{cfg.label}</Badge>
+      </button>
+    );
+  };
+
   return (
     <div className="space-y-6">
-      {/* Readiness breakdown */}
-      <div className="flex flex-wrap gap-2">
-        {order.filter((k) => counts[k]).map((k) => {
-          const cfg = rcfg(k);
-          return (
-            <div key={k} className="flex items-center gap-1.5 rounded-md border px-2.5 py-1.5">
-              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: cfg.color }} />
-              <span className="text-xs text-muted-foreground">{cfg.label}</span>
-              <span className="text-sm font-semibold">{counts[k]}</span>
-            </div>
-          );
-        })}
-        <div className="flex items-center gap-1.5 rounded-md border px-2.5 py-1.5">
-          <span className="text-xs text-muted-foreground">Total</span>
-          <span className="text-sm font-semibold">{rows.length}</span>
+      {/* Toolbar: New release from specs */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap gap-2">
+          {order.filter((k) => counts[k]).map((k) => {
+            const cfg = rcfg(k);
+            return (
+              <div key={k} className="flex items-center gap-1.5 rounded-md border px-2.5 py-1.5">
+                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: cfg.color }} />
+                <span className="text-xs text-muted-foreground">{cfg.label}</span>
+                <span className="text-sm font-semibold">{counts[k]}</span>
+              </div>
+            );
+          })}
+          <div className="flex items-center gap-1.5 rounded-md border px-2.5 py-1.5">
+            <span className="text-xs text-muted-foreground">Total</span>
+            <span className="text-sm font-semibold">{rows.length}</span>
+          </div>
         </div>
+        {selectMode ? (
+          <div className="flex items-center gap-2 shrink-0">
+            <Button size="sm" disabled={selectedIds.size === 0 || creating} onClick={createReleaseFromSpecs}>
+              {creating ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <Rocket className="h-4 w-4 mr-1.5" />}
+              New release from specs{selectedIds.size > 0 ? ` (${selectedIds.size})` : ''}
+            </Button>
+            <Button variant="ghost" size="sm" onClick={exitSelect}><X className="h-4 w-4" /></Button>
+          </div>
+        ) : (
+          <Button variant="outline" size="sm" className="shrink-0" onClick={() => setSelectMode(true)}>
+            <Rocket className="h-4 w-4 mr-1.5" /> New release from specs
+          </Button>
+        )}
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      {/* Select mode: flat, selectable list of ALL specs */}
+      {selectMode && (
+        <div>
+          <h2 className="text-sm font-semibold mb-2">Select specs to include</h2>
+          <Card>
+            <CardContent className="p-0 divide-y max-h-[60vh] overflow-y-auto">
+              {rows.map((s) => <SelectRow key={s.id} s={s} />)}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      <div className={`grid gap-4 lg:grid-cols-2 ${selectMode ? 'hidden' : ''}`}>
         {/* Needs attention */}
         <div>
           <h2 className="text-sm font-semibold mb-2 flex items-center gap-1.5">
