@@ -2278,8 +2278,20 @@ function LinkedCommitsSection({ owner, repo, issueNumber }: { owner: string; rep
     }
   };
 
-  // Nothing to show and nothing to add (linking is agent-driven) → stay out of the way.
-  if (commits.length === 0) return null;
+  // Empty state: keep the field visible so the capability is discoverable and users
+  // learn how linking happens (a commit referencing this issue attaches automatically).
+  if (commits.length === 0) {
+    return (
+      <div className="py-4 border-b">
+        <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Commits</h3>
+        <p className="text-xs text-muted-foreground leading-relaxed">
+          No linked commits yet. A commit whose message references this issue —{' '}
+          <code className="bg-muted px-1 rounded text-[11px]">{`${owner}/${repo}#${issueNumber}`}</code> or{' '}
+          <code className="bg-muted px-1 rounded text-[11px]">{`#${issueNumber}`}</code> — links here automatically.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="py-4 border-b">
@@ -2358,8 +2370,19 @@ function LinkedPRsSection({ owner, repo, issueNumber }: { owner: string; repo: s
     }
   };
 
-  // Nothing to show and nothing to add (linking is agent-/webhook-driven) → stay out of the way.
-  if (prs.length === 0) return null;
+  // Empty state: keep the field visible (see LinkedCommitsSection).
+  if (prs.length === 0) {
+    return (
+      <div className="py-4 border-b">
+        <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Pull Requests</h3>
+        <p className="text-xs text-muted-foreground leading-relaxed">
+          No linked pull requests yet. A PR whose title or body references this issue —{' '}
+          <code className="bg-muted px-1 rounded text-[11px]">{`${owner}/${repo}#${issueNumber}`}</code> or{' '}
+          <code className="bg-muted px-1 rounded text-[11px]">{`#${issueNumber}`}</code> — links here automatically.
+        </p>
+      </div>
+    );
+  }
 
   const stateColor = (s: string) =>
     s === 'merged' ? 'text-purple-600' : s === 'closed' ? 'text-red-600' : 'text-green-600';
