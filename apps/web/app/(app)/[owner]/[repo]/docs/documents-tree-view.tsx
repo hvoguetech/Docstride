@@ -19,7 +19,7 @@ import {
 } from '@/components/ui/dialog';
 import {
   ChevronRight, ChevronDown, Folder, FolderOpen, FileText, File, Image, FileCode,
-  FolderPlus, FilePlus, Upload, MoreHorizontal, Edit, Trash2, Loader2,
+  FolderPlus, FilePlus, Upload, MoreHorizontal, Edit, Trash2, Loader2, Rocket, X,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -57,6 +57,10 @@ interface TreeActions {
   renameFile: (id: string, current: string) => void;
   deleteFile: (id: string, name: string) => void;
   startMove: (t: MoveTarget) => void;
+  // Multi-select for "New release from specs".
+  selectMode: boolean;
+  selectedDocs: Set<string>;
+  toggleDoc: (id: string) => void;
 }
 const TreeActionsContext = createContext<TreeActions | null>(null);
 const useTreeActions = () => {
@@ -200,11 +204,28 @@ function DocRow({ doc, owner, repo, level, activeDocId }: {
       }`}
       style={{ paddingLeft: `${level * 16 + 4}px` }}
     >
-      <span className="w-5 shrink-0" />
+      {a.selectMode ? (
+        <input
+          type="checkbox"
+          className="w-4 h-4 shrink-0 accent-primary cursor-pointer"
+          checked={a.selectedDocs.has(doc.id)}
+          onChange={() => a.toggleDoc(doc.id)}
+          onClick={(e) => e.stopPropagation()}
+          aria-label={`Select ${doc.title}`}
+        />
+      ) : (
+        <span className="w-5 shrink-0" />
+      )}
       <FileText className="h-4 w-4 text-blue-400 shrink-0" />
-      <Link href={`/${owner}/${repo}/docs/${doc.id}`} className="flex-1 text-sm truncate hover:underline">
-        {doc.title}
-      </Link>
+      {a.selectMode ? (
+        <button type="button" onClick={() => a.toggleDoc(doc.id)} className="flex-1 text-sm truncate text-left">
+          {doc.title}
+        </button>
+      ) : (
+        <Link href={`/${owner}/${repo}/docs/${doc.id}`} className="flex-1 text-sm truncate hover:underline">
+          {doc.title}
+        </Link>
+      )}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button variant="ghost" size="sm" className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0">
@@ -274,8 +295,36 @@ export function DocumentsTreeView({
   const [moveTarget, setMoveTarget] = useState<MoveTarget | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const uploadFolderRef = useRef<string | null>(null);
+  // Multi-select for "New release from specs".
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedDocs, setSelectedDocs] = useState<Set<string>>(new Set());
+  const [creatingRelease, setCreatingRelease] = useState(false);
 
   const base = `/repos/${owner}/${repo}`;
+
+  const toggleDoc = (id: string) => setSelectedDocs((prev) => {
+    const next = new Set(prev);
+    next.has(id) ? next.delete(id) : next.add(id);
+    return next;
+  });
+  const exitSelect = () => { setSelectMode(false); setSelectedDocs(new Set()); };
+
+  const createReleaseFromSpecs = async () => {
+    if (selectedDocs.size === 0 || creatingRelease) return;
+    setCreatingRelease(true);
+    try {
+      const rel = await apiFetch<{ id: string }>(`${base}/releases`, {
+        method: 'POST',
+        body: JSON.stringify({ spec_document_ids: Array.from(selectedDocs) }),
+      });
+      exitSelect();
+      router.push(`/${owner}/${repo}/releases/${rel.id}`);
+    } catch (e: any) {
+      toast.error(e?.message || 'Failed to create release from specs');
+    } finally {
+      setCreatingRelease(false);
+    }
+  };
   const refresh = () => {
     queryClient.invalidateQueries({ queryKey: ['folders', owner, repo] });
     queryClient.invalidateQueries({ queryKey: ['docs', owner, repo] });
@@ -296,6 +345,7 @@ export function DocumentsTreeView({
 
   const actions: TreeActions = {
     owner, repo, busy,
+    selectMode, selectedDocs, toggleDoc,
     openFolder: (id) => router.push(`/${owner}/${repo}/docs?folder=${id}`),
     newDoc: (folderId) => router.push(folderId ? `/${owner}/${repo}/docs?folder=${folderId}&new=document` : `/${owner}/${repo}/docs?new=document`),
     uploadTo: (folderId) => { uploadFolderRef.current = folderId; fileInputRef.current?.click(); },
@@ -401,7 +451,29 @@ export function DocumentsTreeView({
           </div>
         </div>
 
-        <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">Documents</div>
+        {/* Multi-select → New release from specs */}
+        {selectMode ? (
+          <div className="flex items-center gap-1 px-1 py-1 rounded-md bg-muted/50">
+            <Button size="sm" className="h-6 px-2 text-xs flex-1"
+                    disabled={selectedDocs.size === 0 || creatingRelease}
+                    onClick={createReleaseFromSpecs}>
+              {creatingRelease ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <Rocket className="h-3 w-3 mr-1" />}
+              New release from specs{selectedDocs.size > 0 ? ` (${selectedDocs.size})` : ''}
+            </Button>
+            <Button variant="ghost" size="sm" className="h-6 w-6 p-0" title="Cancel" onClick={exitSelect}>
+              <X className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        ) : (
+          <Button variant="ghost" size="sm" className="w-full justify-start h-7 text-xs text-muted-foreground"
+                  onClick={() => setSelectMode(true)}>
+            <Rocket className="h-3.5 w-3.5 mr-2" /> New release from specs
+          </Button>
+        )}
+
+        <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+          {selectMode ? 'Select specs to include' : 'Documents'}
+        </div>
         <div className="space-y-0.5">
           <Link
             href={`/${owner}/${repo}/docs`}

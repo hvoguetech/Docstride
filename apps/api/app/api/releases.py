@@ -114,25 +114,31 @@ async def create_release(
     """
     repository = get_repository_or_404(owner, repo, db, current_user)
 
-    # "Create from spec": resolve the document, seed the name from its title when the
-    # caller didn't supply one, then (below) attach its section-linked issues + link it.
-    document = None
-    if release_data.spec_document_id is not None:
-        document = (
+    # "Create from spec(s)": resolve the doc(s), seed the name from the first title when
+    # the caller didn't supply one, then (below) seed the release from them.
+    #   - spec_document_ids (multi) → ONE issue for the whole selection (New release from specs)
+    #   - spec_document_id  (single) → one issue from that doc (Release from spec)
+    multi = bool(release_data.spec_document_ids)
+    wanted = (list(dict.fromkeys(release_data.spec_document_ids)) if multi
+              else ([release_data.spec_document_id] if release_data.spec_document_id else []))
+    documents = []
+    if wanted:
+        found = (
             db.query(Document)
-            .filter(Document.id == release_data.spec_document_id,
-                    Document.repository_id == repository.id)
-            .first()
+            .filter(Document.id.in_(wanted), Document.repository_id == repository.id)
+            .all()
         )
-        if document is None:
+        if len(found) != len(wanted):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
-                                detail="Spec document not found in this repository")
+                                detail="One or more spec documents not found in this repository")
+        by_id = {d.id: d for d in found}
+        documents = [by_id[i] for i in wanted]  # preserve caller order
 
-    name = (release_data.name or "").strip() or (document.title if document else None)
+    name = (release_data.name or "").strip() or (documents[0].title if documents else None)
     if not name:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="A release name is required (or pass spec_document_id to seed it from the spec)")
+            detail="A release name is required (or pass a spec document to seed it)")
 
     # Check if release name already exists
     existing = db.query(Release).filter(
@@ -153,10 +159,13 @@ async def create_release(
         repository_id=repository.id,
     )
     db.add(release)
-    db.flush()  # assign release.id before seeding from the spec
+    db.flush()  # assign release.id before seeding from the spec(s)
 
-    if document is not None:
-        release_seed.seed_release_from_spec(db, release, document, author_id=current_user.id)
+    if multi and documents:
+        release_seed.attach_documents_with_issue(
+            db, release, documents, author_id=current_user.id)
+    elif documents:
+        release_seed.seed_release_from_spec(db, release, documents[0], author_id=current_user.id)
 
     db.commit()
     db.refresh(release)

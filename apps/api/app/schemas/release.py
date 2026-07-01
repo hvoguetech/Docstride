@@ -25,6 +25,9 @@ class ReleaseCreate(ReleaseBase):
     endpoint enforces "name or spec required")."""
     name: Optional[str] = Field(None, min_length=1, max_length=100)
     spec_document_id: Optional[uuid.UUID] = None
+    # "New release from specs": several docs → ONE issue for the whole selection, all docs
+    # linked as references. Takes precedence over spec_document_id when both are sent.
+    spec_document_ids: Optional[List[uuid.UUID]] = None
 
 
 class ReleaseAttachDocuments(BaseModel):

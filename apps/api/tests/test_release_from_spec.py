@@ -68,6 +68,39 @@ def test_explicit_name_overrides_spec_title(client, repo, owner, make_spec_doc):
     assert resp.json()["name"] == "v2.0"
 
 
+def test_create_from_multiple_specs_one_issue(client, db, repo, owner, make_spec_doc):
+    """New release from specs: several docs → create release + ONE issue for the selection."""
+    d1, d2, d3 = make_spec_doc(), make_spec_doc(), make_spec_doc()
+    resp = client.post(_url(owner, repo), json={
+        "name": "Q3 bundle",
+        "spec_document_ids": [str(d1.id), str(d2.id), str(d3.id)],
+    })
+    assert resp.status_code == 201, resp.text
+    rel_id = resp.json()["id"]
+    # One issue for the whole selection, linked to all three docs.
+    issues = db.query(Issue).filter(Issue.release_id == uuid.UUID(rel_id)).all()
+    assert len(issues) == 1
+    links = db.execute(
+        issue_document_table.select().where(
+            issue_document_table.c.issue_id == issues[0].id)
+    ).fetchall()
+    assert {r.document_id for r in links} == {d1.id, d2.id, d3.id}
+
+
+def test_create_from_multiple_specs_seeds_name_from_first(client, repo, owner, make_spec_doc):
+    d1, d2 = make_spec_doc(), make_spec_doc()
+    resp = client.post(_url(owner, repo), json={"spec_document_ids": [str(d1.id), str(d2.id)]})
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["name"] == d1.title
+
+
+def test_create_from_multiple_specs_unknown_404(client, repo, owner, make_spec_doc):
+    d1 = make_spec_doc()
+    resp = client.post(_url(owner, repo), json={
+        "spec_document_ids": [str(d1.id), str(uuid.uuid4())]})
+    assert resp.status_code == 404
+
+
 def test_create_requires_name_or_spec(client, repo, owner):
     resp = client.post(_url(owner, repo), json={"description": "no name, no spec"})
     assert resp.status_code == 422
