@@ -476,3 +476,28 @@ def test_setup_callback_stateless_binds_without_state(client, db, workspace, mon
     assert resp.status_code in (302, 307)
     assert f"github_connected={workspace.slug}" in resp.headers["location"]
     assert db.query(WorkspaceGitHubInstall).filter_by(workspace_id=workspace.id).first() is not None
+
+
+def test_oauth_callback_during_install_binds_install(client, db, workspace, platform_app,
+                                                     platform_oauth, monkeypatch):
+    """OAuth-during-install: the post-install redirect hits the OAuth callback with an
+    installation_id → we store the OAuth token AND bind the App install in one flow."""
+    db.add(WorkspaceGitHubConfig(workspace_id=workspace.id, app_id="12345", app_slug="my-app",
+                                 private_key_enc=_enc("-----PEM-----")))
+    db.flush()
+    monkeypatch.setattr(github_api, "exchange_oauth_code",
+                        lambda *a, **k: {"access_token": "gho_x", "scope": "repo"})
+    monkeypatch.setattr(github_api, "get_authenticated_user", lambda *a, **k: {"login": "dev", "id": 7})
+    monkeypatch.setattr(github_api, "get_installation", lambda *a, **k: {
+        "account": {"login": "acme", "type": "Organization", "id": 42},
+        "repository_selection": "all", "target_type": "Organization"})
+    state = github_install.sign_state(str(workspace.id))
+    resp = client.get(
+        f"/api/v1/github/oauth/callback?code=abc&state={state}&installation_id=888",
+        follow_redirects=False)
+    assert resp.status_code in (302, 307)
+    assert f"github_connected={workspace.slug}" in resp.headers["location"]
+    # both connections recorded
+    assert db.query(WorkspaceGitHubOAuth).filter_by(workspace_id=workspace.id).first() is not None
+    install = db.query(WorkspaceGitHubInstall).filter_by(workspace_id=workspace.id).first()
+    assert install is not None and install.installation_id == 888

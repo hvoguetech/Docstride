@@ -358,10 +358,16 @@ async def github_setup_callback(request: Request, installation_id: int = None,
 
 @github_oauth_router.get("/oauth/callback", name="github_oauth_callback")
 async def github_oauth_callback(request: Request, code: str = None, state: str = None,
-                                error: str = None, db: Session = Depends(get_db)):
+                                error: str = None, installation_id: int = None,
+                                db: Session = Depends(get_db)):
     """GitHub redirects here after the owner authorizes the OAuth App ("Connect with
     GitHub"). Exchanges the code for a user token, stores it per workspace (encrypted),
-    then bounces back to Settings."""
+    then bounces back to Settings.
+
+    When the App has "Request user authorization (OAuth) during installation" enabled,
+    GitHub disables the Setup URL and sends the post-install redirect HERE instead, with
+    an ``installation_id`` alongside ``code``. In that case we ALSO bind the App install,
+    so a single flow connects both the OAuth token and the installation."""
     front = settings.FRONTEND_BASE_URL.rstrip("/")
     if error or not code or not state:
         return RedirectResponse(f"{front}/settings?github_error={error or 'missing_code'}")
@@ -391,6 +397,20 @@ async def github_oauth_callback(request: Request, code: str = None, state: str =
     oauth.github_login = user.get("login")
     oauth.github_user_id = user.get("id")
     oauth.scope = data.get("scope")
+
+    # OAuth-during-install: also bind the App installation carried on this redirect, so
+    # the workspace ends up fully connected (webhooks/commit-linking need the install).
+    if installation_id:
+        creds = github_install.workspace_credentials(db, ws.id)
+        if creds["app_id"] and creds["private_key"]:
+            try:
+                info = github_api.get_installation(installation_id, app_id=creds["app_id"],
+                                                   private_key=creds["private_key"]) or {}
+                github_install.bind_install(db, ws.id, installation_id, info,
+                                            installed_by_id=None)
+            except Exception:
+                logger.exception("oauth callback: install bind failed for ws %s", ws.id)
+
     db.commit()
     return RedirectResponse(f"{front}/settings?github_connected={ws.slug}")
 
