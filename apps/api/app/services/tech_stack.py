@@ -212,3 +212,69 @@ def resolve_for_repository(db, repository: Optional[Repository]) -> dict:
     repo_row = get_repo_override(db, repository.id)
     return resolve_fragment(ws_row.data if ws_row else None,
                             repo_row.data if repo_row else None)
+
+
+# ── Agent-proposes: seed a fragment from a free-text description (wizard path 3) ──
+
+def _coerce_fragment(parsed) -> dict:
+    """Best-effort coercion of arbitrary LLM JSON into a well-formed fragment."""
+    if not isinstance(parsed, dict):
+        return empty_fragment()
+    out = empty_fragment()
+    for prov, entry in _providers(parsed).items():
+        if isinstance(prov, str) and prov:
+            out["providers"][prov] = {"services": _services_of(entry)}
+    for cap, vals in _capabilities(parsed).items():
+        if isinstance(cap, str) and cap and isinstance(vals, list):
+            out["capabilities"][cap] = [v for v in vals if isinstance(v, str) and v]
+    return _prune_dangling_capabilities(out)
+
+
+def propose_fragment(db, workspace_id, description: str) -> dict:
+    """Ask the LLM to infer a palette fragment from a free-text stack description.
+
+    Advisory + fail-open: no key or unparseable output → empty fragment (the wizard
+    just shows nothing to confirm). The result is NEVER saved here — the human edits
+    and PUTs it, per accountability.
+    """
+    import json
+    import re
+
+    from . import workspace_llm
+    from .llm import call_llm
+
+    if not (description or "").strip():
+        return empty_fragment()
+    creds = workspace_llm.resolve_for_workspace(db, workspace_id)
+    if not creds.enabled:
+        return empty_fragment()
+
+    system = (
+        "You map a team's infrastructure description onto a structured tech-stack "
+        "palette. Only include providers/services the text actually implies; do not invent."
+    )
+    user = (
+        "From the description, list cloud/infra providers and the specific services used, "
+        "and map capabilities (e.g. queue, cache, relational_db, object_storage, compute, "
+        "search) to the service that provides them.\n\n"
+        f"Description:\n\"\"\"\n{description}\n\"\"\"\n\n"
+        'Return ONLY JSON shaped exactly as:\n'
+        '{"providers": {"<provider>": {"services": ["<Service>", ...]}}, '
+        '"capabilities": {"<capability>": ["<provider>:<Service>", ...]}}'
+    )
+    raw = call_llm(system, user, model=creds.model, api_key=creds.api_key)
+    if not raw:
+        return empty_fragment()
+    s = raw.strip()
+    if s.startswith("```"):
+        s = re.sub(r"^```[a-zA-Z]*\n?", "", s)
+        s = re.sub(r"\n?```$", "", s).strip()
+    start, end = s.find("{"), s.rfind("}")
+    if start == -1 or end == -1 or end < start:
+        return empty_fragment()
+    try:
+        parsed = json.loads(s[start:end + 1])
+    except json.JSONDecodeError:
+        logger.warning("tech_stack.propose_fragment: unparseable JSON")
+        return empty_fragment()
+    return _coerce_fragment(parsed)

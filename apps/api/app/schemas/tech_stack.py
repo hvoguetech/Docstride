@@ -34,6 +34,11 @@ class RepoOverride(BaseModel):
         return {"add": self.add.to_data(), "exclude": self.exclude.to_data()}
 
 
+class ProposeRequest(BaseModel):
+    """Agent-proposes wizard path: infer a palette fragment from free text."""
+    description: str = ""
+
+
 class ResolvedPalette(BaseModel):
     """The effective palette for a repo (or a workspace's own fragment)."""
     providers: Dict[str, ProviderServices] = Field(default_factory=dict)

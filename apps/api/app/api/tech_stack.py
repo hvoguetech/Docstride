@@ -20,7 +20,7 @@ from ..middleware.auth import get_current_user
 from ..models.repository import Repository
 from ..models.user import User
 from ..models.workspace import Workspace
-from ..schemas.tech_stack import RepoOverride, ResolvedPalette, TechStackFragment
+from ..schemas.tech_stack import ProposeRequest, RepoOverride, ResolvedPalette, TechStackFragment
 from ..services import tech_stack as ts
 
 workspace_router = APIRouter()
@@ -92,6 +92,19 @@ async def put_workspace_profile(
     row = ts.upsert_workspace_profile(db, ws.id, fragment.to_data())
     db.commit()
     return _fragment_response(row.data)
+
+
+@workspace_router.post("/propose", response_model=ResolvedPalette)
+async def propose_workspace_profile(
+    slug: str,
+    body: ProposeRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Agent-proposes path: infer a palette fragment from a free-text description.
+    Advisory — NOT saved; the owner reviews/edits then PUTs it."""
+    ws = _ws_owner_or_403(slug, db, current_user)
+    return _fragment_response(ts.propose_fragment(db, ws.id, body.description))
 
 
 # ── repo scope ─────────────────────────────────────────────────────────────────

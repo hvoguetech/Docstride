@@ -28,6 +28,7 @@ import {
   CircleDot,
   Users,
   LifeBuoy,
+  Boxes,
 } from 'lucide-react';
 
 interface NavItem {
@@ -200,6 +201,11 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
       title: 'Doc Categories',
       href: `/workspaces/${slug}/document-categories`,
       icon: Tags,
+    },
+    {
+      title: 'Tech Stack',
+      href: `/workspaces/${slug}/tech-stack`,
+      icon: Boxes,
     },
     {
       title: 'Support',

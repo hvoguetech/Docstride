@@ -48,6 +48,23 @@ def test_workspace_not_found(client, owner):
     assert client.get(_ws_url("no-such-ws")).status_code == 404
 
 
+def test_propose_seeds_fragment_from_description(client, support_ws, owner, monkeypatch):
+    client.set_user(owner)
+    canned = ('{"providers": {"railway": {"services": ["Postgres", "Redis"]}}, '
+              '"capabilities": {"cache": ["railway:Redis"]}}')
+    from app.services import llm as llm_mod
+    from app.services import workspace_llm
+    # Enable creds + stub the LLM call (imported inside propose_fragment from app.services.llm).
+    monkeypatch.setattr(workspace_llm, "resolve_for_workspace",
+                        lambda db, wid: workspace_llm.AnthropicCreds(api_key="k", model="m", source="workspace"))
+    monkeypatch.setattr(llm_mod, "call_llm", lambda system, user, model=None, api_key=None: canned)
+    r = client.post(f"{_ws_url(support_ws.slug)}/propose", json={"description": "We run on Railway with Postgres and Redis."})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["providers"]["railway"]["services"] == ["Postgres", "Redis"]
+    assert "railway:Redis" in body["palette"]
+
+
 # ── repo scope: override + resolved ─────────────────────────────────────────
 
 def test_repo_override_and_resolved_palette(client, db, repo, owner, support_ws):
