@@ -69,3 +69,14 @@ def test_context_constraints_are_objects(client, db, repo, make_issue):
     assert c["type"] == "all_acceptance_criteria_met"
     assert c["name"] == "AC gate"
     assert "description" in c
+
+
+def test_context_exposes_qualified_commit_reference(client, db, repo, make_issue):
+    """Phase 4: the agent context carries a qualified commit reference + a commit
+    instruction so agent work self-links back to the issue."""
+    issue = make_issue()
+    db.flush()
+    body = client.get(_ctx_url(repo, issue)).json()
+    expected = f"{repo.owner.username}/{repo.name}#{issue.number}"
+    assert body["commit_reference"] == expected
+    assert expected in body["agent_instructions"]["commit"]

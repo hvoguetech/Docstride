@@ -227,6 +227,10 @@ async def get_agent_context(
             "labels": [l.name for l in issue.labels] if issue.labels else [],
             "assignees": [a.username for a in issue.assignees] if issue.assignees else [],
         },
+        # Canonical reference to stamp into commits/PRs so work auto-links to THIS issue,
+        # repo-agnostically (docs/issue-linking-plan.md §6). Qualified form is unambiguous
+        # from any repo; bare #N works when committing to this project's own repo.
+        "commit_reference": f"{owner}/{repo}#{issue.number}",
         "spec_sections": spec_sections,
         "beads": beads_info,
         "linked_prs": [{
@@ -242,6 +246,7 @@ async def get_agent_context(
         "agent_instructions": {
             "planning": "Read the spec sections and their acceptance criteria above. Use `bd create --parent <bead_id> -p <priority>` to decompose into subtasks. Use `bd dep add <child> <parent>` for ordering. Run `bd ready` to find unblocked work.",
             "working": "Run `bd update <id> --claim` to claim a task. Write code, write tests that verify each acceptance criterion. Use `bd close <id> --reason='description'` when done.",
+            "commit": f"Reference this issue in EVERY commit message (and PR title/body) so your work auto-links back to it. Use the qualified form `{owner}/{repo}#{issue.number}` (works from any repository), e.g. a trailer line `Refs: {owner}/{repo}#{issue.number}`. A bare `#{issue.number}` also links when you commit to this project's own repo.",
             "acceptance": "For each acceptance criterion: write a test or gather evidence, then call POST /agent/update-ac-status with ac_id, status='met', and evidence (PR URL or test file path). All ACs must be met before closing.",
             "blocked": "If the spec is inadequate, call POST /agent/report-blocker with issue_number and reason. This reverses each in-flight spec to needs_rework, unlocks it for the PM, releases your claim, and records the reason so it shows up in rework diagnostics.",
             "review": "After implementing, call POST /documents/{doc_id}/request-review to get human feedback.",
