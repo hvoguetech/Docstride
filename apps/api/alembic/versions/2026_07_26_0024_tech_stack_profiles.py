@@ -35,7 +35,7 @@ def upgrade() -> None:
                                 ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_tech_stack_profiles")),
         sa.CheckConstraint("(workspace_id IS NOT NULL) <> (repository_id IS NOT NULL)",
-                           name="ck_tech_stack_profiles_one_scope"),
+                           name="one_scope"),
         sa.UniqueConstraint("workspace_id", name="uq_tech_stack_profiles_workspace"),
         sa.UniqueConstraint("repository_id", name="uq_tech_stack_profiles_repository"),
     )
