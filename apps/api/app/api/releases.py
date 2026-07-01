@@ -17,6 +17,7 @@ from ..models.issue import Issue, IssueState
 from ..models.reference import release_document_table
 from ..models.document import Document
 from ..services import release_seed
+from ..services import release_rollup
 from ..services.event_bus import event_bus
 from ..schemas.release import (
     ReleaseCreate,
@@ -556,6 +557,43 @@ async def link_document_to_release(
         db.execute(release_document_table.insert().values(release_id=rel.id, document_id=doc.id))
         db.commit()
     return {"status": "linked", "release_id": str(rel.id), "document_id": str(doc.id)}
+
+
+@router.get("/{release_id}/rollup")
+async def get_release_rollup(
+    owner: str,
+    repo: str,
+    release_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The full release manifest — every issue with its linked PRs / commits / spec docs,
+    plus flat aggregates. Backs the compliance/audit view and feeds release-notes."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    rel = db.query(Release).filter(
+        Release.id == release_id, Release.repository_id == repository.id).first()
+    if not rel:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Release not found")
+    return release_rollup.build_rollup(db, rel)
+
+
+@router.get("/{release_id}/release-notes")
+async def get_release_notes(
+    owner: str,
+    repo: str,
+    release_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Deterministic release notes (markdown), grouped by issue type. Reproducible from
+    the rollup — the audit source of truth. (Optional AI polish is a separate step.)"""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    rel = db.query(Release).filter(
+        Release.id == release_id, Release.repository_id == repository.id).first()
+    if not rel:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Release not found")
+    rollup = release_rollup.build_rollup(db, rel)
+    return {"format": "markdown", "markdown": release_rollup.render_release_notes_markdown(rollup)}
 
 
 @router.post("/{release_id}/attach-documents", status_code=status.HTTP_201_CREATED)

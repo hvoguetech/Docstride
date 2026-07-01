@@ -183,6 +183,64 @@ def test_attach_unknown_doc_404(client, repo, owner, make_spec_doc):
     assert resp.status_code == 404
 
 
+# ── rollup (audit manifest) + release notes ──────────────────────────────────
+
+def test_rollup_aggregates_issues_prs_commits(client, db, repo, owner, make_issue):
+    from app.models.release import Release
+    from app.models.linked_pr import LinkedPullRequest
+    from app.models.linked_commit import LinkedCommit
+    rel = Release(name="rollup-rel", repository_id=repo.id)
+    db.add(rel); db.flush()
+    i1, i2 = make_issue(), make_issue()
+    i1.release_id = rel.id; i1.type = "feature"; i1.title = "Add search"
+    i2.release_id = rel.id; i2.type = "bug"; i2.title = "Fix crash"
+    db.add(LinkedPullRequest(issue_id=i1.id, repository_id=repo.id, github_pr_number=5,
+                             github_pr_url="https://gh/x/pull/5", title="search PR", state="merged"))
+    db.add(LinkedCommit(issue_id=i2.id, repository_id=repo.id, commit_sha="abc1234",
+                        message="fix", author="dev"))
+    db.flush()
+
+    resp = client.get(f"{_url(owner, repo)}/{rel.id}/rollup")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["summary"] == {"issues": 2, "pull_requests": 1, "commits": 1,
+                               "open_issues": body["summary"]["open_issues"]}
+    assert len(body["issues"]) == 2
+    assert body["pull_requests"][0]["number"] == 5
+    assert body["commits"][0]["short_sha"] == "abc1234"
+
+
+def test_release_notes_grouped_by_type(client, db, repo, owner, make_issue):
+    from app.models.release import Release
+    from app.models.linked_pr import LinkedPullRequest
+    rel = Release(name="v1.2", repository_id=repo.id)
+    db.add(rel); db.flush()
+    feat, fix = make_issue(), make_issue()
+    feat.release_id = rel.id; feat.type = "feature"; feat.title = "Dark mode"
+    fix.release_id = rel.id; fix.type = "bug"; fix.title = "Crash on save"
+    db.add(LinkedPullRequest(issue_id=feat.id, repository_id=repo.id, github_pr_number=9,
+                             github_pr_url="https://gh/x/pull/9", title="dark", state="merged"))
+    db.flush()
+
+    md = client.get(f"{_url(owner, repo)}/{rel.id}/release-notes").json()["markdown"]
+    assert "# v1.2" in md
+    assert "### Features" in md and "### Fixes" in md
+    assert "Dark mode" in md and "#9" in md          # feature entry + its PR ref
+    assert md.index("### Features") < md.index("### Fixes")   # section order
+
+
+def test_release_notes_empty_release(client, db, repo, owner):
+    from app.models.release import Release
+    rel = Release(name="empty", repository_id=repo.id)
+    db.add(rel); db.flush()
+    md = client.get(f"{_url(owner, repo)}/{rel.id}/release-notes").json()["markdown"]
+    assert "# empty" in md and "No issues" in md
+
+
+def test_rollup_404_unknown_release(client, repo, owner):
+    assert client.get(f"{_url(owner, repo)}/{uuid.uuid4()}/rollup").status_code == 404
+
+
 def test_seed_is_idempotent(db, repo, owner, make_spec_doc):
     """Re-seeding the same spec into the same release makes no second issue / dup link."""
     doc = make_spec_doc()
