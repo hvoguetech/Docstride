@@ -237,6 +237,32 @@ def test_release_notes_empty_release(client, db, repo, owner):
     assert "# empty" in md and "No issues" in md
 
 
+def test_release_notes_polish_uses_llm(client, db, repo, owner, make_issue, monkeypatch):
+    """polish=true returns the deterministic markdown AND the LLM-polished prose."""
+    from app.models.release import Release
+    from app.services import llm_router
+    monkeypatch.setattr(llm_router, "complete", lambda **k: "Polished prose ✨")
+    rel = Release(name="v2", repository_id=repo.id)
+    db.add(rel); db.flush()
+    i = make_issue(); i.release_id = rel.id; i.type = "feature"
+    db.flush()
+    body = client.get(f"{_url(owner, repo)}/{rel.id}/release-notes?polish=true").json()
+    assert body["markdown"].startswith("# v2")   # deterministic source of truth preserved
+    assert body["polished"] == "Polished prose ✨"
+
+
+def test_release_notes_polish_degrades_without_llm(client, db, repo, owner, make_issue, monkeypatch):
+    """When the LLM is unavailable, polish=true degrades to deterministic (polished null)."""
+    from app.models.release import Release
+    from app.services import llm_router
+    monkeypatch.setattr(llm_router, "complete", lambda **k: None)
+    rel = Release(name="v3", repository_id=repo.id)
+    db.add(rel); db.flush()
+    body = client.get(f"{_url(owner, repo)}/{rel.id}/release-notes?polish=true").json()
+    assert body["markdown"].startswith("# v3")
+    assert body["polished"] is None
+
+
 def test_rollup_404_unknown_release(client, repo, owner):
     assert client.get(f"{_url(owner, repo)}/{uuid.uuid4()}/rollup").status_code == 404
 

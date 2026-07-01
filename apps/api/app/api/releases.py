@@ -582,18 +582,31 @@ async def get_release_notes(
     owner: str,
     repo: str,
     release_id: str,
+    polish: bool = False,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Deterministic release notes (markdown), grouped by issue type. Reproducible from
-    the rollup — the audit source of truth. (Optional AI polish is a separate step.)"""
+    """Release notes (markdown), grouped by issue type. The deterministic version is the
+    audit source of truth (`markdown`). With ``polish=true`` an LLM rewrites it into prose
+    (`polished`), keeping the same facts/links; if the LLM is unavailable it degrades to the
+    deterministic text and ``polished`` is null."""
     repository = get_repository_or_404(owner, repo, db, current_user)
     rel = db.query(Release).filter(
         Release.id == release_id, Release.repository_id == repository.id).first()
     if not rel:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Release not found")
     rollup = release_rollup.build_rollup(db, rel)
-    return {"format": "markdown", "markdown": release_rollup.render_release_notes_markdown(rollup)}
+    markdown = release_rollup.render_release_notes_markdown(rollup)
+    polished = None
+    if polish:
+        from ..services import llm_router
+        polished = llm_router.complete(
+            system=("You are a release-notes editor. Rewrite the given changelog into clear, "
+                    "friendly release notes. Keep EVERY fact, issue number, and link exactly; "
+                    "do not invent, drop, or reorder items across sections. Return markdown only."),
+            user=markdown,
+        )
+    return {"format": "markdown", "markdown": markdown, "polished": polished}
 
 
 @router.post("/{release_id}/attach-documents", status_code=status.HTTP_201_CREATED)

@@ -48,6 +48,9 @@ import {
   Plus,
   X,
   Check,
+  Copy,
+  Download,
+  Sparkles,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -556,6 +559,65 @@ export default function ReleaseDetailPage() {
   // Ship action state
   const [shipping, setShipping] = useState(false);
   const [shipError, setShipError] = useState<string | null>(null);
+
+  // Release notes + audit rollup
+  const [showNotesDialog, setShowNotesDialog] = useState(false);
+  const [notesMarkdown, setNotesMarkdown] = useState('');
+  const [notesPolished, setNotesPolished] = useState<string | null>(null);
+  const [notesRollup, setNotesRollup] = useState<any>(null);
+  const [notesLoading, setNotesLoading] = useState(false);
+  const [polishing, setPolishing] = useState(false);
+  const [notesCopied, setNotesCopied] = useState(false);
+  const [notesTab, setNotesTab] = useState<'notes' | 'audit'>('notes');
+
+  const notesBase = `/repos/${owner}/${repo}/releases/${releaseId}`;
+
+  const openNotesDialog = async () => {
+    setShowNotesDialog(true);
+    setNotesTab('notes');
+    setNotesPolished(null);
+    setNotesCopied(false);
+    setNotesLoading(true);
+    try {
+      const [notes, rollup] = await Promise.all([
+        apiFetch<{ markdown: string }>(`${notesBase}/release-notes`),
+        apiFetch<any>(`${notesBase}/rollup`),
+      ]);
+      setNotesMarkdown(notes.markdown || '');
+      setNotesRollup(rollup);
+    } catch {
+      setNotesMarkdown('Failed to load release notes.');
+      setNotesRollup(null);
+    } finally {
+      setNotesLoading(false);
+    }
+  };
+
+  const polishNotes = async () => {
+    setPolishing(true);
+    try {
+      const res = await apiFetch<{ polished: string | null }>(`${notesBase}/release-notes?polish=true`);
+      setNotesPolished(res.polished ?? null);
+    } catch { /* leave deterministic */ }
+    finally { setPolishing(false); }
+  };
+
+  const activeNotes = () => notesPolished ?? notesMarkdown;
+  const copyNotes = () => {
+    navigator.clipboard?.writeText(activeNotes()).then(() => {
+      setNotesCopied(true);
+      setTimeout(() => setNotesCopied(false), 1500);
+    }, () => {});
+  };
+  const downloadNotes = () => {
+    const blob = new Blob([activeNotes()], { type: 'text/markdown' });
+    const url = URL.createObjectURL(blob);
+    const a = window.document.createElement('a');
+    a.href = url;
+    a.download = `${release?.name || 'release'}-notes.md`.replace(/[^\w.-]+/g, '-');
+    a.click();
+    URL.revokeObjectURL(url);
+  };
   // Remove-issue action state
   const [removingIssue, setRemovingIssue] = useState<number | null>(null);
 
@@ -922,6 +984,10 @@ export default function ReleaseDetailPage() {
           </div>
 
           <div className="flex items-center space-x-2 flex-shrink-0">
+            <Button variant="outline" onClick={openNotesDialog}>
+                <FileText className="h-4 w-4 mr-2" />
+                Release notes
+            </Button>
             <Button variant="outline" onClick={openEditDialog}>
                 <Edit className="h-4 w-4 mr-2" />
                 Edit Release
@@ -1428,6 +1494,90 @@ export default function ReleaseDetailPage() {
               {attaching ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : null}
               Attach {selectedDocIds.size > 0 ? selectedDocIds.size : ''} document{selectedDocIds.size === 1 ? '' : 's'}
             </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Release notes + audit rollup */}
+      <Dialog open={showNotesDialog} onOpenChange={setShowNotesDialog}>
+        <DialogContent className="max-w-2xl max-h-[85vh] flex flex-col">
+          <DialogHeader>
+            <DialogTitle>Release notes — {release?.name}</DialogTitle>
+            <DialogDescription>
+              Deterministic changelog + a full audit manifest of everything in this release.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="flex items-center gap-1 border-b">
+            <button className={`px-3 py-1.5 text-sm border-b-2 -mb-px ${notesTab === 'notes' ? 'border-primary font-medium' : 'border-transparent text-muted-foreground'}`}
+                    onClick={() => setNotesTab('notes')}>Notes</button>
+            <button className={`px-3 py-1.5 text-sm border-b-2 -mb-px ${notesTab === 'audit' ? 'border-primary font-medium' : 'border-transparent text-muted-foreground'}`}
+                    onClick={() => setNotesTab('audit')}>Audit ({notesRollup?.summary?.issues ?? 0})</button>
+          </div>
+
+          {notesLoading ? (
+            <div className="py-10 text-center"><Loader2 className="h-6 w-6 animate-spin mx-auto text-muted-foreground" /></div>
+          ) : notesTab === 'notes' ? (
+            <>
+              <div className="flex items-center justify-end gap-2">
+                <Button variant="outline" size="sm" onClick={polishNotes} disabled={polishing}>
+                  {polishing ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5 mr-1.5" />}
+                  Polish with AI
+                </Button>
+                <Button variant="outline" size="sm" onClick={copyNotes}>
+                  {notesCopied ? <Check className="h-3.5 w-3.5 mr-1.5" /> : <Copy className="h-3.5 w-3.5 mr-1.5" />}
+                  {notesCopied ? 'Copied' : 'Copy'}
+                </Button>
+                <Button variant="outline" size="sm" onClick={downloadNotes}>
+                  <Download className="h-3.5 w-3.5 mr-1.5" /> .md
+                </Button>
+              </div>
+              {notesPolished && (
+                <p className="text-[11px] text-muted-foreground">
+                  Showing AI-polished prose. The deterministic version remains the audit source of truth.
+                </p>
+              )}
+              <pre className="overflow-auto text-xs whitespace-pre-wrap rounded-md border bg-muted/30 p-3" style={{ maxHeight: '55vh' }}>
+                {activeNotes()}
+              </pre>
+            </>
+          ) : (
+            <div className="overflow-y-auto space-y-2" style={{ maxHeight: '60vh' }}>
+              {(notesRollup?.issues || []).map((iss: any) => (
+                <div key={iss.number} className="rounded-md border p-2.5">
+                  <div className="flex items-center gap-2 text-sm">
+                    <Badge variant="secondary" className="text-[10px]">{iss.type}</Badge>
+                    <span className="font-medium">#{iss.number} {iss.title}</span>
+                    <span className="text-[11px] text-muted-foreground">· {iss.state}</span>
+                  </div>
+                  {(iss.prs?.length > 0 || iss.commits?.length > 0 || iss.docs?.length > 0) && (
+                    <div className="mt-1.5 pl-1 space-y-0.5 text-xs text-muted-foreground">
+                      {iss.prs.map((p: any) => (
+                        <div key={`pr-${p.number}`}>PR #{p.number} — {p.title} <span className="opacity-70">({p.state}{p.ci_status ? `, CI ${p.ci_status}` : ''})</span></div>
+                      ))}
+                      {iss.commits.map((c: any) => (
+                        <div key={`c-${c.sha}`}>commit {c.short_sha} — {c.message?.split('\n')[0]}</div>
+                      ))}
+                      {iss.docs.map((d: any) => (
+                        <div key={`d-${d.id}`}>spec — {d.title}</div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+              {(!notesRollup?.issues || notesRollup.issues.length === 0) && (
+                <p className="py-8 text-center text-sm text-muted-foreground">No issues in this release yet.</p>
+              )}
+              {notesRollup?.summary && (
+                <p className="text-[11px] text-muted-foreground pt-1">
+                  {notesRollup.summary.issues} issues · {notesRollup.summary.pull_requests} PRs · {notesRollup.summary.commits} commits
+                </p>
+              )}
+            </div>
+          )}
+
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowNotesDialog(false)}>Close</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
