@@ -27,6 +27,16 @@ class ReleaseCreate(ReleaseBase):
     spec_document_id: Optional[uuid.UUID] = None
 
 
+class ReleaseAttachDocuments(BaseModel):
+    """Attach several documents to a release. When ``create_issue`` (default), ONE issue is
+    created for the whole selection (its body bundles each doc, and it links to all of them);
+    otherwise the docs are just linked as references. ``issue_title`` optionally overrides the
+    auto-generated title."""
+    document_ids: List[uuid.UUID] = Field(..., min_items=1)
+    create_issue: bool = True
+    issue_title: Optional[str] = Field(None, max_length=255)
+
+
 class ReleaseUpdate(BaseModel):
     """Schema for release updates."""
     name: Optional[str] = Field(None, min_length=1, max_length=100)

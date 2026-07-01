@@ -47,6 +47,7 @@ import {
   FileText,
   Plus,
   X,
+  Check,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -537,6 +538,10 @@ export default function ReleaseDetailPage() {
   const [availableDocs, setAvailableDocs] = useState<any[]>([]);
   const [loadingDocs, setLoadingDocs] = useState(false);
   const [linkingDocId, setLinkingDocId] = useState<string | null>(null);
+  // Multi-select: pick several docs, attach them all, and create one issue for the bundle.
+  const [selectedDocIds, setSelectedDocIds] = useState<Set<string>>(new Set());
+  const [createIssueOnAttach, setCreateIssueOnAttach] = useState(true);
+  const [attaching, setAttaching] = useState(false);
   // Add issue dialog state
   const [showAddIssueDialog, setShowAddIssueDialog] = useState(false);
   const [issueSearch, setIssueSearch] = useState('');
@@ -580,6 +585,8 @@ export default function ReleaseDetailPage() {
     setShowLinkDocDialog(true);
     setLoadingDocs(true);
     setAvailableDocs([]);
+    setSelectedDocIds(new Set());
+    setCreateIssueOnAttach(true);
     try {
       const data = await apiFetch<any>(`/repos/${owner}/${repo}/documents`);
       setAvailableDocs(Array.isArray(data) ? data : data.documents || []);
@@ -591,18 +598,36 @@ export default function ReleaseDetailPage() {
     }
   };
 
-  const handleLinkDoc = async (docId: string) => {
-    setLinkingDocId(docId);
+  const toggleDocSelected = (docId: string) => {
+    setSelectedDocIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(docId)) next.delete(docId);
+      else next.add(docId);
+      return next;
+    });
+  };
+
+  // Attach all selected docs at once. When createIssueOnAttach, the backend also creates
+  // ONE issue representing the selection (linked to every doc); else they're linked as refs.
+  const handleAttachDocs = async () => {
+    if (selectedDocIds.size === 0 || attaching) return;
+    setAttaching(true);
     try {
-      await apiFetch(`/repos/${owner}/${repo}/releases/${releaseId}/documents/${docId}`, {
+      await apiFetch(`/repos/${owner}/${repo}/releases/${releaseId}/attach-documents`, {
         method: 'POST',
+        body: JSON.stringify({
+          document_ids: Array.from(selectedDocIds),
+          create_issue: createIssueOnAttach,
+        }),
       });
       setShowLinkDocDialog(false);
+      setSelectedDocIds(new Set());
       refetchDocs();
+      if (createIssueOnAttach) refetch();   // a new issue was created → refresh the issues list
     } catch (err) {
-      console.error('Failed to link document:', err);
+      console.error('Failed to attach documents:', err);
     } finally {
-      setLinkingDocId(null);
+      setAttaching(false);
     }
   };
 
@@ -1352,9 +1377,9 @@ export default function ReleaseDetailPage() {
       <Dialog open={showLinkDocDialog} onOpenChange={setShowLinkDocDialog}>
         <DialogContent className="max-w-lg max-h-[70vh] flex flex-col">
           <DialogHeader>
-            <DialogTitle>Link Document to Release</DialogTitle>
+            <DialogTitle>Attach Documents to Release</DialogTitle>
             <DialogDescription>
-              Select a document to link to {release.name}
+              Select one or more documents to attach to {release.name}
             </DialogDescription>
           </DialogHeader>
           <div className="overflow-y-auto space-y-1" style={{ maxHeight: '50vh' }}>
@@ -1364,39 +1389,44 @@ export default function ReleaseDetailPage() {
                 <p className="text-sm text-muted-foreground mt-2">Loading documents...</p>
               </div>
             )}
-            {!loadingDocs && availableDocs.map((doc: any) => (
-              <div
-                key={doc.id}
-                className="flex items-center justify-between p-2.5 rounded-lg hover:bg-muted/50 border"
-              >
-                <div className="flex items-center gap-2 min-w-0 flex-1">
+            {!loadingDocs && availableDocs.map((doc: any) => {
+              const selected = selectedDocIds.has(doc.id);
+              return (
+                <button
+                  type="button"
+                  key={doc.id}
+                  onClick={() => toggleDocSelected(doc.id)}
+                  className={`w-full flex items-center gap-2 p-2.5 rounded-lg border text-left transition-colors ${selected ? 'border-primary bg-primary/5' : 'hover:bg-muted/50'}`}
+                >
+                  <span className={`flex h-4 w-4 flex-shrink-0 items-center justify-center rounded border ${selected ? 'bg-primary border-primary text-primary-foreground' : 'border-muted-foreground/40'}`}>
+                    {selected && <Check className="h-3 w-3" />}
+                  </span>
                   <FileText className="h-4 w-4 text-muted-foreground flex-shrink-0" />
                   <span className="text-sm font-medium truncate">{doc.title || doc.name}</span>
-                </div>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="flex-shrink-0 ml-2"
-                  disabled={linkingDocId === doc.id}
-                  onClick={() => handleLinkDoc(doc.id)}
-                >
-                  {linkingDocId === doc.id ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                  ) : (
-                    'Link'
-                  )}
-                </Button>
-              </div>
-            ))}
+                </button>
+              );
+            })}
             {!loadingDocs && availableDocs.length === 0 && (
               <div className="py-8 text-center text-sm text-muted-foreground">
                 No documents found. Create a document first.
               </div>
             )}
           </div>
+          <label className="flex items-center gap-2 px-1 pt-2 text-sm text-muted-foreground">
+            <input
+              type="checkbox"
+              checked={createIssueOnAttach}
+              onChange={(e) => setCreateIssueOnAttach(e.target.checked)}
+            />
+            Create one issue for the selection
+          </label>
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowLinkDocDialog(false)}>
-              Done
+              Cancel
+            </Button>
+            <Button onClick={handleAttachDocs} disabled={selectedDocIds.size === 0 || attaching}>
+              {attaching ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : null}
+              Attach {selectedDocIds.size > 0 ? selectedDocIds.size : ''} document{selectedDocIds.size === 1 ? '' : 's'}
             </Button>
           </DialogFooter>
         </DialogContent>

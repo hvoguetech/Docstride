@@ -43,6 +43,17 @@ def _seed_body(db: Session, document: Document) -> str:
     return f"{header}\n\n---\n\n{body}"
 
 
+def _next_issue_number(db: Session, repository_id) -> int:
+    """The next per-repo issue number (max + 1), mirroring the issues create endpoint."""
+    row = (
+        db.query(Issue.number)
+        .filter(Issue.repository_id == repository_id)
+        .order_by(Issue.number.desc())
+        .first()
+    )
+    return (row[0] if row else 0) + 1
+
+
 def _existing_spec_issue(db: Session, release: Release, document: Document) -> Optional[Issue]:
     """The issue (if any) already created from this doc and attached to this release."""
     return (
@@ -74,17 +85,9 @@ def seed_release_from_spec(db: Session, release: Release, document: Document, *,
     if _existing_spec_issue(db, release, document) is not None:
         return None
 
-    max_number = (
-        db.query(Issue.number)
-        .filter(Issue.repository_id == release.repository_id)
-        .order_by(Issue.number.desc())
-        .first()
-    )
-    next_number = (max_number[0] if max_number else 0) + 1
-
     issue = Issue(
         repository_id=release.repository_id,
-        number=next_number,
+        number=_next_issue_number(db, release.repository_id),
         title=document.title,
         body=_seed_body(db, document),
         author_id=author_id,
@@ -97,4 +100,70 @@ def seed_release_from_spec(db: Session, release: Release, document: Document, *,
         issue_id=issue.id, document_id=document.id))
     logger.info("release %s seeded from spec %s: created issue #%s",
                 release.id, document.id, issue.number)
+    return issue
+
+
+def attach_documents_with_issue(db: Session, release: Release, documents: list, *,
+                                author_id, issue_title: Optional[str] = None) -> Optional[Issue]:
+    """Attach several documents to ``release`` as references AND create ONE issue that
+    represents the whole selection (its body bundles each doc's title + text, and it links
+    to every selected doc). Returns the created Issue, or None if ``documents`` is empty.
+
+    Unlike :func:`seed_release_from_spec` (one issue per doc, idempotent), this is the
+    multi-select "attach these N docs as one work item" action: each call creates one
+    issue for the batch. Doc→release links are still idempotent."""
+    documents = [d for d in documents if d is not None]
+    if not documents:
+        return None
+
+    for doc in documents:
+        linked = db.execute(
+            release_document_table.select().where(
+                release_document_table.c.release_id == release.id,
+                release_document_table.c.document_id == doc.id,
+            )
+        ).first()
+        if not linked:
+            db.execute(release_document_table.insert().values(
+                release_id=release.id, document_id=doc.id))
+
+    if issue_title and issue_title.strip():
+        title = issue_title.strip()
+    elif len(documents) == 1:
+        title = documents[0].title
+    else:
+        title = f"{documents[0].title} (+{len(documents) - 1} more)"
+
+    parts = [f"Release **{release.name}** — implement the following spec(s):", ""]
+    per_doc_limit = max(500, _BODY_LIMIT // len(documents))
+    for doc in documents:
+        parts.append(f"### {doc.title}")
+        text = ""
+        if doc.current_revision_id:
+            rev = db.get(DocumentRevision, doc.current_revision_id)
+            if rev and rev.content_text:
+                text = rev.content_text.strip()
+        if text:
+            clipped = text[:per_doc_limit]
+            if len(text) > per_doc_limit:
+                clipped += "\n\n… (truncated — see the linked spec)"
+            parts.append(clipped)
+        parts.append("")
+
+    issue = Issue(
+        repository_id=release.repository_id,
+        number=_next_issue_number(db, release.repository_id),
+        title=title,
+        body="\n\n".join(parts).strip(),
+        author_id=author_id,
+        release_id=release.id,
+        created_via="agent",
+    )
+    db.add(issue)
+    db.flush()
+    for doc in documents:
+        db.execute(issue_document_table.insert().values(
+            issue_id=issue.id, document_id=doc.id))
+    logger.info("release %s: attached %d doc(s) as issue #%s",
+                release.id, len(documents), issue.number)
     return issue

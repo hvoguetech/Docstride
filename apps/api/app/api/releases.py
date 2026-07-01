@@ -23,7 +23,8 @@ from ..schemas.release import (
     ReleaseUpdate,
     ReleaseShip,
     ReleaseResponse,
-    ReleaseListResponse
+    ReleaseListResponse,
+    ReleaseAttachDocuments,
 )
 
 router = APIRouter()
@@ -546,6 +547,61 @@ async def link_document_to_release(
         db.execute(release_document_table.insert().values(release_id=rel.id, document_id=doc.id))
         db.commit()
     return {"status": "linked", "release_id": str(rel.id), "document_id": str(doc.id)}
+
+
+@router.post("/{release_id}/attach-documents", status_code=status.HTTP_201_CREATED)
+async def attach_documents_to_release(
+    owner: str,
+    repo: str,
+    release_id: str,
+    data: ReleaseAttachDocuments,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Attach multiple documents to a release at once. By default (``create_issue``) this
+    also creates ONE issue representing the selection (bundling every doc, linked to all of
+    them); set ``create_issue=false`` to just link the docs as references."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    rel = db.query(Release).filter(
+        Release.id == release_id, Release.repository_id == repository.id).first()
+    if not rel:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Release not found")
+
+    wanted = list(dict.fromkeys(data.document_ids))  # de-dupe, preserve order
+    docs = (
+        db.query(Document)
+        .filter(Document.id.in_(wanted), Document.repository_id == repository.id)
+        .all()
+    )
+    if len(docs) != len(wanted):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="One or more documents not found in this repository")
+    # Preserve the caller's order (the .in_ query doesn't guarantee it).
+    by_id = {d.id: d for d in docs}
+    ordered = [by_id[i] for i in wanted]
+
+    issue = None
+    if data.create_issue:
+        issue = release_seed.attach_documents_with_issue(
+            db, rel, ordered, author_id=current_user.id, issue_title=data.issue_title)
+    else:
+        for doc in ordered:
+            existing = db.execute(
+                release_document_table.select().where(
+                    release_document_table.c.release_id == rel.id,
+                    release_document_table.c.document_id == doc.id,
+                )
+            ).first()
+            if not existing:
+                db.execute(release_document_table.insert().values(
+                    release_id=rel.id, document_id=doc.id))
+    db.commit()
+    return {
+        "release_id": str(rel.id),
+        "linked_document_ids": [str(i) for i in wanted],
+        "issue_number": issue.number if issue else None,
+        "issue_id": str(issue.id) if issue else None,
+    }
 
 
 @router.delete("/{release_id}/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT)

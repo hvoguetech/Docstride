@@ -84,6 +84,72 @@ def test_plain_create_still_works(client, repo, owner):
     assert resp.json()["name"] == "v1.0"
 
 
+def _create_release(client, owner, repo, name):
+    return client.post(_url(owner, repo), json={"name": name}).json()["id"]
+
+
+def test_attach_multiple_docs_creates_one_issue(client, db, repo, owner, make_spec_doc):
+    """Multi-select N docs → all linked + ONE issue for the whole selection."""
+    rel_id = _create_release(client, owner, repo, "bundle-rel")
+    d1, d2 = make_spec_doc(), make_spec_doc()
+    resp = client.post(
+        f"{_url(owner, repo)}/{rel_id}/attach-documents",
+        json={"document_ids": [str(d1.id), str(d2.id)]},
+    )
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["issue_number"] is not None
+
+    # Exactly one issue for the two docs, attached to the release.
+    issues = db.query(Issue).filter(Issue.release_id == uuid.UUID(rel_id)).all()
+    assert len(issues) == 1
+    # …linked to BOTH docs.
+    links = db.execute(
+        issue_document_table.select().where(
+            issue_document_table.c.issue_id == issues[0].id)
+    ).fetchall()
+    assert {r.document_id for r in links} == {d1.id, d2.id}
+    # …and both docs are release references.
+    rel_links = db.execute(
+        release_document_table.select().where(
+            release_document_table.c.release_id == uuid.UUID(rel_id))
+    ).fetchall()
+    assert {r.document_id for r in rel_links} == {d1.id, d2.id}
+
+
+def test_attach_docs_link_only_creates_no_issue(client, db, repo, owner, make_spec_doc):
+    rel_id = _create_release(client, owner, repo, "refs-only")
+    d1 = make_spec_doc()
+    resp = client.post(
+        f"{_url(owner, repo)}/{rel_id}/attach-documents",
+        json={"document_ids": [str(d1.id)], "create_issue": False},
+    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["issue_number"] is None
+    assert db.query(Issue).filter(Issue.release_id == uuid.UUID(rel_id)).count() == 0
+
+
+def test_attach_custom_issue_title(client, db, repo, owner, make_spec_doc):
+    rel_id = _create_release(client, owner, repo, "titled")
+    d1, d2 = make_spec_doc(), make_spec_doc()
+    client.post(
+        f"{_url(owner, repo)}/{rel_id}/attach-documents",
+        json={"document_ids": [str(d1.id), str(d2.id)], "issue_title": "Ship the bundle"},
+    )
+    issue = db.query(Issue).filter(Issue.release_id == uuid.UUID(rel_id)).first()
+    assert issue.title == "Ship the bundle"
+
+
+def test_attach_unknown_doc_404(client, repo, owner, make_spec_doc):
+    rel_id = _create_release(client, owner, repo, "bad-doc")
+    d1 = make_spec_doc()
+    resp = client.post(
+        f"{_url(owner, repo)}/{rel_id}/attach-documents",
+        json={"document_ids": [str(d1.id), str(uuid.uuid4())]},
+    )
+    assert resp.status_code == 404
+
+
 def test_seed_is_idempotent(db, repo, owner, make_spec_doc):
     """Re-seeding the same spec into the same release makes no second issue / dup link."""
     doc = make_spec_doc()
