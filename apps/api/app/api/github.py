@@ -490,17 +490,21 @@ async def github_webhook(request: Request, db: Session = Depends(get_db)):
     if event not in ("push", "pull_request"):
         return {"ok": True, "ignored": event}
 
+    # Repo-agnostic linking (docs/issue-linking-plan.md): resolve the WORKSPACE from the
+    # installation (not from a bound project), then resolve references from the text —
+    # qualified owner/project#N + bd:<id> link to any issue in the workspace; bare #N
+    # falls back to the uniquely-bound source repo. The source GitHub repo need not be a
+    # registered project.
     repo_obj = payload.get("repository") or {}
-    owner = (repo_obj.get("owner") or {}).get("login")
-    repo_name = repo_obj.get("name")
-    if not (owner and repo_name):
-        return {"ok": True, "ignored": "incomplete"}
+    source_owner = (repo_obj.get("owner") or {}).get("login")
+    source_repo = repo_obj.get("name")
 
-    repository = (db.query(Repository)
-                  .filter(Repository.github_owner == owner, Repository.github_repo == repo_name)
-                  .first())
-    if repository is None:
-        return {"ok": True, "matched": 0}
+    installation_id = (payload.get("installation") or {}).get("id")
+    install = (github_install.resolve_install_by_installation_id(db, installation_id)
+               if installation_id else None)
+    workspace_id = install.workspace_id if install else None
+    if workspace_id is None:
+        return {"ok": True, "matched": 0, "reason": "installation not bound to a workspace"}
 
     if event == "push":
         branch = (payload.get("ref") or "").split("/")[-1] or None
@@ -509,8 +513,11 @@ async def github_webhook(request: Request, db: Session = Depends(get_db)):
             sha = c.get("id") or c.get("sha")
             if not sha:
                 continue
-            linked += issue_ref_linker.autolink_commit(
-                db, repository,
+            issues = issue_ref_linker.resolve_from_text(
+                db, c.get("message"), workspace_id=workspace_id,
+                source_owner=source_owner, source_repo=source_repo)
+            linked += issue_ref_linker.link_commit_to_issues(
+                db, issues,
                 commit_sha=sha,
                 message=c.get("message"),
                 author=((c.get("author") or {}).get("username")
@@ -532,9 +539,10 @@ async def github_webhook(request: Request, db: Session = Depends(get_db)):
     new_state = "merged" if pr.get("merged") else pr.get("state", "open")
     merged_at = _parse_gh_ts(pr.get("merged_at"))
 
-    # 1) Refresh any PRs already linked to an issue (explicit or prior auto-link).
+    # 1) Refresh PRs already linked to an issue anywhere in this workspace.
     rows = (db.query(LinkedPullRequest)
-            .filter(LinkedPullRequest.repository_id == repository.id,
+            .join(Repository, LinkedPullRequest.repository_id == Repository.id)
+            .filter(Repository.workspace_id == workspace_id,
                     LinkedPullRequest.github_pr_number == pr_number)
             .all())
     for row in rows:
@@ -545,17 +553,18 @@ async def github_webhook(request: Request, db: Session = Depends(get_db)):
         if merged_at and row.merged_at is None:
             row.merged_at = merged_at
 
-    # 2) Auto-link the PR to any issue its title/body references (idempotent — skips the
-    #    issues already covered by step 1).
-    linked = issue_ref_linker.autolink_pull_request(
-        db, repository,
+    # 2) Auto-link the PR to any issue its title/body references (idempotent).
+    issues = issue_ref_linker.resolve_from_text(
+        db, pr.get("title"), pr.get("body"), workspace_id=workspace_id,
+        source_owner=source_owner, source_repo=source_repo)
+    linked = issue_ref_linker.link_pr_to_issues(
+        db, issues,
         github_pr_number=pr_number,
         github_pr_url=pr.get("html_url") or pr.get("url") or "",
         title=pr.get("title") or f"PR #{pr_number}",
         state=new_state,
         author=(pr.get("user") or {}).get("login"),
         branch=(pr.get("head") or {}).get("ref"),
-        body=pr.get("body"),
         merged_at=merged_at,
     )
     if rows or linked:

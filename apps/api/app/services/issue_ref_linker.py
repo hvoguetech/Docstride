@@ -144,9 +144,9 @@ def resolve_from_text(
                         source_owner=source_owner, source_repo=source_repo)
 
 
-def autolink_commit(
+def link_commit_to_issues(
     db: Session,
-    repository: Repository,
+    issues: list[Issue],
     *,
     commit_sha: str,
     message: Optional[str] = None,
@@ -156,13 +156,10 @@ def autolink_commit(
     committed_at=None,
     pr_number: Optional[int] = None,
 ) -> int:
-    """Link a commit to every existing issue its message references via ``#N``.
-
-    Idempotent per (issue, commit_sha): a second call refreshes mutable metadata and
-    does not duplicate the row or re-emit the event. Returns the number of NEW links
-    created (existing links refreshed don't count). Does NOT commit — the caller owns
-    the transaction boundary."""
-    issues = _issues_for_refs(db, repository.id, extract_issue_refs(message))
+    """Link a commit to a set of ALREADY-RESOLVED issues (repo-agnostic; the issues may
+    live in different repositories than the commit's source repo). Each link is keyed to
+    the ISSUE's repository. Idempotent per (issue, commit_sha). Returns new links; does
+    NOT commit."""
     created = 0
     for issue in issues:
         existing = (
@@ -178,31 +175,23 @@ def autolink_commit(
             existing.pr_number = pr_number
             existing.committed_at = committed_at
             continue
-        link = LinkedCommit(
-            issue_id=issue.id,
-            repository_id=repository.id,
-            commit_sha=commit_sha,
-            message=message,
-            author=author,
-            commit_url=commit_url,
-            branch=branch,
-            pr_number=pr_number,
-            committed_at=committed_at,
-        )
-        db.add(link)
+        db.add(LinkedCommit(
+            issue_id=issue.id, repository_id=issue.repository_id, commit_sha=commit_sha,
+            message=message, author=author, commit_url=commit_url, branch=branch,
+            pr_number=pr_number, committed_at=committed_at,
+        ))
         activity_log.record_event(
-            db, "commit_linked", issue=issue, repository_id=repository.id,
-            actor=author or "github", actor_id=None,
-            new_value=commit_sha,
+            db, "commit_linked", issue=issue, repository_id=issue.repository_id,
+            actor=author or "github", actor_id=None, new_value=commit_sha,
             comment=f"commit {commit_sha[:8]} linked (from push)",
         )
         created += 1
     return created
 
 
-def autolink_pull_request(
+def link_pr_to_issues(
     db: Session,
-    repository: Repository,
+    issues: list[Issue],
     *,
     github_pr_number: int,
     github_pr_url: str,
@@ -210,23 +199,17 @@ def autolink_pull_request(
     state: str = "open",
     author: Optional[str] = None,
     branch: Optional[str] = None,
-    body: Optional[str] = None,
     merged_at=None,
 ) -> int:
-    """Link a PR to every existing issue its title/body references via ``#N``.
-
-    Idempotent per (issue, github_pr_number): a second call refreshes mutable PR
-    metadata (state/title/branch/merge) without duplicating the row or re-emitting the
-    event. Returns the number of NEW links created. Does NOT commit."""
-    issues = _issues_for_refs(db, repository.id, extract_issue_refs(title, body))
+    """Link a PR to a set of ALREADY-RESOLVED issues (repo-agnostic). Each link is keyed to
+    the ISSUE's repository. Idempotent per (issue, github_pr_number). Returns new links;
+    does NOT commit."""
     created = 0
     for issue in issues:
         existing = (
             db.query(LinkedPullRequest)
-            .filter(
-                LinkedPullRequest.issue_id == issue.id,
-                LinkedPullRequest.github_pr_number == github_pr_number,
-            )
+            .filter(LinkedPullRequest.issue_id == issue.id,
+                    LinkedPullRequest.github_pr_number == github_pr_number)
             .first()
         )
         if existing is not None:
@@ -238,23 +221,17 @@ def autolink_pull_request(
             if merged_at is not None and existing.merged_at is None:
                 existing.merged_at = merged_at
             continue
-        link = LinkedPullRequest(
-            issue_id=issue.id,
-            repository_id=repository.id,
-            github_pr_number=github_pr_number,
-            github_pr_url=github_pr_url,
-            title=title,
-            state=state,
-            author=author,
-            branch=branch,
-            merged_at=merged_at,
-        )
-        db.add(link)
+        db.add(LinkedPullRequest(
+            issue_id=issue.id, repository_id=issue.repository_id,
+            github_pr_number=github_pr_number, github_pr_url=github_pr_url, title=title,
+            state=state, author=author, branch=branch, merged_at=merged_at,
+        ))
         activity_log.record_event(
-            db, "pr_linked", issue=issue, repository_id=repository.id,
-            actor=author or "github", actor_id=None,
-            new_value=github_pr_url,
+            db, "pr_linked", issue=issue, repository_id=issue.repository_id,
+            actor=author or "github", actor_id=None, new_value=github_pr_url,
             comment=f"PR #{github_pr_number} ({state}) linked (from webhook)",
         )
         created += 1
     return created
+
+
