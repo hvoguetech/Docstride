@@ -1,0 +1,42 @@
+"""Schemas for the Tech Stack Profile (docs/architecture-artifact-plan.md §6.2).
+
+A *fragment* is {providers: {prov: {services: [...]}}, capabilities: {cap: ["prov:Svc"]}}.
+Workspace profiles carry a fragment; repo overrides carry {add, exclude} fragments.
+"""
+
+from __future__ import annotations
+
+from typing import Dict, List
+
+from pydantic import BaseModel, Field
+
+
+class ProviderServices(BaseModel):
+    services: List[str] = Field(default_factory=list)
+
+
+class TechStackFragment(BaseModel):
+    providers: Dict[str, ProviderServices] = Field(default_factory=dict)
+    capabilities: Dict[str, List[str]] = Field(default_factory=dict)
+
+    def to_data(self) -> dict:
+        return {
+            "providers": {p: {"services": v.services} for p, v in self.providers.items()},
+            "capabilities": {c: list(vals) for c, vals in self.capabilities.items()},
+        }
+
+
+class RepoOverride(BaseModel):
+    add: TechStackFragment = Field(default_factory=TechStackFragment)
+    exclude: TechStackFragment = Field(default_factory=TechStackFragment)
+
+    def to_data(self) -> dict:
+        return {"add": self.add.to_data(), "exclude": self.exclude.to_data()}
+
+
+class ResolvedPalette(BaseModel):
+    """The effective palette for a repo (or a workspace's own fragment)."""
+    providers: Dict[str, ProviderServices] = Field(default_factory=dict)
+    capabilities: Dict[str, List[str]] = Field(default_factory=dict)
+    palette: List[str] = Field(default_factory=list)   # flattened "prov:Svc" ids
+    suggested_capabilities: List[str] = Field(default_factory=list)
