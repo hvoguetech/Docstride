@@ -15,6 +15,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import RedirectResponse
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from ..core.config import settings
@@ -26,6 +27,7 @@ from ..models.user import User
 from ..models.workspace import Workspace
 from ..models.repository import Repository
 from ..models.linked_pr import LinkedPullRequest
+from ..models.repository_github_link import RepositoryGitHubLink
 from ..models.github_integration import (
     WorkspaceGitHubConfig, WorkspaceGitHubInstall, WorkspaceGitHubOAuth,
 )
@@ -318,6 +320,68 @@ async def github_repo_branches(owner: str, repo: str, db: Session = Depends(get_
     return [GitHubBranch(name=b.get("name"), sha=(b.get("commit") or {}).get("sha"),
                          protected=bool(b.get("protected")))
             for b in github_api.list_branches(token, repository.github_owner, repository.github_repo)]
+
+
+# ── additional GitHub repo links (Phase 3: a project may relate to many repos) ──
+
+def _repo_owner_or_403(owner: str, repo: str, db: Session, current_user: User) -> Repository:
+    repository = _repo_or_404(owner, repo, db, current_user)
+    if repository.owner_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Repository owner only")
+    return repository
+
+
+class RepoLinkIn(BaseModel):
+    github_owner: str
+    github_repo: str
+
+
+def _link_out(row: RepositoryGitHubLink) -> dict:
+    return {"id": str(row.id), "github_owner": row.github_owner, "github_repo": row.github_repo}
+
+
+@github_repo_router.get("/links")
+async def list_repo_github_links(owner: str, repo: str, db: Session = Depends(get_db),
+                                 current_user: User = Depends(get_current_user)):
+    """Additional GitHub repos this project relates to (beyond the legacy 1:1 binding)."""
+    repository = _repo_or_404(owner, repo, db, current_user)
+    rows = (db.query(RepositoryGitHubLink)
+            .filter(RepositoryGitHubLink.repository_id == repository.id).all())
+    return [_link_out(r) for r in rows]
+
+
+@github_repo_router.post("/links", status_code=status.HTTP_201_CREATED)
+async def add_repo_github_link(owner: str, repo: str, data: RepoLinkIn,
+                               db: Session = Depends(get_db),
+                               current_user: User = Depends(get_current_user)):
+    """Associate another GitHub repo with this project (owner only). Idempotent."""
+    repository = _repo_owner_or_403(owner, repo, db, current_user)
+    go, gr = data.github_owner.strip(), data.github_repo.strip()
+    if not (go and gr):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="github_owner and github_repo are required")
+    row = (db.query(RepositoryGitHubLink)
+           .filter_by(repository_id=repository.id, github_owner=go, github_repo=gr).first())
+    if row is None:
+        row = RepositoryGitHubLink(repository_id=repository.id, github_owner=go, github_repo=gr)
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+    return _link_out(row)
+
+
+@github_repo_router.delete("/links/{link_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def remove_repo_github_link(owner: str, repo: str, link_id: str,
+                                  db: Session = Depends(get_db),
+                                  current_user: User = Depends(get_current_user)):
+    """Remove an additional GitHub repo association (owner only)."""
+    repository = _repo_owner_or_403(owner, repo, db, current_user)
+    row = (db.query(RepositoryGitHubLink)
+           .filter_by(id=link_id, repository_id=repository.id).first())
+    if row is not None:
+        db.delete(row)
+        db.commit()
+    return
 
 
 @github_setup_router.get("/setup/callback", name="github_setup_callback")

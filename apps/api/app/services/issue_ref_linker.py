@@ -22,6 +22,7 @@ from ..models.repository import Repository
 from ..models.user import User
 from ..models.linked_commit import LinkedCommit
 from ..models.linked_pr import LinkedPullRequest
+from ..models.repository_github_link import RepositoryGitHubLink
 from . import activity_log
 from .issue_ref_parser import Ref, QUALIFIED, BEAD, BARE, parse_references
 
@@ -57,17 +58,28 @@ def _issues_for_refs(db: Session, repository_id, numbers: Iterable[int]) -> list
 
 
 def _projects_bound_to_source(db: Session, workspace_id, source_owner, source_repo) -> list[Repository]:
-    """Platform projects IN this workspace bound to the source GitHub repo (owner/name).
-    Bare ``#N`` only resolves when this is exactly one (otherwise it's ambiguous)."""
+    """Platform projects IN this workspace bound to the source GitHub repo (owner/name),
+    via EITHER the legacy 1:1 column OR a repository_github_links row (a project may relate
+    to many repos — Phase 3). Bare ``#N`` only resolves when this is exactly one project."""
     if not (workspace_id and source_owner and source_repo):
         return []
-    return (
+    by_column = (
         db.query(Repository)
         .filter(Repository.workspace_id == workspace_id,
                 Repository.github_owner == source_owner,
                 Repository.github_repo == source_repo)
         .all()
     )
+    by_link = (
+        db.query(Repository)
+        .join(RepositoryGitHubLink, RepositoryGitHubLink.repository_id == Repository.id)
+        .filter(Repository.workspace_id == workspace_id,
+                RepositoryGitHubLink.github_owner == source_owner,
+                RepositoryGitHubLink.github_repo == source_repo)
+        .all()
+    )
+    # De-dup (a project could match both the column and a link row).
+    return list({r.id: r for r in (by_column + by_link)}.values())
 
 
 def resolve_refs(

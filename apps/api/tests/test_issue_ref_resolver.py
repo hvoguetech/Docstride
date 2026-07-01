@@ -134,3 +134,18 @@ def test_resolve_from_text_and_dedup(db, repo, owner):
 
 def test_no_workspace_returns_empty(db):
     assert linker.resolve_refs(db, [Ref(kind=BARE, number=1)], workspace_id=None) == []
+
+
+def test_bare_resolves_via_repository_github_link(db, repo, owner):
+    """Phase 3: a project bound to a source repo via a link row (not the 1:1 column)
+    still resolves bare #N."""
+    from app.models.repository_github_link import RepositoryGitHubLink
+    ws = _ws(db, owner)
+    repo.workspace_id = ws.id  # no github_owner/github_repo column set
+    db.flush()
+    db.add(RepositoryGitHubLink(repository_id=repo.id, github_owner="extra-org", github_repo="extra-repo"))
+    db.flush()
+    iss = _issue(db, repo, owner, 9)
+    got = linker.resolve_refs(db, [Ref(kind=BARE, number=9)], workspace_id=ws.id,
+                              source_owner="extra-org", source_repo="extra-repo")
+    assert [i.id for i in got] == [iss.id]

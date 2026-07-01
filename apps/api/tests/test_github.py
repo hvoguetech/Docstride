@@ -463,6 +463,31 @@ def test_installation_webhook_bad_signature_rejected(client, db, workspace):
     assert resp.status_code == 401
 
 
+def test_repo_github_links_crud(client, db, repo, owner):
+    """Phase 3: add / list / remove additional GitHub repos for a project (owner only)."""
+    client.set_user(owner)
+    base = f"/api/v1/repos/{repo.owner.username}/{repo.name}/github/links"
+    # add
+    r = client.post(base, json={"github_owner": "acme", "github_repo": "infra"})
+    assert r.status_code == 201, r.text
+    link_id = r.json()["id"]
+    assert r.json()["github_owner"] == "acme" and r.json()["github_repo"] == "infra"
+    # add is idempotent
+    assert client.post(base, json={"github_owner": "acme", "github_repo": "infra"}).json()["id"] == link_id
+    # list
+    rows = client.get(base).json()
+    assert any(x["id"] == link_id for x in rows)
+    # delete
+    assert client.delete(f"{base}/{link_id}").status_code == 204
+    assert client.get(base).json() == []
+
+
+def test_repo_github_links_owner_only(client, db, repo, owner, make_user):
+    base = f"/api/v1/repos/{repo.owner.username}/{repo.name}/github/links"
+    client.set_user(make_user())
+    assert client.post(base, json={"github_owner": "a", "github_repo": "b"}).status_code == 403
+
+
 def test_setup_callback_stateless_binds_without_state(client, db, workspace, monkeypatch):
     """Installed directly on GitHub (callback arrives with no state): resolve the owning
     workspace by which configured App authenticates for the installation, and bind."""

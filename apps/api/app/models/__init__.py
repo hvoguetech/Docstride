@@ -30,6 +30,7 @@ from .prompt_template import PromptTemplate, PROMPT_SCOPES
 from .document_category import DocumentCategory, BUILTIN_CATEGORIES
 from .workspace_llm import WorkspaceLLMConfig
 from .tech_stack import TechStackProfile
+from .repository_github_link import RepositoryGitHubLink
 from .github_integration import WorkspaceGitHubConfig, WorkspaceGitHubInstall, WorkspaceGitHubOAuth
 from .gate import TransitionGate
 from .agent_trace import AgentRun, AgentTraceEvent, RunBead, AgentEventAnnotation, RUN_STATUSES, EVENT_TYPES
@@ -134,6 +135,7 @@ __all__ = [
     "BUILTIN_CATEGORIES",
     "WorkspaceLLMConfig",
     "TechStackProfile",
+    "RepositoryGitHubLink",
     "WorkspaceGitHubConfig",
     "WorkspaceGitHubInstall",
     "WorkspaceGitHubOAuth",
