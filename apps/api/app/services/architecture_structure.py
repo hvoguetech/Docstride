@@ -53,6 +53,12 @@ DELIVERIES = frozenset({"at_most_once", "at_least_once", "exactly_once"})
 ADR_STATUSES = frozenset({"proposed", "accepted", "superseded"})
 QUESTION_STATUSES = frozenset({"open", "resolved"})
 
+# Fields whose value names a concrete provider service ("prov:Svc") — these are
+# palette-bound (docs §6.2): when a resolved Tech Stack Profile palette is supplied,
+# a value not in the palette is a WARNING (a gap the Architect should turn into an
+# open_question, per Phase 3), not a hard error.
+PALETTE_FIELDS = ("store", "engine", "backend", "provider")
+
 EMPTY_ARTIFACT: dict[str, list] = {e: [] for e in ENTITIES}
 
 # Issue severities.
@@ -127,7 +133,7 @@ def _as_list(artifact: dict, entity: str, out: list[Issue]) -> list:
     return items
 
 
-def validate(artifact: Any) -> ValidationResult:
+def validate(artifact: Any, palette: Optional[set[str]] = None) -> ValidationResult:
     """Validate an architecture artifact dict. Never raises.
 
     Checks (docs §4.2):
@@ -139,6 +145,10 @@ def validate(artifact: Any) -> ValidationResult:
       - every queue has both a producer and a consumer (required-field + ref);
       - duplicate component ids / ADR ids are errors;
       - known enum values for transport/delivery/adr.status/question.status.
+
+    If ``palette`` (a set of "prov:Svc" ids from a resolved Tech Stack Profile) is
+    supplied, palette-bound fields (PALETTE_FIELDS) whose value isn't in the palette
+    produce an ``off_palette`` WARNING (docs §6.2).
     """
     result = ValidationResult()
     out = result.issues
@@ -229,6 +239,17 @@ def validate(artifact: Any) -> ValidationResult:
             if isinstance(st, str) and st and st not in QUESTION_STATUSES:
                 out.append(Issue(WARNING, "unknown_enum", "open_questions",
                                  f"open question status '{st}' is not a known status.", ref=st))
+
+        # Palette binding: service-naming fields must resolve to the Tech Stack Profile.
+        if palette is not None:
+            for entity, items in parsed.items():
+                for item in items:
+                    for f in PALETTE_FIELDS:
+                        v = item.get(f)
+                        if isinstance(v, str) and v and v not in palette:
+                            out.append(Issue(WARNING, "off_palette", entity,
+                                             f"{entity} {f} '{v}' is not in the workspace "
+                                             f"Tech Stack Profile.", ref=v))
 
     except Exception:  # fail-open: never propagate
         logger.exception("architecture_structure.validate crashed; failing open")

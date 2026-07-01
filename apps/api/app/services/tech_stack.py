@@ -1,0 +1,214 @@
+"""Tech Stack Profile service — the palette the Architect picks from.
+
+Resolution altitude (docs §6.2): a repository's effective palette is the
+workspace default, plus the repo's additions, minus the repo's exclusions:
+
+    resolved = workspace_fragment  ∪  repo.add  −  repo.exclude
+
+A *fragment* is a plain dict:
+
+    {
+      "providers":    { "<prov>": {"services": ["S1", "S2"]} },
+      "capabilities": { "<cap>":  ["prov:Svc", ...] }
+    }
+
+The pure merge/subtract/resolve functions carry no DB and are exhaustively
+tested; the DB accessors are thin. `palette()` flattens a fragment into the set
+of service identifiers ("prov:Svc") that palette-bound architecture fields
+(architecture_structure) validate against.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Optional
+
+from ..models.repository import Repository
+from ..models.tech_stack import TechStackProfile
+
+logger = logging.getLogger(__name__)
+
+# Suggested capability vocabulary (docs open-question #6). NOT enforced — a
+# workspace may use any capability key — but offered by the wizard for consistency
+# and so the Architect can reason generically.
+SUGGESTED_CAPABILITIES: tuple[str, ...] = (
+    "queue", "cache", "relational_db", "document_db", "object_storage",
+    "compute", "search", "cdn", "secrets", "observability",
+)
+
+
+# ── Pure fragment algebra ────────────────────────────────────────────────────
+
+def empty_fragment() -> dict:
+    return {"providers": {}, "capabilities": {}}
+
+
+def _providers(frag: Optional[dict]) -> dict:
+    if not isinstance(frag, dict):
+        return {}
+    p = frag.get("providers")
+    return p if isinstance(p, dict) else {}
+
+
+def _capabilities(frag: Optional[dict]) -> dict:
+    if not isinstance(frag, dict):
+        return {}
+    c = frag.get("capabilities")
+    return c if isinstance(c, dict) else {}
+
+
+def _services_of(provider_entry) -> list[str]:
+    if not isinstance(provider_entry, dict):
+        return []
+    svcs = provider_entry.get("services")
+    return [s for s in svcs if isinstance(s, str) and s] if isinstance(svcs, list) else []
+
+
+def _dedup(seq) -> list[str]:
+    """Order-preserving de-dup."""
+    seen, out = set(), []
+    for x in seq:
+        if x not in seen:
+            seen.add(x)
+            out.append(x)
+    return out
+
+
+def merge_fragment(base: Optional[dict], add: Optional[dict]) -> dict:
+    """Union of two fragments: providers' services and capabilities' lists combine."""
+    out = empty_fragment()
+    bp, ap = _providers(base), _providers(add)
+    for prov in _dedup(list(bp) + list(ap)):
+        services = _dedup(_services_of(bp.get(prov)) + _services_of(ap.get(prov)))
+        out["providers"][prov] = {"services": services}
+    bc, ac = _capabilities(base), _capabilities(add)
+    for cap in _dedup(list(bc) + list(ac)):
+        vals = _dedup((bc.get(cap) or []) + (ac.get(cap) or []))
+        out["capabilities"][cap] = [v for v in vals if isinstance(v, str) and v]
+    return out
+
+
+def subtract_fragment(base: Optional[dict], exclude: Optional[dict]) -> dict:
+    """Remove exclude's services/capability-entries from base.
+
+    A provider with all services removed is dropped; a capability with an empty
+    list is dropped.
+    """
+    out = empty_fragment()
+    bp, ep = _providers(base), _providers(exclude)
+    for prov, entry in bp.items():
+        removed = set(_services_of(ep.get(prov)))
+        services = [s for s in _services_of(entry) if s not in removed]
+        # If the provider is listed in exclude with no services, drop it entirely.
+        prov_fully_excluded = prov in ep and not _services_of(ep.get(prov))
+        if services and not prov_fully_excluded:
+            out["providers"][prov] = {"services": services}
+    bc, ec = _capabilities(base), _capabilities(exclude)
+    for cap, vals in bc.items():
+        removed = set(ec.get(cap) or [])
+        cap_fully_excluded = cap in ec and not (ec.get(cap) or [])
+        kept = [v for v in (vals or []) if v not in removed]
+        if kept and not cap_fully_excluded:
+            out["capabilities"][cap] = kept
+    return out
+
+
+def _prune_dangling_capabilities(fragment: dict) -> dict:
+    """Capabilities are a VIEW over providers: drop any "prov:Svc" capability value
+    that no longer maps to a live provider service (e.g. after an exclude), so the
+    resolved palette is always self-consistent. Empties are dropped."""
+    live = {f"{prov}:{svc}" for prov, entry in _providers(fragment).items()
+            for svc in _services_of(entry)}
+    caps = {}
+    for cap, vals in _capabilities(fragment).items():
+        kept = [v for v in (vals or []) if v in live]
+        if kept:
+            caps[cap] = kept
+    fragment["capabilities"] = caps
+    return fragment
+
+
+def resolve_fragment(workspace_fragment: Optional[dict], repo_override: Optional[dict]) -> dict:
+    """workspace ∪ repo.add − repo.exclude. repo_override = {"add":.., "exclude":..}.
+
+    Capability entries referencing an excluded/absent provider service are pruned
+    so the resolved fragment is internally consistent.
+    """
+    base = merge_fragment(empty_fragment(), workspace_fragment)
+    ov = repo_override if isinstance(repo_override, dict) else {}
+    base = merge_fragment(base, ov.get("add"))
+    base = subtract_fragment(base, ov.get("exclude"))
+    return _prune_dangling_capabilities(base)
+
+
+def palette(fragment: Optional[dict]) -> set[str]:
+    """Flatten a resolved fragment to the set of "prov:Service" identifiers.
+
+    Includes both provider→services (as "prov:Service") and any capability values
+    (which are already "prov:Service" strings), so an off-palette check catches
+    fields naming a service that isn't declared anywhere.
+    """
+    ids: set[str] = set()
+    for prov, entry in _providers(fragment).items():
+        for svc in _services_of(entry):
+            ids.add(f"{prov}:{svc}")
+    for _cap, vals in _capabilities(fragment).items():
+        for v in (vals or []):
+            if isinstance(v, str) and v:
+                ids.add(v)
+    return ids
+
+
+def capability_options(fragment: Optional[dict], capability: str) -> list[str]:
+    """Palette entries offered for a capability (e.g. 'queue' → ['aws:SQS', 'gcp:Pub/Sub'])."""
+    vals = _capabilities(fragment).get(capability) or []
+    return [v for v in vals if isinstance(v, str) and v]
+
+
+# ── DB accessors (thin) ──────────────────────────────────────────────────────
+
+def get_workspace_profile(db, workspace_id) -> Optional[TechStackProfile]:
+    if workspace_id is None:
+        return None
+    return (db.query(TechStackProfile)
+            .filter(TechStackProfile.workspace_id == workspace_id).first())
+
+
+def get_repo_override(db, repository_id) -> Optional[TechStackProfile]:
+    if repository_id is None:
+        return None
+    return (db.query(TechStackProfile)
+            .filter(TechStackProfile.repository_id == repository_id).first())
+
+
+def upsert_workspace_profile(db, workspace_id, fragment: dict) -> TechStackProfile:
+    row = get_workspace_profile(db, workspace_id)
+    if row is None:
+        row = TechStackProfile(workspace_id=workspace_id, data=fragment or empty_fragment())
+        db.add(row)
+    else:
+        row.data = fragment or empty_fragment()
+    db.flush()
+    return row
+
+
+def upsert_repo_override(db, repository_id, override: dict) -> TechStackProfile:
+    row = get_repo_override(db, repository_id)
+    payload = override or {"add": empty_fragment(), "exclude": empty_fragment()}
+    if row is None:
+        row = TechStackProfile(repository_id=repository_id, data=payload)
+        db.add(row)
+    else:
+        row.data = payload
+    db.flush()
+    return row
+
+
+def resolve_for_repository(db, repository: Optional[Repository]) -> dict:
+    """The effective palette fragment for a repository (workspace default + its override)."""
+    if repository is None:
+        return empty_fragment()
+    ws_row = get_workspace_profile(db, getattr(repository, "workspace_id", None))
+    repo_row = get_repo_override(db, repository.id)
+    return resolve_fragment(ws_row.data if ws_row else None,
+                            repo_row.data if repo_row else None)
