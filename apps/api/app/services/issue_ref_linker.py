@@ -19,9 +19,11 @@ from sqlalchemy.orm import Session
 
 from ..models.issue import Issue
 from ..models.repository import Repository
+from ..models.user import User
 from ..models.linked_commit import LinkedCommit
 from ..models.linked_pr import LinkedPullRequest
 from . import activity_log
+from .issue_ref_parser import Ref, QUALIFIED, BEAD, BARE, parse_references
 
 # Matches "#123" issue references. We intentionally accept any #N token (not just
 # "fixes #N"): GitHub itself links every #N whose number resolves to an issue, and
@@ -52,6 +54,94 @@ def _issues_for_refs(db: Session, repository_id, numbers: Iterable[int]) -> list
         .filter(Issue.repository_id == repository_id, Issue.number.in_(nums))
         .all()
     )
+
+
+def _projects_bound_to_source(db: Session, workspace_id, source_owner, source_repo) -> list[Repository]:
+    """Platform projects IN this workspace bound to the source GitHub repo (owner/name).
+    Bare ``#N`` only resolves when this is exactly one (otherwise it's ambiguous)."""
+    if not (workspace_id and source_owner and source_repo):
+        return []
+    return (
+        db.query(Repository)
+        .filter(Repository.workspace_id == workspace_id,
+                Repository.github_owner == source_owner,
+                Repository.github_repo == source_repo)
+        .all()
+    )
+
+
+def resolve_refs(
+    db: Session,
+    refs: list[Ref],
+    *,
+    workspace_id,
+    source_owner: Optional[str] = None,
+    source_repo: Optional[str] = None,
+) -> list[Issue]:
+    """Resolve parsed references to platform issues, scoped to ``workspace_id`` (the
+    installation's workspace). Repo-agnostic (docs/issue-linking-plan.md §4):
+
+      - QUALIFIED ``owner/project#N`` → the project by owner-username + project-name,
+        then issue N — but ONLY if that project is in ``workspace_id`` (authorization).
+      - BEAD ``bd:<id>`` → the issue whose ``external_ref`` == id, within the workspace.
+      - BARE ``#N`` → resolved only when the SOURCE GitHub repo maps to exactly one
+        project in the workspace (else ambiguous → dropped).
+
+    Returns de-duplicated issues. Never raises on a miss — unresolvable refs are skipped.
+    The authorization boundary is the workspace: a ref can only resolve to an issue whose
+    project belongs to the installation's workspace, so a commit in one tenant's repo can
+    never link into another tenant's issues."""
+    if not workspace_id:
+        return []
+    found: dict = {}
+
+    def _remember(issue: Optional[Issue]) -> None:
+        if issue is not None:
+            found[issue.id] = issue
+
+    # Bare #N needs the source repo to map to exactly one project (compute once).
+    bound = _projects_bound_to_source(db, workspace_id, source_owner, source_repo)
+    bare_project = bound[0] if len(bound) == 1 else None
+
+    for ref in refs:
+        if ref.kind == QUALIFIED:
+            project = (
+                db.query(Repository)
+                .join(User, Repository.owner_id == User.id)
+                .filter(User.username == ref.owner, Repository.name == ref.project,
+                        Repository.workspace_id == workspace_id)  # auth: same workspace
+                .first()
+            )
+            if project is None:
+                continue
+            _remember(db.query(Issue).filter(Issue.repository_id == project.id,
+                                             Issue.number == ref.number).first())
+        elif ref.kind == BEAD:
+            _remember(
+                db.query(Issue)
+                .join(Repository, Issue.repository_id == Repository.id)
+                .filter(Issue.external_ref == ref.bead_id,
+                        Repository.workspace_id == workspace_id)  # auth: same workspace
+                .first()
+            )
+        elif ref.kind == BARE:
+            if bare_project is not None:
+                _remember(db.query(Issue).filter(Issue.repository_id == bare_project.id,
+                                                 Issue.number == ref.number).first())
+
+    return list(found.values())
+
+
+def resolve_from_text(
+    db: Session,
+    *texts: Optional[str],
+    workspace_id,
+    source_owner: Optional[str] = None,
+    source_repo: Optional[str] = None,
+) -> list[Issue]:
+    """Parse references out of the given texts and resolve them (convenience wrapper)."""
+    return resolve_refs(db, parse_references(*texts), workspace_id=workspace_id,
+                        source_owner=source_owner, source_repo=source_repo)
 
 
 def autolink_commit(
