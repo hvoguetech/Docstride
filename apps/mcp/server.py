@@ -376,6 +376,50 @@ def add_comment(issue_number: int, body: str, owner: str = "", repo: str = "") -
                     json={"body": body})
 
 
+@mcp.tool()
+def list_issues(state: str = "", labels: str = "", milestone: str = "", release: str = "",
+                search: str = "", limit: int = 50, owner: str = "", repo: str = "") -> Any:
+    """Query issues by filter — for discovery/dedup/cross-reference beyond the ready-queue.
+
+    state: open | closed | all. labels: comma-separated label names. milestone/release:
+    by name. search: free-text over title/body. Returns a page of issues (id, number,
+    title, state, priority, ...). Use get_issue for one, get_issue_context to start work."""
+    o, r = _repo(owner, repo)
+    params: dict = {"limit": limit}
+    if state:
+        params["state"] = state
+    if milestone:
+        params["milestone"] = milestone
+    if release:
+        params["release"] = release
+    if search:
+        params["search"] = search
+    # labels is a repeated query param; pass a list so httpx emits ?labels=a&labels=b
+    label_list = [x.strip() for x in labels.split(",") if x.strip()] if labels else None
+    if label_list:
+        params["labels"] = label_list
+    return _request("GET", f"/repos/{o}/{r}/issues", params=params)
+
+
+@mcp.tool()
+def get_issue(issue_number: int, owner: str = "", repo: str = "") -> Any:
+    """Fetch a single issue by number (lightweight — title/state/priority/labels/etc.).
+    For full working context (spec, ACs, tech stack) use get_issue_context instead."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}")
+
+
+@mcp.tool()
+def add_dependency(issue_number: int, depends_on: str, owner: str = "", repo: str = "") -> Any:
+    """Record that this issue is BLOCKED BY another — a 'blocks' edge so the ready-queue
+    orders work correctly (a blocked issue stays hidden until its blocker closes). Use when
+    decomposing a release into an ordered plan. ``depends_on`` is the blocker's issue number
+    (or external_ref). Cycles and self-edges are rejected (400)."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/tasks/{issue_number}/dependency",
+                    json={"depends_on": depends_on})
+
+
 # ── tools: run lifecycle (fleet participation + liveness) ──────────────────────
 
 @mcp.tool()

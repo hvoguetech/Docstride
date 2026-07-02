@@ -317,3 +317,33 @@ def test_close_run_posts_status(api):
     assert req.method == "POST"
     assert req.url.path == "/api/v1/runs/run-9/close"
     assert _body(req) == {"status": "failed", "outcome": "tests red"}
+
+
+# ── issue query + dependency edges (atlas #126/#127) ─────────────────────────
+
+def test_list_issues_builds_filter_query(api):
+    server.list_issues(state="open", labels="bug,ui", release="v1", search="login",
+                       limit=10, owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "GET"
+    assert req.url.path == "/api/v1/repos/alice/repo/issues"
+    assert req.url.params["state"] == "open"
+    assert req.url.params.get_list("labels") == ["bug", "ui"]
+    assert req.url.params["release"] == "v1"
+    assert req.url.params["search"] == "login"
+    assert req.url.params["limit"] == "10"
+
+
+def test_get_issue_path(api):
+    server.get_issue(issue_number=42, owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "GET"
+    assert req.url.path == "/api/v1/repos/alice/repo/issues/42"
+
+
+def test_add_dependency_posts_depends_on(api):
+    server.add_dependency(issue_number=7, depends_on="5", owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/repos/alice/repo/tasks/7/dependency"
+    assert _body(req) == {"depends_on": "5"}

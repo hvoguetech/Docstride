@@ -340,3 +340,23 @@ def test_queue_unknown_release_name_is_empty(client, db, repo, make_issue):
     make_issue()
     body = client.get(_queue_url(repo) + "?release=no-such-release").json()
     assert body["tasks"] == []
+
+
+# ── dependency by issue NUMBER (atlas #127: resolve_issue number fallback) ───
+
+def test_resolve_issue_by_number(db, repo, make_issue):
+    iss = make_issue()
+    db.flush()
+    got = issue_graph.resolve_issue(db, repo.id, str(iss.number))
+    assert got is not None and got.id == iss.id
+
+
+def test_dependency_by_issue_number(client, db, repo, make_issue):
+    a = make_issue()
+    b = make_issue()
+    db.flush()
+    # a is blocked by b, addressed by plain issue numbers (what agents use)
+    resp = client.post(_dep_url(repo, str(a.number)), json={"depends_on": str(b.number)})
+    assert resp.status_code == 200, resp.text
+    nums = _queue_numbers(client, repo)
+    assert b.number in nums and a.number not in nums  # a hidden until b closes

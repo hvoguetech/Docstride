@@ -32,8 +32,14 @@ def resolve_issue(db: Session, repository_id, ref: str) -> Optional[Issue]:
     issue = base.filter(Issue.external_ref == str(ref)).first()
     if issue is not None:
         return issue
+    # Issue number (agents work by number, e.g. "42"). Digits-only refs try number next.
+    s = str(ref).strip()
+    if s.isdigit():
+        by_num = base.filter(Issue.number == int(s)).first()
+        if by_num is not None:
+            return by_num
     try:
-        as_uuid = uuid.UUID(str(ref))
+        as_uuid = uuid.UUID(s)
     except (ValueError, AttributeError, TypeError):
         return None
     return base.filter(Issue.id == as_uuid).first()

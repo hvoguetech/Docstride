@@ -95,7 +95,7 @@ async def list_issues(
     search: Optional[str] = None,
     ready: bool = Query(False, description="Only ready-to-work issues (open, no open blocker), priority-ordered"),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user_or_api_key)
 ):
     """List issues in a repository.
 
@@ -518,7 +518,7 @@ async def get_issue(
     repo: str,
     number: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user_or_api_key)
 ):
     """Get an issue by number."""
     repository = get_repository_or_404(owner, repo, db, current_user)
