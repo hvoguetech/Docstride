@@ -5,6 +5,9 @@ sets). owner and agent are structural roles and are not assignable through this
 API. Only the workspace owner or an admin may mutate membership.
 """
 
+import re
+import secrets
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from typing import List, Optional
@@ -153,6 +156,137 @@ async def remove_member(
         remove_role(username, role, slug)
 
     return {"status": "removed"}
+
+
+# ── Agent users ─────────────────────────────────────────────────────────────
+# A dedicated agent identity (user_type='agent') scoped to a workspace. Created by
+# the owner/admin, it carries its own gpc_ API key (used as X-API-Key / bearer by
+# the telemetry hooks and MCP server) and holds the structural 'agent' role so its
+# runs are visible in the tenant-scoped Fleet view. Agent users have no password.
+
+
+class CreateAgentRequest(BaseModel):
+    name: str
+    model: Optional[str] = None
+
+
+class AgentCreatedResponse(BaseModel):
+    username: str
+    email: str
+    role: str
+    user_type: str
+    display_name: Optional[str] = None
+    model: Optional[str] = None
+    # Full secret — returned ONCE at creation/rotation. Only a masked hint after.
+    api_key: str
+    hint: str
+
+
+def _key_hint(key: Optional[str]) -> Optional[str]:
+    """Non-secret display hint for a key (never the full value)."""
+    if not key:
+        return None
+    return f"gpc_…{key[-4:]}" if len(key) >= 4 else "gpc_…"
+
+
+def _agent_username(name: str, db: Session) -> str:
+    """A unique, <=20-char username derived from the display name.
+
+    ``username`` is String(20); we slug the name to <=11 chars and append a short
+    random suffix, retrying on the (unlikely) collision to keep it unique.
+    """
+    base = re.sub(r"[^a-z0-9]+", "-", (name or "agent").lower()).strip("-")[:11] or "agent"
+    for _ in range(10):
+        candidate = f"{base}-{secrets.token_hex(4)}"[:20]
+        if not db.query(User).filter(User.username == candidate).first():
+            return candidate
+    raise HTTPException(500, "Could not allocate a unique agent username")
+
+
+@router.post("/agents", response_model=AgentCreatedResponse)
+async def create_agent(
+    slug: str,
+    data: CreateAgentRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Create a dedicated agent user in this workspace and mint its API key.
+
+    Owner/admin only. Returns the full API key ONCE — the UI must prompt the caller
+    to copy it, since only a masked hint is available afterwards.
+    """
+    ws = get_workspace_or_404(slug, db)
+    _require_member_admin(ws, current_user)
+
+    name = (data.name or "").strip()
+    if not name:
+        raise HTTPException(400, "Agent name is required")
+
+    username = _agent_username(name, db)
+    key = f"gpc_{secrets.token_urlsafe(32)}"
+    agent = User(
+        username=username,
+        email=f"{username}@agent.local",
+        password_hash=None,
+        user_type="agent",
+        agent_config={"display_name": name, **({"model": data.model} if data.model else {})},
+        api_key=key,
+    )
+    db.add(agent)
+    db.commit()
+
+    # Structural 'agent' role → full-access in this workspace, so its runs surface
+    # in the owner/admin's Fleet view (see fleet._accessible_repo_ids).
+    assign_role(username, "agent", slug)
+
+    return AgentCreatedResponse(
+        username=username,
+        email=agent.email,
+        role="agent",
+        user_type="agent",
+        display_name=name,
+        model=data.model,
+        api_key=key,
+        hint=_key_hint(key),
+    )
+
+
+@router.post("/agents/{username}/rotate-key", response_model=AgentCreatedResponse)
+async def rotate_agent_key(
+    slug: str,
+    username: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Rotate an agent user's API key (owner/admin only). Old key stops working.
+
+    Returns the new key ONCE. Only agent users that are members of this workspace
+    can be rotated here.
+    """
+    ws = get_workspace_or_404(slug, db)
+    _require_member_admin(ws, current_user)
+
+    agent = db.query(User).filter(User.username == username).first()
+    if not agent or agent.user_type != "agent":
+        raise HTTPException(404, f"Agent '{username}' not found")
+    if "agent" not in get_user_roles(username, slug):
+        raise HTTPException(404, f"Agent '{username}' is not a member of this workspace")
+
+    key = f"gpc_{secrets.token_urlsafe(32)}"
+    agent.api_key = key
+    db.commit()
+
+    cfg = agent.agent_config or {}
+    return AgentCreatedResponse(
+        username=username,
+        email=agent.email,
+        role="agent",
+        user_type="agent",
+        display_name=cfg.get("display_name"),
+        model=cfg.get("model"),
+        api_key=key,
+        hint=_key_hint(key),
+    )
 
 
 class MemberProjectResponse(BaseModel):

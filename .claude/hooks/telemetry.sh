@@ -47,7 +47,10 @@ fi
 ARGS=(-s -m "$TIMEOUT" -X POST "${URL%/}/event"
       -H "Content-Type: application/json"
       --data-binary "$INPUT" -o /dev/null)
-[ -n "$TOKEN" ] && ARGS+=(-H "Authorization: Bearer $TOKEN")
+# CLAUDE_TRACE_TOKEN is an agent API key (gpc_…) — sent as X-API-Key, the header the
+# API validates keys on. (The API also accepts it as a bearer token as of the auth
+# hardening, but X-API-Key is the canonical path and needs no server change.)
+[ -n "$TOKEN" ] && ARGS+=(-H "X-API-Key: $TOKEN")
 
 curl "${ARGS[@]}" 2>/dev/null || true
 exit 0

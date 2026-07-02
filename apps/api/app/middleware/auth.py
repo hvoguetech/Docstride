@@ -48,9 +48,22 @@ def get_current_user_or_api_key(
     x_api_key: Optional[str] = Header(None),
     db: Session = Depends(get_db)
 ) -> User:
-    """Authenticate via JWT token OR API key."""
+    """Authenticate via JWT token OR API key.
+
+    The API key may arrive either in the ``X-API-Key`` header or as a bearer token
+    (``Authorization: Bearer gpc_…``) — the telemetry hooks send it as a bearer, and
+    ``gpc_`` keys are never valid JWTs, so we can disambiguate on the prefix.
+    """
     if x_api_key:
         user = db.query(User).filter(User.api_key == x_api_key).first()
+        if user:
+            return user
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid API key",
+        )
+    if token and token.credentials.startswith("gpc_"):
+        user = db.query(User).filter(User.api_key == token.credentials).first()
         if user:
             return user
         raise HTTPException(

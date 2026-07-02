@@ -35,6 +35,10 @@ import {
   ArrowLeft,
   Bot,
   FolderOpen,
+  KeyRound,
+  Copy,
+  Check,
+  AlertCircle,
 } from 'lucide-react';
 
 interface Member {
@@ -131,6 +135,9 @@ export default function TeamPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyUser, setBusyUser] = useState<string | null>(null);
   const [manageUser, setManageUser] = useState<string | null>(null);
+  const [showCreateAgent, setShowCreateAgent] = useState(false);
+  // A freshly minted/rotated agent key to reveal once (never re-fetchable).
+  const [revealKey, setRevealKey] = useState<{ username: string; api_key: string } | null>(null);
   // Per-member granted project names (confined members only; full-access roles see all).
   const [memberProjects, setMemberProjects] = useState<Record<string, string[]>>({});
 
@@ -193,6 +200,23 @@ export default function TeamPage() {
       await refetch();
     } catch (e: any) {
       setActionError(e.message || 'Failed to update role');
+    } finally {
+      setBusyUser(null);
+    }
+  }
+
+  async function handleRotateKey(username: string) {
+    if (!confirm(`Rotate the API key for ${username}? Its current key stops working immediately.`)) return;
+    setBusyUser(username);
+    setActionError(null);
+    try {
+      const res = await apiFetch<{ username: string; api_key: string }>(
+        `/workspaces/${slug}/members/agents/${username}/rotate-key`,
+        { method: 'POST' },
+      );
+      setRevealKey({ username: res.username, api_key: res.api_key });
+    } catch (e: any) {
+      setActionError(e.message || 'Failed to rotate key');
     } finally {
       setBusyUser(null);
     }
@@ -297,7 +321,12 @@ export default function TeamPage() {
             <CardTitle className="flex items-center gap-2 text-base">
               <Users className="h-4 w-4" /> Members
             </CardTitle>
-            <Badge variant="secondary">{list.length}</Badge>
+            <div className="flex items-center gap-2">
+              <Button variant="outline" size="sm" className="h-8 text-xs" onClick={() => setShowCreateAgent(true)}>
+                <Bot className="h-3.5 w-3.5 mr-1" /> Create agent
+              </Button>
+              <Badge variant="secondary">{list.length}</Badge>
+            </div>
           </div>
         </CardHeader>
         <CardContent>
@@ -384,6 +413,19 @@ export default function TeamPage() {
                       </Button>
                     )}
 
+                    {isAgent && (
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                        disabled={busy}
+                        onClick={() => handleRotateKey(m.username)}
+                        title="Rotate this agent's API key"
+                      >
+                        <KeyRound className="h-4 w-4" />
+                      </Button>
+                    )}
+
                     <Button
                       variant="ghost"
                       size="icon"
@@ -411,7 +453,189 @@ export default function TeamPage() {
           if (u) refreshMemberProjects(u);
         }}
       />
+
+      <CreateAgentDialog
+        slug={slug}
+        open={showCreateAgent}
+        onClose={() => setShowCreateAgent(false)}
+        onCreated={() => refetch()}
+      />
+
+      <KeyRevealDialog
+        title={revealKey ? `New key — ${revealKey.username}` : ''}
+        value={revealKey?.api_key ?? null}
+        onClose={() => setRevealKey(null)}
+      />
     </div>
+  );
+}
+
+// One-time reveal of a secret key with copy-to-clipboard. The full key is only ever
+// available at creation/rotation — afterwards the API returns just a masked hint.
+function ApiKeyReveal({ value }: { value: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
+        <AlertCircle className="h-4 w-4 shrink-0" />
+        Copy this key now — you won&apos;t be able to see it again.
+      </div>
+      <div className="flex items-center gap-2">
+        <Input
+          readOnly
+          value={value}
+          className="font-mono text-xs"
+          onFocus={(e) => e.currentTarget.select()}
+        />
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            navigator.clipboard.writeText(value);
+            setCopied(true);
+          }}
+        >
+          {copied ? <><Check className="h-4 w-4 mr-1" /> Copied</> : <><Copy className="h-4 w-4 mr-1" /> Copy</>}
+        </Button>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        Use it as <code className="font-mono">CLAUDE_TRACE_TOKEN</code> (telemetry hooks) or{' '}
+        <code className="font-mono">GPM_API_KEY</code> (MCP server).
+      </p>
+    </div>
+  );
+}
+
+function KeyRevealDialog({
+  title,
+  value,
+  onClose,
+}: {
+  title: string;
+  value: string | null;
+  onClose: () => void;
+}) {
+  return (
+    <Dialog open={!!value} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>The previous key (if any) no longer works.</DialogDescription>
+        </DialogHeader>
+        {value && <ApiKeyReveal value={value} />}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function CreateAgentDialog({
+  slug,
+  open,
+  onClose,
+  onCreated,
+}: {
+  slug: string;
+  open: boolean;
+  onClose: () => void;
+  onCreated: () => void;
+}) {
+  const [name, setName] = useState('');
+  const [model, setModel] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [created, setCreated] = useState<{ username: string; api_key: string } | null>(null);
+
+  // Reset all state each time the dialog is (re)opened.
+  useEffect(() => {
+    if (open) {
+      setName('');
+      setModel('');
+      setError(null);
+      setCreated(null);
+      setBusy(false);
+    }
+  }, [open]);
+
+  async function submit() {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await apiFetch<{ username: string; email: string; api_key: string }>(
+        `/workspaces/${slug}/members/agents`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ name: trimmed, model: model.trim() || undefined }),
+        },
+      );
+      setCreated({ username: res.username, api_key: res.api_key });
+      onCreated();
+    } catch (e: any) {
+      setError(e.message || 'Failed to create agent');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Bot className="h-4 w-4" /> Create agent
+          </DialogTitle>
+          <DialogDescription>
+            Creates a dedicated agent identity in this workspace and mints its API key.
+            Its runs are attributed to the agent and appear in Fleet.
+          </DialogDescription>
+        </DialogHeader>
+
+        {created ? (
+          <div className="space-y-3">
+            <p className="text-sm">
+              Agent <span className="font-medium">{created.username}</span> created.
+            </p>
+            <ApiKeyReveal value={created.api_key} />
+            <div className="flex justify-end">
+              <Button size="sm" onClick={onClose}>Done</Button>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-muted-foreground">Name</label>
+              <Input
+                placeholder="e.g. Claude Telemetry"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && submit()}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-muted-foreground">
+                Model <span className="font-normal">(optional)</span>
+              </label>
+              <Input
+                placeholder="e.g. claude-opus-4-8"
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && submit()}
+              />
+            </div>
+            {error && <p className="text-sm text-red-600">{error}</p>}
+            <div className="flex justify-end gap-2">
+              <Button variant="ghost" size="sm" onClick={onClose} disabled={busy}>
+                Cancel
+              </Button>
+              <Button size="sm" onClick={submit} disabled={busy || !name.trim()}>
+                {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Create'}
+              </Button>
+            </div>
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }
 
