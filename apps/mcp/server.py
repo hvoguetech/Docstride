@@ -67,7 +67,7 @@ if _TRANSPORT in ("streamable-http", "sse"):
     except Exception:
         pass  # a non-localhost host alone already makes the SDK skip the check
 
-mcp = FastMCP("gpm-agent", **_fastmcp_kwargs)
+mcp = FastMCP("ros-agent", **_fastmcp_kwargs)
 
 
 # ── transport helpers ─────────────────────────────────────────────────────────
@@ -174,10 +174,19 @@ def _request(method: str, path: str, *, params: Optional[dict] = None, json: Opt
 
 
 @mcp.tool()
-def list_ready_work(owner: str = "", repo: str = "") -> Any:
-    """List work items (tasks) that are ready to be claimed — no unmet blockers."""
+def list_ready_work(owner: str = "", repo: str = "", release: str = "",
+                    priority: str = "", type: str = "") -> Any:
+    """List work items ready to be claimed — no unmet blockers, priority-ordered.
+
+    Optional filters so an orchestrator targets the right slice:
+      release  — scope to a release by NAME (drains that release, the planning unit)
+      priority — critical | high | normal | low
+      type     — task | bug | feature | epic | chore
+    """
     o, r = _repo(owner, repo)
-    return _request("GET", f"/repos/{o}/{r}/tasks/queue")
+    params = {k: v for k, v in
+              {"release": release, "priority": priority, "type": type}.items() if v}
+    return _request("GET", f"/repos/{o}/{r}/tasks/queue", params=params or None)
 
 
 @mcp.tool()
@@ -342,6 +351,62 @@ def link_commit(issue_number: int, commit_sha: str, message: str = "", author: s
                     json={"commit_sha": commit_sha, "message": message or None,
                           "author": author or None, "commit_url": commit_url or None,
                           "branch": branch or None, "pr_number": pr_number or None})
+
+
+@mcp.tool()
+def update_issue(issue_number: int, state: str = "", priority: str = "",
+                 title: str = "", body: str = "", owner: str = "", repo: str = "") -> Any:
+    """Update an issue's mutable fields (state/priority/title/body). Use for state
+    transitions during work — e.g. move to 'in_progress'. State changes are subject to
+    the repo's transition gates (a 409 with the gate reason is returned if blocked;
+    closing an issue with unmet acceptance criteria is refused — use close_work, which
+    enforces the AC gate). Only non-empty fields are sent."""
+    o, r = _repo(owner, repo)
+    payload = {"state": state or None, "priority": priority or None,
+               "title": title or None, "body": body or None}
+    return _request("PATCH", f"/repos/{o}/{r}/issues/{issue_number}", json=payload)
+
+
+@mcp.tool()
+def add_comment(issue_number: int, body: str, owner: str = "", repo: str = "") -> Any:
+    """Leave a comment / progress note on an issue (visible to human overseers on the
+    issue timeline). Use to record rationale, status, or a hand-off note."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/comments",
+                    json={"body": body})
+
+
+# ── tools: run lifecycle (fleet participation + liveness) ──────────────────────
+
+@mcp.tool()
+def open_run(session_id: str, agent_name: str = "", model: str = "", owner: str = "",
+             repo: str = "", issue_number: int = 0, git_branch: str = "",
+             git_commit: str = "") -> Any:
+    """Open an agent RUN for this session so the work shows up in the live fleet and is
+    covered by liveness/stale-reaping. Idempotent per session_id. Optionally correlate the
+    run to a task (owner/repo/issue_number). Call heartbeat_run periodically and close_run
+    when done. Returns the run (use its id for heartbeat/close)."""
+    o, r = _repo(owner, repo) if (owner or repo) else ("", "")
+    return _request("POST", "/runs/open", json={
+        "session_id": session_id, "agent_name": agent_name or None, "model": model or None,
+        "owner": o or None, "repo": r or None,
+        "issue_number": issue_number or None,
+        "git_branch": git_branch or None, "git_commit": git_commit or None,
+    })
+
+
+@mcp.tool()
+def heartbeat_run(run_id: str) -> Any:
+    """Liveness ping for a run — bumps last_seen so the reaper doesn't mark it stale.
+    Cheap and idempotent; call on a short interval during long-running work."""
+    return _request("POST", f"/runs/{run_id}/heartbeat")
+
+
+@mcp.tool()
+def close_run(run_id: str, status: str = "completed", outcome: str = "") -> Any:
+    """Close a run when work finishes. status is one of completed | failed | aborted."""
+    return _request("POST", f"/runs/{run_id}/close",
+                    json={"status": status or "completed", "outcome": outcome or None})
 
 
 _PRIORITY_ENUM = {0: "critical", 1: "high", 2: "normal", 3: "low", 4: "low"}

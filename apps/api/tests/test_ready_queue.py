@@ -314,3 +314,29 @@ def test_foreign_repo_issue_never_in_queue(client, db, repo, make_issue, make_us
     nums = _queue_numbers(client, repo)
     assert mine.number in nums
     assert foreign.number not in nums
+
+
+# ── queue filters (atlas #122): priority / type / release ────────────────────
+
+def test_queue_filters_by_priority(client, db, repo, make_issue):
+    crit = make_issue(); crit.priority = IssuePriority.CRITICAL
+    low = make_issue(); low.priority = IssuePriority.LOW
+    db.flush()
+    nums = [t["issue_number"] for t in client.get(_queue_url(repo) + "?priority=critical").json()["tasks"]]
+    assert crit.number in nums and low.number not in nums
+
+
+def test_queue_filters_by_type(client, db, repo, make_issue):
+    bug = make_issue(); bug.type = "bug"
+    task = make_issue()  # default type == "task"
+    db.flush()
+    body = client.get(_queue_url(repo) + "?type=bug").json()
+    nums = [t["issue_number"] for t in body["tasks"]]
+    assert bug.number in nums and task.number not in nums
+    assert next(t for t in body["tasks"] if t["issue_number"] == bug.number)["type"] == "bug"
+
+
+def test_queue_unknown_release_name_is_empty(client, db, repo, make_issue):
+    make_issue()
+    body = client.get(_queue_url(repo) + "?release=no-such-release").json()
+    assert body["tasks"] == []

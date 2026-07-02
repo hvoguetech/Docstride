@@ -256,3 +256,64 @@ def test_missing_owner_repo_raises(api, monkeypatch):
     with pytest.raises(ValueError, match="owner and repo are required"):
         server.list_ready_work()
     assert api.requests == []  # never reached the HTTP layer
+
+
+# ── new agent-surface tools (atlas #122/#123/#124) ───────────────────────────
+
+def test_list_ready_work_passes_filters(api):
+    server.list_ready_work(owner="alice", repo="repo", release="v1.0", priority="high", type="bug")
+    req = api.requests[0]
+    assert req.url.path == "/api/v1/repos/alice/repo/tasks/queue"
+    assert req.url.params["release"] == "v1.0"
+    assert req.url.params["priority"] == "high"
+    assert req.url.params["type"] == "bug"
+
+
+def test_list_ready_work_omits_empty_filters(api):
+    server.list_ready_work(owner="alice", repo="repo")
+    req = api.requests[0]
+    assert "release" not in req.url.params and "priority" not in req.url.params
+
+
+def test_update_issue_patches_nonempty_fields(api):
+    server.update_issue(issue_number=7, state="in_progress", priority="high",
+                        owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "PATCH"
+    assert req.url.path == "/api/v1/repos/alice/repo/issues/7"
+    body = _body(req)
+    assert body == {"state": "in_progress", "priority": "high"}  # empty title/body dropped
+
+
+def test_add_comment_posts_body(api):
+    server.add_comment(issue_number=7, body="progress note", owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/repos/alice/repo/issues/7/comments"
+    assert _body(req) == {"body": "progress note"}
+
+
+def test_open_run_posts_session(api):
+    server.open_run(session_id="sess-1", agent_name="claude", owner="alice", repo="repo",
+                    issue_number=7)
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/runs/open"
+    body = _body(req)
+    assert body["session_id"] == "sess-1" and body["issue_number"] == 7
+    assert body["owner"] == "alice" and body["repo"] == "repo"
+
+
+def test_heartbeat_run_path(api):
+    server.heartbeat_run(run_id="run-9")
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/runs/run-9/heartbeat"
+
+
+def test_close_run_posts_status(api):
+    server.close_run(run_id="run-9", status="failed", outcome="tests red")
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/runs/run-9/close"
+    assert _body(req) == {"status": "failed", "outcome": "tests red"}
