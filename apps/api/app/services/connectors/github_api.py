@@ -148,6 +148,30 @@ def list_branches(token: str, owner: str, repo: str, *, limit: int = 100) -> lis
         return []
 
 
+def get_file_content(token: str, owner: str, repo: str, path: str, *, max_bytes: int = 60000) -> Optional[str]:
+    """Fetch and decode a text file from a repo (installation token). Returns None if the
+    file is missing, too large, or binary. Used to read dependency manifests for stack
+    extraction."""
+    import base64
+    try:
+        resp = httpx.get(
+            f"{GITHUB_API_BASE}/repos/{owner}/{repo}/contents/{path}",
+            headers=_token_headers(token), timeout=20.0,
+        )
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        if data.get("encoding") != "base64" or not data.get("content"):
+            return None
+        if int(data.get("size") or 0) > max_bytes:
+            return None
+        raw = base64.b64decode(data["content"])
+        return raw.decode("utf-8", errors="replace")
+    except (httpx.HTTPError, ValueError, KeyError):
+        logger.exception("github get_file_content %s/%s:%s failed", owner, repo, path)
+        return None
+
+
 def verify_webhook_signature(secret: str, body: bytes, signature_header: Optional[str]) -> bool:
     """Verify GitHub's X-Hub-Signature-256 (HMAC-SHA256 of the raw body) in constant time."""
     if not secret or not signature_header or not signature_header.startswith("sha256="):

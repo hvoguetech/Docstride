@@ -59,6 +59,38 @@ def test_stacks_stored_and_catalog_exposed(client, support_ws, owner):
     assert g["stacks"]["frontend"] == ["ReactJS", "Next.js"]  # round-trips
 
 
+def test_extract_from_repo(client, support_ws, owner, monkeypatch):
+    """Extract-from-code: manifests fetched via the App → LLM → providers + stacks."""
+    client.set_user(owner)
+    from app.services import workspace_llm, github_install
+    from app.services.connectors import github_api
+    from app.services import llm as llm_mod
+    monkeypatch.setattr(workspace_llm, "resolve_for_workspace",
+                        lambda db, wid: workspace_llm.AnthropicCreds(api_key="k", model="m", source="workspace"))
+    monkeypatch.setattr(github_install, "workspace_token", lambda db, wid: ("ghs_tok", "app"))
+    monkeypatch.setattr(github_api, "get_file_content",
+                        lambda token, o, r, path, **k: '{"dependencies":{"next":"14"}}' if path == "package.json" else None)
+    canned = '{"providers": {"railway": {"services": ["Postgres"]}}, "stacks": {"frontend": ["Next.js"]}}'
+    monkeypatch.setattr(llm_mod, "call_llm", lambda system, user, model=None, api_key=None: canned)
+    r = client.post(f"{_ws_url(support_ws.slug)}/extract", json={"owner": "acme", "repo": "web"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["stacks"]["frontend"] == ["Next.js"]
+    assert "railway:Postgres" in body["capabilities"]["relational_db"]
+
+
+def test_extract_returns_empty_without_github(client, support_ws, owner, monkeypatch):
+    """No App connection → empty proposal (fail-open), not an error."""
+    client.set_user(owner)
+    from app.services import workspace_llm, github_install
+    monkeypatch.setattr(workspace_llm, "resolve_for_workspace",
+                        lambda db, wid: workspace_llm.AnthropicCreds(api_key="k", model="m", source="workspace"))
+    monkeypatch.setattr(github_install, "workspace_token", lambda db, wid: None)
+    r = client.post(f"{_ws_url(support_ws.slug)}/extract", json={"owner": "acme", "repo": "web"})
+    assert r.status_code == 200
+    assert r.json()["providers"] == {} and r.json()["stacks"] == {}
+
+
 def test_workspace_profile_owner_only(client, support_ws, make_user):
     stranger = make_user()
     client.set_user(stranger)

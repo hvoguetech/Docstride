@@ -332,6 +332,86 @@ def _coerce_fragment(parsed) -> dict:
     return _prune_dangling_capabilities(out)
 
 
+# Dependency manifests we read to infer the stack (one HTTP GET each; missing = skipped).
+_MANIFEST_FILES: tuple[str, ...] = (
+    "package.json", "pnpm-workspace.yaml", "next.config.js", "next.config.mjs",
+    "pom.xml", "build.gradle", "build.gradle.kts",
+    "requirements.txt", "pyproject.toml", "Pipfile",
+    "go.mod", "Gemfile", "composer.json", "pubspec.yaml", "Cargo.toml",
+)
+
+
+def extract_from_repo(db, workspace_id, owner: str, repo: str) -> dict:
+    """Infer a tech-stack fragment (providers + application stacks) from a repo's
+    dependency manifests, fetched via the connected GitHub App and mapped to the catalogs
+    by the LLM. Advisory + fail-open — returns an empty fragment when the App isn't
+    connected, no key is set, no manifests are found, or the output is unparseable. NEVER
+    saved here: the human reviews/edits the proposal, then PUTs it."""
+    import json
+    import re
+
+    from . import github_install, workspace_llm
+    from .connectors import github_api
+    from .llm import call_llm
+
+    creds = workspace_llm.resolve_for_workspace(db, workspace_id)
+    if not creds.enabled:
+        return empty_fragment()
+    pair = github_install.workspace_token(db, workspace_id)
+    if not pair:
+        return empty_fragment()
+    token = pair[0]
+
+    # Gather whatever manifests exist (bounded).
+    found: list[str] = []
+    for path in _MANIFEST_FILES:
+        content = github_api.get_file_content(token, owner, repo, path)
+        if content:
+            found.append(f"=== {path} ===\n{content[:6000]}")
+        if len(found) >= 8:
+            break
+    if not found:
+        return empty_fragment()
+
+    system = (
+        "You infer a team's tech stack from dependency manifests. Map ONLY what the "
+        "manifests actually imply onto the given catalogs; do not invent."
+    )
+    user = (
+        "Cloud provider catalog (provider → services):\n"
+        f"{json.dumps({k: list(v.keys()) for k, v in PROVIDER_CATALOG.items()})}\n\n"
+        f"Application stack catalog (category → frameworks):\n{json.dumps(STACK_CATALOG)}\n\n"
+        "Repository dependency manifests:\n\"\"\"\n" + "\n\n".join(found) + "\n\"\"\"\n\n"
+        "Return ONLY JSON: {\"providers\": {\"<prov>\": {\"services\": [\"<Service>\"]}}, "
+        "\"stacks\": {\"<category>\": [\"<framework>\"]}}. Prefer catalog names; include a "
+        "framework/service only if the manifests clearly indicate it."
+    )
+    raw = call_llm(system, user, model=creds.model, api_key=creds.api_key)
+    if not raw:
+        return empty_fragment()
+    s = raw.strip()
+    if s.startswith("```"):
+        s = re.sub(r"^```[a-zA-Z]*\n?", "", s)
+        s = re.sub(r"\n?```$", "", s).strip()
+    start, end = s.find("{"), s.rfind("}")
+    if start == -1 or end == -1 or end < start:
+        return empty_fragment()
+    try:
+        parsed = json.loads(s[start:end + 1])
+    except json.JSONDecodeError:
+        logger.warning("tech_stack.extract_from_repo: unparseable JSON")
+        return empty_fragment()
+    frag = _coerce_fragment(parsed)
+    # _coerce_fragment handles providers/capabilities; add stacks.
+    stacks = {}
+    if isinstance(parsed, dict) and isinstance(parsed.get("stacks"), dict):
+        for cat, names in parsed["stacks"].items():
+            if isinstance(cat, str) and isinstance(names, list):
+                stacks[cat] = [n for n in names if isinstance(n, str) and n]
+    frag["stacks"] = stacks
+    return frag
+
+
 def propose_fragment(db, workspace_id, description: str) -> dict:
     """Ask the LLM to infer a palette fragment from a free-text stack description.
 

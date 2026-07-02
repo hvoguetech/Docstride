@@ -22,7 +22,7 @@ import { Textarea } from '@/components/ui/textarea';
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
 } from '@/components/ui/dialog';
-import { Boxes, Plus, X, Sparkles, Save, Cloud, Loader2, Wand2 } from 'lucide-react';
+import { Boxes, Plus, X, Sparkles, Save, Cloud, Loader2, Wand2, FileSearch } from 'lucide-react';
 import { toast } from 'sonner';
 
 type Providers = Record<string, { services: string[] }>;
@@ -301,6 +301,22 @@ function SeedRow({ slug, onProposed }: { slug: string; onProposed: (f: Fragment)
   const [aiOpen, setAiOpen] = useState(false);
   const [desc, setDesc] = useState('');
   const [proposing, setProposing] = useState(false);
+  const [extractOpen, setExtractOpen] = useState(false);
+  const [ghOwner, setGhOwner] = useState('');
+  const [ghRepo, setGhRepo] = useState('');
+  const [extracting, setExtracting] = useState(false);
+
+  const applyProposal = (frag: Fragment, verb: string) => {
+    const provCount = Object.keys(frag.providers ?? {}).length;
+    const stackCount = Object.values(frag.stacks ?? {}).reduce((n, a) => n + a.length, 0);
+    if (provCount === 0 && stackCount === 0) {
+      toast.message('Nothing found', { description: 'No providers/stacks detected (or the App/API key isn\'t set).' });
+      return false;
+    }
+    onProposed(frag);
+    toast.success(`${verb} ${provCount} provider(s) + ${stackCount} stack(s) — review and save.`);
+    return true;
+  };
 
   const propose = async () => {
     setProposing(true);
@@ -309,19 +325,26 @@ function SeedRow({ slug, onProposed }: { slug: string; onProposed: (f: Fragment)
         method: 'POST',
         body: JSON.stringify({ description: desc }),
       });
-      const count = Object.keys(frag.providers ?? {}).length;
-      if (count === 0) {
-        toast.message('Nothing proposed', { description: 'The agent found no services (or no API key is set).' });
-      } else {
-        onProposed(frag);
-        toast.success(`Proposed ${count} provider(s) — review and save.`);
-        setAiOpen(false);
-        setDesc('');
-      }
+      if (applyProposal(frag, 'Proposed')) { setAiOpen(false); setDesc(''); }
     } catch (e: any) {
       toast.error(e?.message || 'Propose failed');
     } finally {
       setProposing(false);
+    }
+  };
+
+  const extract = async () => {
+    setExtracting(true);
+    try {
+      const frag = await apiFetch<Fragment>(`/workspaces/${slug}/tech-stack/extract`, {
+        method: 'POST',
+        body: JSON.stringify({ owner: ghOwner, repo: ghRepo }),
+      });
+      if (applyProposal(frag, 'Extracted')) { setExtractOpen(false); setGhOwner(''); setGhRepo(''); }
+    } catch (e: any) {
+      toast.error(e?.message || 'Extract failed');
+    } finally {
+      setExtracting(false);
     }
   };
 
@@ -330,6 +353,9 @@ function SeedRow({ slug, onProposed }: { slug: string; onProposed: (f: Fragment)
       <div className="flex flex-wrap gap-2">
         <span className="text-xs text-muted-foreground self-center mr-1">Populate:</span>
         <Badge variant="outline" className="py-1">Pick providers below</Badge>
+        <Button variant="outline" size="sm" onClick={() => setExtractOpen(true)}>
+          <FileSearch className="h-4 w-4 mr-1.5 text-blue-500" /> Extract from code
+        </Button>
         <Button variant="outline" size="sm" onClick={() => setAiOpen(true)}>
           <Sparkles className="h-4 w-4 mr-1.5 text-violet-500" /> Seed with AI
         </Button>
@@ -338,6 +364,31 @@ function SeedRow({ slug, onProposed }: { slug: string; onProposed: (f: Fragment)
           <Badge variant="secondary" className="ml-2 text-[10px]">soon</Badge>
         </Button>
       </div>
+
+      <Dialog open={extractOpen} onOpenChange={setExtractOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Extract from existing code</DialogTitle>
+            <DialogDescription>
+              Point at a GitHub repo the app is installed on. We read its dependency manifests
+              (package.json, pom.xml, requirements.txt, go.mod, …) and map them to your stack —
+              you review and edit before saving.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex items-center gap-2">
+            <Input value={ghOwner} onChange={(e) => setGhOwner(e.target.value)} placeholder="owner (org/user)" className="h-9" />
+            <span className="text-muted-foreground">/</span>
+            <Input value={ghRepo} onChange={(e) => setGhRepo(e.target.value)} placeholder="repo" className="h-9" />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setExtractOpen(false)} disabled={extracting}>Cancel</Button>
+            <Button onClick={extract} disabled={extracting || !ghOwner.trim() || !ghRepo.trim()}>
+              {extracting ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <FileSearch className="h-4 w-4 mr-2" />}
+              Extract
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={aiOpen} onOpenChange={setAiOpen}>
         <DialogContent>

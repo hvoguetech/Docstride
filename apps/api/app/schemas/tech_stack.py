@@ -41,6 +41,12 @@ class ProposeRequest(BaseModel):
     description: str = ""
 
 
+class ExtractRequest(BaseModel):
+    """Extract-from-code path: infer the stack from a GitHub repo's manifests."""
+    owner: str
+    repo: str
+
+
 class ResolvedPalette(BaseModel):
     """The effective palette for a repo (or a workspace's own fragment)."""
     providers: Dict[str, ProviderServices] = Field(default_factory=dict)

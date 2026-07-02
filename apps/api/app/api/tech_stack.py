@@ -20,7 +20,9 @@ from ..middleware.auth import get_current_user
 from ..models.repository import Repository
 from ..models.user import User
 from ..models.workspace import Workspace
-from ..schemas.tech_stack import ProposeRequest, RepoOverride, ResolvedPalette, TechStackFragment
+from ..schemas.tech_stack import (
+    ExtractRequest, ProposeRequest, RepoOverride, ResolvedPalette, TechStackFragment,
+)
 from ..services import tech_stack as ts
 
 workspace_router = APIRouter()
@@ -109,6 +111,21 @@ async def propose_workspace_profile(
     Advisory — NOT saved; the owner reviews/edits then PUTs it."""
     ws = _ws_owner_or_403(slug, db, current_user)
     return _fragment_response(ts.with_derived_capabilities(ts.propose_fragment(db, ws.id, body.description)))
+
+
+@workspace_router.post("/extract", response_model=ResolvedPalette)
+async def extract_workspace_profile(
+    slug: str,
+    body: ExtractRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Extract-from-code path: infer providers + application stacks from a GitHub repo's
+    dependency manifests (via the connected App), mapped to the catalogs. Advisory — NOT
+    saved; the owner reviews/edits then PUTs it."""
+    ws = _ws_owner_or_403(slug, db, current_user)
+    frag = ts.extract_from_repo(db, ws.id, body.owner.strip(), body.repo.strip())
+    return _fragment_response(ts.with_derived_capabilities(frag))
 
 
 # ── repo scope ─────────────────────────────────────────────────────────────────
