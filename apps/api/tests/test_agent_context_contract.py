@@ -80,3 +80,23 @@ def test_context_exposes_qualified_commit_reference(client, db, repo, make_issue
     expected = f"{repo.owner.username}/{repo.name}#{issue.number}"
     assert body["commit_reference"] == expected
     assert expected in body["agent_instructions"]["commit"]
+
+
+def test_context_exposes_tech_stack(client, db, repo, support_ws, make_issue):
+    """The agent context carries the workspace's resolved tech stack (palette + app stacks)
+    so the Architect builds within it."""
+    from app.services import tech_stack as ts
+    repo.workspace_id = support_ws.id
+    db.flush()
+    ts.upsert_workspace_profile(db, support_ws.id, ts.with_derived_capabilities({
+        "providers": {"railway": {"services": ["Postgres", "Redis"]}},
+        "stacks": {"backend": ["Node.js"], "frontend": ["Next.js"]},
+    }))
+    issue = make_issue()
+    db.flush()
+    body = client.get(_ctx_url(repo, issue)).json()
+    ts_ctx = body["tech_stack"]
+    assert "railway:Postgres" in ts_ctx["palette"]
+    assert ts_ctx["stacks"]["backend"] == ["Node.js"]
+    assert "relational_db" in ts_ctx["capabilities"]
+    assert "tech_stack" in body["agent_instructions"]

@@ -215,6 +215,18 @@ async def get_agent_context(
         pinned=[{"title": f"Task #{issue.number}: {issue.title}", "content": issue.body or issue.title or ""}],
     )
 
+    # The workspace's tech-stack palette (cloud providers/services + capabilities) and the
+    # application stacks by category — so the agent/Architect builds WITHIN the decided
+    # stack instead of introducing new infra/frameworks (docs/architecture-artifact-plan.md).
+    from ..services import tech_stack
+    _stack = tech_stack.resolve_for_repository(db, repository)
+    tech_stack_ctx = {
+        "providers": _stack.get("providers", {}),
+        "capabilities": _stack.get("capabilities", {}),
+        "stacks": _stack.get("stacks", {}),
+        "palette": sorted(tech_stack.palette(_stack)),
+    }
+
     return {
         "task": {
             "id": str(issue.id),
@@ -243,7 +255,9 @@ async def get_agent_context(
         "related_issues": related,
         "constraints": constraints,
         "context_window": context_window,
+        "tech_stack": tech_stack_ctx,
         "agent_instructions": {
+            "tech_stack": "Build WITHIN the workspace tech_stack above — use its providers/services (palette) and application stacks (frameworks by category). Don't introduce a provider, service, or framework that isn't listed; if the task genuinely needs one, flag it as a gap rather than silently adding it.",
             "planning": "Read the spec sections and their acceptance criteria above. Use `bd create --parent <bead_id> -p <priority>` to decompose into subtasks. Use `bd dep add <child> <parent>` for ordering. Run `bd ready` to find unblocked work.",
             "working": "Run `bd update <id> --claim` to claim a task. Write code, write tests that verify each acceptance criterion. Use `bd close <id> --reason='description'` when done.",
             "commit": f"Reference this issue in EVERY commit message (and PR title/body) so your work auto-links back to it. Use the qualified form `{owner}/{repo}#{issue.number}` (works from any repository), e.g. a trailer line `Refs: {owner}/{repo}#{issue.number}`. A bare `#{issue.number}` also links when you commit to this project's own repo.",
