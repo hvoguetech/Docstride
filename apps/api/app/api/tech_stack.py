@@ -61,9 +61,11 @@ def _fragment_response(fragment: dict) -> ResolvedPalette:
         providers={p: {"services": (e or {}).get("services", [])}
                    for p, e in (fragment.get("providers") or {}).items()},
         capabilities={c: list(v or []) for c, v in (fragment.get("capabilities") or {}).items()},
+        stacks={cat: list(v or []) for cat, v in (fragment.get("stacks") or {}).items()},
         palette=sorted(ts.palette(fragment)),
         suggested_capabilities=list(ts.SUGGESTED_CAPABILITIES),
         catalog=ts.PROVIDER_CATALOG,
+        stack_catalog=ts.STACK_CATALOG,
     )
 
 

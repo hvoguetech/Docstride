@@ -27,11 +27,14 @@ import { toast } from 'sonner';
 
 type Providers = Record<string, { services: string[] }>;
 type Catalog = Record<string, Record<string, string[]>>; // provider → service → capabilities
+type Stacks = Record<string, string[]>; // category → framework names
 interface Fragment {
   providers: Providers;
   capabilities?: Record<string, string[]>;
+  stacks?: Stacks;
   palette?: string[];
   catalog?: Catalog;
+  stack_catalog?: Record<string, string[]>;
 }
 
 // Derive the capability map from selected providers/services via the catalog — the
@@ -57,6 +60,8 @@ export default function TechStackPage() {
 
   const [providers, setProviders] = useState<Providers>({});
   const [catalog, setCatalog] = useState<Catalog>({});
+  const [stacks, setStacks] = useState<Stacks>({});
+  const [stackCatalog, setStackCatalog] = useState<Record<string, string[]>>({});
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -64,6 +69,8 @@ export default function TechStackPage() {
     if (data) {
       setProviders(data.providers ?? {});
       setCatalog(data.catalog ?? {});
+      setStacks(data.stacks ?? {});
+      setStackCatalog(data.stack_catalog ?? {});
     }
   }, [data]);
 
@@ -98,14 +105,30 @@ export default function TechStackPage() {
     setProviders({ ...providers, [p]: { services } });
     setDirty(true);
   };
+  const toggleStack = (cat: string, name: string) => {
+    const cur = stacks[cat] ?? [];
+    const next = cur.includes(name) ? cur.filter((n) => n !== name) : [...cur, name];
+    setStacks({ ...stacks, [cat]: next });
+    setDirty(true);
+  };
+  const addCustomStack = (cat: string, name: string) => {
+    const n = name.trim();
+    if (!n) return;
+    const cur = stacks[cat] ?? [];
+    if (cur.includes(n)) return;
+    setStacks({ ...stacks, [cat]: [...cur, n] });
+    setDirty(true);
+  };
 
   const save = async () => {
     setSaving(true);
     try {
-      // Send providers only — the server derives capabilities from the catalog.
+      // Send providers + stacks — the server derives capabilities from the catalog.
+      const cleanStacks: Stacks = {};
+      for (const [cat, names] of Object.entries(stacks)) if (names.length) cleanStacks[cat] = names;
       await apiFetch(`/workspaces/${slug}/tech-stack`, {
         method: 'PUT',
-        body: JSON.stringify({ providers }),
+        body: JSON.stringify({ providers, stacks: cleanStacks }),
       });
       toast.success('Tech stack saved');
       setDirty(false);
@@ -116,13 +139,20 @@ export default function TechStackPage() {
     }
   };
 
-  const mergeProviders = (frag: Fragment) => {
+  const mergeProposed = (frag: Fragment) => {
     const merged: Providers = { ...providers };
     for (const [p, e] of Object.entries(frag.providers ?? {})) {
       const existing = merged[p]?.services ?? [];
       merged[p] = { services: Array.from(new Set([...existing, ...(e.services ?? [])])) };
     }
     setProviders(merged);
+    if (frag.stacks) {
+      const mergedStacks: Stacks = { ...stacks };
+      for (const [cat, names] of Object.entries(frag.stacks)) {
+        mergedStacks[cat] = Array.from(new Set([...(mergedStacks[cat] ?? []), ...names]));
+      }
+      setStacks(mergedStacks);
+    }
     setDirty(true);
   };
 
@@ -145,7 +175,7 @@ export default function TechStackPage() {
         </Button>
       </div>
 
-      <SeedRow slug={slug} onProposed={mergeProviders} />
+      <SeedRow slug={slug} onProposed={mergeProposed} />
 
       {isLoading ? (
         <div className="flex items-center text-muted-foreground text-sm">
@@ -236,6 +266,28 @@ export default function TechStackPage() {
                   </div>
                 ))
               )}
+            </CardContent>
+          </Card>
+
+          {/* Application stack — frameworks by category (backend/frontend/mobile/middleware) */}
+          <Card className="lg:col-span-2">
+            <CardHeader>
+              <CardTitle className="text-base">Application stack</CardTitle>
+              <CardDescription>
+                The frameworks/languages your apps use, by category. Pick from popular options or add your own.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-4 sm:grid-cols-2">
+              {Object.keys(stackCatalog).map((cat) => (
+                <StackCategory
+                  key={cat}
+                  category={cat}
+                  options={stackCatalog[cat] || []}
+                  selected={stacks[cat] ?? []}
+                  onToggle={(name) => toggleStack(cat, name)}
+                  onAddCustom={(name) => addCustomStack(cat, name)}
+                />
+              ))}
             </CardContent>
           </Card>
         </div>
@@ -341,6 +393,57 @@ function AddProvider({ onAdd, existing, known }: { onAdd: (name: string) => void
             + {p}
           </button>
         ))}
+      </div>
+    </div>
+  );
+}
+
+function StackCategory({ category, options, selected, onToggle, onAddCustom }: {
+  category: string; options: string[]; selected: string[];
+  onToggle: (name: string) => void; onAddCustom: (name: string) => void;
+}) {
+  const [custom, setCustom] = useState('');
+  // Custom (user-added) entries not in the catalog options.
+  const extras = selected.filter((s) => !options.includes(s));
+  return (
+    <div className="rounded-md border p-3 space-y-2">
+      <div className="text-sm font-medium capitalize">{category}</div>
+      <div className="flex flex-wrap gap-1.5">
+        {options.map((name) => {
+          const on = selected.includes(name);
+          return (
+            <button
+              key={name}
+              onClick={() => onToggle(name)}
+              className={`text-xs rounded-full border px-2.5 py-1 transition-colors ${
+                on ? 'bg-primary text-primary-foreground border-primary' : 'text-muted-foreground hover:bg-muted'
+              }`}
+            >
+              {name}
+            </button>
+          );
+        })}
+        {extras.map((name) => (
+          <button
+            key={name}
+            onClick={() => onToggle(name)}
+            className="text-xs rounded-full border border-primary bg-primary text-primary-foreground px-2.5 py-1 gap-1 inline-flex items-center"
+          >
+            {name} <X className="h-3 w-3" />
+          </button>
+        ))}
+      </div>
+      <div className="flex gap-2">
+        <Input
+          value={custom}
+          onChange={(e) => setCustom(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter') { onAddCustom(custom); setCustom(''); } }}
+          placeholder="Add your own…"
+          className="h-8 text-sm"
+        />
+        <Button size="sm" variant="ghost" onClick={() => { onAddCustom(custom); setCustom(''); }}>
+          <Plus className="h-4 w-4" />
+        </Button>
       </div>
     </div>
   );

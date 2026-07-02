@@ -81,11 +81,30 @@ PROVIDER_CATALOG: dict[str, dict[str, list[str]]] = {
     },
 }
 
+# Popular APPLICATION stacks by category (distinct from cloud infra above). Offered in
+# the wizard; a workspace may add its own. Stored on the profile as
+# ``stacks: {category: [names]}`` and used by the Architect as framework/language context.
+STACK_CATALOG: dict[str, list[str]] = {
+    "backend": ["Java/Spring", "Node.js", "Python/FastAPI", "Python/Django", "Ruby on Rails",
+                "Go", ".NET", "PHP/Laravel", "Elixir/Phoenix", "Rust/Axum"],
+    "frontend": ["ReactJS", "Next.js", "Vue.js", "Nuxt", "Angular", "SvelteKit", "Remix", "Astro"],
+    "mobile": ["React Native", "Flutter", "Swift/iOS", "Kotlin/Android", "Expo"],
+    "middleware": ["Kafka", "RabbitMQ", "GraphQL", "gRPC", "REST", "Nginx", "Envoy", "Temporal"],
+}
+STACK_CATEGORIES: tuple[str, ...] = ("backend", "frontend", "mobile", "middleware")
+
 
 # ── Pure fragment algebra ────────────────────────────────────────────────────
 
 def empty_fragment() -> dict:
-    return {"providers": {}, "capabilities": {}}
+    return {"providers": {}, "capabilities": {}, "stacks": {}}
+
+
+def _stacks(frag: Optional[dict]) -> dict:
+    if not isinstance(frag, dict):
+        return {}
+    s = frag.get("stacks")
+    return s if isinstance(s, dict) else {}
 
 
 def _providers(frag: Optional[dict]) -> dict:
@@ -130,6 +149,10 @@ def merge_fragment(base: Optional[dict], add: Optional[dict]) -> dict:
     for cap in _dedup(list(bc) + list(ac)):
         vals = _dedup((bc.get(cap) or []) + (ac.get(cap) or []))
         out["capabilities"][cap] = [v for v in vals if isinstance(v, str) and v]
+    bs, as_ = _stacks(base), _stacks(add)
+    for cat in _dedup(list(bs) + list(as_)):
+        names = _dedup((bs.get(cat) or []) + (as_.get(cat) or []))
+        out["stacks"][cat] = [n for n in names if isinstance(n, str) and n]
     return out
 
 
@@ -155,6 +178,13 @@ def subtract_fragment(base: Optional[dict], exclude: Optional[dict]) -> dict:
         kept = [v for v in (vals or []) if v not in removed]
         if kept and not cap_fully_excluded:
             out["capabilities"][cap] = kept
+    bs, es = _stacks(base), _stacks(exclude)
+    for cat, names in bs.items():
+        removed = set(es.get(cat) or [])
+        cat_fully_excluded = cat in es and not (es.get(cat) or [])
+        kept = [n for n in (names or []) if n not in removed]
+        if kept and not cat_fully_excluded:
+            out["stacks"][cat] = kept
     return out
 
 
@@ -231,7 +261,10 @@ def with_derived_capabilities(fragment: Optional[dict]) -> dict:
     map. Used at save time so the stored profile's capabilities are always authoritative
     and consistent with the selected services (no manual mapping)."""
     providers = {p: {"services": _services_of(e)} for p, e in _providers(fragment).items()}
-    return {"providers": providers, "capabilities": derive_capabilities(fragment)}
+    stacks = {cat: [n for n in (names or []) if isinstance(n, str) and n]
+              for cat, names in _stacks(fragment).items()}
+    return {"providers": providers, "capabilities": derive_capabilities(fragment),
+            "stacks": stacks}
 
 
 # ── DB accessors (thin) ──────────────────────────────────────────────────────

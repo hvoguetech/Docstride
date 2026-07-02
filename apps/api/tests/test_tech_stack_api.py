@@ -42,6 +42,23 @@ def test_put_and_get_workspace_profile(client, support_ws, owner):
     assert "aws:SQS" in g.json()["capabilities"]["queue"]
 
 
+def test_stacks_stored_and_catalog_exposed(client, support_ws, owner):
+    """Application stacks (by category) are stored + the stack catalog is exposed."""
+    client.set_user(owner)
+    r = client.put(_ws_url(support_ws.slug), json={
+        "providers": {"railway": {"services": ["Postgres"]}},
+        "stacks": {"backend": ["Java/Spring"], "frontend": ["ReactJS", "Next.js"]},
+    })
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["stacks"]["backend"] == ["Java/Spring"]
+    assert body["stacks"]["frontend"] == ["ReactJS", "Next.js"]
+    assert "backend" in body["stack_catalog"] and "Java/Spring" in body["stack_catalog"]["backend"]
+    assert "railway:Postgres" in body["capabilities"]["relational_db"]  # caps still derive
+    g = client.get(_ws_url(support_ws.slug)).json()
+    assert g["stacks"]["frontend"] == ["ReactJS", "Next.js"]  # round-trips
+
+
 def test_workspace_profile_owner_only(client, support_ws, make_user):
     stranger = make_user()
     client.set_user(stranger)
