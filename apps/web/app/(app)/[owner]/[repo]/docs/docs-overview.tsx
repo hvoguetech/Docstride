@@ -15,7 +15,7 @@ import { apiFetch } from '@/lib/use-api';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Loader2, FileText, Lock, AlertTriangle, Clock, Rocket, Check, X } from 'lucide-react';
+import { Loader2, FileText, Lock, Unlock, AlertTriangle, Clock, Rocket, Check, X } from 'lucide-react';
 
 interface SpecRow {
   id: string; title: string; readiness: string; is_locked: boolean;
@@ -109,9 +109,24 @@ export function DocsOverview({ owner, repo }: { owner: string; repo: string }) {
     );
   };
 
-  // Selectable row for "New release from specs" mode.
+  // Selectable row for "New release from specs" mode. Only LOCKED (finalized) specs are
+  // eligible — an unlocked spec is still being edited, so it's shown greyed + clearly
+  // marked "Not locked" and can't be picked.
   const SelectRow = ({ s }: { s: SpecRow }) => {
     const cfg = rcfg(s.readiness);
+    if (!s.is_locked) {
+      return (
+        <div className="w-full flex items-center gap-2 px-3 py-2 opacity-55 cursor-not-allowed"
+             title="Not locked — lock (finalize) this spec before adding it to a release">
+          <span className="h-4 w-4 shrink-0" />
+          <FileText className="h-4 w-4 text-muted-foreground shrink-0" />
+          <span className="flex-1 text-sm truncate text-muted-foreground">{s.title}</span>
+          <Badge variant="outline" className="text-[10px] shrink-0 gap-1 text-muted-foreground border-muted-foreground/40">
+            <Unlock className="h-3 w-3" /> Not locked
+          </Badge>
+        </div>
+      );
+    }
     const on = selectedIds.has(s.id);
     return (
       <button type="button" onClick={() => toggle(s.id)}
@@ -119,7 +134,7 @@ export function DocsOverview({ owner, repo }: { owner: string; repo: string }) {
         <span className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${on ? 'bg-primary border-primary text-primary-foreground' : 'border-muted-foreground/40'}`}>
           {on && <Check className="h-3 w-3" />}
         </span>
-        <FileText className="h-4 w-4 text-blue-400 shrink-0" />
+        <Lock className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
         <span className="flex-1 text-sm truncate">{s.title}</span>
         <Badge variant="outline" className="text-[10px] shrink-0" style={{ borderColor: cfg.color, color: cfg.color }}>{cfg.label}</Badge>
       </button>
@@ -161,13 +176,16 @@ export function DocsOverview({ owner, repo }: { owner: string; repo: string }) {
         )}
       </div>
 
-      {/* Select mode: flat, selectable list of ALL specs */}
+      {/* Select mode: locked (finalized) specs are pickable; unlocked ones show greyed. */}
       {selectMode && (
         <div>
-          <h2 className="text-sm font-semibold mb-2">Select specs to include</h2>
+          <h2 className="text-sm font-semibold mb-1">Select specs to include</h2>
+          <p className="text-xs text-muted-foreground mb-2">
+            Only <span className="inline-flex items-center gap-0.5"><Lock className="h-3 w-3 text-emerald-500" />locked</span> (finalized) specs can be added — unlocked specs are shown greyed until you lock them.
+          </p>
           <Card>
             <CardContent className="p-0 divide-y max-h-[60vh] overflow-y-auto">
-              {rows.map((s) => <SelectRow key={s.id} s={s} />)}
+              {[...rows].sort((a, b) => Number(b.is_locked) - Number(a.is_locked)).map((s) => <SelectRow key={s.id} s={s} />)}
             </CardContent>
           </Card>
         </div>
