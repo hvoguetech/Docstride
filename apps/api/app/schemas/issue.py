@@ -112,6 +112,7 @@ class IssueResponse(IssueBase):
     id: uuid.UUID
     repository_id: uuid.UUID
     number: int
+    type: str = "task"  # work type: task | bug | feature | epic | chore | ticket
     state: IssueState
     author_id: uuid.UUID
     milestone_id: Optional[uuid.UUID] = None

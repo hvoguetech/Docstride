@@ -37,6 +37,7 @@ class CardIssueResponse(BaseModel):
     id: uuid.UUID
     number: int
     title: str
+    type: str = "task"  # work type: task | bug | feature | epic | chore | ticket
     state: str
     priority: str
 
