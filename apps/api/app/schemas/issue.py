@@ -34,7 +34,9 @@ class MilestoneBase(BaseModel):
     """Base schema for milestones."""
     title: str = Field(..., min_length=1, max_length=255)
     description: Optional[str] = None
+    start_date: Optional[datetime] = None
     due_date: Optional[datetime] = None
+    is_sprint: bool = False
 
 
 class MilestoneCreate(MilestoneBase):
@@ -48,7 +50,9 @@ class MilestoneUpdate(BaseModel):
     title: Optional[str] = Field(None, min_length=1, max_length=255)
     description: Optional[str] = None
     state: Optional[IssueState] = None
+    start_date: Optional[datetime] = None
     due_date: Optional[datetime] = None
+    is_sprint: Optional[bool] = None
     release_id: Optional[uuid.UUID] = None
 
 

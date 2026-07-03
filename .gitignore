@@ -67,3 +67,6 @@ Thumbs.db
 .dolt/
 .beads-credential-key
 .beads/proxieddb/
+
+# Local infra recovery snapshot — contains live production secrets, never commit
+docs/RAILWAY_ENVIRONMENT.md

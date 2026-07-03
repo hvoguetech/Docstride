@@ -313,9 +313,24 @@ class Milestone(Base):
         nullable=True,
         index=True
     )
+    # Start of the time box. Only meaningful when is_sprint is True; together with
+    # due_date it defines a sprint's fixed start→end window (velocity/burndown inputs).
+    start_date = Column(
+        DateTime(timezone=True),
+        nullable=True
+    )
     due_date = Column(
         DateTime(timezone=True),
         nullable=True
+    )
+    # When True this milestone is a time-boxed sprint/iteration rather than a plain
+    # delivery target. Lets sprints and milestones share one table until sprint-specific
+    # metrics (velocity, burndown) justify their own model.
+    is_sprint = Column(
+        Boolean,
+        default=False,
+        nullable=False,
+        server_default="false",
     )
     created_at = Column(
         DateTime(timezone=True),
