@@ -75,7 +75,7 @@ Most configuration is **workspace-scoped** and lives under **Workspace → Setti
 | Area | Where | What it's for |
 |---|---|---|
 | **Object storage (S3)** | Settings → Storage | An S3-compatible bucket (Tigris / MinIO / R2 / AWS). Required for **artifacts** and the **skills bundle** agents hydrate. Endpoint, bucket, access key, secret, region, TLS. |
-| **LLM (BYO key)** | Settings → LLM | Per-workspace Anthropic API key (falls back to the platform key). Powers spec extraction, quality scoring, structure checks, the refinery agent. |
+| **LLM (BYO key)** | Settings → LLM | Per-workspace Anthropic API key (falls back to the platform key). Powers spec extraction, quality scoring, structure checks, the spec agent. |
 | **GitHub** | Settings → GitHub | Connect repos (GitHub App or OAuth) so PRs/commits link back to issues. |
 | **Slack** | Settings → Slack | Notifications (webhook or "Add to Slack"). |
 | **Onyx / KB** | Settings → Storage/KB | Per-workspace knowledge-base indexing for retrieval. |

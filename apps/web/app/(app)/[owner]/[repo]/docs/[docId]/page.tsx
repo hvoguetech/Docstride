@@ -11,7 +11,7 @@ import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { Button } from '@/components/ui/button';
 import { DocumentEditor } from './document-editor';
 import { DocsSidebar } from '../docs-sidebar';
-import { RefineryAgentPane } from './refinery-agent-pane';
+import { SpecAgentPane } from './spec-agent-pane';
 import { Loader2, FileText, PanelLeftClose, PanelLeftOpen, Sparkles, Rocket } from 'lucide-react';
 
 interface ApiRevision {
@@ -345,7 +345,7 @@ export default function DocumentPage() {
           <Button
             variant={agentOpen ? 'secondary' : 'ghost'} size="sm" className="h-8 shrink-0"
             onClick={() => setAgentOpen((v) => !v)}
-            title={agentOpen ? 'Hide Refinery Agent' : 'Show Refinery Agent'}
+            title={agentOpen ? 'Hide Spec Agent' : 'Show Spec Agent'}
           >
             <Sparkles className="h-4 w-4 mr-1.5" /> Agent
           </Button>
@@ -386,13 +386,13 @@ export default function DocumentPage() {
         </div>
       </div>
 
-      {/* Right: Refinery Agent (collapsible) */}
+      {/* Right: Spec Agent (collapsible) */}
       {agentOpen && !loading && document && (
         <div onMouseDown={startDrag('agent')} className="hidden lg:block w-1 shrink-0 cursor-col-resize bg-border hover:bg-primary/40 transition-colors" title="Drag to resize" />
       )}
       {agentOpen && !loading && document && (
         <aside style={{ width: agentWidth }} className="hidden lg:flex flex-col shrink-0 border-l bg-background overflow-hidden">
-          <RefineryAgentPane
+          <SpecAgentPane
             owner={owner}
             repo={repo}
             docId={docId}

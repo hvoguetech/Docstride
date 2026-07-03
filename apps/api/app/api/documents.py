@@ -695,7 +695,7 @@ async def agent_chat(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Refinery Agent: one conversational turn over the spec. Returns {reply,
+    """Spec Agent: one conversational turn over the spec. Returns {reply,
     proposed_content, enabled}. Generates only — applying a proposal creates a revision via
     the normal save path (human applies)."""
     from ..services import spec_agent

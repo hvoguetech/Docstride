@@ -1,4 +1,4 @@
-"""Refinery Agent — conversational spec assistant (Spec Workspace Phase 3).
+"""Spec Agent — conversational spec assistant (Spec Workspace Phase 3).
 
 Reads the current spec + the conversation and replies. When the user asks to change the
 spec, the model returns the FULL revised spec inside a ```proposed-spec fenced block; we

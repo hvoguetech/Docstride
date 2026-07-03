@@ -29,12 +29,12 @@ function lineDiff(a0: string, b0: string): DLine[] {
 }
 
 /**
- * Refinery Agent (Spec Workspace Phase 3). Chats over the spec; when it proposes a change
+ * Spec Agent (Spec Workspace Phase 3). Chats over the spec; when it proposes a change
  * it returns the full revised spec, which we diff against the current content. The human
  * clicks Apply → a new revision is created (only when unlocked). Agent proposes, human
  * applies — accountability preserved.
  */
-export function RefineryAgentPane({
+export function SpecAgentPane({
   owner, repo, docId, currentContent, isLocked, onApplied,
 }: {
   owner: string; repo: string; docId: string;
@@ -77,7 +77,7 @@ export function RefineryAgentPane({
           content_json: { type: 'doc', format: 'markdown', source: proposal },
           content_html: proposal,
           content_text: proposal,
-          summary: 'Applied Refinery Agent suggestion',
+          summary: 'Applied Spec Agent suggestion',
         }),
       });
       toast.success('Applied as a new revision.');
@@ -94,7 +94,7 @@ export function RefineryAgentPane({
     <div className="flex flex-col h-full">
       <div className="flex items-center gap-2 px-3 py-2 border-b shrink-0">
         <Sparkles className="h-4 w-4 text-violet-500" />
-        <span className="text-sm font-medium">Refinery Agent</span>
+        <span className="text-sm font-medium">Spec Agent</span>
         <span className="text-[10px] text-muted-foreground ml-auto">proposes edits · you apply</span>
       </div>
 
