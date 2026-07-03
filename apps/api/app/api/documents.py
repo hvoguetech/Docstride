@@ -13,6 +13,7 @@ from ..core.access import ensure_repo_access
 from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..services import activity_log
 from ..services import mentions
+from ..services import attachments
 from ..models.user import User
 from ..models.repository import Repository
 from ..models.document import Document, DocumentRevision, DocumentLockLog, Folder, DocumentReview, DocumentComment, SpecSection, AcceptanceCriterion, ACStatus, ContextType, ContextStatus, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, DocumentVerification, next_ac_ref
@@ -1679,6 +1680,11 @@ async def add_document_comment(
     mentions.sync_mentions_safe(
         db, source_type="doc_comment", source_id=comment.id,
         text=comment.body, author_id=current_user.id, repository=repository,
+    )
+    # Link any uploaded attachments to this comment.
+    attachments.link_attachments_safe(
+        db, source_type="doc_comment", source_id=comment.id,
+        attachment_ids=data.attachment_ids, repository=repository,
     )
 
     return {

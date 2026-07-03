@@ -118,6 +118,7 @@ from .api.linked_commits import router as linked_commits_router
 from .api.document_links import router as document_links_router
 from .api.notifications import router as notifications_router
 from .api.inbox import router as inbox_router
+from .api.attachments import router as attachments_router
 from .api.gates import router as gates_router
 from .api.agent import router as agent_router
 from .api.members import router as members_router
@@ -151,6 +152,7 @@ app.include_router(repositories_router, prefix=f"{settings.API_V1_STR}/repos", t
 app.include_router(workspaces_router, prefix=f"{settings.API_V1_STR}/workspaces", tags=["workspaces"])
 app.include_router(notifications_router, prefix=f"{settings.API_V1_STR}/notifications", tags=["notifications"])
 app.include_router(inbox_router, prefix=f"{settings.API_V1_STR}/me/mentions", tags=["inbox"])
+app.include_router(attachments_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}", tags=["attachments"])
 app.include_router(reviews_router, prefix=f"{settings.API_V1_STR}/reviews", tags=["reviews"])
 app.include_router(members_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/members", tags=["members"])
 app.include_router(workspace_scoped_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}", tags=["workspace"])

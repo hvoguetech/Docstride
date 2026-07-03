@@ -85,6 +85,7 @@ class IssueCreate(IssueBase):
     milestone_id: Optional[uuid.UUID] = None
     release_id: Optional[uuid.UUID] = None
     group_ids: List[uuid.UUID] = []
+    attachment_ids: List[uuid.UUID] = []  # uploaded attachments to link to the issue body
 
 
 class IssueUpdate(BaseModel):
@@ -158,7 +159,7 @@ class CommentBase(BaseModel):
 
 class CommentCreate(CommentBase):
     """Schema for comment creation."""
-    pass
+    attachment_ids: List[uuid.UUID] = []  # uploaded attachments to link to this comment
 
 
 class CommentUpdate(BaseModel):

@@ -258,6 +258,7 @@ class DocumentCommentCreate(BaseModel):
     section_ref: Optional[str] = None
     review_id: Optional[uuid.UUID] = None
     revision_number: Optional[int] = None
+    attachment_ids: List[uuid.UUID] = []  # uploaded attachments to link to this comment
 
 
 class DocumentCommentResponse(BaseModel):

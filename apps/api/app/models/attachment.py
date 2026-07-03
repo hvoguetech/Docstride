@@ -1,0 +1,57 @@
+"""Attachment model — a file uploaded to a comment or body (atlas #156).
+
+The blob lives in object storage (``blob_key``); this row holds queryable metadata
+and a polymorphic link to its source, set when the comment/body is saved. An
+attachment created during compose is unlinked (``source_type``/``source_id`` NULL)
+until ``services.attachments.link_attachments`` binds it.
+"""
+
+from sqlalchemy import (
+    Column,
+    String,
+    Integer,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+)
+from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.sql import func
+from sqlalchemy.orm import relationship
+import uuid
+
+from ..core.database import Base
+
+# Where an attachment is linked (validated at the service layer).
+ATTACHMENT_SOURCE_TYPES = ("issue_comment", "doc_comment", "issue_body", "spec_body")
+
+
+class Attachment(Base):
+    __tablename__ = "attachments"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    repository_id = Column(
+        UUID(as_uuid=True), ForeignKey("repositories.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    uploader_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+
+    filename = Column(String(512), nullable=False)
+    content_type = Column(String(255), nullable=True)
+    size_bytes = Column(Integer, nullable=False, default=0, server_default="0")
+    is_image = Column(Boolean, nullable=False, default=False, server_default="false")
+    blob_key = Column(String(1024), nullable=False)
+
+    # Polymorphic source link — NULL until the comment/body is saved.
+    source_type = Column(String(32), nullable=True)  # one of ATTACHMENT_SOURCE_TYPES
+    source_id = Column(UUID(as_uuid=True), nullable=True)
+
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    uploader = relationship("User", foreign_keys=[uploader_id])
+
+    __table_args__ = (
+        Index("ix_attachments_source", "source_type", "source_id"),
+    )
+
+    def __repr__(self) -> str:
+        return f"<Attachment(id={self.id}, {self.filename!r}, src={self.source_type}:{self.source_id})>"

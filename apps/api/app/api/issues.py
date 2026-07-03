@@ -12,6 +12,7 @@ from ..services import cost_service
 from ..services import activity_log
 from ..services import issue_graph
 from ..services import mentions
+from ..services import attachments
 from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository
@@ -226,6 +227,7 @@ async def create_issue(
     label_ids = issue_dict.pop('label_ids', [])
     assignee_ids = issue_dict.pop('assignee_ids', [])
     group_ids = issue_dict.pop('group_ids', [])
+    attachment_ids = issue_dict.pop('attachment_ids', [])
 
     issue = Issue(
         **issue_dict,
@@ -313,6 +315,11 @@ async def create_issue(
     mentions.sync_mentions_safe(
         db, source_type="issue_body", source_id=issue.id,
         text=issue.body, author_id=current_user.id, repository=repository,
+    )
+    # Link any uploaded attachments to the issue body.
+    attachments.link_attachments_safe(
+        db, source_type="issue_body", source_id=issue.id,
+        attachment_ids=attachment_ids, repository=repository,
     )
 
     return IssueResponse.from_orm(issue)
@@ -942,8 +949,10 @@ async def create_comment(
             detail="Issue not found"
         )
 
+    comment_dict = comment_data.dict()
+    attachment_ids = comment_dict.pop("attachment_ids", [])
     comment = Comment(
-        **comment_data.dict(),
+        **comment_dict,
         issue_id=issue.id,
         author_id=current_user.id
     )
@@ -976,6 +985,11 @@ async def create_comment(
     mentions.sync_mentions_safe(
         db, source_type="issue_comment", source_id=comment.id,
         text=comment.body, author_id=current_user.id, repository=repository,
+    )
+    # Link any uploaded attachments to this comment (best-effort).
+    attachments.link_attachments_safe(
+        db, source_type="issue_comment", source_id=comment.id,
+        attachment_ids=attachment_ids, repository=repository,
     )
 
     return CommentResponse.from_orm(comment)
