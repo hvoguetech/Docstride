@@ -6,6 +6,7 @@ import { useParams } from 'next/navigation';
 import { apiFetch, useApi } from '@/lib/use-api';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { IssueTypeBadge } from '@/components/issue-type-badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -49,6 +50,7 @@ interface Issue {
   number: number;
   title: string;
   body: string;
+  type: string;
   state: 'open' | 'closed';
   priority: Priority;
   author: { username: string; avatarUrl: string | null };
@@ -71,6 +73,7 @@ function mapIssue(iss: any): Issue {
     number: iss.number,
     title: iss.title,
     body: iss.body || '',
+    type: iss.type || 'task',
     state: iss.state as 'open' | 'closed',
     priority: iss.priority || 'normal',
     labels: (iss.labels || []).map((l: any) => ({ name: l.name, color: l.color, description: l.description || '' })),
@@ -601,6 +604,7 @@ export default function IssuesPage() {
                   {/* Content */}
                   <div className="flex-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <IssueTypeBadge type={issue.type} hideTask />
                       <span
                         className="text-base font-semibold text-foreground hover:text-primary hover:underline leading-tight"
                       >

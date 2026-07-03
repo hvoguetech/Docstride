@@ -9,6 +9,7 @@ import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { AssetManager } from '@/components/artifacts/asset-manager';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { IssueTypeBadge } from '@/components/issue-type-badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
@@ -217,6 +218,7 @@ interface IssueData {
   number: number;
   title: string;
   body: string;
+  type: string;
   state: IssueState;
   priority: Priority;
   author: { id?: string; username: string; avatarUrl: string | null };
@@ -266,6 +268,7 @@ export default function IssuePage() {
           number: data.number,
           title: data.title,
           body: data.body || '',
+          type: data.type || 'task',
           state: data.state as IssueState,
           priority: data.priority as Priority,
           labels: (data.labels || []).map((l: any) => ({ id: l.id, name: l.name, color: l.color, description: l.description || '' })),
@@ -877,6 +880,7 @@ export default function IssuePage() {
 
           {/* Meta line */}
           <div className="flex items-center gap-3 flex-wrap">
+            <IssueTypeBadge type={issue?.type} className="px-2 py-1 text-xs" />
             <span
               className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-sm font-medium ${
                 issueState === 'open'

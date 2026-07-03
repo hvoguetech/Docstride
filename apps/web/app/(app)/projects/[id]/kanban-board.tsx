@@ -24,6 +24,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { IssueTypeBadge } from '@/components/issue-type-badge';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import {
   DropdownMenu,
@@ -71,6 +72,7 @@ interface Label {
 interface Issue {
   number: number;
   title: string;
+  type?: string;
   labels: Label[];
   assignees: User[];
   repository: {
@@ -143,6 +145,7 @@ function CardInner({ card }: { card: ProjectCard }) {
             >
               {card.issue.repository.owner}/{card.issue.repository.name}#{card.issue.number}
             </Link>
+            <IssueTypeBadge type={card.issue.type} hideTask />
           </div>
           <h4 className="font-medium text-sm leading-tight">
             {card.issue.title}
