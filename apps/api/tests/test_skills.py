@@ -125,8 +125,36 @@ def test_install_defaults_agent_forbidden(client, agent_user, ws_repo):
     assert client.post(f"/api/v1/workspaces/{ws_repo.slug}/skills/install-defaults").status_code == 403
 
 
+def test_new_workspace_auto_installs_default_skills(client):
+    """Creating a workspace seeds the must-have skills automatically (agent-ready from day 1)."""
+    from app.services.must_have_skills import MUST_HAVE_SKILLS
+    slug = f"ws-auto-{uuid.uuid4().hex[:8]}"
+    r = client.post("/api/v1/workspaces", json={"name": f"Auto {slug}", "slug": slug})
+    assert r.status_code == 201, r.text
+    lst = client.get(f"/api/v1/workspaces/{slug}/skills").json()
+    slugs = {s["slug"] for s in lst}
+    assert {s["slug"] for s in MUST_HAVE_SKILLS} <= slugs
+    # re-running the explicit installer is a no-op (already seeded on create)
+    summary = client.post(f"/api/v1/workspaces/{slug}/skills/install-defaults").json()
+    assert summary["created"] == 0 and summary["updated"] == 0
+
+
 def test_render_skill_md():
     md = render_skill_md("Deploy", "Use when deploying", "## Steps\n1. go")
     assert md.startswith("---\nname: \"Deploy\"\n")
     assert 'description: "Use when deploying"' in md
     assert md.rstrip().endswith("1. go")
+
+
+def test_close_guidance_includes_verify_step():
+    """atlas #146: the must-have agent skills must instruct agents to VERIFY a close
+    took effect (issue closed + lock released) rather than trust close_work's return —
+    the behavioural guardrail against a silent no-op close (see bug #145)."""
+    from app.services.must_have_skills import MUST_HAVE_SKILLS
+
+    loop = next(s for s in MUST_HAVE_SKILLS if s["slug"] == "ros-agent-loop")
+    body = loop["body"]
+    assert "get_issue" in body
+    assert "verify" in body.lower()
+    assert 'state == "closed"' in body
+    assert "is_locked" in body

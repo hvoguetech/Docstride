@@ -36,15 +36,24 @@ auth, gates, and enforcement server-side.
    *Assembling task context* skill).
 3. **Claim** — `claim_issue(issue_number, agent_name, session_id)`. This atomically locks the
    work to you. If the claim fails (already locked / no longer eligible), pick another item.
+   Open a run for telemetry/liveness — `open_run(...)` (see *Recording your run*).
 4. **Implement** — do the work in the repo. Plan your own micro-steps; the platform enforces
-   *outcomes*, not a fixed path.
+   *outcomes*, not a fixed path. Start by locating the code with `search_code(...)` (see
+   *Finding code in the repo*). File any sub-work you uncover with `create_task(...)` and wire
+   blockers with `add_dependency(...)` (see *Creating and managing work items*).
 5. **Record progress** — `update_section_status(section_id, ...)` as you complete spec sections;
-   `link_pull_request(...)` / `link_commit(...)` for traceability (see the *Linking PRs* skill).
+   `link_pull_request(...)` / `link_commit(...)` for traceability (see the *Linking PRs* skill);
+   `add_comment(...)` for rationale/hand-off notes. Heartbeat your run during long work.
 6. **Meet acceptance criteria** — `update_acceptance_criterion(bead_id, ac_id, status="met",
    evidence=...)` with real evidence (PR URL, test log, CI link). See *Implementing against
    specs and acceptance criteria*.
 7. **Close** — `close_work(bead_id, reason)`. The close gate REFUSES unless every AC is
    met-with-evidence. If you can't finish, `report_blocker(issue_number, reason)` instead.
+8. **Verify the close landed** — never trust a close's return value alone. `get_issue(issue_number)`
+   and confirm `state == "closed"` AND the claim lock is released (`is_locked == false`). If it's
+   still open or locked, the work is **NOT done** — say so and retry; do not move on reporting it
+   complete.
+9. **End the run** — `close_run(run_id, status, outcome)` to close the session cleanly.
 
 ## Rules of thumb
 - If you're unsure how to do something in ROS, `list_skills` then `get_skill(slug)`.
@@ -162,6 +171,123 @@ Traceability is part of the contract, not optional bookkeeping.
 ## Why
 Linked PRs/commits feed CI gates, review, and the close gate. Unlinked work looks unfinished to
 the platform even if the code is done — so link as you go, not at the end.
+""",
+    },
+    {
+        "slug": "ros-finding-code",
+        "name": "Finding code in the repo",
+        "description": (
+            "Use before implementing to locate WHERE to make a change — semantic + keyword "
+            "search over the repo's indexed source, plus how to refresh a stale index."
+        ),
+        "body": """## Locate before you edit
+Don't guess at file paths. The repo is indexed for search — use it to find the right place.
+
+- `search_code(query, limit=10)` — hybrid (semantic + keyword) search over indexed source.
+  Returns ranked snippets with **file path + nearest symbol**. Query in plain language
+  ("where are JWT tokens verified", "celery task registration") or with symbol names. Start
+  broad, then narrow; raise `limit` only if the top hits miss.
+- Use it to answer "where does X live?", to find call sites before a refactor, and to confirm
+  a convention already exists before inventing a new one.
+
+## If results look stale or empty
+- The index may be behind the current code, or the repo was never indexed.
+- `reindex_code()` rebuilds it — but it is **owner-only** and needs the GitHub App connected +
+  the repo linked. If you're an agent and search comes back empty, don't try to reindex;
+  `report_blocker` noting the index is missing so a human can run it.
+- Unchanged files are skipped by hash, so a refresh is cheap once wired.
+
+## Fit with the loop
+Search is the first move of the *Implement* step: find the code, read it, then change it. Pair
+with `assemble_context` (see *Assembling task context*) for design/decision background.
+""",
+    },
+    {
+        "slug": "ros-run-lifecycle",
+        "name": "Recording your run (telemetry & liveness)",
+        "description": (
+            "Use at the start, during, and end of a work session — open a run, heartbeat it "
+            "while working, and close it so the platform tracks activity and the reaper "
+            "doesn't mark you stale."
+        ),
+        "body": """## Bookend every session with a run
+A **run** is the platform's record that an agent session happened — it powers activity
+telemetry and the staleness reaper. Open one when you start, keep it alive, close it when done.
+
+1. **Open** — at session start:
+   `open_run(session_id, agent_name, model, issue_number=<the issue you're working>,
+   git_branch=..., git_commit=...)`. Returns a `run_id` — keep it.
+2. **Heartbeat** — during long work: `heartbeat_run(run_id)` on a short interval. It's cheap
+   and idempotent; it bumps `last_seen` so the **reaper doesn't kill your run as stale**.
+3. **Close** — when finished: `close_run(run_id, status, outcome)`.
+   `status` is one of `completed | failed | aborted`. Put a one-line result in `outcome`.
+
+## Rules of thumb
+- Tie the run to the issue you claimed (`issue_number`) so activity is attributable.
+- If your work spans a break or a long-running build, keep heartbeating — a reaped run looks
+  like an abandoned session.
+- Always close, even on failure (`status="failed"`), so the run isn't left dangling.
+""",
+    },
+    {
+        "slug": "ros-creating-and-managing-work",
+        "name": "Creating and managing work items",
+        "description": (
+            "Use to file new tasks/bugs found while working, wire up blockers, browse/dedup "
+            "issues beyond the ready queue, edit issue fields, and leave progress comments."
+        ),
+        "body": """## Discover, don't duplicate
+Before filing anything, check whether it already exists:
+- `list_issues(state=..., labels=..., release=..., search=..., limit=50)` — query issues for
+  discovery, dedup, and cross-reference beyond the ready queue.
+- `get_issue(issue_number)` — a lightweight single-issue read (title/state/priority/labels).
+  For full working context (spec + ACs) use `get_issue_context` instead.
+
+## File new work you uncover
+- `create_task(title, description, priority=2, task_type="task", parent_task_id=...)` — create
+  a task/bug/sub-task discovered mid-implementation. `priority`: 0=urgent,1=high,2=normal,
+  3=low,4=backlog. `task_type`: task | bug | epic | message. It's recorded as agent-created.
+  - Rich fields (`labels`, `milestone`, `release`, `groups`) route through the full create path
+    and are resolved by name — but in that mode `task_type`/`parent_task_id`/`spec_id` are NOT
+    applied. Use a plain create (no rich fields) when you need those.
+- `add_dependency(issue_number, depends_on)` — record that this issue is **blocked by** another.
+  The ready queue hides a blocked issue until its blocker closes, so wiring this keeps work
+  ordered correctly.
+
+## Update fields and record rationale
+- `update_issue(issue_number, state=..., priority=..., title=..., body=...)` — edit mutable
+  fields. Note: **completing claimed work goes through `close_work`** (the gated path in the
+  agent loop), not a raw state edit — use `update_issue` for reprioritizing, retitling, or
+  editing the body, not to bypass the close gate. After any close, **verify it landed** with
+  `get_issue` (`state == "closed"`, not locked) — treat a still-open or still-locked issue as
+  unfinished, never as done.
+- `add_comment(issue_number, body)` — leave a progress note / rationale / hand-off on the issue
+  timeline where human overseers can see it. Prefer a short comment over silent work.
+""",
+    },
+    {
+        "slug": "ros-releases",
+        "name": "Working with releases",
+        "description": (
+            "Use to view release scope and progress, create a release (optionally from a "
+            "spec), and attach issues to a release. Shipping a release is human-only."
+        ),
+        "body": """## Releases group work for planning
+A **release** is a planning container that groups issues toward a milestone.
+
+- `list_releases(state="all")` — releases with per-release issue counts and progress.
+  `state`: all | planned | in_progress | released | cancelled.
+- `create_release(name=..., description=..., target_date=..., spec_document_id=...)` —
+  create a release. Pass `spec_document_id` to build it **from a spec**: the name falls back to
+  the spec title, the spec's section-linked issues become the release scope, and the spec is
+  linked as the release reference. Names are unique per repo (duplicate → 409). `target_date`
+  is optional ISO-8601.
+- `attach_issue_to_release(issue_number, release)` — add an existing issue to a release by name.
+
+## Accountability
+Agents MAY create releases and attach issues. **SHIPPING a release** (marking it `released`) is
+**human-only** — don't attempt it; that's the human's release-of-responsibility action (see
+*Accountability*).
 """,
     },
 ]
