@@ -9,10 +9,13 @@
  * this one is failing." Advisory — nothing gates on it.
  */
 
+import { useState } from 'react';
 import Link from 'next/link';
 import { useApiQuery } from '@/lib/api-query';
+import { apiFetch } from '@/lib/use-api';
 import { Badge } from '@/components/ui/badge';
-import { Loader2, ExternalLink } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Loader2, ExternalLink, RefreshCw } from 'lucide-react';
 
 export interface CoverageSummary {
   total: number;
@@ -182,10 +185,24 @@ export function ReleaseCoverageCard({ owner, repo, releaseId }: { owner: string;
 }
 
 export function RequirementsCoverageBoard({ owner, repo, docId }: { owner: string; repo: string; docId: string }) {
-  const { data, isLoading } = useApiQuery<DocumentCoverage>(
+  const { data, isLoading, refetch } = useApiQuery<DocumentCoverage>(
     ['requirements-coverage', owner, repo, docId],
     `/repos/${owner}/${repo}/documents/${docId}/requirements-coverage`,
   );
+  const [refreshing, setRefreshing] = useState(false);
+
+  // Reconcile PR state from GitHub (backstop for missed webhooks), then recompute.
+  const refreshPRs = async () => {
+    setRefreshing(true);
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/github/reconcile-prs`, { method: 'POST' });
+      await refetch();
+    } catch {
+      /* not connected to GitHub, or reconcile failed — coverage still renders */
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   if (isLoading) {
     return (
@@ -201,7 +218,13 @@ export function RequirementsCoverageBoard({ owner, repo, docId }: { owner: strin
   return (
     <div className="space-y-5">
       <div className="rounded-lg border p-4 space-y-3">
-        <EnforcedHeadline summary={data.summary} />
+        <div className="flex items-start justify-between gap-3">
+          <EnforcedHeadline summary={data.summary} />
+          <Button variant="outline" size="sm" className="h-8 shrink-0" onClick={refreshPRs} disabled={refreshing}
+                  title="Pull current PR state from GitHub, then recompute coverage">
+            <RefreshCw className={`h-4 w-4 mr-1.5 ${refreshing ? 'animate-spin' : ''}`} /> Refresh PR state
+          </Button>
+        </div>
         {hasClauses && <CoverageBar summary={data.summary} />}
       </div>
 
