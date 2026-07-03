@@ -1,68 +1,42 @@
 ---
 name: atlas-workflow
-description: How to track and drive work for THIS repo — use the production `ros` (GPM) MCP against marut/atlas, not local bd. Read when finding/claiming/closing issues, filing work, or ending a session here.
+description: THIS repo's instance glue for issue tracking — use the production `ros` MCP against marut/atlas (not local bd), plus repo-specific close + git rules. Read alongside the ros-* skills for the general method.
 metadata:
-  tags: atlas, gpm, ros, mcp, issue-tracking, close, verify
+  tags: atlas, ros, mcp, issue-tracking
 ---
 
 ## When to use
 
-Read this before doing ANY issue tracking in this repo: finding work, claiming,
-implementing, closing, filing follow-ups, or ending a session. It overrides the
-`bd`/beads guidance in the managed block of `CLAUDE.md` — this project tracks work in
-**production `marut/atlas` via the `ros` MCP**, not local beads.
+Read before any issue tracking in **this** repo. This skill holds only what's specific to
+this repo/instance — the **general method lives in the platform `ros-*` skills**, which are
+the single source of truth for how to work. Read those for the actual loop:
 
-## The tools
+- **`ros-agent-loop`** — the end-to-end loop: find → get context → claim → implement →
+  meet ACs with evidence → link → close.
+- **`ros-accountability`** — exactly what an agent MAY do vs what only a human MAY do.
+- `ros-run-lifecycle`, `ros-specs-and-acceptance-criteria`, `ros-finding-code`,
+  `ros-linking-prs-and-commits`, `ros-creating-and-managing-work`, `ros-releases`.
 
-Everything goes through the **`ros` MCP** tools (`mcp__ros__*`), scoped to
-`owner="marut", repo="atlas"`. Never hand-roll HTTP; the tools carry auth + gates.
+Don't duplicate that guidance here — if it's about the general method, it belongs in a
+`ros-*` skill.
 
-- Discover: `list_ready_work`, `list_issues(state=, search=, release=)`, `get_issue`,
-  `get_issue_context`.
-- Plan: `create_task(title, description, priority, task_type, parent_task_id)`,
-  `add_dependency(issue_number, depends_on)`, `create_release`,
-  `attach_issue_to_release`.
-- Work: `claim_issue(issue_number)` → implement → `link_commit` / `link_pull_request`.
-- Close: see below.
+## Instance facts (this repo)
 
-## The loop
+- **Tracker = production `marut/atlas` via the `ros` MCP** (`mcp__ros__*`, always
+  `owner="marut", repo="atlas"`). This **OVERRIDES** the `bd`/beads guidance in the managed
+  block of `CLAUDE.md` — do **not** use local beads for task tracking here.
 
-1. **Find** — `list_ready_work` (optionally `--release`). Pick a ready item.
-2. **Claim** — `claim_issue(issue_number)`. Locks it to you.
-3. **Implement** — do the work; validate (tests/build).
-4. **Link** — `link_commit(issue_number, commit_sha, branch, message)` after committing.
-5. **Close + VERIFY** — the important part, below.
+## Closing — prefer `update_issue`, then verify (repo-specific)
 
-## Closing work — close, then VERIFY (do not skip)
+Close with **`update_issue(issue_number, state="closed")`** (flips `state` + releases the
+lock), **not** `close_work`: `close_work` silently no-oped on Postgres-native issues here
+(atlas #145). Then **verify it landed** — `get_issue(issue_number)` → assert
+`state == "closed"` AND `is_locked == false`; if not, it's NOT done, say so and retry.
+(The general AC-at-close gate is covered by `ros-specs-and-acceptance-criteria`.)
 
-**Close with `update_issue(issue_number, state="closed")`.** It flips `state` to
-`closed` AND releases the claim lock.
+## Claim before you push
 
-**Then verify it actually landed** — never trust a close's return value alone:
-
-```
-get_issue(issue_number)  →  assert state == "closed" AND is_locked == false
-```
-
-If it's still `open` or still `locked`, the work is **NOT done** — say so and retry;
-do not report it complete.
-
-> Why: `close_work` returned `{"status":"closed"}` while leaving issues open + locked
-> (atlas #145 — it resolved only by `external_ref`, so Postgres-native issues referenced
-> by number silently no-oped). The bug is fixed, but **verify-after-close is the durable
-> guardrail** regardless of any single tool. Prefer `update_issue(state="closed")` as the
-> close call here.
-
-## Accountability (agents execute, humans release)
-
-You MAY: create/claim/implement/close your own work, mark ACs met **with real evidence**,
-link commits/PRs, create releases, attach issues, `report_blocker`. You MAY NOT (human-only):
-approve/ready a spec, **waive** an AC, force-unlock others' work, or **ship** a release.
-
-## Git policy (conservative default)
-
-Do NOT commit or push unless explicitly asked. When asked to commit, stage **only** the
-files for the current issue (this repo often has concurrent sessions dirtying the tree —
-verify each file's diff is yours before staging). End commit messages with the
-`Co-Authored-By: Claude ...` trailer. Reference the atlas issue in the message (e.g.
-`(atlas #143)`).
+Work + telemetry map to an issue only via a claim (`claim_issue` binds this session's run
+to it — see `ros-run-lifecycle`). Before any `git push`/PR, confirm you've claimed the
+issue this session; if not: **STOP**, highlight *"no Atlas issue is claimed for this
+session,"* ask the user for the issue id (or `list_ready_work`), `claim_issue`, then push.

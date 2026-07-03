@@ -146,13 +146,23 @@ Add the `ros` server to your project's `.mcp.json`:
 
 ### The agent loop
 `list_ready_work` → `get_issue_context` → `claim_issue` → implement → `link_pull_request` →
-`update_acceptance_criterion(status="met", evidence=…)` → `close_work` → **verify** (or
-`report_blocker`).
+`update_acceptance_criterion(status="met", evidence=…)` → `update_issue(state="closed")` →
+**verify** (or `report_blocker`).
 
-**Always verify the close landed** — never trust the close's return value alone. After
-`close_work`, call `get_issue(issue_number)` and confirm `state == "closed"` *and* the claim lock
-is released (`is_locked == false`). If it's still open or locked, the work is **not done** —
-surface it and retry, don't move on.
+**Close with `update_issue(state="closed")`** — it flips `state` to closed, releases the claim
+lock, and still enforces the AC-at-close gate. (Prefer it over `close_work`, which has silently
+no-oped on number-referenced, Postgres-native issues.) **Always verify the close landed** —
+never trust the return value alone: call `get_issue(issue_number)` and confirm
+`state == "closed"` *and* `is_locked == false`. If it's still open or locked, the work is
+**not done** — surface it and retry, don't move on.
+
+**Claiming binds the work — and its telemetry — to the issue.** `claim_issue` links this
+session's run to the issue, so every tool call, the transcript, and cost/tokens roll up to it
+(visible on the issue and in Fleet). Work done *without* a claim is still captured, but
+attributed to **no issue**. So **claim before you push**: before any `git push`/PR, make sure the
+issue is claimed *this session* — if it isn't, **stop**, and provide (or `list_ready_work` and
+pick) an issue id and `claim_issue` first. Also reference the issue in the commit
+(`marut/atlas#N`) so the commit itself links to it (a separate webhook-driven link).
 
 ---
 
