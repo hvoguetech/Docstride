@@ -2,6 +2,28 @@
 
 This file provides instructions and context for AI coding agents working on this project.
 
+## Issue Tracking — Production Atlas (authoritative)
+
+**This project tracks all work in production `marut/atlas` via the `ros` (GPM) MCP —
+NOT local `bd`/beads.** The managed "Beads Issue Tracker" block below is superseded for
+this repo; ignore its `bd` commands and use the `ros` MCP tools (`mcp__ros__*`) with
+`owner="marut", repo="atlas"`. See the **`atlas-workflow`** skill (`.claude/skills/`) for
+the full loop.
+
+**Closing work — close, then VERIFY (never skip the verify):**
+
+1. Close with `update_issue(issue_number, state="closed")` — it sets `state=closed` and
+   releases the claim lock.
+2. Immediately `get_issue(issue_number)` and confirm `state == "closed"` AND
+   `is_locked == false`. If not, the work is **NOT done** — surface it and retry.
+
+Do **not** rely on `close_work` to close: it has silently no-oped (returned
+`{"status":"closed"}` while leaving the issue open + locked — atlas #145). Verify-after-close
+is the durable guardrail regardless.
+
+Git policy stays conservative: commit/push only when explicitly asked, and stage only the
+files for the current issue (concurrent sessions may dirty the tree — check each diff is yours).
+
 <!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:6cd5cc61 -->
 ## Beads Issue Tracker
 
