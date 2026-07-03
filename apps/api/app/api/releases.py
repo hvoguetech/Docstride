@@ -220,6 +220,59 @@ async def get_release(
     return release_data
 
 
+@router.get("/{release_id}/requirements-coverage")
+async def release_requirements_coverage(
+    owner: str,
+    repo: str,
+    release_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Requirements-coverage rollup for a release: the spec → test → merged map across
+    every spec in the release's scope, plus one overall ``% enforced``. Advisory.
+
+    Specs in scope = documents linked directly to the release, plus documents linked to
+    any issue that belongs to the release."""
+    from ..models.reference import issue_document_table
+    from ..services import requirements_coverage
+
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    release = db.query(Release).filter(
+        Release.id == release_id,
+        Release.repository_id == repository.id,
+    ).first()
+    if not release:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Release not found")
+
+    doc_ids: set = set()
+    for (did,) in db.execute(
+        release_document_table.select().with_only_columns(release_document_table.c.document_id)
+        .where(release_document_table.c.release_id == release.id)
+    ).all():
+        doc_ids.add(did)
+    issue_ids = [row[0] for row in db.query(Issue.id).filter(Issue.release_id == release.id).all()]
+    if issue_ids:
+        for (did,) in db.execute(
+            issue_document_table.select().with_only_columns(issue_document_table.c.document_id)
+            .where(issue_document_table.c.issue_id.in_(issue_ids))
+        ).all():
+            doc_ids.add(did)
+
+    documents = (
+        db.query(Document).filter(Document.id.in_(doc_ids)).all() if doc_ids else []
+    )
+    coverage = requirements_coverage.compute_coverage(db, repository.id, documents, detail=False)
+    specs = sorted(coverage.values(), key=lambda c: (c["title"] or "").lower())
+    summary = requirements_coverage.aggregate_summaries(c["summary"] for c in specs)
+    return {
+        "release_id": str(release.id),
+        "name": release.name,
+        "state": release.state.value if hasattr(release.state, "value") else release.state,
+        "summary": summary,
+        "specs": specs,
+    }
+
+
 @router.patch("/{release_id}", response_model=ReleaseResponse)
 async def update_release(
     owner: str,

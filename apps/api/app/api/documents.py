@@ -274,6 +274,10 @@ async def specs_overview(
         if st in (ACStatus.met, ACStatus.waived):
             ac_met[did] = ac_met.get(did, 0) + 1
 
+    # Requirements-coverage (% of clauses enforced by a passing, merged test) per doc.
+    from ..services import requirements_coverage
+    pct_enforced = requirements_coverage.pct_enforced_by_document(db, repository.id, docs)
+
     # Quality aggregate = mean score of the CURRENT revision's attribute scores.
     cur_rev = {d.id: d.current_revision_id for d in docs}
     q_sum: dict = {}
@@ -300,10 +304,37 @@ async def specs_overview(
             "is_locked": bool(d.is_locked),
             "ac_met": met,
             "ac_total": total,
+            "pct_enforced": pct_enforced.get(str(d.id)),
             "quality_aggregate": round(q_sum[d.id] / cnt) if cnt else None,
             "updated_at": d.updated_at.isoformat() if d.updated_at else None,
         })
     return out
+
+
+@router.get("/{doc_id}/requirements-coverage")
+async def requirements_coverage_map(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Live requirements-coverage map for a spec: every acceptance criterion (PRD
+    clause) bucketed spec → test → merged. Advisory read model — nothing gates on it.
+
+    Buckets per clause: enforced (passing test, merged) | passing_unmerged | failing |
+    vacuous (test present but not enforcing) | no_test; waived clauses are shown but
+    excluded from the denominator. ``summary.pct_enforced`` is the headline number."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    document = (
+        db.query(Document)
+        .filter(Document.id == doc_id, Document.repository_id == repository.id)
+        .first()
+    )
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    from ..services import requirements_coverage
+    return requirements_coverage.compute_document_coverage(db, repository.id, document)
 
 
 @router.post("", response_model=DocumentDetailResponse, status_code=status.HTTP_201_CREATED)
