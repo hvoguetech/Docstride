@@ -554,7 +554,9 @@ async def get_issue(
             detail="Issue not found"
         )
 
-    return IssueResponse.from_orm(issue)
+    resp = IssueResponse.from_orm(issue)
+    resp.attachments = attachments.serialized_for(db, "issue_body", issue.id, owner, repo)
+    return resp
 
 
 @router.patch("/{number}", response_model=IssueResponse)
@@ -923,7 +925,12 @@ async def list_comments(
         .order_by(Comment.created_at)\
         .all()
 
-    return [CommentResponse.from_orm(comment) for comment in comments]
+    result = []
+    for comment in comments:
+        resp = CommentResponse.from_orm(comment)
+        resp.attachments = attachments.serialized_for(db, "issue_comment", comment.id, owner, repo)
+        result.append(resp)
+    return result
 
 
 @router.post("/{number}/comments", response_model=CommentResponse, status_code=status.HTTP_201_CREATED)
@@ -992,7 +999,9 @@ async def create_comment(
         attachment_ids=attachment_ids, repository=repository,
     )
 
-    return CommentResponse.from_orm(comment)
+    resp = CommentResponse.from_orm(comment)
+    resp.attachments = attachments.serialized_for(db, "issue_comment", comment.id, owner, repo)
+    return resp
 
 
 # ── Issue-Document links ────────────────────────────────────────────────────

@@ -87,3 +87,32 @@ def test_download_streams_bytes(client, repo, owner):
     r = client.get(f"/api/v1/repos/{owner.username}/{repo.name}/attachments/{att_id}/download")
     assert r.status_code == 200, r.text
     assert r.content == PNG
+
+
+# ── #157: attachments exposed on reads ────────────────────────────────────────
+
+def test_comment_read_includes_attachments(client, db, repo, owner, make_issue):
+    att = _upload(client, repo, owner).json()
+    issue = make_issue()
+    client.post(_comment_url(repo, owner, issue.number),
+                json={"body": "shot", "attachment_ids": [att["id"]]})
+
+    r = client.get(_comment_url(repo, owner, issue.number))
+    assert r.status_code == 200, r.text
+    comment = r.json()[0]
+    assert len(comment["attachments"]) == 1
+    a = comment["attachments"][0]
+    assert a["id"] == att["id"] and a["filename"] == "shot.png" and a["is_image"] is True
+    assert a["url"]
+
+
+def test_issue_detail_includes_body_attachments(client, db, repo, owner):
+    att = _upload(client, repo, owner, name="repro.txt", content=b"steps", ct="text/plain").json()
+    created = client.post(_issues_url(repo, owner),
+                         json={"title": "bug", "body": "see file", "attachment_ids": [att["id"]]})
+    number = created.json()["number"]
+
+    r = client.get(f"/api/v1/repos/{owner.username}/{repo.name}/issues/{number}")
+    assert r.status_code == 200, r.text
+    body_atts = r.json()["attachments"]
+    assert len(body_atts) == 1 and body_atts[0]["filename"] == "repro.txt" and body_atts[0]["is_image"] is False

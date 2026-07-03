@@ -139,6 +139,7 @@ class IssueResponse(IssueBase):
     labels: List[LabelResponse] = []
     assignees: List[AssigneeResponse] = []
     milestone: Optional[MilestoneResponse] = None
+    attachments: List[dict] = []  # files attached to the issue body (populated by the handler)
 
     class Config:
         from_attributes = True
@@ -174,6 +175,7 @@ class CommentResponse(CommentBase):
     author_id: uuid.UUID
     created_at: datetime
     updated_at: datetime
+    attachments: List[dict] = []  # files attached to this comment (populated by the handler)
 
     class Config:
         from_attributes = True

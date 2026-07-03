@@ -123,6 +123,11 @@ def attachments_for(db: Session, source_type: str, source_id) -> list:
     )
 
 
+def serialized_for(db: Session, source_type: str, source_id, owner: str, repo: str) -> list[dict]:
+    """The linked attachments for a source, ready for an API response."""
+    return [serialize(a, owner, repo) for a in attachments_for(db, source_type, source_id)]
+
+
 def download_url(owner: str, repo: str, att: Attachment) -> str:
     """Prefer a short-lived presigned GET (S3); fall back to the access-checked proxy
     route (local driver / no presign)."""
