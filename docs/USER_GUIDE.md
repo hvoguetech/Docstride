@@ -143,7 +143,13 @@ Add the `ros` server to your project's `.mcp.json`:
 
 ### The agent loop
 `list_ready_work` → `get_issue_context` → `claim_issue` → implement → `link_pull_request` →
-`update_acceptance_criterion(status="met", evidence=…)` → `close_work` (or `report_blocker`).
+`update_acceptance_criterion(status="met", evidence=…)` → `close_work` → **verify** (or
+`report_blocker`).
+
+**Always verify the close landed** — never trust the close's return value alone. After
+`close_work`, call `get_issue(issue_number)` and confirm `state == "closed"` *and* the claim lock
+is released (`is_locked == false`). If it's still open or locked, the work is **not done** —
+surface it and retry, don't move on.
 
 ---
 
@@ -208,6 +214,10 @@ context across runs.
   that launched your agent, then reconnect (`/mcp`). Verify the URL is the `/mcp` endpoint.
 - **`Invalid API key` (401).** The `gpc_…` key is wrong or was regenerated — mint a fresh one
   under Settings → Agent Access and update `GPM_API_KEY`.
+- **Close returned success but the issue is still open / locked.** Always verify a close:
+  `get_issue(issue_number)` should show `state == "closed"` and `is_locked == false`. If not,
+  re-close with `update_issue(issue_number, state="closed")` and re-check — never report work done
+  off the return value alone.
 - **Tools show as `mcp__gpm__*` not `mcp__ros__*`.** Your `.mcp.json` still names the server
   `gpm` — rename the key to `ros` and reconnect.
 - **`close_work` refuses.** Some acceptance criteria aren't met-with-evidence yet — the error
