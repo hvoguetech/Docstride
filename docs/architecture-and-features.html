@@ -581,7 +581,7 @@
   <table>
     <thead><tr><th>Entity</th><th>Notable fields</th><th>Role</th></tr></thead>
     <tbody>
-      <tr><td><strong>Issue</strong></td><td><code>number</code>, <code>state</code>, <code>priority</code>, locking (<code>is_locked</code>, <code>locked_by_id</code>), <code>external_ref</code></td><td>Unit of work; lockable by agents; mirrors beads</td></tr>
+      <tr><td><strong>Issue</strong></td><td><code>number</code>, <code>type</code> (task/bug/feature/epic/chore/ticket), <code>state</code>, <code>priority</code>, locking (<code>is_locked</code>, <code>locked_by_id</code>), <code>external_ref</code></td><td>Unit of work; lockable by agents; typed (an <code>epic</code> groups child tasks via <code>parent</code> dependency edges)</td></tr>
       <tr><td><strong>Group</strong></td><td><code>kind</code> (epic/feature), <code>parent_id</code>, <code>path</code> (ltree)</td><td>Arbitrary nested hierarchy</td></tr>
       <tr><td><strong>Release</strong></td><td><code>name</code>, <code>state</code>, <code>target_date</code>, <code>released_at</code></td><td>Version tracking; one per issue max</td></tr>
       <tr><td><strong>Milestone</strong></td><td><code>due_date</code>, <code>release_id</code>, <code>external_ref</code> (epic bead)</td><td>Time-boxed grouping</td></tr>
