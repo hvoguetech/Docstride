@@ -246,6 +246,7 @@
     <li><strong>Trace the work.</strong> <code>link_pull_request(...)</code> and <code>link_commit(...)</code> attach PRs/commits so the link shows on the issue timeline. Leave progress notes with <code>add_comment</code>.</li>
     <li><strong>Satisfy the ACs.</strong> <code>update_acceptance_criterion(bead_id, ac_id, status="met", evidence=…)</code>. <em>Evidence (a PR/test/CI URL) is required</em> for <code>met</code> — and re-verified, so it can't be faked.</li>
     <li><strong>Close it.</strong> <code>close_work(bead_id, reason)</code>. The close gate refuses unless every AC is met-with-evidence (or a human waived it).</li>
+    <li><strong>Verify the close landed.</strong> Don't trust the return value alone — <code>get_issue(issue_number)</code> and confirm <code>state == "closed"</code> <em>and</em> the claim lock is released (<code>is_locked == false</code>). If it's still open or locked, the work is <strong>not done</strong> — surface it and retry, don't move on.</li>
     <li><strong>Stuck?</strong> <code>report_blocker(issue_number, reason)</code> — reverts the spec to <code>needs_rework</code>, releases your claim, and escalates to a human. Never force a close.</li>
   </ol>
 
@@ -366,6 +367,7 @@
     <tr><td><code>Invalid API key</code> (401)</td><td>The <code>gpc_…</code> key is wrong or was regenerated. Mint a fresh one under Settings → Agent Access and update <code>GPM_API_KEY</code>.</td></tr>
     <tr><td>Tools show as <code>mcp__gpm__*</code>, not <code>mcp__ros__*</code></td><td>Your <code>.mcp.json</code> still names the server <code>gpm</code>. Rename the key to <code>ros</code> and reconnect.</td></tr>
     <tr><td><code>close_work</code> refuses</td><td>Some ACs aren't met-with-evidence yet — the error lists them. Address those; don't force it.</td></tr>
+    <tr><td>Close returned success but the issue is still open / locked</td><td>Always verify a close: <code>get_issue(issue_number)</code> should show <code>state == "closed"</code> and <code>is_locked == false</code>. If not, the close didn't land — re-close with <code>update_issue(issue_number, state="closed")</code> and re-check. Never report work done off the return value alone.</td></tr>
     <tr><td>“owner and repo are required”</td><td>Pass them as tool args, send <code>X-GPM-Owner</code>/<code>X-GPM-Repo</code> headers, or set <code>GPM_OWNER</code>/<code>GPM_REPO</code>.</td></tr>
     <tr><td>“Repository is not in a workspace”</td><td>Workspace-scoped features (storage, skills, categories) require the project to belong to a workspace.</td></tr>
   </table>

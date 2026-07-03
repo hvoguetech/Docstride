@@ -91,7 +91,10 @@ The right way to work an issue:
    so it can't be faked.
 7. **Close it.** `close_work(bead_id, reason)`. The close gate refuses unless every AC
    is met-with-evidence (or a human waived it).
-8. **Stuck?** `report_blocker(issue_number, reason)` reverts the spec to `needs_rework`,
+8. **Verify the close landed.** Don't trust the return value alone — `get_issue(issue_number)`
+   and confirm `state == "closed"` *and* the claim lock is released (`is_locked == false`).
+   If it's still open or locked, the work is **not done** — surface it and retry, don't move on.
+9. **Stuck?** `report_blocker(issue_number, reason)` reverts the spec to `needs_rework`,
    releases your claim, and escalates to a human. Never force a close.
 
 ### Creating & organizing issues
@@ -168,5 +171,6 @@ the accountability model, see [Agents (MCP)](/docs/agents).
 | `Invalid API key` (401) | The `gpc_…` key is wrong or was regenerated. Mint a fresh one under Settings → Agent Access and update `GPM_API_KEY`. |
 | Tools show as `mcp__gpm__*`, not `mcp__ros__*` | Your `.mcp.json` still names the server `gpm`. Rename the key to `ros` and reconnect. |
 | `close_work` refuses | Some ACs aren't met-with-evidence yet — the error lists them. Address those; don't force it. |
+| Close returned success but the issue is still open / locked | Always verify a close: `get_issue(issue_number)` should show `state == "closed"` and `is_locked == false`. If not, re-close with `update_issue(issue_number, state="closed")` and re-check. Never report work done off the return value alone. |
 | "owner and repo are required" | Pass them as tool args, send `X-GPM-Owner`/`X-GPM-Repo` headers, or set `GPM_OWNER`/`GPM_REPO`. |
 | "Repository is not in a workspace" | Workspace-scoped features (storage, skills, categories) require the project to belong to a workspace. |
