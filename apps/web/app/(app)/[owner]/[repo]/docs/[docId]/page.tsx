@@ -12,7 +12,7 @@ import { Button } from '@/components/ui/button';
 import { DocumentEditor } from './document-editor';
 import { DocsSidebar } from '../docs-sidebar';
 import { SpecAgentPane } from './spec-agent-pane';
-import { Loader2, FileText, PanelLeftClose, PanelLeftOpen, Sparkles, Rocket } from 'lucide-react';
+import { Loader2, FileText, PanelLeftClose, PanelLeftOpen, Sparkles, Rocket, Target } from 'lucide-react';
 
 interface ApiRevision {
   id: string;
@@ -331,6 +331,13 @@ export default function DocumentPage() {
             {sidebarOpen ? <PanelLeftClose className="h-4 w-4" /> : <PanelLeftOpen className="h-4 w-4" />}
           </Button>
           <div className="min-w-0 flex-1"><Breadcrumb items={breadcrumbs} /></div>
+          {document && (
+            <Button asChild variant="ghost" size="sm" className="h-8 shrink-0" title="Requirements coverage (spec → test → merged)">
+              <Link href={`/${owner}/${repo}/docs/${docId}/requirements-coverage`}>
+                <Target className="h-4 w-4 mr-1.5" /> Coverage
+              </Link>
+            </Button>
+          )}
           {document && (
             <Button
               variant="ghost" size="sm" className="h-8 shrink-0"
