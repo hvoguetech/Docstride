@@ -1,0 +1,221 @@
+"""@mention parsing, resolution, and sync (atlas #149) + inbox helpers (#154).
+
+- ``extract_mention_handles`` pulls ``@username`` tokens from free text.
+- ``resolve_mentioned_users`` maps handles to real users, scoped to the repo's
+  workspace membership when that's resolvable (falls back to any existing user so
+  the parser still works in environments without the RBAC enforcer, e.g. tests).
+- ``sync_mentions`` idempotently reconciles the ``mentions`` rows for a source
+  (comment / body): adds new mentions, drops removed ones, preserves read-state.
+- Inbox helpers (``inbox_items`` / ``unread_count`` / ``mark_read`` / ``mark_all_read``)
+  back the per-user mention inbox.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from datetime import datetime, timezone
+from typing import Optional
+
+from sqlalchemy.orm import Session
+
+from ..models.mention import Mention, MENTION_SOURCE_TYPES
+from ..models.user import User
+from ..models.repository import Repository
+
+logger = logging.getLogger(__name__)
+
+# @handle: preceded by start/whitespace/punct (NOT a word char or '@', so emails like
+# a@b.com don't match); handle starts alphanumeric, then [A-Za-z0-9._-], max 39 chars.
+_MENTION_RE = re.compile(r"(?<![\w@])@([A-Za-z0-9][A-Za-z0-9._-]{0,38})")
+
+
+def extract_mention_handles(text: Optional[str]) -> set[str]:
+    """Return the distinct ``@handle`` usernames in ``text`` (without the ``@``).
+
+    Trailing dots are trimmed (so "ping @bob." yields "bob")."""
+    if not text:
+        return set()
+    return {m.group(1).rstrip(".") for m in _MENTION_RE.finditer(text)}
+
+
+def resolve_mentioned_users(
+    db: Session,
+    text: Optional[str],
+    repository: Repository,
+    exclude_user_id=None,
+) -> list[User]:
+    """Resolve ``@handles`` in text to real users. Self-mentions (``exclude_user_id``)
+    are dropped.
+
+    v1 resolves any existing user by exact username; the autosuggest UI (#150) only
+    offers workspace members, so in practice handles are members. Tightening the write
+    path to a hard workspace-membership gate is a follow-up (membership currently lives
+    in the RBAC enforcer, which isn't cheaply queryable here)."""
+    handles = extract_mention_handles(text)
+    if not handles:
+        return []
+    users = db.query(User).filter(User.username.in_(handles)).all()
+    return [u for u in users if u.id != exclude_user_id]
+
+
+def sync_mentions(
+    db: Session,
+    *,
+    source_type: str,
+    source_id,
+    text: Optional[str],
+    author_id,
+    repository: Repository,
+) -> list:
+    """Reconcile the ``mentions`` rows for one source to match ``text``.
+
+    Idempotent: adds newly-mentioned users, deletes ones no longer present, leaves
+    surviving rows (and their read-state) untouched. Flushes but does NOT commit —
+    the caller owns the transaction. Returns the recipient user-ids after sync."""
+    if source_type not in MENTION_SOURCE_TYPES:
+        raise ValueError(f"unknown mention source_type: {source_type}")
+
+    desired = {u.id for u in resolve_mentioned_users(db, text, repository, exclude_user_id=author_id)}
+
+    existing = (
+        db.query(Mention)
+        .filter(Mention.source_type == source_type, Mention.source_id == source_id)
+        .all()
+    )
+    existing_ids = {m.mentioned_user_id for m in existing}
+
+    for m in existing:
+        if m.mentioned_user_id not in desired:
+            db.delete(m)
+
+    ws_id = getattr(repository, "workspace_id", None)
+    for uid in desired - existing_ids:
+        db.add(
+            Mention(
+                source_type=source_type,
+                source_id=source_id,
+                repository_id=repository.id,
+                workspace_id=ws_id,
+                mentioned_user_id=uid,
+                author_id=author_id,
+            )
+        )
+    db.flush()
+    return list(desired)
+
+
+def sync_mentions_safe(db: Session, **kwargs) -> None:
+    """Best-effort ``sync_mentions`` for call sites where the primary write is already
+    committed — a mention failure must never break commenting/editing. On error, roll
+    back only the (uncommitted) mention work and log."""
+    try:
+        sync_mentions(db, **kwargs)
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.warning("mention sync failed for %s", kwargs.get("source_type"), exc_info=True)
+
+
+# ── Inbox ───────────────────────────────────────────────────────────────────
+
+def inbox_items(db: Session, user_id, *, unread_only: bool = False, limit: int = 50, offset: int = 0):
+    q = db.query(Mention).filter(Mention.mentioned_user_id == user_id)
+    if unread_only:
+        q = q.filter(Mention.is_read.is_(False))
+    return q.order_by(Mention.created_at.desc()).offset(offset).limit(limit).all()
+
+
+def unread_count(db: Session, user_id) -> int:
+    return (
+        db.query(Mention)
+        .filter(Mention.mentioned_user_id == user_id, Mention.is_read.is_(False))
+        .count()
+    )
+
+
+def mark_read(db: Session, user_id, mention_id) -> Optional[Mention]:
+    m = (
+        db.query(Mention)
+        .filter(Mention.id == mention_id, Mention.mentioned_user_id == user_id)
+        .first()
+    )
+    if m is None:
+        return None
+    if not m.is_read:
+        m.is_read = True
+        m.read_at = datetime.now(timezone.utc)
+        db.commit()
+    return m
+
+
+def mark_all_read(db: Session, user_id) -> int:
+    now = datetime.now(timezone.utc)
+    n = (
+        db.query(Mention)
+        .filter(Mention.mentioned_user_id == user_id, Mention.is_read.is_(False))
+        .update({Mention.is_read: True, Mention.read_at: now}, synchronize_session=False)
+    )
+    db.commit()
+    return n
+
+
+def resolve_context(db: Session, mention: Mention) -> dict:
+    """Resolve a mention to display fields for the inbox: title, deep-link, author.
+
+    Best-effort — a source deleted out from under a mention yields a graceful stub."""
+    from ..models.issue import Issue, Comment
+    from ..models.document import Document, DocumentComment
+
+    owner_name = repo_name = None
+    if mention.repository_id:
+        repo = db.query(Repository).filter(Repository.id == mention.repository_id).first()
+        if repo is not None:
+            repo_name = repo.name
+            owner = db.query(User).filter(User.id == repo.owner_id).first()
+            owner_name = owner.username if owner else None
+
+    title = "(source unavailable)"
+    link = None
+
+    def issue_link(issue):
+        return f"/{owner_name}/{repo_name}/issues/{issue.number}" if owner_name and repo_name else None
+
+    def doc_link(doc_id):
+        return f"/{owner_name}/{repo_name}/docs/{doc_id}" if owner_name and repo_name else None
+
+    if mention.source_type in ("issue_body", "issue_comment"):
+        issue = None
+        if mention.source_type == "issue_body":
+            issue = db.query(Issue).filter(Issue.id == mention.source_id).first()
+        else:
+            c = db.query(Comment).filter(Comment.id == mention.source_id).first()
+            if c is not None:
+                issue = db.query(Issue).filter(Issue.id == c.issue_id).first()
+        if issue is not None:
+            verb = "commented on" if mention.source_type == "issue_comment" else "mentioned you in"
+            title = f"#{issue.number} {issue.title}"
+            link = (issue_link(issue) + ("#comments" if mention.source_type == "issue_comment" else "")) if issue_link(issue) else None
+            title = f"{verb} {title}"
+    elif mention.source_type in ("spec_body", "doc_comment"):
+        doc_id = mention.source_id
+        if mention.source_type == "doc_comment":
+            dc = db.query(DocumentComment).filter(DocumentComment.id == mention.source_id).first()
+            doc_id = dc.document_id if dc is not None else None
+        doc = db.query(Document).filter(Document.id == doc_id).first() if doc_id else None
+        if doc is not None:
+            verb = "commented on" if mention.source_type == "doc_comment" else "mentioned you in"
+            title = f"{verb} {doc.title}"
+            link = doc_link(doc_id)
+
+    author = db.query(User).filter(User.id == mention.author_id).first() if mention.author_id else None
+    return {
+        "id": str(mention.id),
+        "source_type": mention.source_type,
+        "title": title,
+        "link": link,
+        "is_read": mention.is_read,
+        "created_at": mention.created_at,
+        "author_username": author.username if author else None,
+        "author_avatar_url": author.avatar_url if author else None,
+    }

@@ -30,6 +30,7 @@ import {
   LifeBuoy,
   Boxes,
   Sparkles,
+  Inbox,
 } from 'lucide-react';
 
 interface NavItem {
@@ -66,6 +67,12 @@ const navigation: NavItem[] = [
     href: '/fleet',
     icon: Activity,
     description: 'Live agent fleet'
+  },
+  {
+    title: 'Inbox',
+    href: '/inbox',
+    icon: Inbox,
+    description: 'Your @mentions'
   },
   {
     title: 'Workspace',
@@ -141,6 +148,15 @@ export function getRepoNavigation(owner: string, repo: string): NavItem[] {
 export function MainNav() {
   const pathname = usePathname();
 
+  // Live unread @mention count for the Inbox badge (polls; fails silently).
+  const { data: mentionUnread } = useQuery<{ count: number }>({
+    queryKey: ['mentions-unread'],
+    queryFn: () => apiFetch('/me/mentions/unread-count'),
+    retry: false,
+    refetchInterval: 60000,
+  });
+  const unread = mentionUnread?.count ?? 0;
+
   return (
     <nav className="flex items-center space-x-6 lg:space-x-8">
       {navigation.map((item) => {
@@ -153,13 +169,27 @@ export function MainNav() {
           isActive ? "text-primary" : "text-muted-foreground"
         );
 
+        const showBadge = item.title === 'Inbox' && unread > 0;
+        const label = (
+          <>
+            <span className="relative inline-flex">
+              <Icon className="h-4 w-4" />
+              {showBadge && (
+                <span className="absolute -right-2 -top-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold leading-none text-primary-foreground">
+                  {unread > 9 ? '9+' : unread}
+                </span>
+              )}
+            </span>
+            <span>{item.title}</span>
+          </>
+        );
+
         // The docs site is a separate app behind a rewrite — use a full
         // navigation so we don't attempt a client-side RSC transition into it.
         if (item.external) {
           return (
             <a key={item.href} href={item.href} className={className}>
-              <Icon className="h-4 w-4" />
-              <span>{item.title}</span>
+              {label}
             </a>
           );
         }
@@ -170,8 +200,7 @@ export function MainNav() {
             href={item.href}
             className={className}
           >
-            <Icon className="h-4 w-4" />
-            <span>{item.title}</span>
+            {label}
           </Link>
         );
       })}

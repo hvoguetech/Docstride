@@ -6,6 +6,7 @@ from .repository import Repository, RepositoryMember
 from .issue import Issue, Label, Milestone, Comment
 from .issue_dependency import IssueDependency
 from .issue_event import IssueEvent
+from .mention import Mention, MENTION_SOURCE_TYPES
 from .group import Group
 from .release import Release
 from .project import Project, ProjectColumn, ProjectCard

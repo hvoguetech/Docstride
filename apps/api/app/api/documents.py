@@ -12,6 +12,7 @@ from ..core.database import get_db
 from ..core.access import ensure_repo_access
 from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..services import activity_log
+from ..services import mentions
 from ..models.user import User
 from ..models.repository import Repository
 from ..models.document import Document, DocumentRevision, DocumentLockLog, Folder, DocumentReview, DocumentComment, SpecSection, AcceptanceCriterion, ACStatus, ContextType, ContextStatus, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, DocumentVerification, next_ac_ref
@@ -534,6 +535,12 @@ async def create_document(
     _schedule_spec_scoring(document.id)     # advisory quality scores (non-blocking)
     _schedule_spec_structure(document.id)   # required-structure coverage for the spec type
     _schedule_onyx_index(document.id)        # index into the workspace KB (per-workspace project)
+
+    # @mentions in the spec/document body (from the first revision's text).
+    mentions.sync_mentions_safe(
+        db, source_type="spec_body", source_id=document.id,
+        text=doc_data.content_text, author_id=current_user.id, repository=repository,
+    )
 
     resp = DocumentDetailResponse.model_validate(document)
     resp.current_revision = DocumentRevisionResponse.model_validate(revision)
@@ -1667,6 +1674,12 @@ async def add_document_comment(
     db.add(comment)
     db.commit()
     db.refresh(comment)
+
+    # @mentions in the document comment.
+    mentions.sync_mentions_safe(
+        db, source_type="doc_comment", source_id=comment.id,
+        text=comment.body, author_id=current_user.id, repository=repository,
+    )
 
     return {
         "id": str(comment.id),

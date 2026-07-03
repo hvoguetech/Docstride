@@ -11,6 +11,7 @@ from ..core.access import ensure_repo_access
 from ..services import cost_service
 from ..services import activity_log
 from ..services import issue_graph
+from ..services import mentions
 from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository
@@ -307,6 +308,12 @@ async def create_issue(
                 "name": repository.name,
             },
         })
+
+    # @mentions in the new issue's body.
+    mentions.sync_mentions_safe(
+        db, source_type="issue_body", source_id=issue.id,
+        text=issue.body, author_id=current_user.id, repository=repository,
+    )
 
     return IssueResponse.from_orm(issue)
 
@@ -729,6 +736,12 @@ async def update_issue(
     db.commit()
     db.refresh(issue)
 
+    # Re-sync @mentions in the (possibly edited) body — adds new, drops removed.
+    mentions.sync_mentions_safe(
+        db, source_type="issue_body", source_id=issue.id,
+        text=issue.body, author_id=current_user.id, repository=repository,
+    )
+
     # Emit issue_assigned event for each assignee (for Slack notifications)
     for assignee in assignees_to_notify:
         await event_bus.emit("issue_assigned", {
@@ -958,6 +971,12 @@ async def create_comment(
             "name": repository.name,
         },
     })
+
+    # Parse @mentions in the comment and file them (best-effort; never blocks the comment).
+    mentions.sync_mentions_safe(
+        db, source_type="issue_comment", source_id=comment.id,
+        text=comment.body, author_id=current_user.id, repository=repository,
+    )
 
     return CommentResponse.from_orm(comment)
 
