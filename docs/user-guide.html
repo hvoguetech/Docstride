@@ -146,8 +146,11 @@
     <ul>
       <li><strong>Workspace</strong> — the top-level tenant. Owns projects, members, storage,
         integrations, document categories, skills, and settings. Cross-project.</li>
-      <li><strong>Project</strong> — a repository inside a workspace. Holds issues, specs, releases,
-        CI, agent runs.</li>
+      <li><strong>Project</strong> — the primary container of work inside a workspace: holds issues,
+        specs, releases, CI, agent runs. A <strong>project is a git repository</strong> — "project"
+        and "repository" are the same thing (the UI says <strong>Projects</strong>; the underlying
+        entity is a <code>Repository</code>). <em>(Not to be confused with the Kanban
+        <strong>board</strong>, an optional view within a project.)</em></li>
       <li><strong>Issue</strong> — a unit of work. Has a <code>type</code>
         (<code>task</code>/<code>bug</code>/<code>feature</code>/<code>epic</code>/<code>chore</code>/<code>ticket</code>),
         <code>state</code>, <code>priority</code>, and dependencies (<code>blocks</code>). An

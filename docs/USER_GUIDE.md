@@ -16,7 +16,10 @@ how agents actually run.
 
 - **Workspace** — the top-level tenant. Owns projects, members, storage, integrations, document
   categories, skills, and settings. Cross-project.
-- **Project** — a repository inside a workspace. Holds issues, specs, releases, CI, agent runs.
+- **Project** — the primary container of work inside a workspace: it holds issues, specs,
+  releases, CI, and agent runs. A **project is a git repository** — "project" and "repository" are
+  the same thing (the UI says **Projects**; the underlying entity is a `Repository`). *(Not to be
+  confused with the Kanban **board**, an optional view within a project.)*
 - **Issue** — a unit of work (task / bug / epic). Has state, priority, dependencies (`blocks`).
 - **Spec (document)** — the source of truth for *what* to build. A spec is decomposed into:
   - **Spec sections** — `not_started → in_progress → implemented → reviewed`.
