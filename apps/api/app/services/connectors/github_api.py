@@ -148,6 +148,40 @@ def list_branches(token: str, owner: str, repo: str, *, limit: int = 100) -> lis
         return []
 
 
+def get_default_branch(token: str, owner: str, repo: str) -> Optional[str]:
+    """The repo's default branch name (installation token)."""
+    try:
+        resp = httpx.get(f"{GITHUB_API_BASE}/repos/{owner}/{repo}",
+                         headers=_token_headers(token), timeout=20.0)
+        if resp.status_code != 200:
+            return None
+        return resp.json().get("default_branch")
+    except (httpx.HTTPError, ValueError):
+        logger.exception("github get_default_branch %s/%s failed", owner, repo)
+        return None
+
+
+def get_repo_tree(token: str, owner: str, repo: str, ref: str = "") -> list[dict]:
+    """Recursively list a repo's files (blobs) at ``ref`` (default branch if empty).
+    Returns [{path, size, sha}] for blob entries only. Used to enumerate source files
+    for the code index."""
+    branch = ref or get_default_branch(token, owner, repo)
+    if not branch:
+        return []
+    try:
+        resp = httpx.get(f"{GITHUB_API_BASE}/repos/{owner}/{repo}/git/trees/{branch}",
+                         headers=_token_headers(token), params={"recursive": "1"}, timeout=30.0)
+        if resp.status_code != 200:
+            logger.warning("github get_repo_tree %s/%s@%s → %s", owner, repo, branch, resp.status_code)
+            return []
+        tree = resp.json().get("tree") or []
+        return [{"path": t.get("path"), "size": t.get("size") or 0, "sha": t.get("sha")}
+                for t in tree if t.get("type") == "blob" and t.get("path")]
+    except (httpx.HTTPError, ValueError):
+        logger.exception("github get_repo_tree %s/%s failed", owner, repo)
+        return []
+
+
 def get_file_content(token: str, owner: str, repo: str, path: str, *, max_bytes: int = 60000) -> Optional[str]:
     """Fetch and decode a text file from a repo (installation token). Returns None if the
     file is missing, too large, or binary. Used to read dependency manifests for stack

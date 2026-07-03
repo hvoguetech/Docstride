@@ -125,6 +125,7 @@ from .api.document_categories import categories_repo_router, categories_ws_route
 from .api.skills import skills_repo_router, skills_ws_router
 from .api.workspace_llm import router as workspace_llm_router
 from .api.tech_stack import workspace_router as tech_stack_ws_router, repo_router as tech_stack_repo_router
+from .api.code_index import router as code_index_router
 from .api.beads_api import router as beads_router
 from .api.reviews import router as reviews_router
 from .api.context import router as context_router
@@ -173,6 +174,7 @@ app.include_router(skills_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{
 app.include_router(workspace_llm_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/llm", tags=["workspace-llm"])
 app.include_router(tech_stack_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/tech-stack", tags=["tech-stack"])
 app.include_router(tech_stack_repo_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/tech-stack", tags=["tech-stack"])
+app.include_router(code_index_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/code-index", tags=["code-index"])
 app.include_router(agent_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/agent", tags=["agent"])
 app.include_router(beads_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/tasks", tags=["tasks"])
 # Back-compat alias: the same router also answers on the legacy /beads path so old/cached

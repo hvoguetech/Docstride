@@ -402,6 +402,24 @@ def list_issues(state: str = "", labels: str = "", milestone: str = "", release:
 
 
 @mcp.tool()
+def search_code(query: str, limit: int = 10, owner: str = "", repo: str = "") -> Any:
+    """Hybrid (semantic + keyword) search over the repo's indexed source code. Returns
+    ranked snippets with file path + nearest symbol — use to locate WHERE functional work
+    lands before planning/implementing. The index is built via code-index/reindex."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/code-index/search",
+                    params={"q": query, "limit": limit})
+
+
+@mcp.tool()
+def reindex_code(owner: str = "", repo: str = "") -> Any:
+    """Build/refresh the repo's code index (owner only; runs in background). Requires the
+    GitHub App connected + the repo linked. Unchanged files are skipped by hash."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/code-index/reindex")
+
+
+@mcp.tool()
 def get_issue(issue_number: int, owner: str = "", repo: str = "") -> Any:
     """Fetch a single issue by number (lightweight — title/state/priority/labels/etc.).
     For full working context (spec, ACs, tech stack) use get_issue_context instead."""

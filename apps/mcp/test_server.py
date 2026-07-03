@@ -347,3 +347,21 @@ def test_add_dependency_posts_depends_on(api):
     assert req.method == "POST"
     assert req.url.path == "/api/v1/repos/alice/repo/tasks/7/dependency"
     assert _body(req) == {"depends_on": "5"}
+
+
+# ── code index (atlas #130) ──────────────────────────────────────────────────
+
+def test_search_code_query(api):
+    server.search_code(query="auth login", limit=5, owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "GET"
+    assert req.url.path == "/api/v1/repos/alice/repo/code-index/search"
+    assert req.url.params["q"] == "auth login"
+    assert req.url.params["limit"] == "5"
+
+
+def test_reindex_code_posts(api):
+    server.reindex_code(owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/repos/alice/repo/code-index/reindex"

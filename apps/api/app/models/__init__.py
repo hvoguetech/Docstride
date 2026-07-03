@@ -32,6 +32,7 @@ from .skill import Skill, render_skill_md
 from .workspace_llm import WorkspaceLLMConfig
 from .tech_stack import TechStackProfile
 from .repository_github_link import RepositoryGitHubLink
+from .code_chunk import CodeChunk
 from .github_integration import WorkspaceGitHubConfig, WorkspaceGitHubInstall, WorkspaceGitHubOAuth
 from .gate import TransitionGate
 from .agent_trace import AgentRun, AgentTraceEvent, RunBead, AgentEventAnnotation, RUN_STATUSES, EVENT_TYPES
@@ -139,6 +140,7 @@ __all__ = [
     "WorkspaceLLMConfig",
     "TechStackProfile",
     "RepositoryGitHubLink",
+    "CodeChunk",
     "WorkspaceGitHubConfig",
     "WorkspaceGitHubInstall",
     "WorkspaceGitHubOAuth",
