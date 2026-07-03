@@ -645,6 +645,76 @@ async def report_blocker(
     }
 
 
+@router.post("/mark-dev-done")
+async def mark_dev_done(
+    owner: str,
+    repo: str,
+    issue_number: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Agent hands off finished code for human review — sets board status to 'dev_done'.
+
+    This is the agent's terminal step: it EXECUTES ("code is done"), it does NOT RELEASE.
+    A human still closes the issue after review (that close is where the AC-at-close gate
+    fires). Accordingly this action:
+      * sets status='dev_done' (a board status, NOT a close) — state stays 'open',
+      * does NOT touch Issue.state and does NOT run the close gate,
+      * releases the claim-lock so the work leaves the agent's active set and lands in
+        the reviewer's input queue,
+      * records a status_changed event for the audit trail.
+    """
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    issue = db.query(Issue).filter(
+        Issue.repository_id == repository.id,
+        Issue.number == issue_number,
+    ).first()
+    if not issue:
+        raise HTTPException(status_code=404, detail="Issue not found")
+
+    # Only the lock holder may hand off (an unlocked issue is fine). Guards against one
+    # agent marking another's in-flight work done.
+    if issue.is_locked and issue.locked_by_id and issue.locked_by_id != current_user.id:
+        holder = issue.locked_by.username if issue.locked_by else "another user"
+        raise HTTPException(status_code=423, detail=f"Issue is locked by {holder}")
+
+    prev_status = issue.status
+    issue.status = "dev_done"
+
+    # Release the claim-lock: the work is out of the agent's hands, awaiting human review.
+    issue.is_locked = False
+    issue.locked_by_id = None
+    issue.locked_at = None
+    issue.lock_reason = None
+
+    activity_log.record_event(
+        db, "status_changed", issue=issue, actor=current_user.username,
+        actor_id=current_user.id, old_value=prev_status, new_value="dev_done",
+        comment="Dev done — handed off for human review",
+    )
+
+    db.commit()
+
+    # Surface the hand-off on the live fleet view. Best-effort.
+    from ..services import run_stream
+    try:
+        run_stream.publish_fleet({
+            "type": "dev_done",
+            "issue_number": issue.number,
+            "agent_name": current_user.username,
+        }, repo_id=issue.repository_id)
+    except Exception:  # pragma: no cover - streaming is non-critical
+        logger.debug("fleet dev_done publish skipped for issue %s", issue.number)
+
+    return {
+        "status": "dev_done",
+        "issue_number": issue.number,
+        "state": issue.state.value if hasattr(issue.state, "value") else issue.state,
+        "locked": False,
+    }
+
+
 @router.patch("/sections/{section_id}/status")
 async def update_section_status(
     owner: str,

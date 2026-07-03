@@ -114,6 +114,7 @@ class IssueResponse(IssueBase):
     number: int
     type: str = "task"  # work type: task | bug | feature | epic | chore | ticket
     state: IssueState
+    status: Optional[str] = None  # board status: open|in_progress|dev_done|closed|blocked
     author_id: uuid.UUID
     milestone_id: Optional[uuid.UUID] = None
     release_id: Optional[uuid.UUID] = None

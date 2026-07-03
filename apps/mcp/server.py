@@ -304,6 +304,19 @@ def close_work(bead_id: str, reason: str = "", owner: str = "", repo: str = "") 
 
 
 @mcp.tool()
+def mark_dev_done(issue_number: int, owner: str = "", repo: str = "") -> Any:
+    """Hand off finished code for human review — sets the issue's board status to
+    'dev_done' and releases your claim-lock. This is an agent's terminal step: you signal
+    the code is complete, but you do NOT close the issue — a human closes it after review.
+    Does not flip state or run the close gate. Before calling, make sure every acceptance
+    criterion is met-with-evidence and any PR/commit is linked, so the reviewer's queue
+    item is complete."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/agent/mark-dev-done",
+                    params={"issue_number": issue_number})
+
+
+@mcp.tool()
 def report_blocker(issue_number: int, reason: str, owner: str = "", repo: str = "") -> Any:
     """Report that the spec is inadequate to implement. Reverts each in-flight linked
     spec to needs_rework, unlocks it for the PM, releases your claim, and records the

@@ -47,19 +47,24 @@ auth, gates, and enforcement server-side.
 6. **Meet acceptance criteria** — `update_acceptance_criterion(bead_id, ac_id, status="met",
    evidence=...)` with real evidence (PR URL, test log, CI link). See *Implementing against
    specs and acceptance criteria*.
-7. **Close** — `close_work(bead_id, reason)`. The close gate REFUSES unless every AC is
-   met-with-evidence. If you can't finish, `report_blocker(issue_number, reason)` instead.
-8. **Verify the close landed** — never trust a close's return value alone. `get_issue(issue_number)`
-   and confirm `state == "closed"` AND the claim lock is released (`is_locked == false`). If it's
-   still open or locked, the work is **NOT done** — say so and retry; do not move on reporting it
-   complete.
+7. **Hand off (Dev Done)** — when every AC is met-with-evidence and your PR/commit is
+   linked, `mark_dev_done(issue_number)`. This sets status `dev_done`, releases your claim,
+   and drops the issue into the **human review queue**. This is your terminal step on the
+   work: **you hand off, you do not close.** Closing is a human RELEASE action (see
+   *Accountability*) — a human reviews and closes, and the close gate re-checks every AC. If
+   you can't finish, `report_blocker(issue_number, reason)` instead.
+8. **Verify the hand-off landed** — never trust the return value alone. `get_issue(issue_number)`
+   and confirm `status == "dev_done"` AND the claim lock is released (`is_locked == false`). If
+   it didn't take, the hand-off is **NOT done** — say so and retry; don't report it complete.
+   (The issue's `state` stays `"open"` — that's correct, a human closes it.)
 9. **End the run** — `close_run(run_id, status, outcome)` to close the session cleanly.
 
 ## Rules of thumb
 - If you're unsure how to do something in ROS, `list_skills` then `get_skill(slug)`.
-- You EXECUTE work; you never RELEASE it. You cannot approve specs, waive ACs, or unlock
-  others' work — see *Accountability*.
-- One claimed item at a time; finish or report a blocker before moving on.
+- You EXECUTE work; you never RELEASE it. You cannot approve specs, waive ACs, unlock
+  others' work, or **close an issue** — you `mark_dev_done` and a human closes. See
+  *Accountability*.
+- One claimed item at a time; hand off (`mark_dev_done`) or report a blocker before moving on.
 """,
     },
     {
@@ -82,10 +87,14 @@ human-only action returns 403; don't try to route around it.
   evidence**.
 - `link_pull_request`, `link_commit`, `attach_artifact`.
 - `report_blocker` when you're stuck or the spec is inadequate.
-- `close_work` once the close gate passes.
+- `mark_dev_done` — hand off finished code (status `dev_done`, releases your claim) into
+  the human review queue. This is your terminal step on the work.
 - Verify a context unit (record an agent attestation).
 
 ## Only a HUMAN MAY (do NOT attempt)
+- **Close an issue.** Closing RELEASES/retires the work — a human reviews the `dev_done`
+  hand-off and closes (the close gate re-checks every AC at that point). You `mark_dev_done`;
+  you never close.
 - Approve a spec → `agent_ready` (the gate that makes work claimable), or request changes.
 - **Waive** an acceptance criterion (`status="waived"`).
 - Force-unlock a section / another agent's work.
@@ -118,8 +127,10 @@ cannot close until every AC is `met` with evidence** (or a human `waived` it).
    - Evidence is **required** for `met` and is re-verified — a bare assertion is rejected.
    - Match the AC's `verification_method`: `manual` (human-checkable evidence) or
      `automated:<test_ref>` (cite the passing test/CI run).
-4. When all ACs are met, `close_work(bead_id, reason)`. If the close gate refuses, it will tell
-   you which ACs are outstanding — address those, don't force it.
+4. When all ACs are met-with-evidence and your PR/commit is linked, hand off with
+   `mark_dev_done(issue_number)` — the issue moves to `dev_done` for human review + close.
+   You don't close; a human does, and the close gate re-checks every AC then. (If you find an
+   AC you can't satisfy, don't force it — `report_blocker`.)
 
 ## If the spec is wrong or incomplete
 Do NOT invent requirements or waive ACs (human-only). `report_blocker(issue_number, reason)`
@@ -256,11 +267,11 @@ Before filing anything, check whether it already exists:
 
 ## Update fields and record rationale
 - `update_issue(issue_number, state=..., priority=..., title=..., body=...)` — edit mutable
-  fields. Note: **completing claimed work goes through `close_work`** (the gated path in the
-  agent loop), not a raw state edit — use `update_issue` for reprioritizing, retitling, or
-  editing the body, not to bypass the close gate. After any close, **verify it landed** with
-  `get_issue` (`state == "closed"`, not locked) — treat a still-open or still-locked issue as
-  unfinished, never as done.
+  fields (reprioritize, retitle, edit the body). Note: **you do not finish work by editing
+  `state`.** An agent's terminal step is `mark_dev_done(issue_number)` (hand off for human
+  review); a human performs the close. `update_issue` is for field edits, not for closing —
+  and any state→closed transition is gated (every AC must be met-with-evidence) regardless of
+  who calls it.
 - `add_comment(issue_number, body)` — leave a progress note / rationale / hand-off on the issue
   timeline where human overseers can see it. Prefer a short comment over silent work.
 """,

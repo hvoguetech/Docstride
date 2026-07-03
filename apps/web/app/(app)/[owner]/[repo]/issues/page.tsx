@@ -52,6 +52,7 @@ interface Issue {
   body: string;
   type: string;
   state: 'open' | 'closed';
+  status: string | null;
   priority: Priority;
   author: { username: string; avatarUrl: string | null };
   assignees: { username: string; avatarUrl: string | null }[];
@@ -75,6 +76,7 @@ function mapIssue(iss: any): Issue {
     body: iss.body || '',
     type: iss.type || 'task',
     state: iss.state as 'open' | 'closed',
+    status: iss.status ?? null,
     priority: iss.priority || 'normal',
     labels: (iss.labels || []).map((l: any) => ({ name: l.name, color: l.color, description: l.description || '' })),
     assignees: (iss.assignees || []).map((a: any) => ({ username: a.username, avatarUrl: a.avatar_url })),
@@ -158,6 +160,9 @@ export default function IssuesPage() {
   // Open/Closed counts stay correct from the full list.
   const [readyMode, setReadyMode] = useState(false);
   const [readyIssues, setReadyIssues] = useState<Issue[] | null>(null);
+  // "Dev Done" review queue: agent-finished work (status=dev_done, still open) awaiting
+  // human review + close. Derived from the already-loaded list, so no extra fetch.
+  const [devDoneMode, setDevDoneMode] = useState(false);
   const [claimingNum, setClaimingNum] = useState<number | null>(null);
   const [claimError, setClaimError] = useState<string | null>(null);
 
@@ -213,10 +218,17 @@ export default function IssuesPage() {
 
   const selectState = (s: 'open' | 'closed' | 'all') => {
     setReadyMode(false);
+    setDevDoneMode(false);
     handleFilterChange(setStateFilter, s);
   };
   const selectReady = () => {
     setReadyMode(true);
+    setDevDoneMode(false);
+    setPage(1);
+  };
+  const selectDevDone = () => {
+    setDevDoneMode(true);
+    setReadyMode(false);
     setPage(1);
   };
 
@@ -243,13 +255,18 @@ export default function IssuesPage() {
 
   const openCount = issues.filter((i) => i.state === 'open').length;
   const closedCount = issues.filter((i) => i.state === 'closed').length;
+  const devDoneCount = issues.filter((i) => i.status === 'dev_done').length;
 
   const filteredAndSorted = useMemo(() => {
     let result = [...baseList];
 
-    // State filter — skipped in Ready mode (the queue is open + unblocked already,
-    // and we preserve the server's priority ordering).
-    if (!readyMode && stateFilter !== 'all') {
+    // Dev Done review queue: agent-finished work awaiting human review + close.
+    if (devDoneMode) {
+      result = result.filter((i) => i.status === 'dev_done');
+    }
+
+    // State filter — skipped in Ready/Dev Done mode (those slice on their own axis).
+    if (!readyMode && !devDoneMode && stateFilter !== 'all') {
       result = result.filter((i) => i.state === stateFilter);
     }
 
@@ -300,7 +317,7 @@ export default function IssuesPage() {
     }
 
     return result;
-  }, [baseList, readyMode, stateFilter, searchQuery, labelFilter, assigneeFilter, milestoneFilter, sortBy]);
+  }, [baseList, readyMode, devDoneMode, stateFilter, searchQuery, labelFilter, assigneeFilter, milestoneFilter, sortBy]);
 
   const totalPages = Math.max(1, Math.ceil(filteredAndSorted.length / ITEMS_PER_PAGE));
   const currentPage = Math.min(page, totalPages);
@@ -411,6 +428,18 @@ export default function IssuesPage() {
             >
               <Zap className="h-4 w-4 text-amber-500" />
               Ready to work
+            </button>
+            <button
+              onClick={selectDevDone}
+              title="Dev Done: agent-finished work awaiting human review and close."
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
+                devDoneMode
+                  ? 'bg-background text-foreground shadow-sm'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <CheckCircle className="h-4 w-4 text-violet-500" />
+              {devDoneCount} Dev Done
             </button>
           </div>
 

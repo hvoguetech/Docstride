@@ -172,6 +172,7 @@ function stateDisplayLabel(state: string): string {
     open: 'Open',
     closed: 'Closed',
     in_progress: 'In Progress',
+    dev_done: 'Dev Done',
     in_review: 'In Review',
   };
   return labels[state] || state;
@@ -1869,6 +1870,7 @@ function BeadsWorkTree({ owner, repo, issueNumber }: { owner: string; repo: stri
   const statusIcon = (status: string) => {
     switch (status) {
       case 'closed': return <CheckCircle className="h-3.5 w-3.5 text-green-500" />;
+      case 'dev_done': return <CheckCircle className="h-3.5 w-3.5 text-violet-500" />;
       case 'in_progress': return <div className="h-3.5 w-3.5 rounded-full border-2 border-blue-500 border-t-transparent animate-spin" />;
       case 'blocked': return <AlertCircle className="h-3.5 w-3.5 text-red-500" />;
       default: return <div className="h-3.5 w-3.5 rounded-full border-2 border-gray-300" />;

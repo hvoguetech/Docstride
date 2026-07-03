@@ -12,7 +12,7 @@ this repo/instance — the **general method lives in the platform `ros-*` skills
 the single source of truth for how to work. Read those for the actual loop:
 
 - **`ros-agent-loop`** — the end-to-end loop: find → get context → claim → implement →
-  meet ACs with evidence → link → close.
+  meet ACs with evidence → link → **hand off (`mark_dev_done`)**. Agents hand off; humans close.
 - **`ros-accountability`** — exactly what an agent MAY do vs what only a human MAY do.
 - `ros-run-lifecycle`, `ros-specs-and-acceptance-criteria`, `ros-finding-code`,
   `ros-linking-prs-and-commits`, `ros-creating-and-managing-work`, `ros-releases`.
@@ -26,13 +26,17 @@ Don't duplicate that guidance here — if it's about the general method, it belo
   `owner="marut", repo="atlas"`). This **OVERRIDES** the `bd`/beads guidance in the managed
   block of `CLAUDE.md` — do **not** use local beads for task tracking here.
 
-## Closing — prefer `update_issue`, then verify (repo-specific)
+## Handing off — `mark_dev_done` (agents), then a human closes
 
-Close with **`update_issue(issue_number, state="closed")`** (flips `state` + releases the
-lock), **not** `close_work`: `close_work` silently no-oped on Postgres-native issues here
-(atlas #145). Then **verify it landed** — `get_issue(issue_number)` → assert
-`state == "closed"` AND `is_locked == false`; if not, it's NOT done, say so and retry.
-(The general AC-at-close gate is covered by `ros-specs-and-acceptance-criteria`.)
+Your terminal step on the work is **`mark_dev_done(issue_number)`** — it sets status
+`dev_done`, releases your claim, and moves the issue into the human review queue. **Agents do
+not close here.** Once handed off, `get_issue(issue_number)` should show `status == "dev_done"`
+and `is_locked == false`; if not, the hand-off didn't land — say so and retry.
+
+When a **human** closes (after review), prefer **`update_issue(issue_number, state="closed")`**
+(flips `state` + releases the lock), **not** `close_work`: `close_work` silently no-oped on
+Postgres-native issues here (atlas #145). The AC-at-close gate still fires on that transition
+(see `ros-specs-and-acceptance-criteria`).
 
 ## Claim before you push
 

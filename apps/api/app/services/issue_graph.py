@@ -184,11 +184,15 @@ def get_ready_issues(db: Session, repository_id, release_id=None) -> List[Issue]
         .filter(
             Issue.repository_id == repository_id,
             Issue.state == IssueState.OPEN,
-            # Exclude work an agent flagged blocked (report_blocker sets status='blocked'
-            # but leaves state OPEN). status is a lowercase VARCHAR, so a plain compare is
-            # safe (unlike the enum 'state'). Self-heals: re-claim resets status to
-            # 'in_progress'. Keeps the dashboard 'blocked' count and the queue in agreement.
-            Issue.status != "blocked",
+            # Exclude work that has left the pickable pool while state is still OPEN:
+            #   'blocked'  — an agent flagged the spec inadequate (report_blocker)
+            #   'dev_done' — an agent finished + handed off; it awaits HUMAN review/close,
+            #                and mark_dev_done releases the lock, so without this filter it
+            #                would wrongly re-enter the agent queue.
+            # status is a lowercase VARCHAR, so a plain compare is safe (unlike enum
+            # 'state'). Both self-heal: a re-claim resets status to 'in_progress'. Keeps
+            # the dashboard counts and the queue in agreement.
+            Issue.status.notin_(("blocked", "dev_done")),
             ~blocking.exists(),
         )
     )

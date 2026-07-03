@@ -146,15 +146,19 @@ def test_render_skill_md():
     assert md.rstrip().endswith("1. go")
 
 
-def test_close_guidance_includes_verify_step():
-    """atlas #146: the must-have agent skills must instruct agents to VERIFY a close
-    took effect (issue closed + lock released) rather than trust close_work's return —
-    the behavioural guardrail against a silent no-op close (see bug #145)."""
+def test_handoff_guidance_includes_verify_step():
+    """atlas #146 (Dev Done model): an agent's terminal step is the hand-off
+    (mark_dev_done), not a close — and the same #145 guardrail applies: agents must VERIFY
+    the hand-off took effect (status=dev_done + lock released) rather than trust the return
+    value. Closing is a human RELEASE action, so agents must NOT be told to close."""
     from app.services.must_have_skills import MUST_HAVE_SKILLS
 
     loop = next(s for s in MUST_HAVE_SKILLS if s["slug"] == "ros-agent-loop")
     body = loop["body"]
+    assert "mark_dev_done" in body
     assert "get_issue" in body
     assert "verify" in body.lower()
-    assert 'state == "closed"' in body
+    assert 'status == "dev_done"' in body
     assert "is_locked" in body
+    # Agents hand off; they do not close.
+    assert "close_work" not in body

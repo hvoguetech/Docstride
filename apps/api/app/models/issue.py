@@ -30,7 +30,10 @@ class IssuePriority(str, enum.Enum):
 # in_progress/blocked distinction the board/dashboard need. VARCHAR (not Enum) because
 # Enum(IssueState) persists the member NAME (uppercase) while every dashboard/board
 # comparison is lowercase — see agent_trace.RUN_STATUSES for the same no-DB-enum precedent.
-ISSUE_STATUSES = ("open", "in_progress", "closed", "blocked")
+# "dev_done" = agent finished the code and handed off; NOT a close (state stays open,
+# no AC-at-close gate). It is the Reviewer's / human's input queue — a human still
+# closes the issue after review. Set via the agent-only /agent/mark-dev-done action.
+ISSUE_STATUSES = ("open", "in_progress", "dev_done", "closed", "blocked")
 # "ticket" = a support ticket promoted from intake (support_tickets) into tracked work.
 ISSUE_TYPES = ("task", "bug", "feature", "epic", "chore", "ticket")
 

@@ -64,7 +64,7 @@ def _int_priority_to_enum(value, default: IssuePriority) -> IssuePriority:
 # (a) rejects typos/garbage and (b) makes the close door reachable by EXACTLY one
 # value ('closed'), so the AC-at-close gate cannot be sidestepped with a novel
 # free-text status. Mirrors models.issue.ISSUE_STATUSES.
-_BEAD_STATUSES = {"open", "in_progress", "closed", "blocked"}
+_BEAD_STATUSES = {"open", "in_progress", "dev_done", "closed", "blocked"}
 # The status that means "this work is finished" — the back door the F16 gate guards.
 # ('done' was removed: it can never reach here since update_bead validates status against
 # _BEAD_STATUSES, which has no 'done'.)
