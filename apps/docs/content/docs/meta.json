@@ -7,6 +7,7 @@
     "spec-workflow",
     "acceptance-criteria",
     "agents",
+    "mcp-setup",
     "agent-commands",
     "ci-cd",
     "configuration"

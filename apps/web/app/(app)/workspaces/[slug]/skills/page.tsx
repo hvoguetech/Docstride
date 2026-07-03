@@ -93,6 +93,18 @@ export default function SkillsPage() {
     finally { setPublishing(false); }
   };
 
+  const [installing, setInstalling] = useState(false);
+  const installDefaults = async () => {
+    setInstalling(true);
+    try {
+      const res = await apiFetch<{ created: number; updated: number; total: number }>(
+        `/workspaces/${slug}/skills/install-defaults`, { method: 'POST' });
+      toast.success(`Must-have skills: ${res.created} added, ${res.updated} updated (${res.total} total)`);
+      refresh();
+    } catch (e: any) { toast.error(e?.message || 'Failed to install default skills'); }
+    finally { setInstalling(false); }
+  };
+
   return (
     <div className="container mx-auto px-4 py-6 space-y-6">
       <div className="flex items-center justify-between">
@@ -108,6 +120,11 @@ export default function SkillsPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" onClick={installDefaults} disabled={installing}
+                  title="Install/refresh the product's must-have skills for this workspace">
+            {installing ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Sparkles className="h-4 w-4 mr-2" />}
+            Install must-have skills
+          </Button>
           <Button variant="outline" size="sm" onClick={publish} disabled={publishing || skills.length === 0}
                   title="Materialize active skills as SKILL.md files into the workspace bucket">
             {publishing ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <UploadCloud className="h-4 w-4 mr-2" />}

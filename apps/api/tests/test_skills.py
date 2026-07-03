@@ -106,6 +106,25 @@ def test_build_skills_tar_layout():
     assert names == ["deploy/SKILL.md"]
 
 
+def test_install_default_skills(client, db, ws_repo):
+    from app.services.must_have_skills import MUST_HAVE_SKILLS
+    r = client.post(f"/api/v1/workspaces/{ws_repo.slug}/skills/install-defaults")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"created": len(MUST_HAVE_SKILLS), "updated": 0, "total": len(MUST_HAVE_SKILLS)}
+    # installed + active + agent-readable via the repo route
+    lst = client.get(f"/api/v1/workspaces/{ws_repo.slug}/skills").json()
+    slugs = {s["slug"] for s in lst}
+    assert {"ros-agent-loop", "ros-accountability", "ros-specs-and-acceptance-criteria"} <= slugs
+    # idempotent re-run
+    r2 = client.post(f"/api/v1/workspaces/{ws_repo.slug}/skills/install-defaults")
+    assert r2.json()["created"] == 0 and r2.json()["updated"] == 0
+
+
+def test_install_defaults_agent_forbidden(client, agent_user, ws_repo):
+    client.set_user(agent_user)
+    assert client.post(f"/api/v1/workspaces/{ws_repo.slug}/skills/install-defaults").status_code == 403
+
+
 def test_render_skill_md():
     md = render_skill_md("Deploy", "Use when deploying", "## Steps\n1. go")
     assert md.startswith("---\nname: \"Deploy\"\n")

@@ -221,6 +221,21 @@ async def get_bundle(slug: str, db: Session = Depends(get_db),
                                skill_count=count, download_url=url)
 
 
+@skills_ws_router.post("/install-defaults")
+async def install_default_skills(slug: str, db: Session = Depends(get_db),
+                                 current_user: User = Depends(get_current_user)):
+    """Install/refresh the product's must-have skills (agent loop, accountability, specs/ACs,
+    context, PR linking) into this workspace. Human + owner only. Idempotent; refreshes the
+    bucket bundle when storage is configured."""
+    _require_human(current_user)
+    ws = _ws_or_404(slug, db)
+    _require_owner(ws, current_user)
+    from ..services import must_have_skills
+    summary = must_have_skills.install(db, ws, created_by_id=current_user.id)
+    _refresh_bundle_best_effort(ws, db)
+    return summary
+
+
 @skills_ws_router.get("/{skill_slug}", response_model=SkillResponse)
 async def get_ws_skill(slug: str, skill_slug: str, db: Session = Depends(get_db),
                        current_user: User = Depends(get_current_user_or_api_key)):

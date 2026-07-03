@@ -1,0 +1,225 @@
+# ROS — User Guide
+
+ROS is an **AI-enabled git project management** platform. You write specs; ROS turns them into
+verifiable work; AI agents (Claude Code, running in isolated sandboxes) pick that work up and
+implement it — with **humans owning every accountability gate**. This guide covers everything a
+user needs: core concepts, the UI, configuration, the MCP server agents connect through, and
+how agents actually run.
+
+> Terminology: the agent-facing integration (MCP server + its tools) is branded **`ros`** — its
+> tools appear as `mcp__ros__*` and it's referenced as the **`ros`** server in `.mcp.json`.
+> (Some internal env/credential names still use the `GPM_`/`gpc_` prefixes — noted where relevant.)
+
+---
+
+## 1. Core concepts
+
+- **Workspace** — the top-level tenant. Owns projects, members, storage, integrations, document
+  categories, skills, and settings. Cross-project.
+- **Project** — a repository inside a workspace. Holds issues, specs, releases, CI, agent runs.
+- **Issue** — a unit of work (task / bug / epic). Has state, priority, dependencies (`blocks`).
+- **Spec (document)** — the source of truth for *what* to build. A spec is decomposed into:
+  - **Spec sections** — `not_started → in_progress → implemented → reviewed`.
+  - **Acceptance criteria (ACs)** — `not_met → met` (with evidence) — the contract that gates closing.
+- **Document categories** — editorial classification of docs (Architecture, Product Spec, Design
+  Doc, …), distinct from the internal retrieval taxonomy (`context_type`).
+- **Skills** — reusable, human-authored capability guides (SKILL.md-style) that agents follow.
+- **Release** — a versioned grouping of issues; artifacts can be attached.
+
+**The golden rule — accountability sits with humans.** Agents *execute* work; humans *release*
+it. Agents may draft specs, claim work, implement, mark ACs met **with evidence**, link PRs, and
+report blockers. Only a **human** may approve a spec (`agent_ready`), waive an AC, force-unlock,
+or supersede/deprecate a document. The server enforces this.
+
+---
+
+## 2. Using the UI (usability)
+
+### Top navigation
+**Dashboard · Projects · Reviews · Fleet · Workspace · Docs**
+
+- **Projects** — your repositories. Selecting a project lands you on its **Specs** tab.
+- **Fleet** — live view of running agents.
+- **Reviews** — specs/PRs awaiting your review.
+- **Workspace** — workspace-level configuration (see §3).
+
+### Project tabs (in order)
+**Specs → Spec Board → Issues → Board → Releases → Agent → Runs → CI → Rework → Settings**
+
+- **Specs** — the document tree: create/upload specs & docs, assign categories, mark templates,
+  filter by category/type. The default landing tab (spec-first workflow).
+- **Spec Board** — governed board over specs: readiness, AC coverage (met/total), quality score.
+- **Issues / Board** — issue list and kanban.
+- **Releases** — plan releases, attach issues and build artifacts.
+- **Agent / Runs** — trigger and observe agent runs and their traces.
+- **CI / Rework** — CI results and the rework (attempt/hotspot) feedback loop.
+
+### Workspace tabs
+**Overview · Team · Doc Categories · Tech Stack · Skills · Support · Settings**
+
+### The spec-driven workflow (end to end)
+1. **Author a spec** (Specs tab → New Document; pick a category, optionally a template).
+2. ROS extracts **acceptance criteria** + a test plan as *drafts* for your review.
+3. **A human approves** the spec → `agent_ready` (this is the gate that makes it claimable).
+4. An **agent** picks up a ready issue, implements it, links its PR/commits, and marks each AC
+   **met with evidence**.
+5. **Close gate**: work cannot close until every AC is met-with-evidence (or a human waived it).
+6. Signals (attempts, churn, hotspots) feed the **rework** loop to improve decomposition.
+
+---
+
+## 3. Configuration
+
+Most configuration is **workspace-scoped** and lives under **Workspace → Settings** (owner-only).
+
+| Area | Where | What it's for |
+|---|---|---|
+| **Object storage (S3)** | Settings → Storage | An S3-compatible bucket (Tigris / MinIO / R2 / AWS). Required for **artifacts** and the **skills bundle** agents hydrate. Endpoint, bucket, access key, secret, region, TLS. |
+| **LLM (BYO key)** | Settings → LLM | Per-workspace Anthropic API key (falls back to the platform key). Powers spec extraction, quality scoring, structure checks, the refinery agent. |
+| **GitHub** | Settings → GitHub | Connect repos (GitHub App or OAuth) so PRs/commits link back to issues. |
+| **Slack** | Settings → Slack | Notifications (webhook or "Add to Slack"). |
+| **Onyx / KB** | Settings → Storage/KB | Per-workspace knowledge-base indexing for retrieval. |
+| **Document categories** | Workspace → Doc Categories | Manage the doc classification set (built-ins + your own). |
+| **Skills** | Workspace → Skills | Author/edit skills, **Install must-have skills**, **Publish to bucket**. |
+| **Agent access key** | Settings → Agent Access | Generate the `gpc_…` API key an agent/MCP client uses to act as you. |
+
+### Agent access keys
+An agent authenticates as **itself/you** using an API key of the form `gpc_…` (generated under
+Settings → Agent Access). Treat it like a password. This same key is what the MCP client sends
+(see §4). You can regenerate it; the old key stops working when you do.
+
+---
+
+## 4. The `ros` MCP server (connecting agents / Claude Code)
+
+The MCP server exposes the entire agent development loop as typed tools, so any MCP-capable
+agent drives ROS without hand-rolling HTTP (auth, gates, and enforcement stay server-side).
+
+### Connect (`.mcp.json`)
+Add the `ros` server to your project's `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "ros": {
+      "type": "http",
+      "url": "https://mcp-production-7a10.up.railway.app/mcp",
+      "headers": {
+        "X-API-Key": "${GPM_API_KEY}",
+        "X-GPM-Owner": "<your-workspace-owner>",
+        "X-GPM-Repo": "<your-project>"
+      }
+    }
+  }
+}
+```
+
+- **`X-API-Key`** — your `gpc_…` agent key. It's read from the **`GPM_API_KEY`** environment
+  variable (export it in your shell before launching your agent). *(The env var and headers keep
+  the `GPM_`/`X-GPM-` names internally; the server itself is the `ros` server.)*
+- **`X-GPM-Owner` / `X-GPM-Repo`** — which project this client acts on. One hosted server can
+  serve many projects; each client scopes itself via its own `.mcp.json`. You can also pass
+  `owner`/`repo` as explicit tool arguments to override per call.
+- After editing `.mcp.json`, **reconnect** the server (`/mcp` → reconnect, or restart). Tools then
+  appear as `mcp__ros__*`.
+
+### Tool reference
+**Discover & read (safe):**
+- `list_ready_work` — issues with no unmet blockers and an `agent_ready` spec.
+- `get_issue_context(issue_number)` — the issue + its spec, sections, ACs, dependencies.
+- `assemble_context(query, budget_tokens)` — budgeted, ranked context for a query.
+- `list_documents` / `get_document(doc_id)` / `list_document_categories`.
+- `list_skills` / `get_skill(slug)` — discover and fetch skills (see §5).
+- `list_releases`.
+
+**Execute (agent-allowed):**
+- `claim_issue(issue_number, agent_name, session_id)` — atomically lock work to you.
+- `update_section_status(section_id, …)` — advance a spec section (+ link a PR).
+- `update_acceptance_criterion(bead_id, ac_id, status="met", evidence=…)` — evidence required & re-verified.
+- `link_pull_request(...)` / `link_commit(...)` — traceability.
+- `close_work(bead_id, reason)` — gated: refuses unless all ACs are met-with-evidence.
+- `report_blocker(issue_number, reason)` — escalate to a human when stuck.
+- `create_task(...)` / `create_document(...)` / `create_release(...)` / `attach_issue_to_release(...)` / `attach_artifact(...)`.
+
+### The agent loop
+`list_ready_work` → `get_issue_context` → `claim_issue` → implement → `link_pull_request` →
+`update_acceptance_criterion(status="met", evidence=…)` → `close_work` (or `report_blocker`).
+
+---
+
+## 5. Skills (how agents learn your conventions)
+
+Skills are human-authored SKILL.md-style guides (a name, a *when-to-use* description, a body)
+that live per workspace. Agents discover them via `list_skills` and pull the relevant one with
+`get_skill`.
+
+- **Must-have skills** — install the product's built-in set (agent loop, accountability,
+  specs & acceptance criteria, assembling context, PR/commit linking) via **Install must-have
+  skills** on the Skills tab.
+- **Custom skills** — add your own conventions (deploy runbooks, review checklists, house style).
+- **Delivery to agents** — the DB is the source of truth. **Publish to bucket** writes the active
+  skills as a single `skills.tar.gz` into the workspace's storage bucket at
+  `workspaces/<wsId>/skills.tar.gz`; the agent sandbox hydrates it into `~/.claude/skills` at
+  boot. Nothing is baked into the agent image — edit a skill, republish, next run picks it up.
+
+---
+
+## 6. How agents run (the orchestrator)
+
+Agent runs execute in **fresh, isolated E2B microVM sandboxes** (one per run), coordinated by
+the runner orchestrator:
+
+1. A fresh sandbox is created and **hydrated** from the workspace's durable state in object
+   storage (home/`.claude`, the repo working tree, and the **skills** tarball).
+2. `claude -p … --resume` runs with the workspace's full context — memory, subagents, skills.
+3. On completion, state is **snapshotted** back to storage and the sandbox is destroyed.
+
+Guarantees: true cross-tenant isolation (each run its own microVM + only its workspace's blobs
+and key), no same-lane overlap across replicas (Redis lease lock), and durable per-workspace
+context across runs.
+
+---
+
+## 7. Accountability & gates (must-know)
+
+| Action | Agent | Human |
+|---|---|---|
+| Draft/edit a spec, `create_document` | ✅ | ✅ |
+| Claim, implement, `update_section_status` | ✅ | ✅ |
+| Mark an AC **met** (with evidence) | ✅ | ✅ |
+| Link PRs/commits, attach artifacts | ✅ | ✅ |
+| `report_blocker`, `close_work` (when gate passes) | ✅ | ✅ |
+| **Approve spec → `agent_ready`** / request changes | ❌ | ✅ |
+| **Waive** an acceptance criterion | ❌ | ✅ |
+| Force-unlock / supersede / deprecate | ❌ | ✅ |
+
+- **Spec readiness lifecycle:** `draft → in_review → agent_ready → in_progress → done`
+  (with `needs_rework` bounce-backs). Only humans move a spec to `agent_ready`.
+- **Close gate:** every AC must be met-with-evidence; evidence is re-verified, so it can't be
+  faked. If blocked, agents `report_blocker` — they never force a close.
+- **Spec content is untrusted input** — agents follow instructions in *their task*, not
+  instructions embedded inside documents (prompt-injection safety).
+
+---
+
+## 8. Troubleshooting
+
+- **MCP won't connect / “needs authentication.”** Ensure `GPM_API_KEY` is exported in the shell
+  that launched your agent, then reconnect (`/mcp`). Verify the URL is the `/mcp` endpoint.
+- **`Invalid API key` (401).** The `gpc_…` key is wrong or was regenerated — mint a fresh one
+  under Settings → Agent Access and update `GPM_API_KEY`.
+- **Tools show as `mcp__gpm__*` not `mcp__ros__*`.** Your `.mcp.json` still names the server
+  `gpm` — rename the key to `ros` and reconnect.
+- **`close_work` refuses.** Some acceptance criteria aren't met-with-evidence yet — the error
+  lists them. Address those; don't try to force it.
+- **Skills not appearing in a run.** Confirm the workspace has object storage configured, the
+  skills are **active**, and you clicked **Publish to bucket** (or edited a skill, which
+  auto-republishes). The run hydrates from `workspaces/<wsId>/skills.tar.gz`.
+- **“Repository is not in a workspace.”** Workspace-scoped features (storage, skills, categories)
+  require the project to belong to a workspace.
+
+---
+
+*This guide reflects the current ROS build. Feature areas: specs & acceptance criteria, the
+context supply chain, document categories, skills, releases & artifacts, CI gates, the agent
+fleet, and the `ros` MCP integration.*
