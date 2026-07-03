@@ -90,11 +90,18 @@ def _gate_and_close_bead(
     """
     from ..services.gate_checker import gate_checker
 
-    # Resolve the Postgres Issue mirror for this bead (Issue.external_ref == bead id).
-    pg_issue = db.query(Issue).filter(
-        Issue.repository_id == repository.id,
-        Issue.external_ref == bead_id,
-    ).first()
+    # Resolve the issue the SAME way every other bead route does — by external_ref,
+    # issue NUMBER, or UUID (issue_graph.resolve_issue). The old external_ref-only
+    # lookup silently missed Postgres-native issues (external_ref NULL, created via
+    # create_task) referenced by number: pg_issue came back None, the state mutation
+    # was skipped, and this still returned {"status": "closed"} — a phantom close
+    # that left the issue open + locked (atlas #145).
+    pg_issue = issue_graph.resolve_issue(db, repository.id, bead_id)
+
+    # Dolt is gone (P3): an unresolved ref is genuinely unknown, not a mirror-less
+    # Dolt bead. Fail loudly (404) instead of reporting a close that mutated nothing.
+    if pg_issue is None:
+        raise HTTPException(status_code=404, detail=f"Issue {bead_id} not found")
 
     # AC-at-close gate — only meaningful when a spec-linked Issue exists. Reuse the
     # shared checker so REST and bead close paths enforce identical invariants. If
