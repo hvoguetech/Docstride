@@ -17,6 +17,8 @@ import {
   Settings,
   ArrowRight,
   FolderPlus,
+  FolderOpen,
+  Lock,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -27,8 +29,16 @@ interface DashboardData {
   releases: any[];
 }
 
+interface Repo {
+  name: string;
+  description?: string | null;
+  visibility?: string;
+  updated_at?: string;
+  owner?: { username: string } | null;
+}
+
 interface ReposResponse {
-  repositories: { name: string; owner?: { username: string } | null }[];
+  repositories: Repo[];
   total: number;
 }
 
@@ -38,6 +48,7 @@ export default function DashboardPage() {
   // The dashboard is scoped to the signed-in user's first repository (resolved at
   // runtime) — never a hardcoded alice/demo-project. null repo = user has no repos.
   const [repoRef, setRepoRef] = useState<{ owner: string; repo: string } | null>(null);
+  const [repos, setRepos] = useState<Repo[]>([]);
   const [noRepos, setNoRepos] = useState(false);
 
   useEffect(() => {
@@ -46,6 +57,7 @@ export default function DashboardPage() {
       try {
         const reposRes = await apiFetch<ReposResponse>('/repos');
         const repos = reposRes.repositories || [];
+        if (!cancelled) setRepos(repos);
         const first = repos.find((r) => r.owner?.username);
         if (!first) {
           if (!cancelled) { setNoRepos(true); setLoading(false); }
@@ -66,7 +78,6 @@ export default function DashboardPage() {
   }, []);
 
   const base = repoRef ? `/${repoRef.owner}/${repoRef.repo}` : '';
-  const specs = Array.isArray(data?.specs) ? data!.specs : [];
   const releases = Array.isArray(data?.releases) ? data!.releases : [];
   const activity = Array.isArray(data?.recent_activity) ? data!.recent_activity : [];
 
@@ -129,28 +140,32 @@ export default function DashboardPage() {
           </div>
 
           <div className="grid gap-6 lg:grid-cols-2">
-            {/* Specs */}
+            {/* Projects */}
             <Card>
               <CardHeader>
                 <div className="flex items-center justify-between">
-                  <CardTitle className="flex items-center gap-2"><FileText className="h-5 w-5" /> Specs</CardTitle>
-                  <Button variant="outline" size="sm" asChild><Link href={`${base}/docs`}>View All</Link></Button>
+                  <CardTitle className="flex items-center gap-2"><FolderOpen className="h-5 w-5" /> Projects</CardTitle>
+                  <Button variant="outline" size="sm" asChild><Link href="/repositories">View All</Link></Button>
                 </div>
               </CardHeader>
               <CardContent className="space-y-3">
-                {specs.length > 0 ? specs.slice(0, 5).map((spec) => (
-                  <div key={spec.id} className="flex items-center justify-between p-3 border rounded-lg hover:bg-muted/30">
+                {repos.length > 0 ? repos.slice(0, 5).map((p) => (
+                  <Link
+                    key={`${p.owner?.username}/${p.name}`}
+                    href={p.owner?.username ? `/${p.owner.username}/${p.name}` : '/repositories'}
+                    className="flex items-center justify-between p-3 border rounded-lg hover:bg-muted/30 transition-colors"
+                  >
                     <div className="flex items-center gap-3 min-w-0">
-                      <FileText className="h-4 w-4 text-muted-foreground flex-shrink-0" />
+                      <FolderOpen className="h-4 w-4 text-muted-foreground flex-shrink-0" />
                       <div className="min-w-0">
-                        <p className="font-medium text-sm truncate">{spec.title}</p>
-                        <p className="text-xs text-muted-foreground">{spec.sections_done}/{spec.sections_total} sections done{spec.locked ? ' · 🔒' : ''}</p>
+                        <p className="font-medium text-sm truncate">{p.owner?.username ? `${p.owner.username}/${p.name}` : p.name}</p>
+                        {p.description && <p className="text-xs text-muted-foreground truncate">{p.description}</p>}
                       </div>
                     </div>
-                    <Badge variant={spec.status === 'closed' ? 'secondary' : 'default'} className="text-xs">{spec.status}</Badge>
-                  </div>
+                    {p.visibility === 'private' && <Lock className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />}
+                  </Link>
                 )) : (
-                  <p className="text-sm text-muted-foreground py-4 text-center">No specs yet.</p>
+                  <p className="text-sm text-muted-foreground py-4 text-center">No projects yet.</p>
                 )}
               </CardContent>
             </Card>
