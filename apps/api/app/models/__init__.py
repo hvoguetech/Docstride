@@ -8,6 +8,7 @@ from .issue_dependency import IssueDependency
 from .issue_event import IssueEvent
 from .mention import Mention, MENTION_SOURCE_TYPES
 from .attachment import Attachment, ATTACHMENT_SOURCE_TYPES
+from .note import Note, NOTE_SOURCES
 from .group import Group
 from .release import Release
 from .project import Project, ProjectColumn, ProjectCard
