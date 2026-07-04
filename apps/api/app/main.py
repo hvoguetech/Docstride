@@ -119,6 +119,7 @@ from .api.document_links import router as document_links_router
 from .api.notifications import router as notifications_router
 from .api.inbox import router as inbox_router
 from .api.attachments import router as attachments_router
+from .api.notes import router as notes_router
 from .api.gates import router as gates_router
 from .api.agent import router as agent_router
 from .api.members import router as members_router
@@ -163,6 +164,7 @@ app.include_router(groups_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}
 app.include_router(releases_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/releases", tags=["releases"])
 app.include_router(projects_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/projects", tags=["projects"])
 app.include_router(documents_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/documents", tags=["documents"])
+app.include_router(notes_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/notes", tags=["notes"])
 app.include_router(folders_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/folders", tags=["folders"])
 app.include_router(automations_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/automations", tags=["automations"])
 app.include_router(linked_prs_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues/{{number}}/prs", tags=["linked-prs"])

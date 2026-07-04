@@ -789,6 +789,54 @@ def create_document(
     })
 
 
+@mcp.tool()
+def create_note(body: str, title: str = "", tags: str = "", share: bool = False,
+                issue_number: int = 0, doc_id: str = "", pr_url: str = "",
+                owner: str = "", repo: str = "") -> Any:
+    """Save a personal note — e.g. a summary of the discussion you just had — to the repo.
+
+    A note is a lightweight, PERSONAL scratchpad (private to you by default), distinct from a
+    governed document and never fed to agent context. `body` is markdown you supply (the
+    summary). `tags` is a comma-separated list. Set `share=True` to make it visible to the
+    workspace (read-only for others). Optionally link an `issue_number` / `doc_id` / `pr_url`.
+    Returns the created note."""
+    o, r = _repo(owner, repo)
+    tag_list = [t.strip() for t in tags.split(",") if t.strip()]
+    return _request("POST", f"/repos/{o}/{r}/notes", json={
+        "title": title or None,
+        "body": body,
+        "tags": tag_list,
+        "is_shared": share,
+        "source": "claude-code",
+        "issue_number": issue_number or None,
+        "doc_id": doc_id or None,
+        "pr_url": pr_url or None,
+    })
+
+
+@mcp.tool()
+def list_notes(q: str = "", tag: str = "", issue_number: int = 0,
+               owner: str = "", repo: str = "") -> Any:
+    """List your notes (plus workspace-shared ones) in the repo, newest-first. Filter by
+    free-text `q` (title/body), a `tag`, or a linked `issue_number`. Read one with get_note."""
+    o, r = _repo(owner, repo)
+    params: dict = {}
+    if q:
+        params["q"] = q
+    if tag:
+        params["tag"] = tag
+    if issue_number:
+        params["issue_number"] = issue_number
+    return _request("GET", f"/repos/{o}/{r}/notes", params=params)
+
+
+@mcp.tool()
+def get_note(note_id: str, owner: str = "", repo: str = "") -> Any:
+    """Read one note by id (must be yours or shared to the workspace)."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/notes/{note_id}")
+
+
 def main() -> None:
     # Transport + hosted bind config were resolved at construction (see _fastmcp_kwargs).
     mcp.run(transport=_TRANSPORT)
