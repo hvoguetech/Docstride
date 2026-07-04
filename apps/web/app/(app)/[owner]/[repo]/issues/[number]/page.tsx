@@ -7,6 +7,8 @@ import { useParams } from 'next/navigation';
 import { apiFetch } from '@/lib/use-api';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { AssetManager } from '@/components/artifacts/asset-manager';
+import { AttachmentUploader, type UploadedAttachment } from '@/components/attachments/attachment-uploader';
+import { AttachmentList } from '@/components/attachments/attachment-list';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { IssueTypeBadge } from '@/components/issue-type-badge';
@@ -92,6 +94,7 @@ interface TimelineEvent {
   summary?: string;  // pre-rendered description for server audit events
   linkUrl?: string;  // pr_linked: the PR URL (clickable)
   linkRef?: string;  // pr_linked: short PR ref; commit_linked: short sha
+  attachments?: any[];  // comment: files attached to this comment
   createdAt: string;
 }
 
@@ -338,6 +341,7 @@ export default function IssuePage() {
   const [editTitle, setEditTitle] = useState(title);
   const [editBody, setEditBody] = useState(body);
   const [commentText, setCommentText] = useState('');
+  const [commentAttachments, setCommentAttachments] = useState<UploadedAttachment[]>([]);
   const [linkedDocs, setLinkedDocs] = useState<{ id: string; title: string; isLocked?: boolean; lockedByUsername?: string | null }[]>([]);
   const [docError, setDocError] = useState<string | null>(null);
   const [unlinkingDocId, setUnlinkingDocId] = useState<string | null>(null);
@@ -421,6 +425,7 @@ export default function IssuePage() {
         type: 'comment',
         user: { username: usernameForId(c.author_id), avatarUrl: null },
         body: c.body,
+        attachments: c.attachments,
         createdAt: c.created_at,
       }));
       const LABELS: Record<string, string> = {
@@ -681,6 +686,7 @@ export default function IssuePage() {
   const addComment = async () => {
     if (!commentText.trim()) return;
     const body = commentText.trim();
+    const attachmentIds = commentAttachments.map((a) => a.id);
     setFieldError(null);
 
     // Optimistic UI update
@@ -690,22 +696,24 @@ export default function IssuePage() {
       type: 'comment',
       user: { username: 'you', avatarUrl: null },
       body,
+      attachments: commentAttachments.map((a) => ({ ...a, url: a.url || '' })),
       createdAt: new Date().toISOString(),
     };
     setTimeline((prev) => [...prev, event]);
     setCommentText('');
+    setCommentAttachments([]);
     setShowPreview(false);
 
     // Persist to API, then replace the optimistic entry with the real comment.
     try {
       const created = await apiFetch<any>(`/repos/${owner}/${repo}/issues/${issueNumber}/comments`, {
         method: 'POST',
-        body: JSON.stringify({ body }),
+        body: JSON.stringify({ body, attachment_ids: attachmentIds }),
       });
       setTimeline((prev) =>
         prev.map((e) =>
           e.id === tempId
-            ? { ...e, id: created.id, createdAt: created.created_at, body: created.body }
+            ? { ...e, id: created.id, createdAt: created.created_at, body: created.body, attachments: created.attachments }
             : e
         )
       );
@@ -713,6 +721,7 @@ export default function IssuePage() {
       // Roll back the optimistic comment and surface the failure.
       setTimeline((prev) => prev.filter((e) => e.id !== tempId));
       setCommentText(body);
+      setCommentAttachments(commentAttachments);
       setFieldError(err?.message || 'Failed to post comment');
     }
   };
@@ -1018,6 +1027,7 @@ export default function IssuePage() {
                           className="prose prose-sm max-w-none text-foreground"
                           dangerouslySetInnerHTML={{ __html: renderMarkdown(event.body || '') }}
                         />
+                        <AttachmentList attachments={event.attachments as any} />
                       </CardContent>
                     </Card>
                   ) : (
@@ -1166,6 +1176,13 @@ export default function IssuePage() {
                   <p className="text-xs text-muted-foreground">
                     Supports Markdown formatting.
                   </p>
+
+                  <AttachmentUploader
+                    owner={owner}
+                    repo={repo}
+                    value={commentAttachments}
+                    onChange={setCommentAttachments}
+                  />
 
                   {stateError && (
                     <div className="flex items-start gap-2 p-3 border rounded-lg bg-red-50/50 text-sm text-red-800">
