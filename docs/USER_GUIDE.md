@@ -202,7 +202,55 @@ context across runs.
 
 ---
 
-## 7. Accountability & gates (must-know)
+## 7. Telemetry capture (your Claude Code sessions)
+
+Beyond agents running in the managed sandbox (§6), you can capture your **own local Claude Code
+sessions** as **runs** on the platform — every tool call, the transcript, tokens/cost, and **the
+directions you give the agent** — visible in a project's **Runs** tab and the **Fleet** view.
+Capture is **opt-in**: the hook (`.claude/hooks/telemetry.sh`) is already wired in
+`.claude/settings.json` but stays **inert until you set two client-side environment variables**.
+
+### Turn it on
+1. **Mint an agent key** (`gpc_…`) — Workspace → Settings → Agent Access → *Create agent*. Using an
+   *agent* identity attributes the runs to the agent (not you) so they surface in Fleet.
+2. **Write the env file** with the helper (defaults to production; `--test` smoke-tests auth):
+   ```bash
+   scripts/setup-telemetry.sh --token gpc_XXXX --test
+   ```
+   It writes `.claude/telemetry.env` (gitignored — it holds a secret):
+   ```bash
+   export CLAUDE_TRACE_URL="https://api-production-55536.up.railway.app/api/v1/telemetry"
+   export CLAUDE_TRACE_TOKEN="gpc_XXXX"
+   ```
+3. **Activate it in the shell that launches Claude Code**, then start a fresh session:
+   ```bash
+   source .claude/telemetry.env && claude
+   ```
+
+| Variable | What to set it to |
+|---|---|
+| **`CLAUDE_TRACE_URL`** | The API's telemetry base — **no trailing `/event`** (the hook appends it). Production: `https://api-production-55536.up.railway.app/api/v1/telemetry` · Local: `http://localhost:4000/api/v1/telemetry` |
+| **`CLAUDE_TRACE_TOKEN`** | Your `gpc_…` agent key. Required against production; optional for a no-auth local API. |
+
+> **It must live in the *launching* shell.** The env and hooks are read at session start, and the
+> hook runs as a child of the Claude Code process — so sourcing the file from *inside* a running
+> session (an in-session `!` command) does **not** activate capture. Set it *before* launching and
+> start a new session. To make it permanent, add `source …/.claude/telemetry.env` to your `~/.zshrc`.
+
+### Link runs to an issue automatically (optional)
+Export any of these and every event links its run to that task at ingest — no separate claim call
+needed: `CLAUDE_TRACE_OWNER`, `CLAUDE_TRACE_REPO`, `CLAUDE_TRACE_ISSUE`, `CLAUDE_TRACE_BEAD`.
+(Alternatively, `claim_issue` from within the session — see §4.)
+
+### What you can review
+The **Runs** timeline reconstructs the full session: assistant messages and thinking, tool calls
+and results, tokens/cost — and **the prompts and directions you gave**. Your directions are
+classified so you can cleanly separate your **opening ask** from **mid-run course-corrections** and
+**interrupts**, making it easy to review exactly how a run was steered.
+
+---
+
+## 8. Accountability & gates (must-know)
 
 | Action | Agent | Human |
 |---|---|---|
@@ -229,7 +277,7 @@ context across runs.
 
 ---
 
-## 8. Troubleshooting
+## 9. Troubleshooting
 
 - **MCP won't connect / “needs authentication.”** Ensure `GPM_API_KEY` is exported in the shell
   that launched your agent, then reconnect (`/mcp`). Verify the URL is the `/mcp` endpoint.
@@ -248,6 +296,11 @@ context across runs.
   auto-republishes). The run hydrates from `workspaces/<wsId>/skills.tar.gz`.
 - **“Repository is not in a workspace.”** Workspace-scoped features (storage, skills, categories)
   require the project to belong to a workspace.
+- **My Claude Code session isn't showing up in Runs/Fleet.** Telemetry capture (§7) is inert until
+  configured. Confirm `echo $CLAUDE_TRACE_URL` prints the `…/api/v1/telemetry` URL **in the shell
+  that launched Claude Code** (not inside a running session), that you started the session *after*
+  sourcing `.claude/telemetry.env`, and — against production — that `CLAUDE_TRACE_TOKEN` is a valid
+  `gpc_…` agent key. Re-run `scripts/setup-telemetry.sh --token gpc_… --test`: a `2xx` confirms auth.
 
 ---
 

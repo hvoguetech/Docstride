@@ -61,6 +61,26 @@ except Exception:  # pragma: no cover - fallback when run as a script
 
 SOURCE = "transcript"
 
+# A user message whose text starts with this marker is an ESC interrupt, not a
+# fresh instruction: Claude Code writes "[Request interrupted by user]" /
+# "[Request interrupted by user for tool use]" when the human stops a turn.
+INTERRUPT_MARKER = "[Request interrupted by user"
+
+
+def classify_user_message(text: str, *, is_first: bool) -> str:
+    """Sub-classify a human ``message`` event into a ``MESSAGE_SUBTYPES`` value.
+
+    ``kickoff``   — the opening ask of the run (the first human prompt).
+    ``steer``     — a mid-run direction / course-correction.
+    ``interrupt`` — an ESC stop (``[Request interrupted by user…]``); never a kickoff.
+
+    ``is_first`` should be True only until a kickoff has been seen in the run, so
+    an interrupt that precedes the first real prompt doesn't consume the kickoff.
+    """
+    if text and text.lstrip().startswith(INTERRUPT_MARKER):
+        return "interrupt"
+    return "kickoff" if is_first else "steer"
+
 # Top-level line types that carry no timeline event.
 _SKIP_LINE_TYPES = {
     "system",
@@ -320,7 +340,20 @@ def parse_transcript(path_or_text: str) -> list[dict]:
             continue
 
     # Sanity: drop anything that somehow escaped the vocabulary.
-    return [e for e in events if e.get("type") in EVENT_TYPES]
+    events = [e for e in events if e.get("type") in EVENT_TYPES]
+
+    # Sub-classify human message events in transcript order: the first non-interrupt
+    # user prompt is the kickoff, later ones are steers, interrupt markers are
+    # interrupts. Lets callers cleanly separate the directions given during a run.
+    seen_kickoff = False
+    for e in events:
+        if e.get("type") == "message" and e.get("role") == "user":
+            subtype = classify_user_message(e.get("text") or "", is_first=not seen_kickoff)
+            e["message_subtype"] = subtype
+            if subtype == "kickoff":
+                seen_kickoff = True
+
+    return events
 
 
 # --------------------------------------------------------------------------- #
@@ -372,6 +405,30 @@ def _self_test() -> None:
     assert events[4]["text"] == "file.txt"
     assert events[5]["type"] == "error" and events[5]["is_error"] is True
     assert all(e["source"] == "transcript" for e in events)
+    # message_subtype: only human message events carry it; the first is the kickoff.
+    assert events[0]["message_subtype"] == "kickoff"
+    assert "message_subtype" not in events[1]  # assistant thinking
+    assert "message_subtype" not in events[4]  # tool_result
+
+    # Classification across a multi-prompt run: kickoff -> steer, interrupt marker.
+    convo = "\n".join(
+        [
+            json.dumps({"type": "user", "uuid": "c1",
+                        "message": {"role": "user", "content": "build the thing"}}),
+            json.dumps({"type": "user", "uuid": "c2",
+                        "message": {"role": "user", "content": "actually, use Postgres"}}),
+            json.dumps({"type": "user", "uuid": "c3",
+                        "message": {"role": "user",
+                                    "content": "[Request interrupted by user for tool use]"}}),
+            json.dumps({"type": "user", "uuid": "c4",
+                        "message": {"role": "user", "content": "add tests too"}}),
+        ]
+    )
+    subs = [e["message_subtype"] for e in parse_transcript(convo)]
+    assert subs == ["kickoff", "steer", "interrupt", "steer"], subs
+    assert classify_user_message("hi", is_first=True) == "kickoff"
+    assert classify_user_message("hi", is_first=False) == "steer"
+    assert classify_user_message("[Request interrupted by user]", is_first=True) == "interrupt"
     print("self-test: OK ({} events)".format(len(events)))
 
 

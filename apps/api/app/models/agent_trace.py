@@ -39,6 +39,13 @@ EVENT_TYPES = (
     "subagent",
     "context_snapshot",
 )
+# Sub-classification for human-authored ``message`` events — the directions a person
+# gives the agent during a run. Lets analytics/retrieval separate the opening ask
+# (``kickoff``) from mid-run course-corrections (``steer``) and ESC interrupts
+# (``interrupt``) without string-matching. NULL for every non-user-message event.
+# Plain strings (no DB enum) — validated at the ingest/API layer, so create_all on a
+# fresh dev DB stays migration-free, matching EVENT_TYPES / RUN_STATUSES.
+MESSAGE_SUBTYPES = ("kickoff", "steer", "interrupt")
 
 
 class AgentRun(Base):
@@ -182,6 +189,9 @@ class AgentTraceEvent(Base):
 
     type = Column(String(32), nullable=False)  # one of EVENT_TYPES
     role = Column(String(32), nullable=True)  # user | assistant | system | tool
+    # For human `message` events only: kickoff | steer | interrupt (MESSAGE_SUBTYPES).
+    # NULL for assistant/tool/system events. Classified at ingest (live + transcript).
+    message_subtype = Column(String(16), nullable=True)
     tool_name = Column(String(255), nullable=True, index=True)
 
     # Structured, queryable payload kept in Postgres; full/large payloads in MinIO.

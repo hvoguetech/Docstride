@@ -26,6 +26,7 @@ from ..models.user import User
 from ..models.agent_trace import AgentRun, AgentTraceEvent
 from ..services import run_lifecycle
 from ..services import run_stream
+from ..services import transcript_parser
 from ..services.object_store import blob_store, truncate_preview, PREVIEW_LIMIT
 
 logger = logging.getLogger(__name__)
@@ -276,10 +277,25 @@ async def ingest_event(
             blob_key=blob_key, is_error=_is_error(ev),
         )
     elif name == "UserPromptSubmit":
-        blob_key, preview = _offload(run.id, seq, ev.prompt or "")
+        prompt = ev.prompt or ""
+        blob_key, preview = _offload(run.id, seq, prompt)
+        # Sub-classify the direction: the run's first human prompt is the kickoff,
+        # later ones are steers, ESC interrupts are interrupt. `has_prior` runs under
+        # the run-row FOR UPDATE lock held above, so it can't miss a concurrent prompt.
+        has_prior = (
+            db.query(AgentTraceEvent.id)
+            .filter(
+                AgentTraceEvent.run_id == run.id,
+                AgentTraceEvent.type == "message",
+                AgentTraceEvent.role == "user",
+            )
+            .first()
+            is not None
+        )
+        subtype = transcript_parser.classify_user_message(prompt, is_first=not has_prior)
         row = AgentTraceEvent(
             run_id=run.id, seq=seq, type="message", role="user",
-            preview=preview, blob_key=blob_key,
+            message_subtype=subtype, preview=preview, blob_key=blob_key,
         )
     else:
         # Unknown/auxiliary event — record a lightweight marker so the timeline is complete.

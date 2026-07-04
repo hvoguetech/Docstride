@@ -49,6 +49,7 @@ def _event_dict(e: AgentTraceEvent) -> dict:
         "parent_event_id": str(e.parent_event_id) if e.parent_event_id else None,
         "type": e.type,
         "role": e.role,
+        "message_subtype": e.message_subtype,
         "tool_name": e.tool_name,
         "payload": e.payload,
         "preview": e.preview,
@@ -420,6 +421,24 @@ async def ingest_transcript(
             continue  # already deleted above
         db.delete(row)
         deduped += 1
+    # Superseded live user-message rows (the human's directions, captured by the
+    # UserPromptSubmit hook): the transcript reproduces them with authoritative
+    # ordering + message_subtype classification, so drop the live copies to avoid
+    # double-listing each direction. Other live rows (system markers) are preserved.
+    live_user_msgs = (
+        db.query(AgentTraceEvent)
+        .filter(
+            AgentTraceEvent.run_id == run.id,
+            AgentTraceEvent.type == "message",
+            AgentTraceEvent.role == "user",
+        )
+        .all()
+    )
+    for row in live_user_msgs:
+        if row in prior_transcript:
+            continue  # already deleted above (transcript-sourced)
+        db.delete(row)
+        deduped += 1
     db.flush()
 
     # Continue seq after whatever live rows we preserved.
@@ -467,6 +486,7 @@ async def ingest_transcript(
             seq=next_seq,
             type=ev["type"],
             role=ev.get("role"),
+            message_subtype=ev.get("message_subtype"),
             tool_name=ev.get("tool_name"),
             payload=payload,
             preview=preview,
@@ -616,21 +636,30 @@ async def stream_run(
 async def get_run_events(
     run_id: str,
     limit: int = Query(1000, le=5000),
+    message_subtype: Optional[str] = Query(
+        None,
+        description=(
+            "Filter to human-message events of this subtype: kickoff | steer | "
+            "interrupt. e.g. ?message_subtype=steer returns just the directions "
+            "given to the agent mid-run (excludes the opening prompt)."
+        ),
+    ),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Ordered event timeline for a run. parent_event_id lets the UI build the
-    sub-agent tree; large payloads are fetched lazily via the /blob endpoint."""
+    sub-agent tree; large payloads are fetched lazily via the /blob endpoint.
+
+    ``message_subtype`` narrows to human ``message`` events by subtype — the clean
+    way to pull the directions a human gave during the session (see
+    ``agent_trace.MESSAGE_SUBTYPES``)."""
     run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
     if not run:
         raise HTTPException(status_code=404, detail="Run not found")
-    events = (
-        db.query(AgentTraceEvent)
-        .filter(AgentTraceEvent.run_id == run_id)
-        .order_by(AgentTraceEvent.seq)
-        .limit(limit)
-        .all()
-    )
+    q = db.query(AgentTraceEvent).filter(AgentTraceEvent.run_id == run_id)
+    if message_subtype:
+        q = q.filter(AgentTraceEvent.message_subtype == message_subtype)
+    events = q.order_by(AgentTraceEvent.seq).limit(limit).all()
     return {"run_id": str(run_id), "events": [_event_dict(e) for e in events], "total": len(events)}
 
 
