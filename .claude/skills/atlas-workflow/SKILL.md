@@ -30,8 +30,18 @@ Don't duplicate that guidance here — if it's about the general method, it belo
 
 Your terminal step on the work is **`mark_dev_done(issue_number)`** — it sets status
 `dev_done`, releases your claim, and moves the issue into the human review queue. **Agents do
-not close here.** Once handed off, `get_issue(issue_number)` should show `status == "dev_done"`
-and `is_locked == false`; if not, the hand-off didn't land — say so and retry.
+not close here.**
+
+**Fire it the moment PR linking is done — never leave the issue `in_progress`.** As soon as
+you've `link_pull_request` (+ `link_commit`) for the claimed issue and its ACs are
+met-with-evidence, call `mark_dev_done(issue_number)` in the same breath. Linking a PR is
+*traceability*, **not** a hand-off: neither a `git push` nor opening/linking a PR transitions
+the issue — only your explicit `mark_dev_done` does. So the tail of the loop is always
+`link_pull_request` → `mark_dev_done`, back to back.
+
+**Then VERIFY (never skip):** `get_issue(issue_number)` must show `status == "dev_done"` AND
+`is_locked == false`. If not, the hand-off didn't land — say so and retry. (Same guardrail
+shape as close-then-verify, below.)
 
 When a **human** closes (after review), prefer **`update_issue(issue_number, state="closed")`**
 (flips `state` + releases the lock), **not** `close_work`: `close_work` silently no-oped on
