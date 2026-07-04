@@ -28,6 +28,7 @@ from ..schemas.document import (
     DocumentSupersedeRequest,
     DocumentDeprecateRequest,
     DocumentScopeRequest,
+    DocumentTransferRequest,
     DocumentRevisionCreate,
     DocumentRevisionResponse,
     DocumentRevisionSummaryResponse,
@@ -1068,6 +1069,91 @@ async def set_document_scope(
     else:
         document.workspace_id = None
 
+    db.commit()
+    db.refresh(document)
+    return DocumentResponse.model_validate(document)
+
+
+def _resolve_user(db: Session, ident: str):
+    """Resolve a user by id (UUID) or username. Returns the User or None."""
+    ident = (ident or "").strip()
+    if not ident:
+        return None
+    import uuid as _uuid
+    try:
+        return db.query(User).filter(User.id == _uuid.UUID(ident)).first()
+    except (ValueError, AttributeError):
+        return db.query(User).filter(User.username == ident).first()
+
+
+@router.post("/{doc_id}/transfer", response_model=DocumentResponse)
+async def transfer_document_owner(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: DocumentTransferRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Reassign a document's author (ownership attribution) to another workspace member.
+
+    ``author_id`` is otherwise set once at creation and never changes — this is the sole
+    transfer path, and it unblocks offboarding (author_id is a RESTRICT FK, so a user who
+    authored specs can't be deleted until their docs are handed off). Human-only; the
+    caller must be the repo owner or hold a workspace owner/admin role (a reviewer must
+    NOT be able to reassign ownership). Attribution only — access stays role-based."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    _require_human(current_user)
+
+    # Authority: repo owner, or an owner/admin role in the workspace. (Deliberately NOT
+    # the assigned-reviewer path in _require_engineer — reviewing ≠ reassigning ownership.)
+    if repository.owner_id != current_user.id:
+        roles = get_user_roles(current_user.username, owner) or []
+        if not any(r in ("owner", "admin") for r in roles):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only the repo owner or a workspace owner/admin can transfer a document",
+            )
+
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+    target = _resolve_user(db, data.new_author)
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target user not found")
+
+    # The new owner must be able to access this repo (a member of its workspace / a grantee).
+    try:
+        ensure_repo_access(repository, target, db)
+    except HTTPException:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Target user is not a member of this repository's workspace",
+        )
+
+    if document.author_id == target.id:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Document is already owned by that user",
+        )
+
+    prev_author_id = document.author_id
+    document.author_id = target.id
+    # Hand a dangling edit-lock held by the previous owner to the new owner so it
+    # doesn't strand on someone who no longer owns the doc.
+    if document.is_locked and document.locked_by_id == prev_author_id:
+        document.locked_by_id = target.id
+
+    activity_log.record_event(
+        db, "document_ownership_transferred", repository_id=repository.id,
+        actor=current_user.username, actor_id=current_user.id,
+        old_value=str(prev_author_id), new_value=str(target.id),
+        comment=f"author → {target.username}",
+    )
     db.commit()
     db.refresh(document)
     return DocumentResponse.model_validate(document)

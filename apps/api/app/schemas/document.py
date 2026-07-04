@@ -130,6 +130,11 @@ class DocumentScopeRequest(BaseModel):
     scope: str = Field(..., description="repo | workspace")
 
 
+class DocumentTransferRequest(BaseModel):
+    """Reassign a document's author (ownership) to another workspace member."""
+    new_author: str = Field(..., description="target user id (UUID) or username")
+
+
 class DocumentResponse(BaseModel):
     """Schema for document response."""
     id: uuid.UUID
