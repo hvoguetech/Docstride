@@ -4,16 +4,19 @@ Personal by default (author-only), optionally shared to the workspace, optionall
 issue/doc/PR. Repo-scoped with a denormalized workspace_id. Distinct from Documents (governed);
 notes never feed agent retrieval.
 
-Revision ID: 0032
-Revises: 0031
+Revision ID: 0033
+Revises: 0032
+
+(Renumbered 0032 → 0033 to chain after 0032_agent_message_subtype, which landed on the
+same 0031 parent concurrently — resolves the alembic double-head.)
 """
 
 from alembic import op
 import sqlalchemy as sa
 
 
-revision = "0032"
-down_revision = "0031"
+revision = "0033"
+down_revision = "0032"
 branch_labels = None
 depends_on = None
 
