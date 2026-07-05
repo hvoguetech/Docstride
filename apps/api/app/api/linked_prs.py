@@ -11,10 +11,45 @@ from ..models.user import User
 from ..models.repository import Repository
 from ..models.issue import Issue
 from ..models.linked_pr import LinkedPullRequest
+from ..models.document import Document, DocumentRevision
 from ..schemas.linked_pr import LinkedPRCreate, LinkedPRResponse
 from ..services import activity_log
+from ..services.run_lifecycle import resolve_primary_spec
 
 router = APIRouter()
+
+
+def _stamp_spec(linked_pr: LinkedPullRequest, issue: Issue, db: Session) -> None:
+    """Stamp the PR with the issue's primary spec doc + current revision (atlas #180),
+    but only when not already set — a re-link keeps the revision the work targeted.
+    Best-effort: an issue with no linked spec leaves both columns NULL."""
+    if linked_pr.spec_revision_id is not None or linked_pr.spec_document_id is not None:
+        return
+    doc_id, revision_id = resolve_primary_spec(db, issue)
+    linked_pr.spec_document_id = doc_id
+    linked_pr.spec_revision_id = revision_id
+
+
+def _serialize_pr(pr: LinkedPullRequest, db: Session) -> LinkedPRResponse:
+    """LinkedPRResponse enriched with the derived spec fields: the revision number and
+    whether the PR's spec revision is stale (the doc has advanced past it)."""
+    resp = LinkedPRResponse.model_validate(pr)
+    if pr.spec_revision_id is not None:
+        rev = (
+            db.query(DocumentRevision.revision_number)
+            .filter(DocumentRevision.id == pr.spec_revision_id)
+            .first()
+        )
+        resp.spec_revision_number = rev[0] if rev else None
+        if pr.spec_document_id is not None:
+            cur = (
+                db.query(Document.current_revision_id)
+                .filter(Document.id == pr.spec_document_id)
+                .first()
+            )
+            if cur is not None and cur[0] is not None:
+                resp.spec_is_stale = cur[0] != pr.spec_revision_id
+    return resp
 
 
 def get_repository_or_404(owner: str, repo: str, db: Session, current_user: User) -> Repository:
@@ -68,7 +103,7 @@ async def list_linked_prs(
         .order_by(LinkedPullRequest.created_at.desc())\
         .all()
 
-    return [LinkedPRResponse.from_orm(pr) for pr in linked_prs]
+    return [_serialize_pr(pr, db) for pr in linked_prs]
 
 
 @router.post("", response_model=LinkedPRResponse, status_code=status.HTTP_201_CREATED)
@@ -108,10 +143,13 @@ async def link_pr(
         existing.state = pr_data.state
         existing.author = pr_data.author
         existing.branch = pr_data.branch
+        # Backfill the spec provenance if it was never stamped (e.g. linked before #180,
+        # or the spec was linked to the issue after the first PR link). Never overwrites.
+        _stamp_spec(existing, issue, db)
         db.commit()
         db.refresh(existing)
         response.status_code = status.HTTP_200_OK
-        return LinkedPRResponse.from_orm(existing)
+        return _serialize_pr(existing, db)
 
     fields = pr_data.dict()
     fields["issue_id"] = issue.id
@@ -119,6 +157,8 @@ async def link_pr(
         **fields,
         repository_id=repository.id,
     )
+    # Stamp which spec + revision this PR was built against (atlas #180).
+    _stamp_spec(linked_pr, issue, db)
     db.add(linked_pr)
     # Surface the link on the issue's activity trail (like artifacts / section / AC
     # changes) so it shows up in the timeline, not only the standalone linked-PRs list.
@@ -131,7 +171,7 @@ async def link_pr(
     db.commit()
     db.refresh(linked_pr)
 
-    return LinkedPRResponse.from_orm(linked_pr)
+    return _serialize_pr(linked_pr, db)
 
 
 @router.delete("/{pr_id}", status_code=status.HTTP_204_NO_CONTENT)

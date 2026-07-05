@@ -52,6 +52,7 @@ from ..schemas.document import (
 from ..models.test_case_spec import TestCaseSpec
 from ..models.issue import Issue
 from ..models.reference import issue_document_table
+from ..models.linked_pr import LinkedPullRequest
 from ..services.event_bus import event_bus
 from ..services import chunking
 from ..services import spec_scoring
@@ -1870,6 +1871,63 @@ async def resolve_comment(
 
 
 # ── Spec Sections ────────────────────────────────────────────────────────
+
+
+@router.get("/{doc_id}/pull-requests")
+async def list_document_pull_requests(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    revision: Optional[int] = Query(None, description="Filter to PRs stamped against this spec revision number"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """PRs recorded against this spec (atlas #180). Each PR is stamped at link time with the
+    spec revision it was built against; ``?revision=N`` narrows to a single revision. Each
+    item carries ``spec_revision_number`` and ``spec_is_stale`` (the doc has advanced past it)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+    query = db.query(LinkedPullRequest).filter(LinkedPullRequest.spec_document_id == doc_id)
+    if revision is not None:
+        rev = db.query(DocumentRevision.id).filter(
+            DocumentRevision.document_id == doc_id,
+            DocumentRevision.revision_number == revision,
+        ).first()
+        if not rev:
+            return {"items": [], "total": 0}
+        query = query.filter(LinkedPullRequest.spec_revision_id == rev[0])
+
+    prs = query.order_by(LinkedPullRequest.created_at.desc()).all()
+
+    # Revision-number lookup for this doc (small: revisions-per-doc), + current revision for staleness.
+    rev_numbers = dict(
+        db.query(DocumentRevision.id, DocumentRevision.revision_number)
+        .filter(DocumentRevision.document_id == doc_id).all()
+    )
+    current_rev = document.current_revision_id
+    items = [
+        {
+            "id": str(pr.id),
+            "issue_id": str(pr.issue_id),
+            "github_pr_number": pr.github_pr_number,
+            "github_pr_url": pr.github_pr_url,
+            "title": pr.title,
+            "state": pr.state,
+            "spec_document_id": str(pr.spec_document_id) if pr.spec_document_id else None,
+            "spec_revision_id": str(pr.spec_revision_id) if pr.spec_revision_id else None,
+            "spec_revision_number": rev_numbers.get(pr.spec_revision_id),
+            "spec_is_stale": (pr.spec_revision_id != current_rev) if (pr.spec_revision_id and current_rev) else None,
+            "created_at": str(pr.created_at) if pr.created_at else None,
+        }
+        for pr in prs
+    ]
+    return {"items": items, "total": len(items)}
 
 
 @router.get("/{doc_id}/sections")

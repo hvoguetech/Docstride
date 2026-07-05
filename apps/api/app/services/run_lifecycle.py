@@ -33,26 +33,26 @@ def _emit_bead_event(db: Session, event_type: str, *, issue=None,
         logger.debug("run_lifecycle record_event(%s) skipped: %s", event_type, e)
 
 
-def _capture_spec_revision(db: Session, issue) -> Optional[object]:
-    """Best-effort capture of the current_revision_id of the issue's primary linked spec
-    Document at claim time (P4). Diffing two runs' revisions answers "how did the spec
-    change between attempts?" and comparing to the doc's current revision answers "did the
-    ground move under the agent?". Returns None when there is no linked spec — never raises,
-    so it can never fail a claim.
+def resolve_primary_spec(db: Session, issue):
+    """Return ``(document_id, current_revision_id)`` of the issue's primary linked spec, or
+    ``(None, None)`` when there is none. Best-effort — never raises.
+
+    Deterministic pick (oldest linked spec doc with a current revision) so every consumer
+    agrees on the SAME document: run capture (``AgentRun.spec_revision_id``) and PR
+    stamping (``LinkedPullRequest.spec_*`` — atlas #180) both call this, so a PR and the
+    runs on its issue point at the same spec/revision.
+
+    Limitation: watches only this one doc; a different linked doc's staleness isn't tracked
+    (follow-up if multi-doc specs become common).
     """
     if issue is None:
-        return None
+        return (None, None)
     try:
         from ..models.document import Document
         from ..models.reference import issue_document_table
 
-        # Deterministic pick (oldest linked spec doc) so two runs on the same multi-doc
-        # issue capture the SAME document — otherwise /spec-churn would diff unrelated docs.
-        # Limitation: a single scalar revision watches only this one doc; staleness on a
-        # *different* linked doc isn't detected (tracked for a follow-up if multi-doc specs
-        # become common).
         row = (
-            db.query(Document.current_revision_id)
+            db.query(Document.id, Document.current_revision_id)
             .join(issue_document_table, issue_document_table.c.document_id == Document.id)
             .filter(
                 issue_document_table.c.issue_id == issue.id,
@@ -61,10 +61,18 @@ def _capture_spec_revision(db: Session, issue) -> Optional[object]:
             .order_by(Document.created_at, Document.id)
             .first()
         )
-        return row[0] if row else None
-    except Exception as e:  # pragma: no cover - best-effort, never fails the claim
-        logger.debug("run_lifecycle spec revision capture skipped: %s", e)
-        return None
+        return (row[0], row[1]) if row else (None, None)
+    except Exception as e:  # pragma: no cover - best-effort, never fails the caller
+        logger.debug("resolve_primary_spec skipped: %s", e)
+        return (None, None)
+
+
+def _capture_spec_revision(db: Session, issue) -> Optional[object]:
+    """Current revision of the issue's primary linked spec at claim time (P4). Thin wrapper
+    over :func:`resolve_primary_spec`; kept for the run-capture call sites. Diffing two runs'
+    revisions answers "how did the spec change between attempts?"; comparing to the doc's
+    current revision answers "did the ground move under the agent?"."""
+    return resolve_primary_spec(db, issue)[1]
 
 
 def open_run(

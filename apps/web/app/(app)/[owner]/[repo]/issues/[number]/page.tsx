@@ -2402,6 +2402,20 @@ function LinkedPRsSection({ owner, repo, issueNumber }: { owner: string; repo: s
               <GitPullRequest className={`h-3 w-3 flex-shrink-0 ${stateColor(p.state)}`} />
               <code className="bg-muted px-1 py-0.5 rounded text-[11px] flex-shrink-0">{label}</code>
               {p.title && <span className="truncate">{p.title}</span>}
+              {p.spec_revision_number != null && (
+                <span
+                  title={p.spec_is_stale
+                    ? 'The linked spec has advanced past the revision this PR was built against'
+                    : 'Spec revision this PR was built against'}
+                  className={`ml-1 flex-shrink-0 rounded px-1 py-0.5 text-[10px] ${
+                    p.spec_is_stale
+                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                      : 'bg-muted text-muted-foreground'
+                  }`}
+                >
+                  spec v{p.spec_revision_number}{p.spec_is_stale ? ' · stale' : ''}
+                </span>
+              )}
             </>
           );
           return (

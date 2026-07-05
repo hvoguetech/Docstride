@@ -78,6 +78,23 @@ class LinkedPullRequest(Base):
         nullable=True
     )
 
+    # ── Spec provenance (atlas #180) ──
+    # Which spec document + revision this PR was built against, stamped at link time from the
+    # issue's primary linked spec (mirrors AgentRun.spec_revision_id). Nullable: a PR on an
+    # issue with no linked spec — or one linked before this shipped — leaves both NULL.
+    # ON DELETE SET NULL so deleting a spec/revision never cascades away the PR link.
+    spec_document_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("documents.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    spec_revision_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("document_revisions.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+
     # Relationships
     issue = relationship("Issue", backref="linked_prs")
     repository = relationship("Repository", backref="linked_prs")
