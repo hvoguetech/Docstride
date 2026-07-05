@@ -208,7 +208,7 @@ export default function BoardPage() {
             This repository doesn&apos;t have a project board. Create one from the Projects page.
           </p>
           <Button variant="outline" size="sm" className="mt-4" asChild>
-            <Link href="/projects">Go to Projects</Link>
+            <Link href="/repositories">Go to Projects</Link>
           </Button>
         </div>
       )}
