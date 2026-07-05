@@ -4,10 +4,16 @@ rootDir = "apps/api"
 builder = "dockerfile"
 dockerfilePath = "Dockerfile"
 
+# web MUST be deployed with `railway up apps/web --path-as-root --service web`
+# (use scripts/deploy.sh, which does this). Uploading the repo root builds web with
+# Railpack → FAILS "No start command detected"; --path-as-root uses apps/web/railway.json
+# (Dockerfile). This block is kept accurate (dockerfile) but is advisory — Railway builds
+# web from its per-service config, not this array.
 [[services]]
 name = "web"
 rootDir = "apps/web"
-builder = "railpack"
+builder = "dockerfile"
+dockerfilePath = "Dockerfile"
 
 # docs service temporarily removed — the Fumadocs app is excluded from the workspace
 # (see pnpm-workspace.yaml) while documentation is deferred. Restore this block and the
