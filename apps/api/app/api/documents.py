@@ -1781,6 +1781,7 @@ async def add_document_comment(
         "resolved": comment.resolved,
         "revision_number": comment.revision_number,
         "created_at": str(comment.created_at),
+        "attachments": attachments.serialized_for(db, "doc_comment", comment.id, owner, repo),
     }
 
 
@@ -1822,6 +1823,7 @@ async def list_document_comments(
             "resolved": c.resolved,
             "revision_number": c.revision_number,
             "created_at": str(c.created_at),
+            "attachments": attachments.serialized_for(db, "doc_comment", c.id, owner, repo),
         }
         for c in comments
     ]
