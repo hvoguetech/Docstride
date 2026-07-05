@@ -173,6 +173,9 @@ def bind_bead(db: Session, run: AgentRun, *, issue=None,
         run.issue_id = issue.id
     if not run.bead_external_ref and bead_external_ref:
         run.bead_external_ref = bead_external_ref
+    # Attribute the run to the issue's repository (repo-scoped reads filter on this).
+    if issue is not None and run.repository_id is None:
+        run.repository_id = getattr(issue, "repository_id", None)
 
     # Capture the spec revision this attempt is working against (P4) — best-effort,
     # recorded once per run at the moment its primary bead is bound (the claim).
@@ -230,10 +233,26 @@ def autobind(
     when possible (full linkage incl. fleet repo-scoping); otherwise records the bead
     ref alone. Idempotent and never raises — safe to call on every ingest event."""
     try:
-        if is_linked(db, run):
-            return None
         from ..models.repository import Repository
         from ..models.user import User
+
+        # Attribute the run to its repository (denormalized AgentRun.repository_id, which
+        # repo-scoped reads like direction_reuse / get_prior_directions filter on) as soon
+        # as we know owner/repo — NO claimed issue required. The telemetry hook forwards
+        # the project's ros MCP headers (X-GPM-Owner / X-GPM-Repo) for exactly this, so
+        # every captured run attributes to its repo even without a claim.
+        if run.repository_id is None and owner and repo:
+            repository = (
+                db.query(Repository)
+                .join(User, Repository.owner_id == User.id)
+                .filter(User.username == owner, Repository.name == repo)
+                .first()
+            )
+            if repository is not None:
+                run.repository_id = repository.id
+
+        if is_linked(db, run):
+            return None
 
         issue = None
         if owner and repo and issue_number is not None:

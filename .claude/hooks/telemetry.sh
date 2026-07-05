@@ -30,11 +30,22 @@ if command -v jq >/dev/null 2>&1; then
       ;;
   esac
 
+  # Owner/repo for repo linkage. Prefer explicit env, else read the ros MCP headers
+  # (X-GPM-Owner / X-GPM-Repo) from .mcp.json — the project already declares them there,
+  # so no extra CLAUDE_TRACE_* env vars are needed for repo attribution.
+  OWNER="${CLAUDE_TRACE_OWNER:-}"
+  REPO="${CLAUDE_TRACE_REPO:-}"
+  MCP_JSON="${CLAUDE_PROJECT_DIR:-.}/.mcp.json"
+  if { [ -z "$OWNER" ] || [ -z "$REPO" ]; } && [ -f "$MCP_JSON" ]; then
+    [ -z "$OWNER" ] && OWNER="$(jq -r '.mcpServers.ros.headers["X-GPM-Owner"] // empty' "$MCP_JSON" 2>/dev/null)"
+    [ -z "$REPO" ]  && REPO="$(jq -r '.mcpServers.ros.headers["X-GPM-Repo"] // empty' "$MCP_JSON" 2>/dev/null)"
+  fi
+
   # Self-report the claimed task (if the session exported it) so every event links to
   # its task at ingest — no separate /agent/claim-issue call required.
   ENR="$(printf '%s' "$INPUT" | jq \
-    --arg owner "${CLAUDE_TRACE_OWNER:-}" \
-    --arg repo  "${CLAUDE_TRACE_REPO:-}" \
+    --arg owner "$OWNER" \
+    --arg repo  "$REPO" \
     --arg issue "${CLAUDE_TRACE_ISSUE:-}" \
     --arg bead  "${CLAUDE_TRACE_BEAD:-}" \
     '. + (if $owner != "" then {owner:$owner} else {} end)
