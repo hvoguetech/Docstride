@@ -248,6 +248,18 @@ and results, tokens/cost — and **the prompts and directions you gave**. Your d
 classified so you can cleanly separate your **opening ask** from **mid-run course-corrections** and
 **interrupts**, making it easy to review exactly how a run was steered.
 
+### Reuse them in future runs
+Captured directions don't just sit in a timeline — they become a **reusable signal**. The
+recurring course-corrections people keep giving agents in a project are mined into a ranked,
+deduped digest:
+
+- **API:** `GET /repos/{owner}/{repo}/context/directions` — ranked by how many separate runs
+  repeated each direction, then by frequency and recency. `?min_occurrences=2` keeps only the
+  recurring ones; `?subtypes=steer,interrupt,kickoff` widens the mix; `?since_days=N` windows it.
+- **Agents:** the MCP tool **`get_prior_directions`** — call it at the *start* of a task to
+  self-correct up front (e.g. "run the tests before handing off", "use `uv` not `pip`") instead
+  of waiting for the human to repeat the same steer every session.
+
 ---
 
 ## 8. Accountability & gates (must-know)
