@@ -95,6 +95,7 @@ interface TimelineEvent {
   summary?: string;  // pre-rendered description for server audit events
   linkUrl?: string;  // pr_linked: the PR URL (clickable)
   linkRef?: string;  // pr_linked: short PR ref; commit_linked: short sha
+  runId?: string;  // run_started/run_completed: the agent run id (links to the run page)
   attachments?: any[];  // comment: files attached to this comment
   createdAt: string;
 }
@@ -406,19 +407,29 @@ export default function IssuePage() {
         // into the summary text.
         const isPrLink = e.event_type === 'pr_linked';
         const isCommitLink = e.event_type === 'commit_linked';
+        // Run events carry the run id in their comment ("run <uuid>" / "run <uuid> <status>").
+        // Pull it out so we can deep-link to the run page instead of printing a raw uuid.
+        const isRunEvent = e.event_type === 'run_started' || e.event_type === 'run_completed';
+        const runId = isRunEvent
+          ? (String(e.comment || '').match(/\brun\s+([0-9a-f-]{36})\b/i)?.[1] || undefined)
+          : undefined;
         let extra = '';
         if (e.old_value && e.new_value) extra = `: ${e.old_value} → ${e.new_value}`;
         else if (e.new_value) extra = `: ${e.new_value}`;
         else if (e.comment) extra = ` — ${e.comment}`;
+        // When we have a linkable run id, keep the summary to just the base label ("started
+        // a run") and render the id as a link; otherwise fall back to the raw comment text.
+        const suppressExtra = isPrLink || isCommitLink || (isRunEvent && !!runId);
         return {
           id: e.id || `act-${i}`,
           type: e.event_type || 'event',
           user: { username: e.actor || 'system', avatarUrl: null },
-          summary: (isPrLink || isCommitLink) ? base : base + extra,
+          summary: suppressExtra ? base : base + extra,
           linkUrl: isPrLink ? (e.new_value || undefined) : undefined,
           linkRef: isPrLink ? (e.comment || 'pull request')
                  : isCommitLink ? String(e.new_value || '').slice(0, 8)
                  : undefined,
+          runId,
           createdAt: e.created_at,
         } as TimelineEvent;
       });
@@ -1004,6 +1015,7 @@ export default function IssuePage() {
                         {event.type === 'priority_changed' && <Flag className="h-3.5 w-3.5" />}
                         {event.type === 'pr_linked' && <GitPullRequest className="h-3.5 w-3.5 text-blue-600" />}
                         {event.type === 'commit_linked' && <GitCommit className="h-3.5 w-3.5 text-amber-600" />}
+                        {(event.type === 'run_started' || event.type === 'run_completed') && <Bot className="h-3.5 w-3.5 text-indigo-600" />}
                       </div>
                       <div className="flex-1 flex items-center gap-1 flex-wrap">
                         <strong className="text-foreground">{event.user.username}</strong>
@@ -1064,6 +1076,14 @@ export default function IssuePage() {
                         )}
                         {event.type === 'commit_linked' && event.linkRef && (
                           <code className="bg-muted px-1 py-0.5 rounded text-[11px]">{event.linkRef}</code>
+                        )}
+                        {(event.type === 'run_started' || event.type === 'run_completed') && event.runId && (
+                          <Link
+                            href={`/${owner}/${repo}/runs/${event.runId}`}
+                            className="text-primary hover:underline inline-flex items-center gap-1"
+                          >
+                            <code className="text-[11px]">{event.runId.slice(0, 8)}</code>
+                          </Link>
                         )}
                       </div>
                       <span className="text-xs flex-shrink-0">{relativeTime(event.createdAt)}</span>
