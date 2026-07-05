@@ -75,6 +75,7 @@ import {
   X,
   Bot,
   Loader2,
+  Upload,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -879,6 +880,10 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
   const [unlockReasonInput, setUnlockReasonInput] = useState('');
   const [isLocking, setIsLocking] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const importInputRef = useRef<HTMLInputElement>(null);
+  // When importing a .md into a non-empty doc, hold the file until the user picks
+  // append vs replace.
+  const [importPending, setImportPending] = useState<{ name: string; text: string } | null>(null);
 
   // Fetch the full content of the revision being viewed (the summaries list omits it), so
   // the View dialog can render it and diff it against the current content.
@@ -997,6 +1002,57 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
       });
     },
     [content]
+  );
+
+  // --- Import a Markdown file into the editor ---
+  const handleImportMarkdown = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      // Clear the input so selecting the same file again still fires onChange.
+      e.target.value = '';
+      if (!file) return;
+
+      // The editor holds the whole document in memory as a string; guard against
+      // pathologically large files rather than freezing the tab.
+      const MAX_BYTES = 2 * 1024 * 1024; // 2 MB
+      if (file.size > MAX_BYTES) {
+        toast.error('File is too large to import (max 2 MB)');
+        return;
+      }
+
+      const reader = new FileReader();
+      reader.onload = () => {
+        const text = typeof reader.result === 'string' ? reader.result : '';
+        if (content.trim().length > 0) {
+          // Doc already has content — let the user choose append vs replace.
+          // Save writes a new revision either way, so the current text stays in history.
+          setImportPending({ name: file.name, text });
+        } else {
+          setContent(text);
+          setIsDirty(true);
+          toast.success(`Imported "${file.name}". Review, then Save.`);
+        }
+      };
+      reader.onerror = () => toast.error('Could not read that file');
+      reader.readAsText(file);
+    },
+    [content]
+  );
+
+  const applyImport = useCallback(
+    (mode: 'append' | 'replace') => {
+      if (!importPending) return;
+      const { name, text } = importPending;
+      const next =
+        mode === 'append' ? `${content.replace(/\s+$/, '')}\n\n${text}` : text;
+      setContent(next);
+      setIsDirty(true);
+      setImportPending(null);
+      toast.success(
+        `Imported "${name}" (${mode === 'append' ? 'appended' : 'replaced'}). Review, then Save.`
+      );
+    },
+    [content, importPending]
   );
 
   const toolbarActions = [
@@ -1569,6 +1625,24 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
               {/* Toolbar (formatting now lives in the rich-text editor itself) */}
               <div className="flex items-center space-x-0.5 border rounded-t-lg px-2 py-1 bg-muted/30">
                 <div className="flex-1" />
+                {/* Import a .md file — reads the file text and loads it into the editor */}
+                <input
+                  ref={importInputRef}
+                  type="file"
+                  accept=".md,.markdown,.txt,text/markdown,text/plain"
+                  className="hidden"
+                  onChange={handleImportMarkdown}
+                />
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-8 text-xs"
+                  onClick={() => importInputRef.current?.click()}
+                  title="Import a Markdown (.md) file into this document"
+                >
+                  <Upload className="h-3.5 w-3.5 mr-1.5" />
+                  Import .md
+                </Button>
                 <Button
                   variant="ghost"
                   size="sm"
@@ -1942,6 +2016,38 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
         </aside>
         )}
       </div>
+
+      {/* Import mode dialog — only when the doc already has content */}
+      <Dialog
+        open={importPending !== null}
+        onOpenChange={(open) => {
+          if (!open) setImportPending(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Import "{importPending?.name}"</DialogTitle>
+            <DialogDescription>
+              This document already has content. Append the imported file to the end,
+              or replace the current content with it? Saving creates a new revision
+              either way, so the current version stays in the history.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setImportPending(null)}>
+              Cancel
+            </Button>
+            <Button variant="outline" onClick={() => applyImport('append')}>
+              <Plus className="h-4 w-4 mr-1.5" />
+              Append
+            </Button>
+            <Button variant="destructive" onClick={() => applyImport('replace')}>
+              <Upload className="h-4 w-4 mr-1.5" />
+              Replace
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Save Dialog */}
       <Dialog open={showSaveDialog} onOpenChange={setShowSaveDialog}>
