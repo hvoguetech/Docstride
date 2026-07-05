@@ -484,6 +484,8 @@ def reindex_code(owner: str = "", repo: str = "") -> Any:
 @mcp.tool()
 def get_issue(issue_number: int, owner: str = "", repo: str = "") -> Any:
     """Fetch a single issue by number (lightweight — title/state/priority/labels/etc.).
+    Includes hierarchy edges: ``parent`` (the epic/parent it rolls up to, or null) and
+    ``children`` (its direct sub-issues) — each a {id, number, title, type, state} ref.
     For full working context (spec, ACs, tech stack) use get_issue_context instead."""
     o, r = _repo(owner, repo)
     return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}")

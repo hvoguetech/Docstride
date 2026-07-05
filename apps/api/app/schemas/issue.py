@@ -112,6 +112,20 @@ class AssigneeResponse(BaseModel):
         from_attributes = True
 
 
+class IssueRef(BaseModel):
+    """Lightweight reference to a related issue — used for parent/child hierarchy edges
+    (issue_dependencies of type='parent') without pulling the full IssueResponse."""
+    id: uuid.UUID
+    number: int
+    title: str
+    type: str = "task"
+    state: IssueState
+    status: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+
 class IssueResponse(IssueBase):
     """Schema for issue response."""
     id: uuid.UUID
@@ -140,6 +154,12 @@ class IssueResponse(IssueBase):
     assignees: List[AssigneeResponse] = []
     milestone: Optional[MilestoneResponse] = None
     attachments: List[dict] = []  # files attached to the issue body (populated by the handler)
+
+    # Hierarchy edges (issue_dependencies type='parent'): the epic/parent this issue rolls
+    # up to, plus its direct children. Populated by the detail handler (not from_orm) since
+    # they come from the dependency graph, not a column — default empty on the list endpoint.
+    parent: Optional[IssueRef] = None
+    children: List[IssueRef] = []
 
     class Config:
         from_attributes = True

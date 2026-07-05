@@ -29,6 +29,7 @@ from ..schemas.issue import (
     IssueCreate,
     IssueUpdate,
     IssueResponse,
+    IssueRef,
     IssueListResponse,
     LabelCreate,
     LabelResponse,
@@ -556,6 +557,12 @@ async def get_issue(
 
     resp = IssueResponse.from_orm(issue)
     resp.attachments = attachments.serialized_for(db, "issue_body", issue.id, owner, repo)
+    # Hierarchy edges via issue_dependencies type='parent': the epic/parent this rolls up
+    # to (epic breakdowns set parent_bead_id) and its direct children, so a single read
+    # shows where the issue sits in the tree.
+    parent = issue_graph.get_parent(db, issue.id)
+    resp.parent = IssueRef.from_orm(parent) if parent else None
+    resp.children = [IssueRef.from_orm(c) for c in issue_graph.get_children(db, issue.id)]
     return resp
 
 

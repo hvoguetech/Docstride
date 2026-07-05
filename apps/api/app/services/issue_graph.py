@@ -150,6 +150,23 @@ def get_children(db: Session, parent_issue_id) -> List[Issue]:
     )
 
 
+def get_parent(db: Session, issue_id) -> Optional[Issue]:
+    """The parent an issue rolls up to via its 'parent' edge (issue_id=child,
+    depends_on=parent, type='parent') — the inverse of get_children. Returns None for a
+    top-level issue. If an issue somehow carries more than one 'parent' edge, the
+    lowest-numbered parent is returned (deterministic)."""
+    return (
+        db.query(Issue)
+        .join(IssueDependency, IssueDependency.depends_on_issue_id == Issue.id)
+        .filter(
+            IssueDependency.issue_id == issue_id,
+            IssueDependency.type == "parent",
+        )
+        .order_by(Issue.number)
+        .first()
+    )
+
+
 def get_ready_issues(db: Session, repository_id, release_id=None) -> List[Issue]:
     """Open issues in the repo with no still-open ``blocks`` dependency, ordered by
     priority (critical -> low) then created_at. This is the agent work queue and
