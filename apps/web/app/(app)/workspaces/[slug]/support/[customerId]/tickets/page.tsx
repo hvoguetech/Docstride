@@ -8,7 +8,9 @@ import { apiFetch } from '@/lib/use-api';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from '@/components/ui/select';
 import { ArrowLeft, Loader2, CheckCircle2, ArrowUpRight, Link2, BookUp } from 'lucide-react';
 
 interface Triage {
@@ -20,7 +22,10 @@ interface Ticket {
   id: string; channel: string; reporter_display?: string | null; reporter_external_id?: string | null;
   subject?: string | null; body_normalized: string; status: string; classification?: string | null;
   promoted_issue_id?: string | null; triage?: Triage | null; created_at: string;
+  promoted_issue_number?: number | null; promoted_issue_owner?: string | null; promoted_issue_repo?: string | null;
 }
+
+interface Repo { name: string; owner: { username: string } }
 
 const CHANNEL_COLOR: Record<string, string> = { slack: '#611f69', gmail: '#ea4335', teams: '#5059c9', manual: '#94A3B8' };
 const PRIORITY_COLOR: Record<string, string> = { P0: '#DC2626', P1: '#EA580C', P2: '#CA8A04', P3: '#64748B' };
@@ -51,8 +56,8 @@ function TriageBadges({ t }: { t: Triage }) {
 
 export default function SupportTicketsPage() {
   const { slug, customerId } = useParams<{ slug: string; customerId: string }>();
-  const [owner, setOwner] = useState('');
-  const [repo, setRepo] = useState('');
+  // Promote target as a single "owner/repo" key so it maps cleanly to a <Select>.
+  const [target, setTarget] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -62,12 +67,21 @@ export default function SupportTicketsPage() {
   });
   const tickets = data ?? [];
 
+  // Projects the user can promote into (dropdown, so promotion can't 404 on a typo).
+  const { data: reposData } = useQuery<{ repositories: Repo[] }>({
+    queryKey: ['repos-for-promote'],
+    queryFn: () => apiFetch<{ repositories: Repo[] }>(`/repos?limit=200`),
+    retry: false,
+  });
+  const repos = reposData?.repositories ?? [];
+
   async function promote(id: string) {
-    if (!owner.trim() || !repo.trim()) { setError('Set a target owner/repo above before promoting.'); return; }
+    const [owner, repo] = target.split('/');
+    if (!owner || !repo) { setError('Pick a target project above before promoting.'); return; }
     setBusyId(id); setError(null);
     try {
       await apiFetch(`/workspaces/${slug}/support/tickets/${id}/promote`, {
-        method: 'POST', body: JSON.stringify({ owner: owner.trim(), repo: repo.trim() }),
+        method: 'POST', body: JSON.stringify({ owner, repo }),
       });
       refetch();
     } catch (e: any) { setError(e.message || 'Promote failed'); }
@@ -95,10 +109,21 @@ export default function SupportTicketsPage() {
 
       <Card>
         <CardContent className="flex flex-wrap items-end gap-3 pt-6">
-          <div className="space-y-1"><label className="text-xs font-medium">Promote target — owner</label>
-            <Input value={owner} onChange={(e) => setOwner(e.target.value)} placeholder="alice" className="h-9 w-40" /></div>
-          <div className="space-y-1"><label className="text-xs font-medium">repo</label>
-            <Input value={repo} onChange={(e) => setRepo(e.target.value)} placeholder="atlas" className="h-9 w-40" /></div>
+          <div className="space-y-1">
+            <label className="text-xs font-medium">Promote target — project</label>
+            <Select value={target} onValueChange={setTarget}>
+              <SelectTrigger className="h-9 w-64">
+                <SelectValue placeholder="Select a project…" />
+              </SelectTrigger>
+              <SelectContent>
+                {repos.map((r) => (
+                  <SelectItem key={`${r.owner.username}/${r.name}`} value={`${r.owner.username}/${r.name}`}>
+                    {r.owner.username}/{r.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
         </CardContent>
       </Card>
 
@@ -131,7 +156,15 @@ export default function SupportTicketsPage() {
               </div>
               <div className="flex shrink-0 flex-col items-end gap-1.5">
                 {t.promoted_issue_id ? (
-                  <Badge variant="outline" className="gap-1 border-green-500 text-green-600"><CheckCircle2 className="h-3.5 w-3.5" /> Promoted</Badge>
+                  t.promoted_issue_owner && t.promoted_issue_repo && t.promoted_issue_number ? (
+                    <Link href={`/${t.promoted_issue_owner}/${t.promoted_issue_repo}/issues/${t.promoted_issue_number}`}>
+                      <Badge variant="outline" className="gap-1 border-green-500 text-green-600 hover:bg-green-50">
+                        <CheckCircle2 className="h-3.5 w-3.5" /> Promoted · #{t.promoted_issue_number}
+                      </Badge>
+                    </Link>
+                  ) : (
+                    <Badge variant="outline" className="gap-1 border-green-500 text-green-600"><CheckCircle2 className="h-3.5 w-3.5" /> Promoted</Badge>
+                  )
                 ) : (
                   <Button size="sm" variant="outline" className="gap-1.5" disabled={busyId === t.id} onClick={() => promote(t.id)}>
                     {busyId === t.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUpRight className="h-4 w-4" />} Promote

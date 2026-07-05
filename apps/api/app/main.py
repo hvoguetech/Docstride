@@ -139,7 +139,7 @@ from .api.rework import router as rework_router
 from .api.fleet import router as fleet_router
 from .api.artifacts import router as artifacts_router, public_router as artifacts_public_router
 from .api.ci import ci_router, ci_admin_router
-from .api.support import connectors_router, support_router
+from .api.support import connectors_router, support_router, me_support_router
 from .api.slack import slack_ws_router, slack_oauth_router
 from .api.github import (
     github_ws_router, github_repo_router, github_setup_router, github_webhook_router,
@@ -202,6 +202,8 @@ app.include_router(ci_admin_router, prefix=f"{settings.API_V1_STR}/repos/{{owner
 # + portal are scoped under a workspace.
 app.include_router(connectors_router, prefix=f"{settings.API_V1_STR}/connectors", tags=["connectors"])
 app.include_router(support_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/support", tags=["support"])
+# User-scoped support (workspace-agnostic) — powers the global nav Support flyout.
+app.include_router(me_support_router, prefix=f"{settings.API_V1_STR}/me/support", tags=["support"])
 # Slack app install (OAuth) — owner-authed per workspace + the global OAuth callback.
 # NOTE: /{slug}/slack is already the outbound-notification settings endpoint, so the
 # bot-install surface lives under /{slug}/slack-app to avoid the route collision.
