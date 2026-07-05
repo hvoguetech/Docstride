@@ -60,8 +60,8 @@ export default function NewProjectPage() {
   }, []);
 
   const breadcrumbs = [
-    { title: 'Projects', href: '/projects' },
-    { title: 'New Project', isCurrentPage: true },
+    { title: 'Projects', href: '/repositories' },
+    { title: 'New Board', isCurrentPage: true },
   ];
 
   function handleSubmit(e: React.FormEvent) {
@@ -69,7 +69,7 @@ export default function NewProjectPage() {
     setError('');
 
     if (!title.trim()) {
-      setError('Project title is required');
+      setError('Board title is required');
       return;
     }
 
@@ -111,9 +111,9 @@ export default function NewProjectPage() {
 
       {/* Header */}
       <div>
-        <h1 className="text-3xl font-bold tracking-tight">Create a New Project</h1>
+        <h1 className="text-3xl font-bold tracking-tight">Create a New Board</h1>
         <p className="text-muted-foreground">
-          Projects help you organize your work with customizable Kanban boards.
+          Boards help you organize a repository's work on a customizable Kanban.
         </p>
       </div>
 
@@ -121,9 +121,9 @@ export default function NewProjectPage() {
       <div className="max-w-2xl">
         <Card>
           <CardHeader>
-            <CardTitle>Project Details</CardTitle>
+            <CardTitle>Board Details</CardTitle>
             <CardDescription>
-              Set up your new project with a name and description.
+              Set up your new board with a name and description.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -153,18 +153,18 @@ export default function NewProjectPage() {
                 </p>
               </div>
 
-              {/* Project Title */}
+              {/* Board Title */}
               <div className="space-y-2">
-                <Label htmlFor="title">Project Title *</Label>
+                <Label htmlFor="title">Board Title *</Label>
                 <Input
                   id="title"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  placeholder="My Awesome Project"
+                  placeholder="My Awesome Board"
                   required
                 />
                 <p className="text-sm text-muted-foreground">
-                  Choose a descriptive name for your project.
+                  Choose a descriptive name for your board.
                 </p>
               </div>
 
@@ -175,11 +175,11 @@ export default function NewProjectPage() {
                   id="description"
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  placeholder="What is this project about?"
+                  placeholder="What is this board about?"
                   rows={4}
                 />
                 <p className="text-sm text-muted-foreground">
-                  Help others understand what this project is for.
+                  Help others understand what this board is for.
                 </p>
               </div>
 
@@ -187,7 +187,7 @@ export default function NewProjectPage() {
               <div className="rounded-lg bg-muted/50 p-4">
                 <h4 className="font-medium mb-2">Default Columns</h4>
                 <p className="text-sm text-muted-foreground mb-3">
-                  Your new project will be created with these default columns:
+                  Your new board will be created with these default columns:
                 </p>
                 <div className="grid grid-cols-3 gap-2 text-sm">
                   <div className="bg-background rounded p-2 text-center border">📋 To Do</div>
@@ -195,7 +195,7 @@ export default function NewProjectPage() {
                   <div className="bg-background rounded p-2 text-center border">✅ Done</div>
                 </div>
                 <p className="text-xs text-muted-foreground mt-2">
-                  You can add, remove, or rename columns after creating the project.
+                  You can add, remove, or rename columns after creating the board.
                 </p>
               </div>
 
@@ -212,7 +212,7 @@ export default function NewProjectPage() {
                   Cancel
                 </Button>
                 <Button type="submit" disabled={isPending || reposLoading || repos.length === 0}>
-                  {isPending ? 'Creating...' : 'Create Project'}
+                  {isPending ? 'Creating...' : 'Create Board'}
                 </Button>
               </div>
             </form>

@@ -343,7 +343,7 @@ export default function ProjectPage() {
   const project = apiProject && owner && repo ? mapApiProject(apiProject, id, owner, repo) : null;
 
   const breadcrumbs = [
-    { title: 'Projects', href: '/projects' },
+    { title: 'Projects', href: '/repositories' },
     { title: project?.title || 'Loading...', isCurrentPage: true }
   ];
 
@@ -363,8 +363,8 @@ export default function ProjectPage() {
       {/* Not found — no mock fallback */}
       {!loading && !project && (
         <div className="container mx-auto px-4 py-16 flex flex-col items-center text-center">
-          <h2 className="text-lg font-semibold mb-1">Project not found</h2>
-          <p className="text-sm text-muted-foreground">This project doesn&apos;t exist or was removed.</p>
+          <h2 className="text-lg font-semibold mb-1">Board not found</h2>
+          <p className="text-sm text-muted-foreground">This board doesn&apos;t exist or was removed.</p>
         </div>
       )}
 
