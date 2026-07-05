@@ -86,3 +86,30 @@ def test_delete_file(client, db, owner, repo):
     assert r.status_code == 204
     assert db.query(FileAsset).filter(FileAsset.id == fid).count() == 0
     assert db.query(FileVersion).filter(FileVersion.file_asset_id == fid).count() == 0
+
+
+def test_upload_download_pdf_roundtrip(client, db, owner, repo):
+    """A PDF uploads to the object store and downloads byte-for-byte.
+
+    Regression: file bytes were written to an ephemeral, per-replica local dir
+    (/app/uploads), so on Railway they vanished on redeploy and 404'd from other
+    replicas. Bytes now live in the shared object store (blob_store / S3); the
+    storage_key must be an object-store key, not an absolute local path."""
+    pdf = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF"
+    up = client.post(
+        f"{_base(owner, repo)}/files",
+        files={"file": ("requirements.pdf", pdf, "application/pdf")},
+    )
+    assert up.status_code == 201, up.text
+    fid = up.json()["id"]
+
+    ver = (db.query(FileVersion).join(FileAsset)
+           .filter(FileAsset.id == fid).first())
+    assert ver.storage_key.startswith("files/")   # object-store key…
+    assert not ver.storage_key.startswith("/")     # …not a local /app/uploads path
+    assert ver.mime_type == "application/pdf"
+
+    dl = client.get(f"{_base(owner, repo)}/files/{fid}/download")
+    assert dl.status_code == 200, dl.text
+    assert dl.content == pdf
+    assert dl.headers["content-type"].startswith("application/pdf")
