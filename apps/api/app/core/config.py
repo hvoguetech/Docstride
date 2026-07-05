@@ -171,6 +171,16 @@ class Settings(BaseSettings):
     KNOWN_ISSUE_AGENT_MODEL: str = "gpt-4o-mini"   # LiteLLM model id
     KNOWN_ISSUE_AGENT_MAX_STEPS: int = 4           # tool-call iterations before forcing an answer
 
+    # Coding agent — an autonomous tool-using loop (Anthropic) that reads/edits files
+    # and runs commands inside a single workspace directory. "Claude Code, in-process":
+    # same read/write/edit/list/grep/bash toolset, driven by the Anthropic tool-use API.
+    # Reuses ANTHROPIC_API_KEY; no-ops (raises a clear error) when it's unset. See app/agent/.
+    CODING_AGENT_ENABLED: bool = True
+    CODING_AGENT_MODEL: str = "claude-opus-4-8"    # latest/most capable; swap to sonnet for cost
+    CODING_AGENT_MAX_STEPS: int = 40               # tool-call iterations before forcing a final answer
+    CODING_AGENT_MAX_TOKENS: int = 8192            # per-turn output cap
+    CODING_AGENT_BASH_TIMEOUT: int = 120           # seconds a single run_bash command may run
+
     # KnowledgeHub via Onyx Cloud (RAG search/answer). No-ops without an API key.
     # Per-customer isolation = a document set per customer; queries are filtered to it
     # (+ the org set). NOTE: KB content lives in Onyx (Onyx Cloud) — vet residency.
