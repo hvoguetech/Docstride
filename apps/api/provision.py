@@ -6,16 +6,23 @@ BEFORE the server container boots. Migrations are managed by **Alembic only**
 (``alembic/versions``); there is no more ``create_all`` + ``sql/manual`` path.
 
 Adoption safety: this project's databases were originally provisioned without
-Alembic, so an existing DB has the full schema but no ``alembic_version`` table.
-Running ``alembic upgrade head`` from base against such a DB would try to CREATE
-tables that already exist and fail. To make the cutover automatic and crash-free,
-we detect that case (schema present, no version table) and ``stamp`` the baseline
-revision first — recording that the baseline is already applied without emitting
-DDL — then upgrade. The matrix:
+Alembic by ``Base.metadata.create_all`` (+ ``sql/manual`` ALTERs/seeds) from the
+*current* models. So a legacy DB already has the FULL current schema — it is
+effectively AT HEAD — but has no ``alembic_version`` table. Replaying history against
+it (stamp baseline, then ``upgrade head``) would re-run every ``create_table`` and
+fail immediately with ``DuplicateTable`` (e.g. "relation repository_members already
+exists"). The correct adoption is therefore to ``stamp head`` — record every revision
+as already applied, emitting NO DDL — after which ``upgrade head`` is a no-op. The
+matrix:
 
-  * existing DB (has tables, no alembic_version) -> stamp baseline, then upgrade
-  * fresh DB    (no tables)                      -> upgrade from base (full schema)
-  * adopted DB  (alembic_version present)        -> upgrade head (pending only)
+  * legacy DB   (full schema, no alembic_version) -> stamp HEAD (already current, no DDL)
+  * fresh DB    (no tables)                       -> upgrade from base (full schema)
+  * adopted DB  (alembic_version present)         -> upgrade head (pending only)
+
+This assumes a legacy DB is at head (true here: it was create_all'd from the current
+models). If a legacy DB could be *behind* head, or if a data-seeding migration was
+never applied to it via ``sql/manual``, prefer a one-time human-run ``alembic stamp
+head`` after verifying prod state.
 
 We dispose the engine and hard-exit to guarantee no lingering connection-pool
 state stalls the step.
@@ -26,11 +33,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-# Revision that represents the pre-Alembic ("legacy") schema. Existing DBs are
-# stamped here so only later deltas run against them.
-BASELINE_REVISION = "0001"
-# A table that exists in the baseline schema — its presence (with no
-# alembic_version table) identifies a legacy DB that needs stamping.
+# A table that exists in every legacy schema — its presence (with no alembic_version
+# table) identifies a create_all-provisioned DB that must be adopted by stamping head.
 SENTINEL_TABLE = "workspaces"
 
 
@@ -57,14 +61,18 @@ def _run_migrations():
     cfg = _alembic_config()
 
     if not has_version and has_schema:
-        # Legacy DB: full schema present but never managed by Alembic. Record the
-        # baseline as already applied (no DDL), then run later deltas on top.
+        # Legacy DB: the FULL current schema is already present (create_all'd from the
+        # models) but Alembic has never managed it. It is effectively at head, so record
+        # every revision as applied WITHOUT emitting DDL. Replaying the historical
+        # migrations here would crash on already-existing tables (DuplicateTable).
         print(
-            f"provision.py: legacy DB detected (schema present, no alembic_version) "
-            f"— stamping baseline {BASELINE_REVISION}"
+            "provision.py: legacy DB detected (schema present, no alembic_version) "
+            "— stamping head (schema already current)"
         )
-        command.stamp(cfg, BASELINE_REVISION)
+        command.stamp(cfg, "head")
 
+    # Fresh DB: builds the full schema base->head. Legacy/adopted DB: no-op or pending
+    # deltas only (the historical revisions are already stamped as applied).
     command.upgrade(cfg, "head")
     print("provision.py: alembic upgrade head complete")
 

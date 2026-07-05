@@ -48,7 +48,7 @@ class SpecStructureCheck(Base):
     category_slug = Column(String(80), nullable=True)     # the rubric used (spec type)
     element_key = Column(String(60), nullable=False)      # e.g. 'api_contract'
     element_title = Column(String(120), nullable=False)   # e.g. 'API contract'
-    position = Column(Integer, nullable=False, default=0)  # rubric order
+    position = Column(Integer, nullable=False, default=0, server_default="0")  # rubric order
     status = Column(String(12), nullable=False)           # present | weak | missing
     rationale = Column(Text, nullable=True)
     evidence_span = Column(Text, nullable=True)

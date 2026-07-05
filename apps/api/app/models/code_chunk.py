@@ -34,11 +34,11 @@ class CodeChunk(Base):
     workspace_id = Column(UUID(as_uuid=True), nullable=True, index=True)
 
     path = Column(String(1024), nullable=False)          # repo-relative file path
-    chunk_index = Column(Integer, nullable=False, default=0)  # order within the file
+    chunk_index = Column(Integer, nullable=False, default=0, server_default="0")  # order within the file
     symbol = Column(String(255), nullable=True)          # nearest function/class, if detected
     language = Column(String(32), nullable=True)
     content = Column(Text, nullable=False)
-    token_count = Column(Integer, nullable=False, default=0)
+    token_count = Column(Integer, nullable=False, default=0, server_default="0")
 
     # Source FILE hash — lets reindex skip a file whose content is unchanged.
     file_hash = Column(String(64), nullable=False, index=True)

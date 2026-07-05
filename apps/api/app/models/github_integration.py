@@ -12,7 +12,7 @@ authenticate as). Any config field left blank falls back to the platform env.
 
 import uuid
 
-from sqlalchemy import Column, String, DateTime, Text, ForeignKey, BigInteger
+from sqlalchemy import Column, String, DateTime, Text, ForeignKey, BigInteger, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
@@ -31,11 +31,17 @@ class WorkspaceGitHubConfig(Base):
 
     __tablename__ = "workspace_github_config"
 
+    # Uniqueness comes from the named constraint in __table_args__ (matching the migration,
+    # which pairs it with a plain non-unique index); the column just carries index=True.
+    __table_args__ = (
+        UniqueConstraint("workspace_id", name="uq_workspace_github_config_workspace"),
+    )
+
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
     workspace_id = Column(
         UUID(as_uuid=True),
         ForeignKey("workspaces.id", ondelete="CASCADE"),
-        nullable=False, unique=True, index=True,
+        nullable=False, index=True,
     )
     app_id = Column(String(32), nullable=True)
     app_slug = Column(String(100), nullable=True)        # github.com/apps/<slug> for the install URL
@@ -63,13 +69,20 @@ class WorkspaceGitHubInstall(Base):
 
     __tablename__ = "workspace_github_installs"
 
+    # Uniqueness on workspace_id and installation_id comes from the named constraints in
+    # __table_args__ (matching the migration, which pairs each with a plain non-unique index).
+    __table_args__ = (
+        UniqueConstraint("workspace_id", name="uq_workspace_github_installs_workspace"),
+        UniqueConstraint("installation_id", name="uq_workspace_github_installs_installation"),
+    )
+
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
     workspace_id = Column(
         UUID(as_uuid=True),
         ForeignKey("workspaces.id", ondelete="CASCADE"),
-        nullable=False, unique=True, index=True,
+        nullable=False, index=True,
     )
-    installation_id = Column(BigInteger, nullable=False, unique=True, index=True)
+    installation_id = Column(BigInteger, nullable=False, index=True)
     account_login = Column(String(255), nullable=True)   # org/user the app is installed on
     account_type = Column(String(32), nullable=True)     # "Organization" | "User"
     account_id = Column(BigInteger, nullable=True)
@@ -100,11 +113,17 @@ class WorkspaceGitHubOAuth(Base):
 
     __tablename__ = "workspace_github_oauth"
 
+    # Uniqueness comes from the named constraint in __table_args__ (matching the migration,
+    # which pairs it with a plain non-unique index); the column just carries index=True.
+    __table_args__ = (
+        UniqueConstraint("workspace_id", name="uq_workspace_github_oauth_workspace"),
+    )
+
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
     workspace_id = Column(
         UUID(as_uuid=True),
         ForeignKey("workspaces.id", ondelete="CASCADE"),
-        nullable=False, unique=True, index=True,
+        nullable=False, index=True,
     )
     github_login = Column(String(255), nullable=True)    # the authorizing GitHub user
     github_user_id = Column(BigInteger, nullable=True)

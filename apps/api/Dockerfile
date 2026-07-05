@@ -26,8 +26,8 @@ COPY . .
 # Expose port
 EXPOSE 4000
 
-# Start the server. Schema is provisioned out-of-band (see scripts/provision or run
-# `python -c "from app.core.database import provision_schema; provision_schema()"` once)
-# — chaining provision into the start command made the process hang on interpreter exit,
-# blocking startup, so the server now boots directly.
+# Start the server. Schema is provisioned out-of-band by `provision.py` (Alembic
+# `upgrade head`), wired to the Railway `deploy.preDeployCommand` — chaining provision
+# into the start command made the process hang on interpreter exit, blocking startup,
+# so the server now boots directly.
 CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-4000}"]

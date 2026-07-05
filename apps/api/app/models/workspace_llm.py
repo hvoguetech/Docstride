@@ -6,7 +6,7 @@ spec scoring + extraction. Left unset → falls back to the platform env. An opt
 override lets a workspace pin a different Anthropic model.
 """
 
-from sqlalchemy import Column, String, Text, DateTime, ForeignKey
+from sqlalchemy import Column, String, Text, DateTime, ForeignKey, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.sql import func
 import uuid
@@ -19,11 +19,17 @@ class WorkspaceLLMConfig(Base):
 
     __tablename__ = "workspace_llm_config"
 
+    # Uniqueness comes from the named constraint in __table_args__ (matching the migration,
+    # which pairs it with a plain non-unique index); the column just carries index=True.
+    __table_args__ = (
+        UniqueConstraint("workspace_id", name="uq_workspace_llm_config_workspace"),
+    )
+
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
     workspace_id = Column(
         UUID(as_uuid=True),
         ForeignKey("workspaces.id", ondelete="CASCADE"),
-        nullable=False, unique=True, index=True,
+        nullable=False, index=True,
     )
     anthropic_api_key_enc = Column(Text, nullable=True)   # Fernet-encrypted
     anthropic_model = Column(String(100), nullable=True)  # optional per-workspace model override
