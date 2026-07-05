@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { useState, useEffect } from 'react';
 import { useParams } from 'next/navigation';
 import { apiFetch } from '@/lib/use-api';
+import { renderMarkdown } from '@/lib/markdown';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { AssetManager } from '@/components/artifacts/asset-manager';
 import { AttachmentUploader, type UploadedAttachment } from '@/components/attachments/attachment-uploader';
@@ -118,46 +119,6 @@ function relativeTime(dateStr: string): string {
   if (diffWeek < 5) return `${diffWeek} week${diffWeek !== 1 ? 's' : ''} ago`;
   if (diffMonth < 12) return `${diffMonth} month${diffMonth !== 1 ? 's' : ''} ago`;
   return formatDate(date);
-}
-
-function renderMarkdown(text: string): string {
-  // Simple markdown rendering for display
-  let html = text;
-
-  // Escape HTML entities
-  html = html.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-
-  // Headers
-  html = html.replace(/^### (.+)$/gm, '<h3 class="text-base font-semibold mt-4 mb-2">$1</h3>');
-  html = html.replace(/^## (.+)$/gm, '<h2 class="text-lg font-semibold mt-4 mb-2">$1</h2>');
-  html = html.replace(/^# (.+)$/gm, '<h1 class="text-xl font-bold mt-4 mb-2">$1</h1>');
-
-  // Bold
-  html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-
-  // Italic
-  html = html.replace(/\*(.+?)\*/g, '<em>$1</em>');
-
-  // Inline code
-  html = html.replace(/`([^`]+)`/g, '<code class="px-1.5 py-0.5 rounded bg-muted text-sm font-mono">$1</code>');
-
-  // Task list items
-  html = html.replace(/^- \[x\] (.+)$/gm, '<div class="flex items-center gap-2 my-1"><input type="checkbox" checked disabled class="rounded" /><span>$1</span></div>');
-  html = html.replace(/^- \[ \] (.+)$/gm, '<div class="flex items-center gap-2 my-1"><input type="checkbox" disabled class="rounded" /><span>$1</span></div>');
-
-  // Unordered list items
-  html = html.replace(/^- (.+)$/gm, '<li class="ml-4 list-disc">$1</li>');
-
-  // Ordered list items
-  html = html.replace(/^(\d+)\. (.+)$/gm, '<li class="ml-4 list-decimal">$2</li>');
-
-  // Paragraphs (double newlines)
-  html = html.replace(/\n\n/g, '</p><p class="mb-3">');
-
-  // Single newlines
-  html = html.replace(/\n/g, '<br/>');
-
-  return `<p class="mb-3">${html}</p>`;
 }
 
 // Produce a readable message from a failed state-change request. The backend

@@ -20,6 +20,13 @@ export const queryKeys = {
     filesIn: (owner: string, repo: string, folderId: string) =>
       ['folders', owner, repo, folderId, 'files'] as const,
   },
+  notes: {
+    all: (owner: string, repo: string) => ['notes', owner, repo] as const,
+    list: (owner: string, repo: string, filters?: Record<string, unknown>) =>
+      ['notes', owner, repo, 'list', filters ?? {}] as const,
+    detail: (owner: string, repo: string, noteId: string) =>
+      ['notes', owner, repo, 'note', noteId] as const,
+  },
   docs: {
     all: (owner: string, repo: string) => ['docs', owner, repo] as const,
     list: (owner: string, repo: string) => ['docs', owner, repo, 'list'] as const,

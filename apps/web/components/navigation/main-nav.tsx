@@ -31,6 +31,7 @@ import {
   Boxes,
   Sparkles,
   Inbox,
+  StickyNote,
 } from 'lucide-react';
 
 interface NavItem {
@@ -106,6 +107,11 @@ export function getRepoNavigation(owner: string, repo: string): NavItem[] {
       title: 'Issues',
       href: `/${owner}/${repo}/issues`,
       icon: CircleDot
+    },
+    {
+      title: 'Notes',
+      href: `/${owner}/${repo}/notes`,
+      icon: StickyNote
     },
     {
       title: 'Board',
