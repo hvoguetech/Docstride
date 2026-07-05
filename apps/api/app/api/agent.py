@@ -21,7 +21,9 @@ from ..models.document import (
     AcceptanceCriterion,
     ReviewStatus,
     SPEC_READINESS_TRANSITIONS,
+    next_ac_ref,
 )
+from ..schemas.document import SpecSectionCreate, AcceptanceCriterionCreate
 from ..models.linked_pr import LinkedPullRequest
 from ..models.gate import TransitionGate
 from ..models.reference import issue_document_table
@@ -769,6 +771,134 @@ async def update_section_status(
         "title": section.title,
         "status": section.status,
         "linked_pr_url": section.linked_pr_url,
+    }
+
+
+# Spec structure is authored by humans; an agent may help draft it ONLY while the spec is
+# still PM-editable (readiness draft/needs_rework) and unlocked. Once a human approves it
+# (→ agent_ready / in_progress / done) or locks it, the structure is frozen to agents — the
+# human owns what becomes agent-ready (accountability-sits-with-humans). Humans are not
+# subject to the readiness gate here (they normally author via the /documents endpoints);
+# the lock, which freezes structure for everyone, still applies.
+_AGENT_EDITABLE_READINESS = {"draft", "needs_rework"}
+
+
+def _ensure_may_edit_structure(document: Document, current_user: User) -> None:
+    if getattr(document, "is_locked", False):
+        raise HTTPException(status_code=409, detail="Spec is locked; its structure is frozen.")
+    if getattr(current_user, "user_type", "human") == "agent":
+        readiness = document.readiness.value if hasattr(document.readiness, "value") else str(document.readiness)
+        if readiness not in _AGENT_EDITABLE_READINESS:
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "Agents may add spec structure only while the spec is in "
+                    f"{sorted(_AGENT_EDITABLE_READINESS)} (this spec is '{readiness}'). "
+                    "Ask a human to add it, or bounce the spec back to draft."
+                ),
+            )
+
+
+@router.post("/documents/{doc_id}/sections", status_code=status.HTTP_201_CREATED)
+async def create_spec_section(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: SpecSectionCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Agent-facing: draft a section on a spec document (mirrors the human
+    ``/documents/{doc_id}/sections``). Allowed for agents only while the spec is
+    unapproved and unlocked — see ``_ensure_may_edit_structure``."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    _ensure_may_edit_structure(document, current_user)
+
+    section = SpecSection(
+        document_id=doc_id,
+        title=data.title,
+        content=data.content,
+        position=data.position,
+        assigned_agent=data.assigned_agent,
+    )
+    db.add(section)
+    db.flush()
+    activity_log.record_event(
+        db, "section_created", repository_id=repository.id,
+        actor=current_user.username, actor_id=current_user.id,
+        new_value=data.title, comment=f"Section: {data.title}",
+    )
+    db.commit()
+    db.refresh(section)
+    return {
+        "id": str(section.id),
+        "document_id": str(section.document_id),
+        "title": section.title,
+        "status": section.status,
+        "position": section.position,
+    }
+
+
+@router.post("/sections/{section_id}/acceptance-criteria", status_code=status.HTTP_201_CREATED)
+async def create_section_acceptance_criterion(
+    owner: str,
+    repo: str,
+    section_id: str,
+    data: AcceptanceCriterionCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Agent-facing: draft an acceptance criterion on a spec section (mirrors the human
+    endpoint). Same draft-stage/lock gate as ``create_spec_section``."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    section = db.query(SpecSection).filter(SpecSection.id == section_id).first()
+    if not section:
+        raise HTTPException(status_code=404, detail="Section not found")
+    document = db.query(Document).filter(
+        Document.id == section.document_id,
+        Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    _ensure_may_edit_structure(document, current_user)
+
+    valid_categories = ("functional", "performance", "security", "ux")
+    if data.category not in valid_categories:
+        raise HTTPException(status_code=422, detail=f"Invalid category. Must be one of: {valid_categories}")
+
+    ac = AcceptanceCriterion(
+        section_id=section_id,
+        ref=next_ac_ref(db, section.document_id),
+        description=data.description,
+        category=data.category,
+        position=data.position,
+        verification_method=data.verification_method,
+    )
+    db.add(ac)
+    db.flush()
+    activity_log.record_event(
+        db, "ac_created", repository_id=repository.id,
+        actor=current_user.username, actor_id=current_user.id,
+        new_value=data.description[:80], comment=f"AC on section: {section.title}",
+    )
+    db.commit()
+    db.refresh(ac)
+    return {
+        "id": str(ac.id),
+        "ref": ac.ref,
+        "section_id": str(ac.section_id),
+        "description": ac.description,
+        "category": ac.category,
+        "status": ac.status.value if hasattr(ac.status, "value") else str(ac.status),
     }
 
 

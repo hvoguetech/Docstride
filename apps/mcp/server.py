@@ -357,6 +357,35 @@ def update_section_status(section_id: str, status: str, linked_pr_url: str = "",
 
 
 @mcp.tool()
+def create_spec_section(doc_id: str, title: str, content: str = "", position: int = 0,
+                        assigned_agent: str = "", owner: str = "", repo: str = "") -> Any:
+    """Draft a section on a spec document. Use while authoring/decomposing a spec into
+    implementable parts. Allowed only while the spec is still unapproved (readiness
+    draft/needs_rework) and unlocked — once a human approves (-> agent_ready) or locks it,
+    the structure is frozen (403/409). Approving the spec, waiving ACs, and force-unlock
+    remain human-only. Returns the created section."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/agent/documents/{doc_id}/sections",
+                    json={"title": title, "content": content, "position": position,
+                          "assigned_agent": assigned_agent or None})
+
+
+@mcp.tool()
+def create_acceptance_criterion(section_id: str, description: str, category: str = "functional",
+                                position: int = 0, verification_method: str = "",
+                                owner: str = "", repo: str = "") -> Any:
+    """Draft an acceptance criterion on a spec section. category is one of
+    functional | performance | security | ux. verification_method is 'manual' (default/omit)
+    or 'automated:<test_ref>'. Same draft-stage/lock gate as create_spec_section. This
+    CREATES the criterion; use update_acceptance_criterion to later mark it met/waived with
+    evidence. Returns the created AC (including its stable ref, e.g. 'AC-3')."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/agent/sections/{section_id}/acceptance-criteria",
+                    json={"description": description, "category": category, "position": position,
+                          "verification_method": verification_method or None})
+
+
+@mcp.tool()
 def link_pull_request(issue_number: int, pr_number: int, pr_url: str, title: str,
                       state: str = "open", author: str = "", branch: str = "",
                       owner: str = "", repo: str = "") -> Any:

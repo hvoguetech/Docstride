@@ -144,6 +144,46 @@ def test_update_section_status_uses_patch(api):
     assert _body(req) == {"status": "implemented", "linked_pr_url": "https://example.com/pr/1"}
 
 
+def test_create_spec_section_path_and_body(api):
+    server.create_spec_section(
+        doc_id="doc-1", title="Data model", content="add cols", position=2,
+        assigned_agent="bot", owner="alice", repo="repo",
+    )
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/repos/alice/repo/agent/documents/doc-1/sections"
+    assert _body(req) == {
+        "title": "Data model", "content": "add cols", "position": 2, "assigned_agent": "bot",
+    }
+
+
+def test_create_spec_section_omits_empty_assigned_agent(api):
+    server.create_spec_section(doc_id="doc-1", title="X", owner="alice", repo="repo")
+    # assigned_agent "" -> None -> dropped by _request, so the backend applies its default.
+    assert "assigned_agent" not in _body(api.requests[0])
+
+
+def test_create_acceptance_criterion_path_and_body(api):
+    server.create_acceptance_criterion(
+        section_id="sec-1", description="does the thing", category="security", position=1,
+        verification_method="automated:tests/test_x.py", owner="alice", repo="repo",
+    )
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/repos/alice/repo/agent/sections/sec-1/acceptance-criteria"
+    assert _body(req) == {
+        "description": "does the thing", "category": "security", "position": 1,
+        "verification_method": "automated:tests/test_x.py",
+    }
+
+
+def test_create_acceptance_criterion_defaults(api):
+    server.create_acceptance_criterion(section_id="sec-1", description="d", owner="alice", repo="repo")
+    body = _body(api.requests[0])
+    assert body["category"] == "functional"          # default
+    assert "verification_method" not in body          # "" -> None -> dropped (manual default)
+
+
 # ── request body serialization ──────────────────────────────────────────────────
 
 
