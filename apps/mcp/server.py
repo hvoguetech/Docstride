@@ -207,6 +207,26 @@ def assemble_context(query: str, budget_tokens: int = 6000, owner: str = "", rep
 
 
 @mcp.tool()
+def get_prior_directions(owner: str = "", repo: str = "", subtypes: str = "steer,interrupt",
+                         min_occurrences: int = 1, limit: int = 50, since_days: int = 0) -> Any:
+    """Pull the recurring directions humans have already given agents working THIS repo —
+    the mid-run course-corrections captured across past runs, ranked by how many sessions
+    repeated each. Call this at the START of a task to self-correct up front (e.g. "always
+    run the tests before handing off", "use uv not pip") instead of waiting for the human to
+    repeat themselves.
+
+    subtypes — comma-separated: steer | interrupt | kickoff. Default steer,interrupt (the
+    reusable corrections); add kickoff for opening asks. min_occurrences — 1 returns every
+    captured direction (a recent digest), 2+ keeps only the recurring ones. since_days —
+    restrict to the trailing N days (0 = all history)."""
+    o, r = _repo(owner, repo)
+    params: dict = {"subtypes": subtypes, "min_occurrences": min_occurrences, "limit": limit}
+    if since_days:
+        params["since_days"] = since_days
+    return _request("GET", f"/repos/{o}/{r}/context/directions", params=params)
+
+
+@mcp.tool()
 def list_documents(q: str = "", folder_id: str = "", type: str = "",
                    category: str = "", is_template: Optional[bool] = None,
                    owner: str = "", repo: str = "") -> Any:

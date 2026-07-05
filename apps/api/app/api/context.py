@@ -7,7 +7,7 @@ POST /context/reindex  : (re)build chunks for all documents in the repository.
 
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -17,7 +17,7 @@ from ..middleware.auth import get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository
 from ..models.document import Document
-from ..services import context_assembly, chunking
+from ..services import context_assembly, chunking, direction_reuse
 
 router = APIRouter()
 
@@ -64,6 +64,50 @@ async def assemble_context(
             budget_tokens=data.budget_tokens,
             types=data.types,
             pinned=[p.model_dump() for p in data.pinned] if data.pinned else None,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+
+@router.get("/directions")
+async def repository_directions(
+    owner: str,
+    repo: str,
+    subtypes: str = Query(
+        "steer,interrupt",
+        description=(
+            "Comma-separated message subtypes to mine: kickoff | steer | interrupt. "
+            "Defaults to steer,interrupt (the reusable course-corrections); add kickoff "
+            "to fold in opening asks."
+        ),
+    ),
+    min_occurrences: int = Query(
+        1, ge=1,
+        description="Keep only directions seen at least this many times. 1 = every "
+        "captured direction (a recent digest); 2+ = recurring only.",
+    ),
+    limit: int = Query(50, ge=1, le=500),
+    since_days: Optional[int] = Query(
+        None, ge=1, description="Restrict to directions captured in the trailing N days."
+    ),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Reusable, ranked digest of the directions humans have given agents working this repo.
+
+    The reuse half of the telemetry directions feature (capture is on
+    ``agent_trace_events.message_subtype``): a fresh run can pull "what people here keep
+    telling agents to do" instead of the human re-typing the same steer every session."""
+    repository = _get_repository_or_404(owner, repo, db, current_user)
+    subs = [s.strip() for s in subtypes.split(",") if s.strip()]
+    try:
+        return direction_reuse.recurring_directions(
+            db,
+            repository_id=repository.id,
+            subtypes=subs or None,
+            min_occurrences=min_occurrences,
+            limit=limit,
+            since_days=since_days,
         )
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))

@@ -21,7 +21,7 @@ from sqlalchemy import (
     UniqueConstraint,
 )
 from sqlalchemy.dialects.postgresql import UUID, JSONB
-from sqlalchemy.sql import func
+from sqlalchemy.sql import func, text
 from sqlalchemy.orm import relationship
 import uuid
 
@@ -248,6 +248,11 @@ class AgentTraceEvent(Base):
         # ix_agent_trace_events_run_seq).
         UniqueConstraint("run_id", "seq", name="uq_agent_trace_events_run_seq"),
         Index("ix_agent_trace_events_run_error", "run_id", "is_error"),
+        # Partial index for the message-subtype telemetry query (migration 0032).
+        Index(
+            "ix_agent_trace_events_message_subtype", "run_id", "message_subtype",
+            postgresql_where=text("message_subtype IS NOT NULL"),
+        ),
     )
 
     def __repr__(self) -> str:

@@ -173,6 +173,24 @@ def test_assemble_context_body(api):
     assert _body(req) == {"query": "how does auth work", "budget_tokens": 1234}
 
 
+def test_get_prior_directions_path_and_params(api):
+    server.get_prior_directions(owner="alice", repo="repo", min_occurrences=2, limit=10)
+    req = api.requests[0]
+    assert req.method == "GET"
+    assert req.url.path == "/api/v1/repos/alice/repo/context/directions"
+    assert req.url.params["subtypes"] == "steer,interrupt"
+    assert req.url.params["min_occurrences"] == "2"
+    assert req.url.params["limit"] == "10"
+    # since_days defaults to 0 → omitted (server default = all history).
+    assert "since_days" not in req.url.params
+
+
+def test_get_prior_directions_includes_since_days_when_set(api):
+    server.get_prior_directions(owner="alice", repo="repo", since_days=7)
+    req = api.requests[0]
+    assert req.url.params["since_days"] == "7"
+
+
 def test_update_ac_drops_missing_evidence(api):
     # No evidence → "" or None → None → dropped; backend then returns its own 422.
     server.update_acceptance_criterion(
