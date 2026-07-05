@@ -29,9 +29,12 @@ import {
   Image,
   ChevronRight,
   Loader2,
+  Eye,
+  Download,
 } from 'lucide-react';
 import Link from 'next/link';
 import { toast } from 'sonner';
+import { FileViewerDialog } from '../../documents-tree-view';
 
 // --- Types (match apps/api response shapes) ---
 
@@ -120,10 +123,12 @@ async function uploadFileToFolder(
 }
 
 // Download streams a binary FileResponse; fetch as a blob with the auth header.
+// inline=true forces same-origin streaming (no presigned-URL redirect), so the fetch
+// isn't blocked by the object store's CORS policy.
 async function downloadFile(owner: string, repo: string, file: ApiFile): Promise<void> {
   const token = getToken();
   const res = await fetch(
-    `${API_URL}/api/v1/repos/${owner}/${repo}/folders/files/${file.id}/download`,
+    `${API_URL}/api/v1/repos/${owner}/${repo}/folders/files/${file.id}/download?inline=true`,
     { headers: token ? { Authorization: `Bearer ${token}` } : undefined }
   );
   if (!res.ok) {
@@ -137,7 +142,7 @@ async function downloadFile(owner: string, repo: string, file: ApiFile): Promise
   document.body.appendChild(a);
   a.click();
   a.remove();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
 // --- "New folder" route variant ---
@@ -250,6 +255,7 @@ export default function FolderPage() {
 
   const [showNewFolder, setShowNewFolder] = useState(false);
   const [showNewDoc, setShowNewDoc] = useState(false);
+  const [viewFile, setViewFile] = useState<ApiFile | null>(null);
   const [newFolderName, setNewFolderName] = useState('');
   const [newDocTitle, setNewDocTitle] = useState('');
   const [creatingFolder, setCreatingFolder] = useState(false);
@@ -490,15 +496,29 @@ export default function FolderPage() {
                     <File className="h-5 w-5 text-muted-foreground" />
                   )}
                   <div>
-                    <p className="font-medium">{file.name}</p>
+                    <button
+                      type="button"
+                      onClick={() => setViewFile(file)}
+                      className="font-medium text-left hover:underline"
+                      title={`Open ${file.name}`}
+                    >
+                      {file.name}
+                    </button>
                     <p className="text-xs text-muted-foreground">
                       uploaded {relativeTime(file.createdAt)}
                     </p>
                   </div>
                 </div>
-                <Button variant="ghost" size="sm" onClick={() => handleDownload(file)}>
-                  Download
-                </Button>
+                <div className="flex items-center gap-1">
+                  <Button variant="ghost" size="sm" onClick={() => setViewFile(file)}>
+                    <Eye className="h-4 w-4 mr-1.5" />
+                    Open
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={() => handleDownload(file)}>
+                    <Download className="h-4 w-4 mr-1.5" />
+                    Download
+                  </Button>
+                </div>
               </div>
             ))}
           </div>
@@ -590,6 +610,8 @@ export default function FolderPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <FileViewerDialog file={viewFile} owner={owner} repo={repo} onClose={() => setViewFile(null)} />
     </div>
   );
 }

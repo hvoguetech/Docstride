@@ -1,10 +1,10 @@
 'use client';
 
-import { useState, useRef, createContext, useContext } from 'react';
+import { useState, useRef, useEffect, createContext, useContext } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { apiFetch } from '@/lib/use-api';
+import { apiFetch, getToken } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -20,6 +20,7 @@ import {
 import {
   ChevronRight, ChevronDown, Folder, FolderOpen, FileText, File, Image, FileCode,
   FolderPlus, FilePlus, Upload, MoreHorizontal, Edit, Trash2, Loader2, Rocket, X,
+  Eye, Download,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -56,6 +57,8 @@ interface TreeActions {
   deleteDoc: (id: string, name: string) => void;
   renameFile: (id: string, current: string) => void;
   deleteFile: (id: string, name: string) => void;
+  openFile: (file: FileItem) => void;
+  downloadFile: (file: FileItem) => void;
   startMove: (t: MoveTarget) => void;
   // Multi-select for "New release from specs".
   selectMode: boolean;
@@ -72,9 +75,11 @@ const useTreeActions = () => {
 // --- Helpers ---
 
 function getFileIcon(mimeType: string) {
-  if (mimeType.startsWith('image/')) return <Image className="h-4 w-4 text-purple-500" />;
-  if (mimeType === 'application/pdf') return <FileCode className="h-4 w-4 text-red-500" />;
-  if (mimeType.startsWith('text/')) return <FileText className="h-4 w-4 text-gray-500" />;
+  // `mimeType` may be a real MIME type or a bare extension (see fileKind).
+  const t = (mimeType || '').toLowerCase();
+  if (t.startsWith('image/') || /^(png|jpe?g|gif|svg|webp|bmp|ico|avif)$/.test(t)) return <Image className="h-4 w-4 text-purple-500" />;
+  if (t === 'application/pdf' || t === 'pdf') return <FileCode className="h-4 w-4 text-red-500" />;
+  if (t.startsWith('text/') || /^(txt|md|markdown|json|csv|log|ya?ml|xml|html|css|js|tsx?|py|sh|sql)$/.test(t)) return <FileText className="h-4 w-4 text-gray-500" />;
   return <File className="h-4 w-4 text-gray-400" />;
 }
 
@@ -258,7 +263,14 @@ function FileRow({ file, level }: { file: FileItem; level: number }) {
     >
       <span className="w-5 shrink-0" />
       {getFileIcon(file.mimeType)}
-      <span className="flex-1 text-sm truncate text-muted-foreground">{file.name}</span>
+      <button
+        type="button"
+        onClick={() => a.openFile(file)}
+        className="flex-1 text-sm truncate text-left text-foreground/80 hover:text-foreground hover:underline"
+        title={`Open ${file.name}`}
+      >
+        {file.name}
+      </button>
       <Badge variant="outline" className="text-[9px] px-1 py-0 shrink-0 text-muted-foreground border-muted-foreground/30" title="Uploaded attachment (not a spec)">File</Badge>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
@@ -267,6 +279,13 @@ function FileRow({ file, level }: { file: FileItem; level: number }) {
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
+          <DropdownMenuItem onClick={() => a.openFile(file)}>
+            <Eye className="h-4 w-4 mr-2" /> Open
+          </DropdownMenuItem>
+          <DropdownMenuItem onClick={() => a.downloadFile(file)}>
+            <Download className="h-4 w-4 mr-2" /> Download
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
           <DropdownMenuItem onClick={() => a.renameFile(file.id, file.name)}>
             <Edit className="h-4 w-4 mr-2" /> Rename
           </DropdownMenuItem>
@@ -285,6 +304,120 @@ function FileRow({ file, level }: { file: FileItem; level: number }) {
 
 // --- Main Tree View ---
 
+// Classify a file for preview. The API's `mimeType` is actually the filename EXTENSION
+// (folders._serialize_file uses name.rsplit('.')), so match both real MIME types and bare
+// extensions, and fall back to the filename's own extension.
+const IMG_EXT = ['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp', 'ico', 'avif'];
+const TXT_EXT = ['txt', 'md', 'markdown', 'json', 'csv', 'log', 'yml', 'yaml', 'xml', 'html', 'css', 'js', 'ts', 'tsx', 'py', 'sh', 'sql'];
+function fileKind(file: { name: string; mimeType: string }) {
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  const mt = (file.mimeType || '').toLowerCase();
+  return {
+    isPdf: mt === 'application/pdf' || mt === 'pdf' || ext === 'pdf',
+    isImage: mt.startsWith('image/') || IMG_EXT.includes(mt) || IMG_EXT.includes(ext),
+    isText: mt.startsWith('text/') || mt === 'application/json' || TXT_EXT.includes(mt) || TXT_EXT.includes(ext),
+  };
+}
+
+// --- File viewer (in-app preview for PDFs / images / text; download for the rest) ---
+// Fetches the bytes with the Authorization header (a browser <iframe>/<a> nav can't send
+// it), forcing ?inline=true so the API streams same-origin — no dependency on S3 CORS.
+
+export function FileViewerDialog({ file, owner, repo, onClose }: {
+  file: { id: string; name: string; mimeType: string } | null;
+  owner: string; repo: string; onClose: () => void;
+}) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [text, setText] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!file) return;
+    let objectUrl: string | null = null;
+    let cancelled = false;
+    setLoading(true); setError(null); setUrl(null); setText(null);
+    (async () => {
+      try {
+        const token = getToken();
+        const res = await fetch(
+          `${API_URL}/api/v1/repos/${owner}/${repo}/folders/files/${file.id}/download?inline=true`,
+          { headers: token ? { Authorization: `Bearer ${token}` } : undefined },
+        );
+        if (!res.ok) throw new Error(`Could not load file (${res.status})`);
+        const blob = await res.blob();
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(blob);
+        setUrl(objectUrl);
+        if (fileKind(file).isText) {
+          setText(await blob.text());
+        }
+      } catch (e: any) {
+        if (!cancelled) setError(e?.message || 'Could not load file');
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => { cancelled = true; if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [file, owner, repo]);
+
+  const kind = file ? fileKind(file) : { isPdf: false, isImage: false, isText: false };
+  const isPdf = kind.isPdf;
+  const isImage = kind.isImage;
+
+  return (
+    <Dialog open={!!file} onOpenChange={(o) => { if (!o) onClose(); }}>
+      <DialogContent className="max-w-5xl w-[92vw] h-[88vh] flex flex-col p-0 gap-0">
+        <DialogHeader className="flex-row items-center justify-between space-y-0 border-b px-4 py-3">
+          <div className="min-w-0">
+            <DialogTitle className="truncate text-base">{file?.name}</DialogTitle>
+            <DialogDescription className="text-xs">{file?.mimeType}</DialogDescription>
+          </div>
+          {url && (
+            <div className="flex items-center gap-2 pr-6">
+              <Button variant="outline" size="sm" asChild>
+                <a href={url} target="_blank" rel="noopener noreferrer">Open in new tab</a>
+              </Button>
+              <Button variant="outline" size="sm" asChild>
+                <a href={url} download={file?.name}><Download className="h-4 w-4 mr-1.5" />Download</a>
+              </Button>
+            </div>
+          )}
+        </DialogHeader>
+        <div className="min-h-0 flex-1 overflow-auto bg-muted/30">
+          {loading && (
+            <div className="flex h-full items-center justify-center">
+              <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+            </div>
+          )}
+          {error && !loading && (
+            <div className="flex h-full items-center justify-center px-6 text-center text-sm text-destructive">{error}</div>
+          )}
+          {!loading && !error && url && (
+            isPdf ? (
+              <iframe src={url} title={file?.name} className="h-full w-full border-0" />
+            ) : isImage ? (
+              <div className="flex h-full items-center justify-center p-4">
+                {/* object URL preview; next/image adds no value for a blob */}
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={url} alt={file?.name} className="max-h-full max-w-full object-contain" />
+              </div>
+            ) : text !== null ? (
+              <pre className="whitespace-pre-wrap break-words p-4 font-mono text-xs">{text}</pre>
+            ) : (
+              <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
+                <File className="h-10 w-10" />
+                <p>Preview isn&apos;t available for this file type.</p>
+                <Button size="sm" asChild><a href={url} download={file?.name}>Download {file?.name}</a></Button>
+              </div>
+            )
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function DocumentsTreeView({
   folders, documents, files, owner, repo, activeFolderId, activeDocId,
 }: DocumentsTreeViewProps) {
@@ -293,6 +426,7 @@ export function DocumentsTreeView({
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState<string | null>(null);
   const [moveTarget, setMoveTarget] = useState<MoveTarget | null>(null);
+  const [viewFile, setViewFile] = useState<FileItem | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const uploadFolderRef = useRef<string | null>(null);
   // Multi-select for "New release from specs".
@@ -329,6 +463,32 @@ export function DocumentsTreeView({
     queryClient.invalidateQueries({ queryKey: ['folders', owner, repo] });
     queryClient.invalidateQueries({ queryKey: ['docs', owner, repo] });
   };
+
+  // Direct download (no preview): fetch bytes with auth, then save via an object URL.
+  async function downloadFileNow(file: FileItem) {
+    setBusy(file.id);
+    try {
+      const token = getToken();
+      const res = await fetch(
+        `${API_URL}/api/v1/repos/${owner}/${repo}/folders/files/${file.id}/download?inline=true`,
+        { headers: token ? { Authorization: `Bearer ${token}` } : undefined },
+      );
+      if (!res.ok) throw new Error(`Download failed (${res.status})`);
+      const blob = await res.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = file.name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 10000);
+    } catch (e: any) {
+      toast.error(e?.message || 'Download failed');
+    } finally {
+      setBusy(null);
+    }
+  }
 
   async function run(id: string, fn: () => Promise<void>, okMsg?: string) {
     setBusy(id);
@@ -383,6 +543,8 @@ export function DocumentsTreeView({
       if (!window.confirm(`Delete file "${name}"? This cannot be undone.`)) return;
       run(id, async () => { await apiFetch(`${base}/folders/files/${id}`, { method: 'DELETE' }); }, 'File deleted');
     },
+    openFile: (file) => setViewFile(file),
+    downloadFile: (file) => downloadFileNow(file),
     startMove: (t) => setMoveTarget(t),
   };
 
@@ -441,6 +603,7 @@ export function DocumentsTreeView({
   return (
     <TreeActionsContext.Provider value={actions}>
       <input ref={fileInputRef} type="file" multiple className="hidden" onChange={handleUpload} />
+      <FileViewerDialog file={viewFile} owner={owner} repo={repo} onClose={() => setViewFile(null)} />
 
       <div className="space-y-2">
         <div className="flex items-center justify-between px-1">

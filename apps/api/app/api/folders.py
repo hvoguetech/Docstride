@@ -365,10 +365,17 @@ async def download_file(
     owner: str,
     repo: str,
     file_id: str,
+    inline: bool = False,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Stream the stored bytes of a file's current version."""
+    """Stream the stored bytes of a file's current version.
+
+    ``inline=true`` forces the bytes to be streamed *through the API* (skipping the
+    presigned-URL redirect) so the in-app file viewer can fetch them same-origin with its
+    Authorization header — a browser ``<iframe>``/``fetch`` can't attach that header to a
+    cross-origin presigned URL, and this avoids depending on the bucket's CORS config.
+    """
     repository = get_repository_or_404(owner, repo, db, current_user)
 
     asset = db.query(FileAsset).filter(
@@ -405,14 +412,18 @@ async def download_file(
             path=version.storage_key,
             media_type=version.mime_type,
             filename=asset.name,
+            content_disposition_type="inline" if inline else "attachment",
         )
 
     # S3-backed (current): redirect to a presigned URL when the driver supports it,
-    # otherwise stream the bytes through the API.
-    try:
-        presigned = blob_store.presign_get(version.storage_key, download_name=asset.name)
-    except Exception:
-        presigned = None
+    # otherwise stream the bytes through the API. The in-app viewer passes inline=true to
+    # force same-origin streaming (see the docstring).
+    presigned = None
+    if not inline:
+        try:
+            presigned = blob_store.presign_get(version.storage_key, download_name=asset.name)
+        except Exception:
+            presigned = None
     if presigned:
         return RedirectResponse(presigned)
 
