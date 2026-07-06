@@ -28,6 +28,8 @@ class ReleaseCreate(ReleaseBase):
     # "New release from specs": several docs → ONE issue for the whole selection, all docs
     # linked as references. Takes precedence over spec_document_id when both are sent.
     spec_document_ids: Optional[List[uuid.UUID]] = None
+    # Optional Release Owner at creation. Setting/changing an owner is human-only.
+    owner_id: Optional[uuid.UUID] = None
 
 
 class ReleaseAttachDocuments(BaseModel):
@@ -46,12 +48,56 @@ class ReleaseUpdate(BaseModel):
     description: Optional[str] = None
     state: Optional[ReleaseState] = None
     target_date: Optional[datetime] = None
+    # Reassign the Release Owner. Human-only (enforced in the endpoint).
+    owner_id: Optional[uuid.UUID] = None
 
 
 class ReleaseShip(BaseModel):
     """Schema for shipping a release."""
     # Override the readiness gate and ship even if the release still has open issues.
     force: bool = False
+
+
+class ReleaseScopeAction(BaseModel):
+    """Lock or open a release's scope. ``note`` is an optional reason recorded on the event."""
+    note: Optional[str] = Field(None, max_length=500)
+
+
+class ReleaseEventResponse(BaseModel):
+    """One recorded release lifecycle event (locked | opened | started)."""
+    id: uuid.UUID
+    event_type: str
+    actor_id: Optional[uuid.UUID] = None
+    note: Optional[str] = None
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class ReleaseScopeIssue(BaseModel):
+    """An issue in a release's scope, with when it entered."""
+    number: int
+    title: str
+    state: str
+    release_added_at: Optional[datetime] = None
+
+    class Config:
+        from_attributes = True
+
+
+class ReleaseScopeReport(BaseModel):
+    """Scope report for a release: what was in scope at start vs added after, plus the
+    lock/open history — the shape reports consume."""
+    release_id: uuid.UUID
+    started_at: Optional[datetime] = None
+    scope_locked: bool = False
+    scope_locked_at: Optional[datetime] = None
+    baseline: List[ReleaseScopeIssue] = []          # in scope at/before start (or seeded)
+    added_after_start: List[ReleaseScopeIssue] = []  # attached after the release started
+    baseline_count: int = 0
+    added_after_start_count: int = 0
+    events: List[ReleaseEventResponse] = []
 
 
 class ReleaseMilestoneResponse(BaseModel):
@@ -72,6 +118,10 @@ class ReleaseResponse(ReleaseBase):
     workspace_id: Optional[uuid.UUID] = None
     state: ReleaseState
     released_at: Optional[datetime] = None
+    owner_id: Optional[uuid.UUID] = None
+    started_at: Optional[datetime] = None
+    scope_locked: bool = False
+    scope_locked_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
 

@@ -10,7 +10,7 @@ from .mention import Mention, MENTION_SOURCE_TYPES
 from .attachment import Attachment, ATTACHMENT_SOURCE_TYPES
 from .note import Note, NOTE_SOURCES
 from .group import Group
-from .release import Release
+from .release import Release, ReleaseEvent
 from .project import Project, ProjectColumn, ProjectCard
 from .document import Folder, Document, DocumentRevision, DocumentLockLog, DocumentReview, DocumentComment, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, SpecSection, DocumentChunk, DocumentVerification
 from .file import FileAsset, FileVersion
@@ -98,6 +98,7 @@ __all__ = [
     "Comment",
     "Group",
     "Release",
+    "ReleaseEvent",
     "Project",
     "ProjectColumn",
     "ProjectCard",

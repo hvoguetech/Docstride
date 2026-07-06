@@ -159,6 +159,13 @@ class Issue(Base):
         nullable=True,
         index=True
     )
+    # When this issue entered its current release's scope (set on attach). Compared to
+    # Release.started_at for scope-creep reporting: an issue whose release_added_at is
+    # AFTER the release started was added-after-start. NULL = seeded / pre-tracking.
+    release_added_at = Column(
+        DateTime(timezone=True),
+        nullable=True
+    )
     closed_at = Column(
         DateTime(timezone=True),
         nullable=True
