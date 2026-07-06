@@ -368,6 +368,26 @@ def set_parent(issue_number: int, parent_issue_number: int = 0, owner: str = "",
 
 
 @mcp.tool()
+def link_issues(issue_number: int, target_issue_number: int, type: str = "related",
+                owner: str = "", repo: str = "") -> Any:
+    """Link two issues. type: 'related' (undirected see-also / related-work — use for
+    duplicates, follow-ups, cross-references), 'blocks' (THIS issue blocks the target), or
+    'parent' (the TARGET becomes this issue's parent). Organizing action; self-links and
+    cycles are rejected. Use get_issue_links to read an issue's existing links first."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/links",
+                    json={"target_issue_number": target_issue_number, "type": type})
+
+
+@mcp.tool()
+def get_issue_links(issue_number: int, owner: str = "", repo: str = "") -> Any:
+    """Read everything linked to an issue: what it blocks / is blocked by, its parent /
+    children, and related (see-also) issues. Call before linking to avoid duplicate links."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/links")
+
+
+@mcp.tool()
 def create_spec_section(doc_id: str, title: str, content: str = "", position: int = 0,
                         assigned_agent: str = "", owner: str = "", repo: str = "") -> Any:
     """Draft a section on a spec document. Use while authoring/decomposing a spec into

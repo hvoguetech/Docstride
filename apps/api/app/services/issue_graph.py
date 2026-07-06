@@ -12,7 +12,7 @@ request handler owns commit/rollback.
 import uuid
 from typing import List, Optional
 
-from sqlalchemy import case
+from sqlalchemy import case, or_, and_
 from sqlalchemy.orm import Session, aliased
 
 from ..models.issue import Issue, IssueState, IssuePriority
@@ -132,6 +132,121 @@ def get_dependencies(db: Session, issue_id) -> List[dict]:
         }
         for dep, b in rows
     ]
+
+
+def _issue_row(dep: IssueDependency, other: Issue) -> dict:
+    """Serialize the 'other' endpoint of a link edge for the unified links read."""
+    return {
+        "number": other.number,
+        "title": other.title,
+        "status": other.state.value if hasattr(other.state, "value") else str(other.state),
+        "type": dep.type,
+    }
+
+
+def get_blocking(db: Session, issue_id) -> List[dict]:
+    """Issues that ``issue_id`` blocks (it is their blocker) — the reverse of
+    get_dependencies. Used for the 'blocks' side of the unified links view."""
+    blocked = aliased(Issue)
+    rows = (
+        db.query(IssueDependency, blocked)
+        .join(blocked, blocked.id == IssueDependency.issue_id)
+        .filter(IssueDependency.depends_on_issue_id == issue_id,
+                IssueDependency.type == "blocks")
+        .all()
+    )
+    return [_issue_row(dep, b) for dep, b in rows]
+
+
+def get_blocked_by(db: Session, issue_id) -> List[dict]:
+    """Blockers of ``issue_id`` (issues it depends on), in the unified link shape — the
+    consistent-shape counterpart of get_dependencies for the links view."""
+    blocker = aliased(Issue)
+    rows = (
+        db.query(IssueDependency, blocker)
+        .join(blocker, blocker.id == IssueDependency.depends_on_issue_id)
+        .filter(IssueDependency.issue_id == issue_id, IssueDependency.type == "blocks")
+        .all()
+    )
+    return [_issue_row(dep, b) for dep, b in rows]
+
+
+def add_related(db: Session, issue_id, other_id, created_by=None) -> IssueDependency:
+    """Create an UNDIRECTED 'related' link between two issues (see-also / related work).
+
+    Order-agnostic + idempotent: an edge in either direction satisfies the link, so we
+    never store both (a,b) and (b,a). Unlike 'blocks'/'parent' it implies no ordering or
+    gating, so there's no cycle check."""
+    if issue_id == other_id:
+        raise ValueError("an issue cannot be related to itself")
+    existing = (
+        db.query(IssueDependency)
+        .filter(
+            IssueDependency.type == "related",
+            or_(
+                and_(IssueDependency.issue_id == issue_id,
+                     IssueDependency.depends_on_issue_id == other_id),
+                and_(IssueDependency.issue_id == other_id,
+                     IssueDependency.depends_on_issue_id == issue_id),
+            ),
+        )
+        .first()
+    )
+    if existing is not None:
+        return existing
+    dep = IssueDependency(issue_id=issue_id, depends_on_issue_id=other_id,
+                          type="related", created_by=created_by)
+    db.add(dep)
+    db.flush()
+    return dep
+
+
+def get_related(db: Session, issue_id) -> List[dict]:
+    """Issues related to ``issue_id`` — 'related' is undirected, so match either endpoint
+    and always return the OTHER issue."""
+    other = aliased(Issue)
+    fwd = (
+        db.query(IssueDependency, other)
+        .join(other, other.id == IssueDependency.depends_on_issue_id)
+        .filter(IssueDependency.type == "related", IssueDependency.issue_id == issue_id)
+        .all()
+    )
+    rev = (
+        db.query(IssueDependency, other)
+        .join(other, other.id == IssueDependency.issue_id)
+        .filter(IssueDependency.type == "related", IssueDependency.depends_on_issue_id == issue_id)
+        .all()
+    )
+    return [_issue_row(dep, o) for dep, o in (fwd + rev)]
+
+
+def remove_link(db: Session, issue_id, other_id, type: str) -> int:
+    """Delete a link between two issues. 'related' is undirected (match either order);
+    directed types match issue_id -> other_id. Returns the number of edges removed."""
+    if type == "related":
+        rows = (
+            db.query(IssueDependency)
+            .filter(
+                IssueDependency.type == "related",
+                or_(
+                    and_(IssueDependency.issue_id == issue_id,
+                         IssueDependency.depends_on_issue_id == other_id),
+                    and_(IssueDependency.issue_id == other_id,
+                         IssueDependency.depends_on_issue_id == issue_id),
+                ),
+            )
+            .all()
+        )
+    else:
+        rows = (
+            db.query(IssueDependency)
+            .filter_by(issue_id=issue_id, depends_on_issue_id=other_id, type=type)
+            .all()
+        )
+    for r in rows:
+        db.delete(r)
+    db.flush()
+    return len(rows)
 
 
 def get_children(db: Session, parent_issue_id) -> List[Issue]:

@@ -575,6 +575,111 @@ async def set_issue_parent(
     }
 
 
+class IssueLinkRequest(BaseModel):
+    """Link this issue to another. ``type``:
+      - ``related`` — undirected see-also / related-work link (no ordering, no gating),
+      - ``blocks``  — THIS issue blocks the target (target can't proceed until this closes),
+      - ``parent``  — the TARGET becomes this issue's parent (this issue is a child)."""
+    target_issue_number: int
+    type: str = "related"
+
+
+def _issue_or_404(repository, number: int, db: Session) -> Issue:
+    issue = db.query(Issue).filter(
+        Issue.repository_id == repository.id, Issue.number == number,
+    ).first()
+    if not issue:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Issue not found")
+    return issue
+
+
+@router.get("/{number}/links")
+async def get_issue_links(
+    owner: str,
+    repo: str,
+    number: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Unified linked-issues view — everything connected to this issue in one shape a
+    'Linked issues' panel (or a report) can render: blocks / blocked-by (dependencies),
+    parent / children (hierarchy), and related (see-also)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    issue = _issue_or_404(repository, number, db)
+    parent = issue_graph.get_parent(db, issue.id)
+    children = issue_graph.get_children(db, issue.id)
+    return {
+        "issue_number": issue.number,
+        "blocked_by": issue_graph.get_blocked_by(db, issue.id),    # issues this one depends on
+        "blocks": issue_graph.get_blocking(db, issue.id),          # issues this one blocks
+        "parent": ({"number": parent.number, "title": parent.title,
+                    "status": parent.state.value if hasattr(parent.state, "value") else str(parent.state)}
+                   if parent else None),
+        "children": [{"number": c.number, "title": c.title,
+                      "status": c.state.value if hasattr(c.state, "value") else str(c.state)}
+                     for c in children],
+        "related": issue_graph.get_related(db, issue.id),
+    }
+
+
+@router.post("/{number}/links", status_code=status.HTTP_201_CREATED)
+async def add_issue_link(
+    owner: str,
+    repo: str,
+    number: int,
+    data: IssueLinkRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Link this issue to another (related | blocks | parent). Organizing action — agents
+    may link. Rejects self-links and cycles (400)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    issue = _issue_or_404(repository, number, db)
+    target = _issue_or_404(repository, data.target_issue_number, db)
+
+    try:
+        if data.type == "related":
+            issue_graph.add_related(db, issue.id, target.id, created_by=current_user.id)
+        elif data.type == "blocks":
+            # THIS blocks TARGET  ⇒  target depends_on this
+            issue_graph.add_dependency(db, target.id, issue.id, type="blocks", created_by=current_user.id)
+        elif data.type == "parent":
+            issue_graph.set_parent(db, issue.id, target.id, created_by=current_user.id)
+        else:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                detail="type must be one of: related, blocks, parent")
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    db.commit()
+    return {"status": "linked", "issue_number": issue.number,
+            "target_issue_number": target.number, "type": data.type}
+
+
+@router.delete("/{number}/links/{target_number}")
+async def remove_issue_link(
+    owner: str,
+    repo: str,
+    number: int,
+    target_number: int,
+    type: str = Query("related", pattern="^(related|blocks|parent)$"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Remove a link between this issue and another (type must match how it was created)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    issue = _issue_or_404(repository, number, db)
+    target = _issue_or_404(repository, target_number, db)
+
+    if type == "blocks":
+        removed = issue_graph.remove_link(db, target.id, issue.id, "blocks")
+    elif type == "parent":
+        removed = issue_graph.remove_link(db, issue.id, target.id, "parent")
+    else:
+        removed = issue_graph.remove_link(db, issue.id, target.id, "related")
+    db.commit()
+    return {"status": "unlinked" if removed else "noop", "removed": removed}
+
+
 # ── Issue detail endpoints ──
 
 @router.get("/{number}", response_model=IssueResponse)
