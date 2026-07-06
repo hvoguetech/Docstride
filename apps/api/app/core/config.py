@@ -180,6 +180,11 @@ class Settings(BaseSettings):
     CODING_AGENT_MAX_STEPS: int = 40               # tool-call iterations before forcing a final answer
     CODING_AGENT_MAX_TOKENS: int = 8192            # per-turn output cap
     CODING_AGENT_BASH_TIMEOUT: int = 120           # seconds a single run_bash command may run
+    # Safety valve for the trigger API (POST /runs/agent). When False (default) the endpoint
+    # refuses to enable write_file/edit_file/run_bash — the API-launched agent is read-only.
+    # Only flip to True where the worker is ISOLATED (own container, workspace-only mount, no
+    # platform secrets), because those tools execute wherever the celery worker runs.
+    CODING_AGENT_ALLOW_EXEC: bool = False
 
     # KnowledgeHub via Onyx Cloud (RAG search/answer). No-ops without an API key.
     # Per-customer isolation = a document set per customer; queries are filtered to it

@@ -8,6 +8,7 @@ run envelope itself.
 
 import asyncio
 import json
+import os
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
@@ -15,6 +16,7 @@ from sqlalchemy import func, or_, and_
 from sqlalchemy.orm import Session
 from starlette.responses import StreamingResponse
 
+from ..core.config import settings
 from ..core.database import get_db
 from ..core.security import verify_token
 from ..middleware.auth import get_current_user_optional, get_current_user_or_api_key
@@ -160,6 +162,78 @@ async def open_run(
     db.commit()
     db.refresh(run)
     return _run_summary(db, run)
+
+
+class AgentRunRequest(BaseModel):
+    """Launch an in-process coding agent and stream it to a new run."""
+    prompt: str
+    workdir: str                              # server-side workspace dir the agent operates in
+    model: Optional[str] = None
+    allow_write: bool = False                 # gated by settings.CODING_AGENT_ALLOW_EXEC
+    allow_bash: bool = False                  # gated by settings.CODING_AGENT_ALLOW_EXEC
+    session_id: Optional[str] = None
+    # optional task binding, same as /open
+    owner: Optional[str] = None
+    repo: Optional[str] = None
+    issue_number: Optional[int] = None
+
+
+@router.post("/agent")
+async def launch_agent_run(
+    data: AgentRunRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Launch a coding agent against ``workdir`` and stream it to a fresh run.
+
+    Opens a run, enqueues the background agent task, and returns the run summary
+    immediately so the caller can subscribe to ``GET /runs/{id}/stream`` and watch the
+    agent's tool calls + prose arrive live.
+
+    Safety: ``allow_write`` / ``allow_bash`` are refused unless the server sets
+    ``CODING_AGENT_ALLOW_EXEC`` — those tools execute wherever the worker runs, so an
+    API-launched agent is read-only until an operator opts an isolated worker in.
+    """
+    from ..agent import is_enabled as agent_enabled
+    from ..tasks.agent_tasks import run_coding_agent
+
+    if not agent_enabled():
+        raise HTTPException(
+            status_code=400,
+            detail="coding agent disabled: set ANTHROPIC_API_KEY and CODING_AGENT_ENABLED",
+        )
+    if (data.allow_write or data.allow_bash) and not settings.CODING_AGENT_ALLOW_EXEC:
+        raise HTTPException(
+            status_code=403,
+            detail="write/bash tools are disabled for API-launched agents "
+                   "(set CODING_AGENT_ALLOW_EXEC on an isolated worker to enable)",
+        )
+    if not os.path.isdir(data.workdir):
+        raise HTTPException(status_code=400, detail=f"workdir is not a directory: {data.workdir}")
+
+    run = run_lifecycle.open_run(
+        db,
+        session_id=data.session_id,
+        agent_user_id=current_user.id,
+        agent_name="coding-agent",
+        model=data.model or settings.CODING_AGENT_MODEL,
+        cwd=data.workdir,
+    )
+    if data.owner and data.repo:
+        run_lifecycle.autobind(db, run, owner=data.owner, repo=data.repo,
+                               issue_number=data.issue_number)
+    db.commit()
+    db.refresh(run)
+
+    # Enqueue off the request path. Eager mode (tests) runs it inline.
+    run_coding_agent.delay(
+        str(run.id), data.prompt, data.workdir,
+        model=data.model, allow_write=data.allow_write, allow_bash=data.allow_bash,
+    )
+
+    summary = _run_summary(db, run)
+    summary["stream_url"] = f"/api/v1/runs/{run.id}/stream"
+    return summary
 
 
 @router.post("/{run_id}/close")
