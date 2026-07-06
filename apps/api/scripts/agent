@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Launch the in-process coding agent (app.agent) like `claude` — a single command
+# that operates on your CURRENT directory. Uses the project's .venv if present.
+#
+#   scripts/agent                     # REPL in the current dir
+#   scripts/agent /path/to/repo       # REPL in another workspace
+#   scripts/agent -p "fix the bug"    # one-shot in the current dir
+#   scripts/agent --read-only .       # inspection only
+#
+# We set PYTHONPATH (instead of cd'ing) so `.` stays YOUR directory, not apps/api.
+set -euo pipefail
+
+API_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"   # apps/api
+PY="$API_DIR/.venv/bin/python"
+[ -x "$PY" ] || PY="$(command -v python3)"
+
+exec env PYTHONPATH="$API_DIR${PYTHONPATH:+:$PYTHONPATH}" "$PY" -m app.agent "$@"
