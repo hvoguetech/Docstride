@@ -6,6 +6,7 @@ from .repository import Repository, RepositoryMember
 from .issue import Issue, Label, Milestone, Comment
 from .issue_dependency import IssueDependency
 from .issue_event import IssueEvent
+from .issue_embedding import IssueEmbedding
 from .mention import Mention, MENTION_SOURCE_TYPES
 from .attachment import Attachment, ATTACHMENT_SOURCE_TYPES
 from .note import Note, NOTE_SOURCES
@@ -93,6 +94,7 @@ __all__ = [
     "Issue",
     "IssueDependency",
     "IssueEvent",
+    "IssueEmbedding",
     "Label",
     "Milestone",
     "Comment",

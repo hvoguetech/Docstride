@@ -388,6 +388,21 @@ def get_issue_links(issue_number: int, owner: str = "", repo: str = "") -> Any:
 
 
 @mcp.tool()
+def find_similar_issues(issue_number: int = 0, title: str = "", body: str = "",
+                        top_k: int = 5, owner: str = "", repo: str = "") -> Any:
+    """Find possible-duplicate / related issues by semantic similarity (suggest-only —
+    creates no links). Pass an existing issue_number, OR a title (+ optional body) to check
+    a DRAFT before filing it. Use at the START of creating an issue to avoid duplicates,
+    then link_issues(type='related') if it's a match. Empty when embeddings are unavailable."""
+    o, r = _repo(owner, repo)
+    if issue_number:
+        return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/similar",
+                        params={"top_k": top_k})
+    return _request("POST", f"/repos/{o}/{r}/issues/similar",
+                    json={"title": title, "body": body, "top_k": top_k})
+
+
+@mcp.tool()
 def create_spec_section(doc_id: str, title: str, content: str = "", position: int = 0,
                         assigned_agent: str = "", owner: str = "", repo: str = "") -> Any:
     """Draft a section on a spec document. Use while authoring/decomposing a spec into

@@ -11,6 +11,7 @@ from ..core.access import ensure_repo_access
 from ..services import cost_service
 from ..services import activity_log
 from ..services import issue_graph
+from ..services import issue_similarity
 from ..services import mentions
 from ..services import attachments
 from ..middleware.auth import get_current_user, get_current_user_or_api_key
@@ -678,6 +679,64 @@ async def remove_issue_link(
         removed = issue_graph.remove_link(db, issue.id, target.id, "related")
     db.commit()
     return {"status": "unlinked" if removed else "noop", "removed": removed}
+
+
+class SimilarQuery(BaseModel):
+    """Find issues similar to a DRAFT (before it's filed) — the inline create-time dedup path."""
+    title: str
+    body: Optional[str] = None
+    top_k: int = 5
+    min_score: float = 0.75
+
+
+@router.get("/{number}/similar")
+async def get_similar_issues(
+    owner: str,
+    repo: str,
+    number: int,
+    top_k: int = Query(5, ge=1, le=25),
+    min_score: float = Query(0.75, ge=0.0, le=1.0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Possible duplicates / related issues for an existing issue, by embedding similarity.
+    Suggest-only — creates no links. Empty (clean no-op) when embeddings are unavailable."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    issue = _issue_or_404(repository, number, db)
+    results = issue_similarity.similar_to_issue(db, issue, top_k=top_k, min_score=min_score)
+    db.commit()  # embed_issue may have persisted this issue's embedding
+    return {"issue_number": issue.number, "similar": results}
+
+
+@router.post("/similar")
+async def find_similar_issues_by_text(
+    owner: str,
+    repo: str,
+    data: SimilarQuery,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Inline create-time dedup: given a draft {title, body}, return existing issues that
+    look like duplicates/related — so the author sees them BEFORE filing. Stores nothing."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    results = issue_similarity.similar_to_text(
+        db, repository.id, data.title, data.body, top_k=data.top_k, min_score=data.min_score)
+    return {"similar": results}
+
+
+@router.post("/reembed")
+async def reembed_issues(
+    owner: str,
+    repo: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Backfill embeddings for all issues in the repo (idempotent; skips unchanged). Needed
+    once so /similar has neighbors to match against; no-op without an embed key."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    result = issue_similarity.backfill(db, repository.id)
+    db.commit()
+    return result
 
 
 # ── Issue detail endpoints ──
