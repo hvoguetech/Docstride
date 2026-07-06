@@ -525,6 +525,56 @@ async def check_transition(
     return result
 
 
+class SetParentRequest(BaseModel):
+    # null / 0 detaches the issue to top-level; otherwise the epic/parent issue number.
+    parent_issue_number: Optional[int] = None
+
+
+@router.post("/{number}/parent")
+async def set_issue_parent(
+    owner: str,
+    repo: str,
+    number: int,
+    data: SetParentRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Set (or clear) an issue's parent — reparent an existing issue under an epic/parent.
+    ``parent_issue_number`` null/0 detaches to top-level. Single-parent: any existing parent
+    edge is replaced. Rejects self-parent and cycles (400). Reparenting is a manage-work
+    action (consistent with create_task setting a parent at creation)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    child = db.query(Issue).filter(
+        Issue.repository_id == repository.id,
+        Issue.number == number,
+    ).first()
+    if not child:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Issue not found")
+
+    parent_id = None
+    if data.parent_issue_number:
+        parent = db.query(Issue).filter(
+            Issue.repository_id == repository.id,
+            Issue.number == data.parent_issue_number,
+        ).first()
+        if not parent:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Parent issue not found")
+        parent_id = parent.id
+
+    try:
+        issue_graph.set_parent(db, child.id, parent_id, created_by=current_user.id)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    db.commit()
+
+    parent = issue_graph.get_parent(db, child.id)
+    return {
+        "issue_number": child.number,
+        "parent": IssueRef.from_orm(parent).model_dump(mode="json") if parent else None,
+    }
+
+
 # ── Issue detail endpoints ──
 
 @router.get("/{number}", response_model=IssueResponse)

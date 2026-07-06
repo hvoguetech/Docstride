@@ -357,6 +357,17 @@ def update_section_status(section_id: str, status: str, linked_pr_url: str = "",
 
 
 @mcp.tool()
+def set_parent(issue_number: int, parent_issue_number: int = 0, owner: str = "", repo: str = "") -> Any:
+    """Set (or clear) an issue's parent — reparent an existing issue under an epic/parent
+    (e.g. move a task under an epic after it was created). parent_issue_number=0 detaches it
+    to top-level. Single-parent: any existing parent is replaced. Cycles/self-parent are
+    rejected. Unlike create_task's parent_task_id (create-time only), this works on existing issues."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/parent",
+                    json={"parent_issue_number": parent_issue_number or None})
+
+
+@mcp.tool()
 def create_spec_section(doc_id: str, title: str, content: str = "", position: int = 0,
                         assigned_agent: str = "", owner: str = "", repo: str = "") -> Any:
     """Draft a section on a spec document. Use while authoring/decomposing a spec into

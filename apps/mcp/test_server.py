@@ -144,6 +144,20 @@ def test_update_section_status_uses_patch(api):
     assert _body(req) == {"status": "implemented", "linked_pr_url": "https://example.com/pr/1"}
 
 
+def test_set_parent_path_and_body(api):
+    server.set_parent(issue_number=5, parent_issue_number=10, owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/repos/alice/repo/issues/5/parent"
+    assert _body(req) == {"parent_issue_number": 10}
+
+
+def test_set_parent_detach_omits_zero(api):
+    server.set_parent(issue_number=5, parent_issue_number=0, owner="alice", repo="repo")
+    # 0 -> None -> dropped, so the server applies its default (detach to top-level).
+    assert "parent_issue_number" not in _body(api.requests[0])
+
+
 def test_create_spec_section_path_and_body(api):
     server.create_spec_section(
         doc_id="doc-1", title="Data model", content="add cols", position=2,

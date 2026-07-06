@@ -167,6 +167,52 @@ def get_parent(db: Session, issue_id) -> Optional[Issue]:
     )
 
 
+def _creates_parent_cycle(db: Session, child_id, parent_id) -> bool:
+    """Would making ``parent_id`` the parent of ``child_id`` close a cycle in the 'parent'
+    subgraph? True iff ``child_id`` is already an ancestor of ``parent_id`` (walking up
+    parent edges from ``parent_id`` reaches ``child_id``)."""
+    seen = set()
+    cur = parent_id
+    while cur is not None and cur not in seen:
+        if cur == child_id:
+            return True
+        seen.add(cur)
+        row = (
+            db.query(IssueDependency.depends_on_issue_id)
+            .filter(IssueDependency.issue_id == cur, IssueDependency.type == "parent")
+            .order_by(IssueDependency.depends_on_issue_id)
+            .first()
+        )
+        cur = row[0] if row else None
+    return False
+
+
+def set_parent(db: Session, child_id, parent_id, created_by=None) -> None:
+    """Set (or clear) an issue's parent — single-parent replace. Removes any existing
+    'parent' edges for ``child_id`` first, then adds ``(child_id -> parent_id, 'parent')``.
+    ``parent_id=None`` detaches the child to top-level. Raises ``ValueError`` on a self-parent
+    or a parent-subgraph cycle. Flushes; the caller commits."""
+    if parent_id is not None:
+        if child_id == parent_id:
+            raise ValueError("an issue cannot be its own parent")
+        if _creates_parent_cycle(db, child_id, parent_id):
+            raise ValueError("that parent would create a cycle in the hierarchy")
+
+    db.query(IssueDependency).filter(
+        IssueDependency.issue_id == child_id,
+        IssueDependency.type == "parent",
+    ).delete(synchronize_session=False)
+
+    if parent_id is not None:
+        db.add(IssueDependency(
+            issue_id=child_id,
+            depends_on_issue_id=parent_id,
+            type="parent",
+            created_by=created_by,
+        ))
+    db.flush()
+
+
 def get_ready_issues(db: Session, repository_id, release_id=None) -> List[Issue]:
     """Open issues in the repo with no still-open ``blocks`` dependency, ordered by
     priority (critical -> low) then created_at. This is the agent work queue and
