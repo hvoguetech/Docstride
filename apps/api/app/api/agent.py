@@ -229,6 +229,52 @@ async def get_agent_context(
         "palette": sorted(tech_stack.palette(_stack)),
     }
 
+    # Cross-session context (atlas #196): surface the signal that would otherwise be lost
+    # between sessions — the recurring directions people give agents here, and recent shared
+    # findings. Both are best-effort (a failure never fails the context call) and are SEPARATE
+    # informational blocks, deliberately NOT merged into context_window/assemble_context — so
+    # the "notes never feed retrieval" rule holds (personal notes stay out entirely).
+    prior_directions: list = []
+    try:
+        from ..services import direction_reuse
+        _dres = direction_reuse.recurring_directions(
+            db, repository.id, subtypes=("steer", "interrupt"), min_occurrences=1, limit=10,
+        )
+        for d in (_dres.get("directions") or [])[:10]:
+            text = d.get("text") or ""
+            prior_directions.append({
+                "text": text[:280],
+                "distinct_runs": d.get("distinct_runs"),
+                "occurrences": d.get("occurrences"),
+                "last_seen": d.get("last_seen"),
+            })
+    except Exception as e:  # pragma: no cover - best-effort, never fails the context call
+        logger.debug("get_agent_context prior_directions skipped: %s", e)
+
+    recent_findings: list = []
+    try:
+        from ..models.note import Note
+        _notes = (
+            db.query(Note)
+            .filter(Note.repository_id == repository.id, Note.is_shared.is_(True))
+            .order_by(Note.created_at.desc())
+            .limit(10)
+            .all()
+        )
+        for n in _notes:
+            body = n.body or ""
+            recent_findings.append({
+                "id": str(n.id),
+                "title": n.title,
+                "snippet": (body[:280] + "…") if len(body) > 280 else body,
+                "tags": n.tags or [],
+                "author_username": n.author.username if n.author else None,
+                "issue_number": n.issue_number,
+                "created_at": n.created_at.isoformat() if n.created_at else None,
+            })
+    except Exception as e:  # pragma: no cover - best-effort, never fails the context call
+        logger.debug("get_agent_context recent_findings skipped: %s", e)
+
     return {
         "task": {
             "id": str(issue.id),
@@ -257,8 +303,13 @@ async def get_agent_context(
         "related_issues": related,
         "constraints": constraints,
         "context_window": context_window,
+        # Cross-session memory (atlas #196): recurring directions + recent shared findings.
+        # Informational reminders, NOT part of the ranked context_window.
+        "prior_directions": prior_directions,
+        "recent_findings": recent_findings,
         "tech_stack": tech_stack_ctx,
         "agent_instructions": {
+            "session_context": "Before starting, skim prior_directions (recurring corrections humans keep giving agents in THIS repo — e.g. 'run tests before handoff', 'use uv not pip') and recent_findings (recent shared notes) so you don't repeat past mistakes or lose known issues. Call get_prior_directions for a deeper/older view.",
             "tech_stack": "Build WITHIN the workspace tech_stack above — use its providers/services (palette) and application stacks (frameworks by category). Don't introduce a provider, service, or framework that isn't listed; if the task genuinely needs one, flag it as a gap rather than silently adding it.",
             "planning": "Read the spec sections and their acceptance criteria above. Use `bd create --parent <bead_id> -p <priority>` to decompose into subtasks. Use `bd dep add <child> <parent>` for ordering. Run `bd ready` to find unblocked work.",
             "working": "Run `bd update <id> --claim` to claim a task. Write code, write tests that verify each acceptance criterion. Use `bd close <id> --reason='description'` when done.",
