@@ -11,6 +11,7 @@ import json
 import logging
 import re
 import secrets as _secrets
+import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status, Query
 from sqlalchemy import or_
@@ -29,6 +30,7 @@ from ..core.access import ensure_repo_access
 from ..rbac.enforcer import get_user_workspace_slugs
 from ..schemas.support import (
     SupportTicketResponse,
+    SupportTicketCreate,
     SupportCustomerCreate,
     SupportCustomerResponse,
     MeSupportCustomerResponse,
@@ -816,6 +818,66 @@ async def ingest_ticket_to_kb(slug: str, ticket_id: str, db: Session = Depends(g
     except Exception:
         logger.warning("could not enqueue onyx ingest for ticket %s", ticket.id, exc_info=True)
     return KbIngestResponse(enabled=True, ingested=True, doc_id=f"ticket-{ticket.id}")
+
+
+@support_router.post("/tickets", response_model=SupportTicketResponse,
+                     status_code=status.HTTP_201_CREATED)
+async def create_ticket(slug: str, data: SupportTicketCreate, db: Session = Depends(get_db),
+                        current_user: User = Depends(get_current_user)):
+    """Manually log a support ticket (channel='manual') — the non-connector intake path.
+
+    Staff may log a ticket for any customer in the workspace (e.g. a phone/walk-in report);
+    a client may submit for an account they belong to (the customer is inferred when they
+    belong to exactly one). The (channel, source_message_id) idempotency guard is satisfied
+    with a fresh ``manual:<uuid>`` id, so manual creates never collide."""
+    ws = support_access.get_workspace_or_404(db, slug)
+    support_access.require_access(db, current_user, ws)
+    is_staff = support_access.is_workspace_staff(db, current_user, ws)
+
+    # Resolve which customer the ticket is attributed to. A single-account client needn't
+    # specify it; staff (and multi-account clients) must.
+    customer_id = data.customer_id
+    if customer_id is None and not is_staff:
+        client_ids = support_access.client_customer_ids(db, current_user, ws)
+        if len(client_ids) == 1:
+            customer_id = client_ids[0]
+    if customer_id is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="customer_id is required.")
+    # Customer must live in this workspace, and the caller must be allowed to file for it
+    # (staff, or a client of exactly this account — else 403/404).
+    _customer_in_ws_or_404(db, ws, customer_id)
+    support_access.require_customer_access(db, current_user, ws, customer_id)
+
+    # Validate any custom-field values against the customer's catalog (same path as the
+    # staff custom-fields editor).
+    cleaned = None
+    if data.custom_fields:
+        try:
+            cleaned = validate_custom_fields(db, customer_id, data.custom_fields)
+        except CustomFieldError as e:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
+
+    ticket = SupportTicket(
+        customer_id=customer_id,
+        channel="manual",
+        source_message_id=f"manual:{uuid.uuid4()}",
+        # A client is the reporter; a staff-logged ticket records the acting staff as author
+        # in raw_meta but leaves reporter_display for whoever they're logging on behalf of.
+        reporter_external_id=(None if is_staff else current_user.email),
+        reporter_display=(data.reporter_display or current_user.username),
+        subject=data.subject,
+        body_normalized=data.body,
+        raw_meta={"source": "manual", "created_by": current_user.username,
+                  "created_by_staff": is_staff},
+        custom_fields=cleaned,
+        status="open",
+        classification="issue",
+    )
+    db.add(ticket)
+    db.commit()
+    db.refresh(ticket)
+    return SupportTicketResponse.from_orm(ticket)
 
 
 @support_router.get("/tickets", response_model=list[SupportTicketResponse])

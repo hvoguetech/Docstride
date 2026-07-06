@@ -11,7 +11,13 @@ import { Button } from '@/components/ui/button';
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@/components/ui/select';
-import { ArrowLeft, Loader2, CheckCircle2, ArrowUpRight, Link2, BookUp } from 'lucide-react';
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogTrigger,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
+import { Label } from '@/components/ui/label';
+import { ArrowLeft, Loader2, CheckCircle2, ArrowUpRight, Link2, BookUp, Plus } from 'lucide-react';
 
 interface Triage {
   category?: string | null; priority?: string | null;
@@ -61,6 +67,12 @@ export default function SupportTicketsPage() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // "Log a ticket" (manual intake) dialog state.
+  const [logOpen, setLogOpen] = useState(false);
+  const [logSubject, setLogSubject] = useState('');
+  const [logBody, setLogBody] = useState('');
+  const [logging, setLogging] = useState(false);
+
   const { data, isLoading, refetch } = useQuery<Ticket[]>({
     queryKey: ['support-tickets', slug, customerId],
     queryFn: () => apiFetch<Ticket[]>(`/workspaces/${slug}/support/tickets?customer_id=${customerId}&limit=200`),
@@ -88,6 +100,24 @@ export default function SupportTicketsPage() {
     finally { setBusyId(null); }
   }
 
+  async function logTicket() {
+    if (!logBody.trim()) { setError('Describe the issue before logging it.'); return; }
+    setLogging(true); setError(null);
+    try {
+      await apiFetch(`/workspaces/${slug}/support/tickets`, {
+        method: 'POST',
+        body: JSON.stringify({
+          customer_id: customerId,
+          subject: logSubject.trim() || null,
+          body: logBody.trim(),
+        }),
+      });
+      setLogOpen(false); setLogSubject(''); setLogBody('');
+      refetch();
+    } catch (e: any) { setError(e.message || 'Could not log the ticket'); }
+    finally { setLogging(false); }
+  }
+
   async function ingest(id: string) {
     setBusyId(id); setError(null);
     try {
@@ -99,12 +129,45 @@ export default function SupportTicketsPage() {
 
   return (
     <div className="mx-auto max-w-3xl space-y-6 p-6">
-      <div>
-        <Link href={`/workspaces/${slug}/support`}>
-          <Button variant="ghost" size="sm" className="-ml-2 gap-1.5"><ArrowLeft className="h-4 w-4" /> Back</Button>
-        </Link>
-        <h1 className="mt-2 text-2xl font-bold">Support tickets</h1>
-        <p className="mt-1 text-sm text-muted-foreground">Promote a ticket into a tracked Issue (type=ticket) in a project.</p>
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <Link href={`/workspaces/${slug}/support`}>
+            <Button variant="ghost" size="sm" className="-ml-2 gap-1.5"><ArrowLeft className="h-4 w-4" /> Back</Button>
+          </Link>
+          <h1 className="mt-2 text-2xl font-bold">Support tickets</h1>
+          <p className="mt-1 text-sm text-muted-foreground">Promote a ticket into a tracked Issue (type=ticket) in a project.</p>
+        </div>
+        <Dialog open={logOpen} onOpenChange={setLogOpen}>
+          <DialogTrigger asChild>
+            <Button size="sm" className="gap-1.5"><Plus className="h-4 w-4" /> Log a ticket</Button>
+          </DialogTrigger>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Log a ticket</DialogTitle>
+            </DialogHeader>
+            <p className="text-sm text-muted-foreground">
+              Manually record a support request (e.g. reported by phone or in person) for this customer.
+            </p>
+            <div className="space-y-3 py-2">
+              <div className="space-y-1">
+                <Label htmlFor="log-subject">Subject <span className="text-muted-foreground">(optional)</span></Label>
+                <Input id="log-subject" value={logSubject} onChange={(e) => setLogSubject(e.target.value)}
+                       placeholder="Short summary" maxLength={500} />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="log-body">Description</Label>
+                <Textarea id="log-body" value={logBody} onChange={(e) => setLogBody(e.target.value)}
+                          placeholder="What did the customer report?" rows={5} />
+              </div>
+            </div>
+            <DialogFooter>
+              <Button variant="ghost" onClick={() => setLogOpen(false)} disabled={logging}>Cancel</Button>
+              <Button onClick={logTicket} disabled={logging || !logBody.trim()} className="gap-1.5">
+                {logging && <Loader2 className="h-4 w-4 animate-spin" />} Log ticket
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       </div>
 
       <Card>

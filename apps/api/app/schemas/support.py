@@ -118,6 +118,17 @@ class SupportTicketResponse(BaseModel):
         from_attributes = True
 
 
+class SupportTicketCreate(BaseModel):
+    """Manually log a support ticket (staff console or client portal), channel='manual'.
+    ``customer_id`` is required for staff; for a client who belongs to exactly one account
+    it's inferred. ``custom_fields`` (optional) are validated against the customer catalog."""
+    customer_id: Optional[uuid.UUID] = None
+    subject: Optional[str] = Field(None, max_length=500)
+    body: str = Field(..., min_length=1)
+    reporter_display: Optional[str] = Field(None, max_length=255)
+    custom_fields: Optional[Dict[str, Any]] = None
+
+
 class CustomFieldDefUpsert(BaseModel):
     key: str = Field(..., pattern=r"^[a-zA-Z0-9_]+$", max_length=64)
     label: str = Field(..., min_length=1, max_length=255)
