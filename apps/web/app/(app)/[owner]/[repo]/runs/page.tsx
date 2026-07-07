@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import type { RunsResponse } from './types';
 import { RunStatusBadge, formatDateTime, issueNumbers } from './run-helpers';
+import { RunAgentDialog } from './run-agent-dialog';
 
 const PAGE_LIMIT = 50;
 
@@ -82,6 +83,7 @@ export default function RunsListPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <RunAgentDialog owner={owner} repo={repo} />
           <Button
             variant={compareMode ? 'secondary' : 'outline'}
             size="sm"

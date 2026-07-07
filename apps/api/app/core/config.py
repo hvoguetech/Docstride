@@ -185,6 +185,11 @@ class Settings(BaseSettings):
     # Only flip to True where the worker is ISOLATED (own container, workspace-only mount, no
     # platform secrets), because those tools execute wherever the celery worker runs.
     CODING_AGENT_ALLOW_EXEC: bool = False
+    # Base directory holding local repo checkouts, mapped as <root>/<owner>/<repo> (or
+    # <root>/<repo>). The trigger API (POST /runs/agent) resolves a repo to its checkout here
+    # rather than trusting a client-supplied path. Unset ⇒ the API can't launch an agent
+    # (on-demand cloning is a separate provisioning step). e.g. "/workspaces".
+    CODING_AGENT_WORKSPACE_ROOT: Optional[str] = None
 
     # KnowledgeHub via Onyx Cloud (RAG search/answer). No-ops without an API key.
     # Per-customer isolation = a document set per customer; queries are filtered to it

@@ -8,7 +8,6 @@ run envelope itself.
 
 import asyncio
 import json
-import os
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
@@ -165,17 +164,15 @@ async def open_run(
 
 
 class AgentRunRequest(BaseModel):
-    """Launch an in-process coding agent and stream it to a new run."""
+    """Launch an in-process coding agent against a repo's checkout and stream it to a run."""
     prompt: str
-    workdir: str                              # server-side workspace dir the agent operates in
+    owner: str                                # repo is resolved to a server-side checkout —
+    repo: str                                 # the client never supplies a filesystem path
     model: Optional[str] = None
     allow_write: bool = False                 # gated by settings.CODING_AGENT_ALLOW_EXEC
     allow_bash: bool = False                  # gated by settings.CODING_AGENT_ALLOW_EXEC
+    issue_number: Optional[int] = None        # optional task binding
     session_id: Optional[str] = None
-    # optional task binding, same as /open
-    owner: Optional[str] = None
-    repo: Optional[str] = None
-    issue_number: Optional[int] = None
 
 
 @router.post("/agent")
@@ -184,17 +181,20 @@ async def launch_agent_run(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Launch a coding agent against ``workdir`` and stream it to a fresh run.
+    """Launch a coding agent against ``owner/repo``'s local checkout and stream it to a run.
 
-    Opens a run, enqueues the background agent task, and returns the run summary
-    immediately so the caller can subscribe to ``GET /runs/{id}/stream`` and watch the
-    agent's tool calls + prose arrive live.
+    Resolves the repo to a server-controlled checkout dir (never a client-supplied path),
+    opens a run bound to the repo, enqueues the background agent task, and returns the run
+    summary + ``stream_url`` immediately so the caller can subscribe to
+    ``GET /runs/{id}/stream`` and watch tool calls + prose arrive live.
 
     Safety: ``allow_write`` / ``allow_bash`` are refused unless the server sets
     ``CODING_AGENT_ALLOW_EXEC`` — those tools execute wherever the worker runs, so an
     API-launched agent is read-only until an operator opts an isolated worker in.
     """
     from ..agent import is_enabled as agent_enabled
+    from ..core.access import ensure_repo_access
+    from ..services import coding_agent_runner
     from ..tasks.agent_tasks import run_coding_agent
 
     if not agent_enabled():
@@ -208,8 +208,24 @@ async def launch_agent_run(
             detail="write/bash tools are disabled for API-launched agents "
                    "(set CODING_AGENT_ALLOW_EXEC on an isolated worker to enable)",
         )
-    if not os.path.isdir(data.workdir):
-        raise HTTPException(status_code=400, detail=f"workdir is not a directory: {data.workdir}")
+
+    repository = (
+        db.query(Repository)
+        .join(User, Repository.owner_id == User.id)
+        .filter(User.username == data.owner, Repository.name == data.repo)
+        .first()
+    )
+    if repository is None:
+        raise HTTPException(status_code=404, detail=f"repository not found: {data.owner}/{data.repo}")
+    ensure_repo_access(repository, current_user, db)
+
+    workdir = coding_agent_runner.resolve_repo_workdir(data.owner, data.repo)
+    if not workdir:
+        raise HTTPException(
+            status_code=400,
+            detail=f"no local checkout for {data.owner}/{data.repo} — set "
+                   "CODING_AGENT_WORKSPACE_ROOT to the directory holding repo checkouts",
+        )
 
     run = run_lifecycle.open_run(
         db,
@@ -217,17 +233,16 @@ async def launch_agent_run(
         agent_user_id=current_user.id,
         agent_name="coding-agent",
         model=data.model or settings.CODING_AGENT_MODEL,
-        cwd=data.workdir,
+        cwd=workdir,
     )
-    if data.owner and data.repo:
-        run_lifecycle.autobind(db, run, owner=data.owner, repo=data.repo,
-                               issue_number=data.issue_number)
+    run_lifecycle.autobind(db, run, owner=data.owner, repo=data.repo,
+                           issue_number=data.issue_number)
     db.commit()
     db.refresh(run)
 
     # Enqueue off the request path. Eager mode (tests) runs it inline.
     run_coding_agent.delay(
-        str(run.id), data.prompt, data.workdir,
+        str(run.id), data.prompt, workdir,
         model=data.model, allow_write=data.allow_write, allow_bash=data.allow_bash,
     )
 

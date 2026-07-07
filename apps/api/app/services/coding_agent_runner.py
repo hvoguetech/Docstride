@@ -18,6 +18,7 @@ without Postgres; ``RunEventWriter`` adds persistence + fan-out.
 from __future__ import annotations
 
 import logging
+import os
 from typing import List, Optional
 
 from sqlalchemy import func
@@ -33,6 +34,20 @@ logger = logging.getLogger(__name__)
 # Inline preview cap. The full tool output already lives on the AgentTraceEvent (payload);
 # preview is the truncated body the timeline shows without opening a blob.
 _PREVIEW_MAX = 2000
+
+
+def resolve_repo_workdir(owner: str, repo: str) -> Optional[str]:
+    """Map an (owner, repo) to a local checkout directory under
+    ``settings.CODING_AGENT_WORKSPACE_ROOT`` — tries ``<root>/<owner>/<repo>`` then
+    ``<root>/<repo>``. Returns None when the root is unset or no checkout exists, so the
+    caller refuses to launch (server-controlled path; on-demand cloning is a later step)."""
+    root = settings.CODING_AGENT_WORKSPACE_ROOT
+    if not root:
+        return None
+    for candidate in (os.path.join(root, owner, repo), os.path.join(root, repo)):
+        if os.path.isdir(candidate):
+            return candidate
+    return None
 
 
 def _preview(text: Optional[str]) -> Optional[str]:
