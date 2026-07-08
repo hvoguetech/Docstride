@@ -429,6 +429,7 @@ export function DocumentsTreeView({
   const [viewFile, setViewFile] = useState<FileItem | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const uploadFolderRef = useRef<string | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
   // Multi-select for "New release from specs".
   const [selectMode, setSelectMode] = useState(false);
   const [selectedDocs, setSelectedDocs] = useState<Set<string>>(new Set());
@@ -574,6 +575,38 @@ export function DocumentsTreeView({
     }
   }
 
+  // Import a parseable file (.md/.html/.pdf/.docx) AS A SPEC DOCUMENT (not a file
+  // attachment) so it shows up in Specs. Posts to /documents/import, which parses the
+  // file server-side and creates a Document, then navigates to it.
+  async function handleImportSpec(e: React.ChangeEvent<HTMLInputElement>) {
+    const list = e.target.files;
+    if (!list || list.length === 0) return;
+    const file = list[0];
+    const token = typeof window !== 'undefined' ? localStorage.getItem('authToken') : null;
+    setBusy('root');
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await fetch(`${API_URL}/api/v1/repos/${owner}/${repo}/documents/import`, {
+        method: 'POST', headers: token ? { Authorization: `Bearer ${token}` } : undefined, body: fd,
+      });
+      if (!res.ok) {
+        let detail = `Import failed (${res.status})`;
+        try { const j = await res.json(); if (j?.detail) detail = j.detail; } catch { /* ignore */ }
+        throw new Error(detail);
+      }
+      const doc = await res.json();
+      toast.success('Imported as spec document');
+      refresh();
+      if (doc?.id) router.push(`/${owner}/${repo}/docs/${doc.id}`);
+    } catch (err: any) {
+      toast.error(err?.message || 'Import failed');
+    } finally {
+      setBusy(null);
+      if (importInputRef.current) importInputRef.current.value = '';
+    }
+  }
+
   async function doMove(destFolderId: string | null) {
     if (!moveTarget) return;
     const t = moveTarget;
@@ -603,12 +636,16 @@ export function DocumentsTreeView({
   return (
     <TreeActionsContext.Provider value={actions}>
       <input ref={fileInputRef} type="file" multiple className="hidden" onChange={handleUpload} />
+      <input ref={importInputRef} type="file" accept=".md,.markdown,.txt,.html,.htm,.pdf,.docx" className="hidden" onChange={handleImportSpec} />
       <FileViewerDialog file={viewFile} owner={owner} repo={repo} onClose={() => setViewFile(null)} />
 
       <div className="space-y-2">
         <div className="flex items-center justify-between px-1">
           <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Explorer</span>
           <div className="flex items-center space-x-0.5">
+            <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs"
+                    onClick={() => importInputRef.current?.click()}
+                    title="Import a .md / .html / .pdf / .docx file as a spec document">Import</Button>
             <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs" onClick={expandAll}>Expand</Button>
             <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs" onClick={collapseAll}>Collapse</Button>
           </div>

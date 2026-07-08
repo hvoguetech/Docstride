@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, status, Query
+from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
@@ -339,6 +339,47 @@ async def requirements_coverage_map(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
     from ..services import requirements_coverage
     return requirements_coverage.compute_document_coverage(db, repository.id, document)
+
+
+@router.post("/import", response_model=DocumentDetailResponse, status_code=status.HTTP_201_CREATED)
+async def import_document(
+    owner: str,
+    repo: str,
+    file: UploadFile = File(...),
+    folder_id: Optional[str] = Form(None),
+    category: Optional[str] = Form("product-spec"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Import an uploaded file (.md/.html/.pdf/.docx) as a spec Document so it shows in Specs.
+
+    Parses the file to markdown/text, then creates a Document via the normal create path
+    (same-name → new revision, category resolution, chunking, spec extraction). Unparseable
+    files (unsupported type, scanned PDF, empty, or a missing optional parser) return 422.
+    """
+    from ..services import doc_import
+
+    contents = await file.read()
+    if not contents:
+        raise HTTPException(status_code=422, detail="Uploaded file is empty.")
+    try:
+        title, markdown = doc_import.parse_to_markdown(
+            file.filename or "", contents, file.content_type
+        )
+    except doc_import.DocImportError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+    doc_data = DocumentCreate(
+        title=title,
+        folder_id=folder_id or None,
+        content_text=markdown,
+        content_json={"type": "doc", "format": "markdown", "source": markdown},
+        content_html="",
+        category=category or None,
+        summary=f"Imported from {file.filename}",
+    )
+    # Reuse the standard create path (revisioning, category, chunking, spec extraction).
+    return await create_document(owner, repo, doc_data, db, current_user)
 
 
 @router.post("", response_model=DocumentDetailResponse, status_code=status.HTTP_201_CREATED)
