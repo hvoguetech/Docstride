@@ -326,7 +326,6 @@ export default function IssuePage() {
   const [blockerTargetState, setBlockerTargetState] = useState<IssueState>('closed');
   const [checkingGates, setCheckingGates] = useState(false);
   const [stateError, setStateError] = useState<string | null>(null);
-  const [forcingState, setForcingState] = useState(false);
 
   // Update state when API data arrives
   useEffect(() => {
@@ -351,6 +350,31 @@ export default function IssuePage() {
       });
     }
   }, [apiIssue]);
+
+  // Populate the assignee picker with the repo's assignable team (users WITH ids),
+  // so any teammate can be added — not just the issue's current assignees (#213).
+  // Merges with the seeding above; falls back to it if the request fails.
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch<{ id: string; username: string; avatar_url: string | null }[]>(
+      `/repos/${owner}/${repo}/members`
+    )
+      .then((members) => {
+        if (cancelled || !Array.isArray(members)) return;
+        setAvailableAssignees((prev) => {
+          const byId = new Map<string, UserData>();
+          for (const u of prev) if (u.id) byId.set(u.id, u);
+          for (const m of members) {
+            byId.set(m.id, { id: m.id, username: m.username, avatarUrl: m.avatar_url });
+          }
+          return Array.from(byId.values());
+        });
+      })
+      .catch(() => {}); // graceful: picker still has the current-assignee options
+    return () => {
+      cancelled = true;
+    };
+  }, [owner, repo]);
 
   // Real timeline: starts empty and is populated from the comments endpoint.
   // State transitions performed in this session are appended optimistically.
@@ -600,39 +624,6 @@ export default function IssuePage() {
       setIssueState(prevState);
       setTimeline((prev) => prev.filter((e) => e.id !== event.id));
       setStateError(parseStateError(err, newState));
-    }
-  };
-
-  // The backend's update_issue (apps/api/app/api/issues.py) has NO force/override
-  // parameter — the transition gate check is unconditional and returns 409 + rolls
-  // back when blocked. So "Move anyway" cannot truly bypass a hard gate; we still
-  // issue the real PATCH and surface any 409 to the user rather than faking success.
-  const forceStateChange = async () => {
-    const target = blockerTargetState;
-    setForcingState(true);
-    setStateError(null);
-    try {
-      await apiFetch(`/repos/${owner}/${repo}/issues/${issueNumber}`, {
-        method: 'PATCH',
-        // No force flag exists server-side; send the plain state change.
-        body: JSON.stringify({ state: target }),
-      });
-      // Succeeded — reflect the change locally.
-      setIssueState(target);
-      const event: TimelineEvent = {
-        id: `t-${Date.now()}`,
-        type: target === 'closed' ? 'closed' : 'reopened',
-        user: { username: 'you', avatarUrl: null },
-        createdAt: new Date().toISOString(),
-      };
-      setTimeline((prev) => [...prev, event]);
-      setShowBlockerDialog(false);
-      setBlockers([]);
-    } catch (err: any) {
-      // The gate is a hard server-side block with no override; surface it.
-      setStateError(parseStateError(err, target));
-    } finally {
-      setForcingState(false);
     }
   };
 
@@ -1599,19 +1590,6 @@ export default function IssuePage() {
 
             {/* Linked pull requests (explicit links + webhook auto-links from #refs) */}
             <LinkedPRsSection owner={owner} repo={repo} issueNumber={issueNumber} />
-
-            {/* Notifications */}
-            <div className="py-4">
-              <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">
-                Notifications
-              </h3>
-              <Button variant="outline" size="sm" className="w-full">
-                Subscribe
-              </Button>
-              <p className="text-xs text-muted-foreground mt-1.5">
-                You are not receiving notifications from this issue.
-              </p>
-            </div>
           </div>
         </div>
       </div>
@@ -1655,18 +1633,9 @@ export default function IssuePage() {
             </div>
           )}
 
-          <DialogFooter className="gap-2 sm:gap-0">
-            <Button variant="outline" onClick={() => setShowBlockerDialog(false)} disabled={forcingState}>
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              size="sm"
-              onClick={forceStateChange}
-              disabled={forcingState}
-            >
-              {forcingState ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : null}
-              Force Move (admin only)
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowBlockerDialog(false)}>
+              Close
             </Button>
           </DialogFooter>
         </DialogContent>

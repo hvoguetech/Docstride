@@ -46,13 +46,10 @@ import { Textarea } from '@/components/ui/textarea';
 import {
   Plus,
   MoreHorizontal,
-  Settings,
-  Users,
   Calendar,
   GitBranch,
   FileText,
   Trash2,
-  Edit,
   GripVertical,
   BarChart3,
   Kanban,
@@ -252,10 +249,6 @@ function SortableCard({ card, columnId, onDeleteCard }: SortableCardProps) {
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem>
-                  <Edit className="h-4 w-4 mr-2" />
-                  Edit
-                </DropdownMenuItem>
                 <DropdownMenuItem
                   className="text-red-600"
                   onClick={() => onDeleteCard(columnId, card.id)}
@@ -332,10 +325,6 @@ function DroppableColumn({
             <DropdownMenuItem onClick={() => setIsAddingCard(column.id)}>
               <Plus className="h-4 w-4 mr-2" />
               Add card
-            </DropdownMenuItem>
-            <DropdownMenuItem>
-              <Edit className="h-4 w-4 mr-2" />
-              Rename column
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem
@@ -804,29 +793,6 @@ export function KanbanBoard({ project, user, owner, repo }: KanbanBoardProps) {
                   </Avatar>
                 ))}
               </div>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button variant="outline" size="sm">
-                    <Settings className="h-4 w-4 mr-2" />
-                    Settings
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem>
-                    <Edit className="h-4 w-4 mr-2" />
-                    Edit project
-                  </DropdownMenuItem>
-                  <DropdownMenuItem>
-                    <Users className="h-4 w-4 mr-2" />
-                    Manage access
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem className="text-red-600">
-                    <Trash2 className="h-4 w-4 mr-2" />
-                    Delete project
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
             </div>
           </div>
         </div>
