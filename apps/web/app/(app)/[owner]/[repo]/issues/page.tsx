@@ -138,6 +138,12 @@ const sortLabels: Record<SortKey, string> = {
 };
 
 const ITEMS_PER_PAGE = 5;
+// The API returns issues in windows (skip/limit + total). We load up to MAX_LOADED
+// issues so the client-side filters, tab counts, and pagination below operate over
+// the whole repo instead of a silent first-100 window (#214). Repos larger than
+// MAX_LOADED surface an explicit notice — no silent truncation.
+const PAGE = 100;
+const MAX_LOADED = 2000;
 
 // ---------- Component ----------
 
@@ -154,6 +160,7 @@ export default function IssuesPage() {
   const [sortBy, setSortBy] = useState<SortKey>('newest');
   const [page, setPage] = useState(1);
   const [apiIssues, setApiIssues] = useState<Issue[] | null>(null);
+  const [totalAvailable, setTotalAvailable] = useState(0);
 
   // "Ready to work" mode: the dependency-aware, priority-ordered agent queue
   // (?ready=true), shown with a Claim action. Kept as a separate dataset so the
@@ -170,12 +177,40 @@ export default function IssuesPage() {
   // loading skeleton stays until the request settles; empty data is a real
   // "no issues" state handled by the list below.
   useEffect(() => {
-    apiFetch<{ issues: any[]; total: number }>(`/repos/${owner}/${repo}/issues?limit=100`)
-      .then((data) => setApiIssues((data?.issues || []).map(mapIssue)))
-      .catch(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        // First window tells us the true total; page the rest so nothing past the
+        // first 100 is silently hidden.
+        const first = await apiFetch<{ issues: any[]; total: number }>(
+          `/repos/${owner}/${repo}/issues?limit=${PAGE}&skip=0`
+        );
+        if (cancelled) return;
+        const total = first?.total ?? (first?.issues?.length || 0);
+        let all = first?.issues || [];
+        const cap = Math.min(total, MAX_LOADED);
+        const rest = [];
+        for (let skip = PAGE; skip < cap; skip += PAGE) {
+          rest.push(
+            apiFetch<{ issues: any[] }>(`/repos/${owner}/${repo}/issues?limit=${PAGE}&skip=${skip}`)
+          );
+        }
+        const pages = await Promise.all(rest);
+        if (cancelled) return;
+        for (const p of pages) all = all.concat(p?.issues || []);
+        setApiIssues(all.map(mapIssue));
+        setTotalAvailable(total);
+      } catch {
         // Treat a failed fetch as "no issues" rather than fabricating data.
-        setApiIssues([]);
-      });
+        if (!cancelled) {
+          setApiIssues([]);
+          setTotalAvailable(0);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [owner, repo]);
 
   // Ready-to-work queue (lazy: only fetched once Ready mode is on, and after a claim).
@@ -601,6 +636,11 @@ export default function IssuesPage() {
               <span className="flex items-center gap-1 text-xs font-normal text-amber-600 dark:text-amber-300">
                 <Zap className="h-3.5 w-3.5" />
                 Ready to work — open & unblocked, priority-ordered. Blocked issues are hidden until their dependencies close.
+              </span>
+            )}
+            {!readyMode && totalAvailable > issues.length && (
+              <span className="text-xs font-normal text-amber-600 dark:text-amber-300">
+                Showing the first {issues.length.toLocaleString()} of {totalAvailable.toLocaleString()} issues — narrow with filters to see the rest.
               </span>
             )}
           </div>
