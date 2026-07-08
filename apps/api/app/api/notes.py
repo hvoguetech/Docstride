@@ -8,6 +8,8 @@ Auth uses ``get_current_user_or_api_key`` so the same endpoints serve the web UI
 ``create_note`` MCP tool (agent API key) from the Claude Code terminal.
 """
 
+import html
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
@@ -18,7 +20,11 @@ from ..middleware.auth import get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository
 from ..models.note import Note, NOTE_SOURCES
+from ..models.document import Document, DocumentRevision, ContextStatus
+from ..models.issue import Issue, IssueState, IssuePriority
 from ..schemas.note import NoteCreate, NoteUpdate
+from ..services import activity_log, chunking, context_taxonomy, document_categories
+from ..services.event_bus import event_bus
 
 router = APIRouter()  # mounted at /repos/{owner}/{repo}/notes
 
@@ -222,3 +228,215 @@ async def unshare_note(
     db.commit()
     db.refresh(note)
     return _serialize(note, current_user)
+
+
+# ── Promote: turn a note (a dead-end scratchpad) into governed knowledge or tracked work ──
+
+
+def _derive_title(note: Note) -> str:
+    """A note's title is optional, but a Document/Issue needs one. Fall back to the first
+    non-empty line of the body (stripped of markdown heading markers), then a generic label."""
+    if note.title and note.title.strip():
+        return note.title.strip()[:255]
+    for line in (note.body or "").splitlines():
+        candidate = line.strip().lstrip("#").strip()
+        if candidate:
+            return candidate[:255]
+    return "Untitled note"
+
+
+def _render_note_body(body: str):
+    """Build the (content_json, content_html, content_text) triple a DocumentRevision requires
+    from a note's plain/markdown body. The body is kept verbatim (no LLM rewrite — see #200
+    non-goals): content_text drives retrieval, content_html is a minimal escaped rendering for
+    the doc viewer, content_json is a minimal TipTap doc so the editor can open it."""
+    text = body or ""
+    blocks = []
+    html_parts = []
+    for para in text.split("\n\n"):
+        stripped = para.strip()
+        if not stripped:
+            continue
+        blocks.append({"type": "paragraph", "content": [{"type": "text", "text": stripped}]})
+        html_parts.append("<p>" + html.escape(stripped).replace("\n", "<br />") + "</p>")
+    if not blocks:
+        blocks = [{"type": "paragraph"}]
+        html_parts = ["<p></p>"]
+    return {"type": "doc", "content": blocks}, "".join(html_parts), text
+
+
+def _promote_result(note: Note, current_user: User, *, target: str, already_promoted: bool,
+                    doc=None, issue=None) -> dict:
+    """Uniform promote response: the (updated) note plus a ref to the created/existing target.
+    The web reads note.doc_id / note.issue_number to deep-link and refresh its link chips."""
+    out = {
+        "target": target,
+        "already_promoted": already_promoted,
+        "note": _serialize(note, current_user),
+    }
+    if doc is not None:
+        out["document"] = {"id": str(doc.id), "title": doc.title}
+    if issue is not None:
+        out["issue"] = {"id": str(issue.id), "number": issue.number, "title": issue.title}
+    return out
+
+
+def _promote_to_document(note: Note, repository: Repository, db: Session, current_user: User) -> dict:
+    # Idempotent: an intact prior promotion returns the existing document (no duplicate).
+    if note.doc_id:
+        existing = (
+            db.query(Document)
+            .filter(Document.id == note.doc_id, Document.repository_id == repository.id)
+            .first()
+        )
+        if existing is not None:
+            return _promote_result(note, current_user, target="document",
+                                   already_promoted=True, doc=existing)
+        # The linked doc was deleted (dangling link) — fall through and re-create it.
+
+    # Categorize as a research-note (its internal context_type is retrieval-eligible). If the
+    # built-in category isn't present, degrade gracefully to durable_knowledge (also retrieved).
+    try:
+        category = document_categories.resolve(db, repository.workspace_id, category="research-note")
+    except ValueError:
+        category = None
+    ctype = (category.default_context_type if category is not None
+             else context_taxonomy.coerce_type("durable_knowledge"))
+
+    content_json, content_html, content_text = _render_note_body(note.body)
+    title = _derive_title(note)
+    document = Document(
+        repository_id=repository.id,
+        workspace_id=None,
+        title=title,
+        author_id=current_user.id,
+        context_type=ctype,
+        context_status=ContextStatus.active,  # enters assemble_context immediately
+        authored_by_type=getattr(current_user, "user_type", "human") or "human",
+        derived_from=[{"type": "note", "id": str(note.id)}],  # provenance lineage
+        category_id=category.id if category else None,
+        # A promoted finding is meant to persist; don't let the working_state 7-day TTL
+        # silently drop it out of retrieval (create_document would default an expiry here).
+        expires_at=None,
+    )
+    db.add(document)
+    db.flush()  # get document.id
+
+    revision = DocumentRevision(
+        document_id=document.id,
+        revision_number=1,
+        editor_id=current_user.id,
+        title=title,
+        content_json=content_json,
+        content_html=content_html,
+        content_text=content_text,
+        summary=f"Promoted from note {note.id}",
+    )
+    db.add(revision)
+    db.flush()
+    document.current_revision_id = revision.id
+    chunking.reindex_document(db, document)  # build retrieval chunks so it's assemble-able
+
+    activity_log.record_event(
+        db, "document_created", repository_id=repository.id,
+        actor=current_user.username, actor_id=current_user.id,
+        new_value=document.title, comment="promoted from note",
+    )
+    note.doc_id = document.id
+    db.commit()
+    db.refresh(note)
+    db.refresh(document)
+    return _promote_result(note, current_user, target="document",
+                           already_promoted=False, doc=document)
+
+
+async def _promote_to_issue(note: Note, repository: Repository, db: Session, current_user: User) -> dict:
+    # Idempotent: an intact prior promotion returns the existing issue.
+    if note.issue_number:
+        existing = (
+            db.query(Issue)
+            .filter(Issue.repository_id == repository.id, Issue.number == note.issue_number)
+            .first()
+        )
+        if existing is not None:
+            return _promote_result(note, current_user, target="issue",
+                                   already_promoted=True, issue=existing)
+
+    max_number = (
+        db.query(Issue.number)
+        .filter(Issue.repository_id == repository.id)
+        .order_by(Issue.number.desc())
+        .first()
+    )
+    next_number = (max_number[0] if max_number else 0) + 1
+    is_agent = getattr(current_user, "user_type", "human") == "agent"
+    issue = Issue(
+        repository_id=repository.id,
+        number=next_number,
+        title=_derive_title(note),
+        body=note.body or "",
+        state=IssueState.OPEN,
+        status="open",
+        type="task",
+        priority=IssuePriority.NORMAL,
+        author_id=current_user.id,
+        created_via="agent" if is_agent else "human",
+    )
+    db.add(issue)
+    db.flush()
+    activity_log.record_event(
+        db, "created", issue=issue, actor=current_user.username, actor_id=current_user.id,
+    )
+    note.issue_number = issue.number
+    db.commit()
+    db.refresh(note)
+    db.refresh(issue)
+
+    # Flow through the same automation as a normal create (routing/labels/notifications).
+    # Best-effort — a listener failure must never fail the promote.
+    try:
+        await event_bus.emit("issue_created", {
+            "issue": {
+                "id": str(issue.id), "title": issue.title, "number": issue.number,
+                "state": issue.state.value if issue.state else "open",
+                "priority": issue.priority.value if issue.priority else "normal",
+            },
+            "actor": {"id": str(current_user.id), "username": current_user.username},
+            "repository": {"id": str(repository.id), "name": repository.name},
+        })
+    except Exception:
+        pass
+    return _promote_result(note, current_user, target="issue",
+                           already_promoted=False, issue=issue)
+
+
+@router.post("/{note_id}/promote")
+async def promote_note(
+    owner: str,
+    repo: str,
+    note_id: str,
+    target: str = "document",
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Promote a note into durable, retrievable knowledge or tracked work.
+
+    ``target=document`` (default) drafts a governed research-note Document from the note's
+    title/body so it ENTERS agent context (``assemble_context``) — unlike the note itself,
+    which never feeds retrieval — and back-links it (``note.doc_id``). ``target=issue`` files
+    a task from the note (``note.issue_number``).
+
+    Author-only, and agent-invocable: drafting a doc / filing an issue is execution work.
+    Approving / verifying / superseding the resulting document stays human-only (those gates
+    are unchanged — promote only ever creates a *draft*, ``verified_by_human=False``).
+    Idempotent: re-promoting to a target the note already links returns the existing one."""
+    if target not in ("document", "issue"):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="target must be 'document' or 'issue'",
+        )
+    repository = _get_repo(owner, repo, db, current_user)
+    note = _get_own_note(note_id, repository, db, current_user)
+    if target == "document":
+        return _promote_to_document(note, repository, db, current_user)
+    return await _promote_to_issue(note, repository, db, current_user)

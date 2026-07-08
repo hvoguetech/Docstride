@@ -934,6 +934,22 @@ def get_note(note_id: str, owner: str = "", repo: str = "") -> Any:
     return _request("GET", f"/repos/{o}/{r}/notes/{note_id}")
 
 
+@mcp.tool()
+def promote_note(note_id: str, target: str = "document", owner: str = "", repo: str = "") -> Any:
+    """Promote one of your notes from a dead-end scratchpad into durable, retrievable knowledge
+    or tracked work.
+
+    `target="document"` (default) drafts a governed research-note Document from the note — this
+    ENTERS agent context (assemble_context), unlike the note itself — and links it back
+    (note.doc_id). `target="issue"` files a task from the note (note.issue_number). Idempotent:
+    re-promoting to a target the note already has returns the existing one. Approving/verifying
+    the resulting document stays human-only. Returns {target, already_promoted, note, ...}."""
+    if target not in ("document", "issue"):
+        raise ValueError("target must be 'document' or 'issue'")
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/notes/{note_id}/promote", params={"target": target})
+
+
 def main() -> None:
     # Transport + hosted bind config were resolved at construction (see _fastmcp_kwargs).
     mcp.run(transport=_TRANSPORT)

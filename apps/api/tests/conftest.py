@@ -305,6 +305,7 @@ _ACCESS_PATCH_MODULES = (
     "app.api.documents",
     "app.api.beads_api",
     "app.api.tech_stack",
+    "app.api.notes",
 )
 
 

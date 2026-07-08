@@ -15,6 +15,12 @@ import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Separator } from '@/components/ui/separator';
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -22,7 +28,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Pencil, Trash2, Users, Lock, ArrowLeft } from 'lucide-react';
+import { Pencil, Trash2, Users, Lock, ArrowLeft, Rocket, FileText, CircleDot, ChevronDown } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   ApiNote,
@@ -31,6 +37,15 @@ import {
   NoteFormDialog,
   NoteFormValues,
 } from '../note-shared';
+
+// Response of POST /notes/{id}/promote — the (updated) note plus a ref to the target.
+interface PromoteResult {
+  target: 'document' | 'issue';
+  already_promoted: boolean;
+  note: ApiNote;
+  document?: { id: string; title: string | null };
+  issue?: { id: string; number: number; title: string | null };
+}
 
 export default function NoteDetailPage() {
   const params = useParams<{ owner: string; repo: string; noteId: string }>();
@@ -81,6 +96,32 @@ export default function NoteDetailPage() {
       toast.success(note.is_shared ? 'Note is now private' : 'Note shared with workspace');
     } catch (err: any) {
       toast.error(err?.message || 'Failed to update sharing');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const promote = async (target: 'document' | 'issue') => {
+    setBusy(true);
+    try {
+      const res = await apiFetch<PromoteResult>(
+        `/repos/${owner}/${repo}/notes/${noteId}/promote?target=${target}`,
+        { method: 'POST' },
+      );
+      await refresh();
+      if (target === 'document' && res.note.doc_id) {
+        toast.success(res.already_promoted ? 'Already a document' : 'Promoted to document');
+        router.push(`/${owner}/${repo}/docs/${res.note.doc_id}`);
+      } else if (target === 'issue' && res.note.issue_number) {
+        toast.success(
+          res.already_promoted
+            ? `Already issue #${res.note.issue_number}`
+            : `Filed issue #${res.note.issue_number}`,
+        );
+        router.push(`/${owner}/${repo}/issues/${res.note.issue_number}`);
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to promote note');
     } finally {
       setBusy(false);
     }
@@ -162,6 +203,24 @@ export default function NoteDetailPage() {
               </div>
               {note.is_mine && (
                 <div className="flex shrink-0 items-center gap-2">
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button variant="outline" size="sm" disabled={busy}>
+                        <Rocket className="h-4 w-4 mr-1.5" /> Promote
+                        <ChevronDown className="h-4 w-4 ml-1" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-56">
+                      <DropdownMenuItem onClick={() => promote('document')} disabled={busy}>
+                        <FileText className="h-4 w-4 mr-2" />
+                        {note.doc_id ? 'View linked document' : 'To document (enters agent context)'}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => promote('issue')} disabled={busy}>
+                        <CircleDot className="h-4 w-4 mr-2" />
+                        {note.issue_number ? `View issue #${note.issue_number}` : 'To issue (tracked work)'}
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
                   <Button variant="outline" size="sm" onClick={toggleShare} disabled={busy}>
                     {note.is_shared ? (
                       <>
