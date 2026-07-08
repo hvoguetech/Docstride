@@ -53,6 +53,7 @@ from ..models.test_case_spec import TestCaseSpec
 from ..models.issue import Issue
 from ..models.reference import issue_document_table
 from ..models.linked_pr import LinkedPullRequest
+from ..models.file import FileAsset, FileVersion
 from ..services.event_bus import event_bus
 from ..services import chunking
 from ..services import spec_scoring
@@ -339,6 +340,81 @@ async def requirements_coverage_map(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
     from ..services import requirements_coverage
     return requirements_coverage.compute_document_coverage(db, repository.id, document)
+
+
+@router.post("/import-existing-files")
+async def import_existing_files(
+    owner: str,
+    repo: str,
+    folder_id: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Backfill (atlas #228): import already-uploaded parseable files (.md/.html/.pdf/.docx)
+    in this repo as spec Documents, so pre-#220 uploads show up in Specs. Idempotent —
+    skips a file whose derived title already has an active Document. Returns per-file
+    outcomes ({counts, imported, skipped, failed}). Run intentionally per repo."""
+    from ..services import doc_import
+    from ..services.object_store import blob_store
+
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    q = db.query(FileAsset).filter(FileAsset.repository_id == repository.id)
+    if folder_id:
+        q = q.filter(FileAsset.folder_id == folder_id)
+    assets = q.all()
+
+    imported, skipped, failed = [], [], []
+    for asset in assets:
+        ext = ("." + asset.name.rsplit(".", 1)[-1].lower()) if "." in (asset.name or "") else ""
+        if ext not in doc_import.SUPPORTED_EXTS:
+            skipped.append({"file": asset.name, "reason": "unsupported type"})
+            continue
+        ver = (
+            db.query(FileVersion).filter(FileVersion.id == asset.current_version_id).first()
+            if asset.current_version_id else None
+        )
+        if ver is None or not ver.storage_key:
+            failed.append({"file": asset.name, "reason": "no stored content"})
+            continue
+        try:
+            content = blob_store.get_bytes(ver.storage_key)
+            title, markdown = doc_import.parse_to_markdown(asset.name, content, ver.mime_type)
+        except doc_import.DocImportError as e:
+            skipped.append({"file": asset.name, "reason": str(e)})
+            continue
+        except Exception as e:  # blob fetch / decode failure
+            failed.append({"file": asset.name, "reason": f"read failed: {e}"})
+            continue
+        exists = db.query(Document).filter(
+            Document.repository_id == repository.id,
+            Document.title == title,
+            Document.context_status == ContextStatus.active,
+        ).first()
+        if exists is not None:
+            skipped.append({"file": asset.name, "reason": "a document with this title already exists"})
+            continue
+        doc_data = DocumentCreate(
+            title=title,
+            folder_id=str(asset.folder_id) if asset.folder_id else None,
+            content_text=markdown,
+            content_json={"type": "doc", "format": "markdown", "source": markdown},
+            content_html="",
+            category="product-spec",
+            summary=f"Imported from uploaded file {asset.name}",
+        )
+        try:
+            await create_document(owner, repo, doc_data, db, current_user)
+            imported.append({"file": asset.name, "title": title})
+        except Exception as e:  # HTTPException (e.g. locked) or unexpected — record, keep going
+            failed.append({"file": asset.name, "reason": f"create failed: {e}"})
+
+    return {
+        "counts": {"imported": len(imported), "skipped": len(skipped), "failed": len(failed)},
+        "imported": imported,
+        "skipped": skipped,
+        "failed": failed,
+    }
 
 
 @router.post("/import", response_model=DocumentDetailResponse, status_code=status.HTTP_201_CREATED)
