@@ -121,6 +121,11 @@ export function getRepoNavigation(owner: string, repo: string): NavItem[] {
       icon: Kanban
     },
     {
+      title: 'Groups',
+      href: `/${owner}/${repo}/groups`,
+      icon: Boxes
+    },
+    {
       title: 'Releases',
       href: `/${owner}/${repo}/releases`,
       icon: Calendar
