@@ -501,17 +501,23 @@ def add_comment(issue_number: int, body: str, owner: str = "", repo: str = "") -
 
 
 @mcp.tool()
-def list_issues(state: str = "", labels: str = "", milestone: str = "", release: str = "",
-                search: str = "", limit: int = 50, owner: str = "", repo: str = "") -> Any:
+def list_issues(state: str = "", status: str = "", labels: str = "", milestone: str = "",
+                release: str = "", search: str = "", limit: int = 50,
+                owner: str = "", repo: str = "") -> Any:
     """Query issues by filter — for discovery/dedup/cross-reference beyond the ready-queue.
 
-    state: open | closed | all. labels: comma-separated label names. milestone/release:
-    by name. search: free-text over title/body. Returns a page of issues (id, number,
-    title, state, priority, ...). Use get_issue for one, get_issue_context to start work."""
+    state: open | closed | all. status: board status (e.g. dev_done | in_progress |
+    blocked) — orthogonal to state, so status='dev_done' surfaces the agent-finished
+    review queue (still open, awaiting human close). labels: comma-separated label names.
+    milestone/release: by name. search: free-text over title/body. Returns a page of
+    issues (id, number, title, state, priority, ...). Use get_issue for one,
+    get_issue_context to start work."""
     o, r = _repo(owner, repo)
     params: dict = {"limit": limit}
     if state:
         params["state"] = state
+    if status:
+        params["status"] = status
     if milestone:
         params["milestone"] = milestone
     if release:

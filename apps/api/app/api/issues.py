@@ -91,6 +91,11 @@ async def list_issues(
     skip: int = 0,
     limit: int = 50,
     state: Optional[str] = Query(None, pattern="^(open|closed|all)$"),
+    status_filter: Optional[str] = Query(
+        None, alias="status",
+        description="Filter by board status (e.g. dev_done / in_progress / blocked). "
+                    "Distinct from state: dev_done issues stay open.",
+    ),
     labels: List[str] = Query([], description="Label names to filter by"),
     assignee: Optional[str] = None,
     milestone: Optional[str] = None,
@@ -146,6 +151,11 @@ async def list_issues(
     # Filter by state
     if state and state != "all":
         query = query.filter(Issue.state == state)
+
+    # Filter by board status (e.g. the dev_done review queue). Orthogonal to `state`:
+    # dev_done issues stay open, so this slices the status axis independently.
+    if status_filter:
+        query = query.filter(Issue.status == status_filter)
 
     # Filter by labels
     if labels:
