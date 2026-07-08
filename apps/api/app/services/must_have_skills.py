@@ -20,7 +20,7 @@ from ..models.skill import Skill
 MUST_HAVE_SKILLS: list[dict] = [
     {
         "slug": "ros-agent-loop",
-        "name": "ROS Agent Development Loop",
+        "name": "ROS · Agent Development Loop",
         "description": (
             "Read FIRST on any task in a ROS project. The end-to-end loop for finding, "
             "claiming, implementing, and closing work through the ros MCP tools."
@@ -33,25 +33,25 @@ auth, gates, and enforcement server-side.
    human has released (`agent_ready`). Pick one.
 2. **Get context** — `get_issue_context(issue_number)` for the issue + its spec/ACs. Need more
    background? `assemble_context(query, budget_tokens)` and `get_document(doc_id)` (see the
-   *Assembling task context* skill).
+   `ros-assembling-context` skill).
 3. **Claim** — `claim_issue(issue_number, agent_name, session_id)`. This atomically locks the
    work to you. If the claim fails (already locked / no longer eligible), pick another item.
-   Open a run for telemetry/liveness — `open_run(...)` (see *Recording your run*).
+   Open a run for telemetry/liveness — `open_run(...)` (see `ros-run-lifecycle`).
 4. **Implement** — do the work in the repo. Plan your own micro-steps; the platform enforces
    *outcomes*, not a fixed path. Start by locating the code with `search_code(...)` (see
-   *Finding code in the repo*). File any sub-work you uncover with `create_task(...)` and wire
-   blockers with `add_dependency(...)` (see *Creating and managing work items*).
+   `ros-finding-code`). File any sub-work you uncover with `create_task(...)` and wire
+   blockers with `add_dependency(...)` (see `ros-creating-and-managing-work`).
 5. **Record progress** — `update_section_status(section_id, ...)` as you complete spec sections;
-   `link_pull_request(...)` / `link_commit(...)` for traceability (see the *Linking PRs* skill);
+   `link_pull_request(...)` / `link_commit(...)` for traceability (see `ros-linking-prs-and-commits`);
    `add_comment(...)` for rationale/hand-off notes. Heartbeat your run during long work.
 6. **Meet acceptance criteria** — `update_acceptance_criterion(bead_id, ac_id, status="met",
-   evidence=...)` with real evidence (PR URL, test log, CI link). See *Implementing against
-   specs and acceptance criteria*.
+   evidence=...)` with real evidence (PR URL, test log, CI link). See
+   `ros-specs-and-acceptance-criteria`.
 7. **Hand off (Dev Done)** — when every AC is met-with-evidence and your PR/commit is
    linked, `mark_dev_done(issue_number)`. This sets status `dev_done`, releases your claim,
    and drops the issue into the **human review queue**. This is your terminal step on the
    work: **you hand off, you do not close.** Closing is a human RELEASE action (see
-   *Accountability*) — a human reviews and closes, and the close gate re-checks every AC. If
+   `ros-accountability`) — a human reviews and closes, and the close gate re-checks every AC. If
    you can't finish, `report_blocker(issue_number, reason)` instead.
 8. **Verify the hand-off landed** — never trust the return value alone. `get_issue(issue_number)`
    and confirm `status == "dev_done"` AND the claim lock is released (`is_locked == false`). If
@@ -63,13 +63,13 @@ auth, gates, and enforcement server-side.
 - If you're unsure how to do something in ROS, `list_skills` then `get_skill(slug)`.
 - You EXECUTE work; you never RELEASE it. You cannot approve specs, waive ACs, unlock
   others' work, or **close an issue** — you `mark_dev_done` and a human closes. See
-  *Accountability*.
+  `ros-accountability`.
 - One claimed item at a time; hand off (`mark_dev_done`) or report a blocker before moving on.
 """,
     },
     {
         "slug": "ros-accountability",
-        "name": "Accountability — agents execute, humans release",
+        "name": "ROS · Accountability — Agents Execute, Humans Release",
         "description": (
             "Read before any state-changing action on issues, specs, acceptance criteria, or "
             "context units. Defines exactly what an agent MAY do vs what only a human MAY do."
@@ -108,7 +108,7 @@ fabricate evidence to pass the close gate; evidence is re-checked.
     },
     {
         "slug": "ros-specs-and-acceptance-criteria",
-        "name": "Implementing against specs and acceptance criteria",
+        "name": "ROS · Specs & Acceptance Criteria",
         "description": (
             "Use when a task has a linked spec/PRD. How to read spec sections and acceptance "
             "criteria and satisfy the close gate — every AC met with evidence."
@@ -139,7 +139,7 @@ describing the gap so a human can revise the spec and re-release it.
     },
     {
         "slug": "ros-assembling-context",
-        "name": "Assembling task context",
+        "name": "ROS · Assembling Task Context",
         "description": (
             "Use when you need background before coding — pull budgeted, relevant context and "
             "full documents through the ros MCP instead of guessing."
@@ -163,7 +163,7 @@ describing the gap so a human can revise the spec and re-release it.
     },
     {
         "slug": "ros-linking-prs-and-commits",
-        "name": "Linking PRs and commits to issues",
+        "name": "ROS · Linking PRs & Commits",
         "description": (
             "Use after opening a pull request or pushing commits for a claimed issue — link "
             "them so traceability, spec-section status, and close gates work."
@@ -186,7 +186,7 @@ the platform even if the code is done — so link as you go, not at the end.
     },
     {
         "slug": "ros-finding-code",
-        "name": "Finding code in the repo",
+        "name": "ROS · Finding Code",
         "description": (
             "Use before implementing to locate WHERE to make a change — semantic + keyword "
             "search over the repo's indexed source, plus how to refresh a stale index."
@@ -210,12 +210,12 @@ Don't guess at file paths. The repo is indexed for search — use it to find the
 
 ## Fit with the loop
 Search is the first move of the *Implement* step: find the code, read it, then change it. Pair
-with `assemble_context` (see *Assembling task context*) for design/decision background.
+with `assemble_context` (see `ros-assembling-context`) for design/decision background.
 """,
     },
     {
         "slug": "ros-run-lifecycle",
-        "name": "Recording your run (telemetry & liveness)",
+        "name": "ROS · Run Lifecycle (Telemetry & Liveness)",
         "description": (
             "Use at the start, during, and end of a work session — open a run, heartbeat it "
             "while working, and close it so the platform tracks activity and the reaper "
@@ -242,7 +242,7 @@ telemetry and the staleness reaper. Open one when you start, keep it alive, clos
     },
     {
         "slug": "ros-creating-and-managing-work",
-        "name": "Creating and managing work items",
+        "name": "ROS · Creating & Managing Work",
         "description": (
             "Use to file new tasks/bugs found while working, wire up blockers, browse/dedup "
             "issues beyond the ready queue, edit issue fields, and leave progress comments."
@@ -278,7 +278,7 @@ Before filing anything, check whether it already exists:
     },
     {
         "slug": "ros-releases",
-        "name": "Working with releases",
+        "name": "ROS · Releases",
         "description": (
             "Use to view release scope and progress, create a release (optionally from a "
             "spec), and attach issues to a release. Shipping a release is human-only."
@@ -298,7 +298,7 @@ A **release** is a planning container that groups issues toward a milestone.
 ## Accountability
 Agents MAY create releases and attach issues. **SHIPPING a release** (marking it `released`) is
 **human-only** — don't attempt it; that's the human's release-of-responsibility action (see
-*Accountability*).
+`ros-accountability`).
 """,
     },
 ]
