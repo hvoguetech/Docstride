@@ -85,9 +85,9 @@ const navigation: NavItem[] = [
   },
   {
     title: 'Docs',
-    href: '/docs',
+    href: '/user-guide.html',
     icon: BookOpen,
-    description: 'Product documentation',
+    description: 'Product documentation (user guide)',
     external: true
   }
 ];
