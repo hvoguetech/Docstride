@@ -58,6 +58,7 @@ def _event_dict(e: AgentTraceEvent) -> dict:
         "is_error": e.is_error,
         "tokens": e.tokens,
         "duration_ms": e.duration_ms,
+        "turn_index": e.turn_index,
         "started_at": str(e.started_at) if e.started_at else None,
         "created_at": str(e.created_at) if e.created_at else None,
     }

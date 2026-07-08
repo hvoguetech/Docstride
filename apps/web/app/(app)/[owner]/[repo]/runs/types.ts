@@ -41,6 +41,8 @@ export interface RunEvent {
   is_error?: boolean;
   tokens?: number | null;
   duration_ms?: number | null;
+  /** Reasoning turn this event belongs to (for optional turn grouping). */
+  turn_index?: number | null;
   created_at?: string | null;
 }
 

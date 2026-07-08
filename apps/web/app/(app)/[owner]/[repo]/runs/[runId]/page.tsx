@@ -195,7 +195,14 @@ export default function RunDetailPage() {
     return Array.from(byId.values()).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
   }, [canonicalEvents, liveEvents]);
 
-  const tree = buildEventTree(events);
+  const [toolsOnly, setToolsOnly] = useState(false);
+  // "Tools only" hides reasoning/message events so tool calls are scannable. Filtering
+  // the flat list before buildEventTree can orphan a tool event whose parent was a
+  // hidden message — fine, it just renders at the top level.
+  const visibleEvents = toolsOnly
+    ? events.filter((e) => e.type === 'tool_use' || e.type === 'tool_result' || e.is_error)
+    : events;
+  const tree = buildEventTree(visibleEvents);
   const issues = issueNumbers(run?.beads);
 
   // ── Replay (nhi.10): a client-side cursor over the ordered events. cursor === -1
@@ -408,6 +415,18 @@ export default function RunDetailPage() {
           )}
         </CardHeader>
         <CardContent>
+          <div className="mb-3 flex items-center gap-2">
+            <Button
+              size="sm"
+              variant={toolsOnly ? 'default' : 'outline'}
+              onClick={() => setToolsOnly((v) => !v)}
+            >
+              {toolsOnly ? 'Showing tool calls' : 'Tools only'}
+            </Button>
+            {toolsOnly && (
+              <span className="text-xs text-muted-foreground">Reasoning &amp; messages hidden</span>
+            )}
+          </div>
           {eventsQuery.isLoading ? (
             <div className="flex items-center justify-center py-10 text-muted-foreground">
               <Loader2 className="mr-2 h-5 w-5 animate-spin" />
