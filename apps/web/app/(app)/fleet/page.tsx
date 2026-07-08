@@ -411,14 +411,28 @@ export default function FleetPage() {
             has gone stale.
           </p>
         </div>
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => refetch()}
-          disabled={isFetching}
-        >
-          {isFetching ? <Loader2 className="h-4 w-4 animate-spin" /> : '↻'}
-        </Button>
+        <div className="flex items-center gap-1">
+          <Link
+            href="/fleet/tools"
+            className="inline-flex h-8 items-center rounded-md border px-3 text-sm hover:bg-muted"
+          >
+            Tools
+          </Link>
+          <Link
+            href="/fleet/activity"
+            className="inline-flex h-8 items-center rounded-md border px-3 text-sm hover:bg-muted"
+          >
+            Activity
+          </Link>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => refetch()}
+            disabled={isFetching}
+          >
+            {isFetching ? <Loader2 className="h-4 w-4 animate-spin" /> : '↻'}
+          </Button>
+        </div>
       </div>
 
       {/* Summary strip */}
