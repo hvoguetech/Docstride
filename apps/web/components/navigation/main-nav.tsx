@@ -32,6 +32,7 @@ import {
   Sparkles,
   Inbox,
   StickyNote,
+  Compass,
   ChevronDown,
 } from 'lucide-react';
 
@@ -133,6 +134,11 @@ export function getRepoNavigation(owner: string, repo: string): NavItem[] {
       title: 'Runs',
       href: `/${owner}/${repo}/runs`,
       icon: Activity
+    },
+    {
+      title: 'Directions',
+      href: `/${owner}/${repo}/directions`,
+      icon: Compass
     },
     {
       title: 'CI',

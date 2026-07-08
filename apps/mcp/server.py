@@ -227,6 +227,22 @@ def get_prior_directions(owner: str = "", repo: str = "", subtypes: str = "steer
 
 
 @mcp.tool()
+def promote_direction(text: str, title: str = "", scope: str = "repo",
+                      owner: str = "", repo: str = "") -> Any:
+    """Promote a recurring direction into a durable-knowledge context unit so it becomes
+    standing guidance for THIS repo — it then flows through assemble_context / get_issue_context
+    for every future run, instead of living only in run telemetry. Use after get_prior_directions
+    surfaces a direction worth making permanent (e.g. "always run the tests before handing off").
+
+    scope — 'repo' (local) or 'workspace' (shared across the workspace). Idempotent by title.
+    Creating the unit is allowed for agents; a human elevates it to top retrieval authority by
+    verifying the document."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/context/directions/promote",
+                    json={"text": text, "title": title or None, "scope": scope})
+
+
+@mcp.tool()
 def list_documents(q: str = "", folder_id: str = "", type: str = "",
                    category: str = "", is_template: Optional[bool] = None,
                    owner: str = "", repo: str = "") -> Any:

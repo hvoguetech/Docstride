@@ -245,6 +245,19 @@ def test_get_prior_directions_includes_since_days_when_set(api):
     assert req.url.params["since_days"] == "7"
 
 
+def test_promote_direction_path_and_body(api):
+    server.promote_direction(text="run the tests", scope="workspace", owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/repos/alice/repo/context/directions/promote"
+    assert _body(req) == {"text": "run the tests", "scope": "workspace"}  # empty title dropped
+
+
+def test_promote_direction_includes_title_when_set(api):
+    server.promote_direction(text="x", title="My rule", owner="alice", repo="repo")
+    assert _body(api.requests[0])["title"] == "My rule"
+
+
 def test_update_ac_drops_missing_evidence(api):
     # No evidence → "" or None → None → dropped; backend then returns its own 422.
     server.update_acceptance_criterion(

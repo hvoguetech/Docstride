@@ -113,6 +113,44 @@ async def repository_directions(
         raise HTTPException(status_code=422, detail=str(e))
 
 
+class PromoteDirectionRequest(BaseModel):
+    text: str = Field(..., min_length=1, description="The direction to promote into standing guidance")
+    title: Optional[str] = Field(None, description="Optional title; defaults to a slug of the text")
+    scope: str = Field("repo", description="'repo' (local) or 'workspace' (shared across the workspace)")
+
+
+@router.post("/directions/promote")
+async def promote_direction(
+    owner: str,
+    repo: str,
+    data: PromoteDirectionRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Promote a recurring direction into a durable-knowledge context unit so it flows through
+    ``assemble_context`` for future runs.
+
+    Creating the unit is execution work (agents may do it, like ``create_document``);
+    ``authored_by_type`` records who promoted it. A human elevates it to top retrieval
+    authority via the existing document-verify flow. Idempotent by title."""
+    repository = _get_repository_or_404(owner, repo, db, current_user)
+    try:
+        doc, created = direction_reuse.promote_direction(
+            db, repository, current_user, text=data.text, title=data.title, scope=data.scope
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    ctype = doc.context_type.value if hasattr(doc.context_type, "value") else str(doc.context_type)
+    return {
+        "document_id": str(doc.id),
+        "title": doc.title,
+        "context_type": ctype,
+        "scope": "workspace" if doc.workspace_id else "repo",
+        "created": created,
+        "verified_by_human": bool(doc.verified_by_human),
+    }
+
+
 @router.post("/reindex")
 async def reindex_repository_chunks(
     owner: str,
