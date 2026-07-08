@@ -70,16 +70,20 @@ def _age_seconds(ts: Optional[datetime]) -> Optional[float]:
     return (_now() - ts).total_seconds()
 
 
+def _repo_slug(repo: Optional[Repository]) -> Optional[str]:
+    """``owner/name`` display slug for a repository (owner-less repos fall back to name)."""
+    if repo is None:
+        return None
+    owner = repo.owner.username if repo.owner else None
+    return f"{owner}/{repo.name}" if owner else repo.name
+
+
 def _resolve_repo(db: Session, issue: Optional[Issue]) -> tuple[Optional[Repository], Optional[str]]:
     """Resolve an issue's repository and its ``owner/name`` slug for display."""
     if issue is None or issue.repository_id is None:
         return None, None
     repo = db.query(Repository).filter(Repository.id == issue.repository_id).first()
-    if repo is None:
-        return None, None
-    owner = repo.owner.username if repo.owner else None
-    slug = f"{owner}/{repo.name}" if owner else repo.name
-    return repo, slug
+    return (repo, _repo_slug(repo)) if repo is not None else (None, None)
 
 
 def _assigned_section_title(db: Session, issue: Optional[Issue], agent_name: Optional[str]) -> Optional[str]:
@@ -148,32 +152,54 @@ def _fleet_frame_allowed(payload: dict, accessible_repo_ids: set) -> bool:
     return bool(rid) and rid in accessible_repo_ids
 
 
+def _unattributed_item(run: AgentRun) -> dict:
+    """A running run we can't place in any repo (no issue, no ``repository_id``). Surfaced
+    to its owner so 'working but unreported' agents aren't invisible."""
+    return {
+        "run_id": str(run.id),
+        "agent_name": run.agent_name,
+        "model": run.model,
+        "session_id": run.session_id,
+        "started_at": str(run.started_at) if run.started_at else None,
+        "run_age_seconds": _age_seconds(run.started_at),
+        "last_seen_seconds": _age_seconds(getattr(run, "last_seen", None)),
+    }
+
+
 def _fleet_snapshot(db: Session, repo_ids: set, *, unlinked_for_user_id=None) -> dict:
     """Build the fleet snapshot scoped to ``repo_ids`` (the caller's accessible repos):
-    active runs attributable to those repos + a matching summary strip. A run whose
-    issue/repo can't be resolved into ``repo_ids`` is omitted (never leak other tenants).
+    active runs attributable to those repos + a matching summary strip.
 
-    ``unlinked_for_user_id``: count the caller's OWN running runs that have no task
-    linkage (orphans) into ``summary.unlinked_runs`` — these are dropped from the scoped
-    run list (no repo to attribute), so the count is how the fleet surfaces agents that
-    are working but never reported which task."""
-    unlinked_runs = 0
+    A run is attributed to a repo via its linked issue OR — when it has no issue yet — its
+    own denormalized ``repository_id`` (stamped at bind time). A run attributable to a repo
+    the caller can't access is omitted (never leak other tenants).
+
+    ``unlinked_for_user_id``: the caller's OWN running runs with no attribution at all (no
+    issue, no ``repository_id``, no bead link) are returned in the ``unattributed`` bucket —
+    agents that are working but can't be placed in a repo. They can't be tenant-scoped, so
+    only the caller's own are ever surfaced; ``summary.unlinked_runs`` mirrors its size."""
+    unattributed = []
     if unlinked_for_user_id is not None:
-        unlinked_runs = (
+        orphan_runs = (
             db.query(AgentRun)
             .filter(
                 AgentRun.status == "running",
                 AgentRun.agent_user_id == unlinked_for_user_id,
                 AgentRun.issue_id.is_(None),
+                AgentRun.repository_id.is_(None),
                 ~db.query(RunBead).filter(RunBead.run_id == AgentRun.id).exists(),
             )
-            .count()
+            .order_by(AgentRun.started_at.desc())
+            .all()
         )
+        unattributed = [_unattributed_item(r) for r in orphan_runs]
+
     if not repo_ids:
         return {
             "runs": [],
+            "unattributed": unattributed,
             "summary": {"active_runs": 0, "in_progress": 0, "blocked": 0, "stuck": 0,
-                        "unlinked_runs": unlinked_runs},
+                        "unlinked_runs": len(unattributed)},
             "stuck_ttl_seconds": STUCK_LOCK_TTL_SECS,
             "heartbeat_timeout_seconds": settings.RUN_HEARTBEAT_TIMEOUT_SECS,
             "as_of": str(_now()),
@@ -205,8 +231,15 @@ def _fleet_snapshot(db: Session, repo_ids: set, *, unlinked_for_user_id=None) ->
                 issue = db.query(Issue).filter(Issue.id == link.issue_id).first()
 
         repo, repo_slug = _resolve_repo(db, issue)
+        # No linked issue (or its repo is gone): fall back to the run's own denormalized
+        # repository_id (stamped at bind time) so a running agent that hasn't claimed an
+        # issue still shows, attributed to the repo it's bound to.
+        if repo is None and run.repository_id is not None:
+            repo = db.query(Repository).filter(Repository.id == run.repository_id).first()
+            repo_slug = _repo_slug(repo)
+
         # Tenant scoping: only surface runs attributable to a repo the caller can access.
-        # A run with no resolvable issue/repo is omitted rather than leaked.
+        # A run with NO attribution at all is handled by the ``unattributed`` bucket above.
         if repo is None or repo.id not in repo_ids:
             continue
         lock_age = _age_seconds(issue.locked_at) if issue else None
@@ -250,12 +283,13 @@ def _fleet_snapshot(db: Session, repo_ids: set, *, unlinked_for_user_id=None) ->
 
     return {
         "runs": items,
+        "unattributed": unattributed,
         "summary": {
             "active_runs": active_runs,
             "in_progress": in_progress,
             "blocked": blocked,
             "stuck": stuck_count,
-            "unlinked_runs": unlinked_runs,
+            "unlinked_runs": len(unattributed),
         },
         "stuck_ttl_seconds": STUCK_LOCK_TTL_SECS,
         "heartbeat_timeout_seconds": settings.RUN_HEARTBEAT_TIMEOUT_SECS,
