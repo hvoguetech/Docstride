@@ -60,7 +60,11 @@ export function LoginForm() {
         }
         await establishSessionAction(data.access_token).catch(() => {});
 
-        router.push('/');
+        // Return the user to where the auth guard intercepted them, if it's a safe
+        // internal path; otherwise land on the app root.
+        const next = searchParams.get('next');
+        const dest = next && next.startsWith('/') && !next.startsWith('//') ? next : '/';
+        router.push(dest);
         router.refresh();
       } catch (err) {
         setError('Unable to connect to server. Make sure the backend is running on port 4000.');
