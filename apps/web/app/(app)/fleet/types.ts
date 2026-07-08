@@ -22,17 +22,31 @@ export interface FleetRun {
   stuck: boolean;
 }
 
+/** A running run the server couldn't attribute to any repo (no issue, no repository_id).
+ *  Only the caller's own are ever returned. */
+export interface UnattributedRun {
+  run_id: string;
+  agent_name?: string | null;
+  model?: string | null;
+  session_id?: string | null;
+  started_at?: string | null;
+  run_age_seconds?: number | null;
+  last_seen_seconds?: number | null;
+}
+
 export interface FleetSummary {
   active_runs: number;
   in_progress: number;
   blocked: number;
   stuck: number;
-  /** Caller's own running runs with no task linkage (orphans). */
+  /** Caller's own running runs with no attribution at all (== unattributed.length). */
   unlinked_runs?: number;
 }
 
 export interface FleetResponse {
   runs: FleetRun[];
+  /** Caller's own running runs with no repo attribution — surfaced so they aren't invisible. */
+  unattributed?: UnattributedRun[];
   summary: FleetSummary;
   stuck_ttl_seconds: number;
   /** A run idle longer than this (no heartbeat/event) is shown as "idle"; the reaper

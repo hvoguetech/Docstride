@@ -28,6 +28,7 @@ import {
   splitRepoSlug,
   type FleetResponse,
   type FleetRun,
+  type UnattributedRun,
 } from './types';
 import { useFleetStream } from './use-fleet-stream';
 import { ForceReleaseDialog } from './force-release-dialog';
@@ -245,6 +246,56 @@ function AgentRow({
   );
 }
 
+function UnattributedRow({
+  run,
+  heartbeatTimeout,
+}: {
+  run: UnattributedRun;
+  heartbeatTimeout?: number;
+}) {
+  // isIdle only reads last_seen_seconds; an UnattributedRun carries it, so the cast is safe.
+  const idle = isIdle(run as unknown as FleetRun, heartbeatTimeout);
+  return (
+    <Card className={idle ? 'border-amber-300 dark:border-amber-800' : undefined}>
+      <CardContent className="flex flex-col gap-3 py-3 lg:flex-row lg:items-center lg:gap-4">
+        <div className="min-w-0 lg:w-48 lg:shrink-0">
+          <div className="flex items-center gap-2">
+            <Bot className="h-4 w-4 shrink-0 text-muted-foreground" />
+            <span className="truncate font-semibold">{run.agent_name || 'Unknown agent'}</span>
+          </div>
+          {run.model && (
+            <Badge variant="secondary" className="mt-1 text-[10px] font-mono">
+              <Cpu className="mr-1 h-3 w-3" />
+              {run.model}
+            </Badge>
+          )}
+        </div>
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex items-center gap-1.5 text-sm text-muted-foreground">
+            <Unlink className="h-3.5 w-3.5 shrink-0" />
+            Not attributed to a repository yet
+          </div>
+          {run.session_id && (
+            <MetaCell icon={FileText}>
+              <span className="font-mono">{run.session_id}</span>
+            </MetaCell>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 lg:w-44 lg:shrink-0 lg:flex-col lg:items-start lg:gap-1">
+          <MetaCell icon={Clock}>run {formatAge(run.run_age_seconds)}</MetaCell>
+          {run.last_seen_seconds != null && (
+            <MetaCell icon={Activity}>
+              <span className={idle ? 'text-amber-600 dark:text-amber-400' : ''}>
+                seen {formatAge(run.last_seen_seconds)} ago{idle ? ' · idle' : ''}
+              </span>
+            </MetaCell>
+          )}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
 export default function FleetPage() {
   const queryClient = useQueryClient();
 
@@ -270,6 +321,7 @@ export default function FleetPage() {
   };
 
   const runs = data?.runs ?? [];
+  const unattributed = data?.unattributed ?? [];
   const summary = data?.summary;
 
   return (
@@ -346,7 +398,7 @@ export default function FleetPage() {
       )}
 
       {/* Empty */}
-      {!isLoading && !isError && runs.length === 0 && (
+      {!isLoading && !isError && runs.length === 0 && unattributed.length === 0 && (
         <div className="flex flex-col items-center justify-center py-16 text-center">
           <Bot className="mb-4 h-12 w-12 text-muted-foreground/40" />
           <h3 className="text-lg font-medium text-muted-foreground">
@@ -366,6 +418,26 @@ export default function FleetPage() {
               key={run.run_id}
               run={run}
               onForceRelease={openRelease}
+              heartbeatTimeout={data?.heartbeat_timeout_seconds}
+            />
+          ))}
+        </div>
+      )}
+
+      {/* Unattributed — the caller's own running agents we couldn't place in a repo */}
+      {!isLoading && !isError && unattributed.length > 0 && (
+        <div className="space-y-2">
+          <h2 className="flex items-center gap-2 pt-2 text-sm font-semibold text-muted-foreground">
+            <Unlink className="h-4 w-4" />
+            Unattributed ({unattributed.length})
+            <span className="font-normal text-muted-foreground/60">
+              — running, but not yet tied to a repository
+            </span>
+          </h2>
+          {unattributed.map((run) => (
+            <UnattributedRow
+              key={run.run_id}
+              run={run}
               heartbeatTimeout={data?.heartbeat_timeout_seconds}
             />
           ))}
