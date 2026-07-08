@@ -227,6 +227,22 @@ def get_prior_directions(owner: str = "", repo: str = "", subtypes: str = "steer
 
 
 @mcp.tool()
+def promote_direction(text: str, title: str = "", scope: str = "repo",
+                      owner: str = "", repo: str = "") -> Any:
+    """Promote a recurring direction into a durable-knowledge context unit so it becomes
+    standing guidance for THIS repo — it then flows through assemble_context / get_issue_context
+    for every future run, instead of living only in run telemetry. Use after get_prior_directions
+    surfaces a direction worth making permanent (e.g. "always run the tests before handing off").
+
+    scope — 'repo' (local) or 'workspace' (shared across the workspace). Idempotent by title.
+    Creating the unit is allowed for agents; a human elevates it to top retrieval authority by
+    verifying the document."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/context/directions/promote",
+                    json={"text": text, "title": title or None, "scope": scope})
+
+
+@mcp.tool()
 def list_documents(q: str = "", folder_id: str = "", type: str = "",
                    category: str = "", is_template: Optional[bool] = None,
                    owner: str = "", repo: str = "") -> Any:
@@ -932,6 +948,22 @@ def get_note(note_id: str, owner: str = "", repo: str = "") -> Any:
     """Read one note by id (must be yours or shared to the workspace)."""
     o, r = _repo(owner, repo)
     return _request("GET", f"/repos/{o}/{r}/notes/{note_id}")
+
+
+@mcp.tool()
+def promote_note(note_id: str, target: str = "document", owner: str = "", repo: str = "") -> Any:
+    """Promote one of your notes from a dead-end scratchpad into durable, retrievable knowledge
+    or tracked work.
+
+    `target="document"` (default) drafts a governed research-note Document from the note — this
+    ENTERS agent context (assemble_context), unlike the note itself — and links it back
+    (note.doc_id). `target="issue"` files a task from the note (note.issue_number). Idempotent:
+    re-promoting to a target the note already has returns the existing one. Approving/verifying
+    the resulting document stays human-only. Returns {target, already_promoted, note, ...}."""
+    if target not in ("document", "issue"):
+        raise ValueError("target must be 'document' or 'issue'")
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/notes/{note_id}/promote", params={"target": target})
 
 
 def main() -> None:

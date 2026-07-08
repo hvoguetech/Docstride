@@ -70,3 +70,9 @@ Thumbs.db
 
 # Local infra recovery snapshot — contains live production secrets, never commit
 docs/RAILWAY_ENVIRONMENT.md
+
+# Nested standalone repo (its own git remote: atlas-agent-orcehstrator)
+orchestrator/
+
+# Local agent memory store (runtime artifact, not source — 600+ files)
+agent-memory/

@@ -17,7 +17,8 @@ Real-Postgres savepoint harness (conftest.py); needs schema at >= migration 0032
 from datetime import datetime, timedelta, timezone
 
 from app.models.agent_trace import AgentRun, AgentTraceEvent
-from app.services import direction_reuse
+from app.models.document import ContextType, ContextStatus
+from app.services import direction_reuse, context_assembly
 
 BASE = datetime(2026, 7, 1, 12, 0, 0, tzinfo=timezone.utc)
 
@@ -81,6 +82,39 @@ def test_ranks_by_distinct_runs_then_occurrences(db, repo):
     assert res["directions"][1]["distinct_runs"] == 1
     assert res["directions"][1]["occurrences"] == 2
     assert res["total"] == 3
+
+
+# ── near-duplicate clustering ─────────────────────────────────────────────────
+
+
+def test_near_duplicate_phrasings_merge(db, repo):
+    run_a, run_b, run_c = _run(db, repo.id), _run(db, repo.id), _run(db, repo.id)
+    _msg(db, run_a, "steer", "run the tests", minute=1, seq=0)
+    _msg(db, run_b, "steer", "run tests please", minute=2, seq=0)  # more recent → representative
+    _msg(db, run_c, "steer", "use postgres", minute=3, seq=0)      # unrelated → must NOT merge
+
+    res = direction_reuse.recurring_directions(db, repo.id)
+    # "run the tests" + "run tests please" collapse to one direction across two runs.
+    merged = next(d for d in res["directions"] if "run" in d["text"])
+    assert merged["text"] == "run tests please"          # latest phrasing wins
+    assert merged["occurrences"] == 2 and merged["distinct_runs"] == 2
+    assert {d["text"] for d in res["directions"]} == {"run tests please", "use postgres"}
+
+    # cluster=False keeps the raw exact-text groups apart.
+    raw = direction_reuse.recurring_directions(db, repo.id, cluster=False)
+    assert {d["text"] for d in raw["directions"]} == {
+        "run the tests", "run tests please", "use postgres",
+    }
+    assert raw["clustered"] is False and res["clustered"] is True
+
+
+def test_clustering_does_not_over_merge_single_token(db, repo):
+    run = _run(db, repo.id)
+    _msg(db, run, "steer", "test", minute=1, seq=0)
+    _msg(db, run, "steer", "run tests", minute=2, seq=1)
+    # A single-token direction must match exactly, so "test" and "run tests" stay separate.
+    res = direction_reuse.recurring_directions(db, repo.id)
+    assert {d["text"] for d in res["directions"]} == {"test", "run tests"}
 
 
 # ── subtype filter: kickoff is opt-in ─────────────────────────────────────────
@@ -194,3 +228,46 @@ def test_directions_endpoint(client, db, repo, owner):
     # 422 on an unknown subtype.
     bad = client.get(url, params={"subtypes": "bogus"})
     assert bad.status_code == 422
+
+
+# ── promotion → durable-knowledge context unit ────────────────────────────────
+
+
+def test_promote_creates_retrievable_context_unit(db, repo, owner):
+    doc, created = direction_reuse.promote_direction(
+        db, repo, owner, text="always run the tests before handing off"
+    )
+    assert created is True
+    assert doc.context_type == ContextType.durable_knowledge
+    assert doc.context_status == ContextStatus.active
+    assert doc.authored_by_type == "human"          # owner is a human principal
+    assert doc.verified_by_human is False            # human ratifies later via verify
+    assert doc.current_revision_id is not None
+
+    # The whole point: it now flows through the ranked context window for a matching task.
+    window = context_assembly.assemble(
+        db, repository_id=repo.id, workspace_id=repo.workspace_id, query="run the tests"
+    )
+    assert str(doc.id) in {it.get("source_document_id") for it in window["items"]}
+
+
+def test_promote_is_idempotent_by_title(db, repo, owner):
+    first, created1 = direction_reuse.promote_direction(db, repo, owner, text="use uv not pip")
+    second, created2 = direction_reuse.promote_direction(db, repo, owner, text="use uv not pip")
+    assert created1 is True and created2 is False
+    assert first.id == second.id                     # re-promote revised, not duplicated
+
+
+def test_promote_endpoint(client, db, repo, owner):
+    url = f"/api/v1/repos/{owner.username}/{repo.name}/context/directions/promote"
+    resp = client.post(url, json={"text": "prefer composition over inheritance"})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["created"] is True
+    assert body["context_type"] == "durable_knowledge"
+    assert body["title"].startswith("Direction:")
+
+    # Same text again → idempotent (no duplicate unit).
+    again = client.post(url, json={"text": "prefer composition over inheritance"})
+    assert again.status_code == 200
+    assert again.json()["created"] is False

@@ -258,7 +258,17 @@ deduped digest:
   recurring ones; `?subtypes=steer,interrupt,kickoff` widens the mix; `?since_days=N` windows it.
 - **Agents:** the MCP tool **`get_prior_directions`** — call it at the *start* of a task to
   self-correct up front (e.g. "run the tests before handing off", "use `uv` not `pip`") instead
-  of waiting for the human to repeat the same steer every session.
+  of waiting for the human to repeat the same steer every session. Near-duplicate phrasings
+  ("run the tests" / "run tests please") are merged so the counts reflect the real frequency.
+- **UI:** the **Directions** tab (project nav) shows the ranked digest — filter to recurring-only
+  or include opening asks.
+
+**Promote a direction into standing guidance.** When a direction is worth making permanent,
+promote it into a **durable-knowledge context unit** — from the Directions tab (*Promote*) or the
+`promote_direction` MCP tool / `POST /repos/{owner}/{repo}/context/directions/promote`. It becomes
+a first-class Document that flows through `assemble_context` / `get_issue_context` for *every*
+future run — no longer just telemetry. Creating the unit is execution work (agents may do it); a
+human elevates it to top retrieval authority by **verifying** the document (see §8).
 
 ---
 
