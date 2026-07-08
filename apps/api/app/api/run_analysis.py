@@ -21,15 +21,20 @@ existing ``/runs/{id}/events`` endpoint.
 """
 
 import logging
+from datetime import timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from ..core.database import get_db
 from ..middleware.auth import get_current_user_or_api_key
+from ..rbac.enforcer import get_user_roles
 from ..models.user import User
+from ..models.repository import Repository
+from ..models.workspace import Workspace
 from ..models.issue import Issue
 from ..models.linked_pr import LinkedPullRequest
 from ..models.agent_trace import (
@@ -41,6 +46,95 @@ from ..models.agent_trace import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+
+def _accessible_repo_ids(db: Session, user: User) -> set:
+    """Repository ids the caller may see — repos they own + repos in workspaces they're a
+    member of. Mirrors core.access.ensure_repo_access / fleet._accessible_repo_ids;
+    replicated locally to keep this router free of churny sibling imports."""
+    ids = {
+        rid for (rid,) in db.query(Repository.id).filter(Repository.owner_id == user.id).all()
+    }
+    for ws in db.query(Workspace).all():
+        try:
+            if get_user_roles(user.username, ws.slug):
+                ids.update(
+                    rid for (rid,) in
+                    db.query(Repository.id).filter(Repository.workspace_id == ws.id).all()
+                )
+        except Exception:  # pragma: no cover - RBAC lookup is best-effort
+            pass
+    return ids
+
+
+@router.get("/tool-analytics")
+async def tool_analytics(
+    days: int = Query(7, ge=1, le=90, description="Look-back window in days"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Aggregate tool-call activity across the caller's runs (atlas #224).
+
+    Per-tool call counts, error rate, avg duration and token totals over completed tool
+    calls (``tool_result`` events) within the look-back window, scoped to repos the caller
+    can access. Powers the tool-analytics dashboard."""
+    repo_ids = _accessible_repo_ids(db, current_user)
+    empty = {"total_calls": 0, "total_errors": 0, "error_rate": 0.0,
+             "distinct_tools": 0, "total_tokens": 0}
+    if not repo_ids:
+        return {"window_days": days, "summary": empty, "tools": []}
+
+    since = func.now() - timedelta(days=days)
+    err = case((AgentTraceEvent.is_error == True, 1), else_=0)  # noqa: E712
+    rows = (
+        db.query(
+            AgentTraceEvent.tool_name.label("tool_name"),
+            func.count().label("calls"),
+            func.sum(err).label("errors"),
+            func.avg(AgentTraceEvent.duration_ms).label("avg_ms"),
+            func.coalesce(func.sum(AgentTraceEvent.tokens), 0).label("tokens"),
+        )
+        .join(AgentRun, AgentTraceEvent.run_id == AgentRun.id)
+        .filter(
+            AgentRun.repository_id.in_(repo_ids),
+            AgentTraceEvent.type == "tool_result",
+            AgentTraceEvent.tool_name.isnot(None),
+            AgentTraceEvent.started_at >= since,
+        )
+        .group_by(AgentTraceEvent.tool_name)
+        .order_by(func.count().desc())
+        .all()
+    )
+
+    tools = []
+    total_calls = total_errors = total_tokens = 0
+    for r in rows:
+        calls = int(r.calls or 0)
+        errors = int(r.errors or 0)
+        toks = int(r.tokens or 0)
+        total_calls += calls
+        total_errors += errors
+        total_tokens += toks
+        tools.append({
+            "tool_name": r.tool_name,
+            "calls": calls,
+            "errors": errors,
+            "error_rate": round(errors / calls, 3) if calls else 0.0,
+            "avg_duration_ms": int(r.avg_ms) if r.avg_ms is not None else None,
+            "tokens": toks,
+        })
+
+    return {
+        "window_days": days,
+        "summary": {
+            "total_calls": total_calls,
+            "total_errors": total_errors,
+            "error_rate": round(total_errors / total_calls, 3) if total_calls else 0.0,
+            "distinct_tools": len(tools),
+            "total_tokens": total_tokens,
+        },
+        "tools": tools,
+    }
 
 
 # ── Shared serialization ─────────────────────────────────────────────────────
