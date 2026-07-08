@@ -134,6 +134,7 @@ from .api.reviews import router as reviews_router
 from .api.context import router as context_router
 from .api.runs import router as runs_router
 from .api.run_analysis import router as run_analysis_router
+from .api.activity import router as activity_router
 from .api.telemetry import router as telemetry_router
 from .api.rework import router as rework_router
 from .api.fleet import router as fleet_router
@@ -195,6 +196,7 @@ app.include_router(run_analysis_router, prefix=f"{settings.API_V1_STR}/runs", ta
 app.include_router(runs_router, prefix=f"{settings.API_V1_STR}/runs", tags=["runs"])
 app.include_router(telemetry_router, prefix=f"{settings.API_V1_STR}/telemetry", tags=["telemetry"])
 app.include_router(fleet_router, prefix=f"{settings.API_V1_STR}/fleet", tags=["fleet"])
+app.include_router(activity_router, prefix=f"{settings.API_V1_STR}/activity", tags=["activity"])
 # CI/CD quality gates (c6g.3): flat HMAC-authenticated ingest + repo-scoped admin.
 app.include_router(ci_router, prefix=f"{settings.API_V1_STR}/ci", tags=["ci"])
 app.include_router(ci_admin_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/ci", tags=["ci"])

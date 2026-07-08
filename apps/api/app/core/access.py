@@ -143,3 +143,22 @@ def accessible_repo_ids(db: Session, workspace, current_user):
         .all()
     }
     return list(owned | assigned)
+
+
+def accessible_repo_ids_for_user(db: Session, user) -> set:
+    """All repository ids the user may see across EVERY workspace — repos they own plus
+    repos in any workspace they hold a role in. User-global (not per-workspace); use for
+    cross-workspace list/feed endpoints (mirrors fleet._accessible_repo_ids)."""
+    ids = {
+        rid for (rid,) in db.query(Repository.id).filter(Repository.owner_id == user.id).all()
+    }
+    for ws in db.query(Workspace).all():
+        try:
+            if get_user_roles(user.username, ws.slug):
+                ids.update(
+                    rid for (rid,) in
+                    db.query(Repository.id).filter(Repository.workspace_id == ws.id).all()
+                )
+        except Exception:  # pragma: no cover - RBAC lookup is best-effort
+            pass
+    return ids
