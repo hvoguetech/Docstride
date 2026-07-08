@@ -33,21 +33,14 @@ export function CreateProjectForm({ user }: CreateProjectFormProps) {
       return;
     }
 
-    startTransition(async () => {
-      try {
-        // TODO: Implement actual API call
-        console.log('Creating project:', { title, description });
-
-        // Simulate API call
-        await new Promise(resolve => setTimeout(resolve, 1000));
-
-        // Generate a mock project ID for redirection
-        const projectId = Math.random().toString(36).substring(7);
-        router.push(`/projects/${projectId}`);
-      } catch (err) {
-        setError('Failed to create project. Please try again.');
-      }
-    });
+    // This standalone form has no owner/repo context, but projects are created under a
+    // repository (POST /repos/{owner}/{repo}/projects) - the wired-up creation flow lives
+    // in app/(app)/projects/new/page.tsx. Surface a clear message instead of fabricating a
+    // fake project id and redirecting to a non-existent board.
+    // TODO: add a repository selector to this form and POST to /repos/{owner}/{repo}/projects.
+    setError(
+      'Project creation is not available from this form yet. Use the New Board page to create a project inside a repository.'
+    );
   }
 
   return (

@@ -43,120 +43,6 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 
-// Mock releases data — used as fallback
-const mockReleases = [
-  {
-    id: '1',
-    name: 'v2.0.0 - Major Overhaul',
-    description:
-      'Major release featuring the new authentication system, redesigned dashboard, and performance improvements across the board.',
-    state: 'in_progress',
-    targetDate: '2024-04-15',
-    releasedAt: null,
-    createdAt: '2024-01-01T00:00:00Z',
-    stats: {
-      totalIssues: 24,
-      completedIssues: 16,
-      openIssues: 8,
-      closedIssues: 16,
-    },
-    assignees: [
-      { username: 'alice', avatarUrl: null },
-      { username: 'bob', avatarUrl: null },
-      { username: 'charlie', avatarUrl: null },
-    ],
-    milestones: [
-      { id: 'ms-1', title: 'Sprint 1 -- Auth Foundation', state: 'closed', openIssues: 0, closedIssues: 8, dueDate: '2024-01-31' },
-      { id: 'ms-2', title: 'Sprint 2 -- OAuth & Security', state: 'open', openIssues: 3, closedIssues: 5, dueDate: '2024-02-14' },
-      { id: 'ms-3', title: 'Sprint 3 -- UI Overhaul', state: 'open', openIssues: 6, closedIssues: 2, dueDate: '2024-02-28' },
-      { id: 'ms-4', title: 'Sprint 4 -- Performance', state: 'open', openIssues: 4, closedIssues: 1, dueDate: '2024-03-15' },
-    ],
-  },
-  {
-    id: '2',
-    name: 'v2.1.0 - API Enhancements',
-    description:
-      'Planned release adding GraphQL support, rate limiting improvements, and webhook event filtering capabilities.',
-    state: 'planned',
-    targetDate: '2024-06-01',
-    releasedAt: null,
-    createdAt: '2024-02-15T00:00:00Z',
-    stats: {
-      totalIssues: 12,
-      completedIssues: 2,
-      openIssues: 10,
-      closedIssues: 2,
-    },
-    assignees: [
-      { username: 'dave', avatarUrl: null },
-      { username: 'alice', avatarUrl: null },
-    ],
-    milestones: [
-      { id: 'ms-5', title: 'API v2 Planning', state: 'open', openIssues: 8, closedIssues: 2, dueDate: '2024-04-30' },
-    ],
-  },
-  {
-    id: '3',
-    name: 'v1.5.0 - Search & Discovery',
-    description:
-      'Feature release with full-text search, project boards, advanced filtering, and improved navigation.',
-    state: 'released',
-    targetDate: '2024-01-30',
-    releasedAt: '2024-01-29T15:30:00Z',
-    createdAt: '2023-12-01T00:00:00Z',
-    stats: {
-      totalIssues: 18,
-      completedIssues: 18,
-      openIssues: 0,
-      closedIssues: 18,
-    },
-    assignees: [
-      { username: 'alice', avatarUrl: null },
-      { username: 'bob', avatarUrl: null },
-    ],
-    milestones: [
-      { id: 'ms-6', title: 'Search Infrastructure', state: 'closed', openIssues: 0, closedIssues: 10, dueDate: '2024-01-20' },
-      { id: 'ms-7', title: 'UI Polish', state: 'closed', openIssues: 0, closedIssues: 8, dueDate: '2024-01-28' },
-    ],
-  },
-  {
-    id: '4',
-    name: 'v1.4.0 - User Management',
-    description:
-      'Added team management, role-based access control, user invitations, and activity audit logs.',
-    state: 'released',
-    targetDate: '2023-12-15',
-    releasedAt: '2023-12-14T10:00:00Z',
-    createdAt: '2023-11-01T00:00:00Z',
-    stats: {
-      totalIssues: 15,
-      completedIssues: 15,
-      openIssues: 0,
-      closedIssues: 15,
-    },
-    assignees: [{ username: 'alice', avatarUrl: null }],
-    milestones: [],
-  },
-  {
-    id: '5',
-    name: 'v1.3.1 - Hotfix',
-    description:
-      'Cancelled hotfix release. The critical issue was resolved in v1.4.0 instead.',
-    state: 'cancelled',
-    targetDate: '2023-11-20',
-    releasedAt: null,
-    createdAt: '2023-11-15T00:00:00Z',
-    stats: {
-      totalIssues: 3,
-      completedIssues: 1,
-      openIssues: 2,
-      closedIssues: 1,
-    },
-    assignees: [{ username: 'bob', avatarUrl: null }],
-    milestones: [],
-  },
-];
-
 interface DoltRelease {
   id: string;
   title: string;
@@ -418,7 +304,6 @@ export default function ReleasesPage() {
         {error && (
           <div className="rounded-md bg-red-50 p-4">
             <p className="text-sm text-red-700">Failed to load releases from API: {error}</p>
-            <p className="text-xs text-red-500 mt-1">Showing mock data as fallback</p>
           </div>
         )}
 

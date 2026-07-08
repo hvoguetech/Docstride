@@ -43,110 +43,6 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 
-// Mock group data — used as fallback
-const mockGroupData = {
-  id: 'fallback',
-  name: 'OAuth Integration',
-  description:
-    'Add OAuth providers (Google, GitHub, etc.) to support single sign-on and simplify the authentication flow for end users. This feature group tracks all provider integrations and the shared infrastructure needed.',
-  kind: 'feature',
-  color: '#10B981',
-  state: 'open',
-  position: 0,
-  path: 'Authentication Epic / OAuth Integration',
-  parentId: '1',
-  createdAt: '2024-01-05T10:00:00Z',
-  updatedAt: '2024-02-20T14:30:00Z',
-  parent: {
-    id: '1',
-    name: 'Authentication Epic',
-    kind: 'epic',
-    color: '#3B82F6',
-  },
-  children: [
-    {
-      id: '3',
-      name: 'Google OAuth',
-      description: 'Implement Google OAuth sign-in flow',
-      kind: 'feature',
-      color: '#6366F1',
-      state: 'closed',
-      issueCount: 2,
-      openIssueCount: 0,
-    },
-    {
-      id: '4',
-      name: 'GitHub OAuth',
-      description: 'Implement GitHub OAuth sign-in flow',
-      kind: 'feature',
-      color: '#8B5CF6',
-      state: 'open',
-      issueCount: 3,
-      openIssueCount: 2,
-    },
-  ],
-  issues: [
-    {
-      id: 'ISS-101',
-      number: 101,
-      title: 'Set up OAuth2 provider abstraction layer',
-      state: 'closed',
-      priority: 'high',
-      assignee: 'alice',
-      labels: [{ name: 'backend', color: '#3B82F6' }],
-      closedAt: '2024-02-01T09:00:00Z',
-    },
-    {
-      id: 'ISS-102',
-      number: 102,
-      title: 'Create OAuth callback handling middleware',
-      state: 'closed',
-      priority: 'high',
-      assignee: 'bob',
-      labels: [{ name: 'backend', color: '#3B82F6' }],
-      closedAt: '2024-02-05T14:00:00Z',
-    },
-    {
-      id: 'ISS-103',
-      number: 103,
-      title: 'Design OAuth consent screen UI',
-      state: 'closed',
-      priority: 'medium',
-      assignee: 'charlie',
-      labels: [
-        { name: 'frontend', color: '#10B981' },
-        { name: 'design', color: '#EC4899' },
-      ],
-      closedAt: '2024-02-10T11:00:00Z',
-    },
-    {
-      id: 'ISS-104',
-      number: 104,
-      title: 'Implement token refresh mechanism for OAuth providers',
-      state: 'open',
-      priority: 'high',
-      assignee: 'alice',
-      labels: [{ name: 'backend', color: '#3B82F6' }],
-      closedAt: null,
-    },
-    {
-      id: 'ISS-105',
-      number: 105,
-      title: 'Add OAuth error handling and user-facing error messages',
-      state: 'open',
-      priority: 'medium',
-      assignee: null,
-      labels: [
-        { name: 'frontend', color: '#10B981' },
-        { name: 'backend', color: '#3B82F6' },
-      ],
-      closedAt: null,
-    },
-  ],
-  descendantIssueCount: 10,
-  descendantOpenIssueCount: 4,
-};
-
 // Map API group response to the shape the UI expects
 function mapApiGroup(apiGroup: any, groupId: string): any {
   return {
@@ -203,7 +99,7 @@ export default function GroupDetailPage() {
   const [editColor, setEditColor] = useState('');
   const [editSaving, setEditSaving] = useState(false);
 
-  // Use API data when available, fallback to mock data
+  // Real API data only - a missing group shows a not-found state below.
   const group = apiGroup
     ? mapApiGroup(apiGroup, groupId)
     : null;  // real data only — show not-found below instead of mock
@@ -322,12 +218,11 @@ export default function GroupDetailPage() {
         <Breadcrumb items={breadcrumbs} />
       </div>
 
-      {/* Error banner (still showing fallback data below) */}
+      {/* Error banner */}
       {error && (
         <div className="container mx-auto px-4">
           <div className="rounded-md bg-red-50 p-4">
             <p className="text-sm text-red-700">Failed to load group from API: {error}</p>
-            <p className="text-xs text-red-500 mt-1">Showing mock data as fallback</p>
           </div>
         </div>
       )}
