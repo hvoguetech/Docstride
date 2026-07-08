@@ -1,5 +1,5 @@
 ---
-name: atlas-workflow
+name: ros-workflow
 description: THIS repo's instance glue for issue tracking — use the production `ros` MCP against marut/atlas (not local bd), plus repo-specific close + git rules. Read alongside the ros-* skills for the general method.
 metadata:
   tags: atlas, ros, mcp, issue-tracking

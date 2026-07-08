@@ -7,7 +7,7 @@ This file provides instructions and context for AI coding agents working on this
 **This project tracks all work in production `marut/atlas` via the `ros` (GPM) MCP —
 NOT local `bd`/beads.** The managed "Beads Issue Tracker" block below is superseded for
 this repo; ignore its `bd` commands and use the `ros` MCP tools (`mcp__ros__*`) with
-`owner="marut", repo="atlas"`. See the **`atlas-workflow`** skill (`.claude/skills/`) for
+`owner="marut", repo="atlas"`. See the **`ros-workflow`** skill (`.claude/skills/`) for
 the full loop.
 
 **Closing work — close, then VERIFY (never skip the verify):**

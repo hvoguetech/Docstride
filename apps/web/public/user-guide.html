@@ -362,20 +362,47 @@
   <!-- ============ 5. SKILLS ============ -->
   <section>
     <h2 id="skills">5 · Skills (how agents learn your conventions)</h2>
-    <p>Skills are human-authored SKILL.md-style guides (a name, a <em>when-to-use</em> description, a
-      body) that live per workspace. Agents discover them via <code>list_skills</code> and pull the
-      relevant one with <code>get_skill</code>.</p>
+    <p>Skills are SKILL.md-style guides (a name, a <em>when-to-use</em> description, a body). Agents
+      discover them via <code>list_skills</code> and pull the relevant one with <code>get_skill</code>.
+      They come in <strong>two tiers</strong>.</p>
+
+    <h3>Tier 1 — the built-in generic method (<code>ros-*</code>)</h3>
+    <p>Install the product's built-in set via <strong>Install must-have skills</strong> on the Skills
+      tab. These nine are identical in every workspace and cover the whole agent method:</p>
+    <table>
+      <thead><tr><th>Slug</th><th>What it covers</th></tr></thead>
+      <tbody>
+        <tr><td><code>ros-agent-loop</code></td><td>The end-to-end loop: find → context → claim → implement → meet ACs with evidence → link → hand off</td></tr>
+        <tr><td><code>ros-accountability</code></td><td>What an agent MAY do vs what only a human MAY do (execute vs release)</td></tr>
+        <tr><td><code>ros-specs-and-acceptance-criteria</code></td><td>Implementing against specs; meeting ACs with real evidence</td></tr>
+        <tr><td><code>ros-assembling-context</code></td><td>Getting the right context cheaply (<code>assemble_context</code>, documents)</td></tr>
+        <tr><td><code>ros-linking-prs-and-commits</code></td><td>Linking PRs and commits back to the issue</td></tr>
+        <tr><td><code>ros-finding-code</code></td><td>Searching the repo effectively (<code>search_code</code>)</td></tr>
+        <tr><td><code>ros-run-lifecycle</code></td><td>Recording your run — telemetry &amp; liveness (<code>open_run</code> / <code>heartbeat_run</code> / <code>close_run</code>)</td></tr>
+        <tr><td><code>ros-creating-and-managing-work</code></td><td>Creating and editing issues, tasks, priorities</td></tr>
+        <tr><td><code>ros-releases</code></td><td>Working with releases (scope, lock/open, ownership)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Tier 2 — a per-repo instance skill (yours to author)</h3>
+    <p>The <code>ros-*</code> skills describe the <em>method</em> but don't know <em>your</em> tracker.
+      Each repo commits one thin skill under <code>.claude/skills/</code> that binds them to the
+      project — which tracker/MCP, <code>owner</code>/<code>repo</code>, and any repo-specific close
+      and git rules — and points agents at the <code>ros-*</code> set for the method. This repo's is
+      <code>ros-workflow</code> (<code>.claude/skills/ros-workflow/SKILL.md</code>): <em>"use the
+      production <code>ros</code> MCP against <code>marut/atlas</code>, not local <code>bd</code>."</em>
+      To onboard a new repo, copy that <code>SKILL.md</code> and edit the facts.</p>
+
     <ul>
-      <li><strong>Must-have skills</strong> — install the product's built-in set (agent loop,
-        accountability, specs &amp; acceptance criteria, assembling context, PR/commit linking) via
-        <strong>Install must-have skills</strong> on the Skills tab.</li>
       <li><strong>Custom skills</strong> — add your own conventions (deploy runbooks, review
         checklists, house style).</li>
-      <li><strong>Delivery to agents</strong> — the DB is the source of truth. <strong>Publish to
-        bucket</strong> writes the active skills as a single <code>skills.tar.gz</code> into the
-        workspace's storage bucket at <code>workspaces/&lt;wsId&gt;/skills.tar.gz</code>; the agent
-        sandbox hydrates it into <code>~/.claude/skills</code> at boot. Nothing is baked into the
-        agent image — edit a skill, republish, next run picks it up.</li>
+      <li><strong>Delivery to agents</strong> — two paths. Tier-1 and custom skills live in the
+        workspace DB (the source of truth); <strong>Publish to bucket</strong> writes the active set
+        as a single <code>skills.tar.gz</code> into <code>workspaces/&lt;wsId&gt;/skills.tar.gz</code>,
+        which the agent sandbox hydrates into <code>~/.claude/skills</code> at boot — edit a skill,
+        republish, next run picks it up. The Tier-2 instance skill travels with the <strong>repo
+        working tree</strong> (committed under <code>.claude/skills/</code>), so it's present for both
+        managed runs and your own local Claude Code sessions.</li>
     </ul>
   </section>
 

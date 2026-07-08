@@ -176,18 +176,39 @@ pick) an issue id and `claim_issue` first. Also reference the issue in the commi
 
 ## 5. Skills (how agents learn your conventions)
 
-Skills are human-authored SKILL.md-style guides (a name, a *when-to-use* description, a body)
-that live per workspace. Agents discover them via `list_skills` and pull the relevant one with
-`get_skill`.
+Skills are SKILL.md-style guides (a name, a *when-to-use* description, a body). Agents discover
+them via `list_skills` and pull the relevant one with `get_skill`. They come in **two tiers**:
 
-- **Must-have skills** — install the product's built-in set (agent loop, accountability,
-  specs & acceptance criteria, assembling context, PR/commit linking) via **Install must-have
-  skills** on the Skills tab.
+**Tier 1 — the built-in generic method (`ros-*`).** Install the product's built-in set via
+**Install must-have skills** on the Skills tab. These nine are identical in every workspace and
+cover the whole agent method:
+
+| Slug | What it covers |
+|---|---|
+| `ros-agent-loop` | The end-to-end loop: find → context → claim → implement → meet ACs with evidence → link → hand off |
+| `ros-accountability` | What an agent MAY do vs what only a human MAY do (execute vs release) |
+| `ros-specs-and-acceptance-criteria` | Implementing against specs; meeting ACs with real evidence |
+| `ros-assembling-context` | Getting the right context cheaply (`assemble_context`, documents) |
+| `ros-linking-prs-and-commits` | Linking PRs and commits back to the issue |
+| `ros-finding-code` | Searching the repo effectively (`search_code`) |
+| `ros-run-lifecycle` | Recording your run — telemetry & liveness (`open_run` / `heartbeat_run` / `close_run`) |
+| `ros-creating-and-managing-work` | Creating and editing issues, tasks, priorities |
+| `ros-releases` | Working with releases (scope, lock/open, ownership) |
+
+**Tier 2 — a per-repo instance skill (yours to author).** The `ros-*` skills describe the
+*method* but don't know *your* tracker. Each repo commits one thin skill under `.claude/skills/`
+that binds them to the project — which tracker/MCP, `owner`/`repo`, and any repo-specific close
+and git rules — and points agents at the `ros-*` set for the method. This repo's is
+`ros-workflow` (`.claude/skills/ros-workflow/SKILL.md`): *"use the production `ros` MCP against
+`marut/atlas`, not local `bd`."* To onboard a new repo, copy that `SKILL.md` and edit the facts.
+
 - **Custom skills** — add your own conventions (deploy runbooks, review checklists, house style).
-- **Delivery to agents** — the DB is the source of truth. **Publish to bucket** writes the active
-  skills as a single `skills.tar.gz` into the workspace's storage bucket at
-  `workspaces/<wsId>/skills.tar.gz`; the agent sandbox hydrates it into `~/.claude/skills` at
-  boot. Nothing is baked into the agent image — edit a skill, republish, next run picks it up.
+- **Delivery to agents** — two paths. Tier-1 and custom skills live in the workspace DB (the
+  source of truth); **Publish to bucket** writes the active set as a single `skills.tar.gz` into
+  `workspaces/<wsId>/skills.tar.gz`, which the agent sandbox hydrates into `~/.claude/skills` at
+  boot — edit a skill, republish, next run picks it up. The Tier-2 instance skill travels with
+  the **repo working tree** (it's committed under `.claude/skills/`), so it's present for both
+  managed runs and your own local Claude Code sessions.
 
 ---
 
