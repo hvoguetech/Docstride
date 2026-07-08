@@ -404,18 +404,21 @@
     <p>Beyond agents running in the managed sandbox (§6), you can capture your <strong>own local
       Claude Code sessions</strong> as <strong>runs</strong> — every tool call, the transcript,
       tokens/cost, and <strong>the directions you give the agent</strong> — visible in a project's
-      <strong>Runs</strong> tab and the <strong>Fleet</strong> view. Capture is <strong>opt-in</strong>:
-      the hook (<code>.claude/hooks/telemetry.sh</code>) is already wired in
-      <code>.claude/settings.json</code> but stays <strong>inert until you set two client-side
-      environment variables</strong>.</p>
+      <strong>Runs</strong> tab and the <strong>Fleet</strong> view. Capture is <strong>opt-in</strong>
+      and installed by one script — the hook stays <strong>inert until you set the client-side env
+      vars</strong>, so it's safe to commit.</p>
 
     <h3>Turn it on</h3>
     <ol class="steps">
       <li><strong>Mint an agent key</strong> (<code>gpc_…</code>) — Workspace → Settings → Agent Access.
         Using an <em>agent</em> identity attributes the runs to the agent (not you) so they surface in Fleet.</li>
-      <li><strong>Write the env file</strong> with the helper (defaults to production; <code>--test</code>
-        smoke-tests auth): <code>scripts/setup-telemetry.sh --token gpc_XXXX --test</code>. It writes
-        <code>.claude/telemetry.env</code> (gitignored — it holds a secret).</li>
+      <li><strong>Install capture</strong> with the one-command installer (run it in any project you
+        want captured; <code>--test</code> smoke-tests auth):
+        <code>scripts/setup-telemetry.sh --token gpc_XXXX --test</code>. It <strong>installs the
+        hook</strong> (<code>.claude/hooks/telemetry.sh</code>), <strong>wires it into
+        <code>.claude/settings.json</code></strong> for every session event (idempotent — existing
+        hooks like <code>bd&nbsp;prime</code> are preserved), and <strong>writes
+        <code>.claude/telemetry.env</code></strong> (gitignored — it holds a secret).</li>
       <li><strong>Activate it in the shell that launches Claude Code</strong>, then start a fresh session:
         <code>source .claude/telemetry.env &amp;&amp; claude</code>.</li>
     </ol>

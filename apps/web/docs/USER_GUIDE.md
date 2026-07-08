@@ -212,17 +212,20 @@ context across runs.
 Beyond agents running in the managed sandbox (§6), you can capture your **own local Claude Code
 sessions** as **runs** on the platform — every tool call, the transcript, tokens/cost, and **the
 directions you give the agent** — visible in a project's **Runs** tab and the **Fleet** view.
-Capture is **opt-in**: the hook (`.claude/hooks/telemetry.sh`) is already wired in
-`.claude/settings.json` but stays **inert until you set two client-side environment variables**.
+Capture is **opt-in** and installed by one script — the hook stays **inert until you set the
+client-side env vars**, so it's safe to commit.
 
 ### Turn it on
 1. **Mint an agent key** (`gpc_…`) — Workspace → Settings → Agent Access → *Create agent*. Using an
    *agent* identity attributes the runs to the agent (not you) so they surface in Fleet.
-2. **Write the env file** with the helper (defaults to production; `--test` smoke-tests auth):
+2. **Install capture** with the one-command installer (run it in any project you want captured;
+   defaults to production; `--test` smoke-tests auth):
    ```bash
    scripts/setup-telemetry.sh --token gpc_XXXX --test
    ```
-   It writes `.claude/telemetry.env` (gitignored — it holds a secret):
+   It **installs the hook** (`.claude/hooks/telemetry.sh`), **wires it into `.claude/settings.json`**
+   for every session lifecycle event (idempotent — existing hooks like `bd prime` are preserved),
+   and **writes `.claude/telemetry.env`** (gitignored — it holds a secret):
    ```bash
    export CLAUDE_TRACE_URL="https://api-production-55536.up.railway.app/api/v1/telemetry"
    export CLAUDE_TRACE_TOKEN="gpc_XXXX"
