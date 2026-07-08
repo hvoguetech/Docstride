@@ -11,7 +11,7 @@ from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository
 from ..models.group import Group
-from ..models.issue import Issue
+from ..models.issue import Issue, issue_group_table
 from ..schemas.group import (
     GroupCreate,
     GroupUpdate,
@@ -54,23 +54,72 @@ def compute_group_path(group: Group, db: Session) -> str:
     return f"{parent.path}.{str(group.id).replace('-', '_')}"
 
 
-def update_descendant_paths(group: Group, db: Session):
-    """Update paths for all descendants when a group is moved."""
-    # Get all descendants
-    descendants = db.query(Group).filter(
-        (Group.id == group.id)
-    ).all()
+# ── Subtree helpers (hierarchy rollup) ──────────────────────────────────────
+# Groups form a tree (parent_id + ltree path). "Issues in a group" and the group's
+# issue_count are SUBTREE rollups: a group owns everything attached to it or any of
+# its descendants. We resolve the subtree by walking parent_id (not the ltree path):
+# parent_id is authoritative even mid-move, when a move is actively rewriting paths.
 
-    for descendant in descendants:
-        # Recompute path based on current parent chain
+def _children_map(db: Session, repository_id) -> dict:
+    """parent_id -> [child group id] for the whole repo (one query)."""
+    out: dict = {}
+    for gid, pid in db.query(Group.id, Group.parent_id).filter(
+            Group.repository_id == repository_id).all():
+        out.setdefault(pid, []).append(gid)
+    return out
+
+
+def _subtree_ids(root_id, children: dict) -> set:
+    """All group ids in root_id's subtree (root + transitive children)."""
+    out: set = set()
+    stack = [root_id]
+    while stack:
+        gid = stack.pop()
+        if gid in out:
+            continue
+        out.add(gid)
+        stack.extend(children.get(gid, ()))
+    return out
+
+
+def _direct_issue_ids(db: Session, repository_id) -> dict:
+    """group_id -> set(issue_id) directly attached, for the whole repo."""
+    group_ids = [r[0] for r in db.query(Group.id).filter(
+        Group.repository_id == repository_id).all()]
+    out: dict = {}
+    if group_ids:
+        for gid, iid in db.query(
+                issue_group_table.c.group_id, issue_group_table.c.issue_id).filter(
+                issue_group_table.c.group_id.in_(group_ids)).all():
+            out.setdefault(gid, set()).add(iid)
+    return out
+
+
+def _subtree_issue_count(root_id, children: dict, direct: dict) -> int:
+    """Count of DISTINCT issues attached anywhere in a group's subtree."""
+    ids: set = set()
+    for gid in _subtree_ids(root_id, children):
+        ids |= direct.get(gid, set())
+    return len(ids)
+
+
+def update_descendant_paths(group: Group, db: Session):
+    """Recompute ltree paths for a group's whole subtree after a move.
+
+    Descendants are located via parent_id — the ltree path is being rewritten here,
+    so it can't be used to find them. Each path is rebuilt from the id chain up to the
+    root, so recompute order doesn't matter."""
+    children = _children_map(db, group.repository_id)
+    for gid in _subtree_ids(group.id, children):
+        descendant = db.query(Group).filter(Group.id == gid).first()
+        if not descendant:
+            continue
         path_parts = []
         current = descendant
         while current:
             path_parts.insert(0, str(current.id).replace('-', '_'))
-            if current.parent_id:
-                current = db.query(Group).filter(Group.id == current.parent_id).first()
-            else:
-                current = None
+            current = (db.query(Group).filter(Group.id == current.parent_id).first()
+                       if current.parent_id else None)
         descendant.path = '.'.join(path_parts)
 
 
@@ -90,25 +139,16 @@ async def list_groups(
         .order_by(Group.path)\
         .all()
 
-    # Add computed counts for each group
+    # Build the tree + membership once, then roll counts up the subtree (3 queries
+    # total instead of ~2 per group, and issue_count now includes descendants).
+    children = _children_map(db, repository.id)
+    direct = _direct_issue_ids(db, repository.id)
+
     group_responses = []
     for group in groups:
-        # Count direct children
-        child_count = db.query(Group)\
-            .filter(Group.parent_id == group.id)\
-            .count()
-
-        # Count issues in this group and descendants
-        issue_count = db.query(Issue)\
-            .join(Issue.groups)\
-            .filter(
-                Group.repository_id == repository.id,
-                (Group.id == group.id)
-            ).count()
-
         group_data = GroupResponse.from_orm(group)
-        group_data.child_count = child_count
-        group_data.issue_count = issue_count
+        group_data.child_count = len(children.get(group.id, ()))
+        group_data.issue_count = _subtree_issue_count(group.id, children, direct)
         group_responses.append(group_data)
 
     return GroupListResponse(
@@ -133,19 +173,18 @@ async def get_groups_tree(
         .order_by(Group.path)\
         .all()
 
+    # Membership + tree once; counts are subtree rollups (see list_groups).
+    children_map = _children_map(db, repository.id)
+    direct = _direct_issue_ids(db, repository.id)
+
     # Build tree structure
     group_dict = {}
     root_groups = []
 
     for group in groups:
-        # Add computed counts
-        child_count = db.query(Group).filter(Group.parent_id == group.id).count()
-        issue_count = db.query(Issue).join(Issue.groups)\
-            .filter(Group.id == group.id).count()
-
         group_node = GroupTreeNode.from_orm(group)
-        group_node.child_count = child_count
-        group_node.issue_count = issue_count
+        group_node.child_count = len(children_map.get(group.id, ()))
+        group_node.issue_count = _subtree_issue_count(group.id, children_map, direct)
         group_node.children = []
 
         group_dict[group.id] = group_node
@@ -225,20 +264,13 @@ async def get_group(
             detail="Group not found"
         )
 
-    # Add computed counts
-    child_count = db.query(Group).filter(Group.parent_id == group.id).count()
-
-    # Count issues in this group and all descendants
-    issue_count = db.query(Issue)\
-        .join(Issue.groups)\
-        .filter(
-            Group.repository_id == repository.id,
-            (Group.id == group.id)
-        ).count()
+    # Computed counts — issue_count is the subtree rollup (group + all descendants).
+    children = _children_map(db, repository.id)
+    direct = _direct_issue_ids(db, repository.id)
 
     group_data = GroupResponse.from_orm(group)
-    group_data.child_count = child_count
-    group_data.issue_count = issue_count
+    group_data.child_count = len(children.get(group.id, ()))
+    group_data.issue_count = _subtree_issue_count(group.id, children, direct)
 
     return group_data
 
@@ -406,18 +438,20 @@ async def get_group_issues(
             detail="Group not found"
         )
 
-    query = db.query(Issue).join(Issue.groups)
-
     if include_descendants:
-        # Include issues from this group and all descendants
-        query = query.filter(
-            (Group.id == group.id)
-        )
+        # This group + every descendant (parent_id walk over the repo's groups).
+        group_ids = _subtree_ids(group.id, _children_map(db, repository.id))
     else:
-        # Only issues directly in this group
-        query = query.filter(Group.id == group.id)
+        group_ids = {group.id}
 
-    issues = query.all()
+    # distinct(): an issue attached to several groups in the subtree returns once.
+    issues = (
+        db.query(Issue)
+        .join(Issue.groups)
+        .filter(Group.id.in_(group_ids))
+        .distinct()
+        .all()
+    )
 
     # Return using existing issue schema
     from ..schemas.issue import IssueResponse
