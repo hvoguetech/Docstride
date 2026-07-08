@@ -29,7 +29,9 @@ from ..core.database import Base
 
 # Allowed values kept as plain strings (no DB enums) so create_all on a fresh
 # dev DB stays migration-free; values are validated at the API layer.
-RUN_STATUSES = ("running", "completed", "failed", "aborted", "stale")
+# "waiting" = paused awaiting a human decision (e.g. after report_blocker); excluded from
+# the staleness reaper and resumed to "running" on the next heartbeat/telemetry event.
+RUN_STATUSES = ("running", "waiting", "completed", "failed", "aborted", "stale")
 EVENT_TYPES = (
     "message",
     "thinking",

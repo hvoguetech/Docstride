@@ -688,6 +688,11 @@ async def report_blocker(
             detail="Nothing to bounce: no linked spec is in_progress or agent_ready",
         )
 
+    # Pause any run bound to this issue so the reaper doesn't mark it 'stale' while it
+    # waits for a human to act on the blocker; it resumes on the next heartbeat. (#221)
+    from ..services.run_lifecycle import pause_runs_for_issue
+    pause_runs_for_issue(db, issue.id, reason=data.reason)
+
     db.commit()
 
     return {

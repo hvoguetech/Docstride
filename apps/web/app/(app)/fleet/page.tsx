@@ -25,6 +25,7 @@ import {
 import {
   formatAge,
   isIdle,
+  groupRunsByRepo,
   splitRepoSlug,
   type FleetResponse,
   type FleetRun,
@@ -121,7 +122,9 @@ function AgentRow({
   onForceRelease: (run: FleetRun) => void;
   heartbeatTimeout?: number;
 }) {
-  const idle = isIdle(run, heartbeatTimeout);
+  const waiting = !!run.waiting;
+  // A run paused for a human decision isn't "idle/maybe-dead" — surface it distinctly.
+  const idle = !waiting && isIdle(run, heartbeatTimeout);
   const parts = splitRepoSlug(run.repo);
   const issueHref =
     parts && run.issue_number != null
@@ -133,7 +136,7 @@ function AgentRow({
       : null;
 
   return (
-    <Card className={run.stuck ? 'border-red-300 dark:border-red-800' : idle ? 'border-amber-300 dark:border-amber-800' : undefined}>
+    <Card className={run.stuck ? 'border-red-300 dark:border-red-800' : waiting ? 'border-blue-300 dark:border-blue-800' : idle ? 'border-amber-300 dark:border-amber-800' : undefined}>
       <CardContent className="flex flex-col gap-3 py-3 lg:flex-row lg:items-center lg:gap-4">
         {/* Agent + model */}
         <div className="min-w-0 lg:w-48 lg:shrink-0">
@@ -143,6 +146,11 @@ function AgentRow({
               {run.agent_name || 'Unknown agent'}
             </span>
             {run.stuck && <StuckBadge />}
+            {waiting && (
+              <Badge variant="outline" className="border-blue-400 text-[10px] text-blue-600 dark:text-blue-300">
+                Waiting for input
+              </Badge>
+            )}
           </div>
           {run.model && (
             <Badge
@@ -195,10 +203,12 @@ function AgentRow({
           {run.last_seen_seconds != null && (
             <MetaCell icon={Activity}>
               <span
-                className={idle ? 'text-amber-600 dark:text-amber-400' : ''}
-                title={idle ? 'No heartbeat/event within the liveness window — may be dead (will be marked stale)' : 'Last heartbeat/event from the agent'}
+                className={waiting ? 'text-blue-600 dark:text-blue-300' : idle ? 'text-amber-600 dark:text-amber-400' : ''}
+                title={waiting ? 'Paused awaiting a human decision (report_blocker) — not stale' : idle ? 'No heartbeat/event within the liveness window — may be dead (will be marked stale)' : 'Last heartbeat/event from the agent'}
               >
-                seen {formatAge(run.last_seen_seconds)} ago{idle ? ' · idle' : ''}
+                {waiting
+                  ? `paused ${formatAge(run.last_seen_seconds)}`
+                  : `seen ${formatAge(run.last_seen_seconds)} ago${idle ? ' · idle' : ''}`}
               </span>
             </MetaCell>
           )}
@@ -350,11 +360,17 @@ export default function FleetPage() {
       </div>
 
       {/* Summary strip */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-6">
         <SummaryStat
           icon={Bot}
           label="Active"
           value={summary?.active_runs ?? 0}
+        />
+        <SummaryStat
+          icon={Clock}
+          label="Waiting"
+          value={summary?.waiting ?? 0}
+          tone={summary && (summary.waiting ?? 0) > 0 ? 'warn' : 'default'}
         />
         <SummaryStat
           icon={Workflow}
@@ -410,16 +426,27 @@ export default function FleetPage() {
         </div>
       )}
 
-      {/* Agent rows */}
+      {/* Agent rows — grouped by repository (its session runs nested under it) */}
       {!isLoading && !isError && runs.length > 0 && (
-        <div className="space-y-2">
-          {runs.map((run) => (
-            <AgentRow
-              key={run.run_id}
-              run={run}
-              onForceRelease={openRelease}
-              heartbeatTimeout={data?.heartbeat_timeout_seconds}
-            />
+        <div className="space-y-4">
+          {groupRunsByRepo(runs).map(({ repo, runs: repoRuns }) => (
+            <div key={repo} className="space-y-2">
+              <h2 className="flex items-center gap-2 px-1 text-sm font-semibold text-muted-foreground">
+                <Workflow className="h-4 w-4" />
+                {repo}
+                <span className="font-normal text-muted-foreground/60">
+                  ({repoRuns.length})
+                </span>
+              </h2>
+              {repoRuns.map((run) => (
+                <AgentRow
+                  key={run.run_id}
+                  run={run}
+                  onForceRelease={openRelease}
+                  heartbeatTimeout={data?.heartbeat_timeout_seconds}
+                />
+              ))}
+            </div>
           ))}
         </div>
       )}

@@ -198,8 +198,8 @@ def _fleet_snapshot(db: Session, repo_ids: set, *, unlinked_for_user_id=None) ->
         return {
             "runs": [],
             "unattributed": unattributed,
-            "summary": {"active_runs": 0, "in_progress": 0, "blocked": 0, "stuck": 0,
-                        "unlinked_runs": len(unattributed)},
+            "summary": {"active_runs": 0, "waiting": 0, "in_progress": 0, "blocked": 0,
+                        "stuck": 0, "unlinked_runs": len(unattributed)},
             "stuck_ttl_seconds": STUCK_LOCK_TTL_SECS,
             "heartbeat_timeout_seconds": settings.RUN_HEARTBEAT_TIMEOUT_SECS,
             "as_of": str(_now()),
@@ -207,7 +207,9 @@ def _fleet_snapshot(db: Session, repo_ids: set, *, unlinked_for_user_id=None) ->
 
     runs = (
         db.query(AgentRun)
-        .filter(AgentRun.status == "running")
+        # Include 'waiting' (paused awaiting a human decision) so a blocked session stays
+        # visible as "waiting" instead of vanishing / being reaped as stale. (#221)
+        .filter(AgentRun.status.in_(("running", "waiting")))
         .order_by(AgentRun.started_at.desc())
         .all()
     )
@@ -254,6 +256,10 @@ def _fleet_snapshot(db: Session, repo_ids: set, *, unlinked_for_user_id=None) ->
 
         items.append({
             "run_id": str(run.id),
+            "session_id": run.session_id,
+            "repository_id": str(repo.id) if repo else None,
+            "status": run.status,
+            "waiting": run.status == "waiting",
             "agent_name": run.agent_name,
             "model": run.model,
             "started_at": str(run.started_at) if run.started_at else None,
@@ -273,7 +279,8 @@ def _fleet_snapshot(db: Session, repo_ids: set, *, unlinked_for_user_id=None) ->
         })
 
     # ── Summary strip (scoped to the caller's repos) ──
-    active_runs = len(items)  # only the runs the caller can see
+    waiting_count = sum(1 for i in items if i["waiting"])
+    active_runs = len(items) - waiting_count  # 'running' runs the caller can see
     in_progress = (
         db.query(Issue)
         .filter(Issue.is_locked == True, Issue.repository_id.in_(repo_ids))  # noqa: E712
@@ -286,6 +293,7 @@ def _fleet_snapshot(db: Session, repo_ids: set, *, unlinked_for_user_id=None) ->
         "unattributed": unattributed,
         "summary": {
             "active_runs": active_runs,
+            "waiting": waiting_count,
             "in_progress": in_progress,
             "blocked": blocked,
             "stuck": stuck_count,

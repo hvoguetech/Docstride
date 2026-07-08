@@ -310,10 +310,31 @@ def close_run(db: Session, run: AgentRun, *, status: str = "completed",
 
 def touch_run(db: Session, run: AgentRun) -> None:
     """Mark a run as alive now (bump ``last_seen``). Called by the heartbeat endpoint and
-    on telemetry-event ingest. Only meaningful while running; a closed run is left as-is
-    so a late stray event can't resurrect a finished run's liveness."""
-    if run is not None and run.status == "running":
+    on telemetry-event ingest. A ``waiting`` run (paused for a human decision) is resumed
+    back to ``running`` when activity returns; a closed run is left as-is so a late stray
+    event can't resurrect a finished run's liveness."""
+    if run is None:
+        return
+    if run.status == "waiting":
+        run.status = "running"
         run.last_seen = func.now()
+    elif run.status == "running":
+        run.last_seen = func.now()
+
+
+def pause_runs_for_issue(db: Session, issue_id, *, reason: Optional[str] = None) -> list:
+    """Transition any RUNNING run bound to an issue into ``waiting`` (paused, awaiting a
+    human decision) so the reaper's heartbeat-age check doesn't mark it ``stale``. Used by
+    report_blocker. Returns the paused runs; each resumes automatically on its next
+    heartbeat/telemetry event (see touch_run). (#221)"""
+    runs = (
+        db.query(AgentRun)
+        .filter(AgentRun.issue_id == issue_id, AgentRun.status == "running")
+        .all()
+    )
+    for r in runs:
+        r.status = "waiting"
+    return runs
 
 
 def close_by_session(db: Session, session_id: str, *, status: str = "completed",

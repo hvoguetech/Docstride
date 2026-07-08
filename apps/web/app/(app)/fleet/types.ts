@@ -5,6 +5,14 @@
 
 export interface FleetRun {
   run_id: string;
+  /** Session this run belongs to — the grouping key for the dashboard tree. */
+  session_id?: string | null;
+  /** Repository id (grouping key); repo slug is in `repo`. */
+  repository_id?: string | null;
+  /** Run lifecycle status: 'running' | 'waiting' (paused for a human) | ... */
+  status?: string | null;
+  /** Paused awaiting a human decision (report_blocker) — NOT stale/idle. */
+  waiting?: boolean;
   agent_name?: string | null;
   model?: string | null;
   started_at?: string | null;
@@ -36,6 +44,8 @@ export interface UnattributedRun {
 
 export interface FleetSummary {
   active_runs: number;
+  /** Runs paused awaiting a human decision (not stale). */
+  waiting?: number;
   in_progress: number;
   blocked: number;
   stuck: number;
@@ -59,6 +69,24 @@ export interface FleetResponse {
 export function isIdle(run: FleetRun, timeoutSeconds?: number): boolean {
   if (run.last_seen_seconds == null || !timeoutSeconds) return false;
   return run.last_seen_seconds > timeoutSeconds;
+}
+
+/** Group fleet runs by repository slug (the dashboard tree's top level). Runs with no
+ *  repo slug fall under "(unknown)". Group + run order follows the server's ordering. */
+export function groupRunsByRepo(
+  runs: FleetRun[],
+): { repo: string; runs: FleetRun[] }[] {
+  const order: string[] = [];
+  const byRepo = new Map<string, FleetRun[]>();
+  for (const run of runs) {
+    const key = run.repo || '(unknown)';
+    if (!byRepo.has(key)) {
+      byRepo.set(key, []);
+      order.push(key);
+    }
+    byRepo.get(key)!.push(run);
+  }
+  return order.map((repo) => ({ repo, runs: byRepo.get(repo)! }));
 }
 
 export interface ForceReleaseLockRequest {
