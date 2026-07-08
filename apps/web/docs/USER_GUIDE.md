@@ -3,13 +3,13 @@
      nav/callouts/tables that pandoc can't reproduce). When you change content here, update
      ../public/user-guide.html to match. Both live under apps/web so they ship together. -->
 
-# ROS — User Guide
+# RamanOS — User Guide
 
-ROS is an **AI-enabled git project management** platform. You write specs; ROS turns them into
-verifiable work; AI agents (Claude Code, running in isolated sandboxes) pick that work up and
-implement it — with **humans owning every accountability gate**. This guide covers everything a
-user needs: core concepts, the UI, configuration, the MCP server agents connect through, and
-how agents actually run.
+RamanOS is the **system of record for AI software engineering** — a lineage-backed execution
+platform where every agent action, decision, artifact, and review is traceable and governed.
+Humans and agents work side by side across the entire lifecycle, with shared context, clear
+ownership, and review built into every step. This guide covers everything a user needs: core
+concepts, the UI, configuration, the MCP server agents connect through, and how agents actually run.
 
 > Terminology: the agent-facing integration (MCP server + its tools) is branded **`ros`** — its
 > tools appear as `mcp__ros__*` and it's referenced as the **`ros`** server in `.mcp.json`.
@@ -417,7 +417,7 @@ content across so nothing is retyped.
 
 ---
 
-*This guide reflects the current ROS build. Feature areas: specs & acceptance criteria, the
+*This guide reflects the current RamanOS build. Feature areas: specs & acceptance criteria, the
 context supply chain, document categories, skills, releases (owner + scope lock) & artifacts,
 issue linking, similar-issue detection, notes, CI gates, the agent fleet, and the `ros` MCP
 integration.*
