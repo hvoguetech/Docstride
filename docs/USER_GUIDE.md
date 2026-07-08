@@ -272,7 +272,57 @@ human elevates it to top retrieval authority by **verifying** the document (see 
 
 ---
 
-## 8. Accountability & gates (must-know)
+## 8. Planning & organizing work
+
+Beyond the spec-driven core, these features keep the issue/release graph clean and honest.
+
+### Releases: owner + scope lock
+A **release** groups issues toward a shipping target. Two governance controls sit on it — both
+**human-only** (they gate work / assign responsibility; see §9):
+
+- **Release Owner** — the human accountable for the release. Set at creation or reassign later
+  (Releases tab, or `PATCH /releases/{id}` with `owner_id`).
+- **Scope lock** — freeze the release's issue set. While **locked**, adding/removing issues is
+  rejected (409); you must **open** (unlock) the release to change scope, then re-lock. Both the
+  **lock** and **open** transitions are recorded (who + when) in the release's event trail.
+- **Post-start scope tracking** — a release gets a `started_at` (set on entering *In Progress* or
+  on its first lock, whichever comes first). The **scope report**
+  (`GET /releases/{id}/scope-report`) splits its issues into *baseline* (in scope at start) vs
+  *added-after-start* (scope creep), and includes the lock/open history — the shape reports consume.
+
+### Linking issues (related / blocks / parent)
+Issues connect three ways on one edge model:
+- **blocks / blocked-by** — a dependency; a blocked issue isn't *ready* until its blocker closes
+  (feeds the agent ready-queue; cycles are rejected).
+- **parent / child** — hierarchy (epic → sub-tasks).
+- **related** — an undirected see-also / duplicate-of / related-work link (no ordering, no gating).
+
+Read them all in one place: `GET /issues/{n}/links` → `{ blocks, blocked_by, parent, children,
+related }` (the "Linked issues" view). Create/remove via `POST` / `DELETE /issues/{n}/links` or the
+MCP tools **`link_issues`** / **`get_issue_links`**. Linking is an organizing action — **agents may
+link**; self-links and cycles are rejected (400).
+
+### Similar-issue detection (catch duplicates at creation)
+As you type a new issue's title, ROS surfaces **possible duplicates / similar issues** inline
+(embedding similarity over existing issues) so you can link or reconsider *before* filing. Also
+available on an existing issue (`GET /issues/{n}/similar`) and via the MCP tool
+**`find_similar_issues`** (by number, or by draft text before the issue exists) — call it at the
+start of filing to avoid dupes. It is **suggest-only**: it never auto-links or closes.
+
+- **Activation (one-time per project):** similarity matches against *embedded* issues, so populate
+  them once with `POST /repos/{owner}/{repo}/issues/reembed` (idempotent — skips unchanged). Until
+  then it fail-opens to empty (no false hints). Requires an embedding key (`OPENAI_API_KEY`); with
+  no key the feature simply no-ops.
+
+### Notes → promote to a Document or Issue
+Capture a lightweight **note** from a discussion (the Notes tab, or the `create_note` MCP tool),
+then **promote** it into a first-class **Document** (spec/knowledge) or **Issue** when it's worth
+acting on — from the note (*Promote*) or the promote MCP tool / API. Promotion carries the note's
+content across so nothing is retyped.
+
+---
+
+## 9. Accountability & gates (must-know)
 
 | Action | Agent | Human |
 |---|---|---|
@@ -280,10 +330,12 @@ human elevates it to top retrieval authority by **verifying** the document (see 
 | Claim, implement, `update_section_status` | ✅ | ✅ |
 | Mark an AC **met** (with evidence) | ✅ | ✅ |
 | Link PRs/commits, attach artifacts | ✅ | ✅ |
+| Link/relate issues, find similar, promote a note | ✅ | ✅ |
 | `report_blocker`, `mark_dev_done` (hand off) | ✅ | ✅ |
 | **Close an issue** (`update_issue(state="closed")`) | ❌ | ✅ |
 | **Approve spec → `agent_ready`** / request changes | ❌ | ✅ |
 | **Waive** an acceptance criterion | ❌ | ✅ |
+| **Lock/open a release's scope; set/reassign the Release Owner** | ❌ | ✅ |
 | Force-unlock / supersede / deprecate | ❌ | ✅ |
 
 - **Spec readiness lifecycle:** `draft → in_review → agent_ready → in_progress → done`
@@ -299,7 +351,7 @@ human elevates it to top retrieval authority by **verifying** the document (see 
 
 ---
 
-## 9. Troubleshooting
+## 10. Troubleshooting
 
 - **MCP won't connect / “needs authentication.”** Ensure `GPM_API_KEY` is exported in the shell
   that launched your agent, then reconnect (`/mcp`). Verify the URL is the `/mcp` endpoint.
@@ -327,5 +379,6 @@ human elevates it to top retrieval authority by **verifying** the document (see 
 ---
 
 *This guide reflects the current ROS build. Feature areas: specs & acceptance criteria, the
-context supply chain, document categories, skills, releases & artifacts, CI gates, the agent
-fleet, and the `ros` MCP integration.*
+context supply chain, document categories, skills, releases (owner + scope lock) & artifacts,
+issue linking, similar-issue detection, notes, CI gates, the agent fleet, and the `ros` MCP
+integration.*
