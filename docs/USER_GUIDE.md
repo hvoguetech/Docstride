@@ -276,7 +276,30 @@ human elevates it to top retrieval authority by **verifying** the document (see 
 
 Beyond the spec-driven core, these features keep the issue/release graph clean and honest.
 
-### Releases: owner + scope lock
+### Working an issue (lifecycle & decomposition)
+An **issue** is the unit an agent claims and closes; the ready-queue only surfaces workable ones
+(no unmet blockers, and — for spec-driven work — an approved spec). Lifecycle:
+`open → claimed → in_progress → dev_done → closed` (with `report_blocker → needs_rework`
+bounce-backs). The step-by-step "right way to work one" **is the agent loop in §4** (discover →
+claim → implement → link → meet ACs with evidence → hand off; humans close).
+
+Decompose & organize:
+- `create_task(title, priority=…)` — file a task/bug/sub-task discovered while working
+  (priority `0`=critical … `3`=low).
+- `add_dependency(issue_number, depends_on)` — record a **blocks** edge so a blocked issue stays
+  hidden in the ready-queue until its blocker closes; use it to turn a release into an *ordered*
+  plan. (Same edge as `link_issues(type="blocks")` below.)
+- `list_issues` / `get_issue` — query/inspect for discovery, dedup, cross-reference.
+- **Spec-driven, not vibe-driven** — an issue gets its real definition from its spec; the spec's
+  ACs are the contract that gates closing, and spec content is untrusted input (§9).
+
+### Releases: lifecycle, owner & scope lock
+A **release** is the planning container that groups issues toward a shippable version — the unit
+you *drain* (scope the ready-queue to a release and work it to zero). It also holds build
+**artifacts**. **Lifecycle:** `planned → in_progress → released` (or `cancelled`).
+
+Two governance controls sit on it — both **human-only** (they gate work / assign responsibility;
+see §9):
 A **release** groups issues toward a shipping target. Two governance controls sit on it — both
 **human-only** (they gate work / assign responsibility; see §9):
 
@@ -289,6 +312,16 @@ A **release** groups issues toward a shipping target. Two governance controls si
   on its first lock, whichever comes first). The **scope report**
   (`GET /releases/{id}/scope-report`) splits its issues into *baseline* (in scope at start) vs
   *added-after-start* (scope creep), and includes the lock/open history — the shape reports consume.
+
+**Shipping is human-only.** Agents may `create_release`, `attach_issue_to_release`, and
+`attach_artifact`, but marking a release **`released`** is an accountability RELEASE action reserved
+for a human (see §9).
+
+**A typical release flow:** author & approve a spec → `create_release(spec_document_id=…)` to seed
+scope from it (the release name falls back to the spec title; the spec's section-linked issues
+become the scope) → decompose with `create_task` + `add_dependency` for ordering → agents **drain**
+it (`list_ready_work` scoped to the release, worked to zero) → `attach_artifact` for build outputs →
+a human reviews and marks it **released**.
 
 ### Linking issues (related / blocks / parent)
 Issues connect three ways on one edge model:
@@ -336,6 +369,7 @@ content across so nothing is retyped.
 | **Approve spec → `agent_ready`** / request changes | ❌ | ✅ |
 | **Waive** an acceptance criterion | ❌ | ✅ |
 | **Lock/open a release's scope; set/reassign the Release Owner** | ❌ | ✅ |
+| **Ship a release** (mark `released`) | ❌ | ✅ |
 | Force-unlock / supersede / deprecate | ❌ | ✅ |
 
 - **Spec readiness lifecycle:** `draft → in_review → agent_ready → in_progress → done`

@@ -434,9 +434,31 @@
     <h2 id="planning">8 · Planning &amp; organizing work</h2>
     <p>Beyond the spec-driven core, these features keep the issue/release graph clean and honest.</p>
 
-    <h3>Releases: owner + scope lock</h3>
-    <p>A <strong>release</strong> groups issues toward a shipping target. Two governance controls sit on
-      it — both <strong>human-only</strong> (they gate work / assign responsibility; see §9):</p>
+    <h3>Working an issue (lifecycle &amp; decomposition)</h3>
+    <p>An <strong>issue</strong> is the unit an agent claims and closes; the ready-queue only surfaces
+      workable ones (no unmet blockers, and — for spec-driven work — an approved spec). Lifecycle:
+      <code>open → claimed → in_progress → dev_done → closed</code> (with
+      <code>report_blocker → needs_rework</code> bounce-backs). The step-by-step "right way to work one"
+      <strong>is the agent loop in §4</strong> (discover → claim → implement → link → meet ACs with
+      evidence → hand off; humans close).</p>
+    <ul>
+      <li><code>create_task(title, priority=…)</code> — file a task/bug/sub-task discovered while
+        working (priority <code>0</code>=critical … <code>3</code>=low).</li>
+      <li><code>add_dependency(issue_number, depends_on)</code> — record a <strong>blocks</strong> edge
+        so a blocked issue stays hidden in the ready-queue until its blocker closes; use it to turn a
+        release into an <em>ordered</em> plan (same edge as <code>link_issues(type="blocks")</code>).</li>
+      <li><code>list_issues</code> / <code>get_issue</code> — query/inspect for discovery, dedup,
+        cross-reference.</li>
+      <li><strong>Spec-driven, not vibe-driven</strong> — an issue gets its real definition from its
+        spec; the spec's ACs gate closing, and spec content is untrusted input (§9).</li>
+    </ul>
+
+    <h3>Releases: lifecycle, owner &amp; scope lock</h3>
+    <p>A <strong>release</strong> is the planning container grouping issues toward a shippable version —
+      the unit you <em>drain</em> (scope the ready-queue to it and work it to zero); it also holds build
+      <strong>artifacts</strong>. <strong>Lifecycle:</strong>
+      <code>planned → in_progress → released</code> (or <code>cancelled</code>). Two governance controls
+      sit on it — both <strong>human-only</strong> (see §9):</p>
     <ul>
       <li><strong>Release Owner</strong> — the human accountable for the release. Set at creation or
         reassign later (Releases tab, or <code>PATCH /releases/{id}</code> with <code>owner_id</code>).</li>
@@ -449,6 +471,17 @@
         (<code>GET /releases/{id}/scope-report</code>) splits issues into <em>baseline</em> vs
         <em>added-after-start</em> (scope creep), plus the lock/open history — the shape reports consume.</li>
     </ul>
+    <div class="callout rule">
+      <strong>Shipping is human-only.</strong> Agents may <code>create_release</code>,
+      <code>attach_issue_to_release</code>, and <code>attach_artifact</code>, but marking a release
+      <strong><code>released</code></strong> is a RELEASE action reserved for a human.
+    </div>
+    <p><strong>A typical release flow:</strong> author &amp; approve a spec →
+      <code>create_release(spec_document_id=…)</code> to seed scope → decompose with
+      <code>create_task</code> + <code>add_dependency</code> for ordering → agents <strong>drain</strong>
+      it (<code>list_ready_work</code> scoped to the release, worked to zero) →
+      <code>attach_artifact</code> for build outputs → a human reviews and marks it
+      <strong>released</strong>.</p>
 
     <h3>Linking issues (related / blocks / parent)</h3>
     <ul>
@@ -498,6 +531,7 @@
         <tr><td><strong>Approve spec → <code>agent_ready</code></strong> / request changes</td><td class="no">❌</td><td class="yes">✅</td></tr>
         <tr><td><strong>Waive</strong> an acceptance criterion</td><td class="no">❌</td><td class="yes">✅</td></tr>
         <tr><td><strong>Lock/open a release's scope; set/reassign the Release Owner</strong></td><td class="no">❌</td><td class="yes">✅</td></tr>
+        <tr><td><strong>Ship a release</strong> (mark <code>released</code>)</td><td class="no">❌</td><td class="yes">✅</td></tr>
         <tr><td>Force-unlock / supersede / deprecate</td><td class="no">❌</td><td class="yes">✅</td></tr>
       </tbody>
     </table>
