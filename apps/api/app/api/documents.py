@@ -54,6 +54,7 @@ from ..models.issue import Issue
 from ..models.reference import issue_document_table
 from ..models.linked_pr import LinkedPullRequest
 from ..models.file import FileAsset, FileVersion
+from ..models.workspace import Workspace
 from ..services.event_bus import event_bus
 from ..services import chunking
 from ..services import spec_scoring
@@ -358,6 +359,18 @@ async def import_existing_files(
     from ..services.object_store import blob_store
 
     repository = get_repository_or_404(owner, repo, db, current_user)
+
+    # Owner-only: bulk-creating Documents from every uploaded file is a workspace-owner
+    # action (the UI hides the button for non-owners; enforce it here too).
+    ws = (
+        db.query(Workspace).filter(Workspace.id == repository.workspace_id).first()
+        if repository.workspace_id else None
+    )
+    owner_id = ws.owner_id if ws else repository.owner_id
+    if current_user.id != owner_id:
+        raise HTTPException(
+            status_code=403, detail="Only the workspace owner can import existing files."
+        )
 
     q = db.query(FileAsset).filter(FileAsset.repository_id == repository.id)
     if folder_id:

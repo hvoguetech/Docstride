@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { apiFetch, getToken } from '@/lib/use-api';
+import { useCurrentUser } from '@/lib/use-current-user';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -436,6 +437,11 @@ export function DocumentsTreeView({
   const [creatingRelease, setCreatingRelease] = useState(false);
 
   const base = `/repos/${owner}/${repo}`;
+  // Owner-only bulk backfill (import all existing uploaded files as specs). Best-effort
+  // client gate (repo owner === URL owner); the endpoint enforces workspace-owner.
+  const { user } = useCurrentUser();
+  const isOwner = !!user && user.username === owner;
+  const [backfilling, setBackfilling] = useState(false);
 
   const toggleDoc = (id: string) => setSelectedDocs((prev) => {
     const next = new Set(prev);
@@ -607,6 +613,29 @@ export function DocumentsTreeView({
     }
   }
 
+  // Owner-only bulk backfill: import ALL existing uploaded parseable files as spec docs.
+  async function handleBackfill() {
+    if (!window.confirm(
+      'Import all existing uploaded files (.md/.html/.pdf/.docx) in this repo as spec documents? Files already imported are skipped.'
+    )) return;
+    setBackfilling(true);
+    try {
+      const res = await apiFetch<{ counts: { imported: number; skipped: number; failed: number } }>(
+        `${base}/documents/import-existing-files`,
+        { method: 'POST' },
+      );
+      const c = res?.counts;
+      toast.success(
+        `Imported ${c?.imported ?? 0} · skipped ${c?.skipped ?? 0}${c?.failed ? ` · failed ${c.failed}` : ''}`
+      );
+      refresh();
+    } catch (err: any) {
+      toast.error(err?.message || 'Import failed');
+    } finally {
+      setBackfilling(false);
+    }
+  }
+
   async function doMove(destFolderId: string | null) {
     if (!moveTarget) return;
     const t = moveTarget;
@@ -646,6 +675,13 @@ export function DocumentsTreeView({
             <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs"
                     onClick={() => importInputRef.current?.click()}
                     title="Import a .md / .html / .pdf / .docx file as a spec document">Import</Button>
+            {isOwner && (
+              <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs"
+                      onClick={handleBackfill} disabled={backfilling}
+                      title="Import ALL existing uploaded files in this repo as spec documents (workspace owner only)">
+                {backfilling ? '…' : 'Import all'}
+              </Button>
+            )}
             <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs" onClick={expandAll}>Expand</Button>
             <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs" onClick={collapseAll}>Collapse</Button>
           </div>
