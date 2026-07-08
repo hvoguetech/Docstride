@@ -1,12 +1,14 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/use-api';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { buildEventTree, type RunEvent, type RunEventsResponse } from '../[owner]/[repo]/runs/types';
+import { EventStep } from '../[owner]/[repo]/runs/event-step';
 import {
   Activity,
   AlertTriangle,
@@ -21,6 +23,8 @@ import {
   Unlink,
   Unlock,
   Workflow,
+  ChevronRight,
+  ChevronDown,
 } from 'lucide-react';
 import {
   formatAge,
@@ -125,6 +129,7 @@ function AgentRow({
   const waiting = !!run.waiting;
   // A run paused for a human decision isn't "idle/maybe-dead" — surface it distinctly.
   const idle = !waiting && isIdle(run, heartbeatTimeout);
+  const [expanded, setExpanded] = useState(false);
   const parts = splitRepoSlug(run.repo);
   const issueHref =
     parts && run.issue_number != null
@@ -138,6 +143,15 @@ function AgentRow({
   return (
     <Card className={run.stuck ? 'border-red-300 dark:border-red-800' : waiting ? 'border-blue-300 dark:border-blue-800' : idle ? 'border-amber-300 dark:border-amber-800' : undefined}>
       <CardContent className="flex flex-col gap-3 py-3 lg:flex-row lg:items-center lg:gap-4">
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          className="shrink-0 text-muted-foreground hover:text-foreground"
+          title={expanded ? 'Hide tool calls' : 'Show tool calls'}
+          aria-expanded={expanded}
+        >
+          {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+        </button>
         {/* Agent + model */}
         <div className="min-w-0 lg:w-48 lg:shrink-0">
           <div className="flex items-center gap-2">
@@ -252,7 +266,55 @@ function AgentRow({
           )}
         </div>
       </CardContent>
+      {expanded && (
+        <div className="border-t px-4 py-3">
+          <InlineRunEvents runId={run.run_id} />
+        </div>
+      )}
     </Card>
+  );
+}
+
+// #226: inline tool-call/activity tree for a run, fetched on expand. Reuses the run
+// detail page's buildEventTree + EventStep so we don't duplicate the timeline rendering.
+function InlineRunEvents({ runId }: { runId: string }) {
+  const [events, setEvents] = useState<RunEvent[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setEvents(null);
+    setError(null);
+    apiFetch<RunEventsResponse>(`/runs/${runId}/events?limit=500`)
+      .then((r) => {
+        if (!cancelled) setEvents(r.events || []);
+      })
+      .catch((e: any) => {
+        if (!cancelled) setError(e?.message || 'Failed to load tool calls.');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [runId]);
+
+  if (error) return <p className="text-xs text-red-600 dark:text-red-400">{error}</p>;
+  if (events === null) {
+    return (
+      <div className="flex items-center gap-2 text-xs text-muted-foreground">
+        <Loader2 className="h-3 w-3 animate-spin" /> Loading tool calls…
+      </div>
+    );
+  }
+  if (events.length === 0) {
+    return <p className="text-xs text-muted-foreground">No events recorded for this run.</p>;
+  }
+  const tree = buildEventTree(events);
+  return (
+    <div className="space-y-1.5">
+      {tree.map((node) => (
+        <EventStep key={node.id} runId={runId} node={node} />
+      ))}
+    </div>
   );
 }
 
