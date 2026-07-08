@@ -1,3 +1,8 @@
+<!-- Markdown SOURCE of the ROS user guide. The app serves the rendered copy at the top-nav
+     "Docs" tab from ../public/user-guide.html — a hand-maintained BESPOKE HTML (custom
+     nav/callouts/tables that pandoc can't reproduce). When you change content here, update
+     ../public/user-guide.html to match. Both live under apps/web so they ship together. -->
+
 # ROS — User Guide
 
 ROS is an **AI-enabled git project management** platform. You write specs; ROS turns them into
