@@ -140,6 +140,26 @@ export default function ToolAnalyticsPage() {
       )}
 
       {!loading && !error && tools.length > 0 && (
+        <div className="grid gap-3 lg:grid-cols-2">
+          <BarChart
+            title="Calls by tool"
+            data={tools.slice(0, 8).map((t) => ({
+              label: t.tool_name,
+              value: t.calls,
+              hint: `${t.tool_name}: ${num(t.calls)} calls · ${pct(t.error_rate)} errors`,
+            }))}
+          />
+          <BarChart
+            title="Tokens by tool"
+            data={[...tools]
+              .sort((a, b) => b.tokens - a.tokens)
+              .slice(0, 8)
+              .map((t) => ({ label: t.tool_name, value: t.tokens }))}
+          />
+        </div>
+      )}
+
+      {!loading && !error && tools.length > 0 && (
         <Card>
           <CardContent className="p-0">
             <table className="w-full text-sm">
@@ -207,6 +227,52 @@ function SummaryTile({
         >
           {value}
         </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+// Single-series magnitude bars (dataviz: single hue, rounded, direct value labels, no
+// legend, muted recessive track, native hover; the table beside it is the data view).
+function BarChart({
+  title,
+  data,
+  formatValue,
+}: {
+  title: string;
+  data: { label: string; value: number; hint?: string }[];
+  formatValue?: (v: number) => string;
+}) {
+  const max = Math.max(1, ...data.map((d) => d.value));
+  const fmt = formatValue ?? ((v: number) => v.toLocaleString());
+  return (
+    <Card>
+      <CardContent className="py-4">
+        <h3 className="mb-3 text-sm font-medium text-muted-foreground">{title}</h3>
+        {data.length === 0 ? (
+          <p className="text-xs text-muted-foreground">No data.</p>
+        ) : (
+          <div className="space-y-2">
+            {data.map((d) => (
+              <div
+                key={d.label}
+                className="flex items-center gap-2 text-xs"
+                title={d.hint || `${d.label}: ${fmt(d.value)}`}
+              >
+                <span className="w-24 shrink-0 truncate font-mono text-foreground">{d.label}</span>
+                <div className="relative h-4 flex-1 overflow-hidden rounded bg-muted">
+                  <div
+                    className="absolute inset-y-0 left-0 rounded bg-primary/70"
+                    style={{ width: `${Math.max(2, (d.value / max) * 100)}%` }}
+                  />
+                </div>
+                <span className="w-16 shrink-0 text-right tabular-nums text-muted-foreground">
+                  {fmt(d.value)}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
       </CardContent>
     </Card>
   );
