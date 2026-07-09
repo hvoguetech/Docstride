@@ -14,6 +14,7 @@ import {
   Loader2,
   AlertTriangle,
   ChevronRight,
+  ChevronDown,
   Hash,
   Layers,
   GitCompare,
@@ -69,6 +70,7 @@ export default function RunsListPage() {
 
   const runs = data?.runs ?? [];
   const [groupBy, setGroupBy] = useState<'none' | 'session' | 'task'>('none');
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
 
   // Group runs into sections with rolled-up insights (run count, tokens, cost, and — for
   // sessions — the issues worked on). All fields are already on each run; this only
@@ -272,16 +274,37 @@ export default function RunsListPage() {
               ))}
             </div>
           </div>
-          {sections.map((section) => (
-            <div key={section.key} className="space-y-2">
-              {section.label && (
-                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 px-1 pt-3">
+          {sections.map((section) => {
+            const grouped = !!section.label;
+            const isOpen = !grouped || !collapsed.has(section.key);
+            return (
+            <div key={section.key} className="space-y-1">
+              {grouped && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCollapsed((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(section.key)) next.delete(section.key);
+                      else next.add(section.key);
+                      return next;
+                    })
+                  }
+                  className="flex w-full flex-wrap items-center gap-x-2 gap-y-0.5 rounded px-1 pt-3 text-left hover:bg-muted/40"
+                >
+                  {isOpen ? (
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                  )}
                   <h3 className="text-sm font-semibold">{section.label}</h3>
                   {section.sub && (
                     <span className="text-xs text-muted-foreground">{section.sub}</span>
                   )}
-                </div>
+                </button>
               )}
+              {isOpen && (
+                <div className={grouped ? 'space-y-2 border-l border-muted-foreground/20 pl-3' : 'space-y-2'}>
               {section.runs.map((run) => {
                 const issues = issueNumbers(run.beads);
                 const isSelected = selected.includes(run.run_id);
@@ -375,8 +398,11 @@ export default function RunsListPage() {
                   </Link>
                 );
               })}
+                </div>
+              )}
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
