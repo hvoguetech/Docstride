@@ -332,6 +332,8 @@ function CreateGroupDialog({
   const [color, setColor] = useState('#3B82F6');
   const [parentId, setParentId] = useState('');
   const [description, setDescription] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   // Flatten groups for parent selector
   function flattenGroups(items: Group[], depth = 0): { id: string; name: string; depth: number }[] {
@@ -358,14 +360,28 @@ function CreateGroupDialog({
     '#64748B',
   ];
 
-  const handleSubmit = () => {
-    // In a real app, this would call an API
-    setOpen(false);
-    setName('');
-    setKind('feature');
-    setColor('#3B82F6');
-    setParentId('');
-    setDescription('');
+  const handleSubmit = async () => {
+    if (!name.trim() || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/groups`, {
+        method: 'POST',
+        body: JSON.stringify({
+          name: name.trim(),
+          kind,
+          color,
+          description: description.trim() || null,
+          parent_id: parentId || null,
+        }),
+      });
+      // Match the rest of this view: hard refresh so the new group appears in the tree.
+      window.location.reload();
+    } catch (err: any) {
+      console.error('Failed to create group:', err);
+      setError(err?.message || 'Failed to create group');
+      setSaving(false);
+    }
   };
 
   return (
@@ -466,11 +482,12 @@ function CreateGroupDialog({
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setOpen(false)}>
+            {error && <p className="mr-auto self-center text-sm text-red-600">{error}</p>}
+            <Button variant="outline" onClick={() => setOpen(false)} disabled={saving}>
               Cancel
             </Button>
-            <Button onClick={handleSubmit} disabled={!name.trim()}>
-              Create Group
+            <Button onClick={handleSubmit} disabled={!name.trim() || saving}>
+              {saving ? 'Creating…' : 'Create Group'}
             </Button>
           </DialogFooter>
         </DialogContent>
