@@ -845,6 +845,32 @@ async def update_issue(
     assignee_ids = update_dict.pop('assignee_ids', None)
     group_ids = update_dict.pop('group_ids', None)
 
+    # Release scope-lock — freeze scope, allow progress (atlas #231). If this issue is in a
+    # scope-locked release, its scope-defining fields (title/body) and release membership are
+    # frozen; status/assignees/priority/labels/milestone stay editable so work still
+    # progresses and closes. The release owner can /open the scope to edit. Checked BEFORE
+    # the field-apply loop below so the old values are still intact for comparison.
+    if issue.release_id:
+        _rel = db.query(Release).filter(Release.id == issue.release_id).first()
+        if _rel is not None and _rel.scope_locked:
+            _frozen = []
+            if 'title' in update_dict and update_dict.get('title') != issue.title:
+                _frozen.append('title')
+            if 'body' in update_dict and update_dict.get('body') != issue.body:
+                _frozen.append('body')
+            if 'release_id' in update_dict and \
+                    str(update_dict.get('release_id') or '') != str(issue.release_id or ''):
+                _frozen.append('release')
+            if _frozen:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        f"Release '{_rel.name}' scope is locked — cannot change "
+                        f"{', '.join(_frozen)} of an issue in it. Open the release scope to "
+                        f"edit, or update status/assignees instead."
+                    ),
+                )
+
     # Close gate: an agent may only close an issue it holds the lock on ("must lock").
     closing = False
     if 'state' in update_dict:
