@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
-import { GroupsTreeView, CreateGroupDialog } from './groups-tree-view';
+import { GroupsTreeView, CreateGroupDialog, collectGroupKinds } from './groups-tree-view';
 import {
   Search,
   Target,
@@ -107,7 +107,7 @@ export default function GroupsPage() {
               <span>Groups</span>
             </h1>
             <p className="text-muted-foreground mt-1">
-              Organize issues into a flexible hierarchy of epics, features, and themes
+              Organize issues into a flexible hierarchy by type — services, components, features, and more
             </p>
           </div>
           <CreateGroupDialog owner={owner} repo={repo} groups={groups} />
@@ -192,14 +192,12 @@ export default function GroupsPage() {
               <div className="flex items-center space-x-2">
                 {[
                   { key: 'all', label: 'All' },
-                  { key: 'epic', label: 'Epics' },
-                  { key: 'feature', label: 'Features' },
-                  { key: 'theme', label: 'Themes' },
+                  ...collectGroupKinds(allGroups).map((k) => ({ key: k, label: k })),
                 ].map((f) => (
                   <Badge
                     key={f.key}
                     variant={kindFilter === f.key ? 'secondary' : 'outline'}
-                    className="cursor-pointer hover:bg-secondary/80 px-3 py-1"
+                    className="cursor-pointer hover:bg-secondary/80 px-3 py-1 capitalize"
                     onClick={() => setKindFilter(f.key)}
                   >
                     {f.label}
@@ -233,7 +231,7 @@ export default function GroupsPage() {
                   <div>
                     <h3 className="text-lg font-semibold">No groups yet</h3>
                     <p className="text-muted-foreground">
-                      Create your first group to start organizing issues into epics, features, and themes
+                      Create your first group to start organizing issues by type — services, components, and more
                     </p>
                   </div>
                   <CreateGroupDialog owner={owner} repo={repo} groups={groups} />
