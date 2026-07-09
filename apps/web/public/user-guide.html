@@ -100,6 +100,12 @@
   .callout.warn { border-left-color: #d97706; background: #fffbeb; }
   .callout.rule { border-left-color: var(--yes); background: #f0fdf4; }
   .callout strong { color: var(--fg); }
+  .btn {
+    display: inline-flex; align-items: center; gap: 8px; margin: 8px 0;
+    background: var(--primary); color: #fff; border: 1px solid var(--primary);
+    border-radius: 8px; padding: 10px 18px; font-size: 14px; font-weight: 600;
+  }
+  .btn:hover { background: #1e293b; color: #fff; text-decoration: none; }
   ol, ul { padding-left: 22px; }
   li { margin: 6px 0; }
   .steps { counter-reset: step; list-style: none; padding-left: 0; }
@@ -404,6 +410,47 @@
         working tree</strong> (committed under <code>.claude/skills/</code>), so it's present for both
         managed runs and your own local Claude Code sessions.</li>
     </ul>
+
+    <h3>Pull skills onto your own machine</h3>
+    <p><strong>Install must-have skills</strong> and <strong>Publish to bucket</strong> put skills in
+      the server DB and the bucket that <em>managed</em> agent runs hydrate from — they do
+      <strong>not</strong> touch your laptop. For your <strong>own local Claude Code</strong> sessions
+      you have two options:</p>
+    <ul>
+      <li><strong>On demand (nothing to install).</strong> Your local sessions already have the
+        <code>ros</code> MCP wired, so Claude pulls any skill live when it needs one:
+        <code>list_skills</code> → <code>get_skill(slug)</code>.</li>
+      <li><strong>As local files (auto-loaded).</strong> Materialize the workspace's skills to
+        <code>.claude/skills/&lt;slug&gt;/SKILL.md</code> so every local session loads them without an
+        MCP round-trip — using the script below.</li>
+    </ul>
+
+    <p><a class="btn" href="/pull-skills.sh" download>⬇&nbsp; Download pull-skills.sh</a>
+      &nbsp;<span class="kicker" style="text-transform:none;letter-spacing:normal;">or run
+      <code>scripts/pull-skills.sh</code> from the repo.</span></p>
+
+    <p><strong>What it does:</strong> reads your workspace's active skills through the <code>ros</code>
+      API and writes each as a local <code>SKILL.md</code> under <code>.claude/skills/</code> in the
+      current project — the mirror image of <em>Publish to bucket</em>, but for your machine. Skills
+      already committed to the repo (git-tracked, e.g. your <code>ros-workflow</code> instance skill)
+      are left untouched unless you pass <code>--force</code>.</p>
+
+    <h4 style="font-size:14px;margin:18px 0 8px;">Run it</h4>
+    <ol class="steps">
+      <li><strong>Prerequisites:</strong> <code>curl</code> and <code>jq</code>, plus an
+        <strong>agent key</strong> (<code>gpc_…</code>) from Workspace → Settings → Agent Access.</li>
+      <li><strong>Make it executable</strong> (if downloaded): <code>chmod +x pull-skills.sh</code>.</li>
+      <li><strong>Run it from your project root.</strong> If you've already run
+        <code>setup-telemetry.sh</code>, it reuses that token + endpoint and the
+        <code>owner</code>/<code>repo</code> from <code>.mcp.json</code> — just:
+        <pre><code>./pull-skills.sh              # or: ./pull-skills.sh --dry-run
+./pull-skills.sh --token gpc_XXXX --owner &lt;you&gt; --repo &lt;repo&gt;   # explicit</code></pre></li>
+      <li><strong>Next session</strong>, local Claude Code auto-loads the pulled skills.</li>
+    </ol>
+    <div class="callout"><strong>Regenerable, not source.</strong> Pulled skills mirror the workspace
+      catalog, so don't commit them — re-pull whenever they change. (This repo already gitignores
+      <code>.claude/skills/ros-*/</code>, keeping only the hand-authored instance skill in git.)
+      Use <code>--dry-run</code> to preview writes first.</div>
   </section>
 
   <!-- ============ 6. HOW AGENTS RUN ============ -->

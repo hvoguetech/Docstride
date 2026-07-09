@@ -210,6 +210,36 @@ and git rules — and points agents at the `ros-*` set for the method. This repo
   the **repo working tree** (it's committed under `.claude/skills/`), so it's present for both
   managed runs and your own local Claude Code sessions.
 
+### Pull skills onto your own machine
+
+**Install must-have skills** and **Publish to bucket** put skills in the server DB and the bucket
+that *managed* agent runs hydrate from — they do **not** touch your laptop. For your **own local
+Claude Code** sessions you have two options:
+
+- **On demand (nothing to install)** — your local sessions already have the `ros` MCP wired, so
+  Claude pulls any skill live when it needs one: `list_skills` → `get_skill(slug)`.
+- **As local files (auto-loaded)** — materialize the workspace's skills to
+  `.claude/skills/<slug>/SKILL.md` so every local session loads them without an MCP round-trip,
+  using **`scripts/pull-skills.sh`** (downloadable from the Docs guide).
+
+**What it does:** reads your workspace's active skills through the `ros` API and writes each as a
+local `SKILL.md` under `.claude/skills/` in the current project — the mirror image of *Publish to
+bucket*, but for your machine. Skills already committed to the repo (git-tracked, e.g. your
+`ros-workflow` instance skill) are left untouched unless you pass `--force`.
+
+Run it from your project root (needs `curl` + `jq` and an agent `gpc_…` key):
+
+```bash
+# If you've run setup-telemetry.sh, it reuses that token/endpoint + owner/repo from .mcp.json:
+scripts/pull-skills.sh                 # add --dry-run to preview
+# Otherwise pass them explicitly:
+scripts/pull-skills.sh --token gpc_XXXX --owner <you> --repo <repo>
+```
+
+Pulled skills **mirror the workspace catalog — don't commit them**; re-pull when they change.
+(This repo gitignores `.claude/skills/ros-*/`, keeping only the hand-authored instance skill in
+git.) Local Claude Code auto-loads them next session.
+
 ---
 
 ## 6. How agents run (the orchestrator)
