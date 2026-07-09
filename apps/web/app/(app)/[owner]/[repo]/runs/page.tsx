@@ -68,6 +68,54 @@ export default function RunsListPage() {
     });
 
   const runs = data?.runs ?? [];
+  const [groupBy, setGroupBy] = useState<'none' | 'session' | 'task'>('none');
+
+  // Group runs into sections with rolled-up insights (run count, tokens, cost, and — for
+  // sessions — the issues worked on). All fields are already on each run; this only
+  // aggregates. Toggle: none / session / task. (#222 sibling)
+  type RunItem = (typeof runs)[number];
+  const sections: { key: string; label: string; sub?: string; runs: RunItem[] }[] = (() => {
+    if (groupBy === 'none') return [{ key: 'all', label: '', runs }];
+    const order: string[] = [];
+    const grouped = new Map<string, RunItem[]>();
+    const push = (k: string, r: RunItem) => {
+      if (!grouped.has(k)) { grouped.set(k, []); order.push(k); }
+      grouped.get(k)!.push(r);
+    };
+    if (groupBy === 'session') {
+      for (const r of runs) push(r.session_id || '(no session)', r);
+    } else {
+      for (const r of runs) {
+        const nums = Array.from(new Set(issueNumbers(r.beads)));
+        if (nums.length) nums.forEach((n) => push(`#${n}`, r));
+        else push('(no task)', r);
+      }
+    }
+    return order.map((k) => {
+      const rs = grouped.get(k)!;
+      const tokens = rs.reduce((s, r) => s + (r.total_tokens || 0), 0);
+      const cost = rs.reduce((s, r) => s + (r.total_cost || 0), 0);
+      const runWord = `${rs.length} run${rs.length === 1 ? '' : 's'}`;
+      const tokStr = `${tokens.toLocaleString()} tok`;
+      const costStr = cost ? ` · $${cost.toFixed(2)}` : '';
+      if (groupBy === 'session') {
+        const issues = Array.from(new Set(rs.flatMap((r) => issueNumbers(r.beads)))).sort((a, b) => a - b);
+        const issueStr = issues.length ? `issues ${issues.map((n) => `#${n}`).join(' ')}` : 'no task';
+        return {
+          key: k,
+          label: k === '(no session)' ? 'No session' : `Session ${k.slice(0, 12)}`,
+          sub: `${runWord} · ${issueStr} · ${tokStr}${costStr}`,
+          runs: rs,
+        };
+      }
+      return {
+        key: k,
+        label: k === '(no task)' ? 'No task' : `Task ${k}`,
+        sub: `${runWord} · ${tokStr}${costStr}`,
+        runs: rs,
+      };
+    });
+  })();
 
   return (
     <div className="space-y-6">
@@ -203,98 +251,132 @@ export default function RunsListPage() {
       {/* List */}
       {!isLoading && !isError && runs.length > 0 && (
         <div className="space-y-2">
-          {typeof data?.total === 'number' && (
-            <p className="text-xs text-muted-foreground">
-              Showing {runs.length} of {data.total} runs
-            </p>
-          )}
-          {runs.map((run) => {
-            const issues = issueNumbers(run.beads);
-            const isSelected = selected.includes(run.run_id);
-            const selectIndex = selected.indexOf(run.run_id);
-
-            const inner = (
-              <Card
-                className={`transition-colors ${
-                  compareMode && isSelected
-                    ? 'border-primary ring-1 ring-primary/40'
-                    : 'hover:border-primary/50 hover:bg-accent/40'
-                }`}
-              >
-                <CardContent className="flex items-center gap-4 py-3">
-                  {compareMode && (
-                    <span
-                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-[10px] font-semibold ${
-                        isSelected
-                          ? 'border-primary bg-primary text-primary-foreground'
-                          : 'border-muted-foreground/40 text-transparent'
-                      }`}
-                    >
-                      {isSelected ? selectIndex === 0 ? 'A' : 'B' : <Check className="h-3 w-3" />}
-                    </span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {typeof data?.total === 'number' && (
+              <p className="text-xs text-muted-foreground">
+                Showing {runs.length} of {data.total} runs
+              </p>
+            )}
+            <div className="flex items-center gap-1">
+              <span className="text-xs text-muted-foreground">Group:</span>
+              {(['none', 'session', 'task'] as const).map((g) => (
+                <Button
+                  key={g}
+                  size="sm"
+                  variant={groupBy === g ? 'default' : 'outline'}
+                  className="h-7 px-2 text-xs"
+                  onClick={() => setGroupBy(g)}
+                >
+                  {g === 'none' ? 'Flat' : g === 'session' ? 'By session' : 'By task'}
+                </Button>
+              ))}
+            </div>
+          </div>
+          {sections.map((section) => (
+            <div key={section.key} className="space-y-2">
+              {section.label && (
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 px-1 pt-3">
+                  <h3 className="text-sm font-semibold">{section.label}</h3>
+                  {section.sub && (
+                    <span className="text-xs text-muted-foreground">{section.sub}</span>
                   )}
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold">
-                        {run.agent_name || 'Unknown agent'}
-                      </span>
-                      {run.model && (
-                        <Badge variant="secondary" className="text-[10px] font-mono">
-                          {run.model}
-                        </Badge>
-                      )}
-                      <RunStatusBadge status={run.status} />
-                      {run.unlinked && (
-                        <Badge
-                          variant="outline"
-                          className="gap-1 border-amber-300 text-[10px] text-amber-600"
-                          title="This run reported work but is not linked to any task (issue/task)"
+                </div>
+              )}
+              {section.runs.map((run) => {
+                const issues = issueNumbers(run.beads);
+                const isSelected = selected.includes(run.run_id);
+                const selectIndex = selected.indexOf(run.run_id);
+
+                const inner = (
+                  <Card
+                    className={`transition-colors ${
+                      compareMode && isSelected
+                        ? 'border-primary ring-1 ring-primary/40'
+                        : 'hover:border-primary/50 hover:bg-accent/40'
+                    }`}
+                  >
+                    <CardContent className="flex items-center gap-4 py-3">
+                      {compareMode && (
+                        <span
+                          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-[10px] font-semibold ${
+                            isSelected
+                              ? 'border-primary bg-primary text-primary-foreground'
+                              : 'border-muted-foreground/40 text-transparent'
+                          }`}
                         >
-                          no task
-                        </Badge>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                      <span>{formatDateTime(run.started_at)}</span>
-                      <span className="flex items-center gap-1">
-                        <Layers className="h-3 w-3" />
-                        {run.event_count ?? 0} events
-                      </span>
-                      {run.outcome && <span>outcome: {run.outcome}</span>}
-                      {issues.length > 0 && (
-                        <span className="flex items-center gap-1">
-                          <Hash className="h-3 w-3" />
-                          {issues.map((n) => `#${n}`).join(', ')}
+                          {isSelected ? (selectIndex === 0 ? 'A' : 'B') : <Check className="h-3 w-3" />}
                         </span>
                       )}
-                    </div>
-                  </div>
-                  {!compareMode && (
-                    <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
-                  )}
-                </CardContent>
-              </Card>
-            );
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold">
+                            {run.agent_name || 'Unknown agent'}
+                          </span>
+                          {run.model && (
+                            <Badge variant="secondary" className="text-[10px] font-mono">
+                              {run.model}
+                            </Badge>
+                          )}
+                          <RunStatusBadge status={run.status} />
+                          {run.unlinked && (
+                            <Badge
+                              variant="outline"
+                              className="gap-1 border-amber-300 text-[10px] text-amber-600"
+                              title="This run reported work but is not linked to any task (issue/task)"
+                            >
+                              no task
+                            </Badge>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                          <span>{formatDateTime(run.started_at)}</span>
+                          <span className="flex items-center gap-1">
+                            <Layers className="h-3 w-3" />
+                            {run.event_count ?? 0} events
+                          </span>
+                          {run.total_tokens != null && run.total_tokens > 0 && (
+                            <span title="Tokens consumed by this run">
+                              {run.total_tokens.toLocaleString()} tok
+                              {run.total_cost ? ` · $${run.total_cost.toFixed(2)}` : ''}
+                            </span>
+                          )}
+                          {run.outcome && <span>outcome: {run.outcome}</span>}
+                          {issues.length > 0 && (
+                            <span className="flex items-center gap-1">
+                              <Hash className="h-3 w-3" />
+                              {issues.map((n) => `#${n}`).join(', ')}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      {!compareMode && (
+                        <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+                      )}
+                    </CardContent>
+                  </Card>
+                );
 
-            return compareMode ? (
-              <button
-                key={run.run_id}
-                type="button"
-                onClick={() => toggleSelect(run.run_id)}
-                className="block w-full text-left"
-              >
-                {inner}
-              </button>
-            ) : (
-              <Link
-                key={run.run_id}
-                href={`/${owner}/${repo}/runs/${run.run_id}`}
-                className="block"
-              >
-                {inner}
-              </Link>
-            );
-          })}
+                return compareMode ? (
+                  <button
+                    key={run.run_id}
+                    type="button"
+                    onClick={() => toggleSelect(run.run_id)}
+                    className="block w-full text-left"
+                  >
+                    {inner}
+                  </button>
+                ) : (
+                  <Link
+                    key={run.run_id}
+                    href={`/${owner}/${repo}/runs/${run.run_id}`}
+                    className="block"
+                  >
+                    {inner}
+                  </Link>
+                );
+              })}
+            </div>
+          ))}
         </div>
       )}
     </div>
