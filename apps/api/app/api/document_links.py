@@ -7,7 +7,7 @@ from sqlalchemy import and_
 
 from ..core.database import get_db
 from ..core.access import ensure_repo_access
-from ..middleware.auth import get_current_user
+from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository
 from ..models.document import Document
@@ -348,9 +348,12 @@ async def add_document_reference(
     doc_id: str,
     referenced_doc_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Create an outgoing reference from one document to another (idempotent)."""
+    """Create an outgoing reference from one document to another (idempotent).
+
+    Organizational action (like linking related specs) — allowed for agents via API key,
+    not just human sessions."""
     repository = get_repository_or_404(owner, repo, db, current_user)
     if doc_id == referenced_doc_id:
         raise HTTPException(
@@ -389,7 +392,7 @@ async def remove_document_reference(
     doc_id: str,
     referenced_doc_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Remove an outgoing reference between two documents (idempotent)."""
     get_repository_or_404(owner, repo, db, current_user)
@@ -411,7 +414,7 @@ async def list_document_references(
     repo: str,
     doc_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),
 ):
     """List documents this document references (outgoing edges)."""
     get_repository_or_404(owner, repo, db, current_user)

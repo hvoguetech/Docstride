@@ -909,6 +909,32 @@ def create_document(
 
 
 @mcp.tool()
+def add_document_reference(doc_id: str, referenced_doc_id: str,
+                           owner: str = "", repo: str = "") -> Any:
+    """Link one document to another (an outgoing reference edge), idempotent. Use to connect
+    related specs — e.g. point an umbrella/index spec at each of its children, or a spec at a
+    reference doc it depends on. Both docs must live in the same repo; a doc can't reference
+    itself. Organizational action (agent-allowed)."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/documents/{doc_id}/references/{referenced_doc_id}")
+
+
+@mcp.tool()
+def remove_document_reference(doc_id: str, referenced_doc_id: str,
+                              owner: str = "", repo: str = "") -> Any:
+    """Remove an outgoing reference edge from one document to another (idempotent)."""
+    o, r = _repo(owner, repo)
+    return _request("DELETE", f"/repos/{o}/{r}/documents/{doc_id}/references/{referenced_doc_id}")
+
+
+@mcp.tool()
+def list_document_references(doc_id: str, owner: str = "", repo: str = "") -> Any:
+    """List the documents this document references (outgoing edges) — each a {id, title, ...}."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/documents/{doc_id}/references")
+
+
+@mcp.tool()
 def create_note(body: str, title: str = "", tags: str = "", share: bool = False,
                 issue_number: int = 0, doc_id: str = "", pr_url: str = "",
                 owner: str = "", repo: str = "") -> Any:

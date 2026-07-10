@@ -13,6 +13,7 @@ import { DocumentEditor } from './document-editor';
 import { DocsSidebar } from '../docs-sidebar';
 import { TransferOwnerDialog } from './transfer-owner-dialog';
 import { SpecAgentPane } from './spec-agent-pane';
+import { SpecReferences } from './spec-references';
 import { Loader2, FileText, PanelLeftClose, PanelLeftOpen, Sparkles, Rocket, Target } from 'lucide-react';
 
 interface ApiRevision {
@@ -200,6 +201,7 @@ export default function DocumentPage() {
               </Link>
             </Button>
           )}
+          {document && <SpecReferences owner={owner} repo={repo} docId={docId} />}
           {document && (
             <Button
               variant="ghost" size="sm" className="h-8 shrink-0"
