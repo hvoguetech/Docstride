@@ -144,6 +144,20 @@ def test_update_section_status_uses_patch(api):
     assert _body(req) == {"status": "implemented", "linked_pr_url": "https://example.com/pr/1"}
 
 
+def test_save_carryover_path_and_body(api):
+    server.save_carryover(issue_number=42, summary="did X; decided Y", next_steps="do Z",
+                          owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/repos/alice/repo/issues/42/carryover"
+    assert _body(req) == {"summary": "did X; decided Y", "next_steps": "do Z"}
+
+
+def test_save_carryover_omits_empty_next_steps(api):
+    server.save_carryover(issue_number=42, summary="s", owner="alice", repo="repo")
+    assert "next_steps" not in _body(api.requests[0])  # "" -> None -> dropped
+
+
 def test_set_parent_path_and_body(api):
     server.set_parent(issue_number=5, parent_issue_number=10, owner="alice", repo="repo")
     req = api.requests[0]

@@ -2,7 +2,7 @@
 
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Query, Header
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import or_, and_, func
 
@@ -18,6 +18,7 @@ from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository
 from ..models.issue import Issue, Label, Milestone, Comment
+from ..models.issue_carryover import IssueCarryover
 from ..models.group import Group
 from ..models.release import Release
 from ..models.document import Document
@@ -584,6 +585,82 @@ async def set_issue_parent(
         "issue_number": child.number,
         "parent": IssueRef.from_orm(parent).model_dump(mode="json") if parent else None,
     }
+
+
+class CarryoverCreate(BaseModel):
+    # Session handoff for this issue — "what changed / decisions / open questions" + next steps.
+    summary: str = Field(..., min_length=1)
+    next_steps: Optional[str] = None
+
+
+def _serialize_carryover(co: IssueCarryover) -> dict:
+    return {
+        "id": str(co.id),
+        "summary": co.summary,
+        "next_steps": co.next_steps,
+        "author_username": co.author.username if co.author else None,
+        "created_at": co.created_at.isoformat() if co.created_at else None,
+    }
+
+
+@router.post("/{number}/carryover", status_code=status.HTTP_201_CREATED)
+async def save_carryover(
+    owner: str,
+    repo: str,
+    number: int,
+    data: CarryoverCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Save a session carryover for this issue (atlas #198) — a short handoff the NEXT
+    session sees via get_issue_context, so work doesn't restart cold. Agent-authored,
+    informational (not governed, never enters assemble_context)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    issue = db.query(Issue).filter(
+        Issue.repository_id == repository.id,
+        Issue.number == number,
+    ).first()
+    if not issue:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Issue not found")
+
+    co = IssueCarryover(
+        issue_id=issue.id,
+        repository_id=repository.id,
+        author_id=current_user.id,
+        summary=data.summary,
+        next_steps=data.next_steps,
+    )
+    db.add(co)
+    db.commit()
+    db.refresh(co)
+    return {"issue_number": issue.number, **_serialize_carryover(co)}
+
+
+@router.get("/{number}/carryover")
+async def list_carryover(
+    owner: str,
+    repo: str,
+    number: int,
+    limit: int = 5,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The issue's carryovers, newest first (most recent handoff first)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    issue = db.query(Issue).filter(
+        Issue.repository_id == repository.id,
+        Issue.number == number,
+    ).first()
+    if not issue:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Issue not found")
+    rows = (
+        db.query(IssueCarryover)
+        .filter(IssueCarryover.issue_id == issue.id)
+        .order_by(IssueCarryover.created_at.desc())
+        .limit(max(1, min(limit, 25)))
+        .all()
+    )
+    return {"items": [_serialize_carryover(c) for c in rows], "total": len(rows)}
 
 
 class IssueLinkRequest(BaseModel):

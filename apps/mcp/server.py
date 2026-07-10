@@ -373,6 +373,18 @@ def update_section_status(section_id: str, status: str, linked_pr_url: str = "",
 
 
 @mcp.tool()
+def save_carryover(issue_number: int, summary: str, next_steps: str = "",
+                   owner: str = "", repo: str = "") -> Any:
+    """Save a session carryover for an issue — a short handoff so the NEXT session picks up
+    where you left off instead of restarting cold. Call it at the END of your work on an
+    issue. summary = what changed / decisions / open questions; next_steps = what to do next.
+    The latest carryovers surface automatically in get_issue_context for that issue."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/carryover",
+                    json={"summary": summary, "next_steps": next_steps or None})
+
+
+@mcp.tool()
 def set_parent(issue_number: int, parent_issue_number: int = 0, owner: str = "", repo: str = "") -> Any:
     """Set (or clear) an issue's parent — reparent an existing issue under an epic/parent
     (e.g. move a task under an epic after it was created). parent_issue_number=0 detaches it

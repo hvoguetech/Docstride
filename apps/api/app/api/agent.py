@@ -275,6 +275,30 @@ async def get_agent_context(
     except Exception as e:  # pragma: no cover - best-effort, never fails the context call
         logger.debug("get_agent_context recent_findings skipped: %s", e)
 
+    # Session carryover (atlas #198): the most recent per-issue handoffs — "where the last
+    # session left off" for THIS issue. Best-effort, issue-scoped, separate informational block.
+    carryover: list = []
+    try:
+        from ..models.issue_carryover import IssueCarryover
+        _cos = (
+            db.query(IssueCarryover)
+            .filter(IssueCarryover.issue_id == issue.id)
+            .order_by(IssueCarryover.created_at.desc())
+            .limit(3)
+            .all()
+        )
+        for c in _cos:
+            summary = c.summary or ""
+            carryover.append({
+                "id": str(c.id),
+                "summary": (summary[:600] + "…") if len(summary) > 600 else summary,
+                "next_steps": c.next_steps,
+                "author_username": c.author.username if c.author else None,
+                "created_at": c.created_at.isoformat() if c.created_at else None,
+            })
+    except Exception as e:  # pragma: no cover - best-effort, never fails the context call
+        logger.debug("get_agent_context carryover skipped: %s", e)
+
     return {
         "task": {
             "id": str(issue.id),
@@ -307,9 +331,12 @@ async def get_agent_context(
         # Informational reminders, NOT part of the ranked context_window.
         "prior_directions": prior_directions,
         "recent_findings": recent_findings,
+        # Per-issue handoff from prior sessions on THIS issue (atlas #198).
+        "carryover": carryover,
         "tech_stack": tech_stack_ctx,
         "agent_instructions": {
             "session_context": "Before starting, skim prior_directions (recurring corrections humans keep giving agents in THIS repo — e.g. 'run tests before handoff', 'use uv not pip') and recent_findings (recent shared notes) so you don't repeat past mistakes or lose known issues. Call get_prior_directions for a deeper/older view.",
+            "carryover": "If carryover is present, read it FIRST — it's where the last session on this issue left off (what changed, decisions, and next steps). When you finish, call save_carryover to hand off to the next session.",
             "tech_stack": "Build WITHIN the workspace tech_stack above — use its providers/services (palette) and application stacks (frameworks by category). Don't introduce a provider, service, or framework that isn't listed; if the task genuinely needs one, flag it as a gap rather than silently adding it.",
             "planning": "Read the spec sections and their acceptance criteria above. Use `bd create --parent <bead_id> -p <priority>` to decompose into subtasks. Use `bd dep add <child> <parent>` for ordering. Run `bd ready` to find unblocked work.",
             "working": "Run `bd update <id> --claim` to claim a task. Write code, write tests that verify each acceptance criterion. Use `bd close <id> --reason='description'` when done.",
