@@ -21,6 +21,7 @@ existing ``/runs/{id}/events`` endpoint.
 """
 
 import logging
+import re
 from datetime import timedelta
 from typing import Optional
 
@@ -134,6 +135,182 @@ async def tool_analytics(
             "total_tokens": total_tokens,
         },
         "tools": tools,
+    }
+
+
+@router.get("/analytics")
+async def run_analytics(
+    days: int = Query(30, ge=1, le=365, description="Look-back window in days"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Run-level analytics across the caller's runs (atlas #236).
+
+    SQL group-by aggregation over existing ``AgentRun`` columns (no per-run event scans,
+    no schema change beyond ``turn_index``/``turn_count``), scoped to repos the caller can
+    access over a look-back window: run outcome/status distribution, attempts-per-issue
+    (rework), tokens/cost + cache-hit ratio overall and by model, turns-per-run, error
+    activity, and mean run duration. Powers the run-analytics dashboard (#237)."""
+    repo_ids = _accessible_repo_ids(db, current_user)
+    empty = {
+        "window_days": days,
+        "summary": {
+            "runs": 0, "issues": 0, "total_tokens": 0, "total_cost": 0.0,
+            "avg_tokens": 0, "avg_turns": None, "cache_hit_ratio": 0.0,
+            "error_runs": 0, "avg_duration_sec": None,
+        },
+        "by_status": [], "by_model": [], "attempts_per_issue": {
+            "avg": 0.0, "histogram": {"1": 0, "2": 0, "3+": 0}, "top_rework": [],
+        },
+        "errors_by_tool": [],
+    }
+    if not repo_ids:
+        return empty
+
+    since = func.now() - timedelta(days=days)
+    base = [AgentRun.repository_id.in_(repo_ids), AgentRun.started_at >= since]
+
+    # Token components coalesced per-row so a NULL split field doesn't null the sum.
+    comp = (
+        func.coalesce(AgentRun.input_tokens, 0)
+        + func.coalesce(AgentRun.output_tokens, 0)
+        + func.coalesce(AgentRun.cache_read_tokens, 0)
+        + func.coalesce(AgentRun.cache_creation_tokens, 0)
+    )
+    cache_read = func.coalesce(AgentRun.cache_read_tokens, 0)
+
+    def _ratio(read, total) -> float:
+        return round(float(read) / float(total), 3) if total else 0.0
+
+    # ── Summary ──
+    agg = (
+        db.query(
+            func.count().label("runs"),
+            func.count(func.distinct(AgentRun.issue_id)).label("issues"),
+            func.coalesce(func.sum(AgentRun.total_tokens), 0).label("tokens"),
+            func.coalesce(func.sum(AgentRun.total_cost), 0).label("cost"),
+            func.avg(AgentRun.total_tokens).label("avg_tokens"),
+            func.avg(AgentRun.turn_count).label("avg_turns"),
+            func.coalesce(func.sum(cache_read), 0).label("cache_read"),
+            func.coalesce(func.sum(comp), 0).label("all_tokens"),
+            func.coalesce(
+                func.sum(case((AgentRun.error_count > 0, 1), else_=0)), 0
+            ).label("error_runs"),
+            func.avg(
+                func.extract("epoch", AgentRun.ended_at - AgentRun.started_at)
+            ).label("avg_dur"),
+        )
+        .filter(*base)
+        .one()
+    )
+    summary = {
+        "runs": int(agg.runs or 0),
+        "issues": int(agg.issues or 0),
+        "total_tokens": int(agg.tokens or 0),
+        "total_cost": round(float(agg.cost or 0), 4),
+        "avg_tokens": int(agg.avg_tokens) if agg.avg_tokens is not None else 0,
+        "avg_turns": round(float(agg.avg_turns), 1) if agg.avg_turns is not None else None,
+        "cache_hit_ratio": _ratio(agg.cache_read, agg.all_tokens),
+        "error_runs": int(agg.error_runs or 0),
+        "avg_duration_sec": int(agg.avg_dur) if agg.avg_dur is not None else None,
+    }
+
+    # ── Outcome / status distribution ──
+    by_status = [
+        {"status": s, "count": int(n)}
+        for s, n in (
+            db.query(AgentRun.status, func.count())
+            .filter(*base)
+            .group_by(AgentRun.status)
+            .order_by(func.count().desc())
+            .all()
+        )
+    ]
+
+    # ── By model (cost/tokens/cache/turns) ──
+    by_model = []
+    for row in (
+        db.query(
+            AgentRun.model.label("model"),
+            func.count().label("runs"),
+            func.coalesce(func.sum(AgentRun.total_tokens), 0).label("tokens"),
+            func.coalesce(func.sum(AgentRun.total_cost), 0).label("cost"),
+            func.avg(AgentRun.turn_count).label("avg_turns"),
+            func.coalesce(func.sum(cache_read), 0).label("cache_read"),
+            func.coalesce(func.sum(comp), 0).label("all_tokens"),
+        )
+        .filter(*base)
+        .group_by(AgentRun.model)
+        .order_by(func.count().desc())
+        .all()
+    ):
+        by_model.append({
+            "model": row.model or "(unknown)",
+            "runs": int(row.runs),
+            "total_tokens": int(row.tokens or 0),
+            "total_cost": round(float(row.cost or 0), 4),
+            "avg_turns": round(float(row.avg_turns), 1) if row.avg_turns is not None else None,
+            "cache_hit_ratio": _ratio(row.cache_read, row.all_tokens),
+        })
+
+    # ── Attempts per issue (rework) ──
+    attempt_rows = (
+        db.query(AgentRun.issue_id, func.count().label("n"))
+        .filter(*base, AgentRun.issue_id.isnot(None))
+        .group_by(AgentRun.issue_id)
+        .all()
+    )
+    attempts = [int(n) for _, n in attempt_rows]
+    hist = {
+        "1": sum(1 for n in attempts if n == 1),
+        "2": sum(1 for n in attempts if n == 2),
+        "3+": sum(1 for n in attempts if n >= 3),
+    }
+    top = sorted(((iid, int(n)) for iid, n in attempt_rows if int(n) >= 2),
+                 key=lambda r: r[1], reverse=True)[:8]
+    id_to_num = {}
+    if top:
+        id_to_num = {
+            iid: num
+            for iid, num in db.query(Issue.id, Issue.number)
+            .filter(Issue.id.in_([iid for iid, _ in top]))
+            .all()
+        }
+    attempts_per_issue = {
+        "avg": round(sum(attempts) / len(attempts), 2) if attempts else 0.0,
+        "histogram": hist,
+        "top_rework": [
+            {"issue_id": str(iid), "issue_number": id_to_num.get(iid), "attempts": n}
+            for iid, n in top
+        ],
+    }
+
+    # ── Error activity by tool (error_type is unpopulated by ingest; group by tool) ──
+    errors_by_tool = [
+        {"tool_name": t, "errors": int(n)}
+        for t, n in (
+            db.query(AgentTraceEvent.tool_name, func.count())
+            .join(AgentRun, AgentTraceEvent.run_id == AgentRun.id)
+            .filter(
+                AgentRun.repository_id.in_(repo_ids),
+                AgentRun.started_at >= since,
+                AgentTraceEvent.is_error == True,  # noqa: E712
+                AgentTraceEvent.tool_name.isnot(None),
+            )
+            .group_by(AgentTraceEvent.tool_name)
+            .order_by(func.count().desc())
+            .limit(12)
+            .all()
+        )
+    ]
+
+    return {
+        "window_days": days,
+        "summary": summary,
+        "by_status": by_status,
+        "by_model": by_model,
+        "attempts_per_issue": attempts_per_issue,
+        "errors_by_tool": errors_by_tool,
     }
 
 
@@ -354,6 +531,281 @@ async def diff_runs(
             "outcome_a": ar.outcome or ar.status,
             "outcome_b": br.outcome or br.status,
         },
+    }
+
+
+# ── Loop / churn detection (atlas #235) ──────────────────────────────────────
+# Livelock / non-progress detection: the signal is repetition WITHOUT progress, not
+# repetition alone (healthy iteration repeats too). The DISCRIMINATOR is error-signature
+# stagnation — the SAME failure recurring back-to-back — which is inherently failure-
+# coupled (a benign repeated query can't trigger it) and treats errors that keep
+# CHANGING as progress, not a loop (even across many test→fail→edit cycles). Layered
+# over a run's ordered events, reusing _step_key:
+#   1. error-signature stagnation (THE flag driver) — longest run of the same error
+#      signature among failures.
+#   2. failing-step stagnation — names WHICH step is stuck (evidence; a subset of #1).
+#   3. progress backstop — a linked PR / recorded outcome means the run shipped.
+#   4. test→fail→edit cycles + dominant motif (period ≥ 2) — reported counts/evidence;
+#      a repeated *successful* cycle is not churn, so neither flags on its own.
+# Flag "likely looping" = error-signature streak ≥ K AND no progress artifact. Advisory:
+# exposes its evidence, never auto-aborts. K is a conservative default to calibrate on
+# labelled runs. error_type is unpopulated by ingest, so the error signature derives
+# from the normalized error preview text (the guaranteed-available signal).
+
+CHURN_MIN_REPEAT = 3          # failing-step streak / test-fail-edit loop this long = a loop
+CHURN_MIN_ERROR_STREAK = 2    # min streak for the informational error-taxonomy signature
+_MOTIF_MAX_PERIOD = 6         # longest cycle length we scan for
+
+_TEST_CMD_RE = re.compile(
+    r"\b(pytest|py\.test|unittest|tox|jest|vitest|mocha|"
+    r"go\s+test|cargo\s+test|rspec|phpunit|"
+    r"(?:npm|yarn|pnpm)\s+(?:run\s+)?test)\b",
+    re.I,
+)
+_ERR_TAG_RE = re.compile(r"</?tool_use_error>")
+_ERR_UUID_RE = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I
+)
+_ERR_HEX_RE = re.compile(r"0x[0-9a-f]+", re.I)
+_ERR_PATH_RE = re.compile(r"(?:/[\w.\-]+)+")
+_ERR_NUM_RE = re.compile(r"\d+")
+_ERR_WS_RE = re.compile(r"\s+")
+
+
+def _is_test_run(event) -> bool:
+    if getattr(event, "tool_name", None) != "Bash":
+        return False
+    cmd = _payload_dict(event).get("command") or ""
+    return bool(_TEST_CMD_RE.search(str(cmd)))
+
+
+def _is_edit(event) -> bool:
+    return getattr(event, "tool_name", None) in ("Edit", "MultiEdit", "Write")
+
+
+def _error_signature(text: Optional[str]) -> str:
+    """Collapse an error message to a stable signature so the SAME failure recurring is
+    detectable even when line numbers / paths / hex / uuids / durations vary."""
+    if not text:
+        return ""
+    s = _ERR_TAG_RE.sub(" ", text.lower())
+    s = _ERR_UUID_RE.sub(" ", s)
+    s = _ERR_HEX_RE.sub(" ", s)
+    s = _ERR_PATH_RE.sub(" ", s)
+    s = _ERR_NUM_RE.sub(" ", s)
+    s = _ERR_WS_RE.sub(" ", s).strip()
+    return s[:160]
+
+
+def _step_token(event) -> str:
+    """Compact string form of _step_key, for motif matching over the timeline."""
+    _t, tool, key = _step_key(event)
+    return f"{tool or ''}:{key if key is not None else ''}"
+
+
+def _dominant_motif(seq: list) -> dict:
+    """Longest run of a consecutively-repeated block in the step-token sequence.
+
+    Returns {steps, period, repeat_count}; repeat_count 1 means "no repetition".
+    O(max_period * n * period) — fine for a single run's few-thousand steps.
+    """
+    best = {"steps": [], "period": 0, "repeat_count": 1}
+    n = len(seq)
+    for p in range(1, _MOTIF_MAX_PERIOD + 1):
+        i = 0
+        while i + p <= n:
+            reps = 1
+            while (
+                i + p * (reps + 1) <= n
+                and seq[i + p * reps : i + p * (reps + 1)] == seq[i : i + p]
+            ):
+                reps += 1
+            if reps >= 2 and reps > best["repeat_count"]:
+                best = {"steps": seq[i : i + p], "period": p, "repeat_count": reps}
+                i += p * reps  # skip past the block we just measured
+            else:
+                i += 1
+    return best
+
+
+def _error_stagnation(events: list) -> dict:
+    """Longest consecutive streak of the same error signature among is_error events."""
+    sigs = [_error_signature(getattr(e, "preview", None)) for e in events
+            if getattr(e, "is_error", False)]
+    sigs = [s for s in sigs if s]
+    if not sigs:
+        return {"max_streak": 0, "signature": None, "distinct": 0, "total": 0}
+    max_streak = cur = 1
+    best_sig = sigs[0]
+    for a, b in zip(sigs, sigs[1:]):
+        if a == b:
+            cur += 1
+            if cur > max_streak:
+                max_streak, best_sig = cur, b
+        else:
+            cur = 1
+    return {
+        "max_streak": max_streak,
+        "signature": best_sig if max_streak >= CHURN_MIN_ERROR_STREAK else None,
+        "distinct": len(set(sigs)),
+        "total": len(sigs),
+    }
+
+
+def _test_fail_edit_cycles(events: list) -> int:
+    """Count generate→test→fail→edit cycles: a failing test run, an edit, then the next
+    test run. The canonical 'stuck in a loop' shape (counted on the re-run)."""
+    cycles = 0
+    pending_test = failing = edited = False
+    for e in events:
+        if _is_test_run(e):
+            if failing and edited:
+                cycles += 1
+            pending_test, failing, edited = True, False, False
+            continue
+        if pending_test and getattr(e, "is_error", False):
+            failing, pending_test = True, False
+            continue
+        if failing and _is_edit(e):
+            edited = True
+    return cycles
+
+
+def _failing_step_stagnation(events: list) -> dict:
+    """The coupled loop signal: the SAME step failing the SAME way, back-to-back.
+
+    Each error is attributed to the step that produced it (the nearest preceding
+    tool_use), keyed by (step token, error signature). The longest consecutive streak
+    of one such key is the loop count — this couples repetition AND failure AND
+    stagnation into ONE signal, so a benign repeated query + an unrelated error
+    elsewhere can't read as a loop (repetition and failure must co-occur on the same
+    failing step). Returns {max_streak, step, signature, total_failures}.
+    """
+    keys: list = []
+    last_tool_token: Optional[str] = None
+    for e in events:
+        if getattr(e, "type", None) == "tool_use" and getattr(e, "tool_name", None):
+            last_tool_token = _step_token(e)
+        if getattr(e, "is_error", False):
+            keys.append((last_tool_token, _error_signature(getattr(e, "preview", None))))
+    if not keys:
+        return {"max_streak": 0, "step": None, "signature": None, "total_failures": 0}
+    max_streak = cur = 1
+    best = keys[0]
+    for a, b in zip(keys, keys[1:]):
+        if a == b:
+            cur += 1
+            if cur > max_streak:
+                max_streak, best = cur, b
+        else:
+            cur = 1
+    return {
+        "max_streak": max_streak,
+        "step": best[0] if max_streak >= 2 else None,
+        "signature": best[1] if max_streak >= 2 else None,
+        "total_failures": len(keys),
+    }
+
+
+def analyze_churn(events: list, *, has_progress_artifact: bool) -> dict:
+    """Compute a run's churn signals + an advisory 'likely looping' flag.
+
+    The flag is driven ONLY by failure-coupled signals — the same step failing the same
+    way back-to-back (``_failing_step_stagnation``) or repeated test→fail→edit cycles.
+    A repeated *successful* cycle (e.g. paginating a query) is NOT churn, so the generic
+    dominant motif is reported as evidence but never flags on its own. Pure over an
+    ordered event list (each event exposes type / tool_name / payload / is_error /
+    preview) — see the section docstring for the algorithm."""
+    action_seq = [_step_token(e) for e in events
+                  if getattr(e, "type", None) == "tool_use" and getattr(e, "tool_name", None)]
+    motif = _dominant_motif(action_seq)
+    cycles = _test_fail_edit_cycles(events)
+    failing = _failing_step_stagnation(events)
+    err = _error_stagnation(events)
+
+    # THE DISCRIMINATOR: the same error signature recurring back-to-back. This is
+    # inherently failure-coupled (it's about errors), so a benign repeated query can't
+    # trigger it; and errors that keep CHANGING (streak of 1) read as progress, not a
+    # loop — even across many test→fail→edit cycles. It subsumes failing-step stagnation
+    # (same-step-same-error ⊆ same-error), which we keep only to name the stuck step.
+    error_streak = err["max_streak"]
+    loop_signal = error_streak >= CHURN_MIN_REPEAT
+    likely_looping = loop_signal and not has_progress_artifact
+
+    # Evidence-only (never flags on its own): a period ≥ 2 motif is a "cycle"; a single
+    # repeated tool is not. test→fail→edit cycles are a count, not a verdict.
+    motif_cycle_reps = motif["repeat_count"] if motif["period"] >= 2 else 1
+    churn_score = error_streak
+
+    reasons: list = []
+    if loop_signal:
+        stuck = f" (stuck step: {failing['step']})" if failing["step"] else ""
+        reasons.append(f"same error {error_streak}× in a row: {err['signature']!r}{stuck}")
+        if has_progress_artifact:
+            reasons.append("…but a progress artifact (PR/outcome) exists — not flagged")
+    if cycles >= CHURN_MIN_REPEAT:
+        reasons.append(f"{cycles} test→fail→edit cycles (evidence)")
+    if motif_cycle_reps >= CHURN_MIN_REPEAT:
+        reasons.append(f"cycle {motif['steps']} repeated {motif['repeat_count']}× (evidence)")
+
+    return {
+        "churn_score": churn_score,
+        "likely_looping": likely_looping,
+        "error_stagnation": err,
+        "failing_step": failing,
+        "test_fail_edit_cycles": cycles,
+        "dominant_motif": motif,
+        "has_progress_artifact": has_progress_artifact,
+        "reasons": reasons,
+        "thresholds": {"min_repeat": CHURN_MIN_REPEAT},
+    }
+
+
+@router.get("/{run_id}/churn")
+async def get_run_churn(
+    run_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Per-run loop/churn analysis (atlas #235) — advisory 'likely looping' signal.
+
+    See ``analyze_churn``: motif/periodicity + error-signature stagnation (the required
+    discriminator) + a progress backstop. Tenant-scoped: a run in a repo the caller
+    cannot access is 404 (never leaked)."""
+    try:
+        run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+    except Exception:
+        run = None  # malformed UUID — not found, not a 500
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+    repo_ids = _accessible_repo_ids(db, current_user)
+    if run.repository_id is not None and run.repository_id not in repo_ids:
+        raise HTTPException(status_code=404, detail="Run not found")
+
+    events = (
+        db.query(AgentTraceEvent)
+        .filter(AgentTraceEvent.run_id == run.id)
+        .order_by(AgentTraceEvent.seq)
+        .all()
+    )
+
+    # Progress artifact: the run shipped something (a linked PR on its issue) or
+    # recorded a terminal outcome. (AC-status-change is a future enhancer.)
+    has_pr = False
+    if run.issue_id:
+        has_pr = (
+            db.query(LinkedPullRequest.id)
+            .filter(LinkedPullRequest.issue_id == run.issue_id)
+            .first()
+            is not None
+        )
+    has_progress = bool(has_pr or (run.outcome or "").strip())
+
+    return {
+        "run_id": str(run.id),
+        "status": run.status,
+        "event_count": len(events),
+        **analyze_churn(events, has_progress_artifact=has_progress),
     }
 
 

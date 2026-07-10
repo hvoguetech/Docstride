@@ -101,6 +101,18 @@ class IngestTranscriptRequest(BaseModel):
 
 def _run_summary(db: Session, run: AgentRun) -> dict:
     event_count = db.query(AgentTraceEvent).filter(AgentTraceEvent.run_id == run.id).count()
+    # Turns-per-run: one assistant model response = one turn. Prefer the denormalized
+    # rollup (run.turn_count, set at transcript ingest); fall back to a live max over
+    # AgentTraceEvent.turn_index for runs ingested before that rollup existed. None until
+    # a transcript is ingested (live-only runs carry no turn structure yet).
+    turns = run.turn_count
+    if turns is None:
+        max_turn = (
+            db.query(func.max(AgentTraceEvent.turn_index))
+            .filter(AgentTraceEvent.run_id == run.id)
+            .scalar()
+        )
+        turns = (max_turn + 1) if max_turn is not None else None
     links = db.query(RunBead).filter(RunBead.run_id == run.id).all()
     beads = []
     for link in links:
@@ -131,6 +143,7 @@ def _run_summary(db: Session, run: AgentRun) -> dict:
         "total_tokens": run.total_tokens,
         "total_cost": float(run.total_cost) if run.total_cost is not None else None,
         "event_count": event_count,
+        "turns": turns,
         "beads": beads,
         # True when the run has no task linkage at all (no primary issue, no RunBead).
         # Surfaces orphan runs that report work but never reported which task.
@@ -583,6 +596,7 @@ async def ingest_transcript(
             blob_key=blob_key,
             tokens=int(tokens) if isinstance(tokens, (int, float)) else None,
             is_error=bool(ev.get("is_error")),
+            turn_index=ev.get("turn_index"),
         )
         db.add(row)
         inserted.append(row)
@@ -607,6 +621,15 @@ async def ingest_transcript(
     if token_sum > 0:
         run.total_tokens = token_sum
         run.total_cost = cost_service.compute_total_cost(db, run.model, token_sum)
+
+    # Turns-per-run rollup (atlas #234): highest 0-based turn_index + 1 over the
+    # reconciled timeline. Denormalized onto the run so analytics can AVG turns
+    # without re-scanning events.
+    max_turn = max(
+        (r.turn_index for r in inserted if r.turn_index is not None), default=None
+    )
+    if max_turn is not None:
+        run.turn_count = max_turn + 1
 
     db.commit()
 

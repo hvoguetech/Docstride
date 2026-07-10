@@ -18,6 +18,8 @@ export interface Run {
   total_tokens?: number | null;
   total_cost?: number | null;
   event_count?: number | null;
+  /** Turns-per-run: max(turn_index)+1 over the run's events (atlas #234). */
+  turns?: number | null;
   beads?: RunBead[];
   /** True when the run reported work but no task (no issue / bead) — an orphan run. */
   unlinked?: boolean | null;

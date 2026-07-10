@@ -413,6 +413,12 @@ export default function FleetPage() {
         </div>
         <div className="flex items-center gap-1">
           <Link
+            href="/fleet/analytics"
+            className="inline-flex h-8 items-center rounded-md border px-3 text-sm hover:bg-muted"
+          >
+            Analytics
+          </Link>
+          <Link
             href="/fleet/tools"
             className="inline-flex h-8 items-center rounded-md border px-3 text-sm hover:bg-muted"
           >

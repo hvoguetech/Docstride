@@ -22,7 +22,9 @@ import {
   Layers,
   PlayCircle,
   GitCompare,
+  Repeat,
 } from 'lucide-react';
+import { ChurnBadge } from '@/components/runs/churn-badge';
 import type { EventNode, Run, RunEvent, RunEventsResponse } from '../types';
 import { buildEventTree } from '../types';
 import { EventStep } from '../event-step';
@@ -272,6 +274,8 @@ export default function RunDetailPage() {
               </CardTitle>
               <div className="flex items-center gap-2">
                 {isRunning && streaming && <LiveIndicator />}
+                {/* Advisory loop/churn signal (atlas #235) — renders only when flagged. */}
+                <ChurnBadge runId={runId} />
                 <RunStatusBadge status={run.status} />
               </div>
             </div>
@@ -303,6 +307,11 @@ export default function RunDetailPage() {
                 icon={Layers}
                 label="Events"
                 value={run.event_count ?? events.length}
+              />
+              <MetaItem
+                icon={Repeat}
+                label="Turns"
+                value={run.turns != null ? run.turns.toLocaleString() : '—'}
               />
               <MetaItem
                 icon={Activity}
