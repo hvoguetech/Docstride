@@ -1,13 +1,14 @@
 """Tech-Readiness analyzer (spec 2f5421aa, atlas #245) — the third Spec Advisor dimension.
 
-v0: deterministic + keyless. Against a rubric of required implementation elements (data model,
-state machine, API/service contract, dependencies, error handling, NFRs), check whether the
-spec's text mentions each element. A missing element becomes a `gap` Finding whose action is to
-define it in-spec OR GROUND it by linking a reference doc/code (the tech-readiness signature).
+DECISION (see the linked decision record): tech-readiness is an **LLM judgment**, not a
+keyword check. Whether an implementation element is defined *sufficiently to build*, and — if
+not — whether it's **grounded** in a linked reference doc or in code, cannot be inferred from
+keyword presence. So there is NO deterministic per-element verdict:
 
-The richer LLM pass — grounded-by-reference detection, an `ambiguous` status, suggested
-sources, and the questions ledger — is a follow-up increment (this establishes the dimension
-in the unified advisor and works with no Anthropic key). Advisory only; never gates.
+  * Until the LLM grounding assessment (design ae1c6865) is built + persisted, `tech_findings`
+    emits a single honest "Not assessed" finding (no false resolved/gap).
+  * The keyword rubric below survives only as a RETRIEVAL HINT — it helps the future LLM pass
+    decide what to search for in docs/code; it never becomes a finding status.
 """
 from __future__ import annotations
 
@@ -15,9 +16,10 @@ from typing import Optional
 
 from sqlalchemy.orm import Session
 
-from ..models.document import Document, DocumentRevision, SpecSection
+from ..models.document import Document
 
-# (key, human title, keyword hints) — presence of ANY hint in the spec text = resolved.
+# (key, human title, keyword hints). Used ONLY by mention_hints() to target retrieval —
+# never as an authoritative verdict.
 _DEFAULT_RUBRIC: list[tuple[str, str, tuple[str, ...]]] = [
     ("data_model", "Data model / entities",
      ("data model", "entity", "entities", "schema", "table", "field")),
@@ -35,50 +37,43 @@ _DEFAULT_RUBRIC: list[tuple[str, str, tuple[str, ...]]] = [
 
 
 def _rubric_for(category_slug: Optional[str]) -> list:
-    # Category-aware rubrics are a follow-up; v0 applies one implementation rubric to all specs.
+    # Category-aware rubrics are a follow-up; v0 uses one implementation rubric for all specs.
     return _DEFAULT_RUBRIC
 
 
-def analyze_text(text: str, category_slug: Optional[str] = None) -> list[dict]:
-    """Pure: emit one tech_readiness Finding per rubric element — resolved (ok) if any keyword
-    hint appears in the spec text, else missing (gap) with a link/define action."""
+def mention_hints(text: str, category_slug: Optional[str] = None) -> dict[str, bool]:
+    """RETRIEVAL HINT ONLY (not a verdict): which rubric elements are keyword-mentioned in the
+    spec text. Keyword presence cannot judge sufficiency, so this never becomes a finding
+    status — it helps the (future) LLM assessment target what to look for in docs/code."""
     haystack = (text or "").lower()
-    out: list[dict] = []
-    for key, title, keywords in _rubric_for(category_slug):
-        resolved = any(kw in haystack for kw in keywords)
-        if resolved:
-            out.append({
-                "dimension": "tech_readiness", "check_key": f"tech.{key}", "title": title,
-                "status": "ok", "severity": "info", "evidence": None,
-                "detail": {"resolved": True}, "action": {"text": "", "action_type": "none"},
-            })
-        else:
-            out.append({
-                "dimension": "tech_readiness", "check_key": f"tech.{key}", "title": title,
-                "status": "gap", "severity": "major", "evidence": None,
-                "detail": {"resolved": False},
-                "action": {
-                    "text": f"Define {title.lower()} in the spec, or link a reference/code that defines it.",
-                    "action_type": "link_doc",
-                },
-            })
-    return out
+    return {
+        key: any(kw in haystack for kw in keywords)
+        for key, _title, keywords in _rubric_for(category_slug)
+    }
 
 
 def tech_findings(db: Session, document: Document) -> list[dict]:
-    """Assess a document's current-revision body (+ section titles) against the rubric.
-    Returns [] for an empty spec so it doesn't flag everything missing on a blank doc."""
-    revision = (
-        db.query(DocumentRevision)
-        .filter(DocumentRevision.id == document.current_revision_id)
-        .first()
-    )
-    content = (revision.content_text if revision else "") or ""
-    section_titles = " ".join(
-        s.title or "" for s in db.query(SpecSection).filter(SpecSection.document_id == document.id).all()
-    )
-    if not content.strip() and not section_titles.strip():
-        return []
-    category = getattr(document, "category", None)
-    slug = getattr(category, "slug", None) if category is not None else None
-    return analyze_text(f"{section_titles}\n{content}", slug)
+    """Tech-readiness findings for the advisor.
+
+    A real verdict (resolved / grounded / missing / ambiguous) requires the LLM grounding
+    assessment (design ae1c6865): infer sufficiency and, if lacking, ground the element in a
+    linked reference doc or in code. Until that persisted assessment exists we do NOT fake
+    per-element verdicts from keyword presence — we surface a single honest "Not assessed"
+    finding so the dimension is visible and prompts running the analysis.
+
+    (Future: return findings built from the persisted spec_tech_readiness LLM rows when present.)
+    """
+    return [{
+        "dimension": "tech_readiness",
+        "check_key": "tech.__unassessed__",
+        "title": "Not assessed",
+        "status": "weak",       # advisory nudge — neither a false "ok" nor a false "gap"
+        "severity": "info",
+        "evidence": None,
+        "detail": {"assessed": False},
+        "action": {
+            "text": "Run the LLM tech-readiness analysis to check implementation completeness "
+                    "and ground any missing pieces in a reference doc or code.",
+            "action_type": "none",
+        },
+    }]
