@@ -824,8 +824,17 @@ class AgentChatMessage(BaseModel):
     content: str
 
 
+class AgentChatRef(BaseModel):
+    # A reference the chat picker attached: an issue (kind='issue', ref='#N'/'N') or a spec
+    # (kind='doc', id=<uuid>). Bare `#N` in the message text is also picked up server-side.
+    kind: str
+    ref: Optional[str] = None
+    id: Optional[str] = None
+
+
 class AgentChatRequest(BaseModel):
     messages: list[AgentChatMessage]
+    refs: Optional[list[AgentChatRef]] = None
 
 
 @router.post("/{doc_id}/agent/chat")
@@ -835,12 +844,17 @@ async def agent_chat(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Spec Agent: one conversational turn over the spec. Returns {reply,
-    proposed_content, enabled}. Generates only — applying a proposal creates a revision via
-    the normal save path (human applies)."""
+    """Spec Agent: one conversational turn over the spec. Returns {reply, proposed_content,
+    enabled, resolved_refs}. Referenced issues (`#N`) / specs (picker refs) are resolved
+    repo-scoped and injected as context (atlas #238). Generates only — applying a proposal
+    creates a revision via the normal save path (human applies)."""
     from ..services import spec_agent
     document = _resolve_document_or_404(owner, repo, doc_id, db, current_user)
-    return spec_agent.chat(db, document, [m.model_dump() for m in body.messages])
+    return spec_agent.chat(
+        db, document,
+        [m.model_dump() for m in body.messages],
+        refs=[r.model_dump() for r in body.refs] if body.refs else None,
+    )
 
 
 @router.post("/{doc_id}/structure-check")

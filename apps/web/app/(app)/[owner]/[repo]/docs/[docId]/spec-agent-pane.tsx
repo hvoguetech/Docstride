@@ -1,13 +1,19 @@
 'use client';
 
 import { useState, useRef, useEffect } from 'react';
+import Link from 'next/link';
 import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
-import { Loader2, Sparkles, Send, Check, X, Lock } from 'lucide-react';
+import { Loader2, Sparkles, Send, Check, X, Lock, CircleDot, FileText } from 'lucide-react';
 import { toast } from 'sonner';
 
 type Msg = { role: 'user' | 'assistant'; content: string };
+// A reference the agent resolved from the last turn (atlas #238): an issue #N or a spec.
+type ResolvedRef = {
+  kind: 'issue' | 'doc'; ref?: string; number?: number; id?: string;
+  title?: string; resolved: boolean;
+};
 
 // Minimal LCS line diff for the proposal preview.
 type DLine = { t: 'same' | 'add' | 'del'; s: string };
@@ -46,6 +52,7 @@ export function SpecAgentPane({
   const [sending, setSending] = useState(false);
   const [proposal, setProposal] = useState<string | null>(null);
   const [applying, setApplying] = useState(false);
+  const [refs, setRefs] = useState<ResolvedRef[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => { scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight }); }, [messages, proposal]);
@@ -54,12 +61,13 @@ export function SpecAgentPane({
     const text = input.trim();
     if (!text || sending) return;
     const next = [...messages, { role: 'user' as const, content: text }];
-    setMessages(next); setInput(''); setSending(true); setProposal(null);
+    setMessages(next); setInput(''); setSending(true); setProposal(null); setRefs([]);
     try {
-      const r = await apiFetch<{ reply: string; proposed_content: string | null; enabled: boolean }>(
+      const r = await apiFetch<{ reply: string; proposed_content: string | null; enabled: boolean; resolved_refs?: ResolvedRef[] }>(
         `${base}/agent/chat`, { method: 'POST', body: JSON.stringify({ messages: next }) });
       setMessages((m) => [...m, { role: 'assistant', content: r.reply }]);
       if (r.proposed_content) setProposal(r.proposed_content);
+      setRefs(r.resolved_refs || []);
     } catch (e: any) {
       toast.error(e?.message || 'Agent request failed');
       setMessages((m) => [...m, { role: 'assistant', content: '(request failed)' }]);
@@ -149,12 +157,41 @@ export function SpecAgentPane({
       </div>
 
       <div className="border-t p-2 shrink-0">
+        {refs.length > 0 && (
+          <div className="mb-1.5 flex flex-wrap items-center gap-1">
+            <span className="text-[10px] text-muted-foreground">Referenced:</span>
+            {refs.map((rf, i) => {
+              const cls = 'inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px]';
+              if (!rf.resolved) {
+                return (
+                  <span key={i} className={`${cls} text-muted-foreground line-through`} title="Not found in this repo">
+                    {rf.kind === 'issue' ? rf.ref : 'spec'} (not found)
+                  </span>
+                );
+              }
+              if (rf.kind === 'issue') {
+                return (
+                  <Link key={i} href={`/${owner}/${repo}/issues/${rf.number}`}
+                        className={`${cls} text-muted-foreground hover:bg-muted hover:text-foreground`}>
+                    <CircleDot className="h-3 w-3" /> #{rf.number}
+                  </Link>
+                );
+              }
+              return (
+                <Link key={i} href={`/${owner}/${repo}/docs/${rf.id}`}
+                      className={`${cls} text-muted-foreground hover:bg-muted hover:text-foreground`}>
+                  <FileText className="h-3 w-3" /> {rf.title || 'spec'}
+                </Link>
+              );
+            })}
+          </div>
+        )}
         <div className="flex items-end gap-1.5">
           <Textarea
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send(); } }}
-            placeholder="Ask the agent to refine this spec… (⌘/Ctrl+Enter)"
+            placeholder="Ask the agent… reference an issue with #123 to pull it in (⌘/Ctrl+Enter)"
             className="min-h-[44px] max-h-32 text-xs resize-none"
           />
           <Button size="sm" className="h-9 shrink-0" disabled={sending || !input.trim()} onClick={send}>

@@ -28,6 +28,79 @@ logger = logging.getLogger(__name__)
 PROMPT_KEY = "spec.agent"
 _BLOCK_RE = re.compile(r"```proposed-spec\s*\n(.*?)\n```", re.DOTALL)
 
+# Bare "#N" issue references in the user's message (repo-scoped; see _gather_references).
+_ISSUE_REF = re.compile(r"#(\d+)")
+_MAX_REF_CHARS = 4000  # total budget for the injected "Referenced context" block
+
+
+def _gather_references(db, repository, latest_user: str, explicit_refs) -> tuple[str, list]:
+    """Resolve the specs/issues the user referenced and build a bounded context block +
+    a resolved_refs list (atlas #238). Issues come from `#N` in the message and/or explicit
+    picker refs; specs come from explicit picker refs by doc id. Repo-scoped and best-effort —
+    unresolvable refs are reported (resolved=False) but never raise. Kept SEPARATE from the
+    current-spec content and NOT part of assemble_context ranking."""
+    from . import issue_graph
+    from ..models.document import Document, DocumentRevision
+
+    resolved: list = []
+    parts: list = []
+    used = 0
+
+    def _emit(text: str) -> None:
+        nonlocal used
+        if used >= _MAX_REF_CHARS:
+            return
+        chunk = text[: _MAX_REF_CHARS - used]
+        parts.append(chunk)
+        used += len(chunk)
+
+    # ── Issues: #N from the message + explicit issue refs ──
+    nums: list = [int(m.group(1)) for m in _ISSUE_REF.finditer(latest_user or "")]
+    for ref in (explicit_refs or []):
+        if isinstance(ref, dict) and ref.get("kind") == "issue" and ref.get("ref"):
+            try:
+                nums.append(int(str(ref["ref"]).lstrip("#")))
+            except (ValueError, TypeError):
+                pass
+    seen_issues: set = set()
+    for n in nums:
+        if n in seen_issues:
+            continue
+        seen_issues.add(n)
+        issue = issue_graph.resolve_issue(db, repository.id, str(n))
+        if issue is None:
+            resolved.append({"kind": "issue", "ref": f"#{n}", "resolved": False})
+            continue
+        state = issue.state.value if hasattr(issue.state, "value") else str(issue.state)
+        _emit(f"\n[issue #{issue.number}] {issue.title} ({state})\n{(issue.body or '')[:1000]}\n")
+        resolved.append({"kind": "issue", "ref": f"#{issue.number}", "number": issue.number,
+                         "title": issue.title, "resolved": True})
+
+    # ── Specs/docs: explicit picker refs by doc id ──
+    seen_docs: set = set()
+    for ref in (explicit_refs or []):
+        if not (isinstance(ref, dict) and ref.get("kind") == "doc" and ref.get("id")):
+            continue
+        did = str(ref["id"])
+        if did in seen_docs:
+            continue
+        seen_docs.add(did)
+        doc = db.query(Document).filter(
+            Document.id == did, Document.repository_id == repository.id
+        ).first()
+        if doc is None:
+            resolved.append({"kind": "doc", "id": did, "resolved": False})
+            continue
+        rev = db.query(DocumentRevision).filter(DocumentRevision.id == doc.current_revision_id).first()
+        excerpt = ((rev.content_text if rev else "") or "")[:2000]
+        _emit(f"\n[spec: {doc.title}]\n{excerpt}\n")
+        resolved.append({"kind": "doc", "id": did, "title": doc.title, "resolved": True})
+
+    block = ""
+    if parts:
+        block = "Referenced context (the user pointed at these — use them):\n" + "".join(parts)
+    return block.strip(), resolved
+
 
 def _split_proposal(raw: str) -> tuple[str, Optional[str]]:
     """Pull the ```proposed-spec block out; return (reply_without_block, proposed_or_None)."""
@@ -39,9 +112,11 @@ def _split_proposal(raw: str) -> tuple[str, Optional[str]]:
     return (reply or "I've drafted a revised version — review the proposed changes."), proposed
 
 
-def chat(db: Session, document: Document, messages: list[dict], model: Optional[str] = None) -> dict:
+def chat(db: Session, document: Document, messages: list[dict], model: Optional[str] = None,
+         refs: Optional[list] = None) -> dict:
     """Run one turn. messages = [{role:'user'|'assistant', content}], newest last.
-    Returns {reply, proposed_content, enabled}."""
+    ``refs`` = optional explicit references from the chat picker ([{kind:'issue'|'doc', ...}]).
+    Returns {reply, proposed_content, enabled, resolved_refs}."""
     revision = (
         db.query(DocumentRevision)
         .filter(DocumentRevision.id == document.current_revision_id)
@@ -49,6 +124,18 @@ def chat(db: Session, document: Document, messages: list[dict], model: Optional[
     )
     content = (revision.content_text if revision else "") or ""
     repository = db.query(Repository).filter(Repository.id == document.repository_id).first()
+
+    # Resolve referenced specs/issues (best-effort) BEFORE the creds gate so the caller always
+    # gets resolved_refs (for chips), even when the LLM is disabled.
+    latest_user = next((m.get("content", "") for m in reversed(messages)
+                        if m.get("role", "user") == "user"), "")
+    ref_block, resolved_refs = "", []
+    if repository is not None:
+        try:
+            ref_block, resolved_refs = _gather_references(db, repository, latest_user, refs)
+        except Exception as e:  # pragma: no cover - never fail the turn over a bad ref
+            logger.debug("spec_agent reference resolution skipped: %s", e)
+
     creds = workspace_llm.resolve_for_repository(db, repository)
     if not creds.api_key:
         return {
@@ -56,13 +143,16 @@ def chat(db: Session, document: Document, messages: list[dict], model: Optional[
                      "Anthropic API key in workspace settings to enable it.",
             "proposed_content": None,
             "enabled": False,
+            "resolved_refs": resolved_refs,
         }
 
     resolved = prompt_registry.resolve(db, PROMPT_KEY, repository)
     transcript = "\n\n".join(f"{m.get('role', 'user').upper()}: {m.get('content', '')}" for m in messages)
+    referenced = f"\n{ref_block}\n" if ref_block else ""
     user = (
         f"You are helping refine the spec titled \"{document.title}\".\n\n"
-        f"Current spec content:\n\"\"\"\n{content}\n\"\"\"\n\n"
+        f"Current spec content:\n\"\"\"\n{content}\n\"\"\"\n"
+        f"{referenced}\n"
         f"Conversation so far (reply to the latest USER turn):\n{transcript}\n\n"
         f"If the user is asking to change/improve/rewrite the spec, return the FULL revised "
         f"spec markdown inside a fenced block exactly like:\n```proposed-spec\n<entire new spec>\n```\n"
@@ -72,6 +162,8 @@ def chat(db: Session, document: Document, messages: list[dict], model: Optional[
     raw = call_llm(resolved.system, f"{pre}\n\n{user}" if pre else user,
                    model=model or creds.model, api_key=creds.api_key)
     if raw is None:
-        return {"reply": "(no response from the model)", "proposed_content": None, "enabled": True}
+        return {"reply": "(no response from the model)", "proposed_content": None,
+                "enabled": True, "resolved_refs": resolved_refs}
     reply, proposed = _split_proposal(raw)
-    return {"reply": reply, "proposed_content": proposed, "enabled": True}
+    return {"reply": reply, "proposed_content": proposed, "enabled": True,
+            "resolved_refs": resolved_refs}
