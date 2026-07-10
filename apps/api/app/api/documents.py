@@ -59,6 +59,7 @@ from ..services.event_bus import event_bus
 from ..services import chunking
 from ..services import spec_scoring
 from ..schemas.spec_quality_score import SpecQualityScoreResponse, SpecQualityReport
+from ..schemas.spec_advisor import SpecAdvisorReport
 from ..rbac.enforcer import get_user_roles
 from pydantic import BaseModel
 
@@ -757,6 +758,23 @@ async def get_quality_scores(
     """Latest-revision advisory quality scores for a spec document (empty until scored)."""
     document = _resolve_document_or_404(owner, repo, doc_id, db, current_user)
     return _build_quality_report(db, document)
+
+
+@router.get("/{doc_id}/advisor", response_model=SpecAdvisorReport)
+async def get_spec_advisor(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Unified advisory report: the existing quality + structure analyses normalized into one
+    list of actionable Findings (each with a status and a next action) + a summary.
+    Read-time only, advisory — never gates a transition. Empty until the spec has been
+    scored / structure-checked. (Tech-readiness joins as a third dimension later.)"""
+    from ..services import spec_advisor
+    document = _resolve_document_or_404(owner, repo, doc_id, db, current_user)
+    return spec_advisor.build_advisor_report(db, document)
 
 
 @router.post("/{doc_id}/quality-score", response_model=SpecQualityReport)
