@@ -2691,6 +2691,23 @@ def _enforce_ac_bar(document: Document, db: Session) -> None:
         )
 
 
+def _autostructure_spec_if_empty(db: Session, document: Document) -> None:
+    """When a spec has zero sections, derive them (+ draft ACs) from its markdown body
+    deterministically (no LLM key), so the PM AC bar checks real criteria instead of
+    hard-failing on a body-only spec. Best-effort — never raises; if the body has no
+    detectable criteria this is a no-op and the AC bar still (correctly) blocks."""
+    try:
+        has_section = db.query(SpecSection.id).filter(
+            SpecSection.document_id == document.id).first() is not None
+        if has_section:
+            return
+        from ..services.spec_body_parse import structure_from_body
+        structure_from_body(db, document)
+        db.flush()
+    except Exception:
+        logger.exception("auto-structure from body failed for document %s", document.id)
+
+
 @router.post("/{doc_id}/submit-for-review", response_model=DocumentResponse)
 async def submit_spec_for_review(
     owner: str,
@@ -2705,6 +2722,9 @@ async def submit_spec_for_review(
     repository = get_repository_or_404(owner, repo, db, current_user)
     document = _get_spec_or_404(repository, doc_id, db)
     _guard_readiness(document, "in_review")
+    # If the spec has no structured sections yet, derive them from the body first (keyless,
+    # deterministic) so a body-only spec passes the bar instead of erroring "no sections".
+    _autostructure_spec_if_empty(db, document)
     _enforce_ac_bar(document, db)
 
     document.readiness = SpecReadiness.in_review.value
@@ -2719,6 +2739,31 @@ async def submit_spec_for_review(
     db.commit()
     db.refresh(document)
     return DocumentResponse.model_validate(document)
+
+
+@router.post("/{doc_id}/extract-from-body")
+async def extract_spec_from_body(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Derive spec sections + draft acceptance criteria from the document's markdown body,
+    deterministically (no LLM key). Structure-editing action — refused when the spec is
+    locked (its structure is frozen). Idempotent: re-running skips existing (section,
+    description) ACs. Returns the counts created."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    document = _get_spec_or_404(repository, doc_id, db)
+    if document.is_locked:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Spec is locked; its structure is frozen.",
+        )
+    from ..services.spec_body_parse import structure_from_body
+    result = structure_from_body(db, document)
+    db.commit()
+    return result
 
 
 @router.post("/{doc_id}/approve", response_model=DocumentResponse)

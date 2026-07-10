@@ -935,6 +935,17 @@ def list_document_references(doc_id: str, owner: str = "", repo: str = "") -> An
 
 
 @mcp.tool()
+def extract_spec_sections_from_body(doc_id: str, owner: str = "", repo: str = "") -> Any:
+    """Derive spec sections + draft acceptance criteria from a document's markdown body,
+    deterministically (no LLM key needed). Call right after create_document so a spec has
+    the structured sections/ACs the review gate requires — headings become sections and
+    `AC:`-prefixed lines become draft criteria. Structure-editing only; refused if the spec
+    is locked. Idempotent. Returns the counts created."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/documents/{doc_id}/extract-from-body")
+
+
+@mcp.tool()
 def create_note(body: str, title: str = "", tags: str = "", share: bool = False,
                 issue_number: int = 0, doc_id: str = "", pr_url: str = "",
                 owner: str = "", repo: str = "") -> Any:
