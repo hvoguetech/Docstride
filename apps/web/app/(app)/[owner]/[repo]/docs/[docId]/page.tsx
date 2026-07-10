@@ -185,42 +185,47 @@ export default function DocumentPage() {
 
       {/* Center: the document */}
       <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
-        <div className="flex items-center gap-2 px-4 py-2 border-b shrink-0">
-          <Button
-            variant="ghost" size="sm" className="h-8 w-8 p-0 shrink-0"
-            onClick={() => setSidebarOpen((v) => !v)}
-            title={sidebarOpen ? 'Hide explorer' : 'Show explorer'}
-          >
-            {sidebarOpen ? <PanelLeftClose className="h-4 w-4" /> : <PanelLeftOpen className="h-4 w-4" />}
-          </Button>
-          <div className="min-w-0 flex-1"><Breadcrumb items={breadcrumbs} /></div>
-          {document && (
-            <Button asChild variant="ghost" size="sm" className="h-8 shrink-0" title="Requirements coverage (spec → test → merged)">
-              <Link href={`/${owner}/${repo}/docs/${docId}/requirements-coverage`}>
-                <Target className="h-4 w-4 mr-1.5" /> Coverage
-              </Link>
-            </Button>
-          )}
-          {document && <SpecReferences owner={owner} repo={repo} docId={docId} />}
-          {document && (
+        <div className="border-b shrink-0">
+          {/* Row 1: explorer toggle + breadcrumb */}
+          <div className="flex items-center gap-2 px-4 pt-2 pb-1">
             <Button
-              variant="ghost" size="sm" className="h-8 shrink-0"
-              onClick={createReleaseFromSpec}
-              disabled={creatingRelease}
-              title={releaseError || 'Create a release from this spec (attaches its section-linked issues)'}
+              variant="ghost" size="sm" className="h-8 w-8 p-0 shrink-0"
+              onClick={() => setSidebarOpen((v) => !v)}
+              title={sidebarOpen ? 'Hide explorer' : 'Show explorer'}
             >
-              {creatingRelease ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <Rocket className="h-4 w-4 mr-1.5" />}
-              Release from spec
+              {sidebarOpen ? <PanelLeftClose className="h-4 w-4" /> : <PanelLeftOpen className="h-4 w-4" />}
             </Button>
+            <div className="min-w-0 flex-1"><Breadcrumb items={breadcrumbs} /></div>
+          </div>
+          {/* Row 2: page actions — a dedicated row so they never crowd the breadcrumb */}
+          {document && (
+            <div className="flex flex-wrap items-center gap-2 px-4 pb-2 pl-12">
+              <Button asChild variant="ghost" size="sm" className="h-8 shrink-0" title="Requirements coverage (spec → test → merged)">
+                <Link href={`/${owner}/${repo}/docs/${docId}/requirements-coverage`}>
+                  <Target className="h-4 w-4 mr-1.5" /> Coverage
+                </Link>
+              </Button>
+              <SpecReferences owner={owner} repo={repo} docId={docId} />
+              <Button
+                variant="ghost" size="sm" className="h-8 shrink-0"
+                onClick={createReleaseFromSpec}
+                disabled={creatingRelease}
+                title={releaseError || 'Create a release from this spec (attaches its section-linked issues)'}
+              >
+                {creatingRelease ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <Rocket className="h-4 w-4 mr-1.5" />}
+                Release from spec
+              </Button>
+              <TransferOwnerDialog owner={owner} repo={repo} docId={docId} />
+              <div className="flex-1" />
+              <Button
+                variant={agentOpen ? 'secondary' : 'ghost'} size="sm" className="h-8 shrink-0"
+                onClick={() => setAgentOpen((v) => !v)}
+                title={agentOpen ? 'Hide Spec Agent' : 'Show Spec Agent'}
+              >
+                <Sparkles className="h-4 w-4 mr-1.5" /> Agent
+              </Button>
+            </div>
           )}
-          {document && <TransferOwnerDialog owner={owner} repo={repo} docId={docId} />}
-          <Button
-            variant={agentOpen ? 'secondary' : 'ghost'} size="sm" className="h-8 shrink-0"
-            onClick={() => setAgentOpen((v) => !v)}
-            title={agentOpen ? 'Hide Spec Agent' : 'Show Spec Agent'}
-          >
-            <Sparkles className="h-4 w-4 mr-1.5" /> Agent
-          </Button>
         </div>
 
         <div className="flex-1 overflow-y-auto">
