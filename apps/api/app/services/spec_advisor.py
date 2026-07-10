@@ -12,7 +12,7 @@ from typing import Iterable
 from sqlalchemy.orm import Session
 
 from ..models.document import Document
-from . import spec_scoring, spec_structure
+from . import spec_scoring, spec_structure, tech_readiness
 
 # Worst-wins ordering for the overall summary status.
 _STATUS_RANK = {"ok": 0, "weak": 1, "gap": 2}
@@ -108,6 +108,6 @@ def build_advisor_report(db: Session, document: Document) -> dict:
     findings = (
         _quality_findings(spec_scoring.latest_scores(db, document.id))
         + _structure_findings(spec_structure.latest_checks(db, document.id))
-        # tech_readiness dimension added in a later increment (spec 2f5421aa)
+        + tech_readiness.tech_findings(db, document)  # third dimension (spec 2f5421aa)
     )
     return {"document_id": document.id, "findings": findings, "summary": summarize(findings)}
