@@ -8,6 +8,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ReadinessControls } from './readiness-controls';
 import { AcceptanceCriteriaPanel } from './acceptance-criteria-panel';
 import { SpecAdvisorPanel } from './spec-advisor-panel';
+import { SpecLinkedIssuesPanel } from './spec-linked-issues-panel';
 import { SpecQualityPanel } from './spec-quality-panel';
 import { SpecStructurePanel } from './spec-structure-panel';
 import { Button } from '@/components/ui/button';
@@ -1876,6 +1877,7 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
         {showInfo && (
         <aside className="w-80 shrink-0 space-y-4">
           <SpecAdvisorPanel owner={owner} repo={repo} docId={document.id} />
+          <SpecLinkedIssuesPanel owner={owner} repo={repo} docId={document.id} />
           <SpecQualityPanel owner={owner} repo={repo} docId={document.id} />
           <SpecStructurePanel owner={owner} repo={repo} docId={document.id} />
           {/* Document metadata */}

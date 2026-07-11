@@ -777,6 +777,58 @@ async def get_spec_advisor(
     return spec_advisor.build_advisor_report(db, document)
 
 
+@router.get("/{doc_id}/issues")
+async def get_document_linked_issues(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Issues linked to this spec (the reverse of the issue→spec link), for a traceability
+    tree on the spec page. Union of the issue↔document links (incl. create_task spec_id) and
+    the doc's sections' linked_issue_id. Each carries `parent_number` — set only when the
+    parent is ALSO linked to this spec — so the UI nests hierarchy without pulling in
+    unrelated issues."""
+    from ..services import issue_graph
+    document = _resolve_document_or_404(owner, repo, doc_id, db, current_user)
+
+    ids: set = set()
+    for row in db.execute(
+        issue_document_table.select()
+        .with_only_columns(issue_document_table.c.issue_id)
+        .where(issue_document_table.c.document_id == document.id)
+    ).all():
+        ids.add(row[0])
+    for (linked_id,) in db.query(SpecSection.linked_issue_id).filter(
+        SpecSection.document_id == document.id,
+        SpecSection.linked_issue_id.isnot(None),
+    ).all():
+        ids.add(linked_id)
+    if not ids:
+        return []
+
+    issues = db.query(Issue).filter(
+        Issue.id.in_(ids), Issue.repository_id == document.repository_id
+    ).all()
+    linked_numbers = {i.id: i.number for i in issues}
+
+    out = []
+    for i in issues:
+        parent = issue_graph.get_parent(db, i.id)
+        out.append({
+            "number": i.number,
+            "title": i.title,
+            "state": i.state.value if hasattr(i.state, "value") else str(i.state),
+            "status": i.status,
+            "type": i.type,
+            # nest only within this spec's linked set (roots = parent not linked here)
+            "parent_number": linked_numbers.get(parent.id) if parent else None,
+        })
+    out.sort(key=lambda x: x["number"])
+    return out
+
+
 @router.post("/{doc_id}/quality-score", response_model=SpecQualityReport)
 async def score_quality_now(
     owner: str,
