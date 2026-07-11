@@ -122,6 +122,8 @@ const ACTIONS = [
       { key: 'url', label: 'URL', type: 'text' },
       { key: 'method', label: 'Method', type: 'select', options: ['GET', 'POST', 'PUT'] },
     ] },
+  { type: 'send_release_notes', name: 'Send Release Notes', icon: Package,
+    params: [{ key: 'channel', label: 'Slack channel (optional; defaults to workspace)', type: 'text' }] },
 ];
 
 interface Condition {
