@@ -172,6 +172,47 @@ def test_set_parent_detach_omits_zero(api):
     assert "parent_issue_number" not in _body(api.requests[0])
 
 
+def test_list_folders_path(api):
+    server.list_folders(owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "GET"
+    assert req.url.path == "/api/v1/repos/alice/repo/folders"
+
+
+def test_create_folder_path_and_body(api):
+    server.create_folder(name="Cross-session context", parent_folder_id="fld-1",
+                         owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/repos/alice/repo/folders"
+    assert _body(req) == {"name": "Cross-session context", "parent_id": "fld-1"}
+
+
+def test_create_folder_top_level_omits_parent(api):
+    server.create_folder(name="Top", owner="alice", repo="repo")
+    body = _body(api.requests[0])
+    assert body == {"name": "Top"}  # parent_id "" -> None -> dropped (top-level)
+
+
+def test_move_document_path_and_body(api):
+    server.move_document(doc_id="doc-1", folder_id="fld-2", owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "PATCH"
+    assert req.url.path == "/api/v1/repos/alice/repo/documents/doc-1"
+    assert _body(req) == {"folder_id": "fld-2"}
+
+
+def test_create_document_with_folder(api):
+    server.create_document(title="Spec", content="body", folder_id="fld-3",
+                           owner="alice", repo="repo")
+    assert _body(api.requests[0])["folder_id"] == "fld-3"
+
+
+def test_create_document_without_folder_omits_it(api):
+    server.create_document(title="Spec", owner="alice", repo="repo")
+    assert "folder_id" not in _body(api.requests[0])  # "" -> None -> dropped (repo root)
+
+
 def test_create_spec_section_path_and_body(api):
     server.create_spec_section(
         doc_id="doc-1", title="Data model", content="add cols", position=2,

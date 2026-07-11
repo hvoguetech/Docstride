@@ -891,6 +891,7 @@ def create_document(
     context_type: str = "",
     category: str = "",
     is_template: bool = False,
+    folder_id: str = "",
     owner: str = "",
     repo: str = "",
 ) -> Any:
@@ -904,7 +905,8 @@ def create_document(
     distinct from `context_type` (the internal retrieval taxonomy: durable_knowledge |
     decision | working_state | transcript), and the category supplies a sensible default
     context_type if you omit one. Set `is_template=True` when uploading a reusable
-    template/skeleton rather than real content. Returns the created document.
+    template/skeleton rather than real content. `folder_id` files the doc into a folder (from
+    list_folders/create_folder); omit for the repo root. Returns the created document.
     """
     o, r = _repo(owner, repo)
     return _request("POST", f"/repos/{o}/{r}/documents", json={
@@ -917,7 +919,36 @@ def create_document(
         "scope": scope,
         "category": category or None,
         "is_template": is_template,
+        "folder_id": folder_id or None,
     })
+
+
+@mcp.tool()
+def list_folders(owner: str = "", repo: str = "") -> Any:
+    """List the repo's document folders (id, name, parent_id, path). Use to see the folder
+    structure before filing a spec with create_document(folder_id=...) or moving one with
+    move_document."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/folders")
+
+
+@mcp.tool()
+def create_folder(name: str, parent_folder_id: str = "", owner: str = "", repo: str = "") -> Any:
+    """Create a document folder to organize specs/docs. parent_folder_id nests it under
+    another folder (omit for a top-level folder). Returns the created folder."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/folders",
+                    json={"name": name, "parent_id": parent_folder_id or None})
+
+
+@mcp.tool()
+def move_document(doc_id: str, folder_id: str, owner: str = "", repo: str = "") -> Any:
+    """Move a document into a folder (folder_id from list_folders/create_folder). Use to
+    organize existing specs. (Moving back to the repo root isn't supported here — do that in
+    the web UI; an empty folder_id is a no-op.)"""
+    o, r = _repo(owner, repo)
+    return _request("PATCH", f"/repos/{o}/{r}/documents/{doc_id}",
+                    json={"folder_id": folder_id or None})
 
 
 @mcp.tool()
