@@ -13,7 +13,7 @@ from pydantic import BaseModel
 
 from ..core.database import get_db
 from ..core.access import ensure_repo_access
-from ..middleware.auth import get_current_user
+from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository
 from ..models.document import Document, Folder
@@ -90,7 +90,7 @@ async def list_folders(
     owner: str,
     repo: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),  # read + org action — agents may list/organize
 ):
     """List all folders in a repository."""
     repository = get_repository_or_404(owner, repo, db, current_user)
@@ -108,7 +108,7 @@ async def create_folder(
     repo: str,
     folder_data: FolderCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),  # org action — agents may organize docs
 ):
     """Create a new folder."""
     repository = get_repository_or_404(owner, repo, db, current_user)

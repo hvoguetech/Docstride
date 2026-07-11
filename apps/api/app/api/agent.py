@@ -15,6 +15,7 @@ from ..models.repository import Repository
 from ..models.issue import Issue, issue_assignee_table
 from ..models.document import (
     Document,
+    Folder,
     DocumentComment,
     DocumentReview,
     SpecSection,
@@ -983,6 +984,44 @@ async def create_section_acceptance_criterion(
         "category": ac.category,
         "status": ac.status.value if hasattr(ac.status, "value") else str(ac.status),
     }
+
+
+class SetDocFolderRequest(BaseModel):
+    folder_id: Optional[str] = None  # target folder; null/omitted moves the doc to the repo root
+
+
+@router.post("/documents/{doc_id}/folder")
+async def set_document_folder(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: SetDocFolderRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Agent-facing: move a document into a folder (organizational action). Narrow — only
+    changes folder_id, not the doc's content/readiness/etc. (which stay on the human PATCH).
+    folder_id null moves it to the repo root. Backs the MCP move_document tool (atlas #251)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    if data.folder_id:
+        folder = db.query(Folder).filter(
+            Folder.id == data.folder_id,
+            Folder.repository_id == repository.id,
+        ).first()
+        if not folder:
+            raise HTTPException(status_code=404, detail="Folder not found in this repository")
+        document.folder_id = folder.id
+    else:
+        document.folder_id = None
+    db.commit()
+    return {"id": str(document.id), "folder_id": str(document.folder_id) if document.folder_id else None}
 
 
 class UpdateACStatusRequest(BaseModel):

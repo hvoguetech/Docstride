@@ -947,7 +947,7 @@ def move_document(doc_id: str, folder_id: str, owner: str = "", repo: str = "") 
     organize existing specs. (Moving back to the repo root isn't supported here — do that in
     the web UI; an empty folder_id is a no-op.)"""
     o, r = _repo(owner, repo)
-    return _request("PATCH", f"/repos/{o}/{r}/documents/{doc_id}",
+    return _request("POST", f"/repos/{o}/{r}/agent/documents/{doc_id}/folder",
                     json={"folder_id": folder_id or None})
 
 

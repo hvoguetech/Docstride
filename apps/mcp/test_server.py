@@ -197,8 +197,9 @@ def test_create_folder_top_level_omits_parent(api):
 def test_move_document_path_and_body(api):
     server.move_document(doc_id="doc-1", folder_id="fld-2", owner="alice", repo="repo")
     req = api.requests[0]
-    assert req.method == "PATCH"
-    assert req.url.path == "/api/v1/repos/alice/repo/documents/doc-1"
+    assert req.method == "POST"
+    # agent-facing endpoint (folder-only) so the agent key is accepted, unlike the human doc PATCH.
+    assert req.url.path == "/api/v1/repos/alice/repo/agent/documents/doc-1/folder"
     assert _body(req) == {"folder_id": "fld-2"}
 
 
