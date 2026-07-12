@@ -21,6 +21,7 @@ import {
   Lock,
 } from 'lucide-react';
 import Link from 'next/link';
+import { HeroPlayer } from '@/components/hero/hero-player';
 
 interface DashboardData {
   stats: { total: number; open: number; in_progress: number; closed: number; blocked: number; epics: number; releases: number };
@@ -83,8 +84,11 @@ export default function DashboardPage() {
 
   return (
     <div className="container mx-auto px-4 py-8 space-y-8">
+      {/* Animated Remotion hero (atlas: home-page polish) */}
+      <HeroPlayer />
+
       <div>
-        <h1 className="text-3xl font-bold tracking-tight">Dashboard</h1>
+        <h1 className="text-2xl font-bold tracking-tight">Dashboard</h1>
         <p className="text-muted-foreground">Spec-driven development — powered by Tasks</p>
       </div>
 
