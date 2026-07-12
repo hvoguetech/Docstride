@@ -59,6 +59,47 @@ def resolve_mentioned_users(
     return [u for u in users if u.id != exclude_user_id]
 
 
+def suggest_mentionable(db: Session, repository: Repository, q: str = "",
+                        limit: int = 8) -> list[dict]:
+    """Prefix-search people mentionable in this repo — the @autosuggest source (#150).
+
+    The mentionable set is the repo's workspace members (the "organisation") plus the repo
+    owner. ``q`` (with or without a leading ``@``) filters by username prefix, case-insensitive.
+    Returns [{username, avatar_url, user_type}] sorted by username, capped at ``limit``. Repos
+    with no workspace fall back to just the owner. Best-effort — never raises."""
+    from ..models.workspace import Workspace
+
+    usernames: set[str] = set()
+    owner = db.query(User).filter(User.id == repository.owner_id).first()
+    if owner is not None:
+        usernames.add(owner.username)
+
+    if getattr(repository, "workspace_id", None):
+        try:
+            from ..rbac.enforcer import get_workspace_members
+            ws = db.query(Workspace).filter(Workspace.id == repository.workspace_id).first()
+            if ws is not None:
+                for m in get_workspace_members(ws.slug):
+                    if m.get("username"):
+                        usernames.add(m["username"])
+        except Exception as e:  # pragma: no cover — RBAC lookup is best-effort
+            logger.debug("mentionable member lookup skipped: %s", e)
+
+    if not usernames:
+        return []
+
+    prefix = (q or "").lstrip("@").lower()
+    users = db.query(User).filter(User.username.in_(usernames)).all()
+    out = [
+        {"username": u.username, "avatar_url": getattr(u, "avatar_url", None),
+         "user_type": getattr(u, "user_type", None)}
+        for u in users
+        if not prefix or u.username.lower().startswith(prefix)
+    ]
+    out.sort(key=lambda x: x["username"].lower())
+    return out[:limit]
+
+
 def sync_mentions(
     db: Session,
     *,

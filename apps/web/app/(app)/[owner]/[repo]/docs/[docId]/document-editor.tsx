@@ -14,6 +14,7 @@ import { SpecStructurePanel } from './spec-structure-panel';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
+import { MentionTextarea } from '@/components/mention-textarea';
 import { RichTextEditor } from '@/components/rich-text-editor';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -2457,7 +2458,9 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
               <Label htmlFor="comment-body" className="text-sm font-medium">
                 Comment
               </Label>
-              <Textarea
+              <MentionTextarea
+                owner={owner}
+                repo={repo}
                 id="comment-body"
                 placeholder="Your comment..."
                 value={commentBody}

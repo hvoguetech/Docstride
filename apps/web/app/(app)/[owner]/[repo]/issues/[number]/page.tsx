@@ -18,6 +18,7 @@ import { Input } from '@/components/ui/input';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Separator } from '@/components/ui/separator';
 import { Textarea } from '@/components/ui/textarea';
+import { MentionTextarea } from '@/components/mention-textarea';
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -936,7 +937,9 @@ export default function IssuePage() {
                 <CardContent>
                   {isEditingBody ? (
                     <div className="space-y-3">
-                      <Textarea
+                      <MentionTextarea
+                        owner={owner}
+                        repo={repo}
                         value={editBody}
                         onChange={(e) => setEditBody(e.target.value)}
                         rows={12}
@@ -1136,7 +1139,9 @@ export default function IssuePage() {
                       )}
                     </div>
                   ) : (
-                    <Textarea
+                    <MentionTextarea
+                      owner={owner}
+                      repo={repo}
                       value={commentText}
                       onChange={(e) => setCommentText(e.target.value)}
                       placeholder="Leave a comment..."

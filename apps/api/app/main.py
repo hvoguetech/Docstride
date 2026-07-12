@@ -112,6 +112,7 @@ from .api.documents import router as documents_router
 from .api.folders import router as folders_router
 from .api.automations import router as automations_router
 from .api.assistant import router as assistant_router
+from .api.mentions import router as mentions_router
 from .api.workspaces import router as workspaces_router
 from .api.workspace_scoped import router as workspace_scoped_router
 from .api.linked_prs import router as linked_prs_router
@@ -170,6 +171,7 @@ app.include_router(notes_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/
 app.include_router(folders_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/folders", tags=["folders"])
 app.include_router(automations_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/automations", tags=["automations"])
 app.include_router(assistant_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/assistant", tags=["assistant"])
+app.include_router(mentions_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/mentions", tags=["mentions"])
 app.include_router(linked_prs_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues/{{number}}/prs", tags=["linked-prs"])
 app.include_router(linked_commits_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues/{{number}}/commits", tags=["linked-commits"])
 app.include_router(document_links_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}", tags=["document-links"])
