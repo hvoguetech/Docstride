@@ -159,6 +159,7 @@ export default function ReleaseDetailPage() {
   const [doltData, setDoltData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [scopeReport, setScopeReport] = useState<any>(null);
 
   // Linked documents for this release
   const [linkedDocs, setLinkedDocs] = useState<any[]>([]);
@@ -183,6 +184,10 @@ export default function ReleaseDetailPage() {
           issues = il.issues || [];
         } catch { /* issues optional */ }
         setDoltData({ release: rel, issues });
+        try {
+          const sr = await apiFetch<any>(`/repos/${owner}/${repo}/releases/${releaseId}/scope-report`);
+          setScopeReport(sr);
+        } catch { setScopeReport(null); }
       })
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
@@ -939,6 +944,79 @@ export default function ReleaseDetailPage() {
               </CardHeader>
               <CardContent>
                 <ReleaseCoverageCard owner={owner} repo={repo} releaseId={releaseId} />
+              </CardContent>
+            </Card>
+
+            {/* Scope report — baseline vs added-after-start + lock/open history */}
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-lg">Scope report</CardTitle>
+                <CardDescription>In scope at start vs added after — plus the lock/open history</CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {!scopeReport ? (
+                  <p className="text-sm text-muted-foreground py-1">No scope data yet.</p>
+                ) : !scopeReport.started_at ? (
+                  <p className="text-sm text-muted-foreground py-1">
+                    Tracking starts when the release does — <strong>lock the scope</strong> (or ship) to begin
+                    recording baseline vs added-after-start.
+                  </p>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="text-center p-3 bg-muted/30 rounded-lg">
+                        <div className="text-lg font-bold">{scopeReport.baseline_count}</div>
+                        <div className="text-xs text-muted-foreground">Baseline (at start)</div>
+                      </div>
+                      <div className="text-center p-3 bg-muted/30 rounded-lg">
+                        <div className="text-lg font-bold text-amber-600">{scopeReport.added_after_start_count}</div>
+                        <div className="text-xs text-muted-foreground">Added after start</div>
+                      </div>
+                    </div>
+
+                    {scopeReport.added_after_start?.length > 0 && (
+                      <div className="space-y-1">
+                        <p className="text-xs font-medium text-muted-foreground">Added after start</p>
+                        {scopeReport.added_after_start.map((i: any) => (
+                          <div key={i.number} className="flex items-center justify-between gap-2 text-sm">
+                            <Link
+                              href={`/${owner}/${repo}/issues/${i.number}`}
+                              className="hover:underline truncate min-w-0"
+                            >
+                              <span className="text-xs text-muted-foreground mr-1">#{i.number}</span>
+                              {i.title}
+                            </Link>
+                            {i.release_added_at && (
+                              <span className="text-[11px] text-muted-foreground flex-shrink-0">
+                                {formatDate(i.release_added_at)}
+                              </span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {scopeReport.events?.length > 0 && (
+                      <div className="space-y-1 pt-1 border-t">
+                        <p className="text-xs font-medium text-muted-foreground pt-2">Scope history</p>
+                        {scopeReport.events.map((e: any) => (
+                          <div key={e.id} className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                            {e.event_type === 'locked' ? (
+                              <Lock className="h-3 w-3 flex-shrink-0" />
+                            ) : e.event_type === 'opened' ? (
+                              <Unlock className="h-3 w-3 flex-shrink-0" />
+                            ) : (
+                              <Flag className="h-3 w-3 flex-shrink-0" />
+                            )}
+                            <span className="capitalize">{e.event_type}</span>
+                            <span>· {formatDateTime(e.created_at)}</span>
+                            {e.note && <span className="italic truncate">— {e.note}</span>}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
               </CardContent>
             </Card>
 
