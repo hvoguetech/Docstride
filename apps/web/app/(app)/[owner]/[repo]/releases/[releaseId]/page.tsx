@@ -52,6 +52,8 @@ import {
   Copy,
   Download,
   Sparkles,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -138,6 +140,9 @@ function mapApiReleaseDetail(rel: any, issues: any[]): any {
     targetDate: rel.target_date || '',
     releasedAt: rel.released_at || null,
     createdAt: rel.created_at || '',
+    scopeLocked: !!rel.scope_locked,
+    scopeLockedAt: rel.scope_locked_at || null,
+    startedAt: rel.started_at || null,
     stats: { totalIssues: mapped.length, completedIssues: closed, openIssues: open, closedIssues: closed },
     assignees: [],
     issues: mapped,
@@ -211,6 +216,9 @@ export default function ReleaseDetailPage() {
   // Ship action state
   const [shipping, setShipping] = useState(false);
   const [shipError, setShipError] = useState<string | null>(null);
+  // Scope lock/open action state
+  const [scopeBusy, setScopeBusy] = useState(false);
+  const [scopeError, setScopeError] = useState<string | null>(null);
 
   // Release notes + audit rollup
   const [showNotesDialog, setShowNotesDialog] = useState(false);
@@ -427,6 +435,23 @@ export default function ReleaseDetailPage() {
     }
   };
 
+  const handleScopeAction = async (action: 'lock' | 'open') => {
+    setScopeBusy(true);
+    setScopeError(null);
+    try {
+      const updated = await apiFetch<any>(`/repos/${owner}/${repo}/releases/${releaseId}/${action}`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      setDoltData((prev: any) => prev ? { ...prev, release: { ...prev.release, ...updated } } : prev);
+      refetch();
+    } catch (err: any) {
+      setScopeError(err.message || `Failed to ${action} release scope`);
+    } finally {
+      setScopeBusy(false);
+    }
+  };
+
   const openEditDialog = () => {
     setEditName(release.name);
     setEditDescription(release.description || '');
@@ -557,6 +582,15 @@ export default function ReleaseDetailPage() {
         </div>
       )}
 
+      {/* Scope lock/open error banner */}
+      {scopeError && (
+        <div className="container mx-auto px-4">
+          <div className="rounded-md bg-red-50 p-4">
+            <p className="text-sm text-red-700">{scopeError}</p>
+          </div>
+        </div>
+      )}
+
       <div className="container mx-auto px-4 py-6 space-y-6">
         {/* Header */}
         <div className="flex items-start justify-between">
@@ -576,6 +610,16 @@ export default function ReleaseDetailPage() {
                 <Badge variant="destructive" className="text-xs">
                   <AlertTriangle className="h-3 w-3 mr-1" />
                   Overdue
+                </Badge>
+              )}
+              {release.scopeLocked && (
+                <Badge
+                  variant="outline"
+                  className="text-xs border-amber-300 text-amber-700 dark:border-amber-700 dark:text-amber-300"
+                  title={release.scopeLockedAt ? `Scope locked ${formatDateTime(release.scopeLockedAt)}` : 'Scope locked'}
+                >
+                  <Lock className="h-3 w-3 mr-1" />
+                  Scope locked
                 </Badge>
               )}
             </div>
@@ -643,6 +687,19 @@ export default function ReleaseDetailPage() {
                 <Edit className="h-4 w-4 mr-2" />
                 Edit Release
             </Button>
+            {release.state !== 'released' && release.state !== 'cancelled' && (
+              release.scopeLocked ? (
+                <Button variant="outline" onClick={() => handleScopeAction('open')} disabled={scopeBusy}>
+                  {scopeBusy ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Unlock className="h-4 w-4 mr-2" />}
+                  Open scope
+                </Button>
+              ) : (
+                <Button variant="outline" onClick={() => handleScopeAction('lock')} disabled={scopeBusy}>
+                  {scopeBusy ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Lock className="h-4 w-4 mr-2" />}
+                  Lock scope
+                </Button>
+              )
+            )}
             {release.state === 'in_progress' && (
               <Button onClick={handleShip} disabled={shipping}>
                 {shipping ? (
@@ -706,7 +763,13 @@ export default function ReleaseDetailPage() {
                   </div>
                   <div className="flex items-center gap-2">
                     <Badge variant="outline">{openIssues.length} remaining</Badge>
-                    <Button variant="outline" size="sm" onClick={openAddIssueDialog}>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={openAddIssueDialog}
+                      disabled={release.scopeLocked}
+                      title={release.scopeLocked ? 'Scope is locked — open the scope to change issues' : undefined}
+                    >
                       <Plus className="h-3 w-3 mr-1" />
                       Add Issue
                     </Button>
@@ -762,8 +825,8 @@ export default function ReleaseDetailPage() {
                           variant="ghost"
                           size="sm"
                           className="h-6 w-6 p-0 text-muted-foreground hover:text-destructive opacity-0 group-hover:opacity-100"
-                          title="Remove from release"
-                          disabled={removingIssue === issue.number}
+                          title={release.scopeLocked ? 'Scope is locked — open the scope to remove issues' : 'Remove from release'}
+                          disabled={removingIssue === issue.number || release.scopeLocked}
                           onClick={() => handleRemoveIssue(issue.number)}
                         >
                           {removingIssue === issue.number ? (
