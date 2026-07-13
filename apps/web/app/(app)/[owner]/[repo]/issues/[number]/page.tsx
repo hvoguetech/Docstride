@@ -19,6 +19,7 @@ import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Separator } from '@/components/ui/separator';
 import { Textarea } from '@/components/ui/textarea';
 import { MentionTextarea } from '@/components/mention-textarea';
+import { IssueFoldersSection } from './issue-folders-section';
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -1514,6 +1515,9 @@ export default function IssuePage() {
                 <p className="text-sm text-muted-foreground">No groups</p>
               )}
             </div>
+
+            {/* Attached folders (whole-folder links, resolve recursively) */}
+            <IssueFoldersSection owner={owner} repo={repo} issueNumber={issueNumber} />
 
             {/* Linked Documents */}
             <div className="py-4 border-b">

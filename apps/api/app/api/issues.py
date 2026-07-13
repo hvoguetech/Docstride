@@ -21,8 +21,8 @@ from ..models.issue import Issue, Label, Milestone, Comment
 from ..models.issue_carryover import IssueCarryover
 from ..models.group import Group
 from ..models.release import Release
-from ..models.document import Document
-from ..models.reference import issue_document_table
+from ..models.document import Document, Folder
+from ..models.reference import issue_document_table, issue_folder_table
 from ..schemas.document import DocumentResponse
 from ..services.event_bus import event_bus
 from ..services.automation_engine import engine
@@ -1415,6 +1415,123 @@ async def unlink_document_from_issue(
             and_(
                 issue_document_table.c.issue_id == issue.id,
                 issue_document_table.c.document_id == document_id,
+            )
+        )
+    )
+    db.commit()
+
+
+# ── Folder attachments (atlas #255): attach a whole folder; docs resolve recursively ──
+
+def _folder_and_descendants(db: Session, repository_id, root: "Folder") -> set:
+    """All folder ids under ``root`` (inclusive), recursively, within the repo."""
+    folders = db.query(Folder).filter(Folder.repository_id == repository_id).all()
+    children: dict = {}
+    for f in folders:
+        children.setdefault(f.parent_id, []).append(f.id)
+    seen: set = set()
+    stack = [root.id]
+    while stack:
+        fid = stack.pop()
+        if fid in seen:
+            continue
+        seen.add(fid)
+        stack.extend(children.get(fid, []))
+    return seen
+
+
+def _docs_under_folder(db: Session, repository_id, root: "Folder") -> list:
+    ids = _folder_and_descendants(db, repository_id, root)
+    return (
+        db.query(Document)
+        .filter(Document.repository_id == repository_id, Document.folder_id.in_(ids))
+        .order_by(Document.title)
+        .all()
+    )
+
+
+def _folder_payload(db: Session, repository_id, folder: "Folder") -> dict:
+    docs = _docs_under_folder(db, repository_id, folder)
+    return {
+        "id": str(folder.id),
+        "name": folder.name,
+        "path": folder.path,
+        "document_count": len(docs),
+        "documents": [DocumentResponse.model_validate(d).model_dump(mode="json") for d in docs],
+    }
+
+
+@router.post("/{number}/folders/{folder_id}")
+async def link_folder_to_issue(
+    owner: str,
+    repo: str,
+    number: int,
+    folder_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Attach a folder to an issue (idempotent). Its documents — including all nested
+    sub-folders — resolve live, so docs added to the folder later show up automatically."""
+    repository, issue = _get_issue_or_404(owner, repo, number, db, current_user)
+    folder = db.query(Folder).filter(
+        Folder.id == folder_id, Folder.repository_id == repository.id
+    ).first()
+    if not folder:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Folder not found")
+
+    existing = db.execute(
+        issue_folder_table.select().where(
+            and_(
+                issue_folder_table.c.issue_id == issue.id,
+                issue_folder_table.c.folder_id == folder.id,
+            )
+        )
+    ).first()
+    if not existing:
+        db.execute(issue_folder_table.insert().values(issue_id=issue.id, folder_id=folder.id))
+        db.commit()
+
+    return _folder_payload(db, repository.id, folder)
+
+
+@router.get("/{number}/folders")
+async def list_issue_folders(
+    owner: str,
+    repo: str,
+    number: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List folders attached to an issue, each with its recursively-resolved documents."""
+    repository, issue = _get_issue_or_404(owner, repo, number, db, current_user)
+    rows = db.execute(
+        issue_folder_table.select().where(issue_folder_table.c.issue_id == issue.id)
+    ).fetchall()
+    fids = [r.folder_id for r in rows]
+    if not fids:
+        return []
+    folders = db.query(Folder).filter(
+        Folder.id.in_(fids), Folder.repository_id == repository.id
+    ).order_by(Folder.path).all()
+    return [_folder_payload(db, repository.id, f) for f in folders]
+
+
+@router.delete("/{number}/folders/{folder_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def unlink_folder_from_issue(
+    owner: str,
+    repo: str,
+    number: int,
+    folder_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Detach a folder from an issue (its docs are no longer resolved for this issue)."""
+    repository, issue = _get_issue_or_404(owner, repo, number, db, current_user)
+    db.execute(
+        issue_folder_table.delete().where(
+            and_(
+                issue_folder_table.c.issue_id == issue.id,
+                issue_folder_table.c.folder_id == folder_id,
             )
         )
     )

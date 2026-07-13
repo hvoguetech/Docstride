@@ -14,6 +14,15 @@ issue_document_table = Table(
     Column('document_id', UUID(as_uuid=True), ForeignKey('documents.id', ondelete='CASCADE'), primary_key=True)
 )
 
+# Issue-Folder relationships (atlas #255): attach a whole folder to an issue; its docs
+# (recursively, incl. sub-folders) resolve live, so docs added later show up automatically.
+issue_folder_table = Table(
+    'issue_folders',
+    Base.metadata,
+    Column('issue_id', UUID(as_uuid=True), ForeignKey('issues.id', ondelete='CASCADE'), primary_key=True),
+    Column('folder_id', UUID(as_uuid=True), ForeignKey('folders.id', ondelete='CASCADE'), primary_key=True)
+)
+
 # Issue-File relationships
 issue_file_table = Table(
     'issue_files',
