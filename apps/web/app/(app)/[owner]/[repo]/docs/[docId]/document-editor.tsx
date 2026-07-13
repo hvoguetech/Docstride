@@ -226,11 +226,20 @@ function renderMarkdown(text: string): string {
   // Inline code
   html = html.replace(/`([^`]+)`/g, '<code class="bg-muted px-1.5 py-0.5 rounded text-sm font-mono">$1</code>');
 
+  // Images (before links so ![alt](url) isn't consumed by the link rule)
+  html = html.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<img src="$2" alt="$1" class="max-w-full rounded-md my-4" />');
+
   // Links
   html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" class="text-primary underline">$1</a>');
 
-  // Images
-  html = html.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<img src="$2" alt="$1" class="max-w-full rounded-md my-4" />');
+  // Autolink bare references so a spec that mentions another spec is clickable even when it's
+  // pasted as a raw URL/path rather than a [text](url) link. Matches full http(s) URLs and
+  // internal /owner/repo/docs|issues/<id> paths. The leading (^|[\s(]) boundary means URLs
+  // already inside an href="…" (preceded by a quote) or link text are never re-wrapped.
+  html = html.replace(
+    /(^|[\s(])((?:https?:\/\/[^\s<)]+)|(?:\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/(?:docs|issues)\/[A-Za-z0-9-]+))/g,
+    (_m, pre, url) => `${pre}<a href="${url}" class="text-primary underline">${url}</a>`,
+  );
 
   // Unordered lists
   html = html.replace(/^- (.+)$/gm, '<li class="ml-4 list-disc">$1</li>');
