@@ -226,6 +226,15 @@ function renderMarkdown(text: string): string {
   // Inline code
   html = html.replace(/`([^`]+)`/g, '<code class="bg-muted px-1.5 py-0.5 rounded text-sm font-mono">$1</code>');
 
+  // Wiki-style spec cross-links: [[Title]] (or [[Title|alias]]) → a placeholder anchor whose
+  // href is resolved (title → doc id) by a client effect in DocumentEditor. Unresolved titles
+  // stay as plain (non-clickable) text there.
+  html = html.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_m, title, alias) => {
+    const display = (alias || title).trim();
+    const key = title.trim().replace(/"/g, '&quot;');
+    return `<a class="text-primary underline" data-spec-link="${key}">${display}</a>`;
+  });
+
   // Images (before links so ![alt](url) isn't consumed by the link rule)
   html = html.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<img src="$2" alt="$1" class="max-w-full rounded-md my-4" />');
 
@@ -888,6 +897,33 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
   const [lockReason, setLockReason] = useState(document.lockReason ?? null);
   const [showLockDialog, setShowLockDialog] = useState(false);
   const [showUnlockDialog, setShowUnlockDialog] = useState(false);
+
+  // Resolve [[Title]] wiki-links rendered by renderMarkdown as <a data-spec-link="Title">: look
+  // each title up in the repo's documents and set the anchor's href (or leave it plain if there's
+  // no such spec). Runs after each render so freshly-rendered preview/read-only bodies get linked.
+  const { data: docsForLinks } = useApiQuery<{ documents: { id: string; title: string }[] }>(
+    ['docs', 'list', owner, repo],
+    `/repos/${owner}/${repo}/documents`,
+  );
+  useEffect(() => {
+    const map = new Map<string, string>();
+    for (const d of docsForLinks?.documents ?? []) {
+      const t = (d.title || '').trim().toLowerCase();
+      if (t && !map.has(t)) map.set(t, d.id);
+    }
+    window.document.querySelectorAll<HTMLAnchorElement>('a[data-spec-link]').forEach((el) => {
+      const id = map.get((el.getAttribute('data-spec-link') || '').trim().toLowerCase());
+      if (id) {
+        el.setAttribute('href', `/${owner}/${repo}/docs/${id}`);
+        el.classList.add('text-primary'); el.classList.remove('text-muted-foreground');
+        el.removeAttribute('title');
+      } else {
+        el.removeAttribute('href');
+        el.classList.remove('text-primary'); el.classList.add('text-muted-foreground');
+        el.setAttribute('title', `No spec titled “${el.getAttribute('data-spec-link') || ''}”`);
+      }
+    });
+  }, [content, viewRevContent, docsForLinks, owner, repo]);
   const [lockReasonInput, setLockReasonInput] = useState('');
   const [unlockReasonInput, setUnlockReasonInput] = useState('');
   const [isLocking, setIsLocking] = useState(false);
