@@ -20,6 +20,7 @@ import { Separator } from '@/components/ui/separator';
 import { Textarea } from '@/components/ui/textarea';
 import { MentionTextarea } from '@/components/mention-textarea';
 import { IssueFoldersSection } from './issue-folders-section';
+import { IssueLinksSection } from './issue-links-section';
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -1515,6 +1516,9 @@ export default function IssuePage() {
                 <p className="text-sm text-muted-foreground">No groups</p>
               )}
             </div>
+
+            {/* Linked issues (blocks / blocked-by / parent / children / related) */}
+            <IssueLinksSection owner={owner} repo={repo} issueNumber={issueNumber} />
 
             {/* Attached folders (whole-folder links, resolve recursively) */}
             <IssueFoldersSection owner={owner} repo={repo} issueNumber={issueNumber} />
