@@ -120,10 +120,25 @@ def _assemble_context(db: Session, repository: Repository, owner: str, repo: str
 
 
 def chat(db: Session, repository: Repository, owner: str, repo: str,
-         context: dict, messages: list[dict], model: Optional[str] = None) -> dict:
+         context: dict, messages: list[dict], refs: Optional[list] = None,
+         model: Optional[str] = None) -> dict:
     """One conversational turn. messages = [{role, content}], newest last. context describes
-    the current view ({kind, ref?, id?}). Returns {reply, enabled, context_label}."""
+    the current view ({kind, ref?, id?}). ``refs`` = specs/issues the user pulled in via the
+    ``#`` picker ([{kind:'doc', id} | {kind:'issue', ref:'#N'}]); they're resolved and injected
+    as a bounded "Referenced context" block, reusing the Spec Agent's resolver (#238). Returns
+    {reply, enabled, context_label, resolved_refs}."""
     ctx_text, label = _assemble_context(db, repository, owner, repo, context or {})
+
+    # Resolve #-references BEFORE the key gate so the pane can show chips even when the LLM is
+    # off. Issues also come from bare #N in the latest user message.
+    latest_user = next((m.get("content", "") for m in reversed(messages)
+                        if m.get("role", "user") == "user"), "")
+    ref_block, resolved_refs = "", []
+    try:
+        from . import spec_agent
+        ref_block, resolved_refs = spec_agent._gather_references(db, repository, latest_user, refs)
+    except Exception as e:  # pragma: no cover — references are best-effort, never fatal
+        logger.debug("assistant reference resolution skipped: %s", e)
 
     creds = workspace_llm.resolve_for_repository(db, repository)
     if not creds.api_key:
@@ -132,16 +147,21 @@ def chat(db: Session, repository: Repository, owner: str, repo: str,
                      "Anthropic API key in workspace settings to enable it.",
             "enabled": False,
             "context_label": label,
+            "resolved_refs": resolved_refs,
         }
 
     transcript = "\n\n".join(
         f"{m.get('role', 'user').upper()}: {m.get('content', '')}" for m in messages
     )
+    referenced = f"\n{ref_block}\n" if ref_block else ""
     user = (
-        f"Context for the user's current view:\n\"\"\"\n{ctx_text}\n\"\"\"\n\n"
+        f"Context for the user's current view:\n\"\"\"\n{ctx_text}\n\"\"\"\n"
+        f"{referenced}\n"
         f"Conversation so far (reply to the latest USER turn):\n{transcript}"
     )
     raw = call_llm(SYSTEM, user, model=model or creds.model, api_key=creds.api_key)
     if raw is None:
-        return {"reply": "(no response from the model)", "enabled": True, "context_label": label}
-    return {"reply": raw.strip(), "enabled": True, "context_label": label}
+        return {"reply": "(no response from the model)", "enabled": True,
+                "context_label": label, "resolved_refs": resolved_refs}
+    return {"reply": raw.strip(), "enabled": True, "context_label": label,
+            "resolved_refs": resolved_refs}

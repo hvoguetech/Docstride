@@ -94,6 +94,46 @@ def test_disabled_without_key(db, repo, owner, monkeypatch):
     assert "isn't configured" in out["reply"]
 
 
+def test_doc_reference_injected(db, repo, owner, make_spec_doc, monkeypatch):
+    _force_key(monkeypatch)
+    seen = _capture_llm(monkeypatch)
+    doc = make_spec_doc()
+    out = assistant.chat(
+        db, repo, owner.username, repo.name, {"kind": "issues"},
+        [{"role": "user", "content": "summarize the referenced spec"}],
+        refs=[{"kind": "doc", "id": str(doc.id)}],
+    )
+    assert any(r.get("kind") == "doc" and r.get("resolved") for r in out["resolved_refs"])
+    assert "[spec:" in seen["user"]  # the referenced spec was injected into the prompt
+
+
+def test_issue_reference_from_text(db, repo, owner, make_issue, monkeypatch):
+    _force_key(monkeypatch)
+    seen = _capture_llm(monkeypatch)
+    issue = make_issue()
+    out = assistant.chat(
+        db, repo, owner.username, repo.name, {"kind": "issues"},
+        [{"role": "user", "content": f"how does this compare to #{issue.number}?"}],
+    )
+    assert any(r.get("kind") == "issue" and r.get("number") == issue.number
+               for r in out["resolved_refs"])
+    assert f"issue #{issue.number}" in seen["user"]
+
+
+def test_endpoint_accepts_refs(client, owner, repo, make_spec_doc, monkeypatch):
+    _force_key(monkeypatch)
+    _capture_llm(monkeypatch)
+    doc = make_spec_doc()
+    r = client.post(
+        f"/api/v1/repos/{owner.username}/{repo.name}/assistant/chat",
+        json={"messages": [{"role": "user", "content": "x"}],
+              "context": {"kind": "issues"},
+              "refs": [{"kind": "doc", "id": str(doc.id)}]},
+    )
+    assert r.status_code == 200, r.text
+    assert any(rr["kind"] == "doc" for rr in r.json()["resolved_refs"])
+
+
 def test_chat_endpoint(client, owner, repo, monkeypatch):
     _force_key(monkeypatch)
     _capture_llm(monkeypatch)

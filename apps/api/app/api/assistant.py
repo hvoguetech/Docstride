@@ -31,9 +31,16 @@ class AssistantContext(BaseModel):
     label: Optional[str] = None
 
 
+class AssistantRef(BaseModel):
+    kind: str                        # 'doc' (spec) | 'issue'
+    id: Optional[str] = None         # document id for kind='doc'
+    ref: Optional[str] = None        # '#N' for kind='issue'
+
+
 class AssistantChatRequest(BaseModel):
     messages: list[AssistantMessage]
     context: Optional[AssistantContext] = None
+    refs: Optional[list[AssistantRef]] = None
 
 
 def _get_repo(owner: str, repo: str, db: Session, user: User) -> Repository:
@@ -65,4 +72,5 @@ async def assistant_chat(
         db, repository, owner, repo,
         body.context.model_dump() if body.context else {},
         [m.model_dump() for m in body.messages],
+        refs=[r.model_dump() for r in body.refs] if body.refs else None,
     )
