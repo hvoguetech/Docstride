@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { apiFetch } from '@/lib/use-api';
 import { useApiQuery } from '@/lib/api-query';
 import { queryKeys } from '@/lib/query-keys';
+import { LineCommentsView } from './line-comments-view';
 import { useQueryClient } from '@tanstack/react-query';
 import { ReadinessControls } from './readiness-controls';
 import { AcceptanceCriteriaPanel } from './acceptance-criteria-panel';
@@ -982,6 +983,7 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
   const [reviewDecision, setReviewDecision] = useState<'approved' | 'changes_requested'>('approved');
   const [isSubmittingReview, setIsSubmittingReview] = useState(false);
   const [commentBody, setCommentBody] = useState('');
+  const [lineReview, setLineReview] = useState(false);  // GitHub-style line-comment view (#254)
   const [commentSectionRef, setCommentSectionRef] = useState('');
   const [isAddingComment, setIsAddingComment] = useState(false);
 
@@ -1741,12 +1743,33 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
           ) : (
             /* Read-only view */
             <div className="min-h-[400px]">
-              <div
-                className="prose prose-sm dark:prose-invert max-w-none"
-                dangerouslySetInnerHTML={{
-                  __html: renderMarkdown(content),
-                }}
-              />
+              <div className="mb-3 flex items-center justify-end">
+                <Button
+                  variant={lineReview ? 'secondary' : 'outline'}
+                  size="sm"
+                  onClick={() => setLineReview((v) => !v)}
+                  title="Comment on specific lines (review)"
+                >
+                  <MessageSquare className="h-3.5 w-3.5 mr-1.5" />
+                  {lineReview ? 'Exit line review' : 'Review lines'}
+                </Button>
+              </div>
+              {lineReview ? (
+                <LineCommentsView
+                  owner={owner}
+                  repo={repo}
+                  docId={document.id}
+                  content={content}
+                  revisionNumber={document.currentRevision.revisionNumber}
+                />
+              ) : (
+                <div
+                  className="prose prose-sm dark:prose-invert max-w-none"
+                  dangerouslySetInnerHTML={{
+                    __html: renderMarkdown(content),
+                  }}
+                />
+              )}
             </div>
           )}
 

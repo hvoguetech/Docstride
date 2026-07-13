@@ -513,6 +513,10 @@ class DocumentComment(Base):
     )
     body = Column(Text, nullable=False)
     section_ref = Column(String(500), nullable=True)  # e.g. "Section 2: OAuth"
+    # GitHub-style line-range anchor (atlas #254): 1-based inclusive line span of the revision
+    # this comment pins to. Both null for doc/section-level comments.
+    line_start = Column(Integer, nullable=True)
+    line_end = Column(Integer, nullable=True)
     resolved = Column(Boolean, default=False, nullable=False)
     revision_number = Column(Integer, nullable=True)
     created_at = Column(

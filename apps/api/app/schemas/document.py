@@ -261,6 +261,9 @@ class DocumentCommentCreate(BaseModel):
     """Schema for creating a comment on a document."""
     body: str = Field(..., min_length=1)
     section_ref: Optional[str] = None
+    # GitHub-style line-range anchor (1-based inclusive), against `revision_number` (#254).
+    line_start: Optional[int] = Field(None, ge=1)
+    line_end: Optional[int] = Field(None, ge=1)
     review_id: Optional[uuid.UUID] = None
     revision_number: Optional[int] = None
     attachment_ids: List[uuid.UUID] = []  # uploaded attachments to link to this comment

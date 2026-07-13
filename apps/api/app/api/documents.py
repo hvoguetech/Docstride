@@ -1971,6 +1971,8 @@ async def add_document_comment(
         author_id=current_user.id,
         body=data.body,
         section_ref=data.section_ref,
+        line_start=data.line_start,
+        line_end=data.line_end,
         revision_number=data.revision_number,
     )
     db.add(comment)
@@ -1992,6 +1994,8 @@ async def add_document_comment(
         "id": str(comment.id),
         "body": comment.body,
         "section_ref": comment.section_ref,
+        "line_start": comment.line_start,
+        "line_end": comment.line_end,
         "author_username": current_user.username,
         "resolved": comment.resolved,
         "revision_number": comment.revision_number,
@@ -2034,6 +2038,8 @@ async def list_document_comments(
             "author_id": str(c.author_id),
             "body": c.body,
             "section_ref": c.section_ref,
+            "line_start": c.line_start,
+            "line_end": c.line_end,
             "author_username": c.author.username,
             "resolved": c.resolved,
             "revision_number": c.revision_number,
