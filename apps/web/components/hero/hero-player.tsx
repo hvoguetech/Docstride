@@ -1,30 +1,15 @@
 'use client';
 
-// Live hero banner backed by a Remotion composition (hero-composition.tsx) played in
-// the browser via @remotion/player. The Player is dynamically imported with ssr:false
-// (it touches window/canvas), and the area is aspect-locked so there's no layout shift
-// while it loads. The headline/CTAs are real DOM overlaid on top — selectable,
-// accessible, and animated in once on mount (the looping motion lives in the canvas).
+// Hero banner: a license-free animated Canvas background (hero-canvas.tsx) with a crisp,
+// accessible DOM headline/CTAs overlaid. The area is aspect-locked so there's no layout
+// shift, and the headline animates in once on mount (the looping motion lives in the
+// canvas). prefers-reduced-motion is honored by both layers (the canvas paints a still
+// frame; the text skips its entrance transform).
 
 import { useEffect, useState } from 'react';
-import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { ArrowRight, Sparkles } from 'lucide-react';
-import { HeroComposition } from './hero-composition';
-
-// Cast away the generic PlayerProps<T> — we pass a props-less composition, and the
-// dynamic() wrapper otherwise loses the exact prop types.
-const Player = dynamic(
-  () => import('@remotion/player').then((m) => m.Player),
-  {
-    ssr: false,
-    loading: () => <div className="h-full w-full bg-[#05050b]" />,
-  },
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-) as unknown as React.ComponentType<any>;
-
-const FPS = 30;
-const DURATION = 360; // 12s seamless loop
+import { HeroCanvas } from './hero-canvas';
 
 export function HeroPlayer() {
   const [reduced, setReduced] = useState(false);
@@ -35,7 +20,6 @@ export function HeroPlayer() {
     setReduced(mq.matches);
     const onChange = () => setReduced(mq.matches);
     mq.addEventListener('change', onChange);
-    // Trigger the one-time text entrance after mount.
     const id = window.requestAnimationFrame(() => setShown(true));
     return () => {
       mq.removeEventListener('change', onChange);
@@ -43,7 +27,6 @@ export function HeroPlayer() {
     };
   }, []);
 
-  // Staggered entrance: fade + rise, unless the user prefers reduced motion.
   const enter = (delay: number): React.CSSProperties =>
     reduced
       ? {}
@@ -56,23 +39,9 @@ export function HeroPlayer() {
 
   return (
     <section className="relative overflow-hidden rounded-2xl border border-white/10 bg-[#05050b] shadow-xl">
-      {/* Animated Remotion background (aspect-locked → no CLS) */}
+      {/* Animated canvas background (aspect-locked → no CLS) */}
       <div className="aspect-[1280/540] w-full">
-        <Player
-          component={HeroComposition}
-          durationInFrames={DURATION}
-          fps={FPS}
-          compositionWidth={1280}
-          compositionHeight={540}
-          style={{ width: '100%', height: '100%' }}
-          inputProps={{}}
-          autoPlay={!reduced}
-          loop
-          controls={false}
-          clickToPlay={false}
-          doubleClickToFullscreen={false}
-          initialFrame={reduced ? 90 : 0}
-        />
+        <HeroCanvas />
       </div>
 
       {/* Left-weighted scrim so the headline stays legible over the motion */}
@@ -98,17 +67,17 @@ export function HeroPlayer() {
         </p>
         <div style={enter(270)} className="flex flex-wrap items-center gap-3 pt-1">
           <Link
-            href="/repositories"
-            className="inline-flex items-center gap-1.5 rounded-lg bg-white px-4 py-2 text-sm font-semibold text-slate-900 shadow-sm transition-colors hover:bg-indigo-50"
+            href="/register"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-white px-5 py-2.5 text-sm font-semibold text-slate-900 shadow-sm transition-colors hover:bg-indigo-50"
           >
-            Browse projects
+            Start free
             <ArrowRight className="h-4 w-4" />
           </Link>
           <Link
-            href="/fleet"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-white/20 bg-white/5 px-4 py-2 text-sm font-semibold text-white backdrop-blur-sm transition-colors hover:bg-white/10"
+            href="/login"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-white/20 bg-white/5 px-5 py-2.5 text-sm font-semibold text-white backdrop-blur-sm transition-colors hover:bg-white/10"
           >
-            Agent fleet
+            Sign in
           </Link>
         </div>
       </div>

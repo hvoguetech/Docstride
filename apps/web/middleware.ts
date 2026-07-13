@@ -7,6 +7,9 @@ import type { NextRequest } from 'next/server';
 const PUBLIC_PATHS = ['/login', '/register', '/callback'];
 
 function isPublicPath(pathname: string): boolean {
+  // The marketing landing at `/` is public — matched EXACTLY (a `/` prefix would make
+  // every route public). The authed app lives under `/dashboard`, `/fleet`, etc.
+  if (pathname === '/') return true;
   return PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(`${p}/`));
 }
 

@@ -49,7 +49,7 @@ interface NavItem {
 const navigation: NavItem[] = [
   {
     title: 'Dashboard',
-    href: '/',
+    href: '/dashboard',
     icon: Home,
     description: 'Overview'
   },

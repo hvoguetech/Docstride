@@ -19,7 +19,7 @@ export function Breadcrumb({ items, className }: BreadcrumbProps) {
   return (
     <nav className={cn("flex min-w-0 items-center space-x-1 text-sm text-muted-foreground", className)}>
       <Link
-        href="/"
+        href="/dashboard"
         className="flex items-center hover:text-foreground transition-colors"
       >
         <Home className="h-4 w-4 shrink-0" />
