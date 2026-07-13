@@ -1,5 +1,6 @@
 """Automation engine - evaluates rules and executes actions."""
 
+import os
 import re
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import func
@@ -118,6 +119,8 @@ class AutomationEngine:
                 return self._action_set_release(resolved_params, event_data, db)
             elif action_type == "notify":
                 return {"status": "sent", "message": f"Notification: {resolved_params}"}
+            elif action_type == "send_release_notes":
+                return self._action_send_release_notes(resolved_params, event_data, db)
             elif action_type == "webhook":
                 return {"status": "skipped", "message": "Webhook execution not implemented yet"}
             else:
@@ -339,6 +342,58 @@ class AutomationEngine:
             return True
         except (ValueError, AttributeError, TypeError):
             return False
+
+    def _action_send_release_notes(self, params, event_data, db):
+        """Generate release notes for the shipped release and post them to Slack (atlas #252).
+
+        Release-scoped, not issue-scoped: resolves the Release from the event payload
+        ({"release": {"id": ...}}), builds the deterministic changelog, and posts it to the
+        workspace/env Slack webhook (best-effort, sync). Notes are always generated even if no
+        channel is configured, so the action never hard-fails a rule."""
+        from . import release_rollup
+        from ..models.repository import Repository
+
+        rel = (event_data or {}).get("release") or {}
+        release = db.query(Release).filter(Release.id == rel.get("id")).first() if rel.get("id") else None
+        if release is None:
+            return {"status": "error", "error": "release not found in event payload"}
+
+        rollup = release_rollup.build_rollup(db, release)
+        notes = release_rollup.render_release_notes_markdown(rollup)
+
+        # Slack target: explicit param → workspace config → platform env. Best-effort.
+        webhook = params.get("webhook_url") or ""
+        channel = params.get("channel") or None
+        if not webhook:
+            repo = db.query(Repository).filter(Repository.id == release.repository_id).first()
+            ws = None
+            if repo is not None and getattr(repo, "workspace_id", None):
+                from ..models.workspace import Workspace
+                ws = db.query(Workspace).filter(Workspace.id == repo.workspace_id).first()
+            webhook = (getattr(ws, "slack_webhook_url", None) if ws else None) or os.environ.get("SLACK_WEBHOOK_URL", "")
+            if channel is None and ws is not None:
+                channel = getattr(ws, "slack_channel", None)
+
+        sent = False
+        if webhook:
+            try:
+                import httpx
+                payload = {"text": f":rocket: *Release notes — {release.name}*\n{notes}"}
+                if channel:
+                    payload["channel"] = channel
+                with httpx.Client(timeout=10.0) as client:
+                    resp = client.post(webhook, json=payload)
+                sent = resp.status_code < 400
+            except Exception as e:  # never fail the rule over a delivery hiccup
+                return {"status": "generated_send_failed", "release": release.name,
+                        "chars": len(notes), "error": str(e)}
+
+        return {
+            "status": "sent" if sent else "generated_no_channel",
+            "release": release.name,
+            "chars": len(notes),
+            "preview": notes[:500],
+        }
 
     async def process_event(self, event_type: str, event_data: dict):
         """Process an event against all matching automation rules."""

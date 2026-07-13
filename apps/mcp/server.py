@@ -67,7 +67,7 @@ if _TRANSPORT in ("streamable-http", "sse"):
     except Exception:
         pass  # a non-localhost host alone already makes the SDK skip the check
 
-mcp = FastMCP("gpm-agent", **_fastmcp_kwargs)
+mcp = FastMCP("ros-agent", **_fastmcp_kwargs)
 
 
 # ── transport helpers ─────────────────────────────────────────────────────────
@@ -174,10 +174,19 @@ def _request(method: str, path: str, *, params: Optional[dict] = None, json: Opt
 
 
 @mcp.tool()
-def list_ready_work(owner: str = "", repo: str = "") -> Any:
-    """List work items (tasks) that are ready to be claimed — no unmet blockers."""
+def list_ready_work(owner: str = "", repo: str = "", release: str = "",
+                    priority: str = "", type: str = "") -> Any:
+    """List work items ready to be claimed — no unmet blockers, priority-ordered.
+
+    Optional filters so an orchestrator targets the right slice:
+      release  — scope to a release by NAME (drains that release, the planning unit)
+      priority — critical | high | normal | low
+      type     — task | bug | feature | epic | chore
+    """
     o, r = _repo(owner, repo)
-    return _request("GET", f"/repos/{o}/{r}/tasks/queue")
+    params = {k: v for k, v in
+              {"release": release, "priority": priority, "type": type}.items() if v}
+    return _request("GET", f"/repos/{o}/{r}/tasks/queue", params=params or None)
 
 
 @mcp.tool()
@@ -195,6 +204,42 @@ def assemble_context(query: str, budget_tokens: int = 6000, owner: str = "", rep
     o, r = _repo(owner, repo)
     return _request("POST", f"/repos/{o}/{r}/context/assemble",
                     json={"query": query, "budget_tokens": budget_tokens})
+
+
+@mcp.tool()
+def get_prior_directions(owner: str = "", repo: str = "", subtypes: str = "steer,interrupt",
+                         min_occurrences: int = 1, limit: int = 50, since_days: int = 0) -> Any:
+    """Pull the recurring directions humans have already given agents working THIS repo —
+    the mid-run course-corrections captured across past runs, ranked by how many sessions
+    repeated each. Call this at the START of a task to self-correct up front (e.g. "always
+    run the tests before handing off", "use uv not pip") instead of waiting for the human to
+    repeat themselves.
+
+    subtypes — comma-separated: steer | interrupt | kickoff. Default steer,interrupt (the
+    reusable corrections); add kickoff for opening asks. min_occurrences — 1 returns every
+    captured direction (a recent digest), 2+ keeps only the recurring ones. since_days —
+    restrict to the trailing N days (0 = all history)."""
+    o, r = _repo(owner, repo)
+    params: dict = {"subtypes": subtypes, "min_occurrences": min_occurrences, "limit": limit}
+    if since_days:
+        params["since_days"] = since_days
+    return _request("GET", f"/repos/{o}/{r}/context/directions", params=params)
+
+
+@mcp.tool()
+def promote_direction(text: str, title: str = "", scope: str = "repo",
+                      owner: str = "", repo: str = "") -> Any:
+    """Promote a recurring direction into a durable-knowledge context unit so it becomes
+    standing guidance for THIS repo — it then flows through assemble_context / get_issue_context
+    for every future run, instead of living only in run telemetry. Use after get_prior_directions
+    surfaces a direction worth making permanent (e.g. "always run the tests before handing off").
+
+    scope — 'repo' (local) or 'workspace' (shared across the workspace). Idempotent by title.
+    Creating the unit is allowed for agents; a human elevates it to top retrieval authority by
+    verifying the document."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/context/directions/promote",
+                    json={"text": text, "title": title or None, "scope": scope})
 
 
 @mcp.tool()
@@ -295,6 +340,19 @@ def close_work(bead_id: str, reason: str = "", owner: str = "", repo: str = "") 
 
 
 @mcp.tool()
+def mark_dev_done(issue_number: int, owner: str = "", repo: str = "") -> Any:
+    """Hand off finished code for human review — sets the issue's board status to
+    'dev_done' and releases your claim-lock. This is an agent's terminal step: you signal
+    the code is complete, but you do NOT close the issue — a human closes it after review.
+    Does not flip state or run the close gate. Before calling, make sure every acceptance
+    criterion is met-with-evidence and any PR/commit is linked, so the reviewer's queue
+    item is complete."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/agent/mark-dev-done",
+                    params={"issue_number": issue_number})
+
+
+@mcp.tool()
 def report_blocker(issue_number: int, reason: str, owner: str = "", repo: str = "") -> Any:
     """Report that the spec is inadequate to implement. Reverts each in-flight linked
     spec to needs_rework, unlocks it for the PM, releases your claim, and records the
@@ -312,6 +370,93 @@ def update_section_status(section_id: str, status: str, linked_pr_url: str = "",
     o, r = _repo(owner, repo)
     return _request("PATCH", f"/repos/{o}/{r}/agent/sections/{section_id}/status",
                     json={"status": status, "linked_pr_url": linked_pr_url or None})
+
+
+@mcp.tool()
+def save_carryover(issue_number: int, summary: str, next_steps: str = "",
+                   owner: str = "", repo: str = "") -> Any:
+    """Save a session carryover for an issue — a short handoff so the NEXT session picks up
+    where you left off instead of restarting cold. Call it at the END of your work on an
+    issue. summary = what changed / decisions / open questions; next_steps = what to do next.
+    The latest carryovers surface automatically in get_issue_context for that issue."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/carryover",
+                    json={"summary": summary, "next_steps": next_steps or None})
+
+
+@mcp.tool()
+def set_parent(issue_number: int, parent_issue_number: int = 0, owner: str = "", repo: str = "") -> Any:
+    """Set (or clear) an issue's parent — reparent an existing issue under an epic/parent
+    (e.g. move a task under an epic after it was created). parent_issue_number=0 detaches it
+    to top-level. Single-parent: any existing parent is replaced. Cycles/self-parent are
+    rejected. Unlike create_task's parent_task_id (create-time only), this works on existing issues."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/parent",
+                    json={"parent_issue_number": parent_issue_number or None})
+
+
+@mcp.tool()
+def link_issues(issue_number: int, target_issue_number: int, type: str = "related",
+                owner: str = "", repo: str = "") -> Any:
+    """Link two issues. type: 'related' (undirected see-also / related-work — use for
+    duplicates, follow-ups, cross-references), 'blocks' (THIS issue blocks the target), or
+    'parent' (the TARGET becomes this issue's parent). Organizing action; self-links and
+    cycles are rejected. Use get_issue_links to read an issue's existing links first."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/links",
+                    json={"target_issue_number": target_issue_number, "type": type})
+
+
+@mcp.tool()
+def get_issue_links(issue_number: int, owner: str = "", repo: str = "") -> Any:
+    """Read everything linked to an issue: what it blocks / is blocked by, its parent /
+    children, and related (see-also) issues. Call before linking to avoid duplicate links."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/links")
+
+
+@mcp.tool()
+def find_similar_issues(issue_number: int = 0, title: str = "", body: str = "",
+                        top_k: int = 5, owner: str = "", repo: str = "") -> Any:
+    """Find possible-duplicate / related issues by semantic similarity (suggest-only —
+    creates no links). Pass an existing issue_number, OR a title (+ optional body) to check
+    a DRAFT before filing it. Use at the START of creating an issue to avoid duplicates,
+    then link_issues(type='related') if it's a match. Empty when embeddings are unavailable."""
+    o, r = _repo(owner, repo)
+    if issue_number:
+        return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/similar",
+                        params={"top_k": top_k})
+    return _request("POST", f"/repos/{o}/{r}/issues/similar",
+                    json={"title": title, "body": body, "top_k": top_k})
+
+
+@mcp.tool()
+def create_spec_section(doc_id: str, title: str, content: str = "", position: int = 0,
+                        assigned_agent: str = "", owner: str = "", repo: str = "") -> Any:
+    """Draft a section on a spec document. Use while authoring/decomposing a spec into
+    implementable parts. Allowed only while the spec is still unapproved (readiness
+    draft/needs_rework) and unlocked — once a human approves (-> agent_ready) or locks it,
+    the structure is frozen (403/409). Approving the spec, waiving ACs, and force-unlock
+    remain human-only. Returns the created section."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/agent/documents/{doc_id}/sections",
+                    json={"title": title, "content": content, "position": position,
+                          "assigned_agent": assigned_agent or None})
+
+
+@mcp.tool()
+def create_acceptance_criterion(section_id: str, description: str, category: str = "functional",
+                                position: int = 0, verification_method: str = "",
+                                owner: str = "", repo: str = "") -> Any:
+    """Draft an acceptance criterion on a spec section. category is one of
+    functional | performance | security | ux. verification_method is 'manual' (default/omit)
+    or 'automated:<test_ref>'. Same draft-stage/lock gate as create_spec_section. This
+    CREATES the criterion; use update_acceptance_criterion to later mark it met/waived with
+    evidence. Returns the created AC (including its stable ref, e.g. 'AC-3')."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/agent/sections/{section_id}/acceptance-criteria",
+                    json={"description": description, "category": category, "position": position,
+                          "verification_method": verification_method or None})
 
 
 @mcp.tool()
@@ -342,6 +487,132 @@ def link_commit(issue_number: int, commit_sha: str, message: str = "", author: s
                     json={"commit_sha": commit_sha, "message": message or None,
                           "author": author or None, "commit_url": commit_url or None,
                           "branch": branch or None, "pr_number": pr_number or None})
+
+
+@mcp.tool()
+def update_issue(issue_number: int, state: str = "", priority: str = "",
+                 title: str = "", body: str = "", owner: str = "", repo: str = "") -> Any:
+    """Update an issue's mutable fields (state/priority/title/body). Use for state
+    transitions during work — e.g. move to 'in_progress'. State changes are subject to
+    the repo's transition gates (a 409 with the gate reason is returned if blocked;
+    closing an issue with unmet acceptance criteria is refused — use close_work, which
+    enforces the AC gate). Only non-empty fields are sent."""
+    o, r = _repo(owner, repo)
+    payload = {"state": state or None, "priority": priority or None,
+               "title": title or None, "body": body or None}
+    return _request("PATCH", f"/repos/{o}/{r}/issues/{issue_number}", json=payload)
+
+
+@mcp.tool()
+def add_comment(issue_number: int, body: str, owner: str = "", repo: str = "") -> Any:
+    """Leave a comment / progress note on an issue (visible to human overseers on the
+    issue timeline). Use to record rationale, status, or a hand-off note."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/comments",
+                    json={"body": body})
+
+
+@mcp.tool()
+def list_issues(state: str = "", status: str = "", labels: str = "", milestone: str = "",
+                release: str = "", search: str = "", limit: int = 50,
+                owner: str = "", repo: str = "") -> Any:
+    """Query issues by filter — for discovery/dedup/cross-reference beyond the ready-queue.
+
+    state: open | closed | all. status: board status (e.g. dev_done | in_progress |
+    blocked) — orthogonal to state, so status='dev_done' surfaces the agent-finished
+    review queue (still open, awaiting human close). labels: comma-separated label names.
+    milestone/release: by name. search: free-text over title/body. Returns a page of
+    issues (id, number, title, state, priority, ...). Use get_issue for one,
+    get_issue_context to start work."""
+    o, r = _repo(owner, repo)
+    params: dict = {"limit": limit}
+    if state:
+        params["state"] = state
+    if status:
+        params["status"] = status
+    if milestone:
+        params["milestone"] = milestone
+    if release:
+        params["release"] = release
+    if search:
+        params["search"] = search
+    # labels is a repeated query param; pass a list so httpx emits ?labels=a&labels=b
+    label_list = [x.strip() for x in labels.split(",") if x.strip()] if labels else None
+    if label_list:
+        params["labels"] = label_list
+    return _request("GET", f"/repos/{o}/{r}/issues", params=params)
+
+
+@mcp.tool()
+def search_code(query: str, limit: int = 10, owner: str = "", repo: str = "") -> Any:
+    """Hybrid (semantic + keyword) search over the repo's indexed source code. Returns
+    ranked snippets with file path + nearest symbol — use to locate WHERE functional work
+    lands before planning/implementing. The index is built via code-index/reindex."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/code-index/search",
+                    params={"q": query, "limit": limit})
+
+
+@mcp.tool()
+def reindex_code(owner: str = "", repo: str = "") -> Any:
+    """Build/refresh the repo's code index (owner only; runs in background). Requires the
+    GitHub App connected + the repo linked. Unchanged files are skipped by hash."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/code-index/reindex")
+
+
+@mcp.tool()
+def get_issue(issue_number: int, owner: str = "", repo: str = "") -> Any:
+    """Fetch a single issue by number (lightweight — title/state/priority/labels/etc.).
+    Includes hierarchy edges: ``parent`` (the epic/parent it rolls up to, or null) and
+    ``children`` (its direct sub-issues) — each a {id, number, title, type, state} ref.
+    For full working context (spec, ACs, tech stack) use get_issue_context instead."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}")
+
+
+@mcp.tool()
+def add_dependency(issue_number: int, depends_on: str, owner: str = "", repo: str = "") -> Any:
+    """Record that this issue is BLOCKED BY another — a 'blocks' edge so the ready-queue
+    orders work correctly (a blocked issue stays hidden until its blocker closes). Use when
+    decomposing a release into an ordered plan. ``depends_on`` is the blocker's issue number
+    (or external_ref). Cycles and self-edges are rejected (400)."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/tasks/{issue_number}/dependency",
+                    json={"depends_on": depends_on})
+
+
+# ── tools: run lifecycle (fleet participation + liveness) ──────────────────────
+
+@mcp.tool()
+def open_run(session_id: str, agent_name: str = "", model: str = "", owner: str = "",
+             repo: str = "", issue_number: int = 0, git_branch: str = "",
+             git_commit: str = "") -> Any:
+    """Open an agent RUN for this session so the work shows up in the live fleet and is
+    covered by liveness/stale-reaping. Idempotent per session_id. Optionally correlate the
+    run to a task (owner/repo/issue_number). Call heartbeat_run periodically and close_run
+    when done. Returns the run (use its id for heartbeat/close)."""
+    o, r = _repo(owner, repo) if (owner or repo) else ("", "")
+    return _request("POST", "/runs/open", json={
+        "session_id": session_id, "agent_name": agent_name or None, "model": model or None,
+        "owner": o or None, "repo": r or None,
+        "issue_number": issue_number or None,
+        "git_branch": git_branch or None, "git_commit": git_commit or None,
+    })
+
+
+@mcp.tool()
+def heartbeat_run(run_id: str) -> Any:
+    """Liveness ping for a run — bumps last_seen so the reaper doesn't mark it stale.
+    Cheap and idempotent; call on a short interval during long-running work."""
+    return _request("POST", f"/runs/{run_id}/heartbeat")
+
+
+@mcp.tool()
+def close_run(run_id: str, status: str = "completed", outcome: str = "") -> Any:
+    """Close a run when work finishes. status is one of completed | failed | aborted."""
+    return _request("POST", f"/runs/{run_id}/close",
+                    json={"status": status or "completed", "outcome": outcome or None})
 
 
 _PRIORITY_ENUM = {0: "critical", 1: "high", 2: "normal", 3: "low", 4: "low"}
@@ -620,6 +891,7 @@ def create_document(
     context_type: str = "",
     category: str = "",
     is_template: bool = False,
+    folder_id: str = "",
     owner: str = "",
     repo: str = "",
 ) -> Any:
@@ -633,7 +905,8 @@ def create_document(
     distinct from `context_type` (the internal retrieval taxonomy: durable_knowledge |
     decision | working_state | transcript), and the category supplies a sensible default
     context_type if you omit one. Set `is_template=True` when uploading a reusable
-    template/skeleton rather than real content. Returns the created document.
+    template/skeleton rather than real content. `folder_id` files the doc into a folder (from
+    list_folders/create_folder); omit for the repo root. Returns the created document.
     """
     o, r = _repo(owner, repo)
     return _request("POST", f"/repos/{o}/{r}/documents", json={
@@ -646,7 +919,137 @@ def create_document(
         "scope": scope,
         "category": category or None,
         "is_template": is_template,
+        "folder_id": folder_id or None,
     })
+
+
+@mcp.tool()
+def list_folders(owner: str = "", repo: str = "") -> Any:
+    """List the repo's document folders (id, name, parent_id, path). Use to see the folder
+    structure before filing a spec with create_document(folder_id=...) or moving one with
+    move_document."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/folders")
+
+
+@mcp.tool()
+def create_folder(name: str, parent_folder_id: str = "", owner: str = "", repo: str = "") -> Any:
+    """Create a document folder to organize specs/docs. parent_folder_id nests it under
+    another folder (omit for a top-level folder). Returns the created folder."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/folders",
+                    json={"name": name, "parent_id": parent_folder_id or None})
+
+
+@mcp.tool()
+def move_document(doc_id: str, folder_id: str, owner: str = "", repo: str = "") -> Any:
+    """Move a document into a folder (folder_id from list_folders/create_folder). Use to
+    organize existing specs. (Moving back to the repo root isn't supported here — do that in
+    the web UI; an empty folder_id is a no-op.)"""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/agent/documents/{doc_id}/folder",
+                    json={"folder_id": folder_id or None})
+
+
+@mcp.tool()
+def add_document_reference(doc_id: str, referenced_doc_id: str,
+                           owner: str = "", repo: str = "") -> Any:
+    """Link one document to another (an outgoing reference edge), idempotent. Use to connect
+    related specs — e.g. point an umbrella/index spec at each of its children, or a spec at a
+    reference doc it depends on. Both docs must live in the same repo; a doc can't reference
+    itself. Organizational action (agent-allowed)."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/documents/{doc_id}/references/{referenced_doc_id}")
+
+
+@mcp.tool()
+def remove_document_reference(doc_id: str, referenced_doc_id: str,
+                              owner: str = "", repo: str = "") -> Any:
+    """Remove an outgoing reference edge from one document to another (idempotent)."""
+    o, r = _repo(owner, repo)
+    return _request("DELETE", f"/repos/{o}/{r}/documents/{doc_id}/references/{referenced_doc_id}")
+
+
+@mcp.tool()
+def list_document_references(doc_id: str, owner: str = "", repo: str = "") -> Any:
+    """List the documents this document references (outgoing edges) — each a {id, title, ...}."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/documents/{doc_id}/references")
+
+
+@mcp.tool()
+def extract_spec_sections_from_body(doc_id: str, owner: str = "", repo: str = "") -> Any:
+    """Derive spec sections + draft acceptance criteria from a document's markdown body,
+    deterministically (no LLM key needed). Call right after create_document so a spec has
+    the structured sections/ACs the review gate requires — headings become sections and
+    `AC:`-prefixed lines become draft criteria. Structure-editing only; refused if the spec
+    is locked. Idempotent. Returns the counts created."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/documents/{doc_id}/extract-from-body")
+
+
+@mcp.tool()
+def create_note(body: str, title: str = "", tags: str = "", share: bool = False,
+                issue_number: int = 0, doc_id: str = "", pr_url: str = "",
+                owner: str = "", repo: str = "") -> Any:
+    """Save a personal note — e.g. a summary of the discussion you just had — to the repo.
+
+    A note is a lightweight, PERSONAL scratchpad (private to you by default), distinct from a
+    governed document and never fed to agent context. `body` is markdown you supply (the
+    summary). `tags` is a comma-separated list. Set `share=True` to make it visible to the
+    workspace (read-only for others). Optionally link an `issue_number` / `doc_id` / `pr_url`.
+    Returns the created note."""
+    o, r = _repo(owner, repo)
+    tag_list = [t.strip() for t in tags.split(",") if t.strip()]
+    return _request("POST", f"/repos/{o}/{r}/notes", json={
+        "title": title or None,
+        "body": body,
+        "tags": tag_list,
+        "is_shared": share,
+        "source": "claude-code",
+        "issue_number": issue_number or None,
+        "doc_id": doc_id or None,
+        "pr_url": pr_url or None,
+    })
+
+
+@mcp.tool()
+def list_notes(q: str = "", tag: str = "", issue_number: int = 0,
+               owner: str = "", repo: str = "") -> Any:
+    """List your notes (plus workspace-shared ones) in the repo, newest-first. Filter by
+    free-text `q` (title/body), a `tag`, or a linked `issue_number`. Read one with get_note."""
+    o, r = _repo(owner, repo)
+    params: dict = {}
+    if q:
+        params["q"] = q
+    if tag:
+        params["tag"] = tag
+    if issue_number:
+        params["issue_number"] = issue_number
+    return _request("GET", f"/repos/{o}/{r}/notes", params=params)
+
+
+@mcp.tool()
+def get_note(note_id: str, owner: str = "", repo: str = "") -> Any:
+    """Read one note by id (must be yours or shared to the workspace)."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/notes/{note_id}")
+
+
+@mcp.tool()
+def promote_note(note_id: str, target: str = "document", owner: str = "", repo: str = "") -> Any:
+    """Promote one of your notes from a dead-end scratchpad into durable, retrievable knowledge
+    or tracked work.
+
+    `target="document"` (default) drafts a governed research-note Document from the note — this
+    ENTERS agent context (assemble_context), unlike the note itself — and links it back
+    (note.doc_id). `target="issue"` files a task from the note (note.issue_number). Idempotent:
+    re-promoting to a target the note already has returns the existing one. Approving/verifying
+    the resulting document stays human-only. Returns {target, already_promoted, note, ...}."""
+    if target not in ("document", "issue"):
+        raise ValueError("target must be 'document' or 'issue'")
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/notes/{note_id}/promote", params={"target": target})
 
 
 def main() -> None:

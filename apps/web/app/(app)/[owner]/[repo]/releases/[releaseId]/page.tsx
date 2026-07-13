@@ -7,6 +7,7 @@ import { doltQuery } from '@/lib/dolt';
 import { apiFetch } from '@/lib/use-api';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { AssetManager } from '@/components/artifacts/asset-manager';
+import { ReleaseCoverageCard } from '@/components/requirements-coverage-board';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -51,357 +52,10 @@ import {
   Copy,
   Download,
   Sparkles,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import Link from 'next/link';
-
-// Mock release data — used as fallback
-const mockReleaseData = {
-  id: 'fallback',
-  name: 'v2.0.0 - Major Overhaul',
-  description:
-    'Major release featuring the new authentication system with OAuth support, a completely redesigned dashboard with customizable widgets, and significant performance improvements including database query optimization and frontend bundle size reduction.',
-  state: 'in_progress',
-  targetDate: '2024-04-15',
-  releasedAt: null,
-  createdAt: '2024-01-01T00:00:00Z',
-  updatedAt: '2024-03-10T16:45:00Z',
-  stats: {
-    totalIssues: 24,
-    completedIssues: 16,
-    openIssues: 8,
-    closedIssues: 16,
-  },
-  assignees: [
-    { username: 'alice', avatarUrl: null },
-    { username: 'bob', avatarUrl: null },
-    { username: 'charlie', avatarUrl: null },
-  ],
-  issues: [
-    {
-      id: 'ISS-201',
-      number: 201,
-      title: 'Implement token refresh mechanism for OAuth providers',
-      state: 'open',
-      priority: 'high',
-      assignee: 'alice',
-      labels: [{ name: 'backend', color: '#3B82F6' }],
-      createdAt: '2024-01-15T10:00:00Z',
-    },
-    {
-      id: 'ISS-202',
-      number: 202,
-      title: 'Add OAuth error handling and user-facing error messages',
-      state: 'open',
-      priority: 'medium',
-      assignee: 'bob',
-      labels: [
-        { name: 'frontend', color: '#10B981' },
-        { name: 'backend', color: '#3B82F6' },
-      ],
-      createdAt: '2024-01-18T09:00:00Z',
-    },
-    {
-      id: 'ISS-203',
-      number: 203,
-      title: 'Dashboard widget drag-and-drop reordering',
-      state: 'open',
-      priority: 'medium',
-      assignee: 'charlie',
-      labels: [{ name: 'frontend', color: '#10B981' }],
-      createdAt: '2024-02-01T11:00:00Z',
-    },
-    {
-      id: 'ISS-204',
-      number: 204,
-      title: 'Optimize N+1 queries in issue listing endpoint',
-      state: 'open',
-      priority: 'high',
-      assignee: 'alice',
-      labels: [
-        { name: 'performance', color: '#F59E0B' },
-        { name: 'backend', color: '#3B82F6' },
-      ],
-      createdAt: '2024-02-05T14:00:00Z',
-    },
-    {
-      id: 'ISS-205',
-      number: 205,
-      title: 'Add loading skeletons for dashboard widgets',
-      state: 'open',
-      priority: 'low',
-      assignee: null,
-      labels: [{ name: 'frontend', color: '#10B981' }],
-      createdAt: '2024-02-10T10:00:00Z',
-    },
-    {
-      id: 'ISS-206',
-      number: 206,
-      title: 'Write migration script for legacy user sessions',
-      state: 'open',
-      priority: 'high',
-      assignee: 'bob',
-      labels: [{ name: 'backend', color: '#3B82F6' }],
-      createdAt: '2024-02-12T09:00:00Z',
-    },
-    {
-      id: 'ISS-207',
-      number: 207,
-      title: 'Update API documentation for new auth endpoints',
-      state: 'open',
-      priority: 'low',
-      assignee: null,
-      labels: [{ name: 'docs', color: '#64748B' }],
-      createdAt: '2024-02-15T11:00:00Z',
-    },
-    {
-      id: 'ISS-208',
-      number: 208,
-      title: 'Add E2E tests for OAuth login flow',
-      state: 'open',
-      priority: 'medium',
-      assignee: 'charlie',
-      labels: [{ name: 'testing', color: '#8B5CF6' }],
-      createdAt: '2024-02-18T10:00:00Z',
-    },
-    {
-      id: 'ISS-110',
-      number: 110,
-      title: 'Set up OAuth2 provider abstraction layer',
-      state: 'closed',
-      priority: 'high',
-      assignee: 'alice',
-      labels: [{ name: 'backend', color: '#3B82F6' }],
-      createdAt: '2024-01-05T10:00:00Z',
-      closedAt: '2024-01-20T15:00:00Z',
-    },
-    {
-      id: 'ISS-111',
-      number: 111,
-      title: 'Create OAuth callback handling middleware',
-      state: 'closed',
-      priority: 'high',
-      assignee: 'bob',
-      labels: [{ name: 'backend', color: '#3B82F6' }],
-      createdAt: '2024-01-06T10:00:00Z',
-      closedAt: '2024-01-25T11:00:00Z',
-    },
-    {
-      id: 'ISS-112',
-      number: 112,
-      title: 'Design new dashboard layout wireframes',
-      state: 'closed',
-      priority: 'medium',
-      assignee: 'charlie',
-      labels: [
-        { name: 'design', color: '#EC4899' },
-        { name: 'frontend', color: '#10B981' },
-      ],
-      createdAt: '2024-01-07T10:00:00Z',
-      closedAt: '2024-01-22T14:00:00Z',
-    },
-    {
-      id: 'ISS-113',
-      number: 113,
-      title: 'Implement Google OAuth provider',
-      state: 'closed',
-      priority: 'high',
-      assignee: 'alice',
-      labels: [{ name: 'backend', color: '#3B82F6' }],
-      createdAt: '2024-01-10T10:00:00Z',
-      closedAt: '2024-02-01T09:00:00Z',
-    },
-    {
-      id: 'ISS-114',
-      number: 114,
-      title: 'Implement GitHub OAuth provider',
-      state: 'closed',
-      priority: 'high',
-      assignee: 'alice',
-      labels: [{ name: 'backend', color: '#3B82F6' }],
-      createdAt: '2024-01-12T10:00:00Z',
-      closedAt: '2024-02-05T10:00:00Z',
-    },
-    {
-      id: 'ISS-115',
-      number: 115,
-      title: 'Build dashboard widget framework',
-      state: 'closed',
-      priority: 'high',
-      assignee: 'charlie',
-      labels: [{ name: 'frontend', color: '#10B981' }],
-      createdAt: '2024-01-15T10:00:00Z',
-      closedAt: '2024-02-08T16:00:00Z',
-    },
-    {
-      id: 'ISS-116',
-      number: 116,
-      title: 'Add database connection pooling',
-      state: 'closed',
-      priority: 'medium',
-      assignee: 'bob',
-      labels: [
-        { name: 'performance', color: '#F59E0B' },
-        { name: 'backend', color: '#3B82F6' },
-      ],
-      createdAt: '2024-01-18T10:00:00Z',
-      closedAt: '2024-02-10T11:00:00Z',
-    },
-    {
-      id: 'ISS-117',
-      number: 117,
-      title: 'Implement lazy-loading for route bundles',
-      state: 'closed',
-      priority: 'medium',
-      assignee: 'charlie',
-      labels: [
-        { name: 'performance', color: '#F59E0B' },
-        { name: 'frontend', color: '#10B981' },
-      ],
-      createdAt: '2024-01-20T10:00:00Z',
-      closedAt: '2024-02-12T14:00:00Z',
-    },
-    {
-      id: 'ISS-118',
-      number: 118,
-      title: 'Design consent screen UI for OAuth',
-      state: 'closed',
-      priority: 'medium',
-      assignee: 'charlie',
-      labels: [
-        { name: 'design', color: '#EC4899' },
-        { name: 'frontend', color: '#10B981' },
-      ],
-      createdAt: '2024-01-22T10:00:00Z',
-      closedAt: '2024-02-15T10:00:00Z',
-    },
-    {
-      id: 'ISS-119',
-      number: 119,
-      title: 'Set up session management with Redis',
-      state: 'closed',
-      priority: 'high',
-      assignee: 'bob',
-      labels: [{ name: 'backend', color: '#3B82F6' }],
-      createdAt: '2024-01-25T10:00:00Z',
-      closedAt: '2024-02-18T09:00:00Z',
-    },
-    {
-      id: 'ISS-120',
-      number: 120,
-      title: 'Create user profile settings page',
-      state: 'closed',
-      priority: 'medium',
-      assignee: 'charlie',
-      labels: [{ name: 'frontend', color: '#10B981' }],
-      createdAt: '2024-01-28T10:00:00Z',
-      closedAt: '2024-02-20T11:00:00Z',
-    },
-    {
-      id: 'ISS-121',
-      number: 121,
-      title: 'Implement rate limiting for auth endpoints',
-      state: 'closed',
-      priority: 'high',
-      assignee: 'alice',
-      labels: [
-        { name: 'security', color: '#DC2626' },
-        { name: 'backend', color: '#3B82F6' },
-      ],
-      createdAt: '2024-02-01T10:00:00Z',
-      closedAt: '2024-02-25T14:00:00Z',
-    },
-    {
-      id: 'ISS-122',
-      number: 122,
-      title: 'Add CSRF protection for OAuth callbacks',
-      state: 'closed',
-      priority: 'high',
-      assignee: 'bob',
-      labels: [
-        { name: 'security', color: '#DC2626' },
-        { name: 'backend', color: '#3B82F6' },
-      ],
-      createdAt: '2024-02-03T10:00:00Z',
-      closedAt: '2024-02-28T10:00:00Z',
-    },
-    {
-      id: 'ISS-123',
-      number: 123,
-      title: 'Create dashboard activity feed widget',
-      state: 'closed',
-      priority: 'medium',
-      assignee: 'charlie',
-      labels: [{ name: 'frontend', color: '#10B981' }],
-      createdAt: '2024-02-05T10:00:00Z',
-      closedAt: '2024-03-01T16:00:00Z',
-    },
-    {
-      id: 'ISS-124',
-      number: 124,
-      title: 'Add index on issues.created_at for dashboard queries',
-      state: 'closed',
-      priority: 'medium',
-      assignee: 'alice',
-      labels: [
-        { name: 'performance', color: '#F59E0B' },
-        { name: 'backend', color: '#3B82F6' },
-      ],
-      createdAt: '2024-02-08T10:00:00Z',
-      closedAt: '2024-03-05T11:00:00Z',
-    },
-  ],
-  timeline: [
-    {
-      id: 't1',
-      type: 'created',
-      description: 'Release v2.0.0 was created',
-      actor: 'alice',
-      timestamp: '2024-01-01T10:00:00Z',
-    },
-    {
-      id: 't2',
-      type: 'issues_added',
-      description: '12 issues were added to the release',
-      actor: 'alice',
-      timestamp: '2024-01-05T14:00:00Z',
-    },
-    {
-      id: 't3',
-      type: 'state_change',
-      description: 'Release moved from Planned to In Progress',
-      actor: 'alice',
-      timestamp: '2024-01-15T09:00:00Z',
-    },
-    {
-      id: 't4',
-      type: 'issues_added',
-      description: '8 more issues were added to the release',
-      actor: 'bob',
-      timestamp: '2024-02-01T11:00:00Z',
-    },
-    {
-      id: 't5',
-      type: 'milestone',
-      description: 'OAuth integration milestone completed (6/6 issues closed)',
-      actor: 'alice',
-      timestamp: '2024-02-15T10:00:00Z',
-    },
-    {
-      id: 't6',
-      type: 'issues_added',
-      description: '4 additional issues were added',
-      actor: 'charlie',
-      timestamp: '2024-02-18T10:00:00Z',
-    },
-    {
-      id: 't7',
-      type: 'comment',
-      description: 'Target date review: on track for April 15 release',
-      actor: 'alice',
-      timestamp: '2024-03-10T16:45:00Z',
-    },
-  ],
-};
 
 // Map Dolt bead response to the shape the UI expects
 function mapDoltBead(bead: any, dependencies: any[], activity: any[], releaseId: string): any {
@@ -486,6 +140,9 @@ function mapApiReleaseDetail(rel: any, issues: any[]): any {
     targetDate: rel.target_date || '',
     releasedAt: rel.released_at || null,
     createdAt: rel.created_at || '',
+    scopeLocked: !!rel.scope_locked,
+    scopeLockedAt: rel.scope_locked_at || null,
+    startedAt: rel.started_at || null,
     stats: { totalIssues: mapped.length, completedIssues: closed, openIssues: open, closedIssues: closed },
     assignees: [],
     issues: mapped,
@@ -502,6 +159,7 @@ export default function ReleaseDetailPage() {
   const [doltData, setDoltData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [scopeReport, setScopeReport] = useState<any>(null);
 
   // Linked documents for this release
   const [linkedDocs, setLinkedDocs] = useState<any[]>([]);
@@ -526,6 +184,10 @@ export default function ReleaseDetailPage() {
           issues = il.issues || [];
         } catch { /* issues optional */ }
         setDoltData({ release: rel, issues });
+        try {
+          const sr = await apiFetch<any>(`/repos/${owner}/${repo}/releases/${releaseId}/scope-report`);
+          setScopeReport(sr);
+        } catch { setScopeReport(null); }
       })
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
@@ -559,6 +221,9 @@ export default function ReleaseDetailPage() {
   // Ship action state
   const [shipping, setShipping] = useState(false);
   const [shipError, setShipError] = useState<string | null>(null);
+  // Scope lock/open action state
+  const [scopeBusy, setScopeBusy] = useState(false);
+  const [scopeError, setScopeError] = useState<string | null>(null);
 
   // Release notes + audit rollup
   const [showNotesDialog, setShowNotesDialog] = useState(false);
@@ -621,7 +286,7 @@ export default function ReleaseDetailPage() {
   // Remove-issue action state
   const [removingIssue, setRemovingIssue] = useState<number | null>(null);
 
-  // Use Dolt data when available, fallback to mock data
+  // Real Postgres release only - a missing release shows a not-found state below.
   const release = doltData?.release
     ? mapApiReleaseDetail(doltData.release, doltData.issues || [])
     : null;  // real Postgres release — not-found below if missing
@@ -775,6 +440,23 @@ export default function ReleaseDetailPage() {
     }
   };
 
+  const handleScopeAction = async (action: 'lock' | 'open') => {
+    setScopeBusy(true);
+    setScopeError(null);
+    try {
+      const updated = await apiFetch<any>(`/repos/${owner}/${repo}/releases/${releaseId}/${action}`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      setDoltData((prev: any) => prev ? { ...prev, release: { ...prev.release, ...updated } } : prev);
+      refetch();
+    } catch (err: any) {
+      setScopeError(err.message || `Failed to ${action} release scope`);
+    } finally {
+      setScopeBusy(false);
+    }
+  };
+
   const openEditDialog = () => {
     setEditName(release.name);
     setEditDescription(release.description || '');
@@ -887,12 +569,11 @@ export default function ReleaseDetailPage() {
         <Breadcrumb items={breadcrumbs} />
       </div>
 
-      {/* Error banner (still showing fallback data below) */}
+      {/* Error banner */}
       {error && (
         <div className="container mx-auto px-4">
           <div className="rounded-md bg-red-50 p-4">
             <p className="text-sm text-red-700">Failed to load release from API: {error}</p>
-            <p className="text-xs text-red-500 mt-1">Showing mock data as fallback</p>
           </div>
         </div>
       )}
@@ -902,6 +583,15 @@ export default function ReleaseDetailPage() {
         <div className="container mx-auto px-4">
           <div className="rounded-md bg-red-50 p-4">
             <p className="text-sm text-red-700">Failed to ship release: {shipError}</p>
+          </div>
+        </div>
+      )}
+
+      {/* Scope lock/open error banner */}
+      {scopeError && (
+        <div className="container mx-auto px-4">
+          <div className="rounded-md bg-red-50 p-4">
+            <p className="text-sm text-red-700">{scopeError}</p>
           </div>
         </div>
       )}
@@ -925,6 +615,16 @@ export default function ReleaseDetailPage() {
                 <Badge variant="destructive" className="text-xs">
                   <AlertTriangle className="h-3 w-3 mr-1" />
                   Overdue
+                </Badge>
+              )}
+              {release.scopeLocked && (
+                <Badge
+                  variant="outline"
+                  className="text-xs border-amber-300 text-amber-700 dark:border-amber-700 dark:text-amber-300"
+                  title={release.scopeLockedAt ? `Scope locked ${formatDateTime(release.scopeLockedAt)}` : 'Scope locked'}
+                >
+                  <Lock className="h-3 w-3 mr-1" />
+                  Scope locked
                 </Badge>
               )}
             </div>
@@ -992,6 +692,19 @@ export default function ReleaseDetailPage() {
                 <Edit className="h-4 w-4 mr-2" />
                 Edit Release
             </Button>
+            {release.state !== 'released' && release.state !== 'cancelled' && (
+              release.scopeLocked ? (
+                <Button variant="outline" onClick={() => handleScopeAction('open')} disabled={scopeBusy}>
+                  {scopeBusy ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Unlock className="h-4 w-4 mr-2" />}
+                  Open scope
+                </Button>
+              ) : (
+                <Button variant="outline" onClick={() => handleScopeAction('lock')} disabled={scopeBusy}>
+                  {scopeBusy ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Lock className="h-4 w-4 mr-2" />}
+                  Lock scope
+                </Button>
+              )
+            )}
             {release.state === 'in_progress' && (
               <Button onClick={handleShip} disabled={shipping}>
                 {shipping ? (
@@ -1055,7 +768,13 @@ export default function ReleaseDetailPage() {
                   </div>
                   <div className="flex items-center gap-2">
                     <Badge variant="outline">{openIssues.length} remaining</Badge>
-                    <Button variant="outline" size="sm" onClick={openAddIssueDialog}>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={openAddIssueDialog}
+                      disabled={release.scopeLocked}
+                      title={release.scopeLocked ? 'Scope is locked — open the scope to change issues' : undefined}
+                    >
                       <Plus className="h-3 w-3 mr-1" />
                       Add Issue
                     </Button>
@@ -1111,8 +830,8 @@ export default function ReleaseDetailPage() {
                           variant="ghost"
                           size="sm"
                           className="h-6 w-6 p-0 text-muted-foreground hover:text-destructive opacity-0 group-hover:opacity-100"
-                          title="Remove from release"
-                          disabled={removingIssue === issue.number}
+                          title={release.scopeLocked ? 'Scope is locked — open the scope to remove issues' : 'Remove from release'}
+                          disabled={removingIssue === issue.number || release.scopeLocked}
                           onClick={() => handleRemoveIssue(issue.number)}
                         >
                           {removingIssue === issue.number ? (
@@ -1216,6 +935,90 @@ export default function ReleaseDetailPage() {
                 </CardContent>
               </Card>
             )}
+
+            {/* Requirements coverage rollup (spec → test → merged) */}
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-lg">Requirements Coverage</CardTitle>
+                <CardDescription>Clauses enforced by a passing, merged test across this release&apos;s specs</CardDescription>
+              </CardHeader>
+              <CardContent>
+                <ReleaseCoverageCard owner={owner} repo={repo} releaseId={releaseId} />
+              </CardContent>
+            </Card>
+
+            {/* Scope report — baseline vs added-after-start + lock/open history */}
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-lg">Scope report</CardTitle>
+                <CardDescription>In scope at start vs added after — plus the lock/open history</CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {!scopeReport ? (
+                  <p className="text-sm text-muted-foreground py-1">No scope data yet.</p>
+                ) : !scopeReport.started_at ? (
+                  <p className="text-sm text-muted-foreground py-1">
+                    Tracking starts when the release does — <strong>lock the scope</strong> (or ship) to begin
+                    recording baseline vs added-after-start.
+                  </p>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="text-center p-3 bg-muted/30 rounded-lg">
+                        <div className="text-lg font-bold">{scopeReport.baseline_count}</div>
+                        <div className="text-xs text-muted-foreground">Baseline (at start)</div>
+                      </div>
+                      <div className="text-center p-3 bg-muted/30 rounded-lg">
+                        <div className="text-lg font-bold text-amber-600">{scopeReport.added_after_start_count}</div>
+                        <div className="text-xs text-muted-foreground">Added after start</div>
+                      </div>
+                    </div>
+
+                    {scopeReport.added_after_start?.length > 0 && (
+                      <div className="space-y-1">
+                        <p className="text-xs font-medium text-muted-foreground">Added after start</p>
+                        {scopeReport.added_after_start.map((i: any) => (
+                          <div key={i.number} className="flex items-center justify-between gap-2 text-sm">
+                            <Link
+                              href={`/${owner}/${repo}/issues/${i.number}`}
+                              className="hover:underline truncate min-w-0"
+                            >
+                              <span className="text-xs text-muted-foreground mr-1">#{i.number}</span>
+                              {i.title}
+                            </Link>
+                            {i.release_added_at && (
+                              <span className="text-[11px] text-muted-foreground flex-shrink-0">
+                                {formatDate(i.release_added_at)}
+                              </span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {scopeReport.events?.length > 0 && (
+                      <div className="space-y-1 pt-1 border-t">
+                        <p className="text-xs font-medium text-muted-foreground pt-2">Scope history</p>
+                        {scopeReport.events.map((e: any) => (
+                          <div key={e.id} className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                            {e.event_type === 'locked' ? (
+                              <Lock className="h-3 w-3 flex-shrink-0" />
+                            ) : e.event_type === 'opened' ? (
+                              <Unlock className="h-3 w-3 flex-shrink-0" />
+                            ) : (
+                              <Flag className="h-3 w-3 flex-shrink-0" />
+                            )}
+                            <span className="capitalize">{e.event_type}</span>
+                            <span>· {formatDateTime(e.created_at)}</span>
+                            {e.note && <span className="italic truncate">— {e.note}</span>}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+              </CardContent>
+            </Card>
 
             {/* Linked Documents */}
             <Card>

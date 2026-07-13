@@ -144,6 +144,116 @@ def test_update_section_status_uses_patch(api):
     assert _body(req) == {"status": "implemented", "linked_pr_url": "https://example.com/pr/1"}
 
 
+def test_save_carryover_path_and_body(api):
+    server.save_carryover(issue_number=42, summary="did X; decided Y", next_steps="do Z",
+                          owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/repos/alice/repo/issues/42/carryover"
+    assert _body(req) == {"summary": "did X; decided Y", "next_steps": "do Z"}
+
+
+def test_save_carryover_omits_empty_next_steps(api):
+    server.save_carryover(issue_number=42, summary="s", owner="alice", repo="repo")
+    assert "next_steps" not in _body(api.requests[0])  # "" -> None -> dropped
+
+
+def test_set_parent_path_and_body(api):
+    server.set_parent(issue_number=5, parent_issue_number=10, owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/repos/alice/repo/issues/5/parent"
+    assert _body(req) == {"parent_issue_number": 10}
+
+
+def test_set_parent_detach_omits_zero(api):
+    server.set_parent(issue_number=5, parent_issue_number=0, owner="alice", repo="repo")
+    # 0 -> None -> dropped, so the server applies its default (detach to top-level).
+    assert "parent_issue_number" not in _body(api.requests[0])
+
+
+def test_list_folders_path(api):
+    server.list_folders(owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "GET"
+    assert req.url.path == "/api/v1/repos/alice/repo/folders"
+
+
+def test_create_folder_path_and_body(api):
+    server.create_folder(name="Cross-session context", parent_folder_id="fld-1",
+                         owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/repos/alice/repo/folders"
+    assert _body(req) == {"name": "Cross-session context", "parent_id": "fld-1"}
+
+
+def test_create_folder_top_level_omits_parent(api):
+    server.create_folder(name="Top", owner="alice", repo="repo")
+    body = _body(api.requests[0])
+    assert body == {"name": "Top"}  # parent_id "" -> None -> dropped (top-level)
+
+
+def test_move_document_path_and_body(api):
+    server.move_document(doc_id="doc-1", folder_id="fld-2", owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "POST"
+    # agent-facing endpoint (folder-only) so the agent key is accepted, unlike the human doc PATCH.
+    assert req.url.path == "/api/v1/repos/alice/repo/agent/documents/doc-1/folder"
+    assert _body(req) == {"folder_id": "fld-2"}
+
+
+def test_create_document_with_folder(api):
+    server.create_document(title="Spec", content="body", folder_id="fld-3",
+                           owner="alice", repo="repo")
+    assert _body(api.requests[0])["folder_id"] == "fld-3"
+
+
+def test_create_document_without_folder_omits_it(api):
+    server.create_document(title="Spec", owner="alice", repo="repo")
+    assert "folder_id" not in _body(api.requests[0])  # "" -> None -> dropped (repo root)
+
+
+def test_create_spec_section_path_and_body(api):
+    server.create_spec_section(
+        doc_id="doc-1", title="Data model", content="add cols", position=2,
+        assigned_agent="bot", owner="alice", repo="repo",
+    )
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/repos/alice/repo/agent/documents/doc-1/sections"
+    assert _body(req) == {
+        "title": "Data model", "content": "add cols", "position": 2, "assigned_agent": "bot",
+    }
+
+
+def test_create_spec_section_omits_empty_assigned_agent(api):
+    server.create_spec_section(doc_id="doc-1", title="X", owner="alice", repo="repo")
+    # assigned_agent "" -> None -> dropped by _request, so the backend applies its default.
+    assert "assigned_agent" not in _body(api.requests[0])
+
+
+def test_create_acceptance_criterion_path_and_body(api):
+    server.create_acceptance_criterion(
+        section_id="sec-1", description="does the thing", category="security", position=1,
+        verification_method="automated:tests/test_x.py", owner="alice", repo="repo",
+    )
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/repos/alice/repo/agent/sections/sec-1/acceptance-criteria"
+    assert _body(req) == {
+        "description": "does the thing", "category": "security", "position": 1,
+        "verification_method": "automated:tests/test_x.py",
+    }
+
+
+def test_create_acceptance_criterion_defaults(api):
+    server.create_acceptance_criterion(section_id="sec-1", description="d", owner="alice", repo="repo")
+    body = _body(api.requests[0])
+    assert body["category"] == "functional"          # default
+    assert "verification_method" not in body          # "" -> None -> dropped (manual default)
+
+
 # ── request body serialization ──────────────────────────────────────────────────
 
 
@@ -171,6 +281,37 @@ def test_assemble_context_body(api):
     assert req.method == "POST"
     assert req.url.path == "/api/v1/repos/alice/repo/context/assemble"
     assert _body(req) == {"query": "how does auth work", "budget_tokens": 1234}
+
+
+def test_get_prior_directions_path_and_params(api):
+    server.get_prior_directions(owner="alice", repo="repo", min_occurrences=2, limit=10)
+    req = api.requests[0]
+    assert req.method == "GET"
+    assert req.url.path == "/api/v1/repos/alice/repo/context/directions"
+    assert req.url.params["subtypes"] == "steer,interrupt"
+    assert req.url.params["min_occurrences"] == "2"
+    assert req.url.params["limit"] == "10"
+    # since_days defaults to 0 → omitted (server default = all history).
+    assert "since_days" not in req.url.params
+
+
+def test_get_prior_directions_includes_since_days_when_set(api):
+    server.get_prior_directions(owner="alice", repo="repo", since_days=7)
+    req = api.requests[0]
+    assert req.url.params["since_days"] == "7"
+
+
+def test_promote_direction_path_and_body(api):
+    server.promote_direction(text="run the tests", scope="workspace", owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/repos/alice/repo/context/directions/promote"
+    assert _body(req) == {"text": "run the tests", "scope": "workspace"}  # empty title dropped
+
+
+def test_promote_direction_includes_title_when_set(api):
+    server.promote_direction(text="x", title="My rule", owner="alice", repo="repo")
+    assert _body(api.requests[0])["title"] == "My rule"
 
 
 def test_update_ac_drops_missing_evidence(api):
@@ -256,3 +397,112 @@ def test_missing_owner_repo_raises(api, monkeypatch):
     with pytest.raises(ValueError, match="owner and repo are required"):
         server.list_ready_work()
     assert api.requests == []  # never reached the HTTP layer
+
+
+# ── new agent-surface tools (atlas #122/#123/#124) ───────────────────────────
+
+def test_list_ready_work_passes_filters(api):
+    server.list_ready_work(owner="alice", repo="repo", release="v1.0", priority="high", type="bug")
+    req = api.requests[0]
+    assert req.url.path == "/api/v1/repos/alice/repo/tasks/queue"
+    assert req.url.params["release"] == "v1.0"
+    assert req.url.params["priority"] == "high"
+    assert req.url.params["type"] == "bug"
+
+
+def test_list_ready_work_omits_empty_filters(api):
+    server.list_ready_work(owner="alice", repo="repo")
+    req = api.requests[0]
+    assert "release" not in req.url.params and "priority" not in req.url.params
+
+
+def test_update_issue_patches_nonempty_fields(api):
+    server.update_issue(issue_number=7, state="in_progress", priority="high",
+                        owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "PATCH"
+    assert req.url.path == "/api/v1/repos/alice/repo/issues/7"
+    body = _body(req)
+    assert body == {"state": "in_progress", "priority": "high"}  # empty title/body dropped
+
+
+def test_add_comment_posts_body(api):
+    server.add_comment(issue_number=7, body="progress note", owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/repos/alice/repo/issues/7/comments"
+    assert _body(req) == {"body": "progress note"}
+
+
+def test_open_run_posts_session(api):
+    server.open_run(session_id="sess-1", agent_name="claude", owner="alice", repo="repo",
+                    issue_number=7)
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/runs/open"
+    body = _body(req)
+    assert body["session_id"] == "sess-1" and body["issue_number"] == 7
+    assert body["owner"] == "alice" and body["repo"] == "repo"
+
+
+def test_heartbeat_run_path(api):
+    server.heartbeat_run(run_id="run-9")
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/runs/run-9/heartbeat"
+
+
+def test_close_run_posts_status(api):
+    server.close_run(run_id="run-9", status="failed", outcome="tests red")
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/runs/run-9/close"
+    assert _body(req) == {"status": "failed", "outcome": "tests red"}
+
+
+# ── issue query + dependency edges (atlas #126/#127) ─────────────────────────
+
+def test_list_issues_builds_filter_query(api):
+    server.list_issues(state="open", labels="bug,ui", release="v1", search="login",
+                       limit=10, owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "GET"
+    assert req.url.path == "/api/v1/repos/alice/repo/issues"
+    assert req.url.params["state"] == "open"
+    assert req.url.params.get_list("labels") == ["bug", "ui"]
+    assert req.url.params["release"] == "v1"
+    assert req.url.params["search"] == "login"
+    assert req.url.params["limit"] == "10"
+
+
+def test_get_issue_path(api):
+    server.get_issue(issue_number=42, owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "GET"
+    assert req.url.path == "/api/v1/repos/alice/repo/issues/42"
+
+
+def test_add_dependency_posts_depends_on(api):
+    server.add_dependency(issue_number=7, depends_on="5", owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/repos/alice/repo/tasks/7/dependency"
+    assert _body(req) == {"depends_on": "5"}
+
+
+# ── code index (atlas #130) ──────────────────────────────────────────────────
+
+def test_search_code_query(api):
+    server.search_code(query="auth login", limit=5, owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "GET"
+    assert req.url.path == "/api/v1/repos/alice/repo/code-index/search"
+    assert req.url.params["q"] == "auth login"
+    assert req.url.params["limit"] == "5"
+
+
+def test_reindex_code_posts(api):
+    server.reindex_code(owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/repos/alice/repo/code-index/reindex"

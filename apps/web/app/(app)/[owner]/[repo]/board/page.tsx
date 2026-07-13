@@ -170,7 +170,7 @@ export default function BoardPage() {
         <div className="border rounded-lg p-8 text-center text-muted-foreground">
           <BarChart3 className="h-10 w-10 mx-auto mb-3" />
           <p className="font-medium">Gantt View</p>
-          <p className="text-sm mt-1">Timeline view coming soon for project boards.</p>
+          <p className="text-sm mt-1">Timeline view coming soon for boards.</p>
           {apiProject && (
             <Button variant="outline" size="sm" className="mt-3" asChild>
               <Link href={`/projects/${apiProject.id}/gantt?owner=${owner}&repo=${repo}`}>
@@ -203,12 +203,12 @@ export default function BoardPage() {
       {!loading && !error && !project && (
         <div className="border rounded-lg p-12 text-center">
           <Kanban className="h-10 w-10 mx-auto mb-3 text-muted-foreground/40" />
-          <p className="font-medium">No project board yet</p>
+          <p className="font-medium">No board yet</p>
           <p className="text-sm text-muted-foreground mt-1">
-            This repository doesn&apos;t have a project board. Create one from the Projects page.
+            This repository doesn&apos;t have a board yet.
           </p>
           <Button variant="outline" size="sm" className="mt-4" asChild>
-            <Link href="/projects">Go to Projects</Link>
+            <Link href="/repositories">Go to Projects</Link>
           </Button>
         </div>
       )}

@@ -15,13 +15,16 @@ from ..models.repository import Repository
 from ..models.issue import Issue, issue_assignee_table
 from ..models.document import (
     Document,
+    Folder,
     DocumentComment,
     DocumentReview,
     SpecSection,
     AcceptanceCriterion,
     ReviewStatus,
     SPEC_READINESS_TRANSITIONS,
+    next_ac_ref,
 )
+from ..schemas.document import SpecSectionCreate, AcceptanceCriterionCreate
 from ..models.linked_pr import LinkedPullRequest
 from ..models.gate import TransitionGate
 from ..models.reference import issue_document_table
@@ -227,6 +230,76 @@ async def get_agent_context(
         "palette": sorted(tech_stack.palette(_stack)),
     }
 
+    # Cross-session context (atlas #196): surface the signal that would otherwise be lost
+    # between sessions — the recurring directions people give agents here, and recent shared
+    # findings. Both are best-effort (a failure never fails the context call) and are SEPARATE
+    # informational blocks, deliberately NOT merged into context_window/assemble_context — so
+    # the "notes never feed retrieval" rule holds (personal notes stay out entirely).
+    prior_directions: list = []
+    try:
+        from ..services import direction_reuse
+        _dres = direction_reuse.recurring_directions(
+            db, repository.id, subtypes=("steer", "interrupt"), min_occurrences=1, limit=10,
+        )
+        for d in (_dres.get("directions") or [])[:10]:
+            text = d.get("text") or ""
+            prior_directions.append({
+                "text": text[:280],
+                "distinct_runs": d.get("distinct_runs"),
+                "occurrences": d.get("occurrences"),
+                "last_seen": d.get("last_seen"),
+            })
+    except Exception as e:  # pragma: no cover - best-effort, never fails the context call
+        logger.debug("get_agent_context prior_directions skipped: %s", e)
+
+    recent_findings: list = []
+    try:
+        from ..models.note import Note
+        _notes = (
+            db.query(Note)
+            .filter(Note.repository_id == repository.id, Note.is_shared.is_(True))
+            .order_by(Note.created_at.desc())
+            .limit(10)
+            .all()
+        )
+        for n in _notes:
+            body = n.body or ""
+            recent_findings.append({
+                "id": str(n.id),
+                "title": n.title,
+                "snippet": (body[:280] + "…") if len(body) > 280 else body,
+                "tags": n.tags or [],
+                "author_username": n.author.username if n.author else None,
+                "issue_number": n.issue_number,
+                "created_at": n.created_at.isoformat() if n.created_at else None,
+            })
+    except Exception as e:  # pragma: no cover - best-effort, never fails the context call
+        logger.debug("get_agent_context recent_findings skipped: %s", e)
+
+    # Session carryover (atlas #198): the most recent per-issue handoffs — "where the last
+    # session left off" for THIS issue. Best-effort, issue-scoped, separate informational block.
+    carryover: list = []
+    try:
+        from ..models.issue_carryover import IssueCarryover
+        _cos = (
+            db.query(IssueCarryover)
+            .filter(IssueCarryover.issue_id == issue.id)
+            .order_by(IssueCarryover.created_at.desc())
+            .limit(3)
+            .all()
+        )
+        for c in _cos:
+            summary = c.summary or ""
+            carryover.append({
+                "id": str(c.id),
+                "summary": (summary[:600] + "…") if len(summary) > 600 else summary,
+                "next_steps": c.next_steps,
+                "author_username": c.author.username if c.author else None,
+                "created_at": c.created_at.isoformat() if c.created_at else None,
+            })
+    except Exception as e:  # pragma: no cover - best-effort, never fails the context call
+        logger.debug("get_agent_context carryover skipped: %s", e)
+
     return {
         "task": {
             "id": str(issue.id),
@@ -255,8 +328,16 @@ async def get_agent_context(
         "related_issues": related,
         "constraints": constraints,
         "context_window": context_window,
+        # Cross-session memory (atlas #196): recurring directions + recent shared findings.
+        # Informational reminders, NOT part of the ranked context_window.
+        "prior_directions": prior_directions,
+        "recent_findings": recent_findings,
+        # Per-issue handoff from prior sessions on THIS issue (atlas #198).
+        "carryover": carryover,
         "tech_stack": tech_stack_ctx,
         "agent_instructions": {
+            "session_context": "Before starting, skim prior_directions (recurring corrections humans keep giving agents in THIS repo — e.g. 'run tests before handoff', 'use uv not pip') and recent_findings (recent shared notes) so you don't repeat past mistakes or lose known issues. Call get_prior_directions for a deeper/older view.",
+            "carryover": "If carryover is present, read it FIRST — it's where the last session on this issue left off (what changed, decisions, and next steps). When you finish, call save_carryover to hand off to the next session.",
             "tech_stack": "Build WITHIN the workspace tech_stack above — use its providers/services (palette) and application stacks (frameworks by category). Don't introduce a provider, service, or framework that isn't listed; if the task genuinely needs one, flag it as a gap rather than silently adding it.",
             "planning": "Read the spec sections and their acceptance criteria above. Use `bd create --parent <bead_id> -p <priority>` to decompose into subtasks. Use `bd dep add <child> <parent>` for ordering. Run `bd ready` to find unblocked work.",
             "working": "Run `bd update <id> --claim` to claim a task. Write code, write tests that verify each acceptance criterion. Use `bd close <id> --reason='description'` when done.",
@@ -635,6 +716,11 @@ async def report_blocker(
             detail="Nothing to bounce: no linked spec is in_progress or agent_ready",
         )
 
+    # Pause any run bound to this issue so the reaper doesn't mark it 'stale' while it
+    # waits for a human to act on the blocker; it resumes on the next heartbeat. (#221)
+    from ..services.run_lifecycle import pause_runs_for_issue
+    pause_runs_for_issue(db, issue.id, reason=data.reason)
+
     db.commit()
 
     return {
@@ -642,6 +728,76 @@ async def report_blocker(
         "issue_number": issue.number,
         "specs_rerouted": rerouted_ids,
         "reason": data.reason,
+    }
+
+
+@router.post("/mark-dev-done")
+async def mark_dev_done(
+    owner: str,
+    repo: str,
+    issue_number: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Agent hands off finished code for human review — sets board status to 'dev_done'.
+
+    This is the agent's terminal step: it EXECUTES ("code is done"), it does NOT RELEASE.
+    A human still closes the issue after review (that close is where the AC-at-close gate
+    fires). Accordingly this action:
+      * sets status='dev_done' (a board status, NOT a close) — state stays 'open',
+      * does NOT touch Issue.state and does NOT run the close gate,
+      * releases the claim-lock so the work leaves the agent's active set and lands in
+        the reviewer's input queue,
+      * records a status_changed event for the audit trail.
+    """
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    issue = db.query(Issue).filter(
+        Issue.repository_id == repository.id,
+        Issue.number == issue_number,
+    ).first()
+    if not issue:
+        raise HTTPException(status_code=404, detail="Issue not found")
+
+    # Only the lock holder may hand off (an unlocked issue is fine). Guards against one
+    # agent marking another's in-flight work done.
+    if issue.is_locked and issue.locked_by_id and issue.locked_by_id != current_user.id:
+        holder = issue.locked_by.username if issue.locked_by else "another user"
+        raise HTTPException(status_code=423, detail=f"Issue is locked by {holder}")
+
+    prev_status = issue.status
+    issue.status = "dev_done"
+
+    # Release the claim-lock: the work is out of the agent's hands, awaiting human review.
+    issue.is_locked = False
+    issue.locked_by_id = None
+    issue.locked_at = None
+    issue.lock_reason = None
+
+    activity_log.record_event(
+        db, "status_changed", issue=issue, actor=current_user.username,
+        actor_id=current_user.id, old_value=prev_status, new_value="dev_done",
+        comment="Dev done — handed off for human review",
+    )
+
+    db.commit()
+
+    # Surface the hand-off on the live fleet view. Best-effort.
+    from ..services import run_stream
+    try:
+        run_stream.publish_fleet({
+            "type": "dev_done",
+            "issue_number": issue.number,
+            "agent_name": current_user.username,
+        }, repo_id=issue.repository_id)
+    except Exception:  # pragma: no cover - streaming is non-critical
+        logger.debug("fleet dev_done publish skipped for issue %s", issue.number)
+
+    return {
+        "status": "dev_done",
+        "issue_number": issue.number,
+        "state": issue.state.value if hasattr(issue.state, "value") else issue.state,
+        "locked": False,
     }
 
 
@@ -700,6 +856,172 @@ async def update_section_status(
         "status": section.status,
         "linked_pr_url": section.linked_pr_url,
     }
+
+
+# Spec structure is authored by humans; an agent may help draft it ONLY while the spec is
+# still PM-editable (readiness draft/needs_rework) and unlocked. Once a human approves it
+# (→ agent_ready / in_progress / done) or locks it, the structure is frozen to agents — the
+# human owns what becomes agent-ready (accountability-sits-with-humans). Humans are not
+# subject to the readiness gate here (they normally author via the /documents endpoints);
+# the lock, which freezes structure for everyone, still applies.
+_AGENT_EDITABLE_READINESS = {"draft", "needs_rework"}
+
+
+def _ensure_may_edit_structure(document: Document, current_user: User) -> None:
+    if getattr(document, "is_locked", False):
+        raise HTTPException(status_code=409, detail="Spec is locked; its structure is frozen.")
+    if getattr(current_user, "user_type", "human") == "agent":
+        readiness = document.readiness.value if hasattr(document.readiness, "value") else str(document.readiness)
+        if readiness not in _AGENT_EDITABLE_READINESS:
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "Agents may add spec structure only while the spec is in "
+                    f"{sorted(_AGENT_EDITABLE_READINESS)} (this spec is '{readiness}'). "
+                    "Ask a human to add it, or bounce the spec back to draft."
+                ),
+            )
+
+
+@router.post("/documents/{doc_id}/sections", status_code=status.HTTP_201_CREATED)
+async def create_spec_section(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: SpecSectionCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Agent-facing: draft a section on a spec document (mirrors the human
+    ``/documents/{doc_id}/sections``). Allowed for agents only while the spec is
+    unapproved and unlocked — see ``_ensure_may_edit_structure``."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    _ensure_may_edit_structure(document, current_user)
+
+    section = SpecSection(
+        document_id=doc_id,
+        title=data.title,
+        content=data.content,
+        position=data.position,
+        assigned_agent=data.assigned_agent,
+    )
+    db.add(section)
+    db.flush()
+    activity_log.record_event(
+        db, "section_created", repository_id=repository.id,
+        actor=current_user.username, actor_id=current_user.id,
+        new_value=data.title, comment=f"Section: {data.title}",
+    )
+    db.commit()
+    db.refresh(section)
+    return {
+        "id": str(section.id),
+        "document_id": str(section.document_id),
+        "title": section.title,
+        "status": section.status,
+        "position": section.position,
+    }
+
+
+@router.post("/sections/{section_id}/acceptance-criteria", status_code=status.HTTP_201_CREATED)
+async def create_section_acceptance_criterion(
+    owner: str,
+    repo: str,
+    section_id: str,
+    data: AcceptanceCriterionCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Agent-facing: draft an acceptance criterion on a spec section (mirrors the human
+    endpoint). Same draft-stage/lock gate as ``create_spec_section``."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    section = db.query(SpecSection).filter(SpecSection.id == section_id).first()
+    if not section:
+        raise HTTPException(status_code=404, detail="Section not found")
+    document = db.query(Document).filter(
+        Document.id == section.document_id,
+        Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    _ensure_may_edit_structure(document, current_user)
+
+    valid_categories = ("functional", "performance", "security", "ux")
+    if data.category not in valid_categories:
+        raise HTTPException(status_code=422, detail=f"Invalid category. Must be one of: {valid_categories}")
+
+    ac = AcceptanceCriterion(
+        section_id=section_id,
+        ref=next_ac_ref(db, section.document_id),
+        description=data.description,
+        category=data.category,
+        position=data.position,
+        verification_method=data.verification_method,
+    )
+    db.add(ac)
+    db.flush()
+    activity_log.record_event(
+        db, "ac_created", repository_id=repository.id,
+        actor=current_user.username, actor_id=current_user.id,
+        new_value=data.description[:80], comment=f"AC on section: {section.title}",
+    )
+    db.commit()
+    db.refresh(ac)
+    return {
+        "id": str(ac.id),
+        "ref": ac.ref,
+        "section_id": str(ac.section_id),
+        "description": ac.description,
+        "category": ac.category,
+        "status": ac.status.value if hasattr(ac.status, "value") else str(ac.status),
+    }
+
+
+class SetDocFolderRequest(BaseModel):
+    folder_id: Optional[str] = None  # target folder; null/omitted moves the doc to the repo root
+
+
+@router.post("/documents/{doc_id}/folder")
+async def set_document_folder(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: SetDocFolderRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Agent-facing: move a document into a folder (organizational action). Narrow — only
+    changes folder_id, not the doc's content/readiness/etc. (which stay on the human PATCH).
+    folder_id null moves it to the repo root. Backs the MCP move_document tool (atlas #251)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    if data.folder_id:
+        folder = db.query(Folder).filter(
+            Folder.id == data.folder_id,
+            Folder.repository_id == repository.id,
+        ).first()
+        if not folder:
+            raise HTTPException(status_code=404, detail="Folder not found in this repository")
+        document.folder_id = folder.id
+    else:
+        document.folder_id = None
+    db.commit()
+    return {"id": str(document.id), "folder_id": str(document.folder_id) if document.folder_id else None}
 
 
 class UpdateACStatusRequest(BaseModel):

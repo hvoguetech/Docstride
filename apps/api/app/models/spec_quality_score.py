@@ -12,7 +12,7 @@ from sqlalchemy import (
     Column, String, Integer, Text, Boolean, DateTime, ForeignKey, UniqueConstraint,
 )
 from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy.sql import func
+from sqlalchemy.sql import func, text
 from sqlalchemy.orm import relationship
 import uuid
 
@@ -64,7 +64,7 @@ class SpecQualityScore(Base):
     score = Column(Integer, nullable=False)               # 0..100 (clamped by the service)
     rationale = Column(Text, nullable=True)               # one-line LLM justification
     evidence_span = Column(Text, nullable=True)           # cited span (may be unverified)
-    span_verified = Column(Boolean, nullable=False, default=False)  # span re-verified as substring
+    span_verified = Column(Boolean, nullable=False, default=False, server_default=text("false"))  # span re-verified as substring
     model = Column(String(100), nullable=True)            # model id that produced the score
     # Prompt provenance (docs/prompt-registry-plan.md): which prompt version produced this.
     prompt_key = Column(String(80), nullable=True)        # e.g. 'spec.scoring'

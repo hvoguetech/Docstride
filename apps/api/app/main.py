@@ -111,12 +111,17 @@ from .api.projects import router as projects_router
 from .api.documents import router as documents_router
 from .api.folders import router as folders_router
 from .api.automations import router as automations_router
+from .api.assistant import router as assistant_router
+from .api.mentions import router as mentions_router
 from .api.workspaces import router as workspaces_router
 from .api.workspace_scoped import router as workspace_scoped_router
 from .api.linked_prs import router as linked_prs_router
 from .api.linked_commits import router as linked_commits_router
 from .api.document_links import router as document_links_router
 from .api.notifications import router as notifications_router
+from .api.inbox import router as inbox_router
+from .api.attachments import router as attachments_router
+from .api.notes import router as notes_router
 from .api.gates import router as gates_router
 from .api.agent import router as agent_router
 from .api.members import router as members_router
@@ -125,17 +130,19 @@ from .api.document_categories import categories_repo_router, categories_ws_route
 from .api.skills import skills_repo_router, skills_ws_router
 from .api.workspace_llm import router as workspace_llm_router
 from .api.tech_stack import workspace_router as tech_stack_ws_router, repo_router as tech_stack_repo_router
+from .api.code_index import router as code_index_router
 from .api.beads_api import router as beads_router
 from .api.reviews import router as reviews_router
 from .api.context import router as context_router
 from .api.runs import router as runs_router
 from .api.run_analysis import router as run_analysis_router
+from .api.activity import router as activity_router
 from .api.telemetry import router as telemetry_router
 from .api.rework import router as rework_router
 from .api.fleet import router as fleet_router
 from .api.artifacts import router as artifacts_router, public_router as artifacts_public_router
 from .api.ci import ci_router, ci_admin_router
-from .api.support import connectors_router, support_router
+from .api.support import connectors_router, support_router, me_support_router
 from .api.slack import slack_ws_router, slack_oauth_router
 from .api.github import (
     github_ws_router, github_repo_router, github_setup_router, github_webhook_router,
@@ -148,6 +155,8 @@ app.include_router(google_oauth_router, prefix=f"{settings.API_V1_STR}/auth", ta
 app.include_router(repositories_router, prefix=f"{settings.API_V1_STR}/repos", tags=["repositories"])
 app.include_router(workspaces_router, prefix=f"{settings.API_V1_STR}/workspaces", tags=["workspaces"])
 app.include_router(notifications_router, prefix=f"{settings.API_V1_STR}/notifications", tags=["notifications"])
+app.include_router(inbox_router, prefix=f"{settings.API_V1_STR}/me/mentions", tags=["inbox"])
+app.include_router(attachments_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}", tags=["attachments"])
 app.include_router(reviews_router, prefix=f"{settings.API_V1_STR}/reviews", tags=["reviews"])
 app.include_router(members_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/members", tags=["members"])
 app.include_router(workspace_scoped_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}", tags=["workspace"])
@@ -158,8 +167,11 @@ app.include_router(groups_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}
 app.include_router(releases_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/releases", tags=["releases"])
 app.include_router(projects_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/projects", tags=["projects"])
 app.include_router(documents_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/documents", tags=["documents"])
+app.include_router(notes_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/notes", tags=["notes"])
 app.include_router(folders_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/folders", tags=["folders"])
 app.include_router(automations_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/automations", tags=["automations"])
+app.include_router(assistant_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/assistant", tags=["assistant"])
+app.include_router(mentions_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/mentions", tags=["mentions"])
 app.include_router(linked_prs_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues/{{number}}/prs", tags=["linked-prs"])
 app.include_router(linked_commits_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues/{{number}}/commits", tags=["linked-commits"])
 app.include_router(document_links_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}", tags=["document-links"])
@@ -173,6 +185,7 @@ app.include_router(skills_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{
 app.include_router(workspace_llm_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/llm", tags=["workspace-llm"])
 app.include_router(tech_stack_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/tech-stack", tags=["tech-stack"])
 app.include_router(tech_stack_repo_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/tech-stack", tags=["tech-stack"])
+app.include_router(code_index_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/code-index", tags=["code-index"])
 app.include_router(agent_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/agent", tags=["agent"])
 app.include_router(beads_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/tasks", tags=["tasks"])
 # Back-compat alias: the same router also answers on the legacy /beads path so old/cached
@@ -187,6 +200,7 @@ app.include_router(run_analysis_router, prefix=f"{settings.API_V1_STR}/runs", ta
 app.include_router(runs_router, prefix=f"{settings.API_V1_STR}/runs", tags=["runs"])
 app.include_router(telemetry_router, prefix=f"{settings.API_V1_STR}/telemetry", tags=["telemetry"])
 app.include_router(fleet_router, prefix=f"{settings.API_V1_STR}/fleet", tags=["fleet"])
+app.include_router(activity_router, prefix=f"{settings.API_V1_STR}/activity", tags=["activity"])
 # CI/CD quality gates (c6g.3): flat HMAC-authenticated ingest + repo-scoped admin.
 app.include_router(ci_router, prefix=f"{settings.API_V1_STR}/ci", tags=["ci"])
 app.include_router(ci_admin_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/ci", tags=["ci"])
@@ -194,6 +208,8 @@ app.include_router(ci_admin_router, prefix=f"{settings.API_V1_STR}/repos/{{owner
 # + portal are scoped under a workspace.
 app.include_router(connectors_router, prefix=f"{settings.API_V1_STR}/connectors", tags=["connectors"])
 app.include_router(support_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/support", tags=["support"])
+# User-scoped support (workspace-agnostic) — powers the global nav Support flyout.
+app.include_router(me_support_router, prefix=f"{settings.API_V1_STR}/me/support", tags=["support"])
 # Slack app install (OAuth) — owner-authed per workspace + the global OAuth callback.
 # NOTE: /{slug}/slack is already the outbound-notification settings endpoint, so the
 # bot-install surface lives under /{slug}/slack-app to avoid the route collision.

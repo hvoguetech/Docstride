@@ -34,7 +34,8 @@ Each emitted event is a plain ``dict`` with at least ``type`` (one of
 keys: ``text``, ``tool_name``, ``payload``, ``tokens``, ``timestamp``,
 ``is_error``, ``tool_use_id``, ``uuid``, ``parent`` (transcript ``parentUuid``
 of a sidechain/subagent line, to be resolved to ``parent_event_id`` later),
-``model``.
+``model``, ``turn_index`` (0-based assistant-turn ordinal; one model response =
+one turn, its results attributed to the same turn).
 
 The parser is deliberately defensive: any line that fails to parse, or any
 block of an unknown shape, is skipped rather than raising.
@@ -60,6 +61,26 @@ except Exception:  # pragma: no cover - fallback when run as a script
     )
 
 SOURCE = "transcript"
+
+# A user message whose text starts with this marker is an ESC interrupt, not a
+# fresh instruction: Claude Code writes "[Request interrupted by user]" /
+# "[Request interrupted by user for tool use]" when the human stops a turn.
+INTERRUPT_MARKER = "[Request interrupted by user"
+
+
+def classify_user_message(text: str, *, is_first: bool) -> str:
+    """Sub-classify a human ``message`` event into a ``MESSAGE_SUBTYPES`` value.
+
+    ``kickoff``   — the opening ask of the run (the first human prompt).
+    ``steer``     — a mid-run direction / course-correction.
+    ``interrupt`` — an ESC stop (``[Request interrupted by user…]``); never a kickoff.
+
+    ``is_first`` should be True only until a kickoff has been seen in the run, so
+    an interrupt that precedes the first real prompt doesn't consume the kickoff.
+    """
+    if text and text.lstrip().startswith(INTERRUPT_MARKER):
+        return "interrupt"
+    return "kickoff" if is_first else "steer"
 
 # Top-level line types that carry no timeline event.
 _SKIP_LINE_TYPES = {
@@ -288,6 +309,16 @@ def parse_transcript(path_or_text: str) -> list[dict]:
     """
     events: list[dict] = []
     tool_names: dict[str, str] = {}  # tool_use_id -> tool name (forward fill)
+    # Turn index: one assistant model response = one turn. Claude Code streams a single
+    # turn across SEVERAL JSONL lines (thinking / text / tool_use land on separate lines
+    # that share one ``message.id``), so a turn boundary is a CHANGE in message.id — NOT
+    # each assistant line (that over-counts ~3×). Every event of a turn carries its
+    # index; the tool_results / user events that follow are attributed to the turn that
+    # issued them (the current counter), so a turn spans "assistant acts → tool results
+    # come back". max(turn_index)+1 is the run's turn count (turns-per-run); repetition
+    # of a step across turns is the loop/churn signal. Starts at -1 so the first turn is 0.
+    turn = -1
+    last_msg_id: str | None = None
 
     for raw in _iter_lines(path_or_text):
         raw = raw.strip()
@@ -306,21 +337,48 @@ def parse_transcript(path_or_text: str) -> list[dict]:
 
         try:
             if ltype == "assistant":
+                msg = line.get("message")
+                msg_id = msg.get("id") if isinstance(msg, dict) else None
+                # New turn only when message.id changes (a split turn keeps its index).
+                # A missing id can't be de-duplicated, so treat it as its own turn.
+                if msg_id is None or msg_id != last_msg_id:
+                    turn += 1
+                    last_msg_id = msg_id
                 new = _parse_assistant(line)
                 # Register tool_use ids so later tool_results can resolve names.
                 for ev in new:
+                    ev["turn_index"] = turn
                     if ev["type"] == "tool_use" and ev.get("tool_use_id") and ev.get("tool_name"):
                         tool_names[ev["tool_use_id"]] = ev["tool_name"]
                 events.extend(new)
             elif ltype == "user":
-                events.extend(_parse_user(line, tool_names))
+                new = _parse_user(line, tool_names)
+                # Results / steers belong to the current (issuing) turn; a human
+                # kickoff before any assistant turn is turn 0.
+                cur = turn if turn >= 0 else 0
+                for ev in new:
+                    ev["turn_index"] = cur
+                events.extend(new)
             # else: unknown top-level type -> skip
         except Exception:
             # Never let one bad line kill the whole parse.
             continue
 
     # Sanity: drop anything that somehow escaped the vocabulary.
-    return [e for e in events if e.get("type") in EVENT_TYPES]
+    events = [e for e in events if e.get("type") in EVENT_TYPES]
+
+    # Sub-classify human message events in transcript order: the first non-interrupt
+    # user prompt is the kickoff, later ones are steers, interrupt markers are
+    # interrupts. Lets callers cleanly separate the directions given during a run.
+    seen_kickoff = False
+    for e in events:
+        if e.get("type") == "message" and e.get("role") == "user":
+            subtype = classify_user_message(e.get("text") or "", is_first=not seen_kickoff)
+            e["message_subtype"] = subtype
+            if subtype == "kickoff":
+                seen_kickoff = True
+
+    return events
 
 
 # --------------------------------------------------------------------------- #
@@ -372,6 +430,74 @@ def _self_test() -> None:
     assert events[4]["text"] == "file.txt"
     assert events[5]["type"] == "error" and events[5]["is_error"] is True
     assert all(e["source"] == "transcript" for e in events)
+    # message_subtype: only human message events carry it; the first is the kickoff.
+    assert events[0]["message_subtype"] == "kickoff"
+    assert "message_subtype" not in events[1]  # assistant thinking
+    assert "message_subtype" not in events[4]  # tool_result
+    # turn_index: kickoff + the single assistant turn + its results are all turn 0.
+    assert all(e.get("turn_index") == 0 for e in events), [e.get("turn_index") for e in events]
+
+    # turn_index increments once per assistant response; a turn spans "assistant acts
+    # -> tool result comes back", so the result shares the issuing turn's index.
+    turns_sample = "\n".join(
+        [
+            json.dumps({"type": "user", "uuid": "t0",
+                        "message": {"role": "user", "content": "go"}}),
+            json.dumps({"type": "assistant", "uuid": "tA",
+                        "message": {"role": "assistant", "content": [
+                            {"type": "tool_use", "id": "x1", "name": "Edit",
+                             "input": {"file_path": "a.py"}}]}}),
+            json.dumps({"type": "user", "uuid": "tR",
+                        "message": {"role": "user", "content": [
+                            {"type": "tool_result", "tool_use_id": "x1", "content": "ok"}]}}),
+            json.dumps({"type": "assistant", "uuid": "tB",
+                        "message": {"role": "assistant", "content": [
+                            {"type": "text", "text": "done"}]}}),
+        ]
+    )
+    tevents = parse_transcript(turns_sample)
+    tidx = [e["turn_index"] for e in tevents]
+    assert tidx == [0, 0, 0, 1], tidx  # kickoff, turn-0 tool_use, turn-0 result, turn-1 text
+    assert max(e["turn_index"] for e in tevents) + 1 == 2  # two assistant turns
+
+    # A single assistant turn streamed across lines (shared message.id) stays ONE turn;
+    # a new message.id starts the next turn.
+    split_sample = "\n".join(
+        [
+            json.dumps({"type": "assistant", "uuid": "s1",
+                        "message": {"role": "assistant", "id": "msg_A",
+                                    "content": [{"type": "thinking", "thinking": "hmm"}]}}),
+            json.dumps({"type": "assistant", "uuid": "s2",
+                        "message": {"role": "assistant", "id": "msg_A",
+                                    "content": [{"type": "tool_use", "id": "y1", "name": "Bash",
+                                                 "input": {"command": "ls"}}]}}),
+            json.dumps({"type": "assistant", "uuid": "s3",
+                        "message": {"role": "assistant", "id": "msg_B",
+                                    "content": [{"type": "text", "text": "next turn"}]}}),
+        ]
+    )
+    sidx = [e["turn_index"] for e in parse_transcript(split_sample)]
+    assert sidx == [0, 0, 1], sidx  # thinking + tool_use share msg_A (turn 0); text is msg_B (turn 1)
+
+    # Classification across a multi-prompt run: kickoff -> steer, interrupt marker.
+    convo = "\n".join(
+        [
+            json.dumps({"type": "user", "uuid": "c1",
+                        "message": {"role": "user", "content": "build the thing"}}),
+            json.dumps({"type": "user", "uuid": "c2",
+                        "message": {"role": "user", "content": "actually, use Postgres"}}),
+            json.dumps({"type": "user", "uuid": "c3",
+                        "message": {"role": "user",
+                                    "content": "[Request interrupted by user for tool use]"}}),
+            json.dumps({"type": "user", "uuid": "c4",
+                        "message": {"role": "user", "content": "add tests too"}}),
+        ]
+    )
+    subs = [e["message_subtype"] for e in parse_transcript(convo)]
+    assert subs == ["kickoff", "steer", "interrupt", "steer"], subs
+    assert classify_user_message("hi", is_first=True) == "kickoff"
+    assert classify_user_message("hi", is_first=False) == "steer"
+    assert classify_user_message("[Request interrupted by user]", is_first=True) == "interrupt"
     print("self-test: OK ({} events)".format(len(events)))
 
 

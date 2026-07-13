@@ -67,3 +67,17 @@ Thumbs.db
 .dolt/
 .beads-credential-key
 .beads/proxieddb/
+
+# Local infra recovery snapshot — contains live production secrets, never commit
+docs/RAILWAY_ENVIRONMENT.md
+
+# Nested standalone repo (its own git remote: atlas-agent-orcehstrator)
+orchestrator/
+
+# Local agent memory store (runtime artifact, not source — 600+ files)
+agent-memory/
+
+# Skills pulled from the workspace catalog by scripts/pull-skills.sh — regenerable & DB-sourced,
+# not source. The hand-authored instance skill (.claude/skills/ros-workflow) stays tracked.
+.claude/skills/ros-*/
+!.claude/skills/ros-workflow/

@@ -11,8 +11,10 @@ import json
 import logging
 import re
 import secrets as _secrets
+import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status, Query
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from ..core.config import settings
@@ -21,13 +23,17 @@ from ..core.crypto import encrypt_secret
 from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository
-from ..models.issue import Issue
+from ..models.issue import Issue, Label, IssuePriority, LabelColor
+from ..models.workspace import Workspace
 from ..models.support import SupportTicket, SupportCustomer, SupportConnector, SupportCustomerMember
 from ..core.access import ensure_repo_access
+from ..rbac.enforcer import get_user_workspace_slugs
 from ..schemas.support import (
     SupportTicketResponse,
+    SupportTicketCreate,
     SupportCustomerCreate,
     SupportCustomerResponse,
+    MeSupportCustomerResponse,
     ConnectorUpsert,
     ConnectorResponse,
     PromoteTicketRequest,
@@ -55,6 +61,8 @@ from ..services.support_intake import ingest_event
 from ..services import connector_config
 from ..services import onyx
 from ..services import support_access
+from ..services import activity_log
+from ..services.event_bus import event_bus
 from ..services.connectors import slack as slack_connector
 from ..services.connectors import gmail as gmail_connector
 
@@ -62,6 +70,47 @@ logger = logging.getLogger(__name__)
 
 connectors_router = APIRouter()
 support_router = APIRouter()
+# User-scoped (workspace-agnostic) support routes, mounted at /me/support. Powers the
+# global nav flyout: every customer the signed-in user can reach, across all workspaces.
+me_support_router = APIRouter()
+
+
+@me_support_router.get("/customers", response_model=list[MeSupportCustomerResponse])
+async def my_support_customers(db: Session = Depends(get_db),
+                               current_user: User = Depends(get_current_user)):
+    """All support customers the current user can reach, flattened across every
+    workspace they have support access to. STAFF of a workspace get all its
+    customers; CLIENTS get only the account(s) they belong to. Each row carries
+    its workspace slug so the caller can link straight to that customer's tickets.
+
+    Used by the top-nav Support flyout, which has no workspace in scope — so this
+    mirrors the accessible-workspaces logic from the workspaces list endpoint."""
+    # Accessible workspaces: owned, member-of (RBAC), or client-of. Mirrors
+    # list_workspaces so the flyout matches the workspace switcher.
+    conditions = [Workspace.owner_id == current_user.id]
+    member_slugs = get_user_workspace_slugs(current_user.username)
+    if member_slugs:
+        conditions.append(Workspace.slug.in_(member_slugs))
+    client_ws_ids = support_access.workspace_ids_user_is_client_of(db, current_user)
+    if client_ws_ids:
+        conditions.append(Workspace.id.in_(client_ws_ids))
+    workspaces = db.query(Workspace).filter(or_(*conditions)).all()
+
+    out: list[MeSupportCustomerResponse] = []
+    for ws in workspaces:
+        q = db.query(SupportCustomer).filter(SupportCustomer.workspace_id == ws.id)
+        if not support_access.is_workspace_staff(db, current_user, ws):
+            # Client-only in this workspace: restrict to their own account(s).
+            ids = support_access.client_customer_ids(db, current_user, ws)
+            if not ids:
+                continue
+            q = q.filter(SupportCustomer.id.in_(ids))
+        for c in q.order_by(SupportCustomer.name.asc()).all():
+            out.append(MeSupportCustomerResponse(
+                id=c.id, name=c.name,
+                workspace_slug=ws.slug, workspace_name=ws.name,
+            ))
+    return out
 
 
 def _derive_username(email: str, db: Session) -> str:
@@ -555,12 +604,34 @@ async def set_ticket_custom_fields(slug: str, ticket_id: str, data: TicketCustom
     return SupportTicketResponse.from_orm(ticket)
 
 
+# Triage priority (P0–P3) → issue priority. Carried onto the promoted issue so it
+# lands pre-triaged instead of in the backlog with no signal.
+_TRIAGE_TO_ISSUE_PRIORITY = {"P0": "critical", "P1": "high", "P2": "normal", "P3": "low"}
+
+
+def _get_or_create_label(db: Session, repository_id, name: str, color: str) -> Label:
+    """Idempotent repo-scoped label by name (Label.name is VARCHAR(50))."""
+    name = (name or "").strip()[:50] or "support"
+    lbl = (db.query(Label)
+           .filter(Label.repository_id == repository_id, Label.name == name).first())
+    if not lbl:
+        lbl = Label(repository_id=repository_id, name=name, color=color)
+        db.add(lbl)
+        db.flush()
+    return lbl
+
+
 @support_router.post("/tickets/{ticket_id}/promote", response_model=PromoteTicketResponse)
 async def promote_ticket(slug: str, ticket_id: str, data: PromoteTicketRequest,
                          db: Session = Depends(get_db),
                          current_user: User = Depends(get_current_user)):
     """Promote a support ticket into a tracked gpm Issue(type='ticket'). Staff-only;
-    the promoter becomes the issue author. Idempotent."""
+    the promoter becomes the issue author. Idempotent.
+
+    The ORIGINAL REPORTER is immutable: the customer/reporter attribution is captured
+    once in the issue body footer at first promotion and never rewritten. Re-promoting
+    is a pure no-op that returns the existing issue — it never touches author, body,
+    priority, or labels."""
     ws = support_access.get_workspace_or_404(db, slug)
     support_access.require_staff(db, current_user, ws)
     ticket = _ticket_in_ws_or_404(db, ws, ticket_id)
@@ -584,21 +655,75 @@ async def promote_ticket(slug: str, ticket_id: str, data: PromoteTicketRequest,
                   .order_by(Issue.number.desc()).first())
     next_number = (max_number[0] if max_number else 0) + 1
 
+    analysis = (db.query(TicketAnalysis)
+                .filter(TicketAnalysis.ticket_id == ticket.id).first())
+
     title = (ticket.subject or ticket.body_normalized or "Support ticket")[:255]
-    body = (
-        f"{ticket.body_normalized}\n\n---\n"
+    # Footer preserves the ORIGINAL REPORTER attribution (immutable) + triage context
+    # for whoever picks the issue up.
+    footer = [
         f"_Promoted from {ticket.channel} support ticket "
         f"(reporter: {ticket.reporter_display or ticket.reporter_external_id or 'unknown'})._"
-    )
+    ]
+    if analysis:
+        bits = [b for b in (
+            f"priority {analysis.priority}" if analysis.priority else None,
+            f"category {analysis.category}" if analysis.category else None,
+            f"route {analysis.routing_destination}" if analysis.routing_destination else None,
+        ) if b]
+        if bits:
+            footer.append(f"_Triage: {', '.join(bits)}._")
+    body = f"{ticket.body_normalized}\n\n---\n" + "\n".join(footer)
+
     issue = Issue(
         repository_id=repository.id, number=next_number, title=title, body=body,
         type="ticket", author_id=current_user.id, created_via="human",
     )
+    # Carry triage priority onto the issue so it isn't dumped into the backlog unranked.
+    if analysis and analysis.priority in _TRIAGE_TO_ISSUE_PRIORITY:
+        issue.priority = IssuePriority(_TRIAGE_TO_ISSUE_PRIORITY[analysis.priority])
     db.add(issue)
     db.flush()
+
+    # Tag the issue so it's findable as support-originated + by customer account.
+    labels = [_get_or_create_label(db, repository.id, "support", LabelColor.BLUE.value)]
+    if ticket.customer and ticket.customer.name:
+        labels.append(_get_or_create_label(db, repository.id, ticket.customer.name,
+                                            LabelColor.VIOLET.value))
+    issue.labels = labels
+
+    # Audit-trail parity with the normal create path (durable issue_events history).
+    activity_log.record_event(
+        db, "created", issue=issue, repository_id=repository.id,
+        actor=current_user.username, actor_id=current_user.id,
+    )
+
     ticket.promoted_issue_id = issue.id
     db.commit()
     db.refresh(issue)
+
+    # Fire the same automation events as issues.create_issue so promoted issues flow
+    # through routing/auto-label/notification rules instead of landing silently. This
+    # runs only on FIRST promotion — the idempotent branch above returns before here.
+    await event_bus.emit("issue_created", {
+        "issue": {
+            "id": str(issue.id),
+            "title": issue.title,
+            "number": issue.number,
+            "state": str(issue.state.value) if issue.state else "open",
+            "priority": str(issue.priority.value) if issue.priority else "normal",
+        },
+        "actor": {"id": str(current_user.id), "username": current_user.username},
+        "repository": {"id": str(repository.id), "name": repository.name},
+    })
+    if issue.labels:
+        await event_bus.emit("issue_labeled", {
+            "issue": {"id": str(issue.id), "title": issue.title, "number": issue.number},
+            "labels": [{"id": str(l.id), "name": l.name} for l in issue.labels],
+            "actor": {"id": str(current_user.id), "username": current_user.username},
+            "repository": {"id": str(repository.id), "name": repository.name},
+        })
+
     return PromoteTicketResponse(ticket_id=ticket.id, issue_id=issue.id,
                                  issue_number=issue.number, repo=data.repo)
 
@@ -695,6 +820,66 @@ async def ingest_ticket_to_kb(slug: str, ticket_id: str, db: Session = Depends(g
     return KbIngestResponse(enabled=True, ingested=True, doc_id=f"ticket-{ticket.id}")
 
 
+@support_router.post("/tickets", response_model=SupportTicketResponse,
+                     status_code=status.HTTP_201_CREATED)
+async def create_ticket(slug: str, data: SupportTicketCreate, db: Session = Depends(get_db),
+                        current_user: User = Depends(get_current_user)):
+    """Manually log a support ticket (channel='manual') — the non-connector intake path.
+
+    Staff may log a ticket for any customer in the workspace (e.g. a phone/walk-in report);
+    a client may submit for an account they belong to (the customer is inferred when they
+    belong to exactly one). The (channel, source_message_id) idempotency guard is satisfied
+    with a fresh ``manual:<uuid>`` id, so manual creates never collide."""
+    ws = support_access.get_workspace_or_404(db, slug)
+    support_access.require_access(db, current_user, ws)
+    is_staff = support_access.is_workspace_staff(db, current_user, ws)
+
+    # Resolve which customer the ticket is attributed to. A single-account client needn't
+    # specify it; staff (and multi-account clients) must.
+    customer_id = data.customer_id
+    if customer_id is None and not is_staff:
+        client_ids = support_access.client_customer_ids(db, current_user, ws)
+        if len(client_ids) == 1:
+            customer_id = client_ids[0]
+    if customer_id is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="customer_id is required.")
+    # Customer must live in this workspace, and the caller must be allowed to file for it
+    # (staff, or a client of exactly this account — else 403/404).
+    _customer_in_ws_or_404(db, ws, customer_id)
+    support_access.require_customer_access(db, current_user, ws, customer_id)
+
+    # Validate any custom-field values against the customer's catalog (same path as the
+    # staff custom-fields editor).
+    cleaned = None
+    if data.custom_fields:
+        try:
+            cleaned = validate_custom_fields(db, customer_id, data.custom_fields)
+        except CustomFieldError as e:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
+
+    ticket = SupportTicket(
+        customer_id=customer_id,
+        channel="manual",
+        source_message_id=f"manual:{uuid.uuid4()}",
+        # A client is the reporter; a staff-logged ticket records the acting staff as author
+        # in raw_meta but leaves reporter_display for whoever they're logging on behalf of.
+        reporter_external_id=(None if is_staff else current_user.email),
+        reporter_display=(data.reporter_display or current_user.username),
+        subject=data.subject,
+        body_normalized=data.body,
+        raw_meta={"source": "manual", "created_by": current_user.username,
+                  "created_by_staff": is_staff},
+        custom_fields=cleaned,
+        status="open",
+        classification="issue",
+    )
+    db.add(ticket)
+    db.commit()
+    db.refresh(ticket)
+    return SupportTicketResponse.from_orm(ticket)
+
+
 @support_router.get("/tickets", response_model=list[SupportTicketResponse])
 async def list_support_tickets(
     slug: str,
@@ -743,6 +928,19 @@ async def list_support_tickets(
                   .filter(TicketAnalysis.ticket_id.in_([r.id for r in rows])).all()):
             analyses[a.ticket_id] = a
 
+    # Batch-resolve promoted issues → (owner, repo, number) so the "Promoted" badge
+    # can deep-link even after a reload, without an N+1 per row.
+    promoted = {}
+    promoted_ids = [r.promoted_issue_id for r in rows if r.promoted_issue_id]
+    if promoted_ids:
+        for iid, num, rname, uname in (
+            db.query(Issue.id, Issue.number, Repository.name, User.username)
+            .join(Repository, Repository.id == Issue.repository_id)
+            .join(User, User.id == Repository.owner_id)
+            .filter(Issue.id.in_(promoted_ids)).all()
+        ):
+            promoted[iid] = (uname, rname, num)
+
     out = []
     for r in rows:
         resp = SupportTicketResponse.from_orm(r)
@@ -753,5 +951,8 @@ async def list_support_tickets(
                 routing_destination=a.routing_destination,
                 has_known_issue=a.known_issue_ticket_id is not None,
             )
+        p = promoted.get(r.promoted_issue_id) if r.promoted_issue_id else None
+        if p:
+            resp.promoted_issue_owner, resp.promoted_issue_repo, resp.promoted_issue_number = p
         out.append(resp)
     return out

@@ -42,6 +42,17 @@ class SupportCustomerResponse(BaseModel):
         from_attributes = True
 
 
+class MeSupportCustomerResponse(BaseModel):
+    """A support customer the current user can reach, flattened across every
+    workspace they have support access to. Carries the workspace slug so the
+    caller can build the per-customer tickets link:
+    /workspaces/{workspace_slug}/support/{id}/tickets."""
+    id: uuid.UUID
+    name: str
+    workspace_slug: str
+    workspace_name: str
+
+
 class ConnectorUpsert(BaseModel):
     """Create/update a connector. Secrets are write-only (never returned)."""
     channel: str = Field(..., pattern="^(slack|gmail|teams)$")
@@ -93,6 +104,11 @@ class SupportTicketResponse(BaseModel):
     classification: Optional[str] = None
     custom_fields: Optional[Dict[str, Any]] = None
     promoted_issue_id: Optional[uuid.UUID] = None
+    # Deep-link fields for the promoted issue (populated on list endpoints) so the UI
+    # can link the "Promoted" badge to /{owner}/{repo}/issues/{number} after a reload.
+    promoted_issue_number: Optional[int] = None
+    promoted_issue_owner: Optional[str] = None
+    promoted_issue_repo: Optional[str] = None
     parent_ticket_id: Optional[uuid.UUID] = None
     triage: Optional[TicketTriageSummary] = None   # populated on list endpoints
     created_at: datetime
@@ -100,6 +116,17 @@ class SupportTicketResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class SupportTicketCreate(BaseModel):
+    """Manually log a support ticket (staff console or client portal), channel='manual'.
+    ``customer_id`` is required for staff; for a client who belongs to exactly one account
+    it's inferred. ``custom_fields`` (optional) are validated against the customer catalog."""
+    customer_id: Optional[uuid.UUID] = None
+    subject: Optional[str] = Field(None, max_length=500)
+    body: str = Field(..., min_length=1)
+    reporter_display: Optional[str] = Field(None, max_length=255)
+    custom_fields: Optional[Dict[str, Any]] = None
 
 
 class CustomFieldDefUpsert(BaseModel):

@@ -1,0 +1,684 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RamanOS — User Guide</title>
+<style>
+  /* Matches the main product theme (shadcn light: white surface, slate text, navy primary). */
+  :root {
+    --bg: #ffffff;
+    --fg: #020817;
+    --muted: #f1f5f9;
+    --muted-fg: #64748b;
+    --line: #e2e8f0;
+    --primary: #0f172a;
+    --accent: #2563eb;
+    --code-bg: #f1f5f9;
+    --code-fg: #0f172a;
+    --yes: #16a34a;
+    --no: #dc2626;
+    --radius: 8px;
+    --sidebar-w: 264px;
+    --content-maxw: 860px;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font: 15px/1.65 "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  /* Layout — left sidebar + content (docs pattern) */
+  .layout { display: flex; align-items: flex-start; }
+  .sidebar {
+    position: sticky; top: 0; height: 100vh; width: var(--sidebar-w); flex: 0 0 var(--sidebar-w);
+    overflow-y: auto; border-right: 1px solid var(--line); background: #fff; padding: 22px 16px 40px;
+  }
+  .sidebar .back {
+    display: inline-flex; align-items: center; gap: 6px; font-size: 13px;
+    color: var(--muted-fg); margin-bottom: 20px;
+  }
+  .sidebar .back:hover { color: var(--fg); text-decoration: none; }
+  .sidebar .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; }
+  .sidebar .brand .logo {
+    width: 22px; height: 22px; border-radius: 6px; background: var(--primary); color: #fff;
+    display: grid; place-items: center; font-size: 12px; font-weight: 700;
+  }
+  .sidebar .kicker { margin: 4px 0 16px 30px; }
+  .nav { display: flex; flex-direction: column; gap: 2px; }
+  .nav a { display: block; padding: 6px 10px; border-radius: 6px; color: var(--muted-fg); font-size: 14px; }
+  .nav a:hover { background: var(--muted); color: var(--fg); text-decoration: none; }
+
+  .content { flex: 1 1 auto; min-width: 0; max-width: var(--content-maxw); padding: 40px 48px 96px; }
+
+  header.hero {
+    border: 1px solid var(--line); background: var(--muted);
+    border-radius: var(--radius); padding: 28px 30px; margin-bottom: 26px;
+  }
+  header.hero .badge {
+    display: inline-block; font-size: 11px; letter-spacing: .12em; text-transform: uppercase;
+    color: var(--accent); border: 1px solid var(--line); background: #fff; border-radius: 999px;
+    padding: 4px 12px; margin-bottom: 14px;
+  }
+  h1 { font-size: 28px; margin: 0 0 8px; line-height: 1.2; letter-spacing: -.01em; }
+  header.hero p { color: var(--muted-fg); margin: 0; font-size: 15.5px; max-width: 70ch; }
+  h2 {
+    font-size: 20px; margin: 42px 0 14px; padding-bottom: 8px;
+    border-bottom: 1px solid var(--line); scroll-margin-top: 16px; letter-spacing: -.01em;
+  }
+  h3 { font-size: 16px; margin: 24px 0 10px; color: var(--fg); }
+  p { margin: 12px 0; }
+  code {
+    font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px; background: var(--code-bg); border: 1px solid var(--line);
+    border-radius: 6px; padding: 1px 6px; color: var(--code-fg);
+  }
+  pre {
+    background: var(--code-bg); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 16px 18px; overflow-x: auto; margin: 14px 0;
+  }
+  pre code { background: none; border: none; padding: 0; font-size: 13px; line-height: 1.6; color: var(--code-fg); }
+  table { border-collapse: collapse; width: 100%; margin: 16px 0; font-size: 14px; }
+  th, td { text-align: left; padding: 9px 12px; border: 1px solid var(--line); vertical-align: top; }
+  th { background: var(--muted); color: var(--fg); font-weight: 600; }
+  .yes { color: var(--yes); font-weight: 700; }
+  .no { color: var(--no); font-weight: 700; }
+  .card {
+    background: var(--muted); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 18px 20px; margin: 16px 0;
+  }
+  .callout {
+    border-left: 3px solid var(--accent); background: #eff6ff;
+    border-radius: 0 8px 8px 0; padding: 12px 16px; margin: 16px 0; color: #1e293b;
+  }
+  .callout.warn { border-left-color: #d97706; background: #fffbeb; }
+  .callout.rule { border-left-color: var(--yes); background: #f0fdf4; }
+  .callout strong { color: var(--fg); }
+  .btn {
+    display: inline-flex; align-items: center; gap: 8px; margin: 8px 0;
+    background: var(--primary); color: #fff; border: 1px solid var(--primary);
+    border-radius: 8px; padding: 10px 18px; font-size: 14px; font-weight: 600;
+  }
+  .btn:hover { background: #1e293b; color: #fff; text-decoration: none; }
+  ol, ul { padding-left: 22px; }
+  li { margin: 6px 0; }
+  .steps { counter-reset: step; list-style: none; padding-left: 0; }
+  .steps > li { position: relative; padding: 4px 0 4px 44px; margin: 10px 0; }
+  .steps > li::before {
+    counter-increment: step; content: counter(step);
+    position: absolute; left: 0; top: 2px;
+    width: 28px; height: 28px; border-radius: 50%;
+    background: #fff; border: 1px solid var(--line); color: var(--accent);
+    display: grid; place-items: center; font-size: 14px; font-weight: 700;
+  }
+  .pipeline {
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 16px 0;
+    font-family: ui-monospace, monospace; font-size: 13px;
+  }
+  .pipeline span {
+    background: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px;
+    color: var(--fg);
+  }
+  .pipeline .arrow { border: none; background: none; color: var(--muted-fg); padding: 0 2px; }
+  .kicker { color: var(--muted-fg); font-size: 11px; text-transform: uppercase; letter-spacing: .1em; }
+  footer { margin-top: 56px; padding-top: 20px; border-top: 1px solid var(--line); color: var(--muted-fg); font-size: 13px; }
+
+  @media (max-width: 860px) {
+    .layout { flex-direction: column; }
+    .sidebar {
+      position: static; height: auto; width: auto; flex: none;
+      border-right: none; border-bottom: 1px solid var(--line);
+    }
+    .sidebar .kicker { display: none; }
+    .nav { flex-direction: row; flex-wrap: wrap; gap: 4px 8px; }
+    .content { padding: 28px 22px 72px; max-width: none; }
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+
+  <aside class="sidebar">
+    <a class="back" href="/">← Back to RamanOS</a>
+    <div class="brand"><span class="logo">R</span> RamanOS</div>
+    <div class="kicker">User Guide</div>
+    <nav class="nav">
+      <a href="#concepts">Core concepts</a>
+      <a href="#ui">Using the UI</a>
+      <a href="#config">Configuration</a>
+      <a href="#mcp">MCP server</a>
+      <a href="#skills">Skills</a>
+      <a href="#run">How agents run</a>
+      <a href="#telemetry">Telemetry</a>
+      <a href="#planning">Planning</a>
+      <a href="#gates">Accountability</a>
+      <a href="#trouble">Troubleshooting</a>
+    </nav>
+  </aside>
+
+  <main class="content">
+
+  <header class="hero">
+    <span class="badge">RamanOS · User Guide</span>
+    <h1>RamanOS — User Guide</h1>
+    <p>RamanOS is the system of record for AI software engineering — a lineage-backed execution
+    platform where every agent action, decision, artifact, and review is traceable and governed.
+    Humans and agents work side by side across the entire lifecycle, with shared context, clear
+    ownership, and review built into every step.</p>
+  </header>
+
+  <div class="callout">
+    <strong>Terminology.</strong> The agent-facing integration (MCP server + its tools) is branded
+    <code>ros</code> — its tools appear as <code>mcp__ros__*</code> and it's referenced as the
+    <code>ros</code> server in <code>.mcp.json</code>. (Some internal env/credential names still use
+    the <code>GPM_</code>/<code>gpc_</code> prefixes — noted where relevant.)
+  </div>
+
+  <!-- ============ 1. CORE CONCEPTS ============ -->
+  <section>
+    <h2 id="concepts">1 · Core concepts</h2>
+    <ul>
+      <li><strong>Workspace</strong> — the top-level tenant. Owns projects, members, storage,
+        integrations, document categories, skills, and settings. Cross-project.</li>
+      <li><strong>Project</strong> — the primary container of work inside a workspace: holds issues,
+        specs, releases, CI, agent runs. A <strong>project is a git repository</strong> — "project"
+        and "repository" are the same thing (the UI says <strong>Projects</strong>; the underlying
+        entity is a <code>Repository</code>). <em>(Not to be confused with the Kanban
+        <strong>board</strong>, an optional view within a project.)</em></li>
+      <li><strong>Issue</strong> — a unit of work. Has a <code>type</code>
+        (<code>task</code>/<code>bug</code>/<code>feature</code>/<code>epic</code>/<code>chore</code>/<code>ticket</code>),
+        <code>state</code>, <code>priority</code>, and dependencies (<code>blocks</code>). An
+        <code>epic</code> groups child tasks via <code>parent</code> edges.</li>
+      <li><strong>Spec (document)</strong> — the source of truth for <em>what</em> to build. A spec is
+        decomposed into:
+        <ul>
+          <li><strong>Spec sections</strong> — <code>not_started → in_progress → implemented → reviewed</code>.</li>
+          <li><strong>Acceptance criteria (ACs)</strong> — <code>not_met → met</code> (with evidence) —
+            the contract that gates closing.</li>
+        </ul>
+      </li>
+      <li><strong>Document categories</strong> — editorial classification of docs (Architecture,
+        Product Spec, Design Doc, …), distinct from the internal retrieval taxonomy
+        (<code>context_type</code>).</li>
+      <li><strong>Skills</strong> — reusable, human-authored capability guides (SKILL.md-style) that
+        agents follow.</li>
+      <li><strong>Release</strong> — a versioned grouping of issues; artifacts can be attached.</li>
+    </ul>
+    <div class="callout rule">
+      <strong>The golden rule — accountability sits with humans.</strong> Agents <em>execute</em>
+      work; humans <em>release</em> it. Agents may draft specs, claim work, implement, mark ACs met
+      <strong>with evidence</strong>, link PRs, and report blockers. Only a <strong>human</strong>
+      may approve a spec (<code>agent_ready</code>), waive an AC, force-unlock, or supersede/deprecate
+      a document. The server enforces this.
+    </div>
+  </section>
+
+  <!-- ============ 2. USING THE UI ============ -->
+  <section>
+    <h2 id="ui">2 · Using the UI</h2>
+
+    <h3>Top navigation</h3>
+    <p><strong>Dashboard · Projects · Reviews · Fleet · Workspace · Docs</strong></p>
+    <ul>
+      <li><strong>Projects</strong> — your repositories. Selecting a project lands you on its
+        <strong>Specs</strong> tab.</li>
+      <li><strong>Fleet</strong> — live view of running agents.</li>
+      <li><strong>Reviews</strong> — specs/PRs awaiting your review.</li>
+      <li><strong>Workspace</strong> — workspace-level configuration (see §3).</li>
+    </ul>
+
+    <h3>Project tabs (in order)</h3>
+    <p><strong>Specs → Spec Board → Issues → Board → Releases → Agent → Runs → CI → Rework → Settings</strong></p>
+    <ul>
+      <li><strong>Specs</strong> — the document tree: create/upload specs &amp; docs, assign
+        categories, mark templates, filter by category/type. The default landing tab
+        (spec-first workflow).</li>
+      <li><strong>Spec Board</strong> — governed board over specs: readiness, AC coverage
+        (met/total), quality score.</li>
+      <li><strong>Issues / Board</strong> — issue list and kanban (issues carry a colored
+        <strong>type</strong> badge; epics read as purple).</li>
+      <li><strong>Releases</strong> — plan releases, attach issues and build artifacts.</li>
+      <li><strong>Agent / Runs</strong> — trigger and observe agent runs and their traces.</li>
+      <li><strong>CI / Rework</strong> — CI results and the rework (attempt/hotspot) feedback loop.</li>
+    </ul>
+
+    <h3>Workspace tabs</h3>
+    <p><strong>Overview · Team · Doc Categories · Tech Stack · Skills · Support · Settings</strong></p>
+
+    <h3>The spec-driven workflow (end to end)</h3>
+    <ol class="steps">
+      <li><strong>Author a spec</strong> (Specs tab → New Document; pick a category, optionally a template).</li>
+      <li>ROS extracts <strong>acceptance criteria</strong> + a test plan as <em>drafts</em> for your review.</li>
+      <li><strong>A human approves</strong> the spec → <code>agent_ready</code> (the gate that makes it claimable).</li>
+      <li>An <strong>agent</strong> picks up a ready issue, implements it, links its PR/commits, and marks each AC <strong>met with evidence</strong>.</li>
+      <li><strong>Close gate</strong>: work cannot close until every AC is met-with-evidence (or a human waived it).</li>
+      <li>Signals (attempts, churn, hotspots) feed the <strong>rework</strong> loop to improve decomposition.</li>
+    </ol>
+  </section>
+
+  <!-- ============ 3. CONFIGURATION ============ -->
+  <section>
+    <h2 id="config">3 · Configuration</h2>
+    <p>Most configuration is <strong>workspace-scoped</strong> and lives under
+      <strong>Workspace → Settings</strong> (owner-only).</p>
+    <table>
+      <thead><tr><th>Area</th><th>Where</th><th>What it's for</th></tr></thead>
+      <tbody>
+        <tr><td><strong>Object storage (S3)</strong></td><td>Settings → Storage</td><td>An S3-compatible bucket (Tigris / MinIO / R2 / AWS). Required for <strong>artifacts</strong> and the <strong>skills bundle</strong> agents hydrate. Endpoint, bucket, access key, secret, region, TLS.</td></tr>
+        <tr><td><strong>LLM (BYO key)</strong></td><td>Settings → LLM</td><td>Per-workspace Anthropic API key (falls back to the platform key). Powers spec extraction, quality scoring, structure checks, the spec agent.</td></tr>
+        <tr><td><strong>GitHub</strong></td><td>Settings → GitHub</td><td>Connect repos (GitHub App or OAuth) so PRs/commits link back to issues.</td></tr>
+        <tr><td><strong>Slack</strong></td><td>Settings → Slack</td><td>Notifications (webhook or "Add to Slack").</td></tr>
+        <tr><td><strong>Onyx / KB</strong></td><td>Settings → Storage/KB</td><td>Per-workspace knowledge-base indexing for retrieval.</td></tr>
+        <tr><td><strong>Document categories</strong></td><td>Workspace → Doc Categories</td><td>Manage the doc classification set (built-ins + your own).</td></tr>
+        <tr><td><strong>Skills</strong></td><td>Workspace → Skills</td><td>Author/edit skills, <strong>Install must-have skills</strong>, <strong>Publish to bucket</strong>.</td></tr>
+        <tr><td><strong>Agent access key</strong></td><td>Settings → Agent Access</td><td>Generate the <code>gpc_…</code> API key an agent/MCP client uses to act as you.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Agent access keys</h3>
+    <p>An agent authenticates as <strong>itself/you</strong> using an API key of the form
+      <code>gpc_…</code> (generated under Settings → Agent Access). Treat it like a password. This
+      same key is what the MCP client sends (see §4). You can regenerate it; the old key stops
+      working when you do.</p>
+  </section>
+
+  <!-- ============ 4. MCP SERVER ============ -->
+  <section>
+    <h2 id="mcp">4 · The <code>ros</code> MCP server (connecting agents / Claude Code)</h2>
+    <p>The MCP server exposes the entire agent development loop as typed tools, so any MCP-capable
+      agent drives ROS without hand-rolling HTTP (auth, gates, and enforcement stay server-side).</p>
+
+    <h3>Connect (<code>.mcp.json</code>)</h3>
+    <p>Add the <code>ros</code> server to your project's <code>.mcp.json</code>:</p>
+<pre><code>{
+  "mcpServers": {
+    "ros": {
+      "type": "http",
+      "url": "https://mcp-production-7a10.up.railway.app/mcp",
+      "headers": {
+        "X-API-Key": "${GPM_API_KEY}",
+        "X-GPM-Owner": "&lt;your-workspace-owner&gt;",
+        "X-GPM-Repo": "&lt;your-project&gt;"
+      }
+    }
+  }
+}</code></pre>
+    <ul>
+      <li><strong><code>X-API-Key</code></strong> — your <code>gpc_…</code> agent key. It's read from
+        the <strong><code>GPM_API_KEY</code></strong> environment variable (export it in your shell
+        before launching your agent). <em>(The env var and headers keep the <code>GPM_</code>/<code>X-GPM-</code>
+        names internally; the server itself is the <code>ros</code> server.)</em></li>
+      <li><strong><code>X-GPM-Owner</code> / <code>X-GPM-Repo</code></strong> — which project this
+        client acts on. One hosted server can serve many projects; each client scopes itself via its
+        own <code>.mcp.json</code>. You can also pass <code>owner</code>/<code>repo</code> as explicit
+        tool arguments to override per call.</li>
+      <li>After editing <code>.mcp.json</code>, <strong>reconnect</strong> the server (<code>/mcp</code>
+        → reconnect, or restart). Tools then appear as <code>mcp__ros__*</code>.</li>
+    </ul>
+
+    <h3>Tool reference</h3>
+    <p><strong>Discover &amp; read (safe):</strong></p>
+    <ul>
+      <li><code>list_ready_work</code> — issues with no unmet blockers and an <code>agent_ready</code> spec.</li>
+      <li><code>get_issue_context(issue_number)</code> — the issue + its spec, sections, ACs, dependencies.</li>
+      <li><code>get_issue(issue_number)</code> — a lightweight single-issue read (state, priority, lock, labels).</li>
+      <li><code>assemble_context(query, budget_tokens)</code> — budgeted, ranked context for a query.</li>
+      <li><code>list_documents</code> / <code>get_document(doc_id)</code> / <code>list_document_categories</code>.</li>
+      <li><code>list_skills</code> / <code>get_skill(slug)</code> — discover and fetch skills (see §5).</li>
+      <li><code>list_releases</code>.</li>
+    </ul>
+    <p><strong>Execute (agent-allowed):</strong></p>
+    <ul>
+      <li><code>claim_issue(issue_number, agent_name, session_id)</code> — atomically lock work to you.</li>
+      <li><code>update_section_status(section_id, …)</code> — advance a spec section (+ link a PR).</li>
+      <li><code>update_acceptance_criterion(bead_id, ac_id, status="met", evidence=…)</code> — evidence required &amp; re-verified.</li>
+      <li><code>link_pull_request(...)</code> / <code>link_commit(...)</code> — traceability.</li>
+      <li><code>close_work(bead_id, reason)</code> — gated: refuses unless all ACs are met-with-evidence.</li>
+      <li><code>update_issue(issue_number, state=…, …)</code> — edit mutable fields (state, priority, title, body).</li>
+      <li><code>report_blocker(issue_number, reason)</code> — escalate to a human when stuck.</li>
+      <li><code>create_task(...)</code> / <code>create_document(...)</code> / <code>create_release(...)</code> / <code>attach_issue_to_release(...)</code> / <code>attach_artifact(...)</code>.</li>
+    </ul>
+
+    <h3>The agent loop</h3>
+    <div class="pipeline">
+      <span>list_ready_work</span><span class="arrow">→</span>
+      <span>get_issue_context</span><span class="arrow">→</span>
+      <span>claim_issue</span><span class="arrow">→</span>
+      <span>implement</span><span class="arrow">→</span>
+      <span>link_pull_request</span><span class="arrow">→</span>
+      <span>update_acceptance_criterion</span><span class="arrow">→</span>
+      <span>close_work</span><span class="arrow">→</span>
+      <span>verify</span>
+    </div>
+    <div class="callout warn">
+      <strong>Always verify the close landed.</strong> Never trust the close's return value alone.
+      After <code>close_work</code>, call <code>get_issue(issue_number)</code> and confirm
+      <code>state == "closed"</code> <em>and</em> the claim lock is released (<code>is_locked == false</code>).
+      If it's still open or locked, the work is <strong>not done</strong> — surface it and retry, don't
+      move on. (Or <code>report_blocker</code> if you're stuck.)
+    </div>
+  </section>
+
+  <!-- ============ 5. SKILLS ============ -->
+  <section>
+    <h2 id="skills">5 · Skills (how agents learn your conventions)</h2>
+    <p>Skills are SKILL.md-style guides (a name, a <em>when-to-use</em> description, a body). Agents
+      discover them via <code>list_skills</code> and pull the relevant one with <code>get_skill</code>.
+      They come in <strong>two tiers</strong>.</p>
+
+    <h3>Tier 1 — the built-in generic method (<code>ros-*</code>)</h3>
+    <p>Install the product's built-in set via <strong>Install must-have skills</strong> on the Skills
+      tab. These nine are identical in every workspace and cover the whole agent method:</p>
+    <table>
+      <thead><tr><th>Slug</th><th>What it covers</th></tr></thead>
+      <tbody>
+        <tr><td><code>ros-agent-loop</code></td><td>The end-to-end loop: find → context → claim → implement → meet ACs with evidence → link → hand off</td></tr>
+        <tr><td><code>ros-accountability</code></td><td>What an agent MAY do vs what only a human MAY do (execute vs release)</td></tr>
+        <tr><td><code>ros-specs-and-acceptance-criteria</code></td><td>Implementing against specs; meeting ACs with real evidence</td></tr>
+        <tr><td><code>ros-assembling-context</code></td><td>Getting the right context cheaply (<code>assemble_context</code>, documents)</td></tr>
+        <tr><td><code>ros-linking-prs-and-commits</code></td><td>Linking PRs and commits back to the issue</td></tr>
+        <tr><td><code>ros-finding-code</code></td><td>Searching the repo effectively (<code>search_code</code>)</td></tr>
+        <tr><td><code>ros-run-lifecycle</code></td><td>Recording your run — telemetry &amp; liveness (<code>open_run</code> / <code>heartbeat_run</code> / <code>close_run</code>)</td></tr>
+        <tr><td><code>ros-creating-and-managing-work</code></td><td>Creating and editing issues, tasks, priorities</td></tr>
+        <tr><td><code>ros-releases</code></td><td>Working with releases (scope, lock/open, ownership)</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Tier 2 — a per-repo instance skill (yours to author)</h3>
+    <p>The <code>ros-*</code> skills describe the <em>method</em> but don't know <em>your</em> tracker.
+      Each repo commits one thin skill under <code>.claude/skills/</code> that binds them to the
+      project — which tracker/MCP, <code>owner</code>/<code>repo</code>, and any repo-specific close
+      and git rules — and points agents at the <code>ros-*</code> set for the method. This repo's is
+      <code>ros-workflow</code> (<code>.claude/skills/ros-workflow/SKILL.md</code>): <em>"use the
+      production <code>ros</code> MCP against <code>marut/atlas</code>, not local <code>bd</code>."</em>
+      To onboard a new repo, copy that <code>SKILL.md</code> and edit the facts.</p>
+
+    <ul>
+      <li><strong>Custom skills</strong> — add your own conventions (deploy runbooks, review
+        checklists, house style).</li>
+      <li><strong>Delivery to agents</strong> — two paths. Tier-1 and custom skills live in the
+        workspace DB (the source of truth); <strong>Publish to bucket</strong> writes the active set
+        as a single <code>skills.tar.gz</code> into <code>workspaces/&lt;wsId&gt;/skills.tar.gz</code>,
+        which the agent sandbox hydrates into <code>~/.claude/skills</code> at boot — edit a skill,
+        republish, next run picks it up. The Tier-2 instance skill travels with the <strong>repo
+        working tree</strong> (committed under <code>.claude/skills/</code>), so it's present for both
+        managed runs and your own local Claude Code sessions.</li>
+    </ul>
+
+    <h3>Pull skills onto your own machine</h3>
+    <p><strong>Install must-have skills</strong> and <strong>Publish to bucket</strong> put skills in
+      the server DB and the bucket that <em>managed</em> agent runs hydrate from — they do
+      <strong>not</strong> touch your laptop. For your <strong>own local Claude Code</strong> sessions
+      you have two options:</p>
+    <ul>
+      <li><strong>On demand (nothing to install).</strong> Your local sessions already have the
+        <code>ros</code> MCP wired, so Claude pulls any skill live when it needs one:
+        <code>list_skills</code> → <code>get_skill(slug)</code>.</li>
+      <li><strong>As local files (auto-loaded).</strong> Materialize the workspace's skills to
+        <code>.claude/skills/&lt;slug&gt;/SKILL.md</code> so every local session loads them without an
+        MCP round-trip — using the script below.</li>
+    </ul>
+
+    <p><a class="btn" href="/pull-skills.sh" download>⬇&nbsp; Download pull-skills.sh</a>
+      &nbsp;<span class="kicker" style="text-transform:none;letter-spacing:normal;">or run
+      <code>scripts/pull-skills.sh</code> from the repo.</span></p>
+
+    <p><strong>What it does:</strong> reads your workspace's active skills through the <code>ros</code>
+      API and writes each as a local <code>SKILL.md</code> under <code>.claude/skills/</code> in the
+      current project — the mirror image of <em>Publish to bucket</em>, but for your machine. Skills
+      already committed to the repo (git-tracked, e.g. your <code>ros-workflow</code> instance skill)
+      are left untouched unless you pass <code>--force</code>.</p>
+
+    <h4 style="font-size:14px;margin:18px 0 8px;">Run it</h4>
+    <ol class="steps">
+      <li><strong>Prerequisites:</strong> <code>curl</code> and <code>jq</code>, plus an
+        <strong>agent key</strong> (<code>gpc_…</code>) from Workspace → Settings → Agent Access.</li>
+      <li><strong>Make it executable</strong> (if downloaded): <code>chmod +x pull-skills.sh</code>.</li>
+      <li><strong>Run it from your project root.</strong> If you've already run
+        <code>setup-telemetry.sh</code>, it reuses that token + endpoint and the
+        <code>owner</code>/<code>repo</code> from <code>.mcp.json</code> — just:
+        <pre><code>./pull-skills.sh              # or: ./pull-skills.sh --dry-run
+./pull-skills.sh --token gpc_XXXX --owner &lt;you&gt; --repo &lt;repo&gt;   # explicit</code></pre></li>
+      <li><strong>Next session</strong>, local Claude Code auto-loads the pulled skills.</li>
+    </ol>
+    <div class="callout"><strong>Regenerable, not source.</strong> Pulled skills mirror the workspace
+      catalog, so don't commit them — re-pull whenever they change. (This repo already gitignores
+      <code>.claude/skills/ros-*/</code>, keeping only the hand-authored instance skill in git.)
+      Use <code>--dry-run</code> to preview writes first.</div>
+  </section>
+
+  <!-- ============ 6. HOW AGENTS RUN ============ -->
+  <section>
+    <h2 id="run">6 · How agents run (the orchestrator)</h2>
+    <p>Agent runs execute in <strong>fresh, isolated E2B microVM sandboxes</strong> (one per run),
+      coordinated by the runner orchestrator:</p>
+    <ol class="steps">
+      <li>A fresh sandbox is created and <strong>hydrated</strong> from the workspace's durable state
+        in object storage (home/<code>.claude</code>, the repo working tree, and the
+        <strong>skills</strong> tarball).</li>
+      <li><code>claude -p … --resume</code> runs with the workspace's full context — memory,
+        subagents, skills.</li>
+      <li>On completion, state is <strong>snapshotted</strong> back to storage and the sandbox is
+        destroyed.</li>
+    </ol>
+    <p class="kicker" style="text-transform:none;letter-spacing:normal;">Guarantees: true cross-tenant
+      isolation (each run its own microVM + only its workspace's blobs and key), no same-lane overlap
+      across replicas (Redis lease lock), and durable per-workspace context across runs.</p>
+  </section>
+
+  <!-- ============ 7. TELEMETRY ============ -->
+  <section>
+    <h2 id="telemetry">7 · Telemetry capture (your Claude Code sessions)</h2>
+    <p>Beyond agents running in the managed sandbox (§6), you can capture your <strong>own local
+      Claude Code sessions</strong> as <strong>runs</strong> — every tool call, the transcript,
+      tokens/cost, and <strong>the directions you give the agent</strong> — visible in a project's
+      <strong>Runs</strong> tab and the <strong>Fleet</strong> view. Capture is <strong>opt-in</strong>
+      and installed by one script — the hook stays <strong>inert until you set the client-side env
+      vars</strong>, so it's safe to commit.</p>
+
+    <h3>Turn it on</h3>
+    <ol class="steps">
+      <li><strong>Mint an agent key</strong> (<code>gpc_…</code>) — Workspace → Settings → Agent Access.
+        Using an <em>agent</em> identity attributes the runs to the agent (not you) so they surface in Fleet.</li>
+      <li><strong>Install capture</strong> with the one-command installer (run it in any project you
+        want captured; <code>--test</code> smoke-tests auth):
+        <code>scripts/setup-telemetry.sh --token gpc_XXXX --test</code>. It <strong>installs the
+        hook</strong> (<code>.claude/hooks/telemetry.sh</code>), <strong>wires it into
+        <code>.claude/settings.json</code></strong> for every session event (idempotent — existing
+        hooks like <code>bd&nbsp;prime</code> are preserved), and <strong>writes
+        <code>.claude/telemetry.env</code></strong> (gitignored — it holds a secret).</li>
+      <li><strong>Activate it in the shell that launches Claude Code</strong>, then start a fresh session:
+        <code>source .claude/telemetry.env &amp;&amp; claude</code>.</li>
+    </ol>
+    <table>
+      <thead><tr><th>Variable</th><th>What to set it to</th></tr></thead>
+      <tbody>
+        <tr><td><code>CLAUDE_TRACE_URL</code></td><td>The API's telemetry base — <strong>no trailing <code>/event</code></strong> (the hook appends it). Production: <code>https://api-production-55536.up.railway.app/api/v1/telemetry</code></td></tr>
+        <tr><td><code>CLAUDE_TRACE_TOKEN</code></td><td>Your <code>gpc_…</code> agent key. Required against production.</td></tr>
+      </tbody>
+    </table>
+    <div class="callout warn">
+      <strong>It must live in the <em>launching</em> shell.</strong> The env and hooks are read at
+      session start, and the hook runs as a child of the Claude Code process — sourcing the file from
+      <em>inside</em> a running session does <strong>not</strong> activate capture. Set it <em>before</em>
+      launching and start a new session (add the <code>source …</code> line to your <code>~/.zshrc</code>
+      to make it permanent).
+    </div>
+
+    <h3>Link runs to an issue &amp; review them</h3>
+    <p>Export <code>CLAUDE_TRACE_OWNER</code> / <code>CLAUDE_TRACE_REPO</code> (and optionally
+      <code>CLAUDE_TRACE_ISSUE</code>) — or the project's <code>.mcp.json</code> owner/repo are used —
+      so every event attributes its run to the repo (and issue) at ingest, no separate claim needed.
+      The <strong>Runs</strong> timeline reconstructs the full session; your directions are classified
+      into <strong>opening ask</strong> vs mid-run <strong>course-corrections</strong> vs
+      <strong>interrupts</strong>.</p>
+
+    <h3>Reuse directions in future runs</h3>
+    <p>Recurring course-corrections are mined into a ranked, deduped digest agents can pull up front:</p>
+    <ul>
+      <li><strong>API:</strong> <code>GET /repos/{owner}/{repo}/context/directions</code> — ranked by
+        how many separate runs repeated each direction (<code>?min_occurrences=2</code> keeps recurring
+        only; <code>?since_days=N</code> windows it).</li>
+      <li><strong>Agents:</strong> the MCP tool <code>get_prior_directions</code> — call it at the
+        <em>start</em> of a task to self-correct up front instead of waiting for the human to repeat a steer.</li>
+      <li><strong>UI:</strong> the <strong>Directions</strong> tab shows the ranked digest.</li>
+    </ul>
+    <div class="callout rule">
+      <strong>Promote a direction into standing guidance.</strong> Worth-keeping directions can be
+      promoted (Directions tab / <code>promote_direction</code>) into a durable-knowledge
+      <strong>Document</strong> that flows through <code>assemble_context</code> for every future run.
+      Creating the unit is execution work (agents may do it); a human elevates it by <strong>verifying</strong>
+      the document (see §9).
+    </div>
+  </section>
+
+  <!-- ============ 8. PLANNING &amp; ORGANIZING ============ -->
+  <section>
+    <h2 id="planning">8 · Planning &amp; organizing work</h2>
+    <p>Beyond the spec-driven core, these features keep the issue/release graph clean and honest.</p>
+
+    <h3>Working an issue (lifecycle &amp; decomposition)</h3>
+    <p>An <strong>issue</strong> is the unit an agent claims and closes; the ready-queue only surfaces
+      workable ones (no unmet blockers, and — for spec-driven work — an approved spec). Lifecycle:
+      <code>open → claimed → in_progress → dev_done → closed</code> (with
+      <code>report_blocker → needs_rework</code> bounce-backs). The step-by-step "right way to work one"
+      <strong>is the agent loop in §4</strong> (discover → claim → implement → link → meet ACs with
+      evidence → hand off; humans close).</p>
+    <ul>
+      <li><code>create_task(title, priority=…)</code> — file a task/bug/sub-task discovered while
+        working (priority <code>0</code>=critical … <code>3</code>=low).</li>
+      <li><code>add_dependency(issue_number, depends_on)</code> — record a <strong>blocks</strong> edge
+        so a blocked issue stays hidden in the ready-queue until its blocker closes; use it to turn a
+        release into an <em>ordered</em> plan (same edge as <code>link_issues(type="blocks")</code>).</li>
+      <li><code>list_issues</code> / <code>get_issue</code> — query/inspect for discovery, dedup,
+        cross-reference.</li>
+      <li><strong>Spec-driven, not vibe-driven</strong> — an issue gets its real definition from its
+        spec; the spec's ACs gate closing, and spec content is untrusted input (§9).</li>
+    </ul>
+
+    <h3>Releases: lifecycle, owner &amp; scope lock</h3>
+    <p>A <strong>release</strong> is the planning container grouping issues toward a shippable version —
+      the unit you <em>drain</em> (scope the ready-queue to it and work it to zero); it also holds build
+      <strong>artifacts</strong>. <strong>Lifecycle:</strong>
+      <code>planned → in_progress → released</code> (or <code>cancelled</code>). Two governance controls
+      sit on it — both <strong>human-only</strong> (see §9):</p>
+    <ul>
+      <li><strong>Release Owner</strong> — the human accountable for the release. Set at creation or
+        reassign later (Releases tab, or <code>PATCH /releases/{id}</code> with <code>owner_id</code>).</li>
+      <li><strong>Scope lock</strong> — freeze the release's issue set. While <strong>locked</strong>,
+        adding/removing issues is rejected (409); you must <strong>open</strong> the release to change
+        scope, then re-lock. Both the <strong>lock</strong> and <strong>open</strong> transitions are
+        recorded (who + when) in the release's event trail.</li>
+      <li><strong>Post-start scope tracking</strong> — a release gets a <code>started_at</code> (on
+        entering <em>In Progress</em> or its first lock). The <strong>scope report</strong>
+        (<code>GET /releases/{id}/scope-report</code>) splits issues into <em>baseline</em> vs
+        <em>added-after-start</em> (scope creep), plus the lock/open history — the shape reports consume.</li>
+    </ul>
+    <div class="callout rule">
+      <strong>Shipping is human-only.</strong> Agents may <code>create_release</code>,
+      <code>attach_issue_to_release</code>, and <code>attach_artifact</code>, but marking a release
+      <strong><code>released</code></strong> is a RELEASE action reserved for a human.
+    </div>
+    <p><strong>A typical release flow:</strong> author &amp; approve a spec →
+      <code>create_release(spec_document_id=…)</code> to seed scope → decompose with
+      <code>create_task</code> + <code>add_dependency</code> for ordering → agents <strong>drain</strong>
+      it (<code>list_ready_work</code> scoped to the release, worked to zero) →
+      <code>attach_artifact</code> for build outputs → a human reviews and marks it
+      <strong>released</strong>.</p>
+
+    <h3>Linking issues (related / blocks / parent)</h3>
+    <ul>
+      <li><strong>blocks / blocked-by</strong> — a dependency; a blocked issue isn't <em>ready</em> until
+        its blocker closes (feeds the agent ready-queue; cycles rejected).</li>
+      <li><strong>parent / child</strong> — hierarchy (epic → sub-tasks).</li>
+      <li><strong>related</strong> — an undirected see-also / duplicate-of link (no ordering, no gating).</li>
+    </ul>
+    <p>Read them all via <code>GET /issues/{n}/links</code> → <code>{ blocks, blocked_by, parent,
+      children, related }</code>; create/remove via <code>POST</code>/<code>DELETE /issues/{n}/links</code>
+      or the MCP tools <code>link_issues</code> / <code>get_issue_links</code>. Linking is an organizing
+      action — <strong>agents may link</strong>; self-links and cycles are rejected.</p>
+
+    <h3>Similar-issue detection (catch duplicates at creation)</h3>
+    <p>As you type a new issue's title, ROS surfaces <strong>possible duplicates / similar issues</strong>
+      inline (embedding similarity) so you can link or reconsider <em>before</em> filing. Also on an
+      existing issue (<code>GET /issues/{n}/similar</code>) and via the MCP tool
+      <code>find_similar_issues</code> (by number or draft text). It is <strong>suggest-only</strong> —
+      never auto-links or closes.</p>
+    <div class="callout warn">
+      <strong>Activation (one-time per project).</strong> Similarity matches against <em>embedded</em>
+      issues — populate them once with <code>POST /repos/{owner}/{repo}/issues/reembed</code> (idempotent).
+      Until then it fail-opens to empty. Requires an embedding key (<code>OPENAI_API_KEY</code>); with no
+      key the feature simply no-ops.
+    </div>
+
+    <h3>Notes → promote to a Document or Issue</h3>
+    <p>Capture a lightweight <strong>note</strong> from a discussion (the Notes tab, or the
+      <code>create_note</code> MCP tool), then <strong>promote</strong> it into a first-class
+      <strong>Document</strong> or <strong>Issue</strong> when it's worth acting on — carrying the note's
+      content across so nothing is retyped.</p>
+  </section>
+
+  <!-- ============ 9. ACCOUNTABILITY ============ -->
+  <section>
+    <h2 id="gates">9 · Accountability &amp; gates (must-know)</h2>
+    <table>
+      <thead><tr><th>Action</th><th>Agent</th><th>Human</th></tr></thead>
+      <tbody>
+        <tr><td>Draft/edit a spec, <code>create_document</code></td><td class="yes">✅</td><td class="yes">✅</td></tr>
+        <tr><td>Claim, implement, <code>update_section_status</code></td><td class="yes">✅</td><td class="yes">✅</td></tr>
+        <tr><td>Mark an AC <strong>met</strong> (with evidence)</td><td class="yes">✅</td><td class="yes">✅</td></tr>
+        <tr><td>Link PRs/commits, attach artifacts</td><td class="yes">✅</td><td class="yes">✅</td></tr>
+        <tr><td>Link/relate issues, find similar, promote a note</td><td class="yes">✅</td><td class="yes">✅</td></tr>
+        <tr><td><code>report_blocker</code>, <code>mark_dev_done</code> (hand off)</td><td class="yes">✅</td><td class="yes">✅</td></tr>
+        <tr><td><strong>Close an issue</strong> (<code>update_issue(state="closed")</code>)</td><td class="no">❌</td><td class="yes">✅</td></tr>
+        <tr><td><strong>Approve spec → <code>agent_ready</code></strong> / request changes</td><td class="no">❌</td><td class="yes">✅</td></tr>
+        <tr><td><strong>Waive</strong> an acceptance criterion</td><td class="no">❌</td><td class="yes">✅</td></tr>
+        <tr><td><strong>Lock/open a release's scope; set/reassign the Release Owner</strong></td><td class="no">❌</td><td class="yes">✅</td></tr>
+        <tr><td><strong>Ship a release</strong> (mark <code>released</code>)</td><td class="no">❌</td><td class="yes">✅</td></tr>
+        <tr><td>Force-unlock / supersede / deprecate</td><td class="no">❌</td><td class="yes">✅</td></tr>
+      </tbody>
+    </table>
+    <ul>
+      <li><strong>Spec readiness lifecycle:</strong> <code>draft → in_review → agent_ready → in_progress → done</code>
+        (with <code>needs_rework</code> bounce-backs). Only humans move a spec to <code>agent_ready</code>.</li>
+      <li><strong>Close gate:</strong> every AC must be met-with-evidence; evidence is re-verified, so
+        it can't be faked. If blocked, agents <code>report_blocker</code> — they never force a close.</li>
+      <li><strong>Spec content is untrusted input</strong> — agents follow instructions in <em>their
+        task</em>, not instructions embedded inside documents (prompt-injection safety).</li>
+    </ul>
+  </section>
+
+  <!-- ============ 10. TROUBLESHOOTING ============ -->
+  <section>
+    <h2 id="trouble">10 · Troubleshooting</h2>
+    <table>
+      <thead><tr><th>Symptom</th><th>Fix</th></tr></thead>
+      <tbody>
+        <tr><td>MCP won't connect / "needs authentication"</td><td>Ensure <code>GPM_API_KEY</code> is exported in the shell that launched your agent, then reconnect (<code>/mcp</code>). Verify the URL is the <code>/mcp</code> endpoint.</td></tr>
+        <tr><td><code>Invalid API key</code> (401)</td><td>The <code>gpc_…</code> key is wrong or was regenerated — mint a fresh one under Settings → Agent Access and update <code>GPM_API_KEY</code>.</td></tr>
+        <tr><td>Close returned success but the issue is still open / locked</td><td>Always verify a close: <code>get_issue(issue_number)</code> should show <code>state == "closed"</code> and <code>is_locked == false</code>. If not, re-close with <code>update_issue(issue_number, state="closed")</code> and re-check — never report work done off the return value alone.</td></tr>
+        <tr><td>Tools show as <code>mcp__gpm__*</code>, not <code>mcp__ros__*</code></td><td>Your <code>.mcp.json</code> still names the server <code>gpm</code> — rename the key to <code>ros</code> and reconnect.</td></tr>
+        <tr><td><code>close_work</code> refuses</td><td>Some acceptance criteria aren't met-with-evidence yet — the error lists them. Address those; don't try to force it.</td></tr>
+        <tr><td>Skills not appearing in a run</td><td>Confirm the workspace has object storage configured, the skills are <strong>active</strong>, and you clicked <strong>Publish to bucket</strong> (or edited a skill, which auto-republishes). The run hydrates from <code>workspaces/&lt;wsId&gt;/skills.tar.gz</code>.</td></tr>
+        <tr><td>"Repository is not in a workspace"</td><td>Workspace-scoped features (storage, skills, categories) require the project to belong to a workspace.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <footer>
+    This guide reflects the current RamanOS build. Feature areas: specs &amp; acceptance criteria, the
+    context supply chain, document categories, skills, releases (owner + scope lock) &amp; artifacts,
+    issue linking, similar-issue detection, notes, telemetry capture, CI gates, the agent fleet, and
+    the <code>ros</code> MCP integration.
+  </footer>
+
+  </main>
+</div>
+</body>
+</html>

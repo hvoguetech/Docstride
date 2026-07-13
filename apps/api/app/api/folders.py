@@ -1,23 +1,25 @@
 """Folder API routes."""
 
 import os
+import io
 import uuid
 import hashlib
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse, RedirectResponse
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 
 from ..core.database import get_db
 from ..core.access import ensure_repo_access
-from ..middleware.auth import get_current_user
+from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository
 from ..models.document import Document, Folder
 from ..models.file import FileAsset, FileVersion
 from ..services.event_bus import event_bus
+from ..services.object_store import blob_store, make_key
 from ..schemas.document import (
     FolderCreate,
     FolderUpdate,
@@ -27,7 +29,10 @@ from ..schemas.document import (
 
 router = APIRouter()
 
-# Local storage directory for uploaded file bytes.
+# Legacy local uploads dir — retained ONLY to still serve files written to disk
+# before the object-store migration. New uploads go to the shared object store
+# (blob_store / S3); local disk is ephemeral on Railway and not shared across
+# replicas or redeploys, so files stored there vanished or 404'd on download.
 UPLOAD_DIR = os.environ.get("UPLOAD_DIR", "/app/uploads")
 
 
@@ -85,7 +90,7 @@ async def list_folders(
     owner: str,
     repo: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),  # read + org action — agents may list/organize
 ):
     """List all folders in a repository."""
     repository = get_repository_or_404(owner, repo, db, current_user)
@@ -103,7 +108,7 @@ async def create_folder(
     repo: str,
     folder_data: FolderCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),  # org action — agents may organize docs
 ):
     """Create a new folder."""
     repository = get_repository_or_404(owner, repo, db, current_user)
@@ -192,16 +197,15 @@ async def upload_file(
                 detail="Folder not found in this repository",
             )
 
-    # Read bytes and persist to a local uploads dir.
+    # Persist bytes to the shared object store (S3), NOT local disk — mirrors
+    # services/attachments.py. Local disk is ephemeral on Railway and per-replica,
+    # so disk-backed files were lost on redeploy and 404'd from other replicas.
     contents = await file.read()
-    os.makedirs(UPLOAD_DIR, exist_ok=True)
-    storage_key = os.path.join(UPLOAD_DIR, str(uuid.uuid4()))
-    with open(storage_key, "wb") as fh:
-        fh.write(contents)
-
     checksum = hashlib.sha256(contents).hexdigest()
     mime_type = file.content_type or "application/octet-stream"
     name = file.filename or "untitled"
+    storage_key = make_key(f"files/{repository.id}/{uuid.uuid4()}", name)
+    blob_store.put_bytes(storage_key, contents, mime_type)
 
     # Same-name upload = new version (mirrors create_document Option B): if an asset with the
     # same (repository, folder, name) already exists, append a new FileVersion to it instead
@@ -337,10 +341,14 @@ async def delete_file(
     repository, asset = _get_file_or_404(owner, repo, file_id, db, current_user)
     versions = db.query(FileVersion).filter(FileVersion.file_asset_id == asset.id).all()
     for v in versions:
+        if not v.storage_key:
+            continue
         try:
-            if v.storage_key and os.path.exists(v.storage_key):
-                os.remove(v.storage_key)
-        except OSError:
+            if os.path.isabs(v.storage_key) and os.path.exists(v.storage_key):
+                os.remove(v.storage_key)          # legacy local blob
+            else:
+                blob_store.delete(v.storage_key)   # object-store (S3) blob
+        except Exception:
             pass  # best-effort blob cleanup; the DB rows are the source of truth
     # Drop the asset's pointer first so the version FK can be removed, then delete rows.
     asset.current_version_id = None
@@ -357,10 +365,17 @@ async def download_file(
     owner: str,
     repo: str,
     file_id: str,
+    inline: bool = False,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Stream the stored bytes of a file's current version."""
+    """Stream the stored bytes of a file's current version.
+
+    ``inline=true`` forces the bytes to be streamed *through the API* (skipping the
+    presigned-URL redirect) so the in-app file viewer can fetch them same-origin with its
+    Authorization header — a browser ``<iframe>``/``fetch`` can't attach that header to a
+    cross-origin presigned URL, and this avoids depending on the bucket's CORS config.
+    """
     repository = get_repository_or_404(owner, repo, db, current_user)
 
     asset = db.query(FileAsset).filter(
@@ -384,16 +399,45 @@ async def download_file(
             FileVersion.file_asset_id == asset.id,
         ).order_by(FileVersion.version_number.desc()).first()
 
-    if version is None or not os.path.exists(version.storage_key):
+    if version is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="File content not found",
         )
 
-    return FileResponse(
-        path=version.storage_key,
+    # Legacy files written to local disk before the S3 migration — serve directly
+    # if the bytes still happen to be present on this container.
+    if os.path.isabs(version.storage_key) and os.path.exists(version.storage_key):
+        return FileResponse(
+            path=version.storage_key,
+            media_type=version.mime_type,
+            filename=asset.name,
+            content_disposition_type="inline" if inline else "attachment",
+        )
+
+    # S3-backed (current): redirect to a presigned URL when the driver supports it,
+    # otherwise stream the bytes through the API. The in-app viewer passes inline=true to
+    # force same-origin streaming (see the docstring).
+    presigned = None
+    if not inline:
+        try:
+            presigned = blob_store.presign_get(version.storage_key, download_name=asset.name)
+        except Exception:
+            presigned = None
+    if presigned:
+        return RedirectResponse(presigned)
+
+    try:
+        data = blob_store.get_bytes(version.storage_key)
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="File content not found",
+        )
+    return StreamingResponse(
+        io.BytesIO(data),
         media_type=version.mime_type,
-        filename=asset.name,
+        headers={"Content-Disposition": f'inline; filename="{asset.name}"'},
     )
 
 

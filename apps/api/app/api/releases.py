@@ -12,7 +12,7 @@ from ..core.access import ensure_repo_access
 from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository
-from ..models.release import Release, ReleaseState
+from ..models.release import Release, ReleaseState, ReleaseEvent
 from ..models.issue import Issue, IssueState
 from ..models.reference import release_document_table
 from ..models.document import Document
@@ -26,9 +26,44 @@ from ..schemas.release import (
     ReleaseResponse,
     ReleaseListResponse,
     ReleaseAttachDocuments,
+    ReleaseScopeAction,
+    ReleaseScopeReport,
+    ReleaseScopeIssue,
+    ReleaseEventResponse,
 )
 
 router = APIRouter()
+
+
+def _require_human(user: User) -> None:
+    """Accountability: locking/opening scope and (re)assigning the owner assign or gate
+    responsibility, so only a human may do them. Agents get 403."""
+    if getattr(user, "user_type", "human") == "agent":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Accountability action: only a human can manage release scope/ownership",
+        )
+
+
+def _record_release_event(db: Session, release: Release, event_type: str,
+                          *, actor: User, note: Optional[str] = None) -> None:
+    """Append a release lifecycle event (locked | opened | started). Flush, no commit —
+    the caller owns the transaction."""
+    db.add(ReleaseEvent(release_id=release.id, event_type=event_type,
+                        actor_id=actor.id, note=note))
+    db.flush()
+
+
+def _ensure_started(db: Session, release: Release, *, actor: User) -> None:
+    """Stamp started_at (the scope-creep baseline) the first time a release starts — on
+    entering IN_PROGRESS or on its first scope-lock, whichever comes first. Records a
+    'started' event once."""
+    if release.started_at is None:
+        # clock_timestamp() (wall clock), NOT now() (transaction start) — so start and
+        # later scope changes get distinct, correctly-ordered timestamps even within one
+        # transaction; the added-after-start comparison depends on it.
+        release.started_at = func.clock_timestamp()
+        _record_release_event(db, release, "started", actor=actor)
 
 
 def get_repository_or_404(owner: str, repo: str, db: Session, current_user: User) -> Repository:
@@ -162,6 +197,12 @@ async def create_release(
     db.add(release)
     db.flush()  # assign release.id before seeding from the spec(s)
 
+    # Release Owner is optional at create; assigning one is a human-only accountability
+    # action, so an agent-created release just leaves it unset for a human to adopt.
+    if release_data.owner_id is not None:
+        _require_human(current_user)
+        release.owner_id = release_data.owner_id
+
     if multi and documents:
         release_seed.attach_documents_with_issue(
             db, release, documents, author_id=current_user.id)
@@ -220,6 +261,59 @@ async def get_release(
     return release_data
 
 
+@router.get("/{release_id}/requirements-coverage")
+async def release_requirements_coverage(
+    owner: str,
+    repo: str,
+    release_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Requirements-coverage rollup for a release: the spec → test → merged map across
+    every spec in the release's scope, plus one overall ``% enforced``. Advisory.
+
+    Specs in scope = documents linked directly to the release, plus documents linked to
+    any issue that belongs to the release."""
+    from ..models.reference import issue_document_table
+    from ..services import requirements_coverage
+
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    release = db.query(Release).filter(
+        Release.id == release_id,
+        Release.repository_id == repository.id,
+    ).first()
+    if not release:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Release not found")
+
+    doc_ids: set = set()
+    for (did,) in db.execute(
+        release_document_table.select().with_only_columns(release_document_table.c.document_id)
+        .where(release_document_table.c.release_id == release.id)
+    ).all():
+        doc_ids.add(did)
+    issue_ids = [row[0] for row in db.query(Issue.id).filter(Issue.release_id == release.id).all()]
+    if issue_ids:
+        for (did,) in db.execute(
+            issue_document_table.select().with_only_columns(issue_document_table.c.document_id)
+            .where(issue_document_table.c.issue_id.in_(issue_ids))
+        ).all():
+            doc_ids.add(did)
+
+    documents = (
+        db.query(Document).filter(Document.id.in_(doc_ids)).all() if doc_ids else []
+    )
+    coverage = requirements_coverage.compute_coverage(db, repository.id, documents, detail=False)
+    specs = sorted(coverage.values(), key=lambda c: (c["title"] or "").lower())
+    summary = requirements_coverage.aggregate_summaries(c["summary"] for c in specs)
+    return {
+        "release_id": str(release.id),
+        "name": release.name,
+        "state": release.state.value if hasattr(release.state, "value") else release.state,
+        "summary": summary,
+        "specs": specs,
+    }
+
+
 @router.patch("/{release_id}", response_model=ReleaseResponse)
 async def update_release(
     owner: str,
@@ -257,8 +351,14 @@ async def update_release(
 
     # Update fields
     update_dict = release_data.dict(exclude_unset=True)
+    # Reassigning the Release Owner is a human-only accountability action.
+    if "owner_id" in update_dict:
+        _require_human(current_user)
     for field, value in update_dict.items():
         setattr(release, field, value)
+    # Entering IN_PROGRESS "starts" the release — stamp the scope-creep baseline once.
+    if update_dict.get("state") == ReleaseState.IN_PROGRESS:
+        _ensure_started(db, release, actor=current_user)
 
     db.commit()
     db.refresh(release)
@@ -466,6 +566,14 @@ async def add_issue_to_release(
     repository = get_repository_or_404(owner, repo, db, current_user)
     release = _get_release_or_404(repository, release_id, db)
 
+    # Scope is frozen while locked — open the release to change it (for everyone,
+    # agents and humans alike; the lock is the gate, opening it is the human action).
+    if release.scope_locked:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Release scope is locked — open the release to change its scope",
+        )
+
     issue = db.query(Issue).filter(
         Issue.repository_id == repository.id,
         Issue.number == data.issue_number,
@@ -476,6 +584,7 @@ async def add_issue_to_release(
     if issue.release_id != release.id:
         old = str(issue.release_id) if issue.release_id else None
         issue.release_id = release.id
+        issue.release_added_at = func.clock_timestamp()  # wall clock — see _ensure_started
         db.commit()
         db.refresh(issue)
         try:
@@ -505,6 +614,12 @@ async def remove_issue_from_release(
     repository = get_repository_or_404(owner, repo, db, current_user)
     release = _get_release_or_404(repository, release_id, db)
 
+    if release.scope_locked:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Release scope is locked — open the release to change its scope",
+        )
+
     issue = db.query(Issue).filter(
         Issue.repository_id == repository.id,
         Issue.number == issue_number,
@@ -514,6 +629,7 @@ async def remove_issue_from_release(
 
     if issue.release_id == release.id:
         issue.release_id = None
+        issue.release_added_at = None
         db.commit()
         db.refresh(issue)
         try:
@@ -528,6 +644,109 @@ async def remove_issue_from_release(
             pass
 
     return {"status": "detached", "issue_number": issue.number}
+
+
+@router.post("/{release_id}/lock", response_model=ReleaseResponse)
+async def lock_release_scope(
+    owner: str,
+    repo: str,
+    release_id: str,
+    data: ReleaseScopeAction = ReleaseScopeAction(),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Lock a release's scope (human-only). Freezes the issue set — add/remove is rejected
+    until the release is opened. Records a 'locked' event; starts the release if it hadn't
+    started yet (first lock is a valid start)."""
+    _require_human(current_user)
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    release = _get_release_or_404(repository, release_id, db)
+
+    if release.scope_locked:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="Release scope is already locked")
+
+    _ensure_started(db, release, actor=current_user)
+    release.scope_locked = True
+    release.scope_locked_at = func.clock_timestamp()
+    _record_release_event(db, release, "locked", actor=current_user, note=data.note)
+    db.commit()
+    db.refresh(release)
+    return ReleaseResponse.from_orm(release)
+
+
+@router.post("/{release_id}/open", response_model=ReleaseResponse)
+async def open_release_scope(
+    owner: str,
+    repo: str,
+    release_id: str,
+    data: ReleaseScopeAction = ReleaseScopeAction(),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Open (unlock) a release's scope (human-only) so issues can be added/removed again.
+    Records an 'opened' event."""
+    _require_human(current_user)
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    release = _get_release_or_404(repository, release_id, db)
+
+    if not release.scope_locked:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="Release scope is not locked")
+
+    release.scope_locked = False
+    release.scope_locked_at = None
+    _record_release_event(db, release, "opened", actor=current_user, note=data.note)
+    db.commit()
+    db.refresh(release)
+    return ReleaseResponse.from_orm(release)
+
+
+@router.get("/{release_id}/scope-report", response_model=ReleaseScopeReport)
+async def release_scope_report(
+    owner: str,
+    repo: str,
+    release_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Scope report for a release (readable by agents): issues in scope at start vs added
+    after the release started, plus the lock/open history. This is the shape reports use to
+    show scope creep and who changed the scope when."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    release = _get_release_or_404(repository, release_id, db)
+
+    issues = (
+        db.query(Issue)
+        .filter(Issue.release_id == release.id)
+        .order_by(Issue.number)
+        .all()
+    )
+    baseline, added_after = [], []
+    for i in issues:
+        row = ReleaseScopeIssue(number=i.number, title=i.title,
+                                state=str(getattr(i.state, "value", i.state)),
+                                release_added_at=i.release_added_at)
+        # "Added after start" = attached (release_added_at) strictly after the release
+        # started. NULL entry time (seeded / pre-tracking) counts as baseline.
+        if (release.started_at is not None and i.release_added_at is not None
+                and i.release_added_at > release.started_at):
+            added_after.append(row)
+        else:
+            baseline.append(row)
+
+    events = [ReleaseEventResponse.from_orm(e) for e in release.events]
+    return ReleaseScopeReport(
+        release_id=release.id,
+        started_at=release.started_at,
+        scope_locked=release.scope_locked,
+        scope_locked_at=release.scope_locked_at,
+        baseline=baseline,
+        added_after_start=added_after,
+        baseline_count=len(baseline),
+        added_after_start_count=len(added_after),
+        events=events,
+    )
 
 
 @router.post("/{release_id}/documents/{document_id}", status_code=status.HTTP_201_CREATED)

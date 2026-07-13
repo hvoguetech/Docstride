@@ -314,3 +314,49 @@ def test_foreign_repo_issue_never_in_queue(client, db, repo, make_issue, make_us
     nums = _queue_numbers(client, repo)
     assert mine.number in nums
     assert foreign.number not in nums
+
+
+# ── queue filters (atlas #122): priority / type / release ────────────────────
+
+def test_queue_filters_by_priority(client, db, repo, make_issue):
+    crit = make_issue(); crit.priority = IssuePriority.CRITICAL
+    low = make_issue(); low.priority = IssuePriority.LOW
+    db.flush()
+    nums = [t["issue_number"] for t in client.get(_queue_url(repo) + "?priority=critical").json()["tasks"]]
+    assert crit.number in nums and low.number not in nums
+
+
+def test_queue_filters_by_type(client, db, repo, make_issue):
+    bug = make_issue(); bug.type = "bug"
+    task = make_issue()  # default type == "task"
+    db.flush()
+    body = client.get(_queue_url(repo) + "?type=bug").json()
+    nums = [t["issue_number"] for t in body["tasks"]]
+    assert bug.number in nums and task.number not in nums
+    assert next(t for t in body["tasks"] if t["issue_number"] == bug.number)["type"] == "bug"
+
+
+def test_queue_unknown_release_name_is_empty(client, db, repo, make_issue):
+    make_issue()
+    body = client.get(_queue_url(repo) + "?release=no-such-release").json()
+    assert body["tasks"] == []
+
+
+# ── dependency by issue NUMBER (atlas #127: resolve_issue number fallback) ───
+
+def test_resolve_issue_by_number(db, repo, make_issue):
+    iss = make_issue()
+    db.flush()
+    got = issue_graph.resolve_issue(db, repo.id, str(iss.number))
+    assert got is not None and got.id == iss.id
+
+
+def test_dependency_by_issue_number(client, db, repo, make_issue):
+    a = make_issue()
+    b = make_issue()
+    db.flush()
+    # a is blocked by b, addressed by plain issue numbers (what agents use)
+    resp = client.post(_dep_url(repo, str(a.number)), json={"depends_on": str(b.number)})
+    assert resp.status_code == 200, resp.text
+    nums = _queue_numbers(client, repo)
+    assert b.number in nums and a.number not in nums  # a hidden until b closes

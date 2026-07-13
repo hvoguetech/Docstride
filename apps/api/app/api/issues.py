@@ -2,7 +2,7 @@
 
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Query, Header
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import or_, and_, func
 
@@ -11,10 +11,14 @@ from ..core.access import ensure_repo_access
 from ..services import cost_service
 from ..services import activity_log
 from ..services import issue_graph
+from ..services import issue_similarity
+from ..services import mentions
+from ..services import attachments
 from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository
 from ..models.issue import Issue, Label, Milestone, Comment
+from ..models.issue_carryover import IssueCarryover
 from ..models.group import Group
 from ..models.release import Release
 from ..models.document import Document
@@ -27,6 +31,7 @@ from ..schemas.issue import (
     IssueCreate,
     IssueUpdate,
     IssueResponse,
+    IssueRef,
     IssueListResponse,
     LabelCreate,
     LabelResponse,
@@ -87,6 +92,11 @@ async def list_issues(
     skip: int = 0,
     limit: int = 50,
     state: Optional[str] = Query(None, pattern="^(open|closed|all)$"),
+    status_filter: Optional[str] = Query(
+        None, alias="status",
+        description="Filter by board status (e.g. dev_done / in_progress / blocked). "
+                    "Distinct from state: dev_done issues stay open.",
+    ),
     labels: List[str] = Query([], description="Label names to filter by"),
     assignee: Optional[str] = None,
     milestone: Optional[str] = None,
@@ -95,7 +105,7 @@ async def list_issues(
     search: Optional[str] = None,
     ready: bool = Query(False, description="Only ready-to-work issues (open, no open blocker), priority-ordered"),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user_or_api_key)
 ):
     """List issues in a repository.
 
@@ -142,6 +152,11 @@ async def list_issues(
     # Filter by state
     if state and state != "all":
         query = query.filter(Issue.state == state)
+
+    # Filter by board status (e.g. the dev_done review queue). Orthogonal to `state`:
+    # dev_done issues stay open, so this slices the status axis independently.
+    if status_filter:
+        query = query.filter(Issue.status == status_filter)
 
     # Filter by labels
     if labels:
@@ -225,6 +240,7 @@ async def create_issue(
     label_ids = issue_dict.pop('label_ids', [])
     assignee_ids = issue_dict.pop('assignee_ids', [])
     group_ids = issue_dict.pop('group_ids', [])
+    attachment_ids = issue_dict.pop('attachment_ids', [])
 
     issue = Issue(
         **issue_dict,
@@ -307,6 +323,17 @@ async def create_issue(
                 "name": repository.name,
             },
         })
+
+    # @mentions in the new issue's body.
+    mentions.sync_mentions_safe(
+        db, source_type="issue_body", source_id=issue.id,
+        text=issue.body, author_id=current_user.id, repository=repository,
+    )
+    # Link any uploaded attachments to the issue body.
+    attachments.link_attachments_safe(
+        db, source_type="issue_body", source_id=issue.id,
+        attachment_ids=attachment_ids, repository=repository,
+    )
 
     return IssueResponse.from_orm(issue)
 
@@ -510,6 +537,295 @@ async def check_transition(
     return result
 
 
+class SetParentRequest(BaseModel):
+    # null / 0 detaches the issue to top-level; otherwise the epic/parent issue number.
+    parent_issue_number: Optional[int] = None
+
+
+@router.post("/{number}/parent")
+async def set_issue_parent(
+    owner: str,
+    repo: str,
+    number: int,
+    data: SetParentRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Set (or clear) an issue's parent — reparent an existing issue under an epic/parent.
+    ``parent_issue_number`` null/0 detaches to top-level. Single-parent: any existing parent
+    edge is replaced. Rejects self-parent and cycles (400). Reparenting is a manage-work
+    action (consistent with create_task setting a parent at creation)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    child = db.query(Issue).filter(
+        Issue.repository_id == repository.id,
+        Issue.number == number,
+    ).first()
+    if not child:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Issue not found")
+
+    parent_id = None
+    if data.parent_issue_number:
+        parent = db.query(Issue).filter(
+            Issue.repository_id == repository.id,
+            Issue.number == data.parent_issue_number,
+        ).first()
+        if not parent:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Parent issue not found")
+        parent_id = parent.id
+
+    try:
+        issue_graph.set_parent(db, child.id, parent_id, created_by=current_user.id)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    db.commit()
+
+    parent = issue_graph.get_parent(db, child.id)
+    return {
+        "issue_number": child.number,
+        "parent": IssueRef.from_orm(parent).model_dump(mode="json") if parent else None,
+    }
+
+
+class CarryoverCreate(BaseModel):
+    # Session handoff for this issue — "what changed / decisions / open questions" + next steps.
+    summary: str = Field(..., min_length=1)
+    next_steps: Optional[str] = None
+
+
+def _serialize_carryover(co: IssueCarryover) -> dict:
+    return {
+        "id": str(co.id),
+        "summary": co.summary,
+        "next_steps": co.next_steps,
+        "author_username": co.author.username if co.author else None,
+        "created_at": co.created_at.isoformat() if co.created_at else None,
+    }
+
+
+@router.post("/{number}/carryover", status_code=status.HTTP_201_CREATED)
+async def save_carryover(
+    owner: str,
+    repo: str,
+    number: int,
+    data: CarryoverCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Save a session carryover for this issue (atlas #198) — a short handoff the NEXT
+    session sees via get_issue_context, so work doesn't restart cold. Agent-authored,
+    informational (not governed, never enters assemble_context)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    issue = db.query(Issue).filter(
+        Issue.repository_id == repository.id,
+        Issue.number == number,
+    ).first()
+    if not issue:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Issue not found")
+
+    co = IssueCarryover(
+        issue_id=issue.id,
+        repository_id=repository.id,
+        author_id=current_user.id,
+        summary=data.summary,
+        next_steps=data.next_steps,
+    )
+    db.add(co)
+    db.commit()
+    db.refresh(co)
+    return {"issue_number": issue.number, **_serialize_carryover(co)}
+
+
+@router.get("/{number}/carryover")
+async def list_carryover(
+    owner: str,
+    repo: str,
+    number: int,
+    limit: int = 5,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The issue's carryovers, newest first (most recent handoff first)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    issue = db.query(Issue).filter(
+        Issue.repository_id == repository.id,
+        Issue.number == number,
+    ).first()
+    if not issue:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Issue not found")
+    rows = (
+        db.query(IssueCarryover)
+        .filter(IssueCarryover.issue_id == issue.id)
+        .order_by(IssueCarryover.created_at.desc())
+        .limit(max(1, min(limit, 25)))
+        .all()
+    )
+    return {"items": [_serialize_carryover(c) for c in rows], "total": len(rows)}
+
+
+class IssueLinkRequest(BaseModel):
+    """Link this issue to another. ``type``:
+      - ``related`` — undirected see-also / related-work link (no ordering, no gating),
+      - ``blocks``  — THIS issue blocks the target (target can't proceed until this closes),
+      - ``parent``  — the TARGET becomes this issue's parent (this issue is a child)."""
+    target_issue_number: int
+    type: str = "related"
+
+
+def _issue_or_404(repository, number: int, db: Session) -> Issue:
+    issue = db.query(Issue).filter(
+        Issue.repository_id == repository.id, Issue.number == number,
+    ).first()
+    if not issue:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Issue not found")
+    return issue
+
+
+@router.get("/{number}/links")
+async def get_issue_links(
+    owner: str,
+    repo: str,
+    number: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Unified linked-issues view — everything connected to this issue in one shape a
+    'Linked issues' panel (or a report) can render: blocks / blocked-by (dependencies),
+    parent / children (hierarchy), and related (see-also)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    issue = _issue_or_404(repository, number, db)
+    parent = issue_graph.get_parent(db, issue.id)
+    children = issue_graph.get_children(db, issue.id)
+    return {
+        "issue_number": issue.number,
+        "blocked_by": issue_graph.get_blocked_by(db, issue.id),    # issues this one depends on
+        "blocks": issue_graph.get_blocking(db, issue.id),          # issues this one blocks
+        "parent": ({"number": parent.number, "title": parent.title,
+                    "status": parent.state.value if hasattr(parent.state, "value") else str(parent.state)}
+                   if parent else None),
+        "children": [{"number": c.number, "title": c.title,
+                      "status": c.state.value if hasattr(c.state, "value") else str(c.state)}
+                     for c in children],
+        "related": issue_graph.get_related(db, issue.id),
+    }
+
+
+@router.post("/{number}/links", status_code=status.HTTP_201_CREATED)
+async def add_issue_link(
+    owner: str,
+    repo: str,
+    number: int,
+    data: IssueLinkRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Link this issue to another (related | blocks | parent). Organizing action — agents
+    may link. Rejects self-links and cycles (400)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    issue = _issue_or_404(repository, number, db)
+    target = _issue_or_404(repository, data.target_issue_number, db)
+
+    try:
+        if data.type == "related":
+            issue_graph.add_related(db, issue.id, target.id, created_by=current_user.id)
+        elif data.type == "blocks":
+            # THIS blocks TARGET  ⇒  target depends_on this
+            issue_graph.add_dependency(db, target.id, issue.id, type="blocks", created_by=current_user.id)
+        elif data.type == "parent":
+            issue_graph.set_parent(db, issue.id, target.id, created_by=current_user.id)
+        else:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                detail="type must be one of: related, blocks, parent")
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    db.commit()
+    return {"status": "linked", "issue_number": issue.number,
+            "target_issue_number": target.number, "type": data.type}
+
+
+@router.delete("/{number}/links/{target_number}")
+async def remove_issue_link(
+    owner: str,
+    repo: str,
+    number: int,
+    target_number: int,
+    type: str = Query("related", pattern="^(related|blocks|parent)$"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Remove a link between this issue and another (type must match how it was created)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    issue = _issue_or_404(repository, number, db)
+    target = _issue_or_404(repository, target_number, db)
+
+    if type == "blocks":
+        removed = issue_graph.remove_link(db, target.id, issue.id, "blocks")
+    elif type == "parent":
+        removed = issue_graph.remove_link(db, issue.id, target.id, "parent")
+    else:
+        removed = issue_graph.remove_link(db, issue.id, target.id, "related")
+    db.commit()
+    return {"status": "unlinked" if removed else "noop", "removed": removed}
+
+
+class SimilarQuery(BaseModel):
+    """Find issues similar to a DRAFT (before it's filed) — the inline create-time dedup path."""
+    title: str
+    body: Optional[str] = None
+    top_k: int = 5
+    min_score: float = 0.75
+
+
+@router.get("/{number}/similar")
+async def get_similar_issues(
+    owner: str,
+    repo: str,
+    number: int,
+    top_k: int = Query(5, ge=1, le=25),
+    min_score: float = Query(0.75, ge=0.0, le=1.0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Possible duplicates / related issues for an existing issue, by embedding similarity.
+    Suggest-only — creates no links. Empty (clean no-op) when embeddings are unavailable."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    issue = _issue_or_404(repository, number, db)
+    results = issue_similarity.similar_to_issue(db, issue, top_k=top_k, min_score=min_score)
+    db.commit()  # embed_issue may have persisted this issue's embedding
+    return {"issue_number": issue.number, "similar": results}
+
+
+@router.post("/similar")
+async def find_similar_issues_by_text(
+    owner: str,
+    repo: str,
+    data: SimilarQuery,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Inline create-time dedup: given a draft {title, body}, return existing issues that
+    look like duplicates/related — so the author sees them BEFORE filing. Stores nothing."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    results = issue_similarity.similar_to_text(
+        db, repository.id, data.title, data.body, top_k=data.top_k, min_score=data.min_score)
+    return {"similar": results}
+
+
+@router.post("/reembed")
+async def reembed_issues(
+    owner: str,
+    repo: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Backfill embeddings for all issues in the repo (idempotent; skips unchanged). Needed
+    once so /similar has neighbors to match against; no-op without an embed key."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    result = issue_similarity.backfill(db, repository.id)
+    db.commit()
+    return result
+
+
 # ── Issue detail endpoints ──
 
 @router.get("/{number}", response_model=IssueResponse)
@@ -518,7 +834,7 @@ async def get_issue(
     repo: str,
     number: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user_or_api_key)
 ):
     """Get an issue by number."""
     repository = get_repository_or_404(owner, repo, db, current_user)
@@ -540,7 +856,15 @@ async def get_issue(
             detail="Issue not found"
         )
 
-    return IssueResponse.from_orm(issue)
+    resp = IssueResponse.from_orm(issue)
+    resp.attachments = attachments.serialized_for(db, "issue_body", issue.id, owner, repo)
+    # Hierarchy edges via issue_dependencies type='parent': the epic/parent this rolls up
+    # to (epic breakdowns set parent_bead_id) and its direct children, so a single read
+    # shows where the issue sits in the tree.
+    parent = issue_graph.get_parent(db, issue.id)
+    resp.parent = IssueRef.from_orm(parent) if parent else None
+    resp.children = [IssueRef.from_orm(c) for c in issue_graph.get_children(db, issue.id)]
+    return resp
 
 
 @router.patch("/{number}", response_model=IssueResponse)
@@ -597,6 +921,32 @@ async def update_issue(
     label_ids = update_dict.pop('label_ids', None)
     assignee_ids = update_dict.pop('assignee_ids', None)
     group_ids = update_dict.pop('group_ids', None)
+
+    # Release scope-lock — freeze scope, allow progress (atlas #231). If this issue is in a
+    # scope-locked release, its scope-defining fields (title/body) and release membership are
+    # frozen; status/assignees/priority/labels/milestone stay editable so work still
+    # progresses and closes. The release owner can /open the scope to edit. Checked BEFORE
+    # the field-apply loop below so the old values are still intact for comparison.
+    if issue.release_id:
+        _rel = db.query(Release).filter(Release.id == issue.release_id).first()
+        if _rel is not None and _rel.scope_locked:
+            _frozen = []
+            if 'title' in update_dict and update_dict.get('title') != issue.title:
+                _frozen.append('title')
+            if 'body' in update_dict and update_dict.get('body') != issue.body:
+                _frozen.append('body')
+            if 'release_id' in update_dict and \
+                    str(update_dict.get('release_id') or '') != str(issue.release_id or ''):
+                _frozen.append('release')
+            if _frozen:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        f"Release '{_rel.name}' scope is locked — cannot change "
+                        f"{', '.join(_frozen)} of an issue in it. Open the release scope to "
+                        f"edit, or update status/assignees instead."
+                    ),
+                )
 
     # Close gate: an agent may only close an issue it holds the lock on ("must lock").
     closing = False
@@ -728,6 +1078,12 @@ async def update_issue(
 
     db.commit()
     db.refresh(issue)
+
+    # Re-sync @mentions in the (possibly edited) body — adds new, drops removed.
+    mentions.sync_mentions_safe(
+        db, source_type="issue_body", source_id=issue.id,
+        text=issue.body, author_id=current_user.id, repository=repository,
+    )
 
     # Emit issue_assigned event for each assignee (for Slack notifications)
     for assignee in assignees_to_notify:
@@ -903,7 +1259,12 @@ async def list_comments(
         .order_by(Comment.created_at)\
         .all()
 
-    return [CommentResponse.from_orm(comment) for comment in comments]
+    result = []
+    for comment in comments:
+        resp = CommentResponse.from_orm(comment)
+        resp.attachments = attachments.serialized_for(db, "issue_comment", comment.id, owner, repo)
+        result.append(resp)
+    return result
 
 
 @router.post("/{number}/comments", response_model=CommentResponse, status_code=status.HTTP_201_CREATED)
@@ -929,8 +1290,10 @@ async def create_comment(
             detail="Issue not found"
         )
 
+    comment_dict = comment_data.dict()
+    attachment_ids = comment_dict.pop("attachment_ids", [])
     comment = Comment(
-        **comment_data.dict(),
+        **comment_dict,
         issue_id=issue.id,
         author_id=current_user.id
     )
@@ -959,7 +1322,20 @@ async def create_comment(
         },
     })
 
-    return CommentResponse.from_orm(comment)
+    # Parse @mentions in the comment and file them (best-effort; never blocks the comment).
+    mentions.sync_mentions_safe(
+        db, source_type="issue_comment", source_id=comment.id,
+        text=comment.body, author_id=current_user.id, repository=repository,
+    )
+    # Link any uploaded attachments to this comment (best-effort).
+    attachments.link_attachments_safe(
+        db, source_type="issue_comment", source_id=comment.id,
+        attachment_ids=attachment_ids, repository=repository,
+    )
+
+    resp = CommentResponse.from_orm(comment)
+    resp.attachments = attachments.serialized_for(db, "issue_comment", comment.id, owner, repo)
+    return resp
 
 
 # ── Issue-Document links ────────────────────────────────────────────────────

@@ -33,26 +33,26 @@ def _emit_bead_event(db: Session, event_type: str, *, issue=None,
         logger.debug("run_lifecycle record_event(%s) skipped: %s", event_type, e)
 
 
-def _capture_spec_revision(db: Session, issue) -> Optional[object]:
-    """Best-effort capture of the current_revision_id of the issue's primary linked spec
-    Document at claim time (P4). Diffing two runs' revisions answers "how did the spec
-    change between attempts?" and comparing to the doc's current revision answers "did the
-    ground move under the agent?". Returns None when there is no linked spec — never raises,
-    so it can never fail a claim.
+def resolve_primary_spec(db: Session, issue):
+    """Return ``(document_id, current_revision_id)`` of the issue's primary linked spec, or
+    ``(None, None)`` when there is none. Best-effort — never raises.
+
+    Deterministic pick (oldest linked spec doc with a current revision) so every consumer
+    agrees on the SAME document: run capture (``AgentRun.spec_revision_id``) and PR
+    stamping (``LinkedPullRequest.spec_*`` — atlas #180) both call this, so a PR and the
+    runs on its issue point at the same spec/revision.
+
+    Limitation: watches only this one doc; a different linked doc's staleness isn't tracked
+    (follow-up if multi-doc specs become common).
     """
     if issue is None:
-        return None
+        return (None, None)
     try:
         from ..models.document import Document
         from ..models.reference import issue_document_table
 
-        # Deterministic pick (oldest linked spec doc) so two runs on the same multi-doc
-        # issue capture the SAME document — otherwise /spec-churn would diff unrelated docs.
-        # Limitation: a single scalar revision watches only this one doc; staleness on a
-        # *different* linked doc isn't detected (tracked for a follow-up if multi-doc specs
-        # become common).
         row = (
-            db.query(Document.current_revision_id)
+            db.query(Document.id, Document.current_revision_id)
             .join(issue_document_table, issue_document_table.c.document_id == Document.id)
             .filter(
                 issue_document_table.c.issue_id == issue.id,
@@ -61,10 +61,18 @@ def _capture_spec_revision(db: Session, issue) -> Optional[object]:
             .order_by(Document.created_at, Document.id)
             .first()
         )
-        return row[0] if row else None
-    except Exception as e:  # pragma: no cover - best-effort, never fails the claim
-        logger.debug("run_lifecycle spec revision capture skipped: %s", e)
-        return None
+        return (row[0], row[1]) if row else (None, None)
+    except Exception as e:  # pragma: no cover - best-effort, never fails the caller
+        logger.debug("resolve_primary_spec skipped: %s", e)
+        return (None, None)
+
+
+def _capture_spec_revision(db: Session, issue) -> Optional[object]:
+    """Current revision of the issue's primary linked spec at claim time (P4). Thin wrapper
+    over :func:`resolve_primary_spec`; kept for the run-capture call sites. Diffing two runs'
+    revisions answers "how did the spec change between attempts?"; comparing to the doc's
+    current revision answers "did the ground move under the agent?"."""
+    return resolve_primary_spec(db, issue)[1]
 
 
 def open_run(
@@ -165,6 +173,9 @@ def bind_bead(db: Session, run: AgentRun, *, issue=None,
         run.issue_id = issue.id
     if not run.bead_external_ref and bead_external_ref:
         run.bead_external_ref = bead_external_ref
+    # Attribute the run to the issue's repository (repo-scoped reads filter on this).
+    if issue is not None and run.repository_id is None:
+        run.repository_id = getattr(issue, "repository_id", None)
 
     # Capture the spec revision this attempt is working against (P4) — best-effort,
     # recorded once per run at the moment its primary bead is bound (the claim).
@@ -222,10 +233,26 @@ def autobind(
     when possible (full linkage incl. fleet repo-scoping); otherwise records the bead
     ref alone. Idempotent and never raises — safe to call on every ingest event."""
     try:
-        if is_linked(db, run):
-            return None
         from ..models.repository import Repository
         from ..models.user import User
+
+        # Attribute the run to its repository (denormalized AgentRun.repository_id, which
+        # repo-scoped reads like direction_reuse / get_prior_directions filter on) as soon
+        # as we know owner/repo — NO claimed issue required. The telemetry hook forwards
+        # the project's ros MCP headers (X-GPM-Owner / X-GPM-Repo) for exactly this, so
+        # every captured run attributes to its repo even without a claim.
+        if run.repository_id is None and owner and repo:
+            repository = (
+                db.query(Repository)
+                .join(User, Repository.owner_id == User.id)
+                .filter(User.username == owner, Repository.name == repo)
+                .first()
+            )
+            if repository is not None:
+                run.repository_id = repository.id
+
+        if is_linked(db, run):
+            return None
 
         issue = None
         if owner and repo and issue_number is not None:
@@ -283,10 +310,31 @@ def close_run(db: Session, run: AgentRun, *, status: str = "completed",
 
 def touch_run(db: Session, run: AgentRun) -> None:
     """Mark a run as alive now (bump ``last_seen``). Called by the heartbeat endpoint and
-    on telemetry-event ingest. Only meaningful while running; a closed run is left as-is
-    so a late stray event can't resurrect a finished run's liveness."""
-    if run is not None and run.status == "running":
+    on telemetry-event ingest. A ``waiting`` run (paused for a human decision) is resumed
+    back to ``running`` when activity returns; a closed run is left as-is so a late stray
+    event can't resurrect a finished run's liveness."""
+    if run is None:
+        return
+    if run.status == "waiting":
+        run.status = "running"
         run.last_seen = func.now()
+    elif run.status == "running":
+        run.last_seen = func.now()
+
+
+def pause_runs_for_issue(db: Session, issue_id, *, reason: Optional[str] = None) -> list:
+    """Transition any RUNNING run bound to an issue into ``waiting`` (paused, awaiting a
+    human decision) so the reaper's heartbeat-age check doesn't mark it ``stale``. Used by
+    report_blocker. Returns the paused runs; each resumes automatically on its next
+    heartbeat/telemetry event (see touch_run). (#221)"""
+    runs = (
+        db.query(AgentRun)
+        .filter(AgentRun.issue_id == issue_id, AgentRun.status == "running")
+        .all()
+    )
+    for r in runs:
+        r.status = "waiting"
+    return runs
 
 
 def close_by_session(db: Session, session_id: str, *, status: str = "completed",

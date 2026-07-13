@@ -17,28 +17,33 @@ interface BreadcrumbProps {
 
 export function Breadcrumb({ items, className }: BreadcrumbProps) {
   return (
-    <nav className={cn("flex items-center space-x-1 text-sm text-muted-foreground", className)}>
+    <nav className={cn("flex min-w-0 items-center space-x-1 text-sm text-muted-foreground", className)}>
       <Link
-        href="/"
+        href="/dashboard"
         className="flex items-center hover:text-foreground transition-colors"
       >
-        <Home className="h-4 w-4" />
+        <Home className="h-4 w-4 shrink-0" />
       </Link>
 
       {items.map((item, index) => (
-        <div key={index} className="flex items-center space-x-1">
-          <ChevronRight className="h-4 w-4" />
+        <div key={index} className="flex min-w-0 items-center space-x-1">
+          <ChevronRight className="h-4 w-4 shrink-0" />
           {item.href && !item.isCurrentPage ? (
             <Link
               href={item.href}
-              className="hover:text-foreground transition-colors"
+              title={item.title}
+              className="inline-block max-w-[16rem] truncate align-bottom hover:text-foreground transition-colors"
             >
               {item.title}
             </Link>
           ) : (
-            <span className={cn(
-              item.isCurrentPage ? "text-foreground font-medium" : "text-muted-foreground"
-            )}>
+            <span
+              title={item.title}
+              className={cn(
+                "inline-block max-w-[16rem] truncate align-bottom",
+                item.isCurrentPage ? "text-foreground font-medium" : "text-muted-foreground"
+              )}
+            >
               {item.title}
             </span>
           )}

@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { SimilarIssuesHint } from '@/components/issues/similar-issues-hint';
 import { Badge } from '@/components/ui/badge';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import {
@@ -81,67 +82,6 @@ interface CreateIssueFormProps {
   repo: string;
   user: UserProp;
 }
-
-// ---------- Mock Data ----------
-
-const availableLabels: LabelOption[] = [
-  { name: 'bug', color: '#EF4444', description: 'Something is broken' },
-  { name: 'enhancement', color: '#84CC16', description: 'New feature or request' },
-  { name: 'documentation', color: '#8B5CF6', description: 'Improvements or additions to documentation' },
-  { name: 'ui', color: '#3B82F6', description: 'User interface related' },
-  { name: 'help wanted', color: '#0EA5E9', description: 'Extra attention is needed' },
-  { name: 'good first issue', color: '#10B981', description: 'Good for newcomers' },
-  { name: 'priority:high', color: '#DC2626', description: 'High priority issue' },
-  { name: 'priority:critical', color: '#991B1B', description: 'Critical priority issue' },
-];
-
-const availableAssignees: AssigneeOption[] = [
-  { username: 'alice', email: 'alice@example.com' },
-  { username: 'bob', email: 'bob@example.com' },
-  { username: 'charlie', email: 'charlie@example.com' },
-  { username: 'diana', email: 'diana@example.com' },
-];
-
-const availableMilestones: MilestoneOption[] = [
-  { title: 'v1.2.1', dueOn: '2024-02-01', description: 'Patch release' },
-  { title: 'v2.0.0', dueOn: '2024-03-15', description: 'Major release with new features' },
-  { title: 'Future', dueOn: null, description: 'Items for future consideration' },
-];
-
-const availableReleases: ReleaseOption[] = [
-  { title: 'v2.0.0-beta.1', tagName: 'v2.0.0-beta.1' },
-  { title: 'v1.2.1', tagName: 'v1.2.1' },
-  { title: 'v1.2.0', tagName: 'v1.2.0' },
-];
-
-const availableGroups: GroupNode[] = [
-  {
-    name: 'Frontend',
-    path: 'frontend',
-    children: [
-      { name: 'UI / Design System', path: 'frontend/design-system' },
-      { name: 'Components', path: 'frontend/components' },
-      { name: 'Pages', path: 'frontend/pages' },
-    ],
-  },
-  {
-    name: 'Backend',
-    path: 'backend',
-    children: [
-      { name: 'API', path: 'backend/api' },
-      { name: 'Database', path: 'backend/database' },
-      { name: 'Auth', path: 'backend/auth' },
-    ],
-  },
-  {
-    name: 'Infrastructure',
-    path: 'infrastructure',
-    children: [
-      { name: 'CI/CD', path: 'infrastructure/ci-cd' },
-      { name: 'Monitoring', path: 'infrastructure/monitoring' },
-    ],
-  },
-];
 
 // ---------- Helpers ----------
 
@@ -270,12 +210,12 @@ export function CreateIssueForm({ owner, repo, user }: CreateIssueFormProps) {
   const [isPending, startTransition] = useTransition();
   const router = useRouter();
 
-  // Real labels & milestones (shadow the mock option lists) so selections persist on create.
+  // Real labels & milestones (real API data) so selections persist on create.
   const { data: realLabels } = useApi<any[]>(`/repos/${owner}/${repo}/issues/labels`);
   const { data: realMilestones } = useApi<any[]>(`/repos/${owner}/${repo}/issues/milestones`);
   const availableLabels = (realLabels ?? []).map((l: any) => ({ name: l.name, color: l.color, description: l.description || '' }));
   const availableMilestones = (realMilestones ?? []).map((m: any) => ({ title: m.title, dueOn: m.due_date || null, description: m.description || '' }));
-  // Real releases & groups (shadow the mock lists). Release selection stores the real id
+  // Real releases & groups (real API data). Release selection stores the real id
   // in `tagName`; groups map selected ltree paths back to ids for the payload.
   const { data: realReleases } = useApi<{ releases: any[] }>(`/repos/${owner}/${repo}/releases`);
   // /groups returns GroupListResponse ({ groups, total }), NOT a bare array — read .groups.
@@ -376,6 +316,7 @@ export function CreateIssueForm({ owner, repo, user }: CreateIssueFormProps) {
                 className="text-base"
                 required
               />
+              <SimilarIssuesHint owner={owner} repo={repo} title={title} body={body} />
             </div>
 
             {/* Body with Write/Preview tabs */}

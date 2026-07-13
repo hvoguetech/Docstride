@@ -1,12 +1,14 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/use-api';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { buildEventTree, type RunEvent, type RunEventsResponse } from '../[owner]/[repo]/runs/types';
+import { EventStep } from '../[owner]/[repo]/runs/event-step';
 import {
   Activity,
   AlertTriangle,
@@ -21,13 +23,17 @@ import {
   Unlink,
   Unlock,
   Workflow,
+  ChevronRight,
+  ChevronDown,
 } from 'lucide-react';
 import {
   formatAge,
   isIdle,
+  groupRunsByRepo,
   splitRepoSlug,
   type FleetResponse,
   type FleetRun,
+  type UnattributedRun,
 } from './types';
 import { useFleetStream } from './use-fleet-stream';
 import { ForceReleaseDialog } from './force-release-dialog';
@@ -120,7 +126,10 @@ function AgentRow({
   onForceRelease: (run: FleetRun) => void;
   heartbeatTimeout?: number;
 }) {
-  const idle = isIdle(run, heartbeatTimeout);
+  const waiting = !!run.waiting;
+  // A run paused for a human decision isn't "idle/maybe-dead" — surface it distinctly.
+  const idle = !waiting && isIdle(run, heartbeatTimeout);
+  const [expanded, setExpanded] = useState(false);
   const parts = splitRepoSlug(run.repo);
   const issueHref =
     parts && run.issue_number != null
@@ -132,8 +141,17 @@ function AgentRow({
       : null;
 
   return (
-    <Card className={run.stuck ? 'border-red-300 dark:border-red-800' : idle ? 'border-amber-300 dark:border-amber-800' : undefined}>
+    <Card className={run.stuck ? 'border-red-300 dark:border-red-800' : waiting ? 'border-blue-300 dark:border-blue-800' : idle ? 'border-amber-300 dark:border-amber-800' : undefined}>
       <CardContent className="flex flex-col gap-3 py-3 lg:flex-row lg:items-center lg:gap-4">
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          className="shrink-0 text-muted-foreground hover:text-foreground"
+          title={expanded ? 'Hide tool calls' : 'Show tool calls'}
+          aria-expanded={expanded}
+        >
+          {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+        </button>
         {/* Agent + model */}
         <div className="min-w-0 lg:w-48 lg:shrink-0">
           <div className="flex items-center gap-2">
@@ -142,6 +160,11 @@ function AgentRow({
               {run.agent_name || 'Unknown agent'}
             </span>
             {run.stuck && <StuckBadge />}
+            {waiting && (
+              <Badge variant="outline" className="border-blue-400 text-[10px] text-blue-600 dark:text-blue-300">
+                Waiting for input
+              </Badge>
+            )}
           </div>
           {run.model && (
             <Badge
@@ -194,10 +217,12 @@ function AgentRow({
           {run.last_seen_seconds != null && (
             <MetaCell icon={Activity}>
               <span
-                className={idle ? 'text-amber-600 dark:text-amber-400' : ''}
-                title={idle ? 'No heartbeat/event within the liveness window — may be dead (will be marked stale)' : 'Last heartbeat/event from the agent'}
+                className={waiting ? 'text-blue-600 dark:text-blue-300' : idle ? 'text-amber-600 dark:text-amber-400' : ''}
+                title={waiting ? 'Paused awaiting a human decision (report_blocker) — not stale' : idle ? 'No heartbeat/event within the liveness window — may be dead (will be marked stale)' : 'Last heartbeat/event from the agent'}
               >
-                seen {formatAge(run.last_seen_seconds)} ago{idle ? ' · idle' : ''}
+                {waiting
+                  ? `paused ${formatAge(run.last_seen_seconds)}`
+                  : `seen ${formatAge(run.last_seen_seconds)} ago${idle ? ' · idle' : ''}`}
               </span>
             </MetaCell>
           )}
@@ -241,6 +266,104 @@ function AgentRow({
           )}
         </div>
       </CardContent>
+      {expanded && (
+        <div className="border-t px-4 py-3">
+          <InlineRunEvents runId={run.run_id} />
+        </div>
+      )}
+    </Card>
+  );
+}
+
+// #226: inline tool-call/activity tree for a run, fetched on expand. Reuses the run
+// detail page's buildEventTree + EventStep so we don't duplicate the timeline rendering.
+function InlineRunEvents({ runId }: { runId: string }) {
+  const [events, setEvents] = useState<RunEvent[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setEvents(null);
+    setError(null);
+    apiFetch<RunEventsResponse>(`/runs/${runId}/events?limit=500`)
+      .then((r) => {
+        if (!cancelled) setEvents(r.events || []);
+      })
+      .catch((e: any) => {
+        if (!cancelled) setError(e?.message || 'Failed to load tool calls.');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [runId]);
+
+  if (error) return <p className="text-xs text-red-600 dark:text-red-400">{error}</p>;
+  if (events === null) {
+    return (
+      <div className="flex items-center gap-2 text-xs text-muted-foreground">
+        <Loader2 className="h-3 w-3 animate-spin" /> Loading tool calls…
+      </div>
+    );
+  }
+  if (events.length === 0) {
+    return <p className="text-xs text-muted-foreground">No events recorded for this run.</p>;
+  }
+  const tree = buildEventTree(events);
+  return (
+    <div className="space-y-1.5">
+      {tree.map((node) => (
+        <EventStep key={node.id} runId={runId} node={node} />
+      ))}
+    </div>
+  );
+}
+
+function UnattributedRow({
+  run,
+  heartbeatTimeout,
+}: {
+  run: UnattributedRun;
+  heartbeatTimeout?: number;
+}) {
+  // isIdle only reads last_seen_seconds; an UnattributedRun carries it, so the cast is safe.
+  const idle = isIdle(run as unknown as FleetRun, heartbeatTimeout);
+  return (
+    <Card className={idle ? 'border-amber-300 dark:border-amber-800' : undefined}>
+      <CardContent className="flex flex-col gap-3 py-3 lg:flex-row lg:items-center lg:gap-4">
+        <div className="min-w-0 lg:w-48 lg:shrink-0">
+          <div className="flex items-center gap-2">
+            <Bot className="h-4 w-4 shrink-0 text-muted-foreground" />
+            <span className="truncate font-semibold">{run.agent_name || 'Unknown agent'}</span>
+          </div>
+          {run.model && (
+            <Badge variant="secondary" className="mt-1 text-[10px] font-mono">
+              <Cpu className="mr-1 h-3 w-3" />
+              {run.model}
+            </Badge>
+          )}
+        </div>
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex items-center gap-1.5 text-sm text-muted-foreground">
+            <Unlink className="h-3.5 w-3.5 shrink-0" />
+            Not attributed to a repository yet
+          </div>
+          {run.session_id && (
+            <MetaCell icon={FileText}>
+              <span className="font-mono">{run.session_id}</span>
+            </MetaCell>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 lg:w-44 lg:shrink-0 lg:flex-col lg:items-start lg:gap-1">
+          <MetaCell icon={Clock}>run {formatAge(run.run_age_seconds)}</MetaCell>
+          {run.last_seen_seconds != null && (
+            <MetaCell icon={Activity}>
+              <span className={idle ? 'text-amber-600 dark:text-amber-400' : ''}>
+                seen {formatAge(run.last_seen_seconds)} ago{idle ? ' · idle' : ''}
+              </span>
+            </MetaCell>
+          )}
+        </div>
+      </CardContent>
     </Card>
   );
 }
@@ -270,6 +393,7 @@ export default function FleetPage() {
   };
 
   const runs = data?.runs ?? [];
+  const unattributed = data?.unattributed ?? [];
   const summary = data?.summary;
 
   return (
@@ -287,22 +411,48 @@ export default function FleetPage() {
             has gone stale.
           </p>
         </div>
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => refetch()}
-          disabled={isFetching}
-        >
-          {isFetching ? <Loader2 className="h-4 w-4 animate-spin" /> : '↻'}
-        </Button>
+        <div className="flex items-center gap-1">
+          <Link
+            href="/fleet/analytics"
+            className="inline-flex h-8 items-center rounded-md border px-3 text-sm hover:bg-muted"
+          >
+            Analytics
+          </Link>
+          <Link
+            href="/fleet/tools"
+            className="inline-flex h-8 items-center rounded-md border px-3 text-sm hover:bg-muted"
+          >
+            Tools
+          </Link>
+          <Link
+            href="/fleet/activity"
+            className="inline-flex h-8 items-center rounded-md border px-3 text-sm hover:bg-muted"
+          >
+            Activity
+          </Link>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => refetch()}
+            disabled={isFetching}
+          >
+            {isFetching ? <Loader2 className="h-4 w-4 animate-spin" /> : '↻'}
+          </Button>
+        </div>
       </div>
 
       {/* Summary strip */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-6">
         <SummaryStat
           icon={Bot}
           label="Active"
           value={summary?.active_runs ?? 0}
+        />
+        <SummaryStat
+          icon={Clock}
+          label="Waiting"
+          value={summary?.waiting ?? 0}
+          tone={summary && (summary.waiting ?? 0) > 0 ? 'warn' : 'default'}
         />
         <SummaryStat
           icon={Workflow}
@@ -346,7 +496,7 @@ export default function FleetPage() {
       )}
 
       {/* Empty */}
-      {!isLoading && !isError && runs.length === 0 && (
+      {!isLoading && !isError && runs.length === 0 && unattributed.length === 0 && (
         <div className="flex flex-col items-center justify-center py-16 text-center">
           <Bot className="mb-4 h-12 w-12 text-muted-foreground/40" />
           <h3 className="text-lg font-medium text-muted-foreground">
@@ -358,14 +508,45 @@ export default function FleetPage() {
         </div>
       )}
 
-      {/* Agent rows */}
+      {/* Agent rows — grouped by repository (its session runs nested under it) */}
       {!isLoading && !isError && runs.length > 0 && (
+        <div className="space-y-4">
+          {groupRunsByRepo(runs).map(({ repo, runs: repoRuns }) => (
+            <div key={repo} className="space-y-2">
+              <h2 className="flex items-center gap-2 px-1 text-sm font-semibold text-muted-foreground">
+                <Workflow className="h-4 w-4" />
+                {repo}
+                <span className="font-normal text-muted-foreground/60">
+                  ({repoRuns.length})
+                </span>
+              </h2>
+              {repoRuns.map((run) => (
+                <AgentRow
+                  key={run.run_id}
+                  run={run}
+                  onForceRelease={openRelease}
+                  heartbeatTimeout={data?.heartbeat_timeout_seconds}
+                />
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Unattributed — the caller's own running agents we couldn't place in a repo */}
+      {!isLoading && !isError && unattributed.length > 0 && (
         <div className="space-y-2">
-          {runs.map((run) => (
-            <AgentRow
+          <h2 className="flex items-center gap-2 pt-2 text-sm font-semibold text-muted-foreground">
+            <Unlink className="h-4 w-4" />
+            Unattributed ({unattributed.length})
+            <span className="font-normal text-muted-foreground/60">
+              — running, but not yet tied to a repository
+            </span>
+          </h2>
+          {unattributed.map((run) => (
+            <UnattributedRow
               key={run.run_id}
               run={run}
-              onForceRelease={openRelease}
               heartbeatTimeout={data?.heartbeat_timeout_seconds}
             />
           ))}

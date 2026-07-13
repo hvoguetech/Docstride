@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, status, Query
+from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
@@ -12,6 +12,8 @@ from ..core.database import get_db
 from ..core.access import ensure_repo_access
 from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..services import activity_log
+from ..services import mentions
+from ..services import attachments
 from ..models.user import User
 from ..models.repository import Repository
 from ..models.document import Document, DocumentRevision, DocumentLockLog, Folder, DocumentReview, DocumentComment, SpecSection, AcceptanceCriterion, ACStatus, ContextType, ContextStatus, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, DocumentVerification, next_ac_ref
@@ -26,6 +28,7 @@ from ..schemas.document import (
     DocumentSupersedeRequest,
     DocumentDeprecateRequest,
     DocumentScopeRequest,
+    DocumentTransferRequest,
     DocumentRevisionCreate,
     DocumentRevisionResponse,
     DocumentRevisionSummaryResponse,
@@ -49,10 +52,14 @@ from ..schemas.document import (
 from ..models.test_case_spec import TestCaseSpec
 from ..models.issue import Issue
 from ..models.reference import issue_document_table
+from ..models.linked_pr import LinkedPullRequest
+from ..models.file import FileAsset, FileVersion
+from ..models.workspace import Workspace
 from ..services.event_bus import event_bus
 from ..services import chunking
 from ..services import spec_scoring
 from ..schemas.spec_quality_score import SpecQualityScoreResponse, SpecQualityReport
+from ..schemas.spec_advisor import SpecAdvisorReport
 from ..rbac.enforcer import get_user_roles
 from pydantic import BaseModel
 
@@ -274,6 +281,10 @@ async def specs_overview(
         if st in (ACStatus.met, ACStatus.waived):
             ac_met[did] = ac_met.get(did, 0) + 1
 
+    # Requirements-coverage (% of clauses enforced by a passing, merged test) per doc.
+    from ..services import requirements_coverage
+    pct_enforced = requirements_coverage.pct_enforced_by_document(db, repository.id, docs)
+
     # Quality aggregate = mean score of the CURRENT revision's attribute scores.
     cur_rev = {d.id: d.current_revision_id for d in docs}
     q_sum: dict = {}
@@ -300,10 +311,165 @@ async def specs_overview(
             "is_locked": bool(d.is_locked),
             "ac_met": met,
             "ac_total": total,
+            "pct_enforced": pct_enforced.get(str(d.id)),
             "quality_aggregate": round(q_sum[d.id] / cnt) if cnt else None,
             "updated_at": d.updated_at.isoformat() if d.updated_at else None,
         })
     return out
+
+
+@router.get("/{doc_id}/requirements-coverage")
+async def requirements_coverage_map(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Live requirements-coverage map for a spec: every acceptance criterion (PRD
+    clause) bucketed spec → test → merged. Advisory read model — nothing gates on it.
+
+    Buckets per clause: enforced (passing test, merged) | passing_unmerged | failing |
+    vacuous (test present but not enforcing) | no_test; waived clauses are shown but
+    excluded from the denominator. ``summary.pct_enforced`` is the headline number."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    document = (
+        db.query(Document)
+        .filter(Document.id == doc_id, Document.repository_id == repository.id)
+        .first()
+    )
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    from ..services import requirements_coverage
+    return requirements_coverage.compute_document_coverage(db, repository.id, document)
+
+
+@router.post("/import-existing-files")
+async def import_existing_files(
+    owner: str,
+    repo: str,
+    folder_id: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Backfill (atlas #228): import already-uploaded parseable files (.md/.html/.pdf/.docx)
+    in this repo as spec Documents, so pre-#220 uploads show up in Specs. Idempotent —
+    skips a file whose derived title already has an active Document. Returns per-file
+    outcomes ({counts, imported, skipped, failed}). Run intentionally per repo."""
+    from ..services import doc_import
+    from ..services.object_store import blob_store
+
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    # Owner-only: bulk-creating Documents from every uploaded file is a workspace-owner
+    # action (the UI hides the button for non-owners; enforce it here too).
+    ws = (
+        db.query(Workspace).filter(Workspace.id == repository.workspace_id).first()
+        if repository.workspace_id else None
+    )
+    owner_id = ws.owner_id if ws else repository.owner_id
+    if current_user.id != owner_id:
+        raise HTTPException(
+            status_code=403, detail="Only the workspace owner can import existing files."
+        )
+
+    q = db.query(FileAsset).filter(FileAsset.repository_id == repository.id)
+    if folder_id:
+        q = q.filter(FileAsset.folder_id == folder_id)
+    assets = q.all()
+
+    imported, skipped, failed = [], [], []
+    for asset in assets:
+        ext = ("." + asset.name.rsplit(".", 1)[-1].lower()) if "." in (asset.name or "") else ""
+        if ext not in doc_import.SUPPORTED_EXTS:
+            skipped.append({"file": asset.name, "reason": "unsupported type"})
+            continue
+        ver = (
+            db.query(FileVersion).filter(FileVersion.id == asset.current_version_id).first()
+            if asset.current_version_id else None
+        )
+        if ver is None or not ver.storage_key:
+            failed.append({"file": asset.name, "reason": "no stored content"})
+            continue
+        try:
+            content = blob_store.get_bytes(ver.storage_key)
+            title, markdown = doc_import.parse_to_markdown(asset.name, content, ver.mime_type)
+        except doc_import.DocImportError as e:
+            skipped.append({"file": asset.name, "reason": str(e)})
+            continue
+        except Exception as e:  # blob fetch / decode failure
+            failed.append({"file": asset.name, "reason": f"read failed: {e}"})
+            continue
+        exists = db.query(Document).filter(
+            Document.repository_id == repository.id,
+            Document.title == title,
+            Document.context_status == ContextStatus.active,
+        ).first()
+        if exists is not None:
+            skipped.append({"file": asset.name, "reason": "a document with this title already exists"})
+            continue
+        doc_data = DocumentCreate(
+            title=title,
+            folder_id=str(asset.folder_id) if asset.folder_id else None,
+            content_text=markdown,
+            content_json={"type": "doc", "format": "markdown", "source": markdown},
+            content_html="",
+            category="product-spec",
+            summary=f"Imported from uploaded file {asset.name}",
+        )
+        try:
+            await create_document(owner, repo, doc_data, db, current_user)
+            imported.append({"file": asset.name, "title": title})
+        except Exception as e:  # HTTPException (e.g. locked) or unexpected — record, keep going
+            failed.append({"file": asset.name, "reason": f"create failed: {e}"})
+
+    return {
+        "counts": {"imported": len(imported), "skipped": len(skipped), "failed": len(failed)},
+        "imported": imported,
+        "skipped": skipped,
+        "failed": failed,
+    }
+
+
+@router.post("/import", response_model=DocumentDetailResponse, status_code=status.HTTP_201_CREATED)
+async def import_document(
+    owner: str,
+    repo: str,
+    file: UploadFile = File(...),
+    folder_id: Optional[str] = Form(None),
+    category: Optional[str] = Form("product-spec"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Import an uploaded file (.md/.html/.pdf/.docx) as a spec Document so it shows in Specs.
+
+    Parses the file to markdown/text, then creates a Document via the normal create path
+    (same-name → new revision, category resolution, chunking, spec extraction). Unparseable
+    files (unsupported type, scanned PDF, empty, or a missing optional parser) return 422.
+    """
+    from ..services import doc_import
+
+    contents = await file.read()
+    if not contents:
+        raise HTTPException(status_code=422, detail="Uploaded file is empty.")
+    try:
+        title, markdown = doc_import.parse_to_markdown(
+            file.filename or "", contents, file.content_type
+        )
+    except doc_import.DocImportError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+    doc_data = DocumentCreate(
+        title=title,
+        folder_id=folder_id or None,
+        content_text=markdown,
+        content_json={"type": "doc", "format": "markdown", "source": markdown},
+        content_html="",
+        category=category or None,
+        summary=f"Imported from {file.filename}",
+    )
+    # Reuse the standard create path (revisioning, category, chunking, spec extraction).
+    return await create_document(owner, repo, doc_data, db, current_user)
 
 
 @router.post("", response_model=DocumentDetailResponse, status_code=status.HTTP_201_CREATED)
@@ -504,6 +670,12 @@ async def create_document(
     _schedule_spec_structure(document.id)   # required-structure coverage for the spec type
     _schedule_onyx_index(document.id)        # index into the workspace KB (per-workspace project)
 
+    # @mentions in the spec/document body (from the first revision's text).
+    mentions.sync_mentions_safe(
+        db, source_type="spec_body", source_id=document.id,
+        text=doc_data.content_text, author_id=current_user.id, repository=repository,
+    )
+
     resp = DocumentDetailResponse.model_validate(document)
     resp.current_revision = DocumentRevisionResponse.model_validate(revision)
     return resp
@@ -588,6 +760,75 @@ async def get_quality_scores(
     return _build_quality_report(db, document)
 
 
+@router.get("/{doc_id}/advisor", response_model=SpecAdvisorReport)
+async def get_spec_advisor(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Unified advisory report: the existing quality + structure analyses normalized into one
+    list of actionable Findings (each with a status and a next action) + a summary.
+    Read-time only, advisory — never gates a transition. Empty until the spec has been
+    scored / structure-checked. (Tech-readiness joins as a third dimension later.)"""
+    from ..services import spec_advisor
+    document = _resolve_document_or_404(owner, repo, doc_id, db, current_user)
+    return spec_advisor.build_advisor_report(db, document)
+
+
+@router.get("/{doc_id}/issues")
+async def get_document_linked_issues(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Issues linked to this spec (the reverse of the issue→spec link), for a traceability
+    tree on the spec page. Union of the issue↔document links (incl. create_task spec_id) and
+    the doc's sections' linked_issue_id. Each carries `parent_number` — set only when the
+    parent is ALSO linked to this spec — so the UI nests hierarchy without pulling in
+    unrelated issues."""
+    from ..services import issue_graph
+    document = _resolve_document_or_404(owner, repo, doc_id, db, current_user)
+
+    ids: set = set()
+    for row in db.execute(
+        issue_document_table.select()
+        .with_only_columns(issue_document_table.c.issue_id)
+        .where(issue_document_table.c.document_id == document.id)
+    ).all():
+        ids.add(row[0])
+    for (linked_id,) in db.query(SpecSection.linked_issue_id).filter(
+        SpecSection.document_id == document.id,
+        SpecSection.linked_issue_id.isnot(None),
+    ).all():
+        ids.add(linked_id)
+    if not ids:
+        return []
+
+    issues = db.query(Issue).filter(
+        Issue.id.in_(ids), Issue.repository_id == document.repository_id
+    ).all()
+    linked_numbers = {i.id: i.number for i in issues}
+
+    out = []
+    for i in issues:
+        parent = issue_graph.get_parent(db, i.id)
+        out.append({
+            "number": i.number,
+            "title": i.title,
+            "state": i.state.value if hasattr(i.state, "value") else str(i.state),
+            "status": i.status,
+            "type": i.type,
+            # nest only within this spec's linked set (roots = parent not linked here)
+            "parent_number": linked_numbers.get(parent.id) if parent else None,
+        })
+    out.sort(key=lambda x: x["number"])
+    return out
+
+
 @router.post("/{doc_id}/quality-score", response_model=SpecQualityReport)
 async def score_quality_now(
     owner: str,
@@ -653,8 +894,17 @@ class AgentChatMessage(BaseModel):
     content: str
 
 
+class AgentChatRef(BaseModel):
+    # A reference the chat picker attached: an issue (kind='issue', ref='#N'/'N') or a spec
+    # (kind='doc', id=<uuid>). Bare `#N` in the message text is also picked up server-side.
+    kind: str
+    ref: Optional[str] = None
+    id: Optional[str] = None
+
+
 class AgentChatRequest(BaseModel):
     messages: list[AgentChatMessage]
+    refs: Optional[list[AgentChatRef]] = None
 
 
 @router.post("/{doc_id}/agent/chat")
@@ -664,12 +914,17 @@ async def agent_chat(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Refinery Agent: one conversational turn over the spec. Returns {reply,
-    proposed_content, enabled}. Generates only — applying a proposal creates a revision via
-    the normal save path (human applies)."""
+    """Spec Agent: one conversational turn over the spec. Returns {reply, proposed_content,
+    enabled, resolved_refs}. Referenced issues (`#N`) / specs (picker refs) are resolved
+    repo-scoped and injected as context (atlas #238). Generates only — applying a proposal
+    creates a revision via the normal save path (human applies)."""
     from ..services import spec_agent
     document = _resolve_document_or_404(owner, repo, doc_id, db, current_user)
-    return spec_agent.chat(db, document, [m.model_dump() for m in body.messages])
+    return spec_agent.chat(
+        db, document,
+        [m.model_dump() for m in body.messages],
+        refs=[r.model_dump() for r in body.refs] if body.refs else None,
+    )
 
 
 @router.post("/{doc_id}/structure-check")
@@ -1029,6 +1284,91 @@ async def set_document_scope(
     else:
         document.workspace_id = None
 
+    db.commit()
+    db.refresh(document)
+    return DocumentResponse.model_validate(document)
+
+
+def _resolve_user(db: Session, ident: str):
+    """Resolve a user by id (UUID) or username. Returns the User or None."""
+    ident = (ident or "").strip()
+    if not ident:
+        return None
+    import uuid as _uuid
+    try:
+        return db.query(User).filter(User.id == _uuid.UUID(ident)).first()
+    except (ValueError, AttributeError):
+        return db.query(User).filter(User.username == ident).first()
+
+
+@router.post("/{doc_id}/transfer", response_model=DocumentResponse)
+async def transfer_document_owner(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: DocumentTransferRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Reassign a document's author (ownership attribution) to another workspace member.
+
+    ``author_id`` is otherwise set once at creation and never changes — this is the sole
+    transfer path, and it unblocks offboarding (author_id is a RESTRICT FK, so a user who
+    authored specs can't be deleted until their docs are handed off). Human-only; the
+    caller must be the repo owner or hold a workspace owner/admin role (a reviewer must
+    NOT be able to reassign ownership). Attribution only — access stays role-based."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    _require_human(current_user)
+
+    # Authority: repo owner, or an owner/admin role in the workspace. (Deliberately NOT
+    # the assigned-reviewer path in _require_engineer — reviewing ≠ reassigning ownership.)
+    if repository.owner_id != current_user.id:
+        roles = get_user_roles(current_user.username, owner) or []
+        if not any(r in ("owner", "admin") for r in roles):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only the repo owner or a workspace owner/admin can transfer a document",
+            )
+
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+    target = _resolve_user(db, data.new_author)
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target user not found")
+
+    # The new owner must be able to access this repo (a member of its workspace / a grantee).
+    try:
+        ensure_repo_access(repository, target, db)
+    except HTTPException:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Target user is not a member of this repository's workspace",
+        )
+
+    if document.author_id == target.id:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Document is already owned by that user",
+        )
+
+    prev_author_id = document.author_id
+    document.author_id = target.id
+    # Hand a dangling edit-lock held by the previous owner to the new owner so it
+    # doesn't strand on someone who no longer owns the doc.
+    if document.is_locked and document.locked_by_id == prev_author_id:
+        document.locked_by_id = target.id
+
+    activity_log.record_event(
+        db, "document_ownership_transferred", repository_id=repository.id,
+        actor=current_user.username, actor_id=current_user.id,
+        old_value=str(prev_author_id), new_value=str(target.id),
+        comment=f"author → {target.username}",
+    )
     db.commit()
     db.refresh(document)
     return DocumentResponse.model_validate(document)
@@ -1631,20 +1971,36 @@ async def add_document_comment(
         author_id=current_user.id,
         body=data.body,
         section_ref=data.section_ref,
+        line_start=data.line_start,
+        line_end=data.line_end,
         revision_number=data.revision_number,
     )
     db.add(comment)
     db.commit()
     db.refresh(comment)
 
+    # @mentions in the document comment.
+    mentions.sync_mentions_safe(
+        db, source_type="doc_comment", source_id=comment.id,
+        text=comment.body, author_id=current_user.id, repository=repository,
+    )
+    # Link any uploaded attachments to this comment.
+    attachments.link_attachments_safe(
+        db, source_type="doc_comment", source_id=comment.id,
+        attachment_ids=data.attachment_ids, repository=repository,
+    )
+
     return {
         "id": str(comment.id),
         "body": comment.body,
         "section_ref": comment.section_ref,
+        "line_start": comment.line_start,
+        "line_end": comment.line_end,
         "author_username": current_user.username,
         "resolved": comment.resolved,
         "revision_number": comment.revision_number,
         "created_at": str(comment.created_at),
+        "attachments": attachments.serialized_for(db, "doc_comment", comment.id, owner, repo),
     }
 
 
@@ -1682,10 +2038,13 @@ async def list_document_comments(
             "author_id": str(c.author_id),
             "body": c.body,
             "section_ref": c.section_ref,
+            "line_start": c.line_start,
+            "line_end": c.line_end,
             "author_username": c.author.username,
             "resolved": c.resolved,
             "revision_number": c.revision_number,
             "created_at": str(c.created_at),
+            "attachments": attachments.serialized_for(db, "doc_comment", c.id, owner, repo),
         }
         for c in comments
     ]
@@ -1732,6 +2091,63 @@ async def resolve_comment(
 
 
 # ── Spec Sections ────────────────────────────────────────────────────────
+
+
+@router.get("/{doc_id}/pull-requests")
+async def list_document_pull_requests(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    revision: Optional[int] = Query(None, description="Filter to PRs stamped against this spec revision number"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """PRs recorded against this spec (atlas #180). Each PR is stamped at link time with the
+    spec revision it was built against; ``?revision=N`` narrows to a single revision. Each
+    item carries ``spec_revision_number`` and ``spec_is_stale`` (the doc has advanced past it)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+    query = db.query(LinkedPullRequest).filter(LinkedPullRequest.spec_document_id == doc_id)
+    if revision is not None:
+        rev = db.query(DocumentRevision.id).filter(
+            DocumentRevision.document_id == doc_id,
+            DocumentRevision.revision_number == revision,
+        ).first()
+        if not rev:
+            return {"items": [], "total": 0}
+        query = query.filter(LinkedPullRequest.spec_revision_id == rev[0])
+
+    prs = query.order_by(LinkedPullRequest.created_at.desc()).all()
+
+    # Revision-number lookup for this doc (small: revisions-per-doc), + current revision for staleness.
+    rev_numbers = dict(
+        db.query(DocumentRevision.id, DocumentRevision.revision_number)
+        .filter(DocumentRevision.document_id == doc_id).all()
+    )
+    current_rev = document.current_revision_id
+    items = [
+        {
+            "id": str(pr.id),
+            "issue_id": str(pr.issue_id),
+            "github_pr_number": pr.github_pr_number,
+            "github_pr_url": pr.github_pr_url,
+            "title": pr.title,
+            "state": pr.state,
+            "spec_document_id": str(pr.spec_document_id) if pr.spec_document_id else None,
+            "spec_revision_id": str(pr.spec_revision_id) if pr.spec_revision_id else None,
+            "spec_revision_number": rev_numbers.get(pr.spec_revision_id),
+            "spec_is_stale": (pr.spec_revision_id != current_rev) if (pr.spec_revision_id and current_rev) else None,
+            "created_at": str(pr.created_at) if pr.created_at else None,
+        }
+        for pr in prs
+    ]
+    return {"items": items, "total": len(items)}
 
 
 @router.get("/{doc_id}/sections")
@@ -2365,6 +2781,23 @@ def _enforce_ac_bar(document: Document, db: Session) -> None:
         )
 
 
+def _autostructure_spec_if_empty(db: Session, document: Document) -> None:
+    """When a spec has zero sections, derive them (+ draft ACs) from its markdown body
+    deterministically (no LLM key), so the PM AC bar checks real criteria instead of
+    hard-failing on a body-only spec. Best-effort — never raises; if the body has no
+    detectable criteria this is a no-op and the AC bar still (correctly) blocks."""
+    try:
+        has_section = db.query(SpecSection.id).filter(
+            SpecSection.document_id == document.id).first() is not None
+        if has_section:
+            return
+        from ..services.spec_body_parse import structure_from_body
+        structure_from_body(db, document)
+        db.flush()
+    except Exception:
+        logger.exception("auto-structure from body failed for document %s", document.id)
+
+
 @router.post("/{doc_id}/submit-for-review", response_model=DocumentResponse)
 async def submit_spec_for_review(
     owner: str,
@@ -2379,6 +2812,9 @@ async def submit_spec_for_review(
     repository = get_repository_or_404(owner, repo, db, current_user)
     document = _get_spec_or_404(repository, doc_id, db)
     _guard_readiness(document, "in_review")
+    # If the spec has no structured sections yet, derive them from the body first (keyless,
+    # deterministic) so a body-only spec passes the bar instead of erroring "no sections".
+    _autostructure_spec_if_empty(db, document)
     _enforce_ac_bar(document, db)
 
     document.readiness = SpecReadiness.in_review.value
@@ -2393,6 +2829,31 @@ async def submit_spec_for_review(
     db.commit()
     db.refresh(document)
     return DocumentResponse.model_validate(document)
+
+
+@router.post("/{doc_id}/extract-from-body")
+async def extract_spec_from_body(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Derive spec sections + draft acceptance criteria from the document's markdown body,
+    deterministically (no LLM key). Structure-editing action — refused when the spec is
+    locked (its structure is frozen). Idempotent: re-running skips existing (section,
+    description) ACs. Returns the counts created."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    document = _get_spec_or_404(repository, doc_id, db)
+    if document.is_locked:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Spec is locked; its structure is frozen.",
+        )
+    from ..services.spec_body_parse import structure_from_body
+    result = structure_from_body(db, document)
+    db.commit()
+    return result
 
 
 @router.post("/{doc_id}/approve", response_model=DocumentResponse)

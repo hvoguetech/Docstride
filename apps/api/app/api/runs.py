@@ -15,6 +15,7 @@ from sqlalchemy import func, or_, and_
 from sqlalchemy.orm import Session
 from starlette.responses import StreamingResponse
 
+from ..core.config import settings
 from ..core.database import get_db
 from ..core.security import verify_token
 from ..middleware.auth import get_current_user_optional, get_current_user_or_api_key
@@ -49,6 +50,7 @@ def _event_dict(e: AgentTraceEvent) -> dict:
         "parent_event_id": str(e.parent_event_id) if e.parent_event_id else None,
         "type": e.type,
         "role": e.role,
+        "message_subtype": e.message_subtype,
         "tool_name": e.tool_name,
         "payload": e.payload,
         "preview": e.preview,
@@ -56,6 +58,7 @@ def _event_dict(e: AgentTraceEvent) -> dict:
         "is_error": e.is_error,
         "tokens": e.tokens,
         "duration_ms": e.duration_ms,
+        "turn_index": e.turn_index,
         "started_at": str(e.started_at) if e.started_at else None,
         "created_at": str(e.created_at) if e.created_at else None,
     }
@@ -98,6 +101,18 @@ class IngestTranscriptRequest(BaseModel):
 
 def _run_summary(db: Session, run: AgentRun) -> dict:
     event_count = db.query(AgentTraceEvent).filter(AgentTraceEvent.run_id == run.id).count()
+    # Turns-per-run: one assistant model response = one turn. Prefer the denormalized
+    # rollup (run.turn_count, set at transcript ingest); fall back to a live max over
+    # AgentTraceEvent.turn_index for runs ingested before that rollup existed. None until
+    # a transcript is ingested (live-only runs carry no turn structure yet).
+    turns = run.turn_count
+    if turns is None:
+        max_turn = (
+            db.query(func.max(AgentTraceEvent.turn_index))
+            .filter(AgentTraceEvent.run_id == run.id)
+            .scalar()
+        )
+        turns = (max_turn + 1) if max_turn is not None else None
     links = db.query(RunBead).filter(RunBead.run_id == run.id).all()
     beads = []
     for link in links:
@@ -128,6 +143,7 @@ def _run_summary(db: Session, run: AgentRun) -> dict:
         "total_tokens": run.total_tokens,
         "total_cost": float(run.total_cost) if run.total_cost is not None else None,
         "event_count": event_count,
+        "turns": turns,
         "beads": beads,
         # True when the run has no task linkage at all (no primary issue, no RunBead).
         # Surfaces orphan runs that report work but never reported which task.
@@ -159,6 +175,94 @@ async def open_run(
     db.commit()
     db.refresh(run)
     return _run_summary(db, run)
+
+
+class AgentRunRequest(BaseModel):
+    """Launch an in-process coding agent against a repo's checkout and stream it to a run."""
+    prompt: str
+    owner: str                                # repo is resolved to a server-side checkout —
+    repo: str                                 # the client never supplies a filesystem path
+    model: Optional[str] = None
+    allow_write: bool = False                 # gated by settings.CODING_AGENT_ALLOW_EXEC
+    allow_bash: bool = False                  # gated by settings.CODING_AGENT_ALLOW_EXEC
+    issue_number: Optional[int] = None        # optional task binding
+    session_id: Optional[str] = None
+
+
+@router.post("/agent")
+async def launch_agent_run(
+    data: AgentRunRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Launch a coding agent against ``owner/repo``'s local checkout and stream it to a run.
+
+    Resolves the repo to a server-controlled checkout dir (never a client-supplied path),
+    opens a run bound to the repo, enqueues the background agent task, and returns the run
+    summary + ``stream_url`` immediately so the caller can subscribe to
+    ``GET /runs/{id}/stream`` and watch tool calls + prose arrive live.
+
+    Safety: ``allow_write`` / ``allow_bash`` are refused unless the server sets
+    ``CODING_AGENT_ALLOW_EXEC`` — those tools execute wherever the worker runs, so an
+    API-launched agent is read-only until an operator opts an isolated worker in.
+    """
+    from ..agent import is_enabled as agent_enabled
+    from ..core.access import ensure_repo_access
+    from ..services import coding_agent_runner
+    from ..tasks.agent_tasks import run_coding_agent
+
+    if not agent_enabled():
+        raise HTTPException(
+            status_code=400,
+            detail="coding agent disabled: set ANTHROPIC_API_KEY and CODING_AGENT_ENABLED",
+        )
+    if (data.allow_write or data.allow_bash) and not settings.CODING_AGENT_ALLOW_EXEC:
+        raise HTTPException(
+            status_code=403,
+            detail="write/bash tools are disabled for API-launched agents "
+                   "(set CODING_AGENT_ALLOW_EXEC on an isolated worker to enable)",
+        )
+
+    repository = (
+        db.query(Repository)
+        .join(User, Repository.owner_id == User.id)
+        .filter(User.username == data.owner, Repository.name == data.repo)
+        .first()
+    )
+    if repository is None:
+        raise HTTPException(status_code=404, detail=f"repository not found: {data.owner}/{data.repo}")
+    ensure_repo_access(repository, current_user, db)
+
+    workdir = coding_agent_runner.resolve_repo_workdir(data.owner, data.repo)
+    if not workdir:
+        raise HTTPException(
+            status_code=400,
+            detail=f"no local checkout for {data.owner}/{data.repo} — set "
+                   "CODING_AGENT_WORKSPACE_ROOT to the directory holding repo checkouts",
+        )
+
+    run = run_lifecycle.open_run(
+        db,
+        session_id=data.session_id,
+        agent_user_id=current_user.id,
+        agent_name="coding-agent",
+        model=data.model or settings.CODING_AGENT_MODEL,
+        cwd=workdir,
+    )
+    run_lifecycle.autobind(db, run, owner=data.owner, repo=data.repo,
+                           issue_number=data.issue_number)
+    db.commit()
+    db.refresh(run)
+
+    # Enqueue off the request path. Eager mode (tests) runs it inline.
+    run_coding_agent.delay(
+        str(run.id), data.prompt, workdir,
+        model=data.model, allow_write=data.allow_write, allow_bash=data.allow_bash,
+    )
+
+    summary = _run_summary(db, run)
+    summary["stream_url"] = f"/api/v1/runs/{run.id}/stream"
+    return summary
 
 
 @router.post("/{run_id}/close")
@@ -420,6 +524,24 @@ async def ingest_transcript(
             continue  # already deleted above
         db.delete(row)
         deduped += 1
+    # Superseded live user-message rows (the human's directions, captured by the
+    # UserPromptSubmit hook): the transcript reproduces them with authoritative
+    # ordering + message_subtype classification, so drop the live copies to avoid
+    # double-listing each direction. Other live rows (system markers) are preserved.
+    live_user_msgs = (
+        db.query(AgentTraceEvent)
+        .filter(
+            AgentTraceEvent.run_id == run.id,
+            AgentTraceEvent.type == "message",
+            AgentTraceEvent.role == "user",
+        )
+        .all()
+    )
+    for row in live_user_msgs:
+        if row in prior_transcript:
+            continue  # already deleted above (transcript-sourced)
+        db.delete(row)
+        deduped += 1
     db.flush()
 
     # Continue seq after whatever live rows we preserved.
@@ -467,12 +589,14 @@ async def ingest_transcript(
             seq=next_seq,
             type=ev["type"],
             role=ev.get("role"),
+            message_subtype=ev.get("message_subtype"),
             tool_name=ev.get("tool_name"),
             payload=payload,
             preview=preview,
             blob_key=blob_key,
             tokens=int(tokens) if isinstance(tokens, (int, float)) else None,
             is_error=bool(ev.get("is_error")),
+            turn_index=ev.get("turn_index"),
         )
         db.add(row)
         inserted.append(row)
@@ -497,6 +621,15 @@ async def ingest_transcript(
     if token_sum > 0:
         run.total_tokens = token_sum
         run.total_cost = cost_service.compute_total_cost(db, run.model, token_sum)
+
+    # Turns-per-run rollup (atlas #234): highest 0-based turn_index + 1 over the
+    # reconciled timeline. Denormalized onto the run so analytics can AVG turns
+    # without re-scanning events.
+    max_turn = max(
+        (r.turn_index for r in inserted if r.turn_index is not None), default=None
+    )
+    if max_turn is not None:
+        run.turn_count = max_turn + 1
 
     db.commit()
 
@@ -616,21 +749,30 @@ async def stream_run(
 async def get_run_events(
     run_id: str,
     limit: int = Query(1000, le=5000),
+    message_subtype: Optional[str] = Query(
+        None,
+        description=(
+            "Filter to human-message events of this subtype: kickoff | steer | "
+            "interrupt. e.g. ?message_subtype=steer returns just the directions "
+            "given to the agent mid-run (excludes the opening prompt)."
+        ),
+    ),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Ordered event timeline for a run. parent_event_id lets the UI build the
-    sub-agent tree; large payloads are fetched lazily via the /blob endpoint."""
+    sub-agent tree; large payloads are fetched lazily via the /blob endpoint.
+
+    ``message_subtype`` narrows to human ``message`` events by subtype — the clean
+    way to pull the directions a human gave during the session (see
+    ``agent_trace.MESSAGE_SUBTYPES``)."""
     run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
     if not run:
         raise HTTPException(status_code=404, detail="Run not found")
-    events = (
-        db.query(AgentTraceEvent)
-        .filter(AgentTraceEvent.run_id == run_id)
-        .order_by(AgentTraceEvent.seq)
-        .limit(limit)
-        .all()
-    )
+    q = db.query(AgentTraceEvent).filter(AgentTraceEvent.run_id == run_id)
+    if message_subtype:
+        q = q.filter(AgentTraceEvent.message_subtype == message_subtype)
+    events = q.order_by(AgentTraceEvent.seq).limit(limit).all()
     return {"run_id": str(run_id), "events": [_event_dict(e) for e in events], "total": len(events)}
 
 

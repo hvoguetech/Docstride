@@ -526,3 +526,125 @@ def test_oauth_callback_during_install_binds_install(client, db, workspace, plat
     assert db.query(WorkspaceGitHubOAuth).filter_by(workspace_id=workspace.id).first() is not None
     install = db.query(WorkspaceGitHubInstall).filter_by(workspace_id=workspace.id).first()
     assert install is not None and install.installation_id == 888
+
+
+# ── workflow_run webhook (coarse per-workflow CI signal, bead: github hooks) ──────
+
+def _link_pr_to_issue(db, repo, issue, number=5, state="open"):
+    pr = LinkedPullRequest(issue_id=issue.id, repository_id=repo.id, github_pr_number=number,
+                           github_pr_url=f"https://github.com/acme/web/pull/{number}",
+                           title="wip", state=state)
+    db.add(pr)
+    db.flush()
+    return pr
+
+
+def test_workflow_run_records_ci_run_for_linked_pr(client, db, repo, make_issue, workspace, platform_app):
+    """A completed workflow_run correlated to a PR→issue records a stage-level CIRun
+    and mirrors the PR's ci_status."""
+    from app.models.ci import CIRun
+    repo.workspace_id = workspace.id
+    repo.github_owner, repo.github_repo = "acme", "web"
+    db.add(WorkspaceGitHubInstall(workspace_id=workspace.id, installation_id=777))
+    issue = make_issue()
+    pr = _link_pr_to_issue(db, repo, issue, number=5)
+
+    payload = {
+        "action": "completed",
+        "installation": {"id": 777},
+        "repository": {"name": "web", "owner": {"login": "acme"}, "full_name": "acme/web"},
+        "workflow_run": {"id": 42, "name": "Unit Tests", "conclusion": "success",
+                         "head_sha": "abc123", "html_url": "https://gh/run/42",
+                         "pull_requests": [{"number": 5}]},
+    }
+    body = json.dumps(payload).encode()
+    resp = client.post("/api/v1/github/webhooks", content=body,
+                       headers={"X-GitHub-Event": "workflow_run", "X-Hub-Signature-256": _sign("whsec", body)})
+    assert resp.status_code == 200, resp.text
+    j = resp.json()
+    assert j["matched"] == 1 and j["ci_runs"] == 1 and j["stage"] == "UNIT_TEST" and j["status"] == "passed"
+
+    run = (db.query(CIRun).filter(CIRun.issue_id == issue.id, CIRun.stage == "UNIT_TEST").first())
+    assert run is not None and run.status == "passed" and run.commit_sha == "abc123"
+    db.refresh(pr)
+    assert pr.ci_status == "passed"
+
+
+def test_workflow_run_failure_maps_to_failed(client, db, repo, make_issue, workspace, platform_app):
+    from app.models.ci import CIRun
+    repo.workspace_id = workspace.id
+    db.add(WorkspaceGitHubInstall(workspace_id=workspace.id, installation_id=777))
+    issue = make_issue()
+    _link_pr_to_issue(db, repo, issue, number=7)
+    payload = {
+        "action": "completed", "installation": {"id": 777},
+        "repository": {"name": "web", "owner": {"login": "acme"}, "full_name": "acme/web"},
+        "workflow_run": {"id": 43, "name": "build", "conclusion": "failure",
+                         "head_sha": "def", "pull_requests": [{"number": 7}]},
+    }
+    body = json.dumps(payload).encode()
+    resp = client.post("/api/v1/github/webhooks", content=body,
+                       headers={"X-GitHub-Event": "workflow_run", "X-Hub-Signature-256": _sign("whsec", body)})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "failed"
+    run = db.query(CIRun).filter(CIRun.issue_id == issue.id, CIRun.stage == "BUILD").first()
+    assert run is not None and run.status == "failed"
+
+
+def test_workflow_run_no_prs_is_noop(client, db, workspace, platform_app):
+    db.add(WorkspaceGitHubInstall(workspace_id=workspace.id, installation_id=777))
+    db.flush()
+    payload = {
+        "action": "completed", "installation": {"id": 777},
+        "repository": {"name": "web", "owner": {"login": "acme"}},
+        "workflow_run": {"id": 44, "name": "test", "conclusion": "success", "pull_requests": []},
+    }
+    body = json.dumps(payload).encode()
+    resp = client.post("/api/v1/github/webhooks", content=body,
+                       headers={"X-GitHub-Event": "workflow_run", "X-Hub-Signature-256": _sign("whsec", body)})
+    assert resp.status_code == 200
+    assert resp.json()["matched"] == 0
+
+
+def test_workflow_run_ignores_non_completed(client, db, workspace, platform_app):
+    db.add(WorkspaceGitHubInstall(workspace_id=workspace.id, installation_id=777))
+    db.flush()
+    payload = {"action": "requested", "installation": {"id": 777},
+               "repository": {"name": "web", "owner": {"login": "acme"}},
+               "workflow_run": {"id": 45, "name": "test", "conclusion": None}}
+    body = json.dumps(payload).encode()
+    resp = client.post("/api/v1/github/webhooks", content=body,
+                       headers={"X-GitHub-Event": "workflow_run", "X-Hub-Signature-256": _sign("whsec", body)})
+    assert resp.status_code == 200
+    assert "ignored" in resp.json()
+
+
+# ── on-demand PR reconciliation (backstop for missed webhooks) ────────────────────
+
+def test_reconcile_prs_marks_merged(client, db, repo, make_issue, workspace, platform_app, monkeypatch):
+    repo.workspace_id = workspace.id
+    repo.github_owner, repo.github_repo = "acme", "web"
+    db.add(WorkspaceGitHubInstall(workspace_id=workspace.id, installation_id=777))
+    issue = make_issue()
+    pr = _link_pr_to_issue(db, repo, issue, number=5, state="open")
+
+    monkeypatch.setattr(github_api, "create_installation_token",
+                        lambda *a, **k: {"token": "ghs_x", "expires_at": "2099-01-01T00:00:00Z"})
+    monkeypatch.setattr(github_api, "list_pull_requests", lambda *a, **k: [
+        {"number": 5, "state": "closed", "merged_at": "2099-01-01T00:00:00Z", "title": "shipped"},
+    ])
+    resp = client.post(f"/api/v1/repos/{repo.owner.username}/{repo.name}/github/reconcile-prs")
+    assert resp.status_code == 200, resp.text
+    j = resp.json()
+    assert j["updated"] == 1 and j["merged"] == 1
+    db.refresh(pr)
+    assert pr.state == "merged" and pr.merged_at is not None and pr.title == "shipped"
+
+
+def test_reconcile_prs_not_linked(client, db, repo, workspace, platform_app):
+    repo.workspace_id = workspace.id
+    db.add(WorkspaceGitHubInstall(workspace_id=workspace.id, installation_id=777))
+    db.flush()
+    resp = client.post(f"/api/v1/repos/{repo.owner.username}/{repo.name}/github/reconcile-prs")
+    assert resp.status_code == 200
+    assert resp.json()["updated"] == 0

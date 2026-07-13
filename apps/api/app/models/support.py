@@ -22,7 +22,7 @@ from sqlalchemy import (
     Index,
 )
 from sqlalchemy.dialects.postgresql import UUID, JSONB
-from sqlalchemy.sql import func
+from sqlalchemy.sql import func, text
 from sqlalchemy.orm import relationship
 from pgvector.sqlalchemy import Vector
 import uuid
@@ -94,6 +94,10 @@ class SupportCustomerMember(Base):
     )
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
+    __table_args__ = (
+        Index("ix_support_customer_members_user_id", "user_id"),
+    )
+
     customer = relationship("SupportCustomer", backref="members")
     user = relationship("User")
 
@@ -129,7 +133,7 @@ class SupportTicket(Base):
     # The catalog (defs) defines what's allowed; writes are validated against it.
     custom_fields = Column(JSONB, nullable=True)
 
-    status = Column(String(16), nullable=False, default="open")
+    status = Column(String(16), nullable=False, default="open", server_default="open")
     classification = Column(String(16), nullable=True)  # one of SUPPORT_CLASSIFICATIONS
 
     # Dedup (FR-2.x): the body embedding + provenance. content_hash lets us skip
@@ -185,6 +189,11 @@ class SupportTicket(Base):
         UniqueConstraint("channel", "source_message_id", name="uq_support_tickets_channel_msg"),
         Index("ix_support_tickets_status", "status"),
         Index("ix_support_tickets_created_at", "created_at"),
+        # GIN index for filtering tickets by custom field values (custom_fields @> '{...}').
+        Index("ix_support_tickets_custom_fields", "custom_fields", postgresql_using="gin"),
+        # The HNSW cosine index on `embedding` (ix_support_tickets_embedding_hnsw) is created
+        # via raw SQL in migration 0007 — its `vector_cosine_ops` opclass can't round-trip
+        # through autogenerate, so it's excluded from `alembic check` in env.py instead.
     )
 
     def __repr__(self) -> str:
@@ -207,10 +216,10 @@ class SupportCustomFieldDef(Base):
     )
     key = Column(String(64), nullable=False)            # JSON key in ticket.custom_fields
     label = Column(String(255), nullable=False)
-    field_type = Column(String(16), nullable=False, default="text")  # SUPPORT_FIELD_TYPES
+    field_type = Column(String(16), nullable=False, default="text", server_default="text")  # SUPPORT_FIELD_TYPES
     options = Column(JSONB, nullable=True)              # for type=select: ["a","b",...]
-    required = Column(Boolean, nullable=False, default=False)
-    position = Column(Integer, nullable=False, default=0)
+    required = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    position = Column(Integer, nullable=False, default=0, server_default="0")
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False,
@@ -245,7 +254,7 @@ class SupportConnector(Base):
         index=True,
     )
     channel = Column(String(16), nullable=False)             # one of SUPPORT_CHANNELS
-    enabled = Column(Boolean, nullable=False, default=False)
+    enabled = Column(Boolean, nullable=False, default=False, server_default=text("false"))
 
     # Opaque token embedded in the inbound webhook URL → routes to this connector/customer.
     webhook_token = Column(String(64), nullable=False, unique=True, index=True)
@@ -258,7 +267,7 @@ class SupportConnector(Base):
     routing_ref = Column(String(255), nullable=True)   # slack team_id / gmail address (reference)
     config = Column(JSONB, nullable=True)              # {support_channels:[], keywords:[], trigger:""}
 
-    status = Column(String(32), nullable=False, default="not_configured")
+    status = Column(String(32), nullable=False, default="not_configured", server_default="not_configured")
     last_verified_at = Column(DateTime(timezone=True), nullable=True)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
@@ -305,11 +314,17 @@ class SupportNotification(Base):
 
     subject = Column(String(500), nullable=True)        # email
     body = Column(Text, nullable=False)
-    status = Column(String(16), nullable=False, default="pending")  # SUPPORT_NOTIFICATION_STATUSES
+    status = Column(String(16), nullable=False, default="pending", server_default="pending")  # SUPPORT_NOTIFICATION_STATUSES
     error = Column(Text, nullable=True)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     sent_at = Column(DateTime(timezone=True), nullable=True)
+
+    # `dedup_key` already carries unique=True + index=True (→ a unique index); the migration
+    # ALSO created this separately-named unique constraint. Declare it so the model matches.
+    __table_args__ = (
+        UniqueConstraint("dedup_key", name="uq_support_notifications_dedup_key"),
+    )
 
     ticket = relationship("SupportTicket", backref="notifications")
 
@@ -327,10 +342,12 @@ class WorkspaceSlackConfig(Base):
     __tablename__ = "workspace_slack_config"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    # Uniqueness comes from the named constraint in __table_args__ (matching the migration,
+    # which pairs it with a plain non-unique index); the column itself just carries index=True.
     workspace_id = Column(
         UUID(as_uuid=True),
         ForeignKey("workspaces.id", ondelete="CASCADE"),
-        nullable=False, unique=True, index=True,
+        nullable=False, index=True,
     )
     client_id = Column(String(64), nullable=True)
     client_secret_enc = Column(Text, nullable=True)     # Fernet-encrypted
@@ -338,6 +355,10 @@ class WorkspaceSlackConfig(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(),
                         onupdate=func.now(), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("workspace_id", name="uq_workspace_slack_config_workspace"),
+    )
 
     workspace = relationship("Workspace", backref="slack_config")
 
@@ -356,12 +377,14 @@ class WorkspaceSlackInstall(Base):
     __tablename__ = "workspace_slack_installs"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    # Uniqueness on workspace_id and team_id comes from the named constraints in
+    # __table_args__ (matching the migration, which pairs each with a plain non-unique index).
     workspace_id = Column(
         UUID(as_uuid=True),
         ForeignKey("workspaces.id", ondelete="CASCADE"),
-        nullable=False, unique=True, index=True,
+        nullable=False, index=True,
     )
-    team_id = Column(String(32), nullable=False, unique=True, index=True)   # Slack team/workspace id
+    team_id = Column(String(32), nullable=False, index=True)   # Slack team/workspace id
     team_name = Column(String(255), nullable=True)
     bot_user_id = Column(String(32), nullable=True)
     bot_token_enc = Column(Text, nullable=False)        # xoxb-… (Fernet-encrypted)
@@ -373,6 +396,11 @@ class WorkspaceSlackInstall(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(),
                         onupdate=func.now(), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("workspace_id", name="uq_workspace_slack_installs_workspace"),
+        UniqueConstraint("team_id", name="uq_workspace_slack_installs_team"),
+    )
 
     workspace = relationship("Workspace", backref="slack_install")
     installed_by = relationship("User")

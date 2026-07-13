@@ -9,6 +9,14 @@
         ]
       }
     ],
+    "UserPromptSubmit": [
+      {
+        "matcher": "",
+        "hooks": [
+          { "command": "${CLAUDE_PROJECT_DIR}/.claude/hooks/telemetry.sh", "type": "command", "timeout": 5 }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "",

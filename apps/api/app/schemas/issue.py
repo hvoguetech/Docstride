@@ -34,7 +34,9 @@ class MilestoneBase(BaseModel):
     """Base schema for milestones."""
     title: str = Field(..., min_length=1, max_length=255)
     description: Optional[str] = None
+    start_date: Optional[datetime] = None
     due_date: Optional[datetime] = None
+    is_sprint: bool = False
 
 
 class MilestoneCreate(MilestoneBase):
@@ -48,7 +50,9 @@ class MilestoneUpdate(BaseModel):
     title: Optional[str] = Field(None, min_length=1, max_length=255)
     description: Optional[str] = None
     state: Optional[IssueState] = None
+    start_date: Optional[datetime] = None
     due_date: Optional[datetime] = None
+    is_sprint: Optional[bool] = None
     release_id: Optional[uuid.UUID] = None
 
 
@@ -81,6 +85,7 @@ class IssueCreate(IssueBase):
     milestone_id: Optional[uuid.UUID] = None
     release_id: Optional[uuid.UUID] = None
     group_ids: List[uuid.UUID] = []
+    attachment_ids: List[uuid.UUID] = []  # uploaded attachments to link to the issue body
 
 
 class IssueUpdate(BaseModel):
@@ -107,12 +112,28 @@ class AssigneeResponse(BaseModel):
         from_attributes = True
 
 
+class IssueRef(BaseModel):
+    """Lightweight reference to a related issue — used for parent/child hierarchy edges
+    (issue_dependencies of type='parent') without pulling the full IssueResponse."""
+    id: uuid.UUID
+    number: int
+    title: str
+    type: str = "task"
+    state: IssueState
+    status: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+
 class IssueResponse(IssueBase):
     """Schema for issue response."""
     id: uuid.UUID
     repository_id: uuid.UUID
     number: int
+    type: str = "task"  # work type: task | bug | feature | epic | chore | ticket
     state: IssueState
+    status: Optional[str] = None  # board status: open|in_progress|dev_done|closed|blocked
     author_id: uuid.UUID
     milestone_id: Optional[uuid.UUID] = None
     release_id: Optional[uuid.UUID] = None
@@ -132,6 +153,13 @@ class IssueResponse(IssueBase):
     labels: List[LabelResponse] = []
     assignees: List[AssigneeResponse] = []
     milestone: Optional[MilestoneResponse] = None
+    attachments: List[dict] = []  # files attached to the issue body (populated by the handler)
+
+    # Hierarchy edges (issue_dependencies type='parent'): the epic/parent this issue rolls
+    # up to, plus its direct children. Populated by the detail handler (not from_orm) since
+    # they come from the dependency graph, not a column — default empty on the list endpoint.
+    parent: Optional[IssueRef] = None
+    children: List[IssueRef] = []
 
     class Config:
         from_attributes = True
@@ -152,7 +180,7 @@ class CommentBase(BaseModel):
 
 class CommentCreate(CommentBase):
     """Schema for comment creation."""
-    pass
+    attachment_ids: List[uuid.UUID] = []  # uploaded attachments to link to this comment
 
 
 class CommentUpdate(BaseModel):
@@ -167,6 +195,7 @@ class CommentResponse(CommentBase):
     author_id: uuid.UUID
     created_at: datetime
     updated_at: datetime
+    attachments: List[dict] = []  # files attached to this comment (populated by the handler)
 
     class Config:
         from_attributes = True

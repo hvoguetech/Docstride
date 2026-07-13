@@ -1,4 +1,4 @@
-"""Refinery Agent chat — reply + proposed-spec extraction (bead #112 / Phase 3)."""
+"""Spec Agent chat — reply + proposed-spec extraction (bead #112 / Phase 3)."""
 
 import pytest
 

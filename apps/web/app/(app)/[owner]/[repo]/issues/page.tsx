@@ -6,6 +6,7 @@ import { useParams } from 'next/navigation';
 import { apiFetch, useApi } from '@/lib/use-api';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { IssueTypeBadge } from '@/components/issue-type-badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -49,7 +50,9 @@ interface Issue {
   number: number;
   title: string;
   body: string;
+  type: string;
   state: 'open' | 'closed';
+  status: string | null;
   priority: Priority;
   author: { username: string; avatarUrl: string | null };
   assignees: { username: string; avatarUrl: string | null }[];
@@ -71,7 +74,9 @@ function mapIssue(iss: any): Issue {
     number: iss.number,
     title: iss.title,
     body: iss.body || '',
+    type: iss.type || 'task',
     state: iss.state as 'open' | 'closed',
+    status: iss.status ?? null,
     priority: iss.priority || 'normal',
     labels: (iss.labels || []).map((l: any) => ({ name: l.name, color: l.color, description: l.description || '' })),
     assignees: (iss.assignees || []).map((a: any) => ({ username: a.username, avatarUrl: a.avatar_url })),
@@ -133,6 +138,12 @@ const sortLabels: Record<SortKey, string> = {
 };
 
 const ITEMS_PER_PAGE = 5;
+// The API returns issues in windows (skip/limit + total). We load up to MAX_LOADED
+// issues so the client-side filters, tab counts, and pagination below operate over
+// the whole repo instead of a silent first-100 window (#214). Repos larger than
+// MAX_LOADED surface an explicit notice — no silent truncation.
+const PAGE = 100;
+const MAX_LOADED = 2000;
 
 // ---------- Component ----------
 
@@ -149,12 +160,16 @@ export default function IssuesPage() {
   const [sortBy, setSortBy] = useState<SortKey>('newest');
   const [page, setPage] = useState(1);
   const [apiIssues, setApiIssues] = useState<Issue[] | null>(null);
+  const [totalAvailable, setTotalAvailable] = useState(0);
 
   // "Ready to work" mode: the dependency-aware, priority-ordered agent queue
   // (?ready=true), shown with a Claim action. Kept as a separate dataset so the
   // Open/Closed counts stay correct from the full list.
   const [readyMode, setReadyMode] = useState(false);
   const [readyIssues, setReadyIssues] = useState<Issue[] | null>(null);
+  // "Dev Done" review queue: agent-finished work (status=dev_done, still open) awaiting
+  // human review + close. Derived from the already-loaded list, so no extra fetch.
+  const [devDoneMode, setDevDoneMode] = useState(false);
   const [claimingNum, setClaimingNum] = useState<number | null>(null);
   const [claimError, setClaimError] = useState<string | null>(null);
 
@@ -162,12 +177,40 @@ export default function IssuesPage() {
   // loading skeleton stays until the request settles; empty data is a real
   // "no issues" state handled by the list below.
   useEffect(() => {
-    apiFetch<{ issues: any[]; total: number }>(`/repos/${owner}/${repo}/issues?limit=100`)
-      .then((data) => setApiIssues((data?.issues || []).map(mapIssue)))
-      .catch(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        // First window tells us the true total; page the rest so nothing past the
+        // first 100 is silently hidden.
+        const first = await apiFetch<{ issues: any[]; total: number }>(
+          `/repos/${owner}/${repo}/issues?limit=${PAGE}&skip=0`
+        );
+        if (cancelled) return;
+        const total = first?.total ?? (first?.issues?.length || 0);
+        let all = first?.issues || [];
+        const cap = Math.min(total, MAX_LOADED);
+        const rest = [];
+        for (let skip = PAGE; skip < cap; skip += PAGE) {
+          rest.push(
+            apiFetch<{ issues: any[] }>(`/repos/${owner}/${repo}/issues?limit=${PAGE}&skip=${skip}`)
+          );
+        }
+        const pages = await Promise.all(rest);
+        if (cancelled) return;
+        for (const p of pages) all = all.concat(p?.issues || []);
+        setApiIssues(all.map(mapIssue));
+        setTotalAvailable(total);
+      } catch {
         // Treat a failed fetch as "no issues" rather than fabricating data.
-        setApiIssues([]);
-      });
+        if (!cancelled) {
+          setApiIssues([]);
+          setTotalAvailable(0);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [owner, repo]);
 
   // Ready-to-work queue (lazy: only fetched once Ready mode is on, and after a claim).
@@ -210,10 +253,17 @@ export default function IssuesPage() {
 
   const selectState = (s: 'open' | 'closed' | 'all') => {
     setReadyMode(false);
+    setDevDoneMode(false);
     handleFilterChange(setStateFilter, s);
   };
   const selectReady = () => {
     setReadyMode(true);
+    setDevDoneMode(false);
+    setPage(1);
+  };
+  const selectDevDone = () => {
+    setDevDoneMode(true);
+    setReadyMode(false);
     setPage(1);
   };
 
@@ -240,13 +290,18 @@ export default function IssuesPage() {
 
   const openCount = issues.filter((i) => i.state === 'open').length;
   const closedCount = issues.filter((i) => i.state === 'closed').length;
+  const devDoneCount = issues.filter((i) => i.status === 'dev_done').length;
 
   const filteredAndSorted = useMemo(() => {
     let result = [...baseList];
 
-    // State filter — skipped in Ready mode (the queue is open + unblocked already,
-    // and we preserve the server's priority ordering).
-    if (!readyMode && stateFilter !== 'all') {
+    // Dev Done review queue: agent-finished work awaiting human review + close.
+    if (devDoneMode) {
+      result = result.filter((i) => i.status === 'dev_done');
+    }
+
+    // State filter — skipped in Ready/Dev Done mode (those slice on their own axis).
+    if (!readyMode && !devDoneMode && stateFilter !== 'all') {
       result = result.filter((i) => i.state === stateFilter);
     }
 
@@ -297,7 +352,7 @@ export default function IssuesPage() {
     }
 
     return result;
-  }, [baseList, readyMode, stateFilter, searchQuery, labelFilter, assigneeFilter, milestoneFilter, sortBy]);
+  }, [baseList, readyMode, devDoneMode, stateFilter, searchQuery, labelFilter, assigneeFilter, milestoneFilter, sortBy]);
 
   const totalPages = Math.max(1, Math.ceil(filteredAndSorted.length / ITEMS_PER_PAGE));
   const currentPage = Math.min(page, totalPages);
@@ -408,6 +463,18 @@ export default function IssuesPage() {
             >
               <Zap className="h-4 w-4 text-amber-500" />
               Ready to work
+            </button>
+            <button
+              onClick={selectDevDone}
+              title="Dev Done: agent-finished work awaiting human review and close."
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
+                devDoneMode
+                  ? 'bg-background text-foreground shadow-sm'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <CheckCircle className="h-4 w-4 text-violet-500" />
+              {devDoneCount} Dev Done
             </button>
           </div>
 
@@ -571,6 +638,11 @@ export default function IssuesPage() {
                 Ready to work — open & unblocked, priority-ordered. Blocked issues are hidden until their dependencies close.
               </span>
             )}
+            {!readyMode && totalAvailable > issues.length && (
+              <span className="text-xs font-normal text-amber-600 dark:text-amber-300">
+                Showing the first {issues.length.toLocaleString()} of {totalAvailable.toLocaleString()} issues — narrow with filters to see the rest.
+              </span>
+            )}
           </div>
 
           {/* Claim error */}
@@ -601,6 +673,7 @@ export default function IssuesPage() {
                   {/* Content */}
                   <div className="flex-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <IssueTypeBadge type={issue.type} hideTask />
                       <span
                         className="text-base font-semibold text-foreground hover:text-primary hover:underline leading-tight"
                       >

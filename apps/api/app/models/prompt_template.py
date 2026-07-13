@@ -13,7 +13,7 @@ from sqlalchemy import (
     Column, String, Integer, Text, Boolean, DateTime, ForeignKey, UniqueConstraint,
 )
 from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy.sql import func
+from sqlalchemy.sql import func, text
 from sqlalchemy.orm import relationship
 import uuid
 
@@ -45,10 +45,10 @@ class PromptTemplate(Base):
         UUID(as_uuid=True), ForeignKey("repositories.id", ondelete="CASCADE"),
         nullable=True, index=True,
     )
-    version = Column(Integer, nullable=False, default=1)
+    version = Column(Integer, nullable=False, default=1, server_default=text("1"))
     system_text = Column(Text, nullable=False)
     user_preamble = Column(Text, nullable=True)
-    is_active = Column(Boolean, nullable=False, default=True, index=True)
+    is_active = Column(Boolean, nullable=False, default=True, server_default=text("true"), index=True)
     note = Column(Text, nullable=True)
     created_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

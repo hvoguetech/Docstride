@@ -64,7 +64,7 @@ def _int_priority_to_enum(value, default: IssuePriority) -> IssuePriority:
 # (a) rejects typos/garbage and (b) makes the close door reachable by EXACTLY one
 # value ('closed'), so the AC-at-close gate cannot be sidestepped with a novel
 # free-text status. Mirrors models.issue.ISSUE_STATUSES.
-_BEAD_STATUSES = {"open", "in_progress", "closed", "blocked"}
+_BEAD_STATUSES = {"open", "in_progress", "dev_done", "closed", "blocked"}
 # The status that means "this work is finished" — the back door the F16 gate guards.
 # ('done' was removed: it can never reach here since update_bead validates status against
 # _BEAD_STATUSES, which has no 'done'.)
@@ -90,11 +90,18 @@ def _gate_and_close_bead(
     """
     from ..services.gate_checker import gate_checker
 
-    # Resolve the Postgres Issue mirror for this bead (Issue.external_ref == bead id).
-    pg_issue = db.query(Issue).filter(
-        Issue.repository_id == repository.id,
-        Issue.external_ref == bead_id,
-    ).first()
+    # Resolve the issue the SAME way every other bead route does — by external_ref,
+    # issue NUMBER, or UUID (issue_graph.resolve_issue). The old external_ref-only
+    # lookup silently missed Postgres-native issues (external_ref NULL, created via
+    # create_task) referenced by number: pg_issue came back None, the state mutation
+    # was skipped, and this still returned {"status": "closed"} — a phantom close
+    # that left the issue open + locked (atlas #145).
+    pg_issue = issue_graph.resolve_issue(db, repository.id, bead_id)
+
+    # Dolt is gone (P3): an unresolved ref is genuinely unknown, not a mirror-less
+    # Dolt bead. Fail loudly (404) instead of reporting a close that mutated nothing.
+    if pg_issue is None:
+        raise HTTPException(status_code=404, detail=f"Issue {bead_id} not found")
 
     # AC-at-close gate — only meaningful when a spec-linked Issue exists. Reuse the
     # shared checker so REST and bead close paths enforce identical invariants. If
@@ -440,13 +447,17 @@ async def sync_sections_to_beads(
 async def get_agent_queue(
     owner: str,
     repo: str,
-    release_id: Optional[str] = Query(None, description="Scope the queue to one release"),
+    release_id: Optional[str] = Query(None, description="Scope the queue to one release (id)"),
+    release: Optional[str] = Query(None, description="Scope by release NAME (resolved to id if release_id omitted)"),
+    priority: Optional[str] = Query(None, description="Filter by priority: critical|high|normal|low"),
+    type: Optional[str] = Query(None, description="Filter by work type: task|bug|feature|epic|chore"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Get the agent's work queue -- open issues with no still-open blocker, ordered
     by priority then age (services/issue_graph.get_ready_issues). Optionally scoped to a
-    release so an agent fleet drains that release (the release-centric planning unit).
+    release (by id or name) and filtered by priority / work type so an orchestrator can
+    target the right slice — the release-centric planning unit.
 
     Postgres is the single source of truth: real cross-issue dependencies decide
     readiness (an issue stays hidden until every issue that blocks it is closed).
@@ -455,7 +466,25 @@ async def get_agent_queue(
     """
     repository = _get_repository_or_404(owner, repo, db, current_user)
 
+    # Resolve release NAME → id (only if an explicit id wasn't given).
+    if release and not release_id:
+        rel = (db.query(Release)
+               .filter(Release.repository_id == repository.id, Release.name == release)
+               .first())
+        if rel is None:
+            return {"source": "postgres", "tasks": []}  # named release doesn't exist → empty
+        release_id = str(rel.id)
+
     ready = issue_graph.get_ready_issues(db, repository.id, release_id=release_id)
+
+    def _val(x):
+        return x.value if hasattr(x, "value") else (str(x) if x is not None else None)
+
+    if priority:
+        ready = [i for i in ready if _val(i.priority) == priority]
+    if type:
+        ready = [i for i in ready if _val(getattr(i, "type", None)) == type]
+
     tasks = [
         {
             "id": iss.external_ref or str(iss.id),
@@ -464,14 +493,13 @@ async def get_agent_queue(
             "issue_number": iss.number,
             "title": iss.title,
             "content": (iss.body or "")[:200],
-            "status": iss.state.value if hasattr(iss.state, "value") else str(iss.state),
-            "priority": iss.priority.value if hasattr(iss.priority, "value") else str(iss.priority),
+            "status": _val(iss.state),
+            "priority": _val(iss.priority),
+            "type": _val(getattr(iss, "type", None)),
             "position": i,
         }
         for i, iss in enumerate(ready)
     ]
-    # "source" retained for now in case the frontend branches on it; flip/remove in P5
-    # once the UI is confirmed Postgres-only.
     return {"source": "postgres", "tasks": tasks}
 
 

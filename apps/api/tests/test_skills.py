@@ -106,8 +106,59 @@ def test_build_skills_tar_layout():
     assert names == ["deploy/SKILL.md"]
 
 
+def test_install_default_skills(client, db, ws_repo):
+    from app.services.must_have_skills import MUST_HAVE_SKILLS
+    r = client.post(f"/api/v1/workspaces/{ws_repo.slug}/skills/install-defaults")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"created": len(MUST_HAVE_SKILLS), "updated": 0, "total": len(MUST_HAVE_SKILLS)}
+    # installed + active + agent-readable via the repo route
+    lst = client.get(f"/api/v1/workspaces/{ws_repo.slug}/skills").json()
+    slugs = {s["slug"] for s in lst}
+    assert {"ros-agent-loop", "ros-accountability", "ros-specs-and-acceptance-criteria"} <= slugs
+    # idempotent re-run
+    r2 = client.post(f"/api/v1/workspaces/{ws_repo.slug}/skills/install-defaults")
+    assert r2.json()["created"] == 0 and r2.json()["updated"] == 0
+
+
+def test_install_defaults_agent_forbidden(client, agent_user, ws_repo):
+    client.set_user(agent_user)
+    assert client.post(f"/api/v1/workspaces/{ws_repo.slug}/skills/install-defaults").status_code == 403
+
+
+def test_new_workspace_auto_installs_default_skills(client):
+    """Creating a workspace seeds the must-have skills automatically (agent-ready from day 1)."""
+    from app.services.must_have_skills import MUST_HAVE_SKILLS
+    slug = f"ws-auto-{uuid.uuid4().hex[:8]}"
+    r = client.post("/api/v1/workspaces", json={"name": f"Auto {slug}", "slug": slug})
+    assert r.status_code == 201, r.text
+    lst = client.get(f"/api/v1/workspaces/{slug}/skills").json()
+    slugs = {s["slug"] for s in lst}
+    assert {s["slug"] for s in MUST_HAVE_SKILLS} <= slugs
+    # re-running the explicit installer is a no-op (already seeded on create)
+    summary = client.post(f"/api/v1/workspaces/{slug}/skills/install-defaults").json()
+    assert summary["created"] == 0 and summary["updated"] == 0
+
+
 def test_render_skill_md():
     md = render_skill_md("Deploy", "Use when deploying", "## Steps\n1. go")
     assert md.startswith("---\nname: \"Deploy\"\n")
     assert 'description: "Use when deploying"' in md
     assert md.rstrip().endswith("1. go")
+
+
+def test_handoff_guidance_includes_verify_step():
+    """atlas #146 (Dev Done model): an agent's terminal step is the hand-off
+    (mark_dev_done), not a close — and the same #145 guardrail applies: agents must VERIFY
+    the hand-off took effect (status=dev_done + lock released) rather than trust the return
+    value. Closing is a human RELEASE action, so agents must NOT be told to close."""
+    from app.services.must_have_skills import MUST_HAVE_SKILLS
+
+    loop = next(s for s in MUST_HAVE_SKILLS if s["slug"] == "ros-agent-loop")
+    body = loop["body"]
+    assert "mark_dev_done" in body
+    assert "get_issue" in body
+    assert "verify" in body.lower()
+    assert 'status == "dev_done"' in body
+    assert "is_locked" in body
+    # Agents hand off; they do not close.
+    assert "close_work" not in body

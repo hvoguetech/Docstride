@@ -100,6 +100,20 @@ async def create_workspace(
     seed_workspace_roles(workspace.slug)
     assign_role(current_user.username, "owner", workspace.slug)
 
+    # Seed the product's must-have agent skills so a new workspace is agent-ready from the
+    # start (agent loop, accountability, specs/ACs, context, PR/commit linking, code search,
+    # run lifecycle, work management, releases). Idempotent and best-effort — a failure here
+    # must not block workspace creation; an owner can always re-run POST .../skills/install-defaults.
+    try:
+        from ..services import must_have_skills
+        from .skills import _refresh_bundle_best_effort
+        must_have_skills.install(db, workspace, created_by_id=current_user.id)
+        # Materialize the skills tarball the agent sandbox extracts at boot. No-op if the
+        # workspace has no object storage configured yet (the owner can refresh later).
+        _refresh_bundle_best_effort(workspace, db)
+    except Exception:
+        pass
+
     # Provision this workspace's Onyx project (document set named after it), off the
     # request path. Best-effort/fail-open: no broker or Onyx disabled → no-op.
     if settings.ONYX_AUTO_INDEX_DOCS:

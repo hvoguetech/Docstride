@@ -14,8 +14,8 @@ This mirrors the verification style used elsewhere in the project (real Postgres
 real models, no mocks of the DB) while staying fully self-cleaning.
 
 The tests need a real Postgres because the models use Postgres-only types
-(UUID, ltree, native ENUMs, JSON). The schema is the one ``create_tables`` /
-``provision_schema`` builds; the dev DB already has it. Point ``DATABASE_URL`` at
+(UUID, ltree, native ENUMs, JSON). The schema is the one ``alembic upgrade head``
+builds (see ``setup-db.py``); the dev DB already has it. Point ``DATABASE_URL`` at
 any Postgres with that schema to run elsewhere.
 """
 
@@ -305,6 +305,7 @@ _ACCESS_PATCH_MODULES = (
     "app.api.documents",
     "app.api.beads_api",
     "app.api.tech_stack",
+    "app.api.notes",
 )
 
 

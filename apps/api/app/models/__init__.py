@@ -6,8 +6,13 @@ from .repository import Repository, RepositoryMember
 from .issue import Issue, Label, Milestone, Comment
 from .issue_dependency import IssueDependency
 from .issue_event import IssueEvent
+from .issue_carryover import IssueCarryover
+from .issue_embedding import IssueEmbedding
+from .mention import Mention, MENTION_SOURCE_TYPES
+from .attachment import Attachment, ATTACHMENT_SOURCE_TYPES
+from .note import Note, NOTE_SOURCES
 from .group import Group
-from .release import Release
+from .release import Release, ReleaseEvent
 from .project import Project, ProjectColumn, ProjectCard
 from .document import Folder, Document, DocumentRevision, DocumentLockLog, DocumentReview, DocumentComment, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, SpecSection, DocumentChunk, DocumentVerification
 from .file import FileAsset, FileVersion
@@ -32,6 +37,7 @@ from .skill import Skill, render_skill_md
 from .workspace_llm import WorkspaceLLMConfig
 from .tech_stack import TechStackProfile
 from .repository_github_link import RepositoryGitHubLink
+from .code_chunk import CodeChunk
 from .github_integration import WorkspaceGitHubConfig, WorkspaceGitHubInstall, WorkspaceGitHubOAuth
 from .gate import TransitionGate
 from .agent_trace import AgentRun, AgentTraceEvent, RunBead, AgentEventAnnotation, RUN_STATUSES, EVENT_TYPES
@@ -89,11 +95,14 @@ __all__ = [
     "Issue",
     "IssueDependency",
     "IssueEvent",
+    "IssueCarryover",
+    "IssueEmbedding",
     "Label",
     "Milestone",
     "Comment",
     "Group",
     "Release",
+    "ReleaseEvent",
     "Project",
     "ProjectColumn",
     "ProjectCard",
@@ -139,6 +148,7 @@ __all__ = [
     "WorkspaceLLMConfig",
     "TechStackProfile",
     "RepositoryGitHubLink",
+    "CodeChunk",
     "WorkspaceGitHubConfig",
     "WorkspaceGitHubInstall",
     "WorkspaceGitHubOAuth",

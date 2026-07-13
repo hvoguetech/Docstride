@@ -92,8 +92,8 @@ export default function GanttViewPage() {
   ).length;
 
   const breadcrumbs = [
-    { title: 'Projects', href: '/projects' },
-    { title: 'Q1 2024 Planning', href: `/projects/${projectId}` },
+    { title: 'Projects', href: '/repositories' },
+    { title: 'Board', href: `/projects/${projectId}` },
     { title: 'Gantt Chart', isCurrentPage: true },
   ];
 

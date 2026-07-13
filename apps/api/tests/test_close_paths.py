@@ -207,9 +207,27 @@ def test_patch_bead_status_closed_success(
     assert issue.status == "closed"
 
 
-def test_close_non_spec_bead_no_mirror_is_noop_not_500(client, repo, db):
-    """A bead with no Postgres Issue mirror has nothing to close in PG — it must not
-    500 (the old Dolt-write 500 is gone); it returns closed and logs the event."""
+def test_close_unknown_ref_404(client, repo, db):
+    """A ref that resolves to no issue must 404 — NOT report a phantom close (atlas
+    #145). Dolt is gone (P3), so an unresolved ref is genuinely unknown, not a
+    mirror-less Dolt bead. The old behaviour returned 200 {"status":"closed"} here,
+    which let agents mis-report work as done while the issue stayed open + locked."""
     resp = client.post(_close_bead_url(repo, "bd-no-mirror"), params={"reason": "x"})
+    assert resp.status_code == 404, resp.text
+
+
+def test_close_bead_by_number_closes_postgres_native_issue(client, repo, make_issue, db):
+    """Regression for atlas #145: a Postgres-native issue (external_ref NULL, created
+    via create_task) closed by its NUMBER through the bead close door actually closes.
+    The old external_ref-only lookup missed it and returned a phantom 'closed'."""
+    issue = make_issue()  # no external_ref, no linked spec
+    assert issue.external_ref is None
+
+    resp = client.post(_close_bead_url(repo, str(issue.number)), params={"reason": "done"})
     assert resp.status_code == 200, resp.text
     assert resp.json()["status"] == "closed"
+
+    db.refresh(issue)
+    assert issue.state.value == "closed"
+    assert issue.status == "closed"
+    assert issue.closed_at is not None

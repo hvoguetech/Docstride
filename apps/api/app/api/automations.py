@@ -184,6 +184,11 @@ AVAILABLE_ACTIONS = [
             "body": {"type": "template"},
         },
     },
+    {
+        "type": "send_release_notes",
+        "name": "Send Release Notes",
+        "params": {"channel": {"type": "string"}},
+    },
 ]
 
 

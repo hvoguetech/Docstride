@@ -21,7 +21,7 @@ from sqlalchemy import (
     UniqueConstraint,
 )
 from sqlalchemy.dialects.postgresql import UUID, JSONB
-from sqlalchemy.sql import func
+from sqlalchemy.sql import func, text
 from sqlalchemy.orm import relationship
 import uuid
 
@@ -29,7 +29,9 @@ from ..core.database import Base
 
 # Allowed values kept as plain strings (no DB enums) so create_all on a fresh
 # dev DB stays migration-free; values are validated at the API layer.
-RUN_STATUSES = ("running", "completed", "failed", "aborted", "stale")
+# "waiting" = paused awaiting a human decision (e.g. after report_blocker); excluded from
+# the staleness reaper and resumed to "running" on the next heartbeat/telemetry event.
+RUN_STATUSES = ("running", "waiting", "completed", "failed", "aborted", "stale")
 EVENT_TYPES = (
     "message",
     "thinking",
@@ -39,6 +41,13 @@ EVENT_TYPES = (
     "subagent",
     "context_snapshot",
 )
+# Sub-classification for human-authored ``message`` events — the directions a person
+# gives the agent during a run. Lets analytics/retrieval separate the opening ask
+# (``kickoff``) from mid-run course-corrections (``steer``) and ESC interrupts
+# (``interrupt``) without string-matching. NULL for every non-user-message event.
+# Plain strings (no DB enum) — validated at the ingest/API layer, so create_all on a
+# fresh dev DB stays migration-free, matching EVENT_TYPES / RUN_STATUSES.
+MESSAGE_SUBTYPES = ("kickoff", "steer", "interrupt")
 
 
 class AgentRun(Base):
@@ -57,6 +66,21 @@ class AgentRun(Base):
     )
     bead_external_ref = Column(String(255), nullable=True, index=True)
 
+    # Denormalized tenant dims (stamped at bind time) so analytics slices without the
+    # Issue -> Repository join. Nullable: pre-existing runs and unbound runs have neither.
+    repository_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("repositories.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    workspace_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+
     # Who/what ran.
     agent_user_id = Column(
         UUID(as_uuid=True),
@@ -67,6 +91,11 @@ class AgentRun(Base):
     agent_name = Column(String(255), nullable=True)  # free-form label (e.g. "web-user", "claude-code")
     model = Column(String(255), nullable=True)
     session_id = Column(String(255), nullable=True, index=True)
+
+    # Provenance: where the session came from + client/agent versions (set by the hook).
+    session_source = Column(String(32), nullable=True)  # claude_cli | mcp | web | automation
+    client_version = Column(String(64), nullable=True)
+    agent_version = Column(String(64), nullable=True)
 
     # Execution environment.
     git_branch = Column(String(255), nullable=True)
@@ -97,6 +126,21 @@ class AgentRun(Base):
     total_tokens = Column(Integer, nullable=False, default=0)
     total_cost = Column(Numeric(12, 4), nullable=True)  # USD
     outcome = Column(Text, nullable=True)  # bead close reason / final summary
+
+    # Cost-split rollups (summed from the events' usage split). When present, cost can be
+    # computed exactly from per-type rates; cost_is_exact records whether it was.
+    input_tokens = Column(Integer, nullable=True)
+    output_tokens = Column(Integer, nullable=True)
+    cache_read_tokens = Column(Integer, nullable=True)
+    cache_creation_tokens = Column(Integer, nullable=True)
+    cost_is_exact = Column(Boolean, nullable=False, server_default="false", default=False)
+
+    # Outcome signal (denormalized counts for fast filtering/analytics).
+    error_count = Column(Integer, nullable=True)
+    tool_call_count = Column(Integer, nullable=True)
+    turn_count = Column(Integer, nullable=True)
+    subagent_count = Column(Integer, nullable=True)
+    spec_stale_at_close = Column(Boolean, nullable=True)  # spec_revision_id != Document.current_revision_id at close
 
     # Large blob: raw transcript JSONL in MinIO.
     raw_transcript_key = Column(String(500), nullable=True)
@@ -147,6 +191,9 @@ class AgentTraceEvent(Base):
 
     type = Column(String(32), nullable=False)  # one of EVENT_TYPES
     role = Column(String(32), nullable=True)  # user | assistant | system | tool
+    # For human `message` events only: kickoff | steer | interrupt (MESSAGE_SUBTYPES).
+    # NULL for assistant/tool/system events. Classified at ingest (live + transcript).
+    message_subtype = Column(String(16), nullable=True)
     tool_name = Column(String(255), nullable=True, index=True)
 
     # Structured, queryable payload kept in Postgres; full/large payloads in MinIO.
@@ -154,10 +201,35 @@ class AgentTraceEvent(Base):
     preview = Column(Text, nullable=True)  # truncated inline preview of the blob
     blob_key = Column(String(500), nullable=True)  # MinIO key for the full payload
 
-    tokens = Column(Integer, nullable=True)
+    tokens = Column(Integer, nullable=True)  # sum of the split below, kept for back-compat
+    # Token split (from the transcript's usage block) — enables cache-hit % and exact cost.
+    input_tokens = Column(Integer, nullable=True)
+    output_tokens = Column(Integer, nullable=True)
+    cache_read_tokens = Column(Integer, nullable=True)
+    cache_creation_tokens = Column(Integer, nullable=True)
+
     started_at = Column(DateTime(timezone=True), nullable=True)  # when the step occurred
+    ended_at = Column(DateTime(timezone=True), nullable=True)
     duration_ms = Column(Integer, nullable=True)
+    queued_ms = Column(Integer, nullable=True)  # wait before execution, where known
+
     is_error = Column(Boolean, nullable=False, default=False)
+    # Error taxonomy (populated from tool_result classification — extends is_error).
+    error_type = Column(String(32), nullable=True)  # tool_error|timeout|permission|nonzero_exit|parse
+    error_code = Column(String(64), nullable=True)
+    error_message_key = Column(String(500), nullable=True)  # blob key for a long error body
+    tool_exit_code = Column(Integer, nullable=True)
+
+    # Retry chain.
+    attempt_number = Column(Integer, nullable=True)
+    retry_of_event_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("agent_trace_events.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    # Turn grouping: the assistant reasoning cycle this event belongs to.
+    turn_index = Column(Integer, nullable=True)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
@@ -166,6 +238,7 @@ class AgentTraceEvent(Base):
     parent = relationship(
         "AgentTraceEvent",
         remote_side=[id],
+        foreign_keys=[parent_event_id],
         backref="children",
     )
 
@@ -177,6 +250,11 @@ class AgentTraceEvent(Base):
         # ix_agent_trace_events_run_seq).
         UniqueConstraint("run_id", "seq", name="uq_agent_trace_events_run_seq"),
         Index("ix_agent_trace_events_run_error", "run_id", "is_error"),
+        # Partial index for the message-subtype telemetry query (migration 0032).
+        Index(
+            "ix_agent_trace_events_message_subtype", "run_id", "message_subtype",
+            postgresql_where=text("message_subtype IS NOT NULL"),
+        ),
     )
 
     def __repr__(self) -> str:
@@ -268,6 +346,8 @@ class ModelPrice(Base):
     model = Column(String(255), nullable=False, unique=True, index=True)
     input_per_1k = Column(Numeric(12, 6), nullable=True)
     output_per_1k = Column(Numeric(12, 6), nullable=True)
+    cache_read_per_1k = Column(Numeric(12, 6), nullable=True)
+    cache_write_per_1k = Column(Numeric(12, 6), nullable=True)
     blended_per_1k = Column(Numeric(12, 6), nullable=True)  # for undifferentiated total_tokens
     effective_from = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

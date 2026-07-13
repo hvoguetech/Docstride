@@ -94,9 +94,91 @@ function getKindBadgeStyle(kind: string) {
       return 'bg-blue-100 text-blue-800 border-blue-200 dark:bg-blue-900/30 dark:text-blue-300 dark:border-blue-800';
     case 'theme':
       return 'bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-800';
+    case 'service':
+      return 'bg-sky-100 text-sky-800 border-sky-200 dark:bg-sky-900/30 dark:text-sky-300 dark:border-sky-800';
+    case 'component':
+      return 'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-800';
+    case 'scheduler':
+      return 'bg-orange-100 text-orange-800 border-orange-200 dark:bg-orange-900/30 dark:text-orange-300 dark:border-orange-800';
+    case 'mobile app':
+      return 'bg-violet-100 text-violet-800 border-violet-200 dark:bg-violet-900/30 dark:text-violet-300 dark:border-violet-800';
+    case 'ui':
+      return 'bg-pink-100 text-pink-800 border-pink-200 dark:bg-pink-900/30 dark:text-pink-300 dark:border-pink-800';
     default:
       return 'bg-gray-100 text-gray-800 border-gray-200 dark:bg-gray-800 dark:text-gray-300';
   }
+}
+
+// Default group types shipped out of the box. `kind` is a free-form String(50) server-side,
+// so users can also create their own (see KindPicker). Exported so the page's filter chips
+// stay in sync with the dialog options.
+export const DEFAULT_GROUP_KINDS = ['service', 'component', 'scheduler', 'mobile app', 'ui'];
+
+// Types to offer: the defaults first, then any custom kinds already used in this repo's
+// groups — so a type someone created earlier keeps appearing as a preset.
+export function collectGroupKinds(tree: Group[]): string[] {
+  const seen = new Set<string>(DEFAULT_GROUP_KINDS);
+  const extra: string[] = [];
+  const walk = (items: Group[]) => {
+    for (const g of items || []) {
+      const k = (g.kind || '').trim();
+      if (k && !seen.has(k)) { seen.add(k); extra.push(k); }
+      if (g.children) walk(g.children);
+    }
+  };
+  walk(tree);
+  return [...DEFAULT_GROUP_KINDS, ...extra];
+}
+
+// Pick a known type OR create a new one inline via "+ Add new type…". The chosen/typed
+// value becomes the group's free-form `kind`.
+function KindPicker({
+  value,
+  onChange,
+  options,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  options: string[];
+}) {
+  const [custom, setCustom] = useState(value !== '' && !options.includes(value));
+  return (
+    <div className="space-y-2">
+      <Select
+        value={custom ? '__custom__' : value}
+        onValueChange={(v) => {
+          if (v === '__custom__') {
+            setCustom(true);
+            onChange('');
+          } else {
+            setCustom(false);
+            onChange(v);
+          }
+        }}
+      >
+        <SelectTrigger>
+          <SelectValue placeholder="Select or add a type" />
+        </SelectTrigger>
+        <SelectContent>
+          {options.map((k) => (
+            <SelectItem key={k} value={k} className="capitalize">
+              {k}
+            </SelectItem>
+          ))}
+          <SelectItem value="__custom__">+ Add new type…</SelectItem>
+        </SelectContent>
+      </Select>
+      {custom && (
+        <Input
+          autoFocus
+          placeholder="New type name"
+          value={value}
+          maxLength={50}
+          onChange={(e) => onChange(e.target.value)}
+        />
+      )}
+    </div>
+  );
 }
 
 function getStateBadgeVariant(state: string): 'default' | 'secondary' | 'outline' {
@@ -328,10 +410,12 @@ function CreateGroupDialog({
 }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState('');
-  const [kind, setKind] = useState('feature');
+  const [kind, setKind] = useState('service');
   const [color, setColor] = useState('#3B82F6');
   const [parentId, setParentId] = useState('');
   const [description, setDescription] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   // Flatten groups for parent selector
   function flattenGroups(items: Group[], depth = 0): { id: string; name: string; depth: number }[] {
@@ -358,14 +442,28 @@ function CreateGroupDialog({
     '#64748B',
   ];
 
-  const handleSubmit = () => {
-    // In a real app, this would call an API
-    setOpen(false);
-    setName('');
-    setKind('feature');
-    setColor('#3B82F6');
-    setParentId('');
-    setDescription('');
+  const handleSubmit = async () => {
+    if (!name.trim() || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/groups`, {
+        method: 'POST',
+        body: JSON.stringify({
+          name: name.trim(),
+          kind,
+          color,
+          description: description.trim() || null,
+          parent_id: parentId || null,
+        }),
+      });
+      // Match the rest of this view: hard refresh so the new group appears in the tree.
+      window.location.reload();
+    } catch (err: any) {
+      console.error('Failed to create group:', err);
+      setError(err?.message || 'Failed to create group');
+      setSaving(false);
+    }
   };
 
   return (
@@ -398,16 +496,7 @@ function CreateGroupDialog({
             {/* Kind */}
             <div className="space-y-2">
               <Label>Kind</Label>
-              <Select value={kind} onValueChange={setKind}>
-                <SelectTrigger>
-                  <SelectValue placeholder="Select kind" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="epic">Epic</SelectItem>
-                  <SelectItem value="feature">Feature</SelectItem>
-                  <SelectItem value="theme">Theme</SelectItem>
-                </SelectContent>
-              </Select>
+              <KindPicker value={kind} onChange={setKind} options={collectGroupKinds(groups)} />
             </div>
 
             {/* Color */}
@@ -466,11 +555,12 @@ function CreateGroupDialog({
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setOpen(false)}>
+            {error && <p className="mr-auto self-center text-sm text-red-600">{error}</p>}
+            <Button variant="outline" onClick={() => setOpen(false)} disabled={saving}>
               Cancel
             </Button>
-            <Button onClick={handleSubmit} disabled={!name.trim()}>
-              Create Group
+            <Button onClick={handleSubmit} disabled={!name.trim() || saving}>
+              {saving ? 'Creating…' : 'Create Group'}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -501,7 +591,7 @@ export function GroupsTreeView({ groups, owner, repo }: GroupsTreeViewProps) {
     setEditingGroup(group);
     setEditName(group.name);
     setEditDescription(group.description || '');
-    setEditKind(group.kind || 'feature');
+    setEditKind(group.kind || 'service');
     setEditColor(group.color || '#3B82F6');
     setShowEditDialog(true);
   };
@@ -626,7 +716,7 @@ export function GroupsTreeView({ groups, owner, repo }: GroupsTreeViewProps) {
       <div className="text-sm text-muted-foreground p-4 bg-muted/30 rounded-lg border border-dashed">
         <h4 className="font-medium mb-2 text-foreground">Using Groups</h4>
         <ul className="space-y-1 list-disc list-inside text-xs">
-          <li>Groups organize issues into logical hierarchies (epics, features, themes)</li>
+          <li>Groups organize issues into logical hierarchies by type (services, components, features, …)</li>
           <li>Drag the grip handle to reorder groups or change their parent</li>
           <li>Click the filter icon to view issues belonging to a specific group</li>
           <li>Issues can belong to multiple groups for flexible cross-cutting organization</li>
@@ -655,16 +745,7 @@ export function GroupsTreeView({ groups, owner, repo }: GroupsTreeViewProps) {
             </div>
             <div className="space-y-2">
               <Label>Kind</Label>
-              <Select value={editKind} onValueChange={setEditKind}>
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="epic">Epic</SelectItem>
-                  <SelectItem value="feature">Feature</SelectItem>
-                  <SelectItem value="theme">Theme</SelectItem>
-                </SelectContent>
-              </Select>
+              <KindPicker value={editKind} onChange={setEditKind} options={collectGroupKinds(groups)} />
             </div>
             <div className="space-y-2">
               <Label>Color</Label>

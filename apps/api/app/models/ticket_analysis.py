@@ -7,7 +7,7 @@ the Understand step (they don't exist as structured input). The decisions
 customer tier, so they're consistent, auditable, and overridable.
 """
 
-from sqlalchemy import Column, String, Text, Float, DateTime, ForeignKey
+from sqlalchemy import Column, String, Text, Float, DateTime, ForeignKey, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
@@ -32,6 +32,12 @@ class TicketAnalysis(Base):
 
     __test__ = False
     __tablename__ = "ticket_analysis"
+
+    # `ticket_id` already carries unique=True + index=True (→ a unique index); the migration
+    # ALSO created this separately-named unique constraint. Declare it so the model matches.
+    __table_args__ = (
+        UniqueConstraint("ticket_id", name="uq_ticket_analysis_ticket"),
+    )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
     ticket_id = Column(

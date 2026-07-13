@@ -22,7 +22,9 @@ import {
   Layers,
   PlayCircle,
   GitCompare,
+  Repeat,
 } from 'lucide-react';
+import { ChurnBadge } from '@/components/runs/churn-badge';
 import type { EventNode, Run, RunEvent, RunEventsResponse } from '../types';
 import { buildEventTree } from '../types';
 import { EventStep } from '../event-step';
@@ -195,7 +197,14 @@ export default function RunDetailPage() {
     return Array.from(byId.values()).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
   }, [canonicalEvents, liveEvents]);
 
-  const tree = buildEventTree(events);
+  const [toolsOnly, setToolsOnly] = useState(false);
+  // "Tools only" hides reasoning/message events so tool calls are scannable. Filtering
+  // the flat list before buildEventTree can orphan a tool event whose parent was a
+  // hidden message — fine, it just renders at the top level.
+  const visibleEvents = toolsOnly
+    ? events.filter((e) => e.type === 'tool_use' || e.type === 'tool_result' || e.is_error)
+    : events;
+  const tree = buildEventTree(visibleEvents);
   const issues = issueNumbers(run?.beads);
 
   // ── Replay (nhi.10): a client-side cursor over the ordered events. cursor === -1
@@ -265,6 +274,8 @@ export default function RunDetailPage() {
               </CardTitle>
               <div className="flex items-center gap-2">
                 {isRunning && streaming && <LiveIndicator />}
+                {/* Advisory loop/churn signal (atlas #235) — renders only when flagged. */}
+                <ChurnBadge runId={runId} />
                 <RunStatusBadge status={run.status} />
               </div>
             </div>
@@ -296,6 +307,11 @@ export default function RunDetailPage() {
                 icon={Layers}
                 label="Events"
                 value={run.event_count ?? events.length}
+              />
+              <MetaItem
+                icon={Repeat}
+                label="Turns"
+                value={run.turns != null ? run.turns.toLocaleString() : '—'}
               />
               <MetaItem
                 icon={Activity}
@@ -408,6 +424,18 @@ export default function RunDetailPage() {
           )}
         </CardHeader>
         <CardContent>
+          <div className="mb-3 flex items-center gap-2">
+            <Button
+              size="sm"
+              variant={toolsOnly ? 'default' : 'outline'}
+              onClick={() => setToolsOnly((v) => !v)}
+            >
+              {toolsOnly ? 'Showing tool calls' : 'Tools only'}
+            </Button>
+            {toolsOnly && (
+              <span className="text-xs text-muted-foreground">Reasoning &amp; messages hidden</span>
+            )}
+          </div>
           {eventsQuery.isLoading ? (
             <div className="flex items-center justify-center py-10 text-muted-foreground">
               <Loader2 className="mr-2 h-5 w-5 animate-spin" />

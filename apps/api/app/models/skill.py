@@ -38,7 +38,7 @@ class Skill(Base):
     slug = Column(String(80), nullable=False, index=True)     # stable key → SKILL.md folder name
     name = Column(String(160), nullable=False)                # display name / SKILL.md `name`
     description = Column(Text, nullable=False)                # when-to-use / trigger; SKILL.md `description`
-    body = Column(Text, nullable=False, default="")           # SKILL.md markdown body (no frontmatter)
+    body = Column(Text, nullable=False, default="", server_default="")  # SKILL.md markdown body (no frontmatter)
     is_active = Column(Boolean, nullable=False, server_default="true", default=True, index=True)
     version = Column(Integer, nullable=False, server_default="1", default=1)  # bumped on each edit
     created_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)

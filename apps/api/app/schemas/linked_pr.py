@@ -36,5 +36,13 @@ class LinkedPRResponse(BaseModel):
     created_at: datetime
     merged_at: Optional[datetime] = None
 
+    # Spec provenance (atlas #180): which spec + revision this PR was built against.
+    # spec_document_id / spec_revision_id are stored columns; spec_revision_number and
+    # spec_is_stale are derived at serialization time (None when the PR has no linked spec).
+    spec_document_id: Optional[uuid.UUID] = None
+    spec_revision_id: Optional[uuid.UUID] = None
+    spec_revision_number: Optional[int] = None
+    spec_is_stale: Optional[bool] = None
+
     class Config:
         from_attributes = True

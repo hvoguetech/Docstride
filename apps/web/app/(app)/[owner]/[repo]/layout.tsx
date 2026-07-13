@@ -1,5 +1,6 @@
 import { ReactNode } from 'react';
 import { RepoNav } from '@/components/navigation/main-nav';
+import { AssistantShell } from '@/components/workspace/assistant-shell';
 
 interface RepoLayoutProps {
   children: ReactNode;
@@ -17,12 +18,11 @@ export default async function RepoLayout({ children, params }: RepoLayoutProps) 
       {/* Repository Navigation — collapsible left rail */}
       <RepoNav owner={owner} repo={repo} />
 
-      {/* Page Content */}
-      <main className="min-w-0 flex-1">
-        <div className="container mx-auto px-4 py-6">
-          {children}
-        </div>
-      </main>
+      {/* Page content + shared Assistant pane (collapsible/resizable, show/hide toggle).
+          The shell renders the <main> column; docs opts out (it has its own Spec Agent). */}
+      <AssistantShell owner={owner} repo={repo}>
+        {children}
+      </AssistantShell>
     </div>
   );
 }

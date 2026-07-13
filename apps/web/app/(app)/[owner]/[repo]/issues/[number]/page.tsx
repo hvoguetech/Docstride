@@ -5,15 +5,20 @@ import { toast } from 'sonner';
 import { useState, useEffect } from 'react';
 import { useParams } from 'next/navigation';
 import { apiFetch } from '@/lib/use-api';
+import { renderMarkdown } from '@/lib/markdown';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { AssetManager } from '@/components/artifacts/asset-manager';
+import { AttachmentUploader, type UploadedAttachment } from '@/components/attachments/attachment-uploader';
+import { AttachmentList } from '@/components/attachments/attachment-list';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { IssueTypeBadge } from '@/components/issue-type-badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Separator } from '@/components/ui/separator';
 import { Textarea } from '@/components/ui/textarea';
+import { MentionTextarea } from '@/components/mention-textarea';
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -91,6 +96,8 @@ interface TimelineEvent {
   summary?: string;  // pre-rendered description for server audit events
   linkUrl?: string;  // pr_linked: the PR URL (clickable)
   linkRef?: string;  // pr_linked: short PR ref; commit_linked: short sha
+  runId?: string;  // run_started/run_completed: the agent run id (links to the run page)
+  attachments?: any[];  // comment: files attached to this comment
   createdAt: string;
 }
 
@@ -116,46 +123,6 @@ function relativeTime(dateStr: string): string {
   return formatDate(date);
 }
 
-function renderMarkdown(text: string): string {
-  // Simple markdown rendering for display
-  let html = text;
-
-  // Escape HTML entities
-  html = html.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-
-  // Headers
-  html = html.replace(/^### (.+)$/gm, '<h3 class="text-base font-semibold mt-4 mb-2">$1</h3>');
-  html = html.replace(/^## (.+)$/gm, '<h2 class="text-lg font-semibold mt-4 mb-2">$1</h2>');
-  html = html.replace(/^# (.+)$/gm, '<h1 class="text-xl font-bold mt-4 mb-2">$1</h1>');
-
-  // Bold
-  html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-
-  // Italic
-  html = html.replace(/\*(.+?)\*/g, '<em>$1</em>');
-
-  // Inline code
-  html = html.replace(/`([^`]+)`/g, '<code class="px-1.5 py-0.5 rounded bg-muted text-sm font-mono">$1</code>');
-
-  // Task list items
-  html = html.replace(/^- \[x\] (.+)$/gm, '<div class="flex items-center gap-2 my-1"><input type="checkbox" checked disabled class="rounded" /><span>$1</span></div>');
-  html = html.replace(/^- \[ \] (.+)$/gm, '<div class="flex items-center gap-2 my-1"><input type="checkbox" disabled class="rounded" /><span>$1</span></div>');
-
-  // Unordered list items
-  html = html.replace(/^- (.+)$/gm, '<li class="ml-4 list-disc">$1</li>');
-
-  // Ordered list items
-  html = html.replace(/^(\d+)\. (.+)$/gm, '<li class="ml-4 list-decimal">$2</li>');
-
-  // Paragraphs (double newlines)
-  html = html.replace(/\n\n/g, '</p><p class="mb-3">');
-
-  // Single newlines
-  html = html.replace(/\n/g, '<br/>');
-
-  return `<p class="mb-3">${html}</p>`;
-}
-
 // Produce a readable message from a failed state-change request. The backend
 // returns 409 with detail = { message, blockers }, but apiFetch coerces detail
 // through `new Error(data.detail || ...)`, so an object detail becomes
@@ -171,6 +138,7 @@ function stateDisplayLabel(state: string): string {
     open: 'Open',
     closed: 'Closed',
     in_progress: 'In Progress',
+    dev_done: 'Dev Done',
     in_review: 'In Review',
   };
   return labels[state] || state;
@@ -217,6 +185,7 @@ interface IssueData {
   number: number;
   title: string;
   body: string;
+  type: string;
   state: IssueState;
   priority: Priority;
   author: { id?: string; username: string; avatarUrl: string | null };
@@ -266,6 +235,7 @@ export default function IssuePage() {
           number: data.number,
           title: data.title,
           body: data.body || '',
+          type: data.type || 'task',
           state: data.state as IssueState,
           priority: data.priority as Priority,
           labels: (data.labels || []).map((l: any) => ({ id: l.id, name: l.name, color: l.color, description: l.description || '' })),
@@ -334,6 +304,7 @@ export default function IssuePage() {
   const [editTitle, setEditTitle] = useState(title);
   const [editBody, setEditBody] = useState(body);
   const [commentText, setCommentText] = useState('');
+  const [commentAttachments, setCommentAttachments] = useState<UploadedAttachment[]>([]);
   const [linkedDocs, setLinkedDocs] = useState<{ id: string; title: string; isLocked?: boolean; lockedByUsername?: string | null }[]>([]);
   const [docError, setDocError] = useState<string | null>(null);
   const [unlinkingDocId, setUnlinkingDocId] = useState<string | null>(null);
@@ -356,7 +327,6 @@ export default function IssuePage() {
   const [blockerTargetState, setBlockerTargetState] = useState<IssueState>('closed');
   const [checkingGates, setCheckingGates] = useState(false);
   const [stateError, setStateError] = useState<string | null>(null);
-  const [forcingState, setForcingState] = useState(false);
 
   // Update state when API data arrives
   useEffect(() => {
@@ -381,6 +351,31 @@ export default function IssuePage() {
       });
     }
   }, [apiIssue]);
+
+  // Populate the assignee picker with the repo's assignable team (users WITH ids),
+  // so any teammate can be added — not just the issue's current assignees (#213).
+  // Merges with the seeding above; falls back to it if the request fails.
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch<{ id: string; username: string; avatar_url: string | null }[]>(
+      `/repos/${owner}/${repo}/members`
+    )
+      .then((members) => {
+        if (cancelled || !Array.isArray(members)) return;
+        setAvailableAssignees((prev) => {
+          const byId = new Map<string, UserData>();
+          for (const u of prev) if (u.id) byId.set(u.id, u);
+          for (const m of members) {
+            byId.set(m.id, { id: m.id, username: m.username, avatarUrl: m.avatar_url });
+          }
+          return Array.from(byId.values());
+        });
+      })
+      .catch(() => {}); // graceful: picker still has the current-assignee options
+    return () => {
+      cancelled = true;
+    };
+  }, [owner, repo]);
 
   // Real timeline: starts empty and is populated from the comments endpoint.
   // State transitions performed in this session are appended optimistically.
@@ -417,6 +412,7 @@ export default function IssuePage() {
         type: 'comment',
         user: { username: usernameForId(c.author_id), avatarUrl: null },
         body: c.body,
+        attachments: c.attachments,
         createdAt: c.created_at,
       }));
       const LABELS: Record<string, string> = {
@@ -436,19 +432,29 @@ export default function IssuePage() {
         // into the summary text.
         const isPrLink = e.event_type === 'pr_linked';
         const isCommitLink = e.event_type === 'commit_linked';
+        // Run events carry the run id in their comment ("run <uuid>" / "run <uuid> <status>").
+        // Pull it out so we can deep-link to the run page instead of printing a raw uuid.
+        const isRunEvent = e.event_type === 'run_started' || e.event_type === 'run_completed';
+        const runId = isRunEvent
+          ? (String(e.comment || '').match(/\brun\s+([0-9a-f-]{36})\b/i)?.[1] || undefined)
+          : undefined;
         let extra = '';
         if (e.old_value && e.new_value) extra = `: ${e.old_value} → ${e.new_value}`;
         else if (e.new_value) extra = `: ${e.new_value}`;
         else if (e.comment) extra = ` — ${e.comment}`;
+        // When we have a linkable run id, keep the summary to just the base label ("started
+        // a run") and render the id as a link; otherwise fall back to the raw comment text.
+        const suppressExtra = isPrLink || isCommitLink || (isRunEvent && !!runId);
         return {
           id: e.id || `act-${i}`,
           type: e.event_type || 'event',
           user: { username: e.actor || 'system', avatarUrl: null },
-          summary: (isPrLink || isCommitLink) ? base : base + extra,
+          summary: suppressExtra ? base : base + extra,
           linkUrl: isPrLink ? (e.new_value || undefined) : undefined,
           linkRef: isPrLink ? (e.comment || 'pull request')
                  : isCommitLink ? String(e.new_value || '').slice(0, 8)
                  : undefined,
+          runId,
           createdAt: e.created_at,
         } as TimelineEvent;
       });
@@ -622,39 +628,6 @@ export default function IssuePage() {
     }
   };
 
-  // The backend's update_issue (apps/api/app/api/issues.py) has NO force/override
-  // parameter — the transition gate check is unconditional and returns 409 + rolls
-  // back when blocked. So "Move anyway" cannot truly bypass a hard gate; we still
-  // issue the real PATCH and surface any 409 to the user rather than faking success.
-  const forceStateChange = async () => {
-    const target = blockerTargetState;
-    setForcingState(true);
-    setStateError(null);
-    try {
-      await apiFetch(`/repos/${owner}/${repo}/issues/${issueNumber}`, {
-        method: 'PATCH',
-        // No force flag exists server-side; send the plain state change.
-        body: JSON.stringify({ state: target }),
-      });
-      // Succeeded — reflect the change locally.
-      setIssueState(target);
-      const event: TimelineEvent = {
-        id: `t-${Date.now()}`,
-        type: target === 'closed' ? 'closed' : 'reopened',
-        user: { username: 'you', avatarUrl: null },
-        createdAt: new Date().toISOString(),
-      };
-      setTimeline((prev) => [...prev, event]);
-      setShowBlockerDialog(false);
-      setBlockers([]);
-    } catch (err: any) {
-      // The gate is a hard server-side block with no override; surface it.
-      setStateError(parseStateError(err, target));
-    } finally {
-      setForcingState(false);
-    }
-  };
-
   // Assign / clear the issue's milestone (persists via PATCH milestone_id)
   const handleSetMilestone = async (mid: string | null) => {
     const prevId = milestoneId;
@@ -677,6 +650,7 @@ export default function IssuePage() {
   const addComment = async () => {
     if (!commentText.trim()) return;
     const body = commentText.trim();
+    const attachmentIds = commentAttachments.map((a) => a.id);
     setFieldError(null);
 
     // Optimistic UI update
@@ -686,22 +660,24 @@ export default function IssuePage() {
       type: 'comment',
       user: { username: 'you', avatarUrl: null },
       body,
+      attachments: commentAttachments.map((a) => ({ ...a, url: a.url || '' })),
       createdAt: new Date().toISOString(),
     };
     setTimeline((prev) => [...prev, event]);
     setCommentText('');
+    setCommentAttachments([]);
     setShowPreview(false);
 
     // Persist to API, then replace the optimistic entry with the real comment.
     try {
       const created = await apiFetch<any>(`/repos/${owner}/${repo}/issues/${issueNumber}/comments`, {
         method: 'POST',
-        body: JSON.stringify({ body }),
+        body: JSON.stringify({ body, attachment_ids: attachmentIds }),
       });
       setTimeline((prev) =>
         prev.map((e) =>
           e.id === tempId
-            ? { ...e, id: created.id, createdAt: created.created_at, body: created.body }
+            ? { ...e, id: created.id, createdAt: created.created_at, body: created.body, attachments: created.attachments }
             : e
         )
       );
@@ -709,6 +685,7 @@ export default function IssuePage() {
       // Roll back the optimistic comment and surface the failure.
       setTimeline((prev) => prev.filter((e) => e.id !== tempId));
       setCommentText(body);
+      setCommentAttachments(commentAttachments);
       setFieldError(err?.message || 'Failed to post comment');
     }
   };
@@ -877,6 +854,7 @@ export default function IssuePage() {
 
           {/* Meta line */}
           <div className="flex items-center gap-3 flex-wrap">
+            <IssueTypeBadge type={issue?.type} className="px-2 py-1 text-xs" />
             <span
               className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-sm font-medium ${
                 issueState === 'open'
@@ -959,7 +937,9 @@ export default function IssuePage() {
                 <CardContent>
                   {isEditingBody ? (
                     <div className="space-y-3">
-                      <Textarea
+                      <MentionTextarea
+                        owner={owner}
+                        repo={repo}
                         value={editBody}
                         onChange={(e) => setEditBody(e.target.value)}
                         rows={12}
@@ -1013,6 +993,7 @@ export default function IssuePage() {
                           className="prose prose-sm max-w-none text-foreground"
                           dangerouslySetInnerHTML={{ __html: renderMarkdown(event.body || '') }}
                         />
+                        <AttachmentList attachments={event.attachments as any} />
                       </CardContent>
                     </Card>
                   ) : (
@@ -1028,6 +1009,7 @@ export default function IssuePage() {
                         {event.type === 'priority_changed' && <Flag className="h-3.5 w-3.5" />}
                         {event.type === 'pr_linked' && <GitPullRequest className="h-3.5 w-3.5 text-blue-600" />}
                         {event.type === 'commit_linked' && <GitCommit className="h-3.5 w-3.5 text-amber-600" />}
+                        {(event.type === 'run_started' || event.type === 'run_completed') && <Bot className="h-3.5 w-3.5 text-indigo-600" />}
                       </div>
                       <div className="flex-1 flex items-center gap-1 flex-wrap">
                         <strong className="text-foreground">{event.user.username}</strong>
@@ -1089,6 +1071,14 @@ export default function IssuePage() {
                         {event.type === 'commit_linked' && event.linkRef && (
                           <code className="bg-muted px-1 py-0.5 rounded text-[11px]">{event.linkRef}</code>
                         )}
+                        {(event.type === 'run_started' || event.type === 'run_completed') && event.runId && (
+                          <Link
+                            href={`/${owner}/${repo}/runs/${event.runId}`}
+                            className="text-primary hover:underline inline-flex items-center gap-1"
+                          >
+                            <code className="text-[11px]">{event.runId.slice(0, 8)}</code>
+                          </Link>
+                        )}
                       </div>
                       <span className="text-xs flex-shrink-0">{relativeTime(event.createdAt)}</span>
                     </div>
@@ -1149,7 +1139,9 @@ export default function IssuePage() {
                       )}
                     </div>
                   ) : (
-                    <Textarea
+                    <MentionTextarea
+                      owner={owner}
+                      repo={repo}
                       value={commentText}
                       onChange={(e) => setCommentText(e.target.value)}
                       placeholder="Leave a comment..."
@@ -1161,6 +1153,13 @@ export default function IssuePage() {
                   <p className="text-xs text-muted-foreground">
                     Supports Markdown formatting.
                   </p>
+
+                  <AttachmentUploader
+                    owner={owner}
+                    repo={repo}
+                    value={commentAttachments}
+                    onChange={setCommentAttachments}
+                  />
 
                   {stateError && (
                     <div className="flex items-start gap-2 p-3 border rounded-lg bg-red-50/50 text-sm text-red-800">
@@ -1596,19 +1595,6 @@ export default function IssuePage() {
 
             {/* Linked pull requests (explicit links + webhook auto-links from #refs) */}
             <LinkedPRsSection owner={owner} repo={repo} issueNumber={issueNumber} />
-
-            {/* Notifications */}
-            <div className="py-4">
-              <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">
-                Notifications
-              </h3>
-              <Button variant="outline" size="sm" className="w-full">
-                Subscribe
-              </Button>
-              <p className="text-xs text-muted-foreground mt-1.5">
-                You are not receiving notifications from this issue.
-              </p>
-            </div>
           </div>
         </div>
       </div>
@@ -1652,18 +1638,9 @@ export default function IssuePage() {
             </div>
           )}
 
-          <DialogFooter className="gap-2 sm:gap-0">
-            <Button variant="outline" onClick={() => setShowBlockerDialog(false)} disabled={forcingState}>
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              size="sm"
-              onClick={forceStateChange}
-              disabled={forcingState}
-            >
-              {forcingState ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : null}
-              Force Move (admin only)
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowBlockerDialog(false)}>
+              Close
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1865,6 +1842,7 @@ function BeadsWorkTree({ owner, repo, issueNumber }: { owner: string; repo: stri
   const statusIcon = (status: string) => {
     switch (status) {
       case 'closed': return <CheckCircle className="h-3.5 w-3.5 text-green-500" />;
+      case 'dev_done': return <CheckCircle className="h-3.5 w-3.5 text-violet-500" />;
       case 'in_progress': return <div className="h-3.5 w-3.5 rounded-full border-2 border-blue-500 border-t-transparent animate-spin" />;
       case 'blocked': return <AlertCircle className="h-3.5 w-3.5 text-red-500" />;
       default: return <div className="h-3.5 w-3.5 rounded-full border-2 border-gray-300" />;
@@ -2398,6 +2376,20 @@ function LinkedPRsSection({ owner, repo, issueNumber }: { owner: string; repo: s
               <GitPullRequest className={`h-3 w-3 flex-shrink-0 ${stateColor(p.state)}`} />
               <code className="bg-muted px-1 py-0.5 rounded text-[11px] flex-shrink-0">{label}</code>
               {p.title && <span className="truncate">{p.title}</span>}
+              {p.spec_revision_number != null && (
+                <span
+                  title={p.spec_is_stale
+                    ? 'The linked spec has advanced past the revision this PR was built against'
+                    : 'Spec revision this PR was built against'}
+                  className={`ml-1 flex-shrink-0 rounded px-1 py-0.5 text-[10px] ${
+                    p.spec_is_stale
+                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                      : 'bg-muted text-muted-foreground'
+                  }`}
+                >
+                  spec v{p.spec_revision_number}{p.spec_is_stale ? ' · stale' : ''}
+                </span>
+              )}
             </>
           );
           return (

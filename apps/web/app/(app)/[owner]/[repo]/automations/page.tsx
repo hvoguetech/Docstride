@@ -122,6 +122,8 @@ const ACTIONS = [
       { key: 'url', label: 'URL', type: 'text' },
       { key: 'method', label: 'Method', type: 'select', options: ['GET', 'POST', 'PUT'] },
     ] },
+  { type: 'send_release_notes', name: 'Send Release Notes', icon: Package,
+    params: [{ key: 'channel', label: 'Slack channel (optional; defaults to workspace)', type: 'text' }] },
 ];
 
 interface Condition {
@@ -188,84 +190,6 @@ function stateLabel(value: string) {
   return STATE_OPTIONS.find((s) => s.value === value)?.label || value;
 }
 
-// ── Mock Data ──
-
-const mockRules: AutomationRule[] = [
-  {
-    id: 'rule-1',
-    name: 'Auto-progress on design upload',
-    description: 'When a design file is uploaded by the design team, move the linked card to Review',
-    enabled: true,
-    trigger_event: 'file_uploaded',
-    conditions: [
-      { field: 'actor.username', op: 'in', value: 'alice,bob' },
-      { field: 'file.mime_type', op: 'starts_with', value: 'image/' },
-    ],
-    condition_match: 'all',
-    actions: [
-      { type: 'move_card', params: { to_column: 'In Review' } },
-      { type: 'add_label', params: { label: 'design-ready' } },
-      { type: 'create_comment', params: { body: 'Design assets uploaded by {{actor.username}}. Ready for review.' } },
-    ],
-    execution_count: 12,
-    last_executed_at: '2024-01-20T14:30:00Z',
-    created_at: '2024-01-05T10:00:00Z',
-  },
-  {
-    id: 'rule-2',
-    name: 'Critical bug escalation',
-    description: 'When a critical priority issue is created, assign to lead and notify the team',
-    enabled: true,
-    trigger_event: 'issue_created',
-    conditions: [
-      { field: 'issue.priority', op: 'equals', value: 'critical' },
-    ],
-    condition_match: 'all',
-    actions: [
-      { type: 'assign_user', params: { username: 'alice' } },
-      { type: 'add_label', params: { label: 'escalated' } },
-      { type: 'notify', params: { message: 'Critical issue created: {{issue.title}}' } },
-    ],
-    execution_count: 3,
-    last_executed_at: '2024-01-18T09:15:00Z',
-    created_at: '2024-01-10T11:00:00Z',
-  },
-  {
-    id: 'rule-3',
-    name: 'Auto-close on release ship',
-    description: 'When a release is shipped, close all linked issues',
-    enabled: false,
-    trigger_event: 'release_shipped',
-    conditions: [],
-    condition_match: 'all',
-    actions: [
-      { type: 'change_issue_state', params: { state: 'closed' } },
-      { type: 'create_comment', params: { body: 'Closed by release {{release.name}}' } },
-    ],
-    execution_count: 0,
-    last_executed_at: null,
-    created_at: '2024-01-15T16:00:00Z',
-  },
-  {
-    id: 'rule-4',
-    name: 'Documentation reminder',
-    description: 'When an issue is closed, add a documentation label if no docs exist',
-    enabled: true,
-    trigger_event: 'issue_closed',
-    conditions: [
-      { field: 'issue.title', op: 'contains', value: 'feature' },
-    ],
-    condition_match: 'all',
-    actions: [
-      { type: 'add_label', params: { label: 'needs-docs' } },
-      { type: 'create_comment', params: { body: 'This feature may need documentation. Please update the docs.' } },
-    ],
-    execution_count: 5,
-    last_executed_at: '2024-01-19T11:45:00Z',
-    created_at: '2024-01-12T14:00:00Z',
-  },
-];
-
 function relativeTime(dateStr: string): string {
   const days = Math.floor((Date.now() - new Date(dateStr).getTime()) / (1000 * 60 * 60 * 24));
   if (days === 0) return 'today';
@@ -307,7 +231,7 @@ export default function AutomationsPage() {
           setRules(data.rules);
         }
       })
-      .catch(() => {}) // fallback to mock
+      .catch(() => {}) // leave rules empty on error; the empty state handles it
       .finally(() => setLoading(false));
   }, [owner, repo]);
 

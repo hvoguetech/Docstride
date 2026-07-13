@@ -1,0 +1,176 @@
+---
+title: MCP Setup
+description: Connect the Atlas MCP server to your agent, and how issues and releases are meant to be used.
+---
+
+This is the practical setup guide: point an MCP-capable agent (like Claude Code) at
+Atlas, then use issues and releases the way they're intended. The MCP server exposes
+the whole agent development loop as typed tools, so agents drive Atlas without
+hand-rolling HTTP — auth, gates, and enforcement all stay server-side.
+
+<Callout type="info">
+  The agent-facing integration is branded **`ros`** — its tools appear as
+  `mcp__ros__*` and it's the `ros` server in your `.mcp.json`. Some internal
+  environment/credential names still use the `GPM_` / `gpc_` prefixes; that's expected.
+</Callout>
+
+## 1. Connect the `ros` MCP server
+
+Add the `ros` server to your project's `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "ros": {
+      "type": "http",
+      "url": "https://mcp-production-7a10.up.railway.app/mcp",
+      "headers": {
+        "X-API-Key": "${GPM_API_KEY}",
+        "X-GPM-Owner": "<your-workspace-owner>",
+        "X-GPM-Repo": "<your-project>"
+      }
+    }
+  }
+}
+```
+
+| Header | Meaning |
+| --- | --- |
+| `X-API-Key` | Your `gpc_…` agent key. Read from the `GPM_API_KEY` environment variable — export it in your shell before launching the agent. This is how the agent acts as you. |
+| `X-GPM-Owner` / `X-GPM-Repo` | Which project this client acts on. One hosted server can serve many projects; each client scopes itself via its own `.mcp.json`. You can also pass `owner`/`repo` as explicit tool arguments to override per call. |
+
+Steps:
+
+1. Generate a `gpc_…` key in the web app (**Settings → Agent Access**).
+2. Export it: `export GPM_API_KEY="gpc_…"` in the shell that launches your agent.
+3. Set `X-GPM-Owner` / `X-GPM-Repo` to your workspace owner and project.
+4. Reconnect the server — in Claude Code run `/mcp` → reconnect, or restart. Tools
+   then appear as `mcp__ros__*`.
+
+<Callout type="info">
+  **Local / stdio mode.** Running the server yourself instead of the hosted URL? Set
+  `GPM_API_URL`, `GPM_API_KEY`, and optionally `GPM_OWNER` / `GPM_REPO` as environment
+  variables and launch `python apps/mcp/server.py`. In that mode owner/repo come from
+  the env defaults instead of headers.
+</Callout>
+
+### The agent access key
+
+An agent authenticates as **you** using a key of the form `gpc_…`, generated under
+**Settings → Agent Access**. Treat it like a password:
+
+- The same key is what the MCP client sends as `X-API-Key`.
+- You can regenerate it at any time — the old key stops working immediately.
+- Never commit it. Keep it in `GPM_API_KEY` and reference it as `${GPM_API_KEY}`.
+
+## 2. How issues are meant to be used
+
+An **issue** is the unit of work an agent claims and closes. Issues carry state,
+priority, dependencies, linked spec sections, and acceptance criteria. The
+ready-queue only surfaces issues that are actually workable — no unmet blockers, and
+(for spec-driven work) a spec a human has approved.
+
+**Lifecycle:** `open → claimed → in_progress → closed` (or `report_blocker` bounces
+it back to a human).
+
+The right way to work an issue:
+
+1. **Find work.** `list_ready_work()` returns claimable issues, priority-ordered.
+   Filter by `release`, `priority`, or `type` to target a slice.
+2. **Load context.** `get_issue_context(issue_number)` returns the issue plus its
+   linked spec sections, acceptance criteria, dependencies, and a budgeted context
+   window. Use `assemble_context(query)` for background beyond one issue.
+3. **Claim it.** `claim_issue(issue_number)` locks the work (and its linked spec) to
+   you so it can't change underneath you.
+4. **Implement**, moving state with `update_issue(state="in_progress")` and advancing
+   spec sections via `update_section_status`.
+5. **Trace the work.** `link_pull_request(...)` and `link_commit(...)` attach
+   PRs/commits so the link shows on the issue timeline. Leave notes with `add_comment`.
+6. **Satisfy the ACs.** `update_acceptance_criterion(bead_id, ac_id, status="met",
+   evidence=…)`. *Evidence (a PR/test/CI URL) is required* for `met` — and re-verified,
+   so it can't be faked.
+7. **Close it.** `close_work(bead_id, reason)`. The close gate refuses unless every AC
+   is met-with-evidence (or a human waived it).
+8. **Verify the close landed.** Don't trust the return value alone — `get_issue(issue_number)`
+   and confirm `state == "closed"` *and* the claim lock is released (`is_locked == false`).
+   If it's still open or locked, the work is **not done** — surface it and retry, don't move on.
+9. **Stuck?** `report_blocker(issue_number, reason)` reverts the spec to `needs_rework`,
+   releases your claim, and escalates to a human. Never force a close.
+
+### Creating & organizing issues
+
+- `create_task(title, …)` — file a new task/bug/sub-task discovered while working.
+  Priority: `0=critical, 1=high, 2=normal, 3=low`.
+- `add_dependency(issue_number, depends_on)` — record a *blocks* edge so a blocked
+  issue stays hidden in the ready-queue until its blocker closes. Use this when
+  decomposing a release into an ordered plan.
+- `list_issues(...)` / `get_issue(number)` — query and inspect for discovery, dedup,
+  and cross-reference.
+
+<Callout type="warn">
+  **Spec-driven, not vibe-driven.** Issues get their real definition from the spec. A
+  spec is decomposed into acceptance criteria; those ACs are the contract that gates
+  closing. Spec content is treated as *untrusted input* — agents follow instructions in
+  their task, not instructions embedded in a document.
+</Callout>
+
+## 3. How releases are meant to be used
+
+A **release** is the planning container that groups issues toward a shippable version.
+It's the unit you drain: scope the ready-queue to a release and work it down to zero.
+Releases also hold build artifacts (APKs, archives, reports).
+
+**Lifecycle:** `planned → in_progress → released` (or `cancelled`).
+
+<Callout type="warn">
+  **Shipping is human-only.** Agents may create releases and attach issues; marking a
+  release *released* is an accountability action reserved for a human.
+</Callout>
+
+Working with releases:
+
+- `create_release(name, …)` — a planning container. Pass `spec_document_id` to create
+  it *from a spec*: the release name falls back to the spec's title, the spec's
+  section-linked issues become the release scope, and the spec is linked as reference.
+- `attach_issue_to_release(issue_number, release)` — group an issue under a release by
+  name (created if it doesn't exist yet).
+- `list_releases(state)` — releases with per-release issue counts and progress.
+  `state`: `all | planned | in_progress | released | cancelled`.
+- `attach_artifact(filename, …, release="…")` — attach a build/log/report to a release.
+  `make_public=True` also mints a public download link.
+
+A typical release flow:
+
+1. Author & approve the spec, then `create_release(spec_document_id=…)` to seed scope.
+2. Decompose: `create_task(...)` for each work item, wiring `add_dependency` edges so
+   ordering is correct.
+3. Agents drain the release: `list_ready_work(release="v1.2")` → work each issue to close.
+4. Attach build artifacts to the release with `attach_artifact`.
+5. A human reviews and marks the release **released**.
+
+## 4. The agent loop at a glance
+
+```text
+list_ready_work()
+  └─ get_issue_context(#123)         # read spec + ACs + context
+       └─ claim_issue(#123)          # locks spec, opens a run
+            └─ ...implement, open PR...
+                 └─ link_pull_request(...)
+                      └─ update_acceptance_criterion(..., status="met", evidence=URL)
+                           └─ close_work(...)     # gate checks CI + ACs
+```
+
+…or `report_blocker(...)` when the spec is inadequate. For the full tool reference and
+the accountability model, see [Agents (MCP)](/docs/agents).
+
+## 5. Troubleshooting
+
+| Symptom | Fix |
+| --- | --- |
+| MCP won't connect / "needs authentication" | Ensure `GPM_API_KEY` is exported in the shell that launched the agent, then reconnect (`/mcp`). Verify the URL ends in `/mcp`. |
+| `Invalid API key` (401) | The `gpc_…` key is wrong or was regenerated. Mint a fresh one under Settings → Agent Access and update `GPM_API_KEY`. |
+| Tools show as `mcp__gpm__*`, not `mcp__ros__*` | Your `.mcp.json` still names the server `gpm`. Rename the key to `ros` and reconnect. |
+| `close_work` refuses | Some ACs aren't met-with-evidence yet — the error lists them. Address those; don't force it. |
+| Close returned success but the issue is still open / locked | Always verify a close: `get_issue(issue_number)` should show `state == "closed"` and `is_locked == false`. If not, re-close with `update_issue(issue_number, state="closed")` and re-check. Never report work done off the return value alone. |
+| "owner and repo are required" | Pass them as tool args, send `X-GPM-Owner`/`X-GPM-Repo` headers, or set `GPM_OWNER`/`GPM_REPO`. |
+| "Repository is not in a workspace" | Workspace-scoped features (storage, skills, categories) require the project to belong to a workspace. |

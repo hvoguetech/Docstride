@@ -16,6 +16,7 @@ interface SpecRow {
   is_locked: boolean;
   ac_met: number;
   ac_total: number;
+  pct_enforced: number | null;
   quality_aggregate: number | null;
   updated_at: string | null;
 }
@@ -43,6 +44,16 @@ function ACBar({ met, total }: { met: number; total: number }) {
       </div>
       <span className="text-[11px] text-muted-foreground">{met}/{total}</span>
     </div>
+  );
+}
+
+function EnforcedBadge({ pct }: { pct: number | null }) {
+  if (pct == null) return <span className="text-xs text-muted-foreground/60">—</span>;
+  const color = pct >= 75 ? '#10B981' : pct >= 40 ? '#F59E0B' : '#EF4444';
+  return (
+    <Badge variant="outline" className="text-[11px] tabular-nums" style={{ borderColor: color, color }} title="Requirements enforced: passing test with teeth, merged to trunk">
+      {pct}%
+    </Badge>
   );
 }
 
@@ -117,6 +128,7 @@ export default function SpecsPage() {
                   <th className="text-left font-medium px-3 py-2">Spec</th>
                   <th className="text-left font-medium px-3 py-2">Readiness</th>
                   <th className="text-left font-medium px-3 py-2">AC coverage</th>
+                  <th className="text-left font-medium px-3 py-2">Enforced</th>
                   <th className="text-left font-medium px-3 py-2">Quality</th>
                   <th className="text-left font-medium px-3 py-2">Updated</th>
                 </tr>
@@ -138,6 +150,7 @@ export default function SpecsPage() {
                         </Badge>
                       </td>
                       <td className="px-3 py-2"><ACBar met={s.ac_met} total={s.ac_total} /></td>
+                      <td className="px-3 py-2"><EnforcedBadge pct={s.pct_enforced} /></td>
                       <td className="px-3 py-2"><QualityBadge score={s.quality_aggregate} /></td>
                       <td className="px-3 py-2 text-xs text-muted-foreground">
                         {s.updated_at ? new Date(s.updated_at).toLocaleDateString() : '—'}
@@ -168,7 +181,10 @@ export default function SpecsPage() {
                         </div>
                         <div className="flex items-center justify-between mt-1.5">
                           <ACBar met={s.ac_met} total={s.ac_total} />
-                          <QualityBadge score={s.quality_aggregate} />
+                          <div className="flex items-center gap-1.5">
+                            <EnforcedBadge pct={s.pct_enforced} />
+                            <QualityBadge score={s.quality_aggregate} />
+                          </div>
                         </div>
                       </Link>
                     ))}

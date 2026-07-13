@@ -24,6 +24,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { IssueTypeBadge } from '@/components/issue-type-badge';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import {
   DropdownMenu,
@@ -45,13 +46,10 @@ import { Textarea } from '@/components/ui/textarea';
 import {
   Plus,
   MoreHorizontal,
-  Settings,
-  Users,
   Calendar,
   GitBranch,
   FileText,
   Trash2,
-  Edit,
   GripVertical,
   BarChart3,
   Kanban,
@@ -71,6 +69,7 @@ interface Label {
 interface Issue {
   number: number;
   title: string;
+  type?: string;
   labels: Label[];
   assignees: User[];
   repository: {
@@ -143,6 +142,7 @@ function CardInner({ card }: { card: ProjectCard }) {
             >
               {card.issue.repository.owner}/{card.issue.repository.name}#{card.issue.number}
             </Link>
+            <IssueTypeBadge type={card.issue.type} hideTask />
           </div>
           <h4 className="font-medium text-sm leading-tight">
             {card.issue.title}
@@ -249,10 +249,6 @@ function SortableCard({ card, columnId, onDeleteCard }: SortableCardProps) {
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem>
-                  <Edit className="h-4 w-4 mr-2" />
-                  Edit
-                </DropdownMenuItem>
                 <DropdownMenuItem
                   className="text-red-600"
                   onClick={() => onDeleteCard(columnId, card.id)}
@@ -329,10 +325,6 @@ function DroppableColumn({
             <DropdownMenuItem onClick={() => setIsAddingCard(column.id)}>
               <Plus className="h-4 w-4 mr-2" />
               Add card
-            </DropdownMenuItem>
-            <DropdownMenuItem>
-              <Edit className="h-4 w-4 mr-2" />
-              Rename column
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem
@@ -801,29 +793,6 @@ export function KanbanBoard({ project, user, owner, repo }: KanbanBoardProps) {
                   </Avatar>
                 ))}
               </div>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button variant="outline" size="sm">
-                    <Settings className="h-4 w-4 mr-2" />
-                    Settings
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem>
-                    <Edit className="h-4 w-4 mr-2" />
-                    Edit project
-                  </DropdownMenuItem>
-                  <DropdownMenuItem>
-                    <Users className="h-4 w-4 mr-2" />
-                    Manage access
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem className="text-red-600">
-                    <Trash2 className="h-4 w-4 mr-2" />
-                    Delete project
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
             </div>
           </div>
         </div>

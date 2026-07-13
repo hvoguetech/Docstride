@@ -30,7 +30,10 @@ class IssuePriority(str, enum.Enum):
 # in_progress/blocked distinction the board/dashboard need. VARCHAR (not Enum) because
 # Enum(IssueState) persists the member NAME (uppercase) while every dashboard/board
 # comparison is lowercase — see agent_trace.RUN_STATUSES for the same no-DB-enum precedent.
-ISSUE_STATUSES = ("open", "in_progress", "closed", "blocked")
+# "dev_done" = agent finished the code and handed off; NOT a close (state stays open,
+# no AC-at-close gate). It is the Reviewer's / human's input queue — a human still
+# closes the issue after review. Set via the agent-only /agent/mark-dev-done action.
+ISSUE_STATUSES = ("open", "in_progress", "dev_done", "closed", "blocked")
 # "ticket" = a support ticket promoted from intake (support_tickets) into tracked work.
 ISSUE_TYPES = ("task", "bug", "feature", "epic", "chore", "ticket")
 
@@ -155,6 +158,13 @@ class Issue(Base):
         ForeignKey("releases.id", ondelete="SET NULL"),
         nullable=True,
         index=True
+    )
+    # When this issue entered its current release's scope (set on attach). Compared to
+    # Release.started_at for scope-creep reporting: an issue whose release_added_at is
+    # AFTER the release started was added-after-start. NULL = seeded / pre-tracking.
+    release_added_at = Column(
+        DateTime(timezone=True),
+        nullable=True
     )
     closed_at = Column(
         DateTime(timezone=True),
@@ -310,9 +320,24 @@ class Milestone(Base):
         nullable=True,
         index=True
     )
+    # Start of the time box. Only meaningful when is_sprint is True; together with
+    # due_date it defines a sprint's fixed start→end window (velocity/burndown inputs).
+    start_date = Column(
+        DateTime(timezone=True),
+        nullable=True
+    )
     due_date = Column(
         DateTime(timezone=True),
         nullable=True
+    )
+    # When True this milestone is a time-boxed sprint/iteration rather than a plain
+    # delivery target. Lets sprints and milestones share one table until sprint-specific
+    # metrics (velocity, burndown) justify their own model.
+    is_sprint = Column(
+        Boolean,
+        default=False,
+        nullable=False,
+        server_default="false",
     )
     created_at = Column(
         DateTime(timezone=True),

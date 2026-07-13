@@ -4,14 +4,18 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { apiFetch } from '@/lib/use-api';
 import { useApiQuery } from '@/lib/api-query';
 import { queryKeys } from '@/lib/query-keys';
+import { LineCommentsView } from './line-comments-view';
 import { useQueryClient } from '@tanstack/react-query';
 import { ReadinessControls } from './readiness-controls';
 import { AcceptanceCriteriaPanel } from './acceptance-criteria-panel';
+import { SpecAdvisorPanel } from './spec-advisor-panel';
+import { SpecLinkedIssuesPanel } from './spec-linked-issues-panel';
 import { SpecQualityPanel } from './spec-quality-panel';
 import { SpecStructurePanel } from './spec-structure-panel';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
+import { MentionTextarea } from '@/components/mention-textarea';
 import { RichTextEditor } from '@/components/rich-text-editor';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -75,6 +79,7 @@ import {
   X,
   Bot,
   Loader2,
+  Upload,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -222,11 +227,29 @@ function renderMarkdown(text: string): string {
   // Inline code
   html = html.replace(/`([^`]+)`/g, '<code class="bg-muted px-1.5 py-0.5 rounded text-sm font-mono">$1</code>');
 
+  // Wiki-style spec cross-links: [[Title]] (or [[Title|alias]]) → a placeholder anchor whose
+  // href is resolved (title → doc id) by a client effect in DocumentEditor. Unresolved titles
+  // stay as plain (non-clickable) text there.
+  html = html.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_m, title, alias) => {
+    const display = (alias || title).trim();
+    const key = title.trim().replace(/"/g, '&quot;');
+    return `<a class="text-primary underline" data-spec-link="${key}">${display}</a>`;
+  });
+
+  // Images (before links so ![alt](url) isn't consumed by the link rule)
+  html = html.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<img src="$2" alt="$1" class="max-w-full rounded-md my-4" />');
+
   // Links
   html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" class="text-primary underline">$1</a>');
 
-  // Images
-  html = html.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<img src="$2" alt="$1" class="max-w-full rounded-md my-4" />');
+  // Autolink bare references so a spec that mentions another spec is clickable even when it's
+  // pasted as a raw URL/path rather than a [text](url) link. Matches full http(s) URLs and
+  // internal /owner/repo/docs|issues/<id> paths. The leading (^|[\s(]) boundary means URLs
+  // already inside an href="…" (preceded by a quote) or link text are never re-wrapped.
+  html = html.replace(
+    /(^|[\s(])((?:https?:\/\/[^\s<)]+)|(?:\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/(?:docs|issues)\/[A-Za-z0-9-]+))/g,
+    (_m, pre, url) => `${pre}<a href="${url}" class="text-primary underline">${url}</a>`,
+  );
 
   // Unordered lists
   html = html.replace(/^- (.+)$/gm, '<li class="ml-4 list-disc">$1</li>');
@@ -875,10 +898,41 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
   const [lockReason, setLockReason] = useState(document.lockReason ?? null);
   const [showLockDialog, setShowLockDialog] = useState(false);
   const [showUnlockDialog, setShowUnlockDialog] = useState(false);
+
+  // Resolve [[Title]] wiki-links rendered by renderMarkdown as <a data-spec-link="Title">: look
+  // each title up in the repo's documents and set the anchor's href (or leave it plain if there's
+  // no such spec). Runs after each render so freshly-rendered preview/read-only bodies get linked.
+  const { data: docsForLinks } = useApiQuery<{ documents: { id: string; title: string }[] }>(
+    ['docs', 'list', owner, repo],
+    `/repos/${owner}/${repo}/documents`,
+  );
+  useEffect(() => {
+    const map = new Map<string, string>();
+    for (const d of docsForLinks?.documents ?? []) {
+      const t = (d.title || '').trim().toLowerCase();
+      if (t && !map.has(t)) map.set(t, d.id);
+    }
+    window.document.querySelectorAll<HTMLAnchorElement>('a[data-spec-link]').forEach((el) => {
+      const id = map.get((el.getAttribute('data-spec-link') || '').trim().toLowerCase());
+      if (id) {
+        el.setAttribute('href', `/${owner}/${repo}/docs/${id}`);
+        el.classList.add('text-primary'); el.classList.remove('text-muted-foreground');
+        el.removeAttribute('title');
+      } else {
+        el.removeAttribute('href');
+        el.classList.remove('text-primary'); el.classList.add('text-muted-foreground');
+        el.setAttribute('title', `No spec titled “${el.getAttribute('data-spec-link') || ''}”`);
+      }
+    });
+  }, [content, viewRevContent, docsForLinks, owner, repo]);
   const [lockReasonInput, setLockReasonInput] = useState('');
   const [unlockReasonInput, setUnlockReasonInput] = useState('');
   const [isLocking, setIsLocking] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const importInputRef = useRef<HTMLInputElement>(null);
+  // When importing a .md into a non-empty doc, hold the file until the user picks
+  // append vs replace.
+  const [importPending, setImportPending] = useState<{ name: string; text: string } | null>(null);
 
   // Fetch the full content of the revision being viewed (the summaries list omits it), so
   // the View dialog can render it and diff it against the current content.
@@ -929,6 +983,7 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
   const [reviewDecision, setReviewDecision] = useState<'approved' | 'changes_requested'>('approved');
   const [isSubmittingReview, setIsSubmittingReview] = useState(false);
   const [commentBody, setCommentBody] = useState('');
+  const [lineReview, setLineReview] = useState(false);  // GitHub-style line-comment view (#254)
   const [commentSectionRef, setCommentSectionRef] = useState('');
   const [isAddingComment, setIsAddingComment] = useState(false);
 
@@ -997,6 +1052,57 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
       });
     },
     [content]
+  );
+
+  // --- Import a Markdown file into the editor ---
+  const handleImportMarkdown = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      // Clear the input so selecting the same file again still fires onChange.
+      e.target.value = '';
+      if (!file) return;
+
+      // The editor holds the whole document in memory as a string; guard against
+      // pathologically large files rather than freezing the tab.
+      const MAX_BYTES = 2 * 1024 * 1024; // 2 MB
+      if (file.size > MAX_BYTES) {
+        toast.error('File is too large to import (max 2 MB)');
+        return;
+      }
+
+      const reader = new FileReader();
+      reader.onload = () => {
+        const text = typeof reader.result === 'string' ? reader.result : '';
+        if (content.trim().length > 0) {
+          // Doc already has content — let the user choose append vs replace.
+          // Save writes a new revision either way, so the current text stays in history.
+          setImportPending({ name: file.name, text });
+        } else {
+          setContent(text);
+          setIsDirty(true);
+          toast.success(`Imported "${file.name}". Review, then Save.`);
+        }
+      };
+      reader.onerror = () => toast.error('Could not read that file');
+      reader.readAsText(file);
+    },
+    [content]
+  );
+
+  const applyImport = useCallback(
+    (mode: 'append' | 'replace') => {
+      if (!importPending) return;
+      const { name, text } = importPending;
+      const next =
+        mode === 'append' ? `${content.replace(/\s+$/, '')}\n\n${text}` : text;
+      setContent(next);
+      setIsDirty(true);
+      setImportPending(null);
+      toast.success(
+        `Imported "${name}" (${mode === 'append' ? 'appended' : 'replaced'}). Review, then Save.`
+      );
+    },
+    [content, importPending]
   );
 
   const toolbarActions = [
@@ -1569,6 +1675,24 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
               {/* Toolbar (formatting now lives in the rich-text editor itself) */}
               <div className="flex items-center space-x-0.5 border rounded-t-lg px-2 py-1 bg-muted/30">
                 <div className="flex-1" />
+                {/* Import a .md file — reads the file text and loads it into the editor */}
+                <input
+                  ref={importInputRef}
+                  type="file"
+                  accept=".md,.markdown,.txt,text/markdown,text/plain"
+                  className="hidden"
+                  onChange={handleImportMarkdown}
+                />
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-8 text-xs"
+                  onClick={() => importInputRef.current?.click()}
+                  title="Import a Markdown (.md) file into this document"
+                >
+                  <Upload className="h-3.5 w-3.5 mr-1.5" />
+                  Import .md
+                </Button>
                 <Button
                   variant="ghost"
                   size="sm"
@@ -1619,12 +1743,33 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
           ) : (
             /* Read-only view */
             <div className="min-h-[400px]">
-              <div
-                className="prose prose-sm dark:prose-invert max-w-none"
-                dangerouslySetInnerHTML={{
-                  __html: renderMarkdown(content),
-                }}
-              />
+              <div className="mb-3 flex items-center justify-end">
+                <Button
+                  variant={lineReview ? 'secondary' : 'outline'}
+                  size="sm"
+                  onClick={() => setLineReview((v) => !v)}
+                  title="Comment on specific lines (review)"
+                >
+                  <MessageSquare className="h-3.5 w-3.5 mr-1.5" />
+                  {lineReview ? 'Exit line review' : 'Review lines'}
+                </Button>
+              </div>
+              {lineReview ? (
+                <LineCommentsView
+                  owner={owner}
+                  repo={repo}
+                  docId={document.id}
+                  content={content}
+                  revisionNumber={document.currentRevision.revisionNumber}
+                />
+              ) : (
+                <div
+                  className="prose prose-sm dark:prose-invert max-w-none"
+                  dangerouslySetInnerHTML={{
+                    __html: renderMarkdown(content),
+                  }}
+                />
+              )}
             </div>
           )}
 
@@ -1800,6 +1945,8 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
         {/* Document info — shown on demand (keeps the editor full-width by default) */}
         {showInfo && (
         <aside className="w-80 shrink-0 space-y-4">
+          <SpecAdvisorPanel owner={owner} repo={repo} docId={document.id} />
+          <SpecLinkedIssuesPanel owner={owner} repo={repo} docId={document.id} />
           <SpecQualityPanel owner={owner} repo={repo} docId={document.id} />
           <SpecStructurePanel owner={owner} repo={repo} docId={document.id} />
           {/* Document metadata */}
@@ -1942,6 +2089,38 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
         </aside>
         )}
       </div>
+
+      {/* Import mode dialog — only when the doc already has content */}
+      <Dialog
+        open={importPending !== null}
+        onOpenChange={(open) => {
+          if (!open) setImportPending(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Import "{importPending?.name}"</DialogTitle>
+            <DialogDescription>
+              This document already has content. Append the imported file to the end,
+              or replace the current content with it? Saving creates a new revision
+              either way, so the current version stays in the history.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setImportPending(null)}>
+              Cancel
+            </Button>
+            <Button variant="outline" onClick={() => applyImport('append')}>
+              <Plus className="h-4 w-4 mr-1.5" />
+              Append
+            </Button>
+            <Button variant="destructive" onClick={() => applyImport('replace')}>
+              <Upload className="h-4 w-4 mr-1.5" />
+              Replace
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Save Dialog */}
       <Dialog open={showSaveDialog} onOpenChange={setShowSaveDialog}>
@@ -2347,7 +2526,9 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
               <Label htmlFor="comment-body" className="text-sm font-medium">
                 Comment
               </Label>
-              <Textarea
+              <MentionTextarea
+                owner={owner}
+                repo={repo}
                 id="comment-body"
                 placeholder="Your comment..."
                 value={commentBody}

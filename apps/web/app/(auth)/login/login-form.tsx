@@ -60,7 +60,11 @@ export function LoginForm() {
         }
         await establishSessionAction(data.access_token).catch(() => {});
 
-        router.push('/');
+        // Return the user to where the auth guard intercepted them, if it's a safe
+        // internal path; otherwise land on the app root.
+        const next = searchParams.get('next');
+        const dest = next && next.startsWith('/') && !next.startsWith('//') ? next : '/dashboard';
+        router.push(dest);
         router.refresh();
       } catch (err) {
         setError('Unable to connect to server. Make sure the backend is running on port 4000.');
@@ -72,41 +76,41 @@ export function LoginForm() {
     <form action={handleSubmit} className="mt-8 space-y-6">
       <div className="rounded-md shadow-sm space-y-4">
         <div>
-          <Label htmlFor="email">Email address</Label>
+          <Label htmlFor="email" className="text-white/80">Email address</Label>
           <Input
             id="email"
             name="email"
             type="email"
             autoComplete="email"
             required
-            className="mt-1"
+            className="mt-1 border-white/15 bg-white/5 text-white placeholder:text-white/40 focus-visible:ring-indigo-400"
             placeholder="Enter your email"
           />
         </div>
         <div>
-          <Label htmlFor="password">Password</Label>
+          <Label htmlFor="password" className="text-white/80">Password</Label>
           <Input
             id="password"
             name="password"
             type="password"
             autoComplete="current-password"
             required
-            className="mt-1"
+            className="mt-1 border-white/15 bg-white/5 text-white placeholder:text-white/40 focus-visible:ring-indigo-400"
             placeholder="Enter your password"
           />
         </div>
       </div>
 
       {error && (
-        <div className="rounded-md bg-red-50 p-4">
-          <div className="text-sm text-red-700">{error}</div>
+        <div className="rounded-md border border-red-500/30 bg-red-950/40 p-4">
+          <div className="text-sm text-red-200">{error}</div>
         </div>
       )}
 
       <div>
         <Button
           type="submit"
-          className="w-full"
+          className="w-full bg-white font-semibold text-slate-900 hover:bg-indigo-50"
           disabled={isPending}
         >
           {isPending ? 'Signing in...' : 'Sign in'}
@@ -115,17 +119,17 @@ export function LoginForm() {
 
       <div className="relative">
         <div className="absolute inset-0 flex items-center">
-          <span className="w-full border-t" />
+          <span className="w-full border-t border-white/15" />
         </div>
         <div className="relative flex justify-center text-xs">
-          <span className="bg-background px-2 text-muted-foreground">or</span>
+          <span className="bg-[#05050b] px-2 text-white/40">or</span>
         </div>
       </div>
 
       <Button
         type="button"
         variant="outline"
-        className="w-full"
+        className="w-full border-white/20 bg-white/5 text-white hover:bg-white/10 hover:text-white"
         onClick={() => { window.location.href = `${API_URL}/api/v1/auth/google/login`; }}
       >
         <svg className="mr-2 h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
@@ -137,7 +141,7 @@ export function LoginForm() {
         Sign in with Google
       </Button>
 
-      <div className="mt-4 text-center text-sm text-gray-600">
+      <div className="mt-4 text-center text-sm text-white/40">
         <p>Demo accounts:</p>
         <p>alice@example.com / password123</p>
         <p>bob@example.com / password123</p>
