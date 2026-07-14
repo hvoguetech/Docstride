@@ -442,6 +442,9 @@ export function DocumentsTreeView({
   const { user } = useCurrentUser();
   const isOwner = !!user && user.username === owner;
   const [backfilling, setBackfilling] = useState(false);
+  // Import / Import all CTAs hidden per product request. Flip to true to re-enable
+  // (import machinery + handlers below are left intact).
+  const SHOW_IMPORT_CTAS = false;
 
   const toggleDoc = (id: string) => setSelectedDocs((prev) => {
     const next = new Set(prev);
@@ -672,15 +675,19 @@ export function DocumentsTreeView({
         <div className="flex items-center justify-between px-1">
           <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Explorer</span>
           <div className="flex items-center space-x-0.5">
-            <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs"
-                    onClick={() => importInputRef.current?.click()}
-                    title="Import a .md / .html / .pdf / .docx file as a spec document">Import</Button>
-            {isOwner && (
-              <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs"
-                      onClick={handleBackfill} disabled={backfilling}
-                      title="Import ALL existing uploaded files in this repo as spec documents (workspace owner only)">
-                {backfilling ? '…' : 'Import all'}
-              </Button>
+            {SHOW_IMPORT_CTAS && (
+              <>
+                <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs"
+                        onClick={() => importInputRef.current?.click()}
+                        title="Import a .md / .html / .pdf / .docx file as a spec document">Import</Button>
+                {isOwner && (
+                  <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs"
+                          onClick={handleBackfill} disabled={backfilling}
+                          title="Import ALL existing uploaded files in this repo as spec documents (workspace owner only)">
+                    {backfilling ? '…' : 'Import all'}
+                  </Button>
+                )}
+              </>
             )}
             <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs" onClick={expandAll}>Expand</Button>
             <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs" onClick={collapseAll}>Collapse</Button>
