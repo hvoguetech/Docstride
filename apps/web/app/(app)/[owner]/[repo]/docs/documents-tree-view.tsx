@@ -8,6 +8,7 @@ import { apiFetch, getToken } from '@/lib/use-api';
 import { useCurrentUser } from '@/lib/use-current-user';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { FolderShareDialog } from './folder-share-dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -21,7 +22,7 @@ import {
 import {
   ChevronRight, ChevronDown, Folder, FolderOpen, FileText, File, Image, FileCode,
   FolderPlus, FilePlus, Upload, MoreHorizontal, Edit, Trash2, Loader2, Rocket, X,
-  Eye, Download,
+  Eye, Download, Share2,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -54,6 +55,7 @@ interface TreeActions {
   newSubfolder: (parentId: string) => void;
   renameFolder: (id: string, current: string) => void;
   deleteFolder: (id: string, name: string) => void;
+  shareFolder: (id: string, name: string) => void;
   renameDoc: (id: string, current: string) => void;
   deleteDoc: (id: string, name: string) => void;
   renameFile: (id: string, current: string) => void;
@@ -170,6 +172,9 @@ function FolderNodeComponent({
             <DropdownMenuSeparator />
             <DropdownMenuItem onClick={() => a.renameFolder(folder.id, folder.name)}>
               <Edit className="h-4 w-4 mr-2" /> Rename
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => a.shareFolder(folder.id, folder.name)}>
+              <Share2 className="h-4 w-4 mr-2" /> Share
             </DropdownMenuItem>
             <DropdownMenuItem className="text-red-600" onClick={() => a.deleteFolder(folder.id, folder.name)}>
               <Trash2 className="h-4 w-4 mr-2" /> Delete
@@ -427,6 +432,7 @@ export function DocumentsTreeView({
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState<string | null>(null);
   const [moveTarget, setMoveTarget] = useState<MoveTarget | null>(null);
+  const [sharingFolder, setSharingFolder] = useState<{ id: string; name: string } | null>(null);
   const [viewFile, setViewFile] = useState<FileItem | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const uploadFolderRef = useRef<string | null>(null);
@@ -535,6 +541,7 @@ export function DocumentsTreeView({
       if (!window.confirm(`Delete folder "${name}" and its contents? This cannot be undone.`)) return;
       run(id, async () => { await apiFetch(`${base}/folders/${id}`, { method: 'DELETE' }); }, 'Folder deleted');
     },
+    shareFolder: (id, name) => setSharingFolder({ id, name }),
     renameDoc: (id, current) => {
       const title = window.prompt('Rename document:', current)?.trim();
       if (!title || title === current) return;
@@ -670,6 +677,14 @@ export function DocumentsTreeView({
       <input ref={fileInputRef} type="file" multiple className="hidden" onChange={handleUpload} />
       <input ref={importInputRef} type="file" accept=".md,.markdown,.txt,.html,.htm,.pdf,.docx" className="hidden" onChange={handleImportSpec} />
       <FileViewerDialog file={viewFile} owner={owner} repo={repo} onClose={() => setViewFile(null)} />
+      <FolderShareDialog
+        owner={owner}
+        repo={repo}
+        folderId={sharingFolder?.id ?? null}
+        folderName={sharingFolder?.name}
+        open={sharingFolder !== null}
+        onOpenChange={(o) => { if (!o) setSharingFolder(null); }}
+      />
 
       <div className="space-y-2">
         <div className="flex items-center justify-between px-1">

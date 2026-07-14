@@ -10,6 +10,8 @@ from sqlalchemy import func
 from ..core.config import settings
 from ..core.database import get_db
 from ..core.access import ensure_repo_access
+from ..core import doc_access
+from ..models.document_share import DocumentShare, SHARE_ROLES
 from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..services import activity_log
 from ..services import mentions
@@ -174,9 +176,19 @@ async def list_documents(
 
     By default only active documents are returned — superseded and deprecated units are
     excluded unless include_archived=true."""
-    repository = get_repository_or_404(owner, repo, db, current_user)
+    repository = _repo_only_or_404(owner, repo, db)
 
     query = db.query(Document).filter(Document.repository_id == repository.id)
+
+    # Access: members see all; a non-member is scoped to docs shared with them (#259). A
+    # non-member with no shares gets 403 (unchanged behavior for true outsiders).
+    try:
+        ensure_repo_access(repository, current_user, db)
+    except HTTPException:
+        shared_ids = doc_access.shared_doc_ids_in_repo(db, repository, current_user)
+        if not shared_ids:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+        query = query.filter(Document.id.in_(shared_ids))
 
     # Context taxonomy filter
     if type is not None:
@@ -690,18 +702,8 @@ async def get_document(
     current_user: User = Depends(get_current_user_or_api_key),  # agents may read linked docs (repo-access still enforced)
 ):
     """Get a document with its current revision content."""
-    repository = get_repo_for_reviewer(owner, repo, doc_id, db, current_user)
-
-    document = db.query(Document).filter(
-        Document.id == doc_id,
-        Document.repository_id == repository.id,
-    ).first()
-
-    if not document:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Document not found",
-        )
+    # Read allowed for repo members, reviewers, and viewer/editor share grantees (#259).
+    repository, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
 
     resp = DocumentDetailResponse.model_validate(document)
 
@@ -736,14 +738,47 @@ def _build_quality_report(db: Session, document: Document) -> SpecQualityReport:
     )
 
 
-def _resolve_document_or_404(owner: str, repo: str, doc_id: str, db: Session, current_user: User) -> Document:
-    repository = get_repo_for_reviewer(owner, repo, doc_id, db, current_user)
+def _repo_only_or_404(owner: str, repo: str, db: Session) -> Repository:
+    """Fetch the repo WITHOUT an access check — for endpoints that then enforce a per-document
+    grant (a share grantee may not have repo access). Callers MUST follow with a doc_access
+    check (ensure_doc_read/ensure_doc_write)."""
+    repository = (
+        db.query(Repository).join(User, Repository.owner_id == User.id)
+        .filter(User.username == owner, Repository.name == repo).first()
+    )
+    if not repository:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository not found")
+    return repository
+
+
+def _resolve_doc_for_read(owner: str, repo: str, doc_id: str, db: Session, current_user: User):
+    """(repository, document) if the user may READ the doc — a repo member, a reviewer on it,
+    or a viewer/editor share grantee (doc or ancestor folder). 403 otherwise, 404 if missing."""
+    repository = _repo_only_or_404(owner, repo, db)
     document = db.query(Document).filter(
-        Document.id == doc_id,
-        Document.repository_id == repository.id,
+        Document.id == doc_id, Document.repository_id == repository.id,
     ).first()
     if not document:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    # member?
+    try:
+        ensure_repo_access(repository, current_user, db)
+        return repository, document
+    except HTTPException:
+        pass
+    # reviewer on this doc?
+    if db.query(DocumentReview).filter(
+        DocumentReview.document_id == doc_id, DocumentReview.reviewer_id == current_user.id,
+    ).first():
+        return repository, document
+    # share grantee (viewer or editor)?
+    if doc_access.share_role(db, document, current_user) is not None:
+        return repository, document
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+
+def _resolve_document_or_404(owner: str, repo: str, doc_id: str, db: Session, current_user: User) -> Document:
+    _, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
     return document
 
 
@@ -952,7 +987,7 @@ async def update_document(
     current_user: User = Depends(get_current_user),
 ):
     """Update document metadata (title and/or folder)."""
-    repository = get_repository_or_404(owner, repo, db, current_user)
+    repository = _repo_only_or_404(owner, repo, db)
 
     document = db.query(Document).filter(
         Document.id == doc_id,
@@ -964,6 +999,8 @@ async def update_document(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Document not found",
         )
+
+    doc_access.ensure_doc_write(db, repository, document, current_user)
 
     # Validate folder if changing
     update_dict = doc_data.model_dump(exclude_unset=True)
@@ -1387,7 +1424,8 @@ async def create_revision(
     current_user: User = Depends(get_current_user),
 ):
     """Create a new revision for a document."""
-    repository = get_repository_or_404(owner, repo, db, current_user)
+    # Editors (repo members or editor share grantees) may write; viewers get 403 (#259).
+    repository = _repo_only_or_404(owner, repo, db)
 
     document = db.query(Document).filter(
         Document.id == doc_id,
@@ -1399,6 +1437,8 @@ async def create_revision(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Document not found",
         )
+
+    doc_access.ensure_doc_write(db, repository, document, current_user)
 
     # Check if document is locked
     if document.is_locked:
@@ -1753,7 +1793,7 @@ async def request_review(
     current_user: User = Depends(get_current_user),
 ):
     """Request review on a document from specific users."""
-    repository = get_repository_or_404(owner, repo, db, current_user)
+    repository = _repo_only_or_404(owner, repo, db)
 
     document = db.query(Document).filter(
         Document.id == doc_id,
@@ -1765,6 +1805,9 @@ async def request_review(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Document not found",
         )
+
+    # Submit-for-review is an editor action (member or editor grant); viewers get 403 (#259).
+    doc_access.ensure_doc_write(db, repository, document, current_user)
 
     # Determine current revision number
     current_revision_number = None
@@ -2952,3 +2995,127 @@ async def resume_spec_editing(
     db.commit()
     db.refresh(document)
     return DocumentResponse.model_validate(document)
+
+
+# ── Per-document sharing (viewer / editor grants) — atlas #259 ───────────────
+
+class DocumentShareRequest(BaseModel):
+    """Grant a teammate access to a document."""
+    username: str
+    role: str = "viewer"  # viewer | editor
+
+
+def _can_manage_doc_shares(repository: Repository, document: Document, current_user: User, db: Session) -> bool:
+    """Who may grant/revoke shares: the repo owner, a workspace owner/admin, or the doc's
+    author (mirrors transfer-owner authority)."""
+    if repository.owner_id == current_user.id or document.author_id == current_user.id:
+        return True
+    roles = get_user_roles(current_user.username, _owner_username(db, repository)) or []
+    return any(r in ("owner", "admin") for r in roles)
+
+
+def _owner_username(db: Session, repository: Repository) -> str:
+    u = db.query(User).filter(User.id == repository.owner_id).first()
+    return u.username if u else ""
+
+
+def _share_row(db: Session, share: DocumentShare) -> dict:
+    grantee = db.query(User).filter(User.id == share.user_id).first()
+    granter = db.query(User).filter(User.id == share.granted_by).first() if share.granted_by else None
+    return {
+        "id": str(share.id),
+        "user_id": str(share.user_id),
+        "username": grantee.username if grantee else None,
+        "role": share.role,
+        "granted_by": granter.username if granter else None,
+        "created_at": str(share.created_at),
+    }
+
+
+@router.get("/{doc_id}/shares")
+async def list_document_shares(
+    owner: str, repo: str, doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List a document's share grants. Visible to those who can manage shares."""
+    repository = _repo_only_or_404(owner, repo, db)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    if not _can_manage_doc_shares(repository, document, current_user, db):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the repo owner, a workspace owner/admin, or the doc author can view shares")
+    shares = db.query(DocumentShare).filter(DocumentShare.document_id == doc_id).all()
+    return [_share_row(db, s) for s in shares]
+
+
+@router.post("/{doc_id}/shares", status_code=status.HTTP_201_CREATED)
+async def add_document_share(
+    owner: str, repo: str, doc_id: str,
+    data: DocumentShareRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Share a document with a teammate at role viewer (read) or editor (edit). Editor is
+    content-edit + submit-for-review only — never approve/lock/waive. Idempotent per (doc, user):
+    re-granting updates the role."""
+    if data.role not in SHARE_ROLES:
+        raise HTTPException(status_code=422, detail=f"role must be one of {SHARE_ROLES}")
+    repository = _repo_only_or_404(owner, repo, db)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    if not _can_manage_doc_shares(repository, document, current_user, db):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the repo owner, a workspace owner/admin, or the doc author can share")
+    target = _resolve_user(db, data.username)
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target user not found")
+    if target.id == document.author_id:
+        raise HTTPException(status_code=422, detail="The author already has full access")
+
+    existing = db.query(DocumentShare).filter(
+        DocumentShare.document_id == doc_id, DocumentShare.user_id == target.id).first()
+    if existing:
+        existing.role = data.role
+        share = existing
+    else:
+        share = DocumentShare(document_id=doc_id, user_id=target.id, role=data.role,
+                              granted_by=current_user.id)
+        db.add(share)
+    db.commit()
+    db.refresh(share)
+    activity_log.record_event(
+        db, "document_shared", repository_id=repository.id,
+        actor=current_user.username, actor_id=current_user.id,
+        new_value=f"{target.username}:{data.role}", comment=document.title,
+    )
+    return _share_row(db, share)
+
+
+@router.delete("/{doc_id}/shares/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def remove_document_share(
+    owner: str, repo: str, doc_id: str, user_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Revoke a document share. Access is removed immediately (no cached allow)."""
+    repository = _repo_only_or_404(owner, repo, db)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    if not _can_manage_doc_shares(repository, document, current_user, db):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the repo owner, a workspace owner/admin, or the doc author can revoke shares")
+    db.query(DocumentShare).filter(
+        DocumentShare.document_id == doc_id, DocumentShare.user_id == user_id).delete()
+    db.commit()
+    activity_log.record_event(
+        db, "document_unshared", repository_id=repository.id,
+        actor=current_user.username, actor_id=current_user.id,
+        new_value=str(user_id), comment=document.title,
+    )

@@ -1,0 +1,126 @@
+"""Per-document / per-folder sharing — viewer (read) vs editor (edit) grants (atlas #259).
+
+Access control → test ALLOW and DENY and that it fails closed. Note: the `client` fixture
+neutralises `documents.ensure_repo_access` (so doc tests don't need full RBAC), which means the
+endpoint READ path can't exercise membership-denial here. So the read / deny / folder-cascade /
+revoke / list-scoping logic is tested directly against `doc_access` (which uses the REAL access
+check), and the endpoint tests cover the write/grant surface.
+"""
+
+from app.core import doc_access
+from app.models.document import Folder
+from app.models.document_share import DocumentShare
+
+REV_BODY = {"content_json": {"type": "doc", "content": []}, "content_html": "<p>edited</p>", "content_text": "edited"}
+
+
+def _doc(owner, repo, doc_id):
+    return f"/api/v1/repos/{owner.username}/{repo.name}/documents/{doc_id}"
+
+
+def _shares(owner, repo, doc_id):
+    return f"{_doc(owner, repo, doc_id)}/shares"
+
+
+def _fshares(owner, repo, folder_id):
+    return f"/api/v1/repos/{owner.username}/{repo.name}/folders/{folder_id}/shares"
+
+
+# ── doc_access core (real membership check + share resolution) ──
+
+def test_effective_role_member_vs_nonmember_vs_grant(db, repo, owner, make_spec_doc, make_user):
+    doc = make_spec_doc()
+    outsider = make_user(username="unit_out")
+    assert doc_access.effective_role(db, repo, doc, owner) == "editor"     # repo owner = member
+    assert doc_access.effective_role(db, repo, doc, outsider) is None      # non-member, no grant → denied
+    db.add(DocumentShare(document_id=doc.id, user_id=outsider.id, role="viewer"))
+    db.flush()
+    assert doc_access.effective_role(db, repo, doc, outsider) == "viewer"  # grant grants read
+
+
+def test_folder_grant_cascades_recursively(db, repo, make_spec_doc, make_user):
+    parent = Folder(repository_id=repo.id, name="Shared", path="Shared")
+    db.add(parent); db.flush()
+    child = Folder(repository_id=repo.id, name="Sub", path="Shared.Sub", parent_id=parent.id)
+    db.add(child); db.flush()
+    d_parent = make_spec_doc(); d_parent.folder_id = parent.id
+    d_child = make_spec_doc(); d_child.folder_id = child.id
+    d_root = make_spec_doc()
+    db.flush()
+    viewer = make_user(username="unit_fv")
+    db.add(DocumentShare(folder_id=parent.id, user_id=viewer.id, role="viewer"))
+    db.flush()
+    assert doc_access.share_role(db, d_parent, viewer) == "viewer"   # directly in the folder
+    assert doc_access.share_role(db, d_child, viewer) == "viewer"    # in a sub-folder (recursive)
+    assert doc_access.share_role(db, d_root, viewer) is None         # not under it
+
+
+def test_editor_outranks_viewer(db, repo, make_spec_doc, make_user):
+    doc = make_spec_doc()
+    u = make_user(username="unit_rank")
+    db.add(DocumentShare(document_id=doc.id, user_id=u.id, role="editor"))
+    db.flush()
+    assert doc_access.effective_role(db, repo, doc, u) == "editor"
+
+
+def test_shared_doc_ids_scoped(db, repo, make_spec_doc, make_user):
+    shared = make_spec_doc(); hidden = make_spec_doc()
+    u = make_user(username="unit_scope")
+    db.add(DocumentShare(document_id=shared.id, user_id=u.id, role="viewer"))
+    db.flush()
+    ids = doc_access.shared_doc_ids_in_repo(db, repo, u)
+    assert shared.id in ids and hidden.id not in ids
+
+
+# ── endpoint surface (write / grant / revoke / authz) ──
+
+def test_viewer_cannot_write(client, owner, repo, make_spec_doc, make_user):
+    doc = make_spec_doc()
+    viewer = make_user(username="viewer1")
+    assert client.post(_shares(owner, repo, doc.id), json={"username": viewer.username, "role": "viewer"}).status_code == 201
+    client.set_user(viewer)
+    assert client.post(f"{_doc(owner, repo, doc.id)}/revisions", json=REV_BODY).status_code == 403
+    assert client.patch(_doc(owner, repo, doc.id), json={"title": "hijacked"}).status_code == 403
+
+
+def test_editor_can_write_and_submit(client, owner, repo, make_spec_doc, make_user):
+    doc = make_spec_doc()
+    editor = make_user(username="editor1")
+    assert client.post(_shares(owner, repo, doc.id), json={"username": editor.username, "role": "editor"}).status_code == 201
+    client.set_user(editor)
+    assert client.post(f"{_doc(owner, repo, doc.id)}/revisions", json=REV_BODY).status_code == 201
+    r = client.post(f"{_doc(owner, repo, doc.id)}/request-review", json={"reviewer_usernames": [owner.username]})
+    assert r.status_code == 200, r.text
+
+
+def test_revoke_removes_share(client, owner, repo, make_spec_doc, make_user, db):
+    doc = make_spec_doc()
+    v = make_user(username="revoked")
+    client.post(_shares(owner, repo, doc.id), json={"username": v.username, "role": "viewer"})
+    assert doc_access.share_role(db, doc, v) == "viewer"
+    assert client.delete(f"{_shares(owner, repo, doc.id)}/{v.id}").status_code == 204
+    assert doc_access.share_role(db, doc, v) is None  # access gone immediately
+
+
+def test_only_authorized_can_grant(client, owner, repo, make_spec_doc, make_user):
+    doc = make_spec_doc()
+    rando = make_user(username="rando")
+    target = make_user(username="target1")
+    client.set_user(rando)
+    assert client.post(_shares(owner, repo, doc.id), json={"username": target.username, "role": "viewer"}).status_code == 403
+
+
+def test_bad_role_rejected(client, owner, repo, make_spec_doc, make_user):
+    doc = make_spec_doc()
+    u = make_user(username="badrole")
+    assert client.post(_shares(owner, repo, doc.id), json={"username": u.username, "role": "admin"}).status_code == 422
+
+
+def test_folder_share_endpoint_and_cascade(client, owner, repo, make_spec_doc, make_user, db):
+    parent = Folder(repository_id=repo.id, name="F", path="F")
+    db.add(parent); db.flush()
+    d = make_spec_doc(); d.folder_id = parent.id; db.flush()
+    v = make_user(username="foldergrantee")
+    r = client.post(_fshares(owner, repo, parent.id), json={"username": v.username, "role": "editor"})
+    assert r.status_code == 201, r.text
+    assert doc_access.effective_role(db, repo, d, v) == "editor"  # folder editor grant reaches the doc

@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button';
 import { DocumentEditor } from './document-editor';
 import { DocsSidebar } from '../docs-sidebar';
 import { TransferOwnerDialog } from './transfer-owner-dialog';
+import { ShareDialog } from './share-dialog';
 import { SpecAgentPane } from './spec-agent-pane';
 import { SpecReferences } from './spec-references';
 import { Loader2, FileText, PanelLeftClose, PanelLeftOpen, Sparkles, Rocket, Target } from 'lucide-react';
@@ -216,6 +217,7 @@ export default function DocumentPage() {
                 Release from spec
               </Button>
               <TransferOwnerDialog owner={owner} repo={repo} docId={docId} />
+              <ShareDialog owner={owner} repo={repo} docId={docId} />
               <div className="flex-1" />
               <Button
                 variant={agentOpen ? 'secondary' : 'ghost'} size="sm" className="h-8 shrink-0"
