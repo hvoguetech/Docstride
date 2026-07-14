@@ -35,6 +35,7 @@ import {
   ArrowLeft,
   Bot,
   FolderOpen,
+  FolderPlus,
   KeyRound,
   Copy,
   Check,
@@ -136,6 +137,7 @@ export default function TeamPage() {
   const [busyUser, setBusyUser] = useState<string | null>(null);
   const [manageUser, setManageUser] = useState<string | null>(null);
   const [showCreateAgent, setShowCreateAgent] = useState(false);
+  const [showAddToProject, setShowAddToProject] = useState(false);
   // A freshly minted/rotated agent key to reveal once (never re-fetchable).
   const [revealKey, setRevealKey] = useState<{ username: string; api_key: string } | null>(null);
   // Per-member granted project names (confined members only; full-access roles see all).
@@ -239,7 +241,7 @@ export default function TeamPage() {
   const list = members ?? [];
 
   return (
-    <div className="container mx-auto px-4 py-8 max-w-4xl space-y-6">
+    <div className="container mx-auto px-4 py-8 max-w-6xl space-y-6">
       {/* Header */}
       <div>
         <Button variant="ghost" size="sm" className="mb-2 -ml-2" asChild>
@@ -274,9 +276,9 @@ export default function TeamPage() {
         })}
       </div>
 
-      {/* Role → permissions matrix */}
-      <RolePermissionsMatrix slug={slug} />
-
+      {/* Actions sidebar + members list, side by side to use the width */}
+      <div className="grid gap-6 lg:grid-cols-3">
+        <div className="space-y-6 lg:col-span-1">
       {/* Add member */}
       <Card>
         <CardHeader>
@@ -314,6 +316,27 @@ export default function TeamPage() {
         </CardContent>
       </Card>
 
+      {/* Project access + agents */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <FolderOpen className="h-4 w-4" /> Project access
+          </CardTitle>
+          <CardDescription>Grant a member access to a specific project, or add an agent.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-2">
+          <Button className="w-full" onClick={() => setShowAddToProject(true)}>
+            <FolderPlus className="h-4 w-4 mr-1" /> Add user to a project
+          </Button>
+          <Button variant="outline" className="w-full" onClick={() => setShowCreateAgent(true)}>
+            <Bot className="h-4 w-4 mr-1" /> Create agent
+          </Button>
+        </CardContent>
+      </Card>
+        </div>
+
+        {/* Members — main column */}
+        <div className="lg:col-span-2">
       {/* Members list */}
       <Card>
         <CardHeader>
@@ -321,12 +344,7 @@ export default function TeamPage() {
             <CardTitle className="flex items-center gap-2 text-base">
               <Users className="h-4 w-4" /> Members
             </CardTitle>
-            <div className="flex items-center gap-2">
-              <Button variant="outline" size="sm" className="h-8 text-xs" onClick={() => setShowCreateAgent(true)}>
-                <Bot className="h-3.5 w-3.5 mr-1" /> Create agent
-              </Button>
-              <Badge variant="secondary">{list.length}</Badge>
-            </div>
+            <Badge variant="secondary">{list.length}</Badge>
           </div>
         </CardHeader>
         <CardContent>
@@ -443,6 +461,19 @@ export default function TeamPage() {
           )}
         </CardContent>
       </Card>
+        </div>
+      </div>
+
+      {/* Role → permissions matrix (full width) */}
+      <RolePermissionsMatrix slug={slug} />
+
+      <AddToProjectDialog
+        slug={slug}
+        members={list}
+        open={showAddToProject}
+        onClose={() => setShowAddToProject(false)}
+        onGranted={(u) => refreshMemberProjects(u)}
+      />
 
       <ProjectAccessDialog
         slug={slug}
@@ -744,6 +775,200 @@ function ProjectAccessDialog({
             ))}
           </div>
         )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// Type-ahead over existing workspace members (the "autosuggest users already part of
+// the workspace" for the add-to-project flow). Renders a filtered, clickable list
+// inline (robust inside a dialog — no floating popover positioning).
+function MemberAutosuggest({
+  members,
+  onSelect,
+}: {
+  members: Member[];
+  onSelect: (username: string) => void;
+}) {
+  const [q, setQ] = useState('');
+  const s = q.trim().toLowerCase();
+  const matches = members
+    .filter((m) => !s || m.username.toLowerCase().includes(s) || (m.email || '').toLowerCase().includes(s))
+    .slice(0, 8);
+  return (
+    <div className="space-y-2">
+      <Input
+        autoFocus
+        placeholder="Search workspace members…"
+        value={q}
+        onChange={(e) => setQ(e.target.value)}
+      />
+      {matches.length > 0 ? (
+        <div className="max-h-56 divide-y overflow-auto rounded-md border">
+          {matches.map((m) => (
+            <button
+              type="button"
+              key={m.username}
+              onClick={() => onSelect(m.username)}
+              className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-muted"
+            >
+              <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-muted">
+                {m.user_type === 'agent' ? <Bot className="h-3 w-3" /> : <Users className="h-3 w-3" />}
+              </div>
+              <span className="font-medium">{m.username}</span>
+              {m.email && <span className="truncate text-xs text-muted-foreground">{m.email}</span>}
+              <span className="ml-auto"><RoleBadge role={m.role} /></span>
+            </button>
+          ))}
+        </div>
+      ) : (
+        <p className="text-xs text-muted-foreground">No workspace members match “{q}”.</p>
+      )}
+    </div>
+  );
+}
+
+// Project-first-ish CTA: pick a workspace member (autosuggested), then a project they
+// don't yet have, and grant access. Reuses the per-member projects endpoint (which
+// returns every workspace project with an `assigned` flag) so no new backend is needed.
+function AddToProjectDialog({
+  slug,
+  members,
+  open,
+  onClose,
+  onGranted,
+}: {
+  slug: string;
+  members: Member[];
+  open: boolean;
+  onClose: () => void;
+  onGranted: (username: string) => void;
+}) {
+  const [selectedUser, setSelectedUser] = useState<string | null>(null);
+  const [projects, setProjects] = useState<MemberProject[]>([]);
+  const [loadingProjects, setLoadingProjects] = useState(false);
+  const [repoId, setRepoId] = useState<string>('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setSelectedUser(null);
+      setProjects([]);
+      setRepoId('');
+      setError(null);
+      setBusy(false);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (!selectedUser) {
+      setProjects([]);
+      return;
+    }
+    let cancelled = false;
+    setLoadingProjects(true);
+    setError(null);
+    setRepoId('');
+    apiFetch<MemberProject[]>(`/workspaces/${slug}/members/${selectedUser}/projects`)
+      .then((ps) => { if (!cancelled) setProjects(ps); })
+      .catch((e: any) => { if (!cancelled) setError(e.message || 'Failed to load projects'); })
+      .finally(() => { if (!cancelled) setLoadingProjects(false); });
+    return () => { cancelled = true; };
+  }, [selectedUser, slug]);
+
+  const selectedMember = members.find((m) => m.username === selectedUser);
+  const fullAccess = !!selectedMember && !CONFINED_ROLES.has(selectedMember.role);
+  const unassigned = projects.filter((p) => !p.assigned);
+
+  async function grant() {
+    if (!selectedUser || !repoId) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await apiFetch(`/workspaces/${slug}/members/${selectedUser}/projects`, {
+        method: 'POST',
+        body: JSON.stringify({ repository_id: repoId }),
+      });
+      onGranted(selectedUser);
+      onClose();
+    } catch (e: any) {
+      setError(e.message || 'Failed to grant access');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <FolderPlus className="h-4 w-4" /> Add user to a project
+          </DialogTitle>
+          <DialogDescription>
+            Pick a workspace member, then a project to grant them access to.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-4">
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-muted-foreground">Member</label>
+            {!selectedUser ? (
+              <MemberAutosuggest members={members} onSelect={setSelectedUser} />
+            ) : (
+              <div className="flex items-center justify-between rounded-md border px-3 py-2">
+                <span className="text-sm font-medium">{selectedUser}</span>
+                <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={() => setSelectedUser(null)}>
+                  Change
+                </Button>
+              </div>
+            )}
+          </div>
+
+          {selectedUser && (
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-muted-foreground">Project</label>
+              {loadingProjects ? (
+                <div className="flex justify-center py-3">
+                  <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+                </div>
+              ) : fullAccess ? (
+                <p className="text-sm text-muted-foreground">
+                  This member&apos;s role ({selectedMember?.role}) already grants access to all projects.
+                </p>
+              ) : projects.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No projects in this workspace yet.</p>
+              ) : unassigned.length === 0 ? (
+                <p className="text-sm text-muted-foreground">Already has access to every project.</p>
+              ) : (
+                <Select value={repoId} onValueChange={setRepoId}>
+                  <SelectTrigger>
+                    <SelectValue placeholder="Choose a project" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {unassigned.map((p) => (
+                      <SelectItem key={p.repository_id} value={p.repository_id}>
+                        {p.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+            </div>
+          )}
+
+          {error && <p className="text-sm text-red-600">{error}</p>}
+
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" size="sm" onClick={onClose} disabled={busy}>
+              Cancel
+            </Button>
+            <Button size="sm" onClick={grant} disabled={busy || !selectedUser || !repoId}>
+              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Grant access'}
+            </Button>
+          </div>
+        </div>
       </DialogContent>
     </Dialog>
   );
