@@ -29,7 +29,6 @@ from ..services import run_lifecycle
 from ..services import transcript_parser
 from ..services import run_stream
 from ..services import run_control
-from ..services import cost_service
 from ..services.object_store import blob_store, truncate_preview, PREVIEW_LIMIT
 
 # Heartbeat cadence for idle SSE connections — keeps proxies/load balancers from
@@ -557,7 +556,6 @@ async def ingest_transcript(
     uuid_to_row: dict[str, AgentTraceEvent] = {}
     pending_parents: list[tuple[AgentTraceEvent, str]] = []
     inserted: list[AgentTraceEvent] = []
-    token_sum = 0
 
     for ev in parsed:
         text = ev.get("text") or ""
@@ -581,8 +579,7 @@ async def ingest_transcript(
                 payload[k] = ev[k]
 
         tokens = ev.get("tokens")
-        if isinstance(tokens, (int, float)):
-            token_sum += int(tokens)
+        split = ev.get("token_split") if isinstance(ev.get("token_split"), dict) else None
 
         row = AgentTraceEvent(
             run_id=run.id,
@@ -595,6 +592,10 @@ async def ingest_transcript(
             preview=preview,
             blob_key=blob_key,
             tokens=int(tokens) if isinstance(tokens, (int, float)) else None,
+            input_tokens=int(split["input"]) if split else None,
+            output_tokens=int(split["output"]) if split else None,
+            cache_read_tokens=int(split["cache_read"]) if split else None,
+            cache_creation_tokens=int(split["cache_creation"]) if split else None,
             is_error=bool(ev.get("is_error")),
             turn_index=ev.get("turn_index"),
         )
@@ -616,20 +617,12 @@ async def ingest_transcript(
         if parent_row is not None and parent_row.id != row.id:
             row.parent_event_id = parent_row.id
 
-    # Bump the run's token rollup from summed event tokens when available, and derive its
-    # USD cost from the model_prices table (nhi.8 — approximate, blended rate).
-    if token_sum > 0:
-        run.total_tokens = token_sum
-        run.total_cost = cost_service.compute_total_cost(db, run.model, token_sum)
-
-    # Turns-per-run rollup (atlas #234): highest 0-based turn_index + 1 over the
-    # reconciled timeline. Denormalized onto the run so analytics can AVG turns
-    # without re-scanning events.
-    max_turn = max(
-        (r.turn_index for r in inserted if r.turn_index is not None), default=None
-    )
-    if max_turn is not None:
-        run.turn_count = max_turn + 1
+    # Recompute ALL denormalized run rollups from the freshly-reconciled events — token
+    # split + total_tokens/total_cost (+ cost_is_exact), error/tool/subagent counts,
+    # turns-per-run, and spec staleness (atlas #262). One aggregate query, idempotent.
+    # Flush first so the aggregate sees the just-inserted rows' columns.
+    db.flush()
+    run_lifecycle.apply_event_rollups(db, run)
 
     db.commit()
 

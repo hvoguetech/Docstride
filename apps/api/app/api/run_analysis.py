@@ -27,12 +27,13 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import case, func
+from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
 
 from ..core.database import get_db
 from ..middleware.auth import get_current_user_or_api_key
 from ..rbac.enforcer import get_user_roles
+from ..services import run_lifecycle
 from ..models.user import User
 from ..models.repository import Repository
 from ..models.workspace import Workspace
@@ -141,6 +142,10 @@ async def tool_analytics(
 @router.get("/analytics")
 async def run_analytics(
     days: int = Query(30, ge=1, le=365, description="Look-back window in days"),
+    repository_id: Optional[str] = Query(None),
+    model: Optional[str] = Query(None),
+    agent: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
@@ -168,7 +173,8 @@ async def run_analytics(
         return empty
 
     since = func.now() - timedelta(days=days)
-    base = [AgentRun.repository_id.in_(repo_ids), AgentRun.started_at >= since]
+    base = _run_filters(repo_ids, since=since, repository_id=repository_id,
+                        model=model, agent=agent, status=status)
 
     # Token components coalesced per-row so a NULL split field doesn't null the sum.
     comp = (
@@ -312,6 +318,267 @@ async def run_analytics(
         "attempts_per_issue": attempts_per_issue,
         "errors_by_tool": errors_by_tool,
     }
+
+
+# ── Aggregation for the analytics dashboard (atlas #262) ──────────────────────
+# Server-side, tenant-scoped time-series + pivot over AgentRun. Buckets are computed in
+# IST (Asia/Kolkata) so day/week boundaries align to India time (the resolved decision on
+# the Telemetry Analytics spec), not UTC.
+
+_IST = "Asia/Kolkata"
+_INTERVALS = {"hour", "day", "week"}
+
+
+def _token_comp():
+    """Coalesced per-type token sum expression (input+output+cache_read+cache_creation)."""
+    return (
+        func.coalesce(AgentRun.input_tokens, 0)
+        + func.coalesce(AgentRun.output_tokens, 0)
+        + func.coalesce(AgentRun.cache_read_tokens, 0)
+        + func.coalesce(AgentRun.cache_creation_tokens, 0)
+    )
+
+
+def _run_metric(metric: str):
+    """(aggregate expression, post-process fn) for an allowlisted run-level metric, or None."""
+    dur = func.extract("epoch", AgentRun.ended_at - AgentRun.started_at)
+    cache_ratio = func.coalesce(
+        func.sum(func.coalesce(AgentRun.cache_read_tokens, 0)) * 1.0
+        / func.nullif(func.sum(_token_comp()), 0),
+        0,
+    )
+    metrics = {
+        "runs": (func.count(), lambda v: int(v or 0)),
+        "cost": (func.coalesce(func.sum(AgentRun.total_cost), 0), lambda v: round(float(v or 0), 4)),
+        "tokens": (func.coalesce(func.sum(AgentRun.total_tokens), 0), lambda v: int(v or 0)),
+        "avg_turns": (func.avg(AgentRun.turn_count),
+                      lambda v: round(float(v), 2) if v is not None else None),
+        "avg_duration": (func.avg(dur), lambda v: int(v) if v is not None else None),
+        "error_rate": (func.avg(case((AgentRun.error_count > 0, 1.0), else_=0.0)),
+                       lambda v: round(float(v), 3) if v is not None else 0.0),
+        "churn_rate": (func.avg(case((AgentRun.error_count >= 3, 1.0), else_=0.0)),
+                       lambda v: round(float(v), 3) if v is not None else 0.0),
+        "cache_hit_ratio": (cache_ratio, lambda v: round(float(v or 0), 3)),
+    }
+    return metrics.get(metric)
+
+
+_RUN_DIMS = {
+    "repository": AgentRun.repository_id,
+    "workspace": AgentRun.workspace_id,
+    "model": AgentRun.model,
+    "agent": AgentRun.agent_name,
+    "status": AgentRun.status,
+    "session_source": AgentRun.session_source,
+}
+
+
+def _run_filters(repo_ids, *, since, repository_id=None, model=None, agent=None, status=None):
+    """Common tenant + window + optional-slice filters for run-level aggregations."""
+    f = [AgentRun.repository_id.in_(repo_ids), AgentRun.started_at >= since]
+    if repository_id:
+        f.append(AgentRun.repository_id == repository_id)
+    if model:
+        f.append(AgentRun.model == model)
+    if agent:
+        f.append(AgentRun.agent_name == agent)
+    if status:
+        f.append(AgentRun.status == status)
+    return f
+
+
+def _stringify(v) -> Optional[str]:
+    return str(v) if v is not None else None
+
+
+def _label_dims(db: Session, dimension: str, rows: list) -> None:
+    """Enrich repository/workspace pivot rows with human labels (owner/name, workspace name)."""
+    if dimension == "repository":
+        ids = [r["key"] for r in rows if r["key"]]
+        if not ids:
+            return
+        m = {
+            str(rid): f"{owner}/{name}"
+            for rid, name, owner in (
+                db.query(Repository.id, Repository.name, User.username)
+                .join(User, Repository.owner_id == User.id)
+                .filter(Repository.id.in_(ids))
+                .all()
+            )
+        }
+        for r in rows:
+            r["label"] = m.get(r["key"], r["key"] or "(none)")
+    elif dimension == "workspace":
+        ids = [r["key"] for r in rows if r["key"]]
+        if not ids:
+            return
+        m = {
+            str(wid): (name or slug)
+            for wid, name, slug in (
+                db.query(Workspace.id, Workspace.name, Workspace.slug)
+                .filter(Workspace.id.in_(ids)).all()
+            )
+        }
+        for r in rows:
+            r["label"] = m.get(r["key"], r["key"] or "(none)")
+    else:
+        for r in rows:
+            if not r.get("label"):
+                r["label"] = r["key"] or "(none)"
+
+
+@router.get("/timeseries")
+async def run_timeseries(
+    metric: str = Query("runs"),
+    interval: str = Query("day"),
+    days: int = Query(30, ge=1, le=365),
+    repository_id: Optional[str] = Query(None),
+    model: Optional[str] = Query(None),
+    agent: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Time-bucketed run metric over a look-back window, bucketed in IST (atlas #262).
+
+    ``metric`` in {runs, cost, tokens, avg_turns, avg_duration, error_rate, churn_rate,
+    cache_hit_ratio}; ``interval`` in {hour, day, week}. Powers the dashboard trend charts."""
+    if interval not in _INTERVALS:
+        raise HTTPException(status_code=422, detail=f"interval must be one of {sorted(_INTERVALS)}")
+    m = _run_metric(metric)
+    if m is None:
+        raise HTTPException(status_code=422, detail="unknown metric")
+    repo_ids = _accessible_repo_ids(db, current_user)
+    if not repo_ids:
+        return {"metric": metric, "interval": interval, "window_days": days,
+                "timezone": _IST, "series": []}
+    since = func.now() - timedelta(days=days)
+    filters = _run_filters(repo_ids, since=since, repository_id=repository_id,
+                           model=model, agent=agent, status=status)
+    bucket = func.date_trunc(interval, func.timezone(_IST, AgentRun.started_at))
+    expr, post = m
+    rows = (
+        db.query(bucket.label("bucket"), expr.label("v"))
+        .filter(*filters)
+        .group_by(bucket)
+        .order_by(bucket)
+        .all()
+    )
+    series = [
+        {"bucket": r.bucket.isoformat() if r.bucket is not None else None, "value": post(r.v)}
+        for r in rows
+    ]
+    return {"metric": metric, "interval": interval, "window_days": days,
+            "timezone": _IST, "series": series}
+
+
+@router.get("/pivot")
+async def run_pivot(
+    metric: str = Query("runs"),
+    dimension: str = Query("model"),
+    days: int = Query(30, ge=1, le=365),
+    limit: int = Query(20, ge=1, le=100),
+    repository_id: Optional[str] = Query(None),
+    model: Optional[str] = Query(None),
+    agent: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """One metric grouped by one dimension, tenant-scoped (atlas #262).
+
+    Run-level dimensions {repository, workspace, model, agent, status, session_source} support
+    all run metrics; event dimensions {tool, event_type} support {runs (calls), tokens,
+    error_rate}. Powers the dashboard breakdowns and the per-user/agent leaderboard."""
+    is_run_dim = dimension in _RUN_DIMS
+    is_event_dim = dimension in ("tool", "event_type")
+    if not (is_run_dim or is_event_dim):
+        raise HTTPException(status_code=422, detail="unknown dimension")
+
+    # Validate the metric up front (before the access check) so bad input is a
+    # deterministic 422 regardless of what the caller can see.
+    ev_metrics = {
+        "runs": (func.count(), lambda v: int(v or 0)),
+        "tokens": (func.coalesce(func.sum(AgentTraceEvent.tokens), 0), lambda v: int(v or 0)),
+        "error_rate": (func.avg(case((AgentTraceEvent.is_error == True, 1.0), else_=0.0)),  # noqa: E712
+                       lambda v: round(float(v), 3) if v is not None else 0.0),
+    }
+    if is_run_dim:
+        m = _run_metric(metric)
+        if m is None:
+            raise HTTPException(status_code=422, detail="unknown metric")
+    else:
+        m = ev_metrics.get(metric)
+        if m is None:
+            raise HTTPException(
+                status_code=422,
+                detail="event dimensions support metrics: runs, tokens, error_rate",
+            )
+    expr, post = m
+
+    repo_ids = _accessible_repo_ids(db, current_user)
+    if not repo_ids:
+        return {"metric": metric, "dimension": dimension, "window_days": days, "rows": []}
+    since = func.now() - timedelta(days=days)
+
+    if is_run_dim:
+        col = _RUN_DIMS[dimension]
+        filters = _run_filters(repo_ids, since=since, repository_id=repository_id,
+                               model=model, agent=agent, status=status)
+        rows = (
+            db.query(col.label("k"), expr.label("v"))
+            .filter(*filters)
+            .group_by(col)
+            .order_by(expr.desc())
+            .limit(limit)
+            .all()
+        )
+        out = [{"key": _stringify(r.k), "label": _stringify(r.k), "value": post(r.v)} for r in rows]
+        _label_dims(db, dimension, out)
+        return {"metric": metric, "dimension": dimension, "window_days": days, "rows": out}
+
+    # event dimension (tool / event_type)
+    col = AgentTraceEvent.tool_name if dimension == "tool" else AgentTraceEvent.type
+    filters = [AgentRun.repository_id.in_(repo_ids), AgentRun.started_at >= since, col.isnot(None)]
+    rows = (
+        db.query(col.label("k"), expr.label("v"))
+        .join(AgentRun, AgentTraceEvent.run_id == AgentRun.id)
+        .filter(*filters)
+        .group_by(col)
+        .order_by(expr.desc())
+        .limit(limit)
+        .all()
+    )
+    out = [{"key": _stringify(r.k), "label": _stringify(r.k), "value": post(r.v)} for r in rows]
+    return {"metric": metric, "dimension": dimension, "window_days": days, "rows": out}
+
+
+@router.post("/backfill-rollups")
+async def backfill_rollups(
+    limit: int = Query(1000, ge=1, le=5000),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """One-time, idempotent backfill of the denormalized run rollups the ingest path used to
+    leave NULL (atlas #262) — error/tool/subagent counts, token split, cost_is_exact,
+    spec_stale_at_close. Recomputes from each run's stored events, scoped to the caller's
+    accessible repos plus unattributed (repo-less) runs. Safe to re-run."""
+    repo_ids = _accessible_repo_ids(db, current_user)
+    q = db.query(AgentRun)
+    if repo_ids:
+        q = q.filter(or_(AgentRun.repository_id.in_(repo_ids), AgentRun.repository_id.is_(None)))
+    else:
+        q = q.filter(AgentRun.repository_id.is_(None))
+    runs = q.order_by(AgentRun.started_at.desc()).limit(limit).all()
+    processed = 0
+    for run in runs:
+        try:
+            run_lifecycle.apply_event_rollups(db, run)
+            processed += 1
+        except Exception as e:  # pragma: no cover - one bad run must not abort the batch
+            logger.debug("backfill rollups skipped for run %s: %s", run.id, e)
+    db.commit()
+    return {"processed": processed, "requested_limit": limit}
 
 
 # ── Shared serialization ─────────────────────────────────────────────────────

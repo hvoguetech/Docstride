@@ -11,12 +11,101 @@ import re
 from typing import Optional
 
 from sqlalchemy.orm import Session
-from sqlalchemy import func
+from sqlalchemy import func, case
 
 from ..models.agent_trace import AgentRun, RunBead
 from ..models.issue import Issue
 
 logger = logging.getLogger(__name__)
+
+
+def _compute_spec_stale(db: Session, run: AgentRun) -> Optional[bool]:
+    """True if the run's captured spec revision != the linked doc's current revision (the
+    ground moved under the agent). None when the run isn't anchored to a spec revision."""
+    if run.spec_revision_id is None:
+        return None
+    try:
+        from ..models.document import Document, DocumentRevision
+        rev = (
+            db.query(DocumentRevision)
+            .filter(DocumentRevision.id == run.spec_revision_id)
+            .first()
+        )
+        if rev is None:
+            return None
+        doc = db.query(Document).filter(Document.id == rev.document_id).first()
+        if doc is None:
+            return None
+        return doc.current_revision_id != run.spec_revision_id
+    except Exception as e:  # pragma: no cover - best-effort, never fails the caller
+        logger.debug("_compute_spec_stale skipped: %s", e)
+        return None
+
+
+def apply_event_rollups(db: Session, run: AgentRun) -> None:
+    """Recompute a run's denormalized rollups from its trace events (atlas #262).
+
+    Populates the outcome/cost columns the inspector + analytics read but which ingest
+    historically left NULL — ``error_count``, ``tool_call_count``, ``subagent_count``, the
+    per-type token split, ``total_tokens`` / ``total_cost`` (+ ``cost_is_exact``),
+    ``turn_count`` and ``spec_stale_at_close``. Aggregates in one query; idempotent, so it is
+    safe to call at transcript ingest, at close (backstop), and from the one-time backfill."""
+    from ..models.agent_trace import AgentTraceEvent
+    from . import cost_service
+
+    ev = AgentTraceEvent
+    row = (
+        db.query(
+            func.coalesce(func.sum(case((ev.is_error == True, 1), else_=0)), 0),  # noqa: E712
+            func.coalesce(func.sum(case((ev.type == "tool_use", 1), else_=0)), 0),
+            func.coalesce(func.sum(case((ev.type == "subagent", 1), else_=0)), 0),
+            func.coalesce(func.sum(ev.input_tokens), 0),
+            func.coalesce(func.sum(ev.output_tokens), 0),
+            func.coalesce(func.sum(ev.cache_read_tokens), 0),
+            func.coalesce(func.sum(ev.cache_creation_tokens), 0),
+            func.coalesce(func.sum(ev.tokens), 0),
+            func.max(ev.turn_index),
+        )
+        .filter(ev.run_id == run.id)
+        .one()
+    )
+    errs, tools, subs, tin, tout, tcr, tcc, tok_sum, max_turn = row
+
+    run.error_count = int(errs or 0)
+    run.tool_call_count = int(tools or 0)
+    run.subagent_count = int(subs or 0)
+    run.input_tokens = int(tin or 0)
+    run.output_tokens = int(tout or 0)
+    run.cache_read_tokens = int(tcr or 0)
+    run.cache_creation_tokens = int(tcc or 0)
+
+    split_total = run.input_tokens + run.output_tokens + run.cache_read_tokens + run.cache_creation_tokens
+    if split_total > 0:
+        run.total_tokens = split_total
+        cost, exact = cost_service.compute_cost_from_split(
+            db, run.model,
+            {
+                "input": run.input_tokens, "output": run.output_tokens,
+                "cache_read": run.cache_read_tokens, "cache_creation": run.cache_creation_tokens,
+            },
+        )
+        if cost is not None:
+            run.total_cost = cost
+        run.cost_is_exact = exact
+    else:
+        # No per-type split captured (pre-split runs): keep the summed-token total +
+        # blended (approximate) cost. cost_is_exact stays False.
+        if tok_sum and int(tok_sum) > 0:
+            run.total_tokens = int(tok_sum)
+            c = cost_service.compute_total_cost(db, run.model, run.total_tokens)
+            if c is not None:
+                run.total_cost = c
+        run.cost_is_exact = False
+
+    if max_turn is not None:
+        run.turn_count = int(max_turn) + 1
+
+    run.spec_stale_at_close = _compute_spec_stale(db, run)
 
 
 def _emit_bead_event(db: Session, event_type: str, *, issue=None,
@@ -290,14 +379,14 @@ def close_run(db: Session, run: AgentRun, *, status: str = "completed",
     if outcome:
         run.outcome = outcome
 
-    # Backstop: populate cost at close if not already computed (e.g. a run with token
-    # counts but no transcript backfill). Best-effort — never fail a close.
-    if run.total_cost is None and run.total_tokens:
-        try:
-            from .cost_service import compute_total_cost
-            run.total_cost = compute_total_cost(db, run.model, run.total_tokens)
-        except Exception as e:  # pragma: no cover - cost is non-critical
-            logger.debug("run_lifecycle cost compute at close skipped: %s", e)
+    # Backstop: recompute the denormalized rollups (counts, token split, cost, turns,
+    # spec staleness) from whatever events exist at close — so a run that never gets a
+    # transcript backfill still reports real error/tool counts + cost. Transcript ingest
+    # recomputes these authoritatively afterward. Best-effort — never fail a close.
+    try:
+        apply_event_rollups(db, run)
+    except Exception as e:  # pragma: no cover - rollups are non-critical
+        logger.debug("run_lifecycle apply_event_rollups at close skipped: %s", e)
 
     for link in db.query(RunBead).filter(RunBead.run_id == run.id).all():
         link_issue = db.get(Issue, link.issue_id) if link.issue_id else None
