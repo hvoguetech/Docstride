@@ -136,6 +136,8 @@ interface DocComment {
   author_username: string;
   resolved: boolean;
   revision_number?: number | null;
+  line_start?: number | null;
+  line_end?: number | null;
   created_at: string;
 }
 
@@ -984,6 +986,13 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
   const [isSubmittingReview, setIsSubmittingReview] = useState(false);
   const [commentBody, setCommentBody] = useState('');
   const [lineReview, setLineReview] = useState(false);  // GitHub-style line-comment view (#254)
+  // Open the inline (GitHub-style) line-review automatically when this spec already has
+  // line-anchored review comments, so they render AT their lines instead of only in the list
+  // below. Fires once when such comments load; the user can still toggle back to the rendered view.
+  const hasLineComments = docComments.some((c) => c.line_start != null);
+  useEffect(() => {
+    if (hasLineComments) setLineReview(true);
+  }, [hasLineComments]);
   const [commentSectionRef, setCommentSectionRef] = useState('');
   const [isAddingComment, setIsAddingComment] = useState(false);
 
