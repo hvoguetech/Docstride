@@ -21,6 +21,7 @@ import {
   Lock,
 } from 'lucide-react';
 import Link from 'next/link';
+import { HowItWorksFlow } from './how-it-works-flow';
 
 interface DashboardData {
   stats: { total: number; open: number; in_progress: number; closed: number; blocked: number; epics: number; releases: number };
@@ -82,12 +83,17 @@ export default function DashboardPage() {
   const activity = Array.isArray(data?.recent_activity) ? data!.recent_activity : [];
 
   return (
-    <div className="container mx-auto px-4 py-8 space-y-8">
-      <div>
+    <div className="container mx-auto px-4 py-8">
+      <div className="mb-8">
         <h1 className="text-3xl font-bold tracking-tight">Dashboard</h1>
         <p className="text-muted-foreground">Spec-driven development — powered by Tasks</p>
       </div>
 
+      <div className="grid gap-8 lg:grid-cols-[300px_1fr]">
+        <aside className="lg:sticky lg:top-6 lg:self-start">
+          <HowItWorksFlow base={base} />
+        </aside>
+        <div className="space-y-8 min-w-0">
       {loading ? (
         <>
           <Skeleton className="h-8 w-48" />
@@ -248,6 +254,8 @@ export default function DashboardPage() {
           )}
         </div>
       )}
+        </div>
+      </div>
     </div>
   );
 }
