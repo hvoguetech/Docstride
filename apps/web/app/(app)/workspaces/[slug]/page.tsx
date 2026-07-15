@@ -175,7 +175,7 @@ export default function WorkspaceDashboardPage() {
       {/* Cross-repo stats */}
       <div className="grid gap-4 md:grid-cols-5">
         <Card className="p-4">
-          <div className="flex items-center gap-2 text-sm text-muted-foreground"><FolderOpen className="h-4 w-4" /> Repositories</div>
+          <div className="flex items-center gap-2 text-sm text-muted-foreground"><FolderOpen className="h-4 w-4" /> Projects</div>
           <p className="text-2xl font-bold mt-1">{stats.repositories}</p>
         </Card>
         <Card className="p-4">
@@ -242,7 +242,7 @@ export default function WorkspaceDashboardPage() {
               <CardTitle className="flex items-center gap-2"><Kanban className="h-5 w-5" /> Project Boards</CardTitle>
               <Button variant="outline" size="sm"><Plus className="h-3 w-3 mr-1" /> New Board</Button>
             </div>
-            <CardDescription>Kanban boards spanning multiple repositories</CardDescription>
+            <CardDescription>Kanban boards spanning multiple projects</CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
             {projects.length === 0 && (
@@ -279,7 +279,7 @@ export default function WorkspaceDashboardPage() {
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2"><Target className="h-5 w-5" /> Active Milestones</CardTitle>
-            <CardDescription>Sprint progress across repositories</CardDescription>
+            <CardDescription>Sprint progress across projects</CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
             {milestones.length === 0 && (
@@ -308,12 +308,12 @@ export default function WorkspaceDashboardPage() {
         {/* Repositories in this workspace */}
         <Card>
           <CardHeader>
-            <CardTitle className="flex items-center gap-2"><FolderOpen className="h-5 w-5" /> Repositories</CardTitle>
-            <CardDescription>Code repos linked to this workspace</CardDescription>
+            <CardTitle className="flex items-center gap-2"><FolderOpen className="h-5 w-5" /> Projects</CardTitle>
+            <CardDescription>Projects linked to this workspace</CardDescription>
           </CardHeader>
           <CardContent className="space-y-2">
             {dashboard.repositories.length === 0 && (
-              <p className="text-sm text-muted-foreground py-2">No repositories linked to this workspace yet.</p>
+              <p className="text-sm text-muted-foreground py-2">No projects linked to this workspace yet.</p>
             )}
             {dashboard.repositories.map((repo) => (
               <Link

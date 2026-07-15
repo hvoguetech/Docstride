@@ -33,14 +33,14 @@ export function CreateRepositoryForm({ user }: CreateRepositoryFormProps) {
     setError('');
 
     if (!name.trim()) {
-      setError('Repository name is required');
+      setError('Project name is required');
       return;
     }
 
-    // Validate repository name
+    // Validate project name
     const nameRegex = /^[a-zA-Z0-9_-]+$/;
     if (!nameRegex.test(name)) {
-      setError('Repository name can only contain letters, numbers, underscores, and hyphens');
+      setError('Project name can only contain letters, numbers, underscores, and hyphens');
       return;
     }
 
@@ -52,7 +52,7 @@ export function CreateRepositoryForm({ user }: CreateRepositoryFormProps) {
         });
         router.push(`/${user.username}/${result.name}`);
       } catch (err) {
-        setError('Failed to create repository. Please try again.');
+        setError('Failed to create project. Please try again.');
       }
     });
   }
@@ -61,7 +61,7 @@ export function CreateRepositoryForm({ user }: CreateRepositoryFormProps) {
     <form onSubmit={handleSubmit} className="space-y-6">
       {/* Owner and Name */}
       <div className="space-y-2">
-        <Label htmlFor="repository-name">Repository Name</Label>
+        <Label htmlFor="repository-name">Project Name</Label>
         <div className="flex items-center space-x-2">
           <span className="text-muted-foreground">{user.username} /</span>
           <Input
@@ -75,7 +75,7 @@ export function CreateRepositoryForm({ user }: CreateRepositoryFormProps) {
           />
         </div>
         <p className="text-sm text-muted-foreground">
-          Great repository names are short and memorable.
+          Great project names are short and memorable.
         </p>
       </div>
 
@@ -86,7 +86,7 @@ export function CreateRepositoryForm({ user }: CreateRepositoryFormProps) {
           id="description"
           value={description}
           onChange={(e) => setDescription(e.target.value)}
-          placeholder="A short description of your repository"
+          placeholder="A short description of your project"
           rows={3}
         />
       </div>
@@ -101,7 +101,7 @@ export function CreateRepositoryForm({ user }: CreateRepositoryFormProps) {
             <div className="flex-1">
               <Label htmlFor="public" className="font-medium">Public</Label>
               <p className="text-sm text-muted-foreground">
-                Anyone on the internet can see this repository
+                Anyone on the internet can see this project
               </p>
             </div>
           </div>
@@ -111,7 +111,7 @@ export function CreateRepositoryForm({ user }: CreateRepositoryFormProps) {
             <div className="flex-1">
               <Label htmlFor="private" className="font-medium">Private</Label>
               <p className="text-sm text-muted-foreground">
-                You choose who can see and commit to this repository
+                You choose who can see and contribute to this project
               </p>
             </div>
           </div>
@@ -131,7 +131,7 @@ export function CreateRepositoryForm({ user }: CreateRepositoryFormProps) {
           Cancel
         </Button>
         <Button type="submit" disabled={isPending}>
-          {isPending ? 'Creating...' : 'Create Repository'}
+          {isPending ? 'Creating...' : 'Create Project'}
         </Button>
       </div>
     </form>

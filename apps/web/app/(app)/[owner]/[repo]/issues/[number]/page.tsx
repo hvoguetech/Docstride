@@ -766,7 +766,7 @@ export default function IssuePage() {
   };
 
   const breadcrumbs = [
-    { title: 'Repositories', href: '/repositories' },
+    { title: 'Projects', href: '/repositories' },
     { title: owner, href: `/${owner}` },
     { title: repo, href: `/${owner}/${repo}` },
     { title: 'Issues', href: `/${owner}/${repo}/issues` },
@@ -2059,7 +2059,7 @@ function GitHubSection({ owner, repo, issueNumber, issueId }: { owner: string; r
       <div className="py-4 border-b">
         <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">GitHub</h3>
         <p className="text-xs text-muted-foreground">
-          Link this repo to a GitHub repository in <Link href="/settings" className="text-primary hover:underline">Settings</Link> to attach PRs and branches.
+          Link this project to a GitHub repository in <Link href="/settings" className="text-primary hover:underline">Settings</Link> to attach PRs and branches.
         </p>
       </div>
     );

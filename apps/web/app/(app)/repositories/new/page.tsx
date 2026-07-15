@@ -9,8 +9,8 @@ export default async function NewRepositoryPage() {
   const user = await requireAuth();
 
   const breadcrumbs = [
-    { title: 'Repositories', href: '/repositories' },
-    { title: 'New Repository', isCurrentPage: true }
+    { title: 'Projects', href: '/repositories' },
+    { title: 'New Project', isCurrentPage: true }
   ];
 
   return (
@@ -20,9 +20,9 @@ export default async function NewRepositoryPage() {
 
       {/* Header */}
       <div>
-        <h1 className="text-3xl font-bold tracking-tight">Create a New Repository</h1>
+        <h1 className="text-3xl font-bold tracking-tight">Create a New Project</h1>
         <p className="text-muted-foreground">
-          A repository contains all project files, including the revision history.
+          A project holds all your specs, issues, releases, and agent work.
         </p>
       </div>
 
@@ -30,9 +30,9 @@ export default async function NewRepositoryPage() {
       <div className="max-w-2xl">
         <Card>
           <CardHeader>
-            <CardTitle>Repository Details</CardTitle>
+            <CardTitle>Project Details</CardTitle>
             <CardDescription>
-              Set up your new repository with a name, description, and visibility settings.
+              Set up your new project with a name, description, and visibility settings.
             </CardDescription>
           </CardHeader>
           <CardContent>
