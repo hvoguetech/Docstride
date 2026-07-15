@@ -617,6 +617,14 @@ async def ingest_transcript(
         if parent_row is not None and parent_row.id != row.id:
             row.parent_event_id = parent_row.id
 
+    # Backfill the run's model from the transcript when the hook never supplied one
+    # (SessionStart often omits it) — so Model shows in the inspector + analytics. Set
+    # before the rollups so cost resolves against the right model's prices.
+    if not run.model:
+        tmodel = next((ev.get("model") for ev in reversed(parsed) if ev.get("model")), None)
+        if tmodel:
+            run.model = tmodel
+
     # Recompute ALL denormalized run rollups from the freshly-reconciled events — token
     # split + total_tokens/total_cost (+ cost_is_exact), error/tool/subagent counts,
     # turns-per-run, and spec staleness (atlas #262). One aggregate query, idempotent.

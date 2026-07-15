@@ -247,12 +247,40 @@ async def ingest_event(
         issue_number=ev.issue_number, bead_ref=ev.bead_ref, bash_command=_bash_cmd,
     )
 
-    # Stop / SubagentStop: record the transcript pointer (nhi.4 will ingest it).
+    # Stop / SubagentStop: the assistant just finished a response and the hook uploads
+    # the transcript body here. INGEST IT NOW — don't wait for SessionEnd, which almost
+    # never fires (abandoned sessions go stale), leaving tokens/turns/model/cost forever
+    # NULL. The run stays running; the next Stop re-ingests idempotently (transcript
+    # ingest is an authoritative replace).
     if name in ("Stop", "SubagentStop"):
         if ev.transcript_path:
             run.raw_transcript_key = ev.transcript_path
+        run_lifecycle.touch_run(db, run)  # a Stop means the agent is alive
         db.commit()
-        return {"run_id": str(run.id), "recorded": "transcript_path"}
+        ingested = False
+        if ev.transcript_text or ev.transcript_path:
+            from .runs import ingest_transcript, IngestTranscriptRequest
+            try:
+                await ingest_transcript(
+                    str(run.id),
+                    IngestTranscriptRequest(
+                        transcript_text=ev.transcript_text,
+                        transcript_path=ev.transcript_path,
+                    ),
+                    db, current_user,
+                )
+                ingested = True
+                try:
+                    run_stream.publish(
+                        str(run.id),
+                        {"type": "reconciled", "run_id": str(run.id)},
+                        repo_id=run_lifecycle.repo_id_for_run(db, run),
+                    )
+                except Exception:  # pragma: no cover - streaming is non-critical
+                    logger.debug("reconciled publish skipped for run %s", run.id)
+            except Exception as e:  # pragma: no cover - ingest is best-effort at Stop
+                logger.debug("stop-time transcript ingest skipped for run %s: %s", run.id, e)
+        return {"run_id": str(run.id), "recorded": "transcript", "ingested": ingested}
 
     # Skip PreToolUse for the timeline — PostToolUse carries input + result.
     if name == "PreToolUse":
