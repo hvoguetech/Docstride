@@ -1069,21 +1069,36 @@ async def delete_document(
             detail="Document not found",
         )
 
-    # Soft-delete invariant: a document an agent has PICKED UP — locked (agent_ready),
-    # or referenced by an agent run's pinned spec revision — must not be hard-deleted.
-    # Deprecate it instead so provenance/history survive. Untouched drafts may still be
-    # hard-deleted.
+    # Soft-delete invariant: a document must not be hard-deleted (which destroys its
+    # revisions/history) once it is either
+    #   (a) PICKED UP by an agent — locked (agent_ready) or referenced by a run's pinned
+    #       spec revision, or
+    #   (b) SHARED beyond this repo — workspace-scoped (promoted) or shared with specific
+    #       users — so a shared/consumed asset can't be yanked out from under everyone who
+    #       relies on it.
+    # In those cases deprecate it instead (soft delete) so provenance/history survive for
+    # everyone who can see it. Untouched, repo-private drafts may still be hard-deleted.
     from ..models.agent_trace import AgentRun
     picked_up = bool(document.is_locked)
     if not picked_up:
         picked_up = db.query(AgentRun.id).join(
             DocumentRevision, AgentRun.spec_revision_id == DocumentRevision.id
         ).filter(DocumentRevision.document_id == document.id).first() is not None
-    if picked_up:
+    shared = document.workspace_id is not None
+    if not shared:
+        shared = db.query(DocumentShare.id).filter(
+            DocumentShare.document_id == document.id
+        ).first() is not None
+    if picked_up or shared:
+        reasons = []
+        if picked_up:
+            reasons.append("picked up by an agent")
+        if shared:
+            reasons.append("shared (workspace-scoped or shared with users)")
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
-                "Document has been picked up by an agent and cannot be hard-deleted. "
+                f"Document is {' and '.join(reasons)} and cannot be hard-deleted. "
                 "Deprecate it instead (soft delete)."
             ),
         )
