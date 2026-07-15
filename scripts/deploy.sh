@@ -25,7 +25,7 @@
 
 set -uo pipefail
 PROJECT_ID="14f5d98c-5a24-4fd0-aa12-214359362ffd"
-ENVIRONMENT="production"
+ENVIRONMENT="${ENVIRONMENT:-production}"   # override: ENVIRONMENT=qa scripts/deploy.sh api
 REF="${REF:-HEAD}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ALL_SERVICES=(api mcp worker web)
@@ -46,7 +46,7 @@ verify() {    # <svc> <deployId> → 0 iff SUCCESS
   local svc="$1" dep="$2" i status
   for i in $(seq 1 60); do          # up to ~10 min
     sleep 10
-    status="$(railway deployment list --service "$svc" 2>/dev/null | grep "$dep" \
+    status="$(railway deployment list --service "$svc" --environment "$ENVIRONMENT" 2>/dev/null | grep "$dep" \
               | grep -oE 'SUCCESS|FAILED|CRASHED|REMOVED|BUILDING|DEPLOYING|INITIALIZING|QUEUED' | head -1)"
     case "$status" in
       SUCCESS)                echo "✅ $svc: $dep SUCCESS"; return 0 ;;
