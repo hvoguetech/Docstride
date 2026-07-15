@@ -3,7 +3,6 @@ import { formatDate, formatDateTime } from '@/lib/format-date';
 
 import { useState, useEffect } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import { doltQuery } from '@/lib/dolt';
 import { apiFetch } from '@/lib/use-api';
 
 type ReleaseFilter = 'all' | 'planned' | 'in_progress' | 'released' | 'cancelled';

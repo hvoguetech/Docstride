@@ -3,7 +3,6 @@ import { formatDate, formatDateTime } from '@/lib/format-date';
 
 import { useState, useEffect, useCallback } from 'react';
 import { useParams } from 'next/navigation';
-import { doltQuery } from '@/lib/dolt';
 import { apiFetch } from '@/lib/use-api';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { AssetManager } from '@/components/artifacts/asset-manager';

@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { doltQuery } from '@/lib/dolt';
+import { tasksQuery } from '@/lib/tasks-api';
 import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -73,7 +73,7 @@ export default function DashboardPage() {
         }
         const owner = first.owner!.username;
         if (!cancelled) setRepoRef({ owner, repo: first.name });
-        const dash = await doltQuery<DashboardData>(owner, first.name, '/dashboard');
+        const dash = await tasksQuery<DashboardData>(owner, first.name, '/dashboard');
         if (!cancelled) setData(dash);
       } catch {
         // Repo has no Tasks/Dolt data yet, or the call failed — fall through to the

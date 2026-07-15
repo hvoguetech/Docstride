@@ -1,16 +1,17 @@
 /**
- * Dolt (Beads) database client.
- * All project data reads from Dolt — single source of truth.
- * Falls back to our FastAPI backend which queries Dolt via CLI.
+ * Task API client — a thin fetch wrapper over the backend's repo-scoped
+ * `/repos/{owner}/{repo}/tasks…` endpoints (Postgres-backed).
+ *
+ * (Formerly the "Dolt/Beads" client. Dolt was retired in the Postgres
+ * consolidation — the storage went, the name lingered; this is the rename.)
  */
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000';
 
 /**
- * Query Dolt via our backend's beads endpoints.
- * The backend reads from Dolt directly (embedded or server mode).
+ * Query the backend's repo-scoped `/tasks` endpoints.
  */
-export async function doltQuery<T = any>(
+export async function tasksQuery<T = any>(
   owner: string,
   repo: string,
   endpoint: string,
@@ -53,25 +54,25 @@ export async function doltQuery<T = any>(
 }
 
 /**
- * Get specs (epic beads) from Dolt
+ * Get specs (epic tasks) via the task API.
  */
 export async function getSpecs(owner: string, repo: string) {
-  // Use the mappings endpoint which returns beads with external_ref
-  const mappings = await doltQuery(owner, repo, '/mappings');
+  // Use the mappings endpoint which returns tasks with external_ref
+  const mappings = await tasksQuery(owner, repo, '/mappings');
   return mappings;
 }
 
 /**
- * Get releases (epic beads with due dates)
+ * Get releases (epic tasks with due dates).
  */
 export async function getReleases(owner: string, repo: string) {
-  // Epic beads that have due_at set are releases
-  const queue = await doltQuery(owner, repo, '/queue');
+  // Epic tasks that have due_at set are releases
+  const queue = await tasksQuery(owner, repo, '/queue');
   return queue;
 }
 
 /**
- * Get agent work tree for an issue
+ * Get the agent work tree for an issue.
  */
 export async function getWorkTree(owner: string, repo: string, issueNumber: number) {
   const { apiFetch } = await import('./use-api');
@@ -79,25 +80,25 @@ export async function getWorkTree(owner: string, repo: string, issueNumber: numb
 }
 
 /**
- * Get activity log from Dolt events table
+ * Get the activity log from the task API.
  */
-export async function getActivity(owner: string, repo: string, beadId?: string, limit = 30) {
+export async function getActivity(owner: string, repo: string, taskId?: string, limit = 30) {
   const params = new URLSearchParams();
-  if (beadId) params.set('bead_id', beadId);
+  if (taskId) params.set('bead_id', taskId);
   params.set('limit', String(limit));
-  return doltQuery(owner, repo, `/activity?${params}`);
+  return tasksQuery(owner, repo, `/activity?${params}`);
 }
 
 /**
- * Get bead details
+ * Get task details.
  */
-export async function getBead(owner: string, repo: string, beadId: string) {
-  return doltQuery(owner, repo, `/${beadId}`);
+export async function getTask(owner: string, repo: string, taskId: string) {
+  return tasksQuery(owner, repo, `/${taskId}`);
 }
 
 /**
- * Check Beads availability
+ * Check task-API availability.
  */
-export async function checkBeadsStatus(owner: string, repo: string) {
-  return doltQuery<{ available: boolean; message: string }>(owner, repo, '/status');
+export async function checkTasksStatus(owner: string, repo: string) {
+  return tasksQuery<{ available: boolean; message: string }>(owner, repo, '/status');
 }
