@@ -161,6 +161,11 @@ export function getRepoNavigation(owner: string, repo: string): NavItem[] {
       icon: Zap
     },
     {
+      title: 'Prompts',
+      href: `/${owner}/${repo}/prompts`,
+      icon: Sparkles
+    },
+    {
       title: 'Settings',
       href: `/${owner}/${repo}/settings`,
       icon: Settings
