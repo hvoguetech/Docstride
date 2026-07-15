@@ -1484,37 +1484,13 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
                   <DropdownMenuItem onClick={() => setShowAddCommentDialog(true)}>
                     <MessageSquare className="h-4 w-4 mr-2" /> Add comment
                   </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={() => setShowReviewPanel((v) => !v)}>
+                    {showReviewPanel ? <ChevronUp className="h-4 w-4 mr-2" /> : <ChevronDown className="h-4 w-4 mr-2" />}
+                    {showReviewPanel ? 'Hide reviews' : `Show reviews${reviews.length > 0 ? ` (${reviews.length})` : ''}`}
+                  </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
-              <Button
-                variant={showReviewPanel ? 'default' : 'outline'}
-                size="sm"
-                onClick={() => setShowReviewPanel(!showReviewPanel)}
-              >
-                {showReviewPanel ? (
-                  <ChevronUp className="h-4 w-4 mr-1.5" />
-                ) : (
-                  <ChevronDown className="h-4 w-4 mr-1.5" />
-                )}
-                Reviews{reviews.length > 0 ? ` (${reviews.length})` : ''}
-              </Button>
-              <Button
-                variant={showSectionsPanel ? 'default' : 'outline'}
-                size="sm"
-                onClick={() => setShowSectionsPanel(!showSectionsPanel)}
-              >
-                <Layers className="h-4 w-4 mr-1.5" />
-                Sections{specSections.length > 0 ? ` (${specSections.length})` : ''}
-              </Button>
-              <Button
-                variant={showInfo ? 'default' : 'outline'}
-                size="sm"
-                onClick={() => setShowInfo((v) => !v)}
-                title="Document info, quality & structure"
-              >
-                <Info className="h-4 w-4 mr-1.5" />
-                Info
-              </Button>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button variant="ghost" size="sm" className="h-9 w-9 p-0">
@@ -1522,6 +1498,13 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
+                  <DropdownMenuItem onClick={() => setShowSectionsPanel((v) => !v)}>
+                    <Layers className="h-4 w-4 mr-2" /> Sections{specSections.length > 0 ? ` (${specSections.length})` : ''}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setShowInfo((v) => !v)}>
+                    <Info className="h-4 w-4 mr-2" /> Info
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
                   <DropdownMenuItem onClick={() => setShowHistory(true)}>
                     <History className="h-4 w-4 mr-2" /> Version history
                   </DropdownMenuItem>

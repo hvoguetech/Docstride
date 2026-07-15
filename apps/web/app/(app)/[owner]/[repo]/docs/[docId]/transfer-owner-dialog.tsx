@@ -22,9 +22,18 @@ import { UserCog, Loader2 } from 'lucide-react';
  * Reassign a document's author (ownership) to another workspace member.
  * Human, owner/admin-gated on the server; attribution only — access stays role-based.
  */
-export function TransferOwnerDialog({ owner, repo, docId }: { owner: string; repo: string; docId: string }) {
+export function TransferOwnerDialog({
+  owner, repo, docId, open: openProp, onOpenChange, showTrigger = true,
+}: {
+  owner: string; repo: string; docId: string;
+  // Optional controlled mode — lets a parent (e.g. a "More" menu item) open it without the
+  // built-in trigger button.
+  open?: boolean; onOpenChange?: (o: boolean) => void; showTrigger?: boolean;
+}) {
   const queryClient = useQueryClient();
-  const [open, setOpen] = useState(false);
+  const [openState, setOpenState] = useState(false);
+  const open = openProp ?? openState;
+  const setOpen = onOpenChange ?? setOpenState;
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -55,11 +64,13 @@ export function TransferOwnerDialog({ owner, repo, docId }: { owner: string; rep
 
   return (
     <Dialog open={open} onOpenChange={(o) => { setOpen(o); if (!o) { setError(null); setValue(''); } }}>
-      <DialogTrigger asChild>
-        <Button variant="ghost" size="sm" className="h-8 shrink-0" title="Transfer this spec's owner to another user">
-          <UserCog className="h-4 w-4 mr-1.5" /> Transfer owner
-        </Button>
-      </DialogTrigger>
+      {showTrigger && (
+        <DialogTrigger asChild>
+          <Button variant="ghost" size="sm" className="h-8 shrink-0" title="Transfer this spec's owner to another user">
+            <UserCog className="h-4 w-4 mr-1.5" /> Transfer owner
+          </Button>
+        </DialogTrigger>
+      )}
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Transfer owner</DialogTitle>
