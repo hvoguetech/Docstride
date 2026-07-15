@@ -19,9 +19,11 @@ import {
   FolderPlus,
   FolderOpen,
   Lock,
+  UserPlus,
 } from 'lucide-react';
 import Link from 'next/link';
 import { HowItWorksFlow } from './how-it-works-flow';
+import { AddToProjectDialog } from '@/components/members/add-to-project-dialog';
 
 interface DashboardData {
   stats: { total: number; open: number; in_progress: number; closed: number; blocked: number; epics: number; releases: number };
@@ -31,10 +33,12 @@ interface DashboardData {
 }
 
 interface Repo {
+  id?: string;
   name: string;
   description?: string | null;
   visibility?: string;
   updated_at?: string;
+  workspace_id?: string | null;
   owner?: { username: string } | null;
 }
 
@@ -51,6 +55,9 @@ export default function DashboardPage() {
   const [repoRef, setRepoRef] = useState<{ owner: string; repo: string } | null>(null);
   const [repos, setRepos] = useState<Repo[]>([]);
   const [noRepos, setNoRepos] = useState(false);
+  // workspace_id → slug, so a project row can open the workspace-scoped add-to-project flow.
+  const [wsSlugById, setWsSlugById] = useState<Record<string, string>>({});
+  const [addTo, setAddTo] = useState<{ slug: string; repository_id: string; name: string } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -75,6 +82,23 @@ export default function DashboardPage() {
         if (!cancelled) setLoading(false);
       }
     })();
+    return () => { cancelled = true; };
+  }, []);
+
+  // Map each workspace_id → slug so a project row can launch the workspace-scoped
+  // "add user to project" flow (member grants are workspace-scoped). Defensive to the
+  // list response shape (wrapped or bare array); silent on no-access.
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch<any>('/workspaces')
+      .then((res) => {
+        if (cancelled) return;
+        const arr = Array.isArray(res) ? res : res?.workspaces ?? res?.items ?? [];
+        const map: Record<string, string> = {};
+        for (const w of arr) if (w?.id && w?.slug) map[w.id] = w.slug;
+        setWsSlugById(map);
+      })
+      .catch(() => { /* no workspaces / not permitted — CTA simply won't show */ });
     return () => { cancelled = true; };
   }, []);
 
@@ -111,12 +135,12 @@ export default function DashboardPage() {
       ) : noRepos ? (
         <div className="text-center py-16">
           <FolderPlus className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
-          <h3 className="text-lg font-semibold">No repositories yet</h3>
+          <h3 className="text-lg font-semibold">No projects yet</h3>
           <p className="text-muted-foreground mt-1 max-w-sm mx-auto">
-            Create your first repository to start tracking specs, releases, and agent work.
+            Create your first project to start tracking specs, releases, and agent work.
           </p>
           <Button className="mt-4" asChild>
-            <Link href="/repositories/new">Create a repository</Link>
+            <Link href="/repositories/new">Create Project</Link>
           </Button>
         </div>
       ) : data ? (
@@ -155,22 +179,39 @@ export default function DashboardPage() {
                 </div>
               </CardHeader>
               <CardContent className="space-y-3">
-                {repos.length > 0 ? repos.slice(0, 5).map((p) => (
-                  <Link
-                    key={`${p.owner?.username}/${p.name}`}
-                    href={p.owner?.username ? `/${p.owner.username}/${p.name}` : '/repositories'}
-                    className="flex items-center justify-between p-3 border rounded-lg hover:bg-muted/30 transition-colors"
+                {repos.length > 0 ? repos.slice(0, 5).map((p) => {
+                  const wsSlug = p.workspace_id ? wsSlugById[p.workspace_id] : undefined;
+                  const label = p.owner?.username ? `${p.owner.username}/${p.name}` : p.name;
+                  return (
+                  <div
+                    key={label}
+                    className="flex items-center gap-2 p-3 border rounded-lg hover:bg-muted/30 transition-colors"
                   >
-                    <div className="flex items-center gap-3 min-w-0">
+                    <Link
+                      href={p.owner?.username ? `/${p.owner.username}/${p.name}` : '/repositories'}
+                      className="flex items-center gap-3 min-w-0 flex-1"
+                    >
                       <FolderOpen className="h-4 w-4 text-muted-foreground flex-shrink-0" />
                       <div className="min-w-0">
-                        <p className="font-medium text-sm truncate">{p.owner?.username ? `${p.owner.username}/${p.name}` : p.name}</p>
+                        <p className="font-medium text-sm truncate">{label}</p>
                         {p.description && <p className="text-xs text-muted-foreground truncate">{p.description}</p>}
                       </div>
-                    </div>
+                    </Link>
                     {p.visibility === 'private' && <Lock className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />}
-                  </Link>
-                )) : (
+                    {wsSlug && p.id && (
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8 shrink-0 text-muted-foreground hover:text-foreground"
+                        title="Add a user to this project"
+                        onClick={() => setAddTo({ slug: wsSlug, repository_id: p.id!, name: label })}
+                      >
+                        <UserPlus className="h-4 w-4" />
+                      </Button>
+                    )}
+                  </div>
+                  );
+                }) : (
                   <p className="text-sm text-muted-foreground py-4 text-center">No projects yet.</p>
                 )}
               </CardContent>
@@ -254,6 +295,13 @@ export default function DashboardPage() {
           )}
         </div>
       )}
+
+      <AddToProjectDialog
+        slug={addTo?.slug ?? ''}
+        open={!!addTo}
+        fixedProject={addTo ? { repository_id: addTo.repository_id, name: addTo.name } : undefined}
+        onClose={() => setAddTo(null)}
+      />
         </div>
       </div>
     </div>
