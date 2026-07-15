@@ -31,9 +31,13 @@ from ..models.document import (
     next_ac_ref,
 )
 from ..models.test_case_spec import TestCaseSpec, TEST_CASE_SPEC_CATEGORIES
+from ..models.repository import Repository
 from ..core.config import settings
-from . import workspace_llm
+from . import workspace_llm, prompt_registry
 from .llm import call_llm, is_enabled
+
+# Registry key for the editable system prompt (overridable per repo/workspace in the Prompts UI).
+PROMPT_KEY = "spec.extraction"
 
 logger = logging.getLogger(__name__)
 
@@ -127,13 +131,18 @@ def _valid_verification_method(value: Optional[str]) -> Optional[str]:
 
 def extract_from_text(
     title: str, content: str, model: Optional[str] = None, api_key: Optional[str] = None,
+    system: Optional[str] = None, preamble: str = "",
 ) -> Optional[dict]:
     """Run the LLM extraction and return the parsed (unverified) structure, or None.
-    ``api_key`` is the resolved per-workspace (or env) key."""
+    ``api_key`` is the resolved per-workspace (or env) key. ``system``/``preamble`` come from the
+    prompt registry (see run_extraction_for_document); they fall back to the code default here so
+    direct callers/tests keep working."""
     if not content or not content.strip():
         return None
-    raw = call_llm(_SYSTEM, _USER_TEMPLATE.format(title=title, content=content),
-                   model=model, api_key=api_key)
+    user = _USER_TEMPLATE.format(title=title, content=content)
+    if preamble:
+        user = f"{preamble}\n\n{user}"
+    raw = call_llm(system or _SYSTEM, user, model=model, api_key=api_key)
     if raw is None:
         return None
     return _parse_json(raw)
@@ -273,7 +282,12 @@ def run_extraction_for_document(document_id: str) -> dict:
             .first()
         )
         content = revision.content_text if revision else None
-        parsed = extract_from_text(document.title, content or "", api_key=creds.api_key, model=creds.model)
+        repository = db.query(Repository).filter(Repository.id == document.repository_id).first()
+        resolved = prompt_registry.resolve(db, PROMPT_KEY, repository)
+        parsed = extract_from_text(
+            document.title, content or "", api_key=creds.api_key, model=creds.model,
+            system=resolved.system, preamble=resolved.preamble,
+        )
         if not parsed:
             return {"skipped": True, "reason": "no extraction"}
         summary = persist_extraction(db, document, parsed)

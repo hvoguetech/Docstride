@@ -78,6 +78,11 @@ KEY_META = {
         "description": "Extracts the required structure (sections + acceptance criteria) from a "
                        "spec body.",
     },
+    "spec.extraction": {
+        "label": "Spec extraction (verification plan)",
+        "description": "Drafts acceptance criteria + test-case specs from a spec on ingest, each "
+                       "with a verbatim source span.",
+    },
 }
 
 

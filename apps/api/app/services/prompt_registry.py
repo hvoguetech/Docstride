@@ -53,6 +53,17 @@ DEFAULTS: dict[str, dict] = {
         ),
         "user_preamble": "",
     },
+    "spec.extraction": {
+        "system_text": (
+            "You extract a verification plan from a software specification document. "
+            "You DRAFT proposals for human review — you never finalize anything. "
+            "For every acceptance criterion and every test-case spec you MUST quote a "
+            "verbatim span copied exactly from the document as `source_span` (used to "
+            "verify you did not fabricate it). If the document is not a spec/PRD, return "
+            "empty lists. Respond with ONLY a JSON object, no prose, no code fences."
+        ),
+        "user_preamble": "",
+    },
 }
 
 
