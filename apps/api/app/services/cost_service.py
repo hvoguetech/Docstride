@@ -1,12 +1,16 @@
-"""Agent run cost (nhi.8 / Atlas Stream D quick-win #4).
+"""Agent run cost (nhi.8 / Atlas Stream D; litellm price map — atlas #262).
 
-Turns ``AgentRun.total_tokens`` into ``total_cost`` (USD) via the ``model_prices`` table,
-and rolls cost up per issue across the runs that worked it.
+Turns a run's token usage into ``total_cost`` (USD) and rolls cost up per issue.
 
-Cost is APPROXIMATE: ``total_tokens`` is undifferentiated (input + output + cache summed),
-so we apply a single ``blended_per_1k`` rate, not separate input/output pricing. Prices are
-operator-editable rows; a model with no exact match falls back to the ``'default'`` row, and
-if no price is resolvable the cost is left ``None`` (never guessed).
+Cost source of truth, in priority order:
+  1. An operator-set EXACT per-type ``model_prices`` row for the model (explicit override).
+  2. **LiteLLM's maintained price map** (``litellm.model_cost``) — accurate per-model, per-type
+     input/output/cache-read/cache-write rates, covering current Claude models. This is the
+     default exact source (no hand-maintenance, updated with the litellm dependency).
+  3. Blended ``model_prices`` rate over the undifferentiated total (approximate) — the fallback
+     for split-less (pre-transcript) runs or unknown models.
+If nothing resolves, cost is left ``None`` (never guessed). Exact cost needs the per-type token
+split (from transcript ingest); ``cost_is_exact`` records which tier was used.
 """
 
 import logging
@@ -31,6 +35,50 @@ def _price_row(db: Session, model: Optional[str]) -> Optional[ModelPrice]:
     if row is None:
         row = db.query(ModelPrice).filter(ModelPrice.model == _DEFAULT_KEY).first()
     return row
+
+
+def _litellm_cost(model: Optional[str], split: dict) -> Optional[Decimal]:
+    """Exact USD cost from LiteLLM's maintained price map (``litellm.model_cost``).
+
+    Uses per-token input/output/cache-read/cache-creation rates for the model (trying the bare
+    name then the ``anthropic/`` prefix). Returns None when litellm is unavailable, the model
+    isn't in the map, or base rates are missing — the caller then falls back to model_prices.
+    Cache rates default to the input rate if the map omits them."""
+    if not model:
+        return None
+    try:
+        import litellm
+        catalog = litellm.model_cost
+    except Exception:  # pragma: no cover - litellm import/catalog issues → fall back
+        return None
+    rates = None
+    for key in (model, f"anthropic/{model}"):
+        if key in catalog:
+            rates = catalog[key]
+            break
+    if not rates:
+        return None
+    inp = rates.get("input_cost_per_token")
+    out = rates.get("output_cost_per_token")
+    if inp is None or out is None:
+        return None
+    cr = rates.get("cache_read_input_token_cost")
+    cc = rates.get("cache_creation_input_token_cost")
+    cr = cr if cr is not None else inp
+    cc = cc if cc is not None else inp
+    i = int(split.get("input") or 0)
+    o = int(split.get("output") or 0)
+    r = int(split.get("cache_read") or 0)
+    c = int(split.get("cache_creation") or 0)
+    cost = (
+        Decimal(str(inp)) * i
+        + Decimal(str(out)) * o
+        + Decimal(str(cr)) * r
+        + Decimal(str(cc)) * c
+    )
+    if cost <= 0:
+        return None
+    return cost.quantize(_QUANT, rounding=ROUND_HALF_UP)
 
 
 def _blended_rate(db: Session, model: Optional[str]) -> Optional[Decimal]:
@@ -68,9 +116,14 @@ def compute_cost_from_split(
     r = int(split.get("cache_read") or 0)
     c = int(split.get("cache_creation") or 0)
     total = i + o + r + c
+
+    # 1. An operator's EXACT per-type override for this specific model wins.
     row = _price_row(db, model)
     per_type = ("input_per_1k", "output_per_1k", "cache_read_per_1k", "cache_write_per_1k")
-    if row is not None and all(getattr(row, k) is not None for k in per_type):
+    if (
+        row is not None and model and row.model == model
+        and all(getattr(row, k) is not None for k in per_type)
+    ):
         cost = (
             Decimal(i) / Decimal(1000) * Decimal(row.input_per_1k)
             + Decimal(o) / Decimal(1000) * Decimal(row.output_per_1k)
@@ -78,7 +131,13 @@ def compute_cost_from_split(
             + Decimal(c) / Decimal(1000) * Decimal(row.cache_write_per_1k)
         )
         return cost.quantize(_QUANT, rounding=ROUND_HALF_UP), True
-    # Fall back to the blended rate over the undifferentiated total.
+
+    # 2. LiteLLM's maintained price map — the default exact source (per-type, incl. cache).
+    lc = _litellm_cost(model, split)
+    if lc is not None:
+        return lc, True
+
+    # 3. Blended rate over the undifferentiated total (approximate).
     return compute_total_cost(db, model, total), False
 
 
