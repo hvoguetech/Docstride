@@ -29,6 +29,7 @@ export function IssueFoldersSection({
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [error, setError] = useState<string | null>(null);
 
   const refresh = async () => {
     try { setFolders(await apiFetch<AttachedFolder[]>(base)); } catch { /* ignore */ }
@@ -46,13 +47,29 @@ export function IssueFoldersSection({
 
   const attach = async (fid: string) => {
     setBusyId(fid);
-    try { await apiFetch(`${base}/${fid}`, { method: 'POST' }); setPicking(false); await refresh(); }
-    finally { setBusyId(null); }
+    setError(null);
+    try {
+      await apiFetch(`${base}/${fid}`, { method: 'POST' });
+      setPicking(false);
+      await refresh();
+    } catch (e: any) {
+      // Previously swallowed — a failed attach looked like "nothing happened". Surface it.
+      setError(e?.message || 'Failed to attach folder');
+    } finally {
+      setBusyId(null);
+    }
   };
   const detach = async (fid: string) => {
     setBusyId(fid);
-    try { await apiFetch(`${base}/${fid}`, { method: 'DELETE' }); await refresh(); }
-    finally { setBusyId(null); }
+    setError(null);
+    try {
+      await apiFetch(`${base}/${fid}`, { method: 'DELETE' });
+      await refresh();
+    } catch (e: any) {
+      setError(e?.message || 'Failed to detach folder');
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const attachedIds = new Set(folders.map((f) => f.id));
@@ -65,6 +82,8 @@ export function IssueFoldersSection({
           <Plus className="h-3.5 w-3.5 text-muted-foreground" />
         </button>
       </div>
+
+      {error && <p className="mb-2 text-xs text-red-600">{error}</p>}
 
       {picking && (
         <div className="mb-2 rounded border p-1">
