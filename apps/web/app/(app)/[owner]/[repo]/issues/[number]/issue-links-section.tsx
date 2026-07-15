@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button';
 //   blocked_by   — #N blocks this            (POST N/links   {type:blocks, target:this})
 //   related      — see-also                  (POST this/links {type:related, target:N})
 //   parent       — #N is this issue's parent (POST this/links {type:parent,  target:N})
+//   child        — #N is a sub-task of this   (POST N/links    {type:parent,  target:this})
 
 type LinkItem = { number: number; title: string; status?: string };
 type Links = {
@@ -21,6 +22,7 @@ type Links = {
 };
 
 const ADD_TYPES = [
+  { key: 'child', label: 'Sub-task (child)' },
   { key: 'blocks', label: 'Blocks' },
   { key: 'blocked_by', label: 'Blocked by' },
   { key: 'related', label: 'Related to' },
@@ -40,6 +42,7 @@ export function IssueLinksSection({
   const [adding, setAdding] = useState(false);
   const [type, setType] = useState<(typeof ADD_TYPES)[number]['key']>('blocks');
   const [num, setNum] = useState('');
+  const [newTitle, setNewTitle] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -60,6 +63,11 @@ export function IssueLinksSection({
         await apiFetch(`${issuesBase}/${n}/links`, {
           method: 'POST', body: JSON.stringify({ target_issue_number: issueNumber, type: 'blocks' }),
         });
+      } else if (type === 'child') {
+        // #N is a sub-task of this → set #N's parent to this (from #N's side).
+        await apiFetch(`${issuesBase}/${n}/links`, {
+          method: 'POST', body: JSON.stringify({ target_issue_number: issueNumber, type: 'parent' }),
+        });
       } else {
         await apiFetch(`${issuesBase}/${issueNumber}/links`, {
           method: 'POST', body: JSON.stringify({ target_issue_number: n, type }),
@@ -70,6 +78,29 @@ export function IssueLinksSection({
       await refresh();
     } catch (e: any) {
       setErr(e?.message || 'Failed to link');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Create a brand-new issue and immediately parent it under this one (an inline "add sub-task").
+  const createSubtask = async () => {
+    const t = newTitle.trim();
+    if (!t || busy) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      const created = await apiFetch<{ number: number }>(issuesBase, {
+        method: 'POST', body: JSON.stringify({ title: t }),
+      });
+      await apiFetch(`${issuesBase}/${created.number}/parent`, {
+        method: 'POST', body: JSON.stringify({ parent_issue_number: issueNumber }),
+      });
+      setNewTitle('');
+      setAdding(false);
+      await refresh();
+    } catch (e: any) {
+      setErr(e?.message || 'Failed to create sub-task');
     } finally {
       setBusy(false);
     }
@@ -136,6 +167,18 @@ export function IssueLinksSection({
             />
             <Button size="sm" onClick={add} disabled={busy || !num}>
               {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Add'}
+            </Button>
+          </div>
+          <div className="flex items-center gap-1 border-t pt-1.5">
+            <Input
+              value={newTitle}
+              onChange={(e) => setNewTitle(e.target.value)}
+              placeholder="…or a new sub-task title"
+              className="h-8 text-sm"
+              onKeyDown={(e) => { if (e.key === 'Enter') createSubtask(); }}
+            />
+            <Button size="sm" variant="outline" onClick={createSubtask} disabled={busy || !newTitle.trim()}>
+              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'New'}
             </Button>
           </div>
           {err && <p className="text-xs text-red-600">{err}</p>}
