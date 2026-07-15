@@ -205,6 +205,7 @@ export function CreateIssueForm({ owner, repo, user }: CreateIssueFormProps) {
   const [selectedPriority, setSelectedPriority] = useState<Priority>('normal');
   const [selectedRelease, setSelectedRelease] = useState<string>('');
   const [selectedGroups, setSelectedGroups] = useState<{ path: string; name: string }[]>([]);
+  const [selectedFolderIds, setSelectedFolderIds] = useState<string[]>([]);
   const [showPreview, setShowPreview] = useState(false);
   const [error, setError] = useState<string>('');
   const [isPending, startTransition] = useTransition();
@@ -220,6 +221,10 @@ export function CreateIssueForm({ owner, repo, user }: CreateIssueFormProps) {
   const { data: realReleases } = useApi<{ releases: any[] }>(`/repos/${owner}/${repo}/releases`);
   // /groups returns GroupListResponse ({ groups, total }), NOT a bare array — read .groups.
   const { data: realGroups } = useApi<{ groups: any[] }>(`/repos/${owner}/${repo}/groups`);
+  // Repo folders (GET /folders returns a bare array of {id,name,path}). Attaching a folder
+  // at creation links it whole; its docs resolve recursively/live on the issue (atlas #255).
+  const { data: realFolders } = useApi<any[]>(`/repos/${owner}/${repo}/folders`);
+  const availableFolders = realFolders ?? [];
 
   // Real assignees: the backend has no user-list endpoint that exposes ids, so we derive
   // candidate assignees (id + username) from the assignees already present on this repo's
@@ -265,6 +270,12 @@ export function CreateIssueForm({ owner, repo, user }: CreateIssueFormProps) {
     );
   };
 
+  const toggleFolder = (id: string) => {
+    setSelectedFolderIds((prev) =>
+      prev.includes(id) ? prev.filter((f) => f !== id) : [...prev, id]
+    );
+  };
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError('');
@@ -287,6 +298,7 @@ export function CreateIssueForm({ owner, repo, user }: CreateIssueFormProps) {
             milestone_id: (realMilestones ?? []).find((m: any) => m.title === selectedMilestone)?.id ?? null,
             release_id: selectedRelease || null,
             group_ids: selectedGroups.map((g) => groupPathToId[g.path]).filter(Boolean),
+            folder_ids: selectedFolderIds,
           }),
         });
 
@@ -647,6 +659,34 @@ export function CreateIssueForm({ owner, repo, user }: CreateIssueFormProps) {
             </div>
           )}
         </div>
+
+        {/* Folders — attach whole folders; their docs resolve on the issue (atlas #255) */}
+        {availableFolders.length > 0 && (
+          <div className="py-4 border-t">
+            <div className="flex items-center justify-between mb-2">
+              <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
+                Folders
+              </h3>
+            </div>
+            <div className="space-y-0.5 max-h-48 overflow-y-auto">
+              {availableFolders.map((f: any) => {
+                const selected = selectedFolderIds.includes(f.id);
+                return (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => toggleFolder(f.id)}
+                    className={`flex w-full items-center gap-2 rounded px-2 py-1 text-left text-sm hover:bg-accent ${selected ? 'bg-accent' : ''}`}
+                  >
+                    <FolderTree className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    <span className="truncate">{f.path || f.name}</span>
+                    {selected && <Check className="ml-auto h-3.5 w-3.5 shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

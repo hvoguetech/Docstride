@@ -241,6 +241,7 @@ async def create_issue(
     assignee_ids = issue_dict.pop('assignee_ids', [])
     group_ids = issue_dict.pop('group_ids', [])
     attachment_ids = issue_dict.pop('attachment_ids', [])
+    folder_ids = issue_dict.pop('folder_ids', [])
 
     issue = Issue(
         **issue_dict,
@@ -276,6 +277,18 @@ async def create_issue(
             Group.repository_id == repository.id
         ).all()
         issue.groups = groups
+
+    # Attach whole folders (atlas #255) — validate each belongs to this repo, then link
+    # via issue_folders. Docs resolve recursively/live (see link_folder_to_issue).
+    if folder_ids:
+        valid_folder_ids = [
+            f.id for f in db.query(Folder.id).filter(
+                Folder.id.in_(folder_ids),
+                Folder.repository_id == repository.id,
+            ).all()
+        ]
+        for fid in valid_folder_ids:
+            db.execute(issue_folder_table.insert().values(issue_id=issue.id, folder_id=fid))
 
     # Audit trail: record the creation (durable issue_events history).
     activity_log.record_event(

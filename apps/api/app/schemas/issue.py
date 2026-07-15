@@ -86,6 +86,7 @@ class IssueCreate(IssueBase):
     release_id: Optional[uuid.UUID] = None
     group_ids: List[uuid.UUID] = []
     attachment_ids: List[uuid.UUID] = []  # uploaded attachments to link to the issue body
+    folder_ids: List[uuid.UUID] = []      # whole folders to attach at creation (atlas #255)
 
 
 class IssueUpdate(BaseModel):
