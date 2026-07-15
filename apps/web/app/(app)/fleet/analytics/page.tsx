@@ -124,6 +124,7 @@ export default function TelemetryAnalyticsPage() {
   const byModel = usePivot('cost', 'model', 'model');
   const byStatus = usePivot('runs', 'status', 'status');
   const byTool = usePivot('runs', 'tool', 'tool');
+  const byRepo = usePivot('runs', 'repository', 'repository');
   const leaderboard = usePivot(leaderMetric, 'agent', `agent-${leaderMetric}`);
 
   const tickFmt = (iso: string): string => {
@@ -242,6 +243,13 @@ export default function TelemetryAnalyticsPage() {
             </ChartCard>
             <ChartCard title="Calls by tool">
               <BreakdownBars data={byTool.data?.rows ?? []} kind="count" />
+            </ChartCard>
+            <ChartCard title="Runs by repository" hint="click a bar to filter">
+              <BreakdownBars
+                data={byRepo.data?.rows ?? []}
+                kind="count"
+                onSelect={drill('repository')}
+              />
             </ChartCard>
             <ChartCard
               title="Leaderboard — by agent"
