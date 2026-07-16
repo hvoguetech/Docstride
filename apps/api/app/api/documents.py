@@ -3162,3 +3162,109 @@ async def propose_spec_plan(
     _, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
     answers = [a.model_dump() for a in body.answers] if (body and body.answers) else None
     return spec_planner.propose_plan(db, document, answers=answers)
+
+
+# ── Spec Planner: confirm a reviewed plan -> create the epic + user-story issues ──
+
+_PLAN_PRIORITY = {"urgent": "critical", "critical": "critical", "high": "high",
+                  "normal": "normal", "low": "low"}
+
+
+class PlanACIn(BaseModel):
+    given: str = ""
+    when: str = ""
+    then: str = ""
+    text: str = ""
+
+
+class PlanStoryIn(BaseModel):
+    title: str
+    as_a: str = ""
+    i_want: str = ""
+    so_that: str = ""
+    priority: str = "normal"
+    business_context: str = ""
+    acceptance_criteria: list[PlanACIn] = []
+
+
+class PlanCreateRequest(BaseModel):
+    epic: Optional[dict] = None          # {title, summary}
+    stories: list[PlanStoryIn] = []
+    create_epic: bool = True
+
+
+def _story_body(s: PlanStoryIn) -> str:
+    parts: list[str] = []
+    if s.as_a or s.i_want or s.so_that:
+        parts.append(f"As a {s.as_a or '…'}, I want {s.i_want or '…'}, so that {s.so_that or '…'}.")
+    if s.business_context:
+        parts.append(f"\n**Business context:** {s.business_context}")
+    acs = []
+    for ac in s.acceptance_criteria:
+        if ac.text:
+            acs.append(f"- {ac.text}")
+        elif ac.given or ac.when or ac.then:
+            acs.append(f"- **Given** {ac.given} **When** {ac.when} **Then** {ac.then}")
+    if acs:
+        parts.append("\n## Acceptance Criteria\n" + "\n".join(acs))
+    return "\n".join(parts).strip()
+
+
+@router.post("/{doc_id}/plan/create")
+async def create_from_plan(
+    owner: str, repo: str, doc_id: str,
+    body: PlanCreateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Create the reviewed plan: an epic (optional) + one user-story issue per story, each
+    parented under the epic and linked to this spec. This is the human-confirmed step the
+    planner gates on (decision 01461875). Idempotency is the caller's concern (re-submitting
+    creates new issues)."""
+    from ..services import issue_graph
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    doc = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id).first()
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    if not body.stories and not (body.create_epic and body.epic):
+        raise HTTPException(status_code=422, detail="Nothing to create")
+
+    max_num = db.query(Issue.number).filter(
+        Issue.repository_id == repository.id).order_by(Issue.number.desc()).first()
+    n = (max_num[0] if max_num else 0)
+
+    def _new_issue(title: str, bodytext: str, itype: str, priority: str) -> Issue:
+        nonlocal n
+        n += 1
+        issue = Issue(repository_id=repository.id, number=n, title=title[:255],
+                      body=bodytext, state="open", type=itype,
+                      priority=_PLAN_PRIORITY.get((priority or "").lower(), "normal"),
+                      author_id=current_user.id)
+        db.add(issue)
+        db.flush()
+        db.execute(issue_document_table.insert().values(issue_id=issue.id, document_id=doc.id))
+        return issue
+
+    epic_issue = None
+    if body.create_epic and body.epic and (body.epic.get("title") or "").strip():
+        epic_issue = _new_issue(body.epic["title"], (body.epic.get("summary") or ""), "epic", "normal")
+
+    created = []
+    for s in body.stories:
+        if not s.title.strip():
+            continue
+        issue = _new_issue(s.title, _story_body(s), "task", s.priority)
+        if epic_issue is not None:
+            try:
+                issue_graph.set_parent(db, issue.id, epic_issue.id, created_by=current_user.id)
+            except ValueError:
+                pass
+        created.append({"number": issue.number, "title": issue.title})
+
+    db.commit()
+    return {
+        "epic": ({"number": epic_issue.number, "title": epic_issue.title} if epic_issue else None),
+        "issues": created,
+        "created": len(created) + (1 if epic_issue else 0),
+    }

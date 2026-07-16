@@ -81,3 +81,43 @@ def test_plan_endpoint(client, owner, repo, make_spec_doc, monkeypatch):
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["enabled"] is True and body["stories"][0]["title"] == "Configure Slack webhook"
+
+
+def test_create_from_plan(client, owner, repo, make_spec_doc, db):
+    from app.models.issue import Issue
+    doc = make_spec_doc()
+    payload = {
+        "epic": {"title": "Slack alerting", "summary": "Post alerts to Slack."},
+        "stories": [
+            {"title": "Configure webhook", "as_a": "an admin", "i_want": "to add a webhook",
+             "so_that": "alerts post", "priority": "urgent",
+             "acceptance_criteria": [{"given": "a valid webhook", "when": "an alert fires", "then": "a message posts"}]},
+            {"title": "Choose severities", "priority": "low",
+             "acceptance_criteria": [{"text": "only high+ severities notify"}]},
+        ],
+        "create_epic": True,
+    }
+    r = client.post(f"/api/v1/repos/{owner.username}/{repo.name}/documents/{doc.id}/plan/create", json=payload)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["created"] == 3 and body["epic"] is not None
+    epic_num = body["epic"]["number"]
+    story_nums = [s["number"] for s in body["issues"]]
+    assert len(story_nums) == 2
+
+    # stories are parented under the epic
+    links = client.get(f"/api/v1/repos/{owner.username}/{repo.name}/issues/{story_nums[0]}/links").json()
+    assert links["parent"] and links["parent"]["number"] == epic_num
+
+    # priority "urgent" mapped to critical; BDD AC rendered into the body
+    iss = db.query(Issue).filter(Issue.number == story_nums[0], Issue.repository_id == repo.id).first()
+    prio = iss.priority.value if hasattr(iss.priority, "value") else str(iss.priority)
+    assert prio == "critical"
+    assert "Given" in iss.body and "Then" in iss.body
+
+
+def test_create_requires_something(client, owner, repo, make_spec_doc):
+    doc = make_spec_doc()
+    r = client.post(f"/api/v1/repos/{owner.username}/{repo.name}/documents/{doc.id}/plan/create",
+                    json={"stories": [], "create_epic": False})
+    assert r.status_code == 422
