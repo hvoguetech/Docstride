@@ -207,8 +207,7 @@ async def launch_agent_run(
     """
     from ..agent import is_enabled as agent_enabled
     from ..core.access import ensure_repo_access
-    from ..services import coding_agent_runner
-    from ..tasks.agent_tasks import run_coding_agent
+    from ..services import agent_dispatcher, coding_agent_runner
 
     if not agent_enabled():
         raise HTTPException(
@@ -250,14 +249,21 @@ async def launch_agent_run(
     )
     run_lifecycle.autobind(db, run, owner=data.owner, repo=data.repo,
                            issue_number=data.issue_number)
+    # Persist the run's engine binding so the worker rehydrates everything from run_id alone
+    # (Inngest-clean: thin dispatch payload). No secrets here — the key resolves at run time.
+    run.runtime = "coding_agent"
+    run.engine_input = {
+        "prompt": data.prompt,
+        "workdir": workdir,
+        "model": data.model,
+        "allow_write": data.allow_write,
+        "allow_bash": data.allow_bash,
+    }
     db.commit()
     db.refresh(run)
 
-    # Enqueue off the request path. Eager mode (tests) runs it inline.
-    run_coding_agent.delay(
-        str(run.id), data.prompt, workdir,
-        model=data.model, allow_write=data.allow_write, allow_bash=data.allow_bash,
-    )
+    # Hand off to a worker by run_id only. Eager/inline drivers run it in-process (tests).
+    agent_dispatcher.get_dispatcher().dispatch(str(run.id))
 
     summary = _run_summary(db, run)
     summary["stream_url"] = f"/api/v1/runs/{run.id}/stream"
