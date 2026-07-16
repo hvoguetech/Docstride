@@ -1,0 +1,192 @@
+"""Agents control-plane API (spec 6162984c, M1).
+
+Workspace-scoped catalog + human-gated CRUD over the Agent Registry, plus a repo-scoped
+effective-config read. Reads are open to anyone with access (agents included — they can
+discover their own effective config); create/update/delete are **human + workspace-owner
+only** (accountability), exactly like skills create + prompt publish.
+
+This is a *configuration* surface only — it cannot grant a bypass. Whatever tool_policy an
+agent carries, every write at run time still goes through the ros MCP's human-gated tools,
+so no binding can let an agent approve, advance readiness, mark an AC met, waive, or ship.
+"""
+
+from __future__ import annotations
+
+import re
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.orm import Session
+
+from ..core.database import get_db
+from ..core.access import ensure_repo_access
+from ..middleware.auth import get_current_user, get_current_user_or_api_key
+from ..models.user import User
+from ..models.workspace import Workspace
+from ..models.repository import Repository
+from ..models.agent_definition import AgentDefinition, BUILTIN_AGENTS, NODE_TYPES, AGENT_RUNTIMES
+from ..services import agent_registry
+from ..schemas.agent_definition import (
+    AgentResponse, AgentCreate, AgentUpdate, EffectiveConfigResponse,
+)
+
+agents_ws_router = APIRouter()     # catalog + manage, workspace-scoped
+agents_repo_router = APIRouter()   # effective config, repo-scoped
+
+
+def _slugify(name: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", (name or "").strip().lower()).strip("-")
+    return s or "agent"
+
+
+def _require_human(u: User) -> None:
+    if getattr(u, "user_type", "human") == "agent":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Accountability action: only a human can manage agents")
+
+
+def _ws_or_404(slug: str, db: Session) -> Workspace:
+    ws = db.query(Workspace).filter(Workspace.slug == slug).first()
+    if not ws:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found")
+    return ws
+
+
+def _require_owner(ws: Workspace, u: User) -> None:
+    if ws.owner_id != u.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the workspace owner can manage agents")
+
+
+def _repo_or_404(owner: str, repo: str, db: Session, u: User) -> Repository:
+    repository = (
+        db.query(Repository).join(User, Repository.owner_id == User.id)
+        .filter(User.username == owner, Repository.name == repo).first()
+    )
+    if not repository:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository not found")
+    ensure_repo_access(repository, u, db)
+    return repository
+
+
+def _validate_enums(*, node_type=None, runtime=None) -> None:
+    if node_type is not None and node_type not in NODE_TYPES:
+        raise HTTPException(status_code=422, detail=f"invalid node_type; one of {list(NODE_TYPES)}")
+    if runtime is not None and runtime not in AGENT_RUNTIMES:
+        raise HTTPException(status_code=422, detail=f"invalid runtime; one of {list(AGENT_RUNTIMES)}")
+
+
+# ── workspace-scoped catalog + management ───────────────────────────────────────
+
+@agents_ws_router.get("", response_model=list[AgentResponse])
+async def list_agents(slug: str, db: Session = Depends(get_db),
+                      current_user: User = Depends(get_current_user_or_api_key)):
+    """The workspace's agent catalog: the built-ins merged with any workspace overrides/custom
+    agents (a row with a built-in's key overrides that built-in)."""
+    ws = _ws_or_404(slug, db)
+    return [AgentResponse.model_validate(a) for a in agent_registry.list_agents(db, ws)]
+
+
+@agents_ws_router.get("/{key}", response_model=AgentResponse)
+async def get_agent(slug: str, key: str, db: Session = Depends(get_db),
+                    current_user: User = Depends(get_current_user_or_api_key)):
+    ws = _ws_or_404(slug, db)
+    agent = agent_registry.get_agent(db, ws, key)
+    if agent is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    return AgentResponse.model_validate(agent)
+
+
+@agents_ws_router.post("", response_model=AgentResponse, status_code=status.HTTP_201_CREATED)
+async def create_agent(slug: str, body: AgentCreate, db: Session = Depends(get_db),
+                       current_user: User = Depends(get_current_user)):
+    """Create a custom (non-built-in) agent. Human + owner only. Built-in keys are reserved —
+    customize a built-in with PATCH instead."""
+    _require_human(current_user)
+    ws = _ws_or_404(slug, db)
+    _require_owner(ws, current_user)
+    _validate_enums(node_type=body.node_type, runtime=body.runtime)
+    key = _slugify(body.key or body.display_name)
+    if key in BUILTIN_AGENTS:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=f"'{key}' is a built-in agent; use PATCH to customize it")
+    if db.query(AgentDefinition).filter(AgentDefinition.workspace_id == ws.id,
+                                        AgentDefinition.key == key).first():
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=f"An agent with key '{key}' already exists")
+    row = AgentDefinition(
+        workspace_id=ws.id, key=key, display_name=body.display_name,
+        description=body.description or "", node_type=body.node_type, prompt_key=body.prompt_key,
+        skill_slugs=body.skill_slugs, model=body.model, tool_policy=body.tool_policy,
+        enabled=body.enabled, runtime=body.runtime, is_builtin=False,
+        created_by_id=current_user.id,
+    )
+    db.add(row); db.commit()
+    return AgentResponse.model_validate(agent_registry.get_agent(db, ws, key))
+
+
+@agents_ws_router.patch("/{key}", response_model=AgentResponse)
+async def update_agent(slug: str, key: str, body: AgentUpdate, db: Session = Depends(get_db),
+                       current_user: User = Depends(get_current_user)):
+    """Update an agent's binding. Customizing a built-in for the first time materializes an
+    override row from its code defaults, then applies the patch. Human + owner only."""
+    _require_human(current_user)
+    ws = _ws_or_404(slug, db)
+    _require_owner(ws, current_user)
+    _validate_enums(node_type=body.node_type, runtime=body.runtime)
+
+    row = (db.query(AgentDefinition)
+           .filter(AgentDefinition.workspace_id == ws.id, AgentDefinition.key == key).first())
+    if row is None:
+        if key not in BUILTIN_AGENTS:
+            raise HTTPException(status_code=404, detail="Agent not found")
+        # First edit of a built-in → seed an override row from its code defaults.
+        b = BUILTIN_AGENTS[key]
+        row = AgentDefinition(
+            workspace_id=ws.id, key=key, display_name=b["display_name"],
+            description=b["description"], node_type=b["node_type"], prompt_key=b.get("prompt_key"),
+            skill_slugs=[], model=None, tool_policy=list(b.get("tool_policy", [])),
+            enabled=True, runtime=b.get("runtime", "spec_agent"), is_builtin=True,
+            created_by_id=current_user.id,
+        )
+        db.add(row)
+
+    for field, value in body.model_dump(exclude_unset=True).items():
+        setattr(row, field, value)
+    db.commit()
+    return AgentResponse.model_validate(agent_registry.get_agent(db, ws, key))
+
+
+@agents_ws_router.delete("/{key}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_agent(slug: str, key: str, db: Session = Depends(get_db),
+                       current_user: User = Depends(get_current_user)):
+    """Delete a custom agent. Built-ins are refused (they can be customized via PATCH, never
+    removed). Human + owner only."""
+    _require_human(current_user)
+    ws = _ws_or_404(slug, db)
+    _require_owner(ws, current_user)
+    if key in BUILTIN_AGENTS:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=f"'{key}' is a built-in agent and cannot be deleted (PATCH to customize)")
+    row = (db.query(AgentDefinition)
+           .filter(AgentDefinition.workspace_id == ws.id, AgentDefinition.key == key).first())
+    if row is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    db.delete(row); db.commit()
+    return
+
+
+# ── repo-scoped effective config (what the runtime consumes / the UI previews) ──
+
+@agents_repo_router.get("/{key}/effective", response_model=EffectiveConfigResponse)
+async def get_effective(owner: str, repo: str, key: str, db: Session = Depends(get_db),
+                        current_user: User = Depends(get_current_user_or_api_key)):
+    """The resolved effective config for this agent at a repo scope: prompt (repo → workspace →
+    platform → code override chain), materialized skills, resolved model, and tool policy."""
+    repository = _repo_or_404(owner, repo, db, current_user)
+    ws = None
+    if repository.workspace_id:
+        ws = db.query(Workspace).filter(Workspace.id == repository.workspace_id).first()
+    eff = agent_registry.get_effective_config(db, ws, repository, key)
+    if eff is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    return EffectiveConfigResponse.model_validate(eff)

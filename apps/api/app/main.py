@@ -128,6 +128,7 @@ from .api.members import router as members_router
 from .api.prompts import prompts_repo_router, prompts_ws_router
 from .api.document_categories import categories_repo_router, categories_ws_router
 from .api.skills import skills_repo_router, skills_ws_router
+from .api.agents import agents_ws_router, agents_repo_router
 from .api.workspace_llm import router as workspace_llm_router
 from .api.tech_stack import workspace_router as tech_stack_ws_router, repo_router as tech_stack_repo_router
 from .api.code_index import router as code_index_router
@@ -182,6 +183,8 @@ app.include_router(categories_repo_router, prefix=f"{settings.API_V1_STR}/repos/
 app.include_router(categories_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/document-categories", tags=["document-categories"])
 app.include_router(skills_repo_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/skills", tags=["skills"])
 app.include_router(skills_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/skills", tags=["skills"])
+app.include_router(agents_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/agents", tags=["agents"])
+app.include_router(agents_repo_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/agents", tags=["agents"])
 app.include_router(workspace_llm_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/llm", tags=["workspace-llm"])
 app.include_router(tech_stack_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/tech-stack", tags=["tech-stack"])
 app.include_router(tech_stack_repo_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/tech-stack", tags=["tech-stack"])
