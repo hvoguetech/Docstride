@@ -21,6 +21,43 @@ The **Docs** service is a standalone Fumadocs/Next app. Users reach it at
 `<web-domain>/docs` — the Web service proxies `/docs/*` to it (set via `DOCS_URL`),
 so it shares the main domain and is never exposed on a separate port to users.
 
+## Deploying changes (routine) & environments
+
+> Steps 1–6 below are **one-time project setup**. For day-to-day deploys use the
+> script — it encodes hard-won rules you must not bypass.
+
+**Railway here is NOT git-connected.** Pushing a branch does **not** deploy anything.
+Deploys are manual, via `scripts/deploy.sh`, which always ships a **committed ref from a
+clean detached worktree** (never the dirty working tree — so concurrent-session changes
+never leak). Commit first if you want new code shipped. Each build is verified via
+`railway deployment list` because failed Railway builds are otherwise silent.
+
+```bash
+scripts/deploy.sh all                 # api mcp worker web → production (default)
+scripts/deploy.sh api web             # specific services
+REF=<git-ref> scripts/deploy.sh api   # deploy a specific commit/branch (default: HEAD)
+```
+
+### Environments ↔ branches (convention, not auto-deploy)
+
+The Railway project (`delightful-flow`) has two full parallel stacks. Which one a deploy
+targets is chosen by `ENVIRONMENT`, and which code ships is chosen by `REF` — the
+branch↔environment pairing is a **convention we follow**, not Railway git auto-deploy:
+
+| Environment | `ENVIRONMENT` | Branch (`REF`) | Deploy command |
+|-------------|---------------|----------------|----------------|
+| Production  | `production` (default) | `context-supply-chain-and-ui-fixes` (active mainline) | `scripts/deploy.sh all` |
+| QA          | `qa` | `qa` | `ENVIRONMENT=qa REF=qa scripts/deploy.sh all` |
+
+QA loop: land changes on `qa` (merge/cherry-pick a feature branch) → run the QA command
+above → verify. `qa` and production diverge as you stage things in QA first. A push to
+`origin/qa` alone will **not** deploy — you must run the command.
+
+> Why convention over Railway's GitHub auto-deploy: connecting a repo can strip a service's
+> `rootDirectory` and poison it to the Railpack builder ("No start command detected"). The
+> script's `--path-as-root` / per-service Dockerfile handling avoids that — see the rules and
+> recovery notes at the top/bottom of `scripts/deploy.sh`.
+
 ## Step 1: Create Railway Project
 
 ```bash
