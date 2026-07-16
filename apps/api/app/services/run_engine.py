@@ -10,6 +10,10 @@ Adapters:
   the one real long-lived background run); behaviour-identical to the pre-port call.
 - ``SpecAgentEngine`` (``spec_agent``) — wraps today's in-process spec assistant
   (``services.spec_agent``); behaviour-identical to calling ``spec_agent.chat`` directly.
+- ``SpecPlannerEngine`` (``spec_planner``) — wraps ``services.spec_planner`` (spec → epic +
+  INVEST stories). Unlike the sync ``/plan`` endpoint, it streams the model's reasoning + the
+  proposed plan into the run timeline (live SSE + a persisted thinking row and plan row), so a
+  caller can watch the planner think. Propose-only — creates no issues.
 - ``LangGraphEngine`` (``langgraph``) — lands later (design 31888b75); until then
   ``resolve_engine('langgraph')`` raises a clear "not available yet".
 
@@ -154,8 +158,91 @@ class SpecAgentEngine(RunEngine):
         )
 
 
+# ── spec_planner — spec → epic + INVEST stories, streamed into the run timeline ──
+
+# Inline preview cap for the persisted thinking / plan-summary rows (mirrors coding_agent_runner).
+_PLAN_PREVIEW_MAX = 2000
+
+
+def _plan_summary(plan: dict) -> str:
+    """A one-line human summary of a plan proposal, for the run outcome + the plan trace row."""
+    if not plan.get("enabled", False):
+        return plan.get("reason") or "The spec planner is not enabled for this workspace."
+    epic = ((plan.get("epic") or {}).get("title") or "").strip() or "(untitled epic)"
+    n = len(plan.get("stories") or [])
+    q = len(plan.get("clarifying_questions") or [])
+    return (f"Proposed epic “{epic}” with {n} user "
+            f"stor{'y' if n == 1 else 'ies'} and {q} clarifying "
+            f"question{'' if q == 1 else 's'}.")
+
+
+class SpecPlannerEngine(RunEngine):
+    runtime = "spec_planner"
+
+    def execute(self, db: Session, run: AgentRun) -> RunOutcome:
+        from ..models.document import Document
+        from . import run_lifecycle, run_stream, spec_planner
+        from .coding_agent_runner import RunEventWriter
+
+        params = run.engine_input or {}
+        doc_id = params.get("document_id")
+        document = db.query(Document).filter(Document.id == doc_id).first() if doc_id else None
+        if document is None:
+            return RunOutcome(status="failed",
+                              outcome="spec_planner run has no resolvable document_id")
+
+        # Prefer the run's own denormalized repo (a planner run is stamped with it at launch and
+        # is not bound to an issue, so repo_id_for_run — which resolves via a bound bead — would
+        # return None and the fleet stream would drop its frames fail-closed).
+        repo_id = run.repository_id
+        if repo_id is None:
+            try:
+                repo_id = run_lifecycle.repo_id_for_run(db, run)
+            except Exception:
+                repo_id = None
+
+        writer = RunEventWriter(db, run, repo_id=repo_id)
+        writer.record_kickoff(f"Plan spec: {document.title}")
+
+        # Live token stream: thinking + JSON deltas as ephemeral frames the run inspector can
+        # render as the planner works. They are NOT persisted per-token — the durable timeline
+        # gets one thinking row + the final structured plan row below (which survive the
+        # /events refetch on run_completed). We accumulate the thinking summary for that row.
+        thinking_buf: list[str] = []
+
+        def on_delta(kind: str, text: str) -> None:
+            if kind == "thinking":
+                thinking_buf.append(text)
+            try:
+                run_stream.publish(
+                    str(run.id),
+                    {"type": f"{kind}_delta", "run_id": str(run.id), "text": text},
+                    repo_id=repo_id,
+                )
+            except Exception:  # streaming is best-effort; the persisted rows are the record
+                pass
+
+        plan = spec_planner.propose_plan(
+            db, document,
+            answers=params.get("answers"),
+            model=params.get("model") or run.model,
+            on_delta=on_delta,
+        )
+
+        thinking = "".join(thinking_buf).strip()
+        if thinking:
+            writer.write(type="thinking", role="assistant", preview=thinking[:_PLAN_PREVIEW_MAX])
+        summary = _plan_summary(plan)
+        # The structured plan rides in payload so the UI can render it; preview is the summary.
+        writer.write(type="message", role="assistant", preview=summary[:_PLAN_PREVIEW_MAX],
+                     payload=plan)
+
+        return RunOutcome(status="completed", outcome=summary[:2000], detail={"plan": plan})
+
+
 register(CodingAgentEngine())
 register(SpecAgentEngine())
+register(SpecPlannerEngine())
 
 # ``langgraph`` intentionally NOT registered yet (design 31888b75). resolve_engine('langgraph')
 # raises a clear ValueError until the LangGraphEngine adapter lands — a per-runtime driver swap,

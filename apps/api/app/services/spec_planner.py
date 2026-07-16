@@ -17,14 +17,14 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Optional
+from typing import Callable, Optional
 
 from sqlalchemy.orm import Session
 
 from ..models.document import Document, DocumentRevision
 from ..models.repository import Repository
 from . import workspace_llm
-from .llm import call_llm
+from .llm import call_llm, stream_llm
 
 logger = logging.getLogger(__name__)
 
@@ -101,28 +101,14 @@ def _spec_text(db: Session, document: Document) -> str:
     return (rev.content_text if rev else "") or ""
 
 
-def propose_plan(db: Session, document: Document, answers: Optional[list[dict]] = None,
-                 model: Optional[str] = None) -> dict:
-    """Propose an epic + INVEST user stories for ``document``. ``answers`` = prior
-    [{question, answer}] from the clarifying loop (empty on the first pass). Returns
-    {enabled, epic, stories, clarifying_questions} — PROPOSE-ONLY, creates nothing."""
-    content = _spec_text(db, document)
-    repository = db.query(Repository).filter(Repository.id == document.repository_id).first()
-
-    creds = workspace_llm.resolve_for_repository(db, repository)
-    if not creds.api_key:
-        return {"enabled": False, "epic": {"title": "", "summary": ""}, "stories": [],
-                "clarifying_questions": [],
-                "reason": "The planner isn't configured for this workspace yet — set an "
-                          "Anthropic API key in workspace settings to enable it."}
-
+def _build_user(title: str, content: str, answers: Optional[list[dict]]) -> str:
+    """The user prompt: the spec, any prior clarifying Q&A, and the strict-JSON contract."""
     prior = ""
     if answers:
         qa = "\n".join(f"Q: {a.get('question','')}\nA: {a.get('answer','')}" for a in answers)
         prior = f"\nClarifications already provided by the human (honor these):\n{qa}\n"
-
-    user = (
-        f"Spec titled \"{document.title}\":\n\"\"\"\n{content}\n\"\"\"\n{prior}\n"
+    return (
+        f"Spec titled \"{title}\":\n\"\"\"\n{content}\n\"\"\"\n{prior}\n"
         "Decompose it into ONE epic and its INVEST user stories. Return JSON exactly of shape:\n"
         "{\n"
         '  "epic": {"title": str, "summary": str},\n'
@@ -135,7 +121,35 @@ def propose_plan(db: Session, document: Document, answers: Optional[list[dict]] 
         "Put genuine gaps (persona/goal/value/edge cases the spec leaves open) in "
         "clarifying_questions rather than inventing answers. JSON only."
     )
-    raw = call_llm(SYSTEM, user, model=model or creds.model, api_key=creds.api_key)
+
+
+def propose_plan(db: Session, document: Document, answers: Optional[list[dict]] = None,
+                 model: Optional[str] = None,
+                 on_delta: Optional[Callable[[str, str], None]] = None) -> dict:
+    """Propose an epic + INVEST user stories for ``document``. ``answers`` = prior
+    [{question, answer}] from the clarifying loop (empty on the first pass). Returns
+    {enabled, epic, stories, clarifying_questions} — PROPOSE-ONLY, creates nothing.
+
+    Pass ``on_delta(kind, text)`` to stream the model's reasoning ("thinking") and JSON
+    ("text") as it is produced (used by ``SpecPlannerEngine`` for live run streaming); the
+    parsed plan is unchanged. With no callback this is the single-shot path the sync
+    ``/plan`` endpoint uses."""
+    content = _spec_text(db, document)
+    repository = db.query(Repository).filter(Repository.id == document.repository_id).first()
+
+    creds = workspace_llm.resolve_for_repository(db, repository)
+    if not creds.api_key:
+        return {"enabled": False, "epic": {"title": "", "summary": ""}, "stories": [],
+                "clarifying_questions": [],
+                "reason": "The planner isn't configured for this workspace yet — set an "
+                          "Anthropic API key in workspace settings to enable it."}
+
+    user = _build_user(document.title, content, answers)
+    if on_delta is not None:
+        raw = stream_llm(SYSTEM, user, model=model or creds.model, api_key=creds.api_key,
+                         on_delta=on_delta)
+    else:
+        raw = call_llm(SYSTEM, user, model=model or creds.model, api_key=creds.api_key)
     plan = _extract_json(raw or "")
     if plan is None:
         return {"enabled": True, "epic": {"title": "", "summary": ""}, "stories": [],

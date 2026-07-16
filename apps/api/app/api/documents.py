@@ -3164,6 +3164,50 @@ async def propose_spec_plan(
     return spec_planner.propose_plan(db, document, answers=answers)
 
 
+@router.post("/{doc_id}/plan/stream")
+async def stream_spec_plan(
+    owner: str, repo: str, doc_id: str,
+    body: PlanRequest | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Streaming twin of POST /plan: open a background ``spec_planner`` run and hand it to the
+    RunEngine port (dispatch payload = run_id only), returning the run id + ``stream_url`` so the
+    caller can watch the planner *think* live at GET /api/v1/runs/{run_id}/stream. Same
+    PROPOSE-ONLY semantics — the run streams reasoning + the plan proposal and creates nothing;
+    a human still confirms via /plan/create."""
+    from ..models.agent_trace import AgentRun
+    from ..services import agent_dispatcher
+
+    repository, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
+    answers = [a.model_dump() for a in body.answers] if (body and body.answers) else None
+
+    # Build the run directly (not run_lifecycle.open_run, whose session-adoption path could
+    # attach to an unrelated running run). Self-describing: the whole kickoff lives in
+    # engine_input so dispatch carries run_id only; the workspace key resolves at run time.
+    run = AgentRun(
+        agent_user_id=current_user.id,
+        agent_name="spec-planner",
+        model=settings.SPEC_EXTRACTION_MODEL,
+        repository_id=repository.id,
+        workspace_id=repository.workspace_id,
+        runtime="spec_planner",
+        engine_input={
+            "document_id": str(document.id),
+            "answers": answers,
+            "model": settings.SPEC_EXTRACTION_MODEL,
+        },
+        status="running",
+    )
+    db.add(run)
+    db.commit()
+    db.refresh(run)
+
+    agent_dispatcher.get_dispatcher().dispatch(str(run.id))
+    return {"run_id": str(run.id), "status": run.status,
+            "stream_url": f"/api/v1/runs/{run.id}/stream"}
+
+
 # ── Spec Planner: confirm a reviewed plan -> create the epic + user-story issues ──
 
 _PLAN_PRIORITY = {"urgent": "critical", "critical": "critical", "high": "high",

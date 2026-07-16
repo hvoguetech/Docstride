@@ -121,3 +121,54 @@ def test_create_requires_something(client, owner, repo, make_spec_doc):
     r = client.post(f"/api/v1/repos/{owner.username}/{repo.name}/documents/{doc.id}/plan/create",
                     json={"stories": [], "create_epic": False})
     assert r.status_code == 422
+
+
+def test_plan_stream_endpoint_opens_run_and_dispatches(client, db, owner, repo, make_spec_doc, monkeypatch):
+    """POST /plan/stream opens a self-describing spec_planner run (kickoff in engine_input,
+    attributed to the repo) and hands run_id only to the dispatcher."""
+    from app.models.agent_trace import AgentRun
+    from app.tasks import agent_tasks
+
+    calls = []
+    monkeypatch.setattr(agent_tasks.execute_agent_run, "delay",
+                        lambda *a, **k: calls.append((a, k)))
+
+    doc = make_spec_doc()
+    r = client.post(
+        f"/api/v1/repos/{owner.username}/{repo.name}/documents/{doc.id}/plan/stream",
+        json={"answers": [{"question": "Which channels?", "answer": "#ops"}]},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["status"] == "running"
+    assert body["stream_url"] == f"/api/v1/runs/{body['run_id']}/stream"
+
+    run = db.query(AgentRun).filter(AgentRun.id == body["run_id"]).first()
+    assert run is not None and run.agent_name == "spec-planner"
+    assert run.runtime == "spec_planner" and run.repository_id == repo.id
+    assert run.engine_input["document_id"] == str(doc.id)
+    assert run.engine_input["answers"] == [{"question": "Which channels?", "answer": "#ops"}]
+
+    assert len(calls) == 1
+    (args, kwargs) = calls[0]
+    assert args == (body["run_id"],) and not kwargs   # thin payload = run_id only
+
+
+def test_streaming_path_uses_stream_llm_and_forwards_deltas(db, repo, owner, make_spec_doc, monkeypatch):
+    """With on_delta set, propose_plan drives stream_llm (not call_llm) and forwards every
+    thinking/text fragment to the caller's callback; the parsed plan is unchanged."""
+    _force_key(monkeypatch)
+    # call_llm must not be touched on the streaming path.
+    monkeypatch.setattr(sp, "call_llm", lambda *a, **k: (_ for _ in ()).throw(AssertionError("call_llm used")))
+
+    def fake_stream(system, user, *, model=None, api_key=None, on_delta=None, **kw):
+        on_delta("thinking", "weigh personas")
+        on_delta("text", json.dumps(_PLAN))
+        return json.dumps(_PLAN)
+    monkeypatch.setattr(sp, "stream_llm", fake_stream)
+
+    captured = []
+    out = spec_planner.propose_plan(db, make_spec_doc(), on_delta=lambda k, t: captured.append((k, t)))
+    assert out["enabled"] is True and out["epic"]["title"] == "Slack alerting"
+    assert ("thinking", "weigh personas") in captured
+    assert captured[-1][0] == "text"

@@ -14,7 +14,9 @@ import pytest
 
 from app.models.agent_trace import AgentRun
 from app.services import run_engine
-from app.services.run_engine import CodingAgentEngine, SpecAgentEngine, RunOutcome
+from app.services.run_engine import (
+    CodingAgentEngine, SpecAgentEngine, SpecPlannerEngine, RunOutcome,
+)
 
 
 # ── registry / resolution ────────────────────────────────────────────────────────
@@ -22,6 +24,7 @@ from app.services.run_engine import CodingAgentEngine, SpecAgentEngine, RunOutco
 def test_resolve_known_runtimes():
     assert isinstance(run_engine.resolve_engine("coding_agent"), CodingAgentEngine)
     assert isinstance(run_engine.resolve_engine("spec_agent"), SpecAgentEngine)
+    assert isinstance(run_engine.resolve_engine("spec_planner"), SpecPlannerEngine)
 
 
 def test_resolve_none_falls_back_to_default():
@@ -84,6 +87,55 @@ def test_spec_engine_without_document_fails_soft(db):
     run = AgentRun(status="running", runtime="spec_agent", engine_input={})
     db.add(run); db.flush()
     outcome = SpecAgentEngine().execute(db, run)
+    assert outcome.status == "failed" and "document_id" in outcome.outcome
+
+
+# ── SpecPlannerEngine — streams the planner, persists thinking + the plan ──────────
+
+def test_spec_planner_engine_streams_and_persists(db, make_spec_doc, monkeypatch):
+    from app.models.agent_trace import AgentTraceEvent
+    from app.services import run_stream, spec_planner
+
+    doc = make_spec_doc()
+    plan = {"enabled": True, "epic": {"title": "Slack alerting", "summary": "s"},
+            "stories": [{"title": "a"}], "clarifying_questions": ["q1"]}
+
+    def fake_propose(_db, document, *, answers=None, model=None, on_delta=None):
+        assert document.id == doc.id            # rehydrated from engine_input.document_id
+        on_delta("thinking", "weighing personas ")
+        on_delta("thinking", "and edge cases")
+        on_delta("text", '{"epic":')            # a partial-JSON answer fragment
+        return plan
+    monkeypatch.setattr(spec_planner, "propose_plan", fake_propose)
+
+    frames = []
+    monkeypatch.setattr(run_stream, "publish", lambda run_id, payload, **kw: frames.append(payload))
+
+    run = AgentRun(status="running", runtime="spec_planner",
+                   engine_input={"document_id": str(doc.id)})
+    db.add(run); db.flush()
+
+    outcome = SpecPlannerEngine().execute(db, run)
+    assert outcome.status == "completed"
+    assert outcome.detail["plan"] == plan and "Slack alerting" in outcome.outcome
+
+    # Live (ephemeral) reasoning + answer deltas were published.
+    kinds = [f.get("type") for f in frames]
+    assert "thinking_delta" in kinds and "text_delta" in kinds
+
+    # Durable timeline: a kickoff, one accumulated thinking row, and the plan row (payload=plan).
+    rows = (db.query(AgentTraceEvent).filter(AgentTraceEvent.run_id == run.id)
+            .order_by(AgentTraceEvent.seq).all())
+    thinking_rows = [r for r in rows if r.type == "thinking"]
+    assert thinking_rows and thinking_rows[0].preview == "weighing personas and edge cases"
+    plan_rows = [r for r in rows if r.type == "message" and r.role == "assistant"]
+    assert plan_rows and plan_rows[-1].payload == plan
+
+
+def test_spec_planner_engine_without_document_fails_soft(db):
+    run = AgentRun(status="running", runtime="spec_planner", engine_input={})
+    db.add(run); db.flush()
+    outcome = SpecPlannerEngine().execute(db, run)
     assert outcome.status == "failed" and "document_id" in outcome.outcome
 
 
