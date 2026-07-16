@@ -125,6 +125,7 @@ from .api.notes import router as notes_router
 from .api.gates import router as gates_router
 from .api.agent import router as agent_router
 from .api.members import router as members_router
+from .api.invitations import router as invitations_router
 from .api.prompts import prompts_repo_router, prompts_ws_router
 from .api.document_categories import categories_repo_router, categories_ws_router
 from .api.skills import skills_repo_router, skills_ws_router
@@ -160,6 +161,7 @@ app.include_router(inbox_router, prefix=f"{settings.API_V1_STR}/me/mentions", ta
 app.include_router(attachments_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}", tags=["attachments"])
 app.include_router(reviews_router, prefix=f"{settings.API_V1_STR}/reviews", tags=["reviews"])
 app.include_router(members_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/members", tags=["members"])
+app.include_router(invitations_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/invitations", tags=["invitations"])
 app.include_router(workspace_scoped_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}", tags=["workspace"])
 
 # Repository-scoped routes
