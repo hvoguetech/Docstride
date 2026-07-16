@@ -13,6 +13,7 @@ import { DocumentEditor } from './document-editor';
 import { DocsSidebar } from '../docs-sidebar';
 import { TransferOwnerDialog } from './transfer-owner-dialog';
 import { ShareDialog } from './share-dialog';
+import { PlanDialog } from './plan-dialog';
 import { SpecAgentPane } from './spec-agent-pane';
 import { SpecReferences } from './spec-references';
 import { Loader2, FileText, PanelLeftClose, PanelLeftOpen, Sparkles, Rocket, Target, MoreHorizontal, UserCog } from 'lucide-react';
@@ -109,6 +110,7 @@ export default function DocumentPage() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [agentOpen, setAgentOpen] = useState(true);
   const [transferOpen, setTransferOpen] = useState(false);  // Transfer owner, opened from the More menu
+  const [planOpen, setPlanOpen] = useState(false);          // Spec Planner dialog, opened from the More menu
   const [creatingRelease, setCreatingRelease] = useState(false);
   const [releaseError, setReleaseError] = useState<string | null>(null);
   const queryClient = useQueryClient();
@@ -212,6 +214,9 @@ export default function DocumentPage() {
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start">
+                  <DropdownMenuItem onClick={() => setPlanOpen(true)}>
+                    <Sparkles className="h-4 w-4 mr-2" /> Plan issues…
+                  </DropdownMenuItem>
                   <DropdownMenuItem asChild>
                     <Link href={`/${owner}/${repo}/docs/${docId}/requirements-coverage`}>
                       <Target className="h-4 w-4 mr-2" /> Coverage
@@ -226,6 +231,7 @@ export default function DocumentPage() {
                 </DropdownMenuContent>
               </DropdownMenu>
               <TransferOwnerDialog owner={owner} repo={repo} docId={docId} open={transferOpen} onOpenChange={setTransferOpen} showTrigger={false} />
+              <PlanDialog owner={owner} repo={repo} docId={docId} open={planOpen} onOpenChange={setPlanOpen} />
               <div className="flex-1" />
               <Button
                 variant={agentOpen ? 'secondary' : 'ghost'} size="sm" className="h-8 shrink-0"
