@@ -3134,3 +3134,31 @@ async def remove_document_share(
         actor=current_user.username, actor_id=current_user.id,
         new_value=str(user_id), comment=document.title,
     )
+
+
+# ── Spec Planner (SDLC refiner) — propose an epic + INVEST user stories (atlas #planner) ──
+
+class PlanAnswer(BaseModel):
+    question: str
+    answer: str = ""
+
+
+class PlanRequest(BaseModel):
+    answers: list[PlanAnswer] = []
+
+
+@router.post("/{doc_id}/plan")
+async def propose_spec_plan(
+    owner: str, repo: str, doc_id: str,
+    body: PlanRequest | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Propose an epic + INVEST user stories (BDD acceptance criteria) for this spec, plus the
+    clarifying questions a human should answer. PROPOSE-ONLY — creates nothing; a human confirms,
+    then the existing create path runs (decision 01461875: planner questions gate creation).
+    ``answers`` feeds prior clarifying Q&A back in for the multi-turn refinement loop."""
+    from ..services import spec_planner
+    _, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
+    answers = [a.model_dump() for a in body.answers] if (body and body.answers) else None
+    return spec_planner.propose_plan(db, document, answers=answers)

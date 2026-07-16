@@ -1,0 +1,145 @@
+"""Spec Planner — decompose a spec into an epic + INVEST user stories (atlas: SDLC refiner).
+
+Adapts Google's ADK `sdlc-user-story-refiner` workflow onto our stack: instead of an ADK
+LlmAgent + Spanner, this uses Claude (per-workspace key, via call_llm) grounded in the spec
+content, and produces a *validated JSON* plan proposal — an epic plus user stories, each with
+As-a/I-want/So-that, a BDD (Given/When/Then) acceptance-criteria set, priority, and INVEST
+notes — plus the clarifying questions a human should answer to close gaps (persona / goal /
+value / edge cases). PROPOSE-ONLY: this never creates issues; a human confirms, then the
+create path runs (matches decision doc 01461875 — "planner questions gate issue creation").
+
+v1 is single-pass (read the spec -> propose). The multi-turn clarifying loop layers on top by
+feeding prior Q&A back into `answers`.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from typing import Optional
+
+from sqlalchemy.orm import Session
+
+from ..models.document import Document, DocumentRevision
+from ..models.repository import Repository
+from . import workspace_llm
+from .llm import call_llm
+
+logger = logging.getLogger(__name__)
+
+_FENCE_RE = re.compile(r"```(?:json)?\s*\n(.*?)\n```", re.DOTALL)
+
+SYSTEM = (
+    "You are an expert Agile Product Owner and technical planner. You decompose a product spec "
+    "into a small epic and a set of INVEST user stories (Independent, Negotiable, Valuable, "
+    "Estimable, Small, Testable). Acceptance criteria are written in BDD Given/When/Then form. "
+    "You never invent scope the spec doesn't support; where the spec is ambiguous you record a "
+    "clarifying question instead of guessing. Output STRICT JSON only — no prose, no code fence."
+)
+
+
+def _extract_json(raw: str) -> Optional[dict]:
+    """Pull a JSON object out of the model's reply (handles an optional ```json fence)."""
+    if not raw:
+        return None
+    m = _FENCE_RE.search(raw)
+    candidate = m.group(1) if m else raw
+    candidate = candidate.strip()
+    # If there's leading/trailing prose, grab the outermost {...}.
+    if not candidate.startswith("{"):
+        s, e = candidate.find("{"), candidate.rfind("}")
+        if s == -1 or e == -1 or e <= s:
+            return None
+        candidate = candidate[s : e + 1]
+    try:
+        return json.loads(candidate)
+    except json.JSONDecodeError:
+        return None
+
+
+def _normalize(plan: dict) -> dict:
+    """Coerce the model's JSON into our stable shape (defensive — bad/missing fields dropped)."""
+    epic = plan.get("epic") or {}
+    stories_in = plan.get("stories") or plan.get("issues") or []
+    stories = []
+    for s in stories_in:
+        if not isinstance(s, dict):
+            continue
+        acs = []
+        for ac in (s.get("acceptance_criteria") or []):
+            if isinstance(ac, dict):
+                acs.append({
+                    "given": (ac.get("given") or "").strip(),
+                    "when": (ac.get("when") or "").strip(),
+                    "then": (ac.get("then") or "").strip(),
+                })
+            elif isinstance(ac, str) and ac.strip():
+                acs.append({"text": ac.strip()})
+        stories.append({
+            "title": (s.get("title") or "").strip(),
+            "as_a": (s.get("as_a") or "").strip(),
+            "i_want": (s.get("i_want") or "").strip(),
+            "so_that": (s.get("so_that") or "").strip(),
+            "priority": (s.get("priority") or "normal").strip(),
+            "type": (s.get("type") or "user_story").strip(),
+            "invest_notes": (s.get("invest_notes") or "").strip(),
+            "acceptance_criteria": acs,
+        })
+    return {
+        "epic": {"title": (epic.get("title") or "").strip(),
+                 "summary": (epic.get("summary") or "").strip()},
+        "stories": [s for s in stories if s["title"]],
+        "clarifying_questions": [q.strip() for q in (plan.get("clarifying_questions") or [])
+                                 if isinstance(q, str) and q.strip()],
+    }
+
+
+def _spec_text(db: Session, document: Document) -> str:
+    rev = (db.query(DocumentRevision)
+           .filter(DocumentRevision.id == document.current_revision_id).first())
+    return (rev.content_text if rev else "") or ""
+
+
+def propose_plan(db: Session, document: Document, answers: Optional[list[dict]] = None,
+                 model: Optional[str] = None) -> dict:
+    """Propose an epic + INVEST user stories for ``document``. ``answers`` = prior
+    [{question, answer}] from the clarifying loop (empty on the first pass). Returns
+    {enabled, epic, stories, clarifying_questions} — PROPOSE-ONLY, creates nothing."""
+    content = _spec_text(db, document)
+    repository = db.query(Repository).filter(Repository.id == document.repository_id).first()
+
+    creds = workspace_llm.resolve_for_repository(db, repository)
+    if not creds.api_key:
+        return {"enabled": False, "epic": {"title": "", "summary": ""}, "stories": [],
+                "clarifying_questions": [],
+                "reason": "The planner isn't configured for this workspace yet — set an "
+                          "Anthropic API key in workspace settings to enable it."}
+
+    prior = ""
+    if answers:
+        qa = "\n".join(f"Q: {a.get('question','')}\nA: {a.get('answer','')}" for a in answers)
+        prior = f"\nClarifications already provided by the human (honor these):\n{qa}\n"
+
+    user = (
+        f"Spec titled \"{document.title}\":\n\"\"\"\n{content}\n\"\"\"\n{prior}\n"
+        "Decompose it into ONE epic and its INVEST user stories. Return JSON exactly of shape:\n"
+        "{\n"
+        '  "epic": {"title": str, "summary": str},\n'
+        '  "stories": [{"title": str, "as_a": str, "i_want": str, "so_that": str,\n'
+        '     "priority": "urgent|high|normal|low", "type": "user_story",\n'
+        '     "invest_notes": str,\n'
+        '     "acceptance_criteria": [{"given": str, "when": str, "then": str}]}],\n'
+        '  "clarifying_questions": [str]\n'
+        "}\n"
+        "Put genuine gaps (persona/goal/value/edge cases the spec leaves open) in "
+        "clarifying_questions rather than inventing answers. JSON only."
+    )
+    raw = call_llm(SYSTEM, user, model=model or creds.model, api_key=creds.api_key)
+    plan = _extract_json(raw or "")
+    if plan is None:
+        return {"enabled": True, "epic": {"title": "", "summary": ""}, "stories": [],
+                "clarifying_questions": [], "reason": "The planner returned no usable plan."}
+    out = _normalize(plan)
+    out["enabled"] = True
+    return out
