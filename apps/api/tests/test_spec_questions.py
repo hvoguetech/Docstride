@@ -66,6 +66,28 @@ def test_refine_requires_an_answered_question(client, owner, repo, make_spec_doc
     assert r.status_code == 400
 
 
+def test_context_surfaces_answered_clarifications(client, db, repo, make_issue, make_spec_doc, link_issue_doc):
+    """get_issue_context surfaces ANSWERED clarifications (authoritative facts) for the linked
+    spec — and excludes still-open ones — so a fresh agent run consumes the decisions."""
+    from app.models.document import SpecQuestion
+    issue = make_issue()
+    doc = make_spec_doc()
+    link_issue_doc(issue, doc)
+    sq.capture(db, doc, ["Which auth provider?", "What SLA?"], "spec_writer")
+    q = db.query(SpecQuestion).filter(SpecQuestion.question == "Which auth provider?").first()
+    q.answer = "Auth0"; q.status = "answered"
+    db.flush()
+
+    body = client.get(
+        f"/api/v1/repos/{repo.owner.username}/{repo.name}/agent/context?issue_number={issue.number}"
+    ).json()
+    rc = body.get("resolved_clarifications")
+    assert isinstance(rc, list) and len(rc) == 1                 # only the answered one
+    assert rc[0]["question"] == "Which auth provider?" and rc[0]["answer"] == "Auth0"
+    assert all(x["question"] != "What SLA?" for x in rc)          # open questions are NOT surfaced
+    assert "resolved_clarifications" in body["agent_instructions"]  # framed as authoritative facts
+
+
 def test_refine_launches_spec_writer_run(client, db, owner, repo, make_spec_doc, monkeypatch):
     from app.models.document import SpecQuestion
     from app.models.agent_trace import AgentRun
