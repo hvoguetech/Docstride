@@ -1,17 +1,21 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { apiFetch } from '@/lib/use-api';
+import { subscribeRunStream } from '@/lib/run-stream';
+import { Reasoning } from '@/components/ai/reasoning';
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Loader2, Sparkles, HelpCircle } from 'lucide-react';
 
-// Spec Planner v1 (SDLC refiner) — decompose a spec into an epic + INVEST user stories with
-// BDD acceptance criteria. Single-pass propose→review→create: POST /plan proposes (creates
-// nothing), the human reviews/toggles, then POST /plan/create makes the epic + issues.
+// Spec Planner (SDLC refiner) — decompose a spec into an epic + INVEST user stories with BDD
+// acceptance criteria. propose→review→create, human-gated. The proposal is now produced by a
+// STREAMED run (POST /plan/stream → SpecPlannerEngine via the RunEngine port): we watch the
+// planner think live, capture its normalized plan off the run's timeline, the human reviews/
+// toggles, then POST /plan/create makes the epic + issues. Nothing is created until Create.
 
 type AC = { given?: string; when?: string; then?: string; text?: string };
 type Story = {
@@ -34,24 +38,90 @@ export function PlanDialog({
   const router = useRouter();
   const base = `/repos/${owner}/${repo}/documents/${docId}`;
   const [plan, setPlan] = useState<Plan | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [thinking, setThinking] = useState('');
+  const [streaming, setStreaming] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [include, setInclude] = useState<Record<number, boolean>>({});
   const [makeEpic, setMakeEpic] = useState(true);
 
-  const generate = async () => {
-    setLoading(true); setError(null); setPlan(null);
-    try {
-      const p = await apiFetch<Plan>(`${base}/plan`, { method: 'POST', body: JSON.stringify({ answers: [] }) });
-      setPlan(p);
-      setInclude(Object.fromEntries((p.stories || []).map((_, i) => [i, true])));
-      setMakeEpic(!!p.epic?.title);
-    } catch (e: any) { setError(e?.message || 'Failed to generate a plan'); }
-    finally { setLoading(false); }
+  const abortRef = useRef<AbortController | null>(null);
+  const thinkRef = useRef('');
+  const rafRef = useRef<number | null>(null);
+  const gotPlanRef = useRef(false);
+
+  const flushThinking = () => {
+    if (rafRef.current != null) return;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
+      setThinking(thinkRef.current);
+    });
   };
-  // Generate a fresh proposal each time the dialog opens.
-  useEffect(() => { if (open) generate(); else { setPlan(null); setError(null); } /* eslint-disable-next-line */ }, [open]);
+
+  const applyPlan = (p: Plan) => {
+    gotPlanRef.current = true;
+    setPlan(p);
+    setInclude(Object.fromEntries((p.stories || []).map((_, i) => [i, true])));
+    setMakeEpic(!!p.epic?.title);
+  };
+
+  const generate = async () => {
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+    setError(null); setPlan(null); setThinking(''); thinkRef.current = '';
+    gotPlanRef.current = false; setInclude({}); setMakeEpic(true); setStreaming(true);
+    let runId = '';
+    let streamError: string | null = null;
+    try {
+      const launch = await apiFetch<{ run_id: string }>(
+        `${base}/plan/stream`, { method: 'POST', body: JSON.stringify({ answers: [] }) },
+      );
+      runId = launch.run_id;
+      await subscribeRunStream(runId, {
+        signal: ac.signal,
+        onFrame: (f) => {
+          if (f.type === 'thinking_delta') { thinkRef.current += f.text ?? ''; flushThinking(); return; }
+          // The planner's NORMALIZED proposal streams as the persisted assistant message row
+          // (payload=plan), just before run_completed.
+          if (f.type === 'message' && f.role === 'assistant' && f.payload) { applyPlan(f.payload as Plan); return; }
+          if (f.type === 'run_completed' || f.type === 'reconciled') { ac.abort(); return; }
+        },
+      });
+    } catch (e: any) {
+      if (e?.name !== 'AbortError') streamError = e?.message || 'Failed to generate a plan';
+    } finally {
+      if (rafRef.current != null) { cancelAnimationFrame(rafRef.current); rafRef.current = null; }
+      setThinking(thinkRef.current);
+      // Durable fallback for the SSE race (worker finished before our stream connected) or a
+      // dropped plan frame: pull the normalized plan off the persisted run timeline.
+      if (!gotPlanRef.current && runId) {
+        try {
+          const res = await apiFetch<{ events: Array<{ type: string; role?: string | null; payload?: unknown }> }>(
+            `/runs/${runId}/events`,
+          );
+          const row = [...(res.events || [])].reverse().find(
+            (e) => e.type === 'message' && e.role === 'assistant' && !!e.payload,
+          );
+          if (row?.payload) applyPlan(row.payload as Plan);
+        } catch { /* fall through to the generic error below */ }
+      }
+      if (!gotPlanRef.current && !streamError) streamError = 'The planner did not return a usable plan.';
+      if (streamError) setError(streamError);
+      setStreaming(false);
+    }
+  };
+
+  // Generate a fresh proposal each time the dialog opens; tear the stream down on close/unmount.
+  useEffect(() => {
+    if (open) generate();
+    else { abortRef.current?.abort(); setPlan(null); setError(null); setThinking(''); thinkRef.current = ''; }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+  useEffect(() => () => {
+    abortRef.current?.abort();
+    if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
+  }, []);
 
   const create = async () => {
     if (!plan) return;
@@ -78,14 +148,19 @@ export function PlanDialog({
             <Sparkles className="h-4 w-4 text-primary" /> Plan issues from this spec
           </DialogTitle>
           <DialogDescription>
-            Review the proposed epic + user stories (INVEST, BDD acceptance criteria), then create
-            them. Nothing is created until you click Create.
+            Watch the planner decompose the spec, then review the proposed epic + user stories
+            (INVEST, BDD acceptance criteria) and create them. Nothing is created until you click Create.
           </DialogDescription>
         </DialogHeader>
 
-        {loading && (
-          <div className="py-10 text-center text-sm text-muted-foreground">
-            <Loader2 className="mx-auto mb-2 h-5 w-5 animate-spin" /> Planning…
+        {(streaming || thinking) && (
+          <div className="space-y-2">
+            {streaming && !plan && (
+              <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin" /> Planning…
+              </div>
+            )}
+            <Reasoning text={thinking} active={streaming && !plan} />
           </div>
         )}
         {error && <p className="text-sm text-destructive">{error}</p>}
@@ -148,8 +223,8 @@ export function PlanDialog({
         )}
 
         <DialogFooter>
-          <Button variant="ghost" onClick={generate} disabled={loading || creating}>Re-generate</Button>
-          <Button onClick={create} disabled={!plan?.enabled || creating || loading}>
+          <Button variant="ghost" onClick={generate} disabled={streaming || creating}>Re-generate</Button>
+          <Button onClick={create} disabled={!plan?.enabled || creating || streaming}>
             {creating && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />} Create issues
           </Button>
         </DialogFooter>

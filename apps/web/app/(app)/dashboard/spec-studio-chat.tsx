@@ -20,6 +20,9 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
 import { Sparkles, Upload, Loader2, FileText, Activity, Plus } from 'lucide-react';
+import { subscribeRunStream } from '@/lib/run-stream';
+import { Reasoning } from '@/components/ai/reasoning';
+import { Response } from '@/components/ai/response';
 
 interface Repo {
   id?: string;
@@ -63,9 +66,16 @@ export function SpecStudioChat({ repos: initialRepos }: { repos: Repo[] }) {
   const [output, setOutput] = useState('');
   const [streaming, setStreaming] = useState(false);
   const [done, setDone] = useState(false);
-  const esRef = useRef<EventSource | null>(null);
+  // Transport + rAF-batched buffers: token deltas accumulate in a ref and flush to state once per
+  // frame so a fast stream doesn't trigger a re-render storm.
+  const abortRef = useRef<AbortController | null>(null);
+  const bufRef = useRef({ thinking: '', output: '' });
+  const rafRef = useRef<number | null>(null);
 
-  useEffect(() => () => esRef.current?.close(), []);
+  useEffect(() => () => {
+    abortRef.current?.abort();
+    if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
+  }, []);
 
   const splitTarget = () => {
     const [owner, ...rest] = target.split('/');
@@ -90,29 +100,46 @@ export function SpecStudioChat({ repos: initialRepos }: { repos: Repo[] }) {
     }
   }
 
-  function startStream(l: Launch) {
-    esRef.current?.close();
-    setThinking(''); setOutput(''); setDone(false);
-    const token = getToken();
-    const url = new URL(`${API_URL}/api/v1/runs/${l.run_id}/stream`);
-    if (token) url.searchParams.set('token', token);
-    const es = new EventSource(url.toString());
-    esRef.current = es;
-    es.onopen = () => setStreaming(true);
-    es.onmessage = (msg) => {
-      let f: any;
-      try { f = JSON.parse(msg.data); } catch { return; }
-      if (f.type === 'connected') { setStreaming(true); return; }
-      if (f.type === 'thinking_delta') { setThinking((t) => t + f.text); return; }
-      if (f.type === 'text_delta') { setOutput((o) => o + f.text); return; }
-      if (f.type === 'run_completed' || f.type === 'reconciled') {
-        setStreaming(false); setDone(true); es.close();
-        return;
-      }
-      // A persisted timeline row (message/thinking) — use its preview if we have no deltas yet.
-      if (f.id && f.preview && f.type === 'message') setOutput((o) => o || f.preview);
-    };
-    es.onerror = () => setStreaming(false);
+  function scheduleFlush() {
+    if (rafRef.current != null) return;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
+      setThinking(bufRef.current.thinking);
+      setOutput(bufRef.current.output);
+    });
+  }
+
+  async function startStream(l: Launch) {
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+    bufRef.current = { thinking: '', output: '' };
+    setThinking(''); setOutput(''); setDone(false); setStreaming(true);
+    let completed = false;
+    try {
+      await subscribeRunStream(l.run_id, {
+        signal: ac.signal,
+        onFrame: (f) => {
+          if (f.type === 'connected') { setStreaming(true); return; }
+          if (f.type === 'thinking_delta') { bufRef.current.thinking += f.text ?? ''; scheduleFlush(); return; }
+          if (f.type === 'text_delta') { bufRef.current.output += f.text ?? ''; scheduleFlush(); return; }
+          if (f.type === 'run_completed' || f.type === 'reconciled') { completed = true; ac.abort(); return; }
+          // A persisted timeline row — fall back to its preview only if no deltas arrived.
+          if (f.id && f.preview && f.type === 'message' && !bufRef.current.output) {
+            bufRef.current.output = f.preview; scheduleFlush();
+          }
+        },
+      });
+    } catch (e: any) {
+      if (e?.name !== 'AbortError') setError(e?.message || 'The run stream dropped');
+    } finally {
+      // Final flush so nothing buffered is lost, then settle the status.
+      if (rafRef.current != null) { cancelAnimationFrame(rafRef.current); rafRef.current = null; }
+      setThinking(bufRef.current.thinking);
+      setOutput(bufRef.current.output);
+      setStreaming(false);
+      setDone(completed);
+    }
   }
 
   async function run(mode: 'generate' | 'upload', file?: File) {
@@ -241,14 +268,11 @@ export function SpecStudioChat({ repos: initialRepos }: { repos: Repo[] }) {
                 </Link>
               </div>
             </div>
-            {thinking && (
-              <details className="text-xs text-muted-foreground">
-                <summary className="cursor-pointer">Thinking</summary>
-                <p className="whitespace-pre-wrap mt-1">{thinking}</p>
-              </details>
-            )}
+            <Reasoning text={thinking} active={streaming && !output} />
             {output && (
-              <pre className="text-xs whitespace-pre-wrap max-h-72 overflow-auto font-mono">{output}</pre>
+              <div className="max-h-80 overflow-auto rounded-md border bg-background p-3">
+                <Response>{output}</Response>
+              </div>
             )}
           </div>
         )}
