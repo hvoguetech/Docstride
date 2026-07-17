@@ -1,0 +1,88 @@
+"""Spec clarifying/open questions — capture, answer, and refine (atlas #263).
+
+Offline: the service logic (parse/dedup/answered-pairs) is exercised directly; the endpoints go
+through the test client, and the refine run's Celery dispatch is spied (not executed).
+"""
+
+from app.services import spec_questions as sq
+
+
+def _docs(owner, repo, doc):
+    return f"/api/v1/repos/{owner.username}/{repo.name}/documents/{doc.id}"
+
+
+# ── service: parse / capture / answered_pairs ──────────────────────────────────
+
+def test_parse_open_questions_extracts_bullets():
+    md = ("# Slack alerts\n\nSummary.\n\n## Open Questions\n"
+          "- Which alert severities notify?\n* What retry policy?\n\n## Rollout\n- unrelated\n")
+    assert sq.parse_open_questions(md) == ["Which alert severities notify?", "What retry policy?"]
+
+
+def test_parse_open_questions_absent_or_empty():
+    assert sq.parse_open_questions("# Spec\n\nNo questions here.") == []
+    assert sq.parse_open_questions("") == []
+
+
+def test_capture_dedups_by_normalized_text(db, repo, owner, make_spec_doc):
+    from app.models.document import SpecQuestion
+    doc = make_spec_doc()
+    assert sq.capture(db, doc, ["Q one", "Q two"], "spec_planner") == 2
+    # "Q one" / "  q ONE " normalize equal → only "Q three" is new.
+    assert sq.capture(db, doc, ["Q one", "  q ONE ", "Q three"], "spec_planner") == 1
+    rows = db.query(SpecQuestion).filter(SpecQuestion.document_id == doc.id).all()
+    assert len(rows) == 3
+    assert sq.capture(db, doc, [], "spec_writer") == 0  # empty is a no-op
+
+
+# ── endpoints: list / answer / refine ──────────────────────────────────────────
+
+def test_list_and_answer_flow(client, db, owner, repo, make_spec_doc):
+    from app.models.document import SpecQuestion
+    doc = make_spec_doc()
+    sq.capture(db, doc, ["Which channels?"], "spec_planner")
+    db.commit()
+    qid = str(db.query(SpecQuestion).filter(SpecQuestion.document_id == doc.id).first().id)
+
+    r = client.get(f"{_docs(owner, repo, doc)}/questions")
+    assert r.status_code == 200, r.text
+    assert r.json()["questions"][0]["status"] == "open"
+
+    r = client.post(f"{_docs(owner, repo, doc)}/questions/{qid}/answer", json={"answer": "#ops"})
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "answered" and r.json()["answer"] == "#ops"
+
+    assert sq.answered_pairs(db, doc.id) == [{"question": "Which channels?", "answer": "#ops"}]
+
+    # An empty answer reopens the question.
+    r = client.post(f"{_docs(owner, repo, doc)}/questions/{qid}/answer", json={"answer": "  "})
+    assert r.json()["status"] == "open"
+    assert sq.answered_pairs(db, doc.id) == []
+
+
+def test_refine_requires_an_answered_question(client, owner, repo, make_spec_doc):
+    doc = make_spec_doc()
+    r = client.post(f"{_docs(owner, repo, doc)}/refine")
+    assert r.status_code == 400
+
+
+def test_refine_launches_spec_writer_run(client, db, owner, repo, make_spec_doc, monkeypatch):
+    from app.models.document import SpecQuestion
+    from app.models.agent_trace import AgentRun
+    from app.tasks import agent_tasks
+
+    calls = []
+    monkeypatch.setattr(agent_tasks.execute_agent_run, "delay", lambda *a, **k: calls.append(a))
+
+    doc = make_spec_doc()
+    sq.capture(db, doc, ["Which channels?"], "spec_writer")
+    db.commit()
+    qid = str(db.query(SpecQuestion).filter(SpecQuestion.document_id == doc.id).first().id)
+    client.post(f"{_docs(owner, repo, doc)}/questions/{qid}/answer", json={"answer": "#ops"})
+
+    r = client.post(f"{_docs(owner, repo, doc)}/refine")
+    assert r.status_code == 200, r.text
+    run = db.query(AgentRun).filter(AgentRun.id == r.json()["run_id"]).first()
+    assert run is not None and run.runtime == "spec_writer"
+    assert run.engine_input["mode"] == "refine" and "#ops" in run.engine_input["prompt"]
+    assert len(calls) == 1 and calls[0] == (r.json()["run_id"],)

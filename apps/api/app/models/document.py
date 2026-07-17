@@ -692,6 +692,50 @@ def next_ac_ref(db, document_id) -> str:
     return f"AC-{max_n + 1}"
 
 
+SPEC_QUESTION_SOURCES = ("spec_writer", "spec_planner", "manual")
+SPEC_QUESTION_STATUSES = ("open", "answered", "dismissed")
+
+
+class SpecQuestion(Base):
+    """A clarifying / open question about a spec, with its human answer.
+
+    Captured from the drafting + planning agents — ``spec_writer``'s "Open questions" section
+    and ``spec_planner``'s ``clarifying_questions`` — and persisted so a human can answer them in
+    a UI and feed the answers back to refine the spec (ask → answer → refine). Answering is a
+    human scope decision; the agents only ask. Deduped per document by question text.
+    """
+
+    __tablename__ = "spec_questions"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    document_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("documents.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    question = Column(Text, nullable=False)
+    answer = Column(Text, nullable=True)
+    # open | answered | dismissed (SPEC_QUESTION_STATUSES) — validated at the API layer.
+    status = Column(String(16), nullable=False, default="open", server_default="open")
+    # spec_writer | spec_planner | manual (SPEC_QUESTION_SOURCES) — where the question came from.
+    source = Column(String(20), nullable=False, default="manual", server_default="manual")
+    answered_by_id = Column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True,
+    )
+    answered_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False,
+    )
+
+    document = relationship("Document", backref="spec_questions")
+    answered_by = relationship("User")
+
+    def __repr__(self) -> str:
+        return f"<SpecQuestion(id={self.id}, status={self.status}, source={self.source})>"
+
+
 class DocumentVerification(Base):
     """An independent verifier's attestation that a context unit is correct.
 

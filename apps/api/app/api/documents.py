@@ -18,7 +18,7 @@ from ..services import mentions
 from ..services import attachments
 from ..models.user import User
 from ..models.repository import Repository
-from ..models.document import Document, DocumentRevision, DocumentLockLog, Folder, DocumentReview, DocumentComment, SpecSection, AcceptanceCriterion, ACStatus, ContextType, ContextStatus, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, DocumentVerification, next_ac_ref
+from ..models.document import Document, DocumentRevision, DocumentLockLog, Folder, DocumentReview, DocumentComment, SpecSection, AcceptanceCriterion, ACStatus, ContextType, ContextStatus, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, DocumentVerification, SpecQuestion, next_ac_ref
 from ..services import context_taxonomy
 from ..services import document_categories
 from ..schemas.document import (
@@ -3203,6 +3203,100 @@ async def stream_spec_plan(
     db.commit()
     db.refresh(run)
 
+    agent_dispatcher.get_dispatcher().dispatch(str(run.id))
+    return {"run_id": str(run.id), "status": run.status,
+            "stream_url": f"/api/v1/runs/{run.id}/stream"}
+
+
+# ── Clarifying / open questions: answer them, then refine the spec (atlas #263) ──
+
+def _question_dict(q: SpecQuestion) -> dict:
+    return {
+        "id": str(q.id), "question": q.question, "answer": q.answer,
+        "status": q.status, "source": q.source,
+        "answered_at": str(q.answered_at) if q.answered_at else None,
+    }
+
+
+@router.get("/{doc_id}/questions")
+async def list_spec_questions(
+    owner: str, repo: str, doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The clarifying/open questions captured for this spec (open first, then answered)."""
+    _, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
+    rows = (db.query(SpecQuestion)
+            .filter(SpecQuestion.document_id == document.id)
+            .order_by(SpecQuestion.status.asc(), SpecQuestion.created_at.asc())
+            .all())
+    return {"questions": [_question_dict(q) for q in rows]}
+
+
+class AnswerRequest(BaseModel):
+    answer: str = ""
+
+
+@router.post("/{doc_id}/questions/{qid}/answer")
+async def answer_spec_question(
+    owner: str, repo: str, doc_id: str, qid: str,
+    body: AnswerRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Record a human's answer to a clarifying question (empty answer reopens it)."""
+    _, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
+    q = (db.query(SpecQuestion)
+         .filter(SpecQuestion.id == qid, SpecQuestion.document_id == document.id).first())
+    if q is None:
+        raise HTTPException(status_code=404, detail="question not found")
+    text = (body.answer or "").strip()
+    q.answer = text or None
+    q.status = "answered" if text else "open"
+    q.answered_by_id = current_user.id if text else None
+    q.answered_at = func.now() if text else None
+    db.commit(); db.refresh(q)
+    return _question_dict(q)
+
+
+@router.post("/{doc_id}/refine")
+async def refine_spec(
+    owner: str, repo: str, doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Refine the spec by folding in answered clarifying questions — a streamed ``spec_writer``
+    run that rewrites the doc (new revision) resolving the answers. Returns {run_id, stream_url}."""
+    from ..models.agent_trace import AgentRun
+    from ..services import agent_dispatcher, spec_questions
+
+    repository, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
+    qa = spec_questions.answered_pairs(db, document.id)
+    if not qa:
+        raise HTTPException(status_code=400,
+                            detail="Answer at least one clarifying question before refining.")
+    rev = (db.query(DocumentRevision)
+           .filter(DocumentRevision.id == document.current_revision_id).first())
+    content = (rev.content_text if rev else "") or ""
+    qa_block = "\n".join(f"- Q: {a['question']}\n  A: {a['answer']}" for a in qa)
+    prompt = (
+        f"Refine the product specification titled \"{document.title}\" by incorporating the answers "
+        f"to its clarifying questions. Resolve each answered question in the spec (update the "
+        f"relevant sections, tighten scope, add acceptance criteria where warranted) and remove "
+        f"those items from the 'Open questions' section; keep any still-unanswered questions.\n\n"
+        f"Current spec:\n\"\"\"\n{content}\n\"\"\"\n\n"
+        f"Answered clarifying questions:\n{qa_block}\n"
+    )
+    run = AgentRun(
+        agent_user_id=current_user.id, agent_name="spec-writer",
+        model=settings.SPEC_EXTRACTION_MODEL,
+        repository_id=repository.id, workspace_id=repository.workspace_id,
+        runtime="spec_writer",
+        engine_input={"document_id": str(document.id), "prompt": prompt,
+                      "model": settings.SPEC_EXTRACTION_MODEL, "mode": "refine"},
+        status="running",
+    )
+    db.add(run); db.commit(); db.refresh(run)
     agent_dispatcher.get_dispatcher().dispatch(str(run.id))
     return {"run_id": str(run.id), "status": run.status,
             "stream_url": f"/api/v1/runs/{run.id}/stream"}

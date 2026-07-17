@@ -46,7 +46,7 @@ class SpecWriterEngine(run_engine.RunEngine):
 
         from ..models.document import Document, DocumentRevision
         from ..models.repository import Repository
-        from . import chunking, run_lifecycle, run_stream, workspace_llm
+        from . import chunking, run_lifecycle, run_stream, spec_questions, workspace_llm
         from .coding_agent_runner import RunEventWriter
         from .llm import stream_llm
 
@@ -128,11 +128,19 @@ class SpecWriterEngine(run_engine.RunEngine):
         except Exception:  # pragma: no cover - reindex is best-effort
             logger.debug("reindex after spec draft skipped", exc_info=True)
 
+        # Capture the draft's "Open questions" so a human can answer them → refine (atlas #263).
+        new_qs = 0
+        try:
+            new_qs = spec_questions.capture(
+                db, document, spec_questions.parse_open_questions(draft), "spec_writer")
+        except Exception:  # pragma: no cover - capture is best-effort
+            logger.debug("open-question capture skipped", exc_info=True)
+
         writer.write(type="message", role="assistant", preview=draft[:_PREVIEW_MAX])
         return run_engine.RunOutcome(
             status="completed",
             outcome=f"Drafted “{document.title}” ({len(draft)} chars).",
-            detail={"document_id": str(document.id)},
+            detail={"document_id": str(document.id), "open_questions": new_qs},
         )
 
 

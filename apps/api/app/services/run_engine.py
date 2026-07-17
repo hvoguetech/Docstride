@@ -181,7 +181,7 @@ class SpecPlannerEngine(RunEngine):
 
     def execute(self, db: Session, run: AgentRun) -> RunOutcome:
         from ..models.document import Document
-        from . import run_lifecycle, run_stream, spec_planner
+        from . import run_lifecycle, run_stream, spec_planner, spec_questions
         from .coding_agent_runner import RunEventWriter
 
         params = run.engine_input or {}
@@ -222,12 +222,20 @@ class SpecPlannerEngine(RunEngine):
             except Exception:  # streaming is best-effort; the persisted rows are the record
                 pass
 
+        # Honor recorded answers to this spec's clarifying questions when the caller didn't pass
+        # explicit ones — so re-planning after a human answers gets a sharper plan (atlas #263).
+        answers = params.get("answers") or spec_questions.answered_pairs(db, document.id)
         plan = spec_planner.propose_plan(
             db, document,
-            answers=params.get("answers"),
+            answers=answers,
             model=params.get("model") or run.model,
             on_delta=on_delta,
         )
+        # Persist the plan's clarifying questions so they can be answered in the UI (deduped).
+        try:
+            spec_questions.capture(db, document, plan.get("clarifying_questions") or [], "spec_planner")
+        except Exception:  # pragma: no cover - capture is best-effort
+            pass
 
         thinking = "".join(thinking_buf).strip()
         if thinking:
