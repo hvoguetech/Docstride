@@ -109,36 +109,83 @@ export function SpecStudioChat({ repos: initialRepos }: { repos: Repo[] }) {
     });
   }
 
+  // Pull the run's persisted timeline (thinking + drafted answer) and fill anything the live
+  // stream hasn't. This is what makes the window show the result regardless of the live path:
+  // it works whenever the run actually executed, independent of RUN_STREAM_FANOUT / eager timing.
+  async function consolidate(runId: string): Promise<string> {
+    let status = '';
+    try {
+      const run = await apiFetch<{ status: string }>(`/runs/${runId}`);
+      status = (run.status || '').toLowerCase();
+    } catch { /* keep polling */ }
+    try {
+      const res = await apiFetch<{ events: Array<{ type: string; role?: string | null; preview?: string | null }> }>(
+        `/runs/${runId}/events`,
+      );
+      const rows = res.events || [];
+      if (!bufRef.current.thinking) {
+        const think = rows.filter((e) => e.type === 'thinking').map((e) => e.preview || '').join('\n').trim();
+        if (think) { bufRef.current.thinking = think; setThinking(think); }
+      }
+      if (!bufRef.current.output) {
+        const msg = [...rows].reverse().find((e) => e.type === 'message' && e.role === 'assistant' && e.preview);
+        if (msg?.preview) { bufRef.current.output = msg.preview; setOutput(msg.preview); }
+      }
+    } catch { /* ignore — poll will retry */ }
+    return status;
+  }
+
   async function startStream(l: Launch) {
     abortRef.current?.abort();
     const ac = new AbortController();
     abortRef.current = ac;
     bufRef.current = { thinking: '', output: '' };
-    setThinking(''); setOutput(''); setDone(false); setStreaming(true);
-    let completed = false;
+    setThinking(''); setOutput(''); setDone(false); setError(null); setStreaming(true);
+
+    // (1) Live token stream — best-effort (needs a worker + RUN_STREAM_FANOUT=redis to deliver
+    // frames cross-process). Degrades silently to the poll below when it can't.
+    const live = subscribeRunStream(l.run_id, {
+      signal: ac.signal,
+      onFrame: (f) => {
+        if (f.type === 'thinking_delta') { bufRef.current.thinking += f.text ?? ''; scheduleFlush(); return; }
+        if (f.type === 'text_delta') { bufRef.current.output += f.text ?? ''; scheduleFlush(); return; }
+        if (f.type === 'run_completed' || f.type === 'reconciled') { ac.abort(); return; }
+        if (f.type === 'message' && f.role === 'assistant' && f.preview && !bufRef.current.output) {
+          bufRef.current.output = f.preview; scheduleFlush();
+        }
+      },
+    }).catch((e: any) => { if (e?.name !== 'AbortError') { /* the poll surfaces the result */ } });
+
+    // (2) Durable consolidation poll — finalizes from the persisted timeline whether or not the
+    // live stream delivered, so the window shows the result as long as the run executed.
+    const poll = (async () => {
+      const t0 = Date.now();
+      const DEADLINE_MS = 180_000;
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 2000));
+        if (ac.signal.aborted) return;
+        const status = await consolidate(l.run_id);
+        if (status === 'completed' || status === 'failed' || status === 'aborted') { ac.abort(); return; }
+        if (Date.now() - t0 > DEADLINE_MS) { ac.abort(); return; }
+      }
+    })();
+
     try {
-      await subscribeRunStream(l.run_id, {
-        signal: ac.signal,
-        onFrame: (f) => {
-          if (f.type === 'connected') { setStreaming(true); return; }
-          if (f.type === 'thinking_delta') { bufRef.current.thinking += f.text ?? ''; scheduleFlush(); return; }
-          if (f.type === 'text_delta') { bufRef.current.output += f.text ?? ''; scheduleFlush(); return; }
-          if (f.type === 'run_completed' || f.type === 'reconciled') { completed = true; ac.abort(); return; }
-          // A persisted timeline row — fall back to its preview only if no deltas arrived.
-          if (f.id && f.preview && f.type === 'message' && !bufRef.current.output) {
-            bufRef.current.output = f.preview; scheduleFlush();
-          }
-        },
-      });
-    } catch (e: any) {
-      if (e?.name !== 'AbortError') setError(e?.message || 'The run stream dropped');
+      await Promise.race([live, poll]);
+      await consolidate(l.run_id); // final pass (covers the live run_completed path)
     } finally {
-      // Final flush so nothing buffered is lost, then settle the status.
+      ac.abort(); // stop the dangling poll
       if (rafRef.current != null) { cancelAnimationFrame(rafRef.current); rafRef.current = null; }
       setThinking(bufRef.current.thinking);
       setOutput(bufRef.current.output);
       setStreaming(false);
-      setDone(completed);
+      setDone(true);
+      if (!bufRef.current.output && !bufRef.current.thinking) {
+        setError(
+          'No output yet — the run may still be pending. Make sure the background worker is running ' +
+          '(and set RUN_STREAM_FANOUT=redis for live token streaming).',
+        );
+      }
     }
   }
 

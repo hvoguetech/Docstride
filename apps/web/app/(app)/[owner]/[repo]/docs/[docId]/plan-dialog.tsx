@@ -65,50 +65,86 @@ export function PlanDialog({
     setMakeEpic(!!p.epic?.title);
   };
 
+  // Pull the normalized plan (and reasoning) off the run's persisted timeline. This is what makes
+  // the dialog show a result regardless of the live path — it works whenever the run executed,
+  // independent of RUN_STREAM_FANOUT / the eager "connected-then-silence" race. Returns status.
+  const consolidatePlan = async (runId: string): Promise<string> => {
+    let status = '';
+    try {
+      const run = await apiFetch<{ status: string }>(`/runs/${runId}`);
+      status = (run.status || '').toLowerCase();
+    } catch { /* keep polling */ }
+    if (!gotPlanRef.current) {
+      try {
+        const res = await apiFetch<{ events: Array<{ type: string; role?: string | null; preview?: string | null; payload?: unknown }> }>(
+          `/runs/${runId}/events`,
+        );
+        const rows = res.events || [];
+        if (!thinkRef.current) {
+          const think = rows.filter((e) => e.type === 'thinking').map((e) => e.preview || '').join('\n').trim();
+          if (think) { thinkRef.current = think; setThinking(think); }
+        }
+        const row = [...rows].reverse().find((e) => e.type === 'message' && e.role === 'assistant' && !!e.payload);
+        if (row?.payload) applyPlan(row.payload as Plan);
+      } catch { /* poll will retry */ }
+    }
+    return status;
+  };
+
   const generate = async () => {
     abortRef.current?.abort();
     const ac = new AbortController();
     abortRef.current = ac;
     setError(null); setPlan(null); setThinking(''); thinkRef.current = '';
     gotPlanRef.current = false; setInclude({}); setMakeEpic(true); setStreaming(true);
+
     let runId = '';
-    let streamError: string | null = null;
     try {
       const launch = await apiFetch<{ run_id: string }>(
         `${base}/plan/stream`, { method: 'POST', body: JSON.stringify({ answers: [] }) },
       );
       runId = launch.run_id;
-      await subscribeRunStream(runId, {
-        signal: ac.signal,
-        onFrame: (f) => {
-          if (f.type === 'thinking_delta') { thinkRef.current += f.text ?? ''; flushThinking(); return; }
-          // The planner's NORMALIZED proposal streams as the persisted assistant message row
-          // (payload=plan), just before run_completed.
-          if (f.type === 'message' && f.role === 'assistant' && f.payload) { applyPlan(f.payload as Plan); return; }
-          if (f.type === 'run_completed' || f.type === 'reconciled') { ac.abort(); return; }
-        },
-      });
     } catch (e: any) {
-      if (e?.name !== 'AbortError') streamError = e?.message || 'Failed to generate a plan';
+      setStreaming(false);
+      setError(e?.message || 'Failed to start the planner');
+      return;
+    }
+
+    // (1) Live stream — thinking deltas + the normalized plan (assistant message frame, payload=plan).
+    const live = subscribeRunStream(runId, {
+      signal: ac.signal,
+      onFrame: (f) => {
+        if (f.type === 'thinking_delta') { thinkRef.current += f.text ?? ''; flushThinking(); return; }
+        if (f.type === 'message' && f.role === 'assistant' && f.payload) { applyPlan(f.payload as Plan); return; }
+        if (f.type === 'run_completed' || f.type === 'reconciled') { ac.abort(); return; }
+      },
+    }).catch((e: any) => { if (e?.name !== 'AbortError') { /* the poll surfaces the plan */ } });
+
+    // (2) Durable poll — pulls the plan off the persisted timeline whether or not live delivered;
+    // stops as soon as we have the plan (the deliverable) or the run reaches a terminal state.
+    const poll = (async () => {
+      const t0 = Date.now();
+      const DEADLINE_MS = 180_000;
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 2000));
+        if (ac.signal.aborted) return;
+        const status = await consolidatePlan(runId);
+        if (gotPlanRef.current || status === 'completed' || status === 'failed' || status === 'aborted') { ac.abort(); return; }
+        if (Date.now() - t0 > DEADLINE_MS) { ac.abort(); return; }
+      }
+    })();
+
+    try {
+      await Promise.race([live, poll]);
+      await consolidatePlan(runId); // final pass (covers the live run_completed path)
     } finally {
+      ac.abort(); // stop the dangling poll
       if (rafRef.current != null) { cancelAnimationFrame(rafRef.current); rafRef.current = null; }
       setThinking(thinkRef.current);
-      // Durable fallback for the SSE race (worker finished before our stream connected) or a
-      // dropped plan frame: pull the normalized plan off the persisted run timeline.
-      if (!gotPlanRef.current && runId) {
-        try {
-          const res = await apiFetch<{ events: Array<{ type: string; role?: string | null; payload?: unknown }> }>(
-            `/runs/${runId}/events`,
-          );
-          const row = [...(res.events || [])].reverse().find(
-            (e) => e.type === 'message' && e.role === 'assistant' && !!e.payload,
-          );
-          if (row?.payload) applyPlan(row.payload as Plan);
-        } catch { /* fall through to the generic error below */ }
-      }
-      if (!gotPlanRef.current && !streamError) streamError = 'The planner did not return a usable plan.';
-      if (streamError) setError(streamError);
       setStreaming(false);
+      if (!gotPlanRef.current) {
+        setError('The planner did not return a usable plan — the run may still be pending (is the worker running?).');
+      }
     }
   };
 
