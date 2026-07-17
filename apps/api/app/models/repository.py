@@ -16,6 +16,12 @@ class RepositoryVisibility(str, enum.Enum):
     PRIVATE = "private"
 
 
+# Project stack (language/framework). Drives code-gen scaffolding: the orchestrator seeds a new
+# project's working tree from the prebuilt template for this stack before the coding agent runs
+# (see orchestrator/src/runner.ts). NULL = no scaffold (start from an empty/existing tree).
+PROJECT_TYPES = ("python", "nextjs", "java-spring-boot")
+
+
 class Repository(Base):
     """Repository model for project organization."""
 
@@ -58,6 +64,13 @@ class Repository(Base):
         server_default=func.now(),
         onupdate=func.now(),
         nullable=False
+    )
+
+    # Project stack (one of PROJECT_TYPES) — the language/framework this project is built in.
+    # Drives code-gen scaffolding from a prebuilt per-stack template; NULL = no scaffold.
+    project_type = Column(
+        String(40),
+        nullable=True
     )
 
     # Workspace association (nullable for backward compatibility)
