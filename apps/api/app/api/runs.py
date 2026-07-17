@@ -842,14 +842,25 @@ async def list_runs(
     if status:
         q = q.filter(AgentRun.status == status)
 
-    # Scope: runs attributable to a repo the caller can access (via the run's bound
-    # issue), PLUS the caller's own not-yet-linked runs (so orphans aren't hidden).
+    # Scope. A run belongs to a repo via its denormalized ``repository_id`` (stamped at
+    # autobind even without a claimed issue) OR via a bound issue in that repo. When the
+    # caller narrows to a specific repo (owner/repo given), show ONLY that repo's runs —
+    # NOT the caller's other-project runs. The caller's globally-unattributed orphans
+    # (no repo AND no issue) surface only in the UNfiltered list, never on a specific
+    # project's page (they aren't that project's runs). Previously the orphan clause keyed
+    # on issue_id alone, so every unlinked-but-repo-attributed run leaked onto every
+    # project's Runs tab.
     scope_conds = []
     if target_repo_ids:
         scoped_issue_ids = db.query(Issue.id).filter(Issue.repository_id.in_(target_repo_ids))
+        scope_conds.append(AgentRun.repository_id.in_(target_repo_ids))
         scope_conds.append(AgentRun.issue_id.in_(scoped_issue_ids))
-    scope_conds.append(and_(AgentRun.issue_id.is_(None),
-                            AgentRun.agent_user_id == current_user.id))
+    if not (owner and repo):
+        scope_conds.append(and_(AgentRun.repository_id.is_(None),
+                                AgentRun.issue_id.is_(None),
+                                AgentRun.agent_user_id == current_user.id))
+    if not scope_conds:
+        return {"runs": [], "total": 0}
     q = q.filter(or_(*scope_conds))
 
     runs = q.order_by(AgentRun.started_at.desc()).limit(limit).all()

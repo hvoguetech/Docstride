@@ -1,0 +1,49 @@
+"""GET /runs repo scoping — the Runs tab must show only THIS project's runs.
+
+Regression for the cross-project bleed: unlinked-but-repo-attributed runs were surfaced on
+every project's Runs page via an issue_id-only orphan clause. Scoping now keys on the
+denormalized AgentRun.repository_id (+ bound issue), and globally-unattributed orphans appear
+only in the unfiltered list. Runs against dev Postgres; client authenticates as the repo owner.
+"""
+from app.models.agent_trace import AgentRun
+from app.models.repository import Repository, RepositoryVisibility
+
+
+def _run(db, *, repo_id=None, issue_id=None, owner_id=None, name="r"):
+    r = AgentRun(repository_id=repo_id, issue_id=issue_id, agent_user_id=owner_id,
+                 agent_name=name, status="completed")
+    db.add(r)
+    db.flush()
+    return r
+
+
+def test_runs_are_scoped_to_the_requested_repo(client, db, owner, repo, make_issue):
+    # A second repo owned by the same user (so both are "accessible").
+    repo2 = Repository(owner_id=owner.id, name="other-repo", visibility=RepositoryVisibility.PRIVATE)
+    db.add(repo2)
+    db.flush()
+
+    here = _run(db, repo_id=repo.id, owner_id=owner.id, name="here")            # attributed to this repo, unlinked
+    here_issue = make_issue()
+    here_linked = _run(db, issue_id=here_issue.id, owner_id=owner.id, name="linked")  # bound to an issue in this repo
+    other = _run(db, repo_id=repo2.id, owner_id=owner.id, name="other")         # attributed to a DIFFERENT repo
+    orphan = _run(db, owner_id=owner.id, name="orphan")                          # no repo, no issue (global orphan)
+    db.flush()
+
+    resp = client.get(f"/api/v1/runs?owner={owner.username}&repo={repo.name}&limit=200")
+    assert resp.status_code == 200
+    ids = {r["run_id"] for r in resp.json()["runs"]}
+
+    assert str(here.id) in ids           # this repo's unlinked run shows
+    assert str(here_linked.id) in ids    # this repo's issue-bound run shows
+    assert str(other.id) not in ids      # the other project's run must NOT leak in
+    assert str(orphan.id) not in ids     # global orphans don't belong to a specific project
+
+
+def test_unfiltered_list_includes_own_orphans(client, db, owner, repo):
+    orphan = _run(db, owner_id=owner.id, name="orphan")   # no repo, no issue, mine
+    db.flush()
+    resp = client.get("/api/v1/runs?limit=200")            # no owner/repo → global list
+    assert resp.status_code == 200
+    ids = {r["run_id"] for r in resp.json()["runs"]}
+    assert str(orphan.id) in ids
