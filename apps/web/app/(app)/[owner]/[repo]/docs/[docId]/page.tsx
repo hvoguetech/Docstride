@@ -10,6 +10,7 @@ import { queryKeys } from '@/lib/query-keys';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { Button } from '@/components/ui/button';
 import { DocumentEditor } from './document-editor';
+import { SpecQuestionsPanel } from './spec-questions-panel';
 import { DocsSidebar } from '../docs-sidebar';
 import { TransferOwnerDialog } from './transfer-owner-dialog';
 import { ShareDialog } from './share-dialog';
@@ -267,14 +268,21 @@ export default function DocumentPage() {
           )}
 
           {!loading && document && (
-            <DocumentEditor
-              key={document.currentRevision.id}
-              document={document}
-              owner={owner}
-              repo={repo}
-              user={currentUser || null}
-              fullWidth
-            />
+            <>
+              {/* Clarifying questions surface here (self-hides when there are none) so they're
+                  visible + answerable without opening the on-demand Document Info panel. */}
+              <div className="px-4 pt-3 empty:hidden">
+                <SpecQuestionsPanel owner={owner} repo={repo} docId={docId} />
+              </div>
+              <DocumentEditor
+                key={document.currentRevision.id}
+                document={document}
+                owner={owner}
+                repo={repo}
+                user={currentUser || null}
+                fullWidth
+              />
+            </>
           )}
         </div>
       </div>
