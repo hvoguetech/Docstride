@@ -56,9 +56,10 @@ export function SpecStudioChat({ repos: initialRepos }: { repos: Repo[] }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Inline "create new project".
+  // Inline "create new project" — name + optional stack (drives code-gen scaffolding).
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState('');
+  const [newType, setNewType] = useState('');   // '' = no stack; else a PROJECT_TYPES value
 
   // Live run state.
   const [launch, setLaunch] = useState<Launch | null>(null);
@@ -87,7 +88,10 @@ export function SpecStudioChat({ repos: initialRepos }: { repos: Repo[] }) {
     if (!name) return;
     setError(null);
     try {
-      await apiFetch('/repos', { method: 'POST', body: JSON.stringify({ name, visibility: 'private' }) });
+      await apiFetch('/repos', {
+        method: 'POST',
+        body: JSON.stringify({ name, visibility: 'private', project_type: newType || undefined }),
+      });
       const res = await apiFetch<{ repositories: Repo[] }>('/repos');
       const next = res.repositories || [];
       setRepos(next);
@@ -95,6 +99,7 @@ export function SpecStudioChat({ repos: initialRepos }: { repos: Repo[] }) {
       if (made) setTarget(`${made.owner!.username}/${made.name}`);
       setCreating(false);
       setNewName('');
+      setNewType('');
     } catch (e: any) {
       setError(e?.message || 'Could not create the project');
     }
@@ -244,8 +249,19 @@ export function SpecStudioChat({ repos: initialRepos }: { repos: Repo[] }) {
                 placeholder="new-project-name" className="h-8 w-56"
                 onKeyDown={(e) => { if (e.key === 'Enter') createProject(); }}
               />
+              <select
+                value={newType}
+                onChange={(e) => setNewType(e.target.value)}
+                className="h-8 rounded-md border bg-background px-2 text-sm"
+                title="Stack — seeds a prebuilt template for code generation"
+              >
+                <option value="">No stack</option>
+                <option value="python">Python</option>
+                <option value="nextjs">Next.js</option>
+                <option value="java-spring-boot">Java / Spring Boot</option>
+              </select>
               <Button size="sm" onClick={createProject}>Create</Button>
-              <Button size="sm" variant="ghost" onClick={() => { setCreating(false); setNewName(''); }}>Cancel</Button>
+              <Button size="sm" variant="ghost" onClick={() => { setCreating(false); setNewName(''); setNewType(''); }}>Cancel</Button>
             </>
           ) : (
             <>
