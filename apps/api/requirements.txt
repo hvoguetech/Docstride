@@ -28,9 +28,11 @@ httpx==0.27.2
 # Bumped 0.7.0 → 0.13.0 to satisfy litellm; backward compatible for our usage.
 tiktoken==0.13.0
 
-# Markdown-aware document chunking. 0.2.4 still resolves fine alongside the langchain-core 1.x
-# that LangGraph pulls in (below); kept pinned for a stable splitter contract.
-langchain-text-splitters==0.2.4
+# Markdown-aware document chunking. Must track the langchain-core 1.x that LangGraph pulls in
+# (below): 0.2.4 pinned langchain-core <0.3, which is unsatisfiable against langgraph's
+# langchain-core >=1.4.7 (build ResolutionImpossible). The splitter classes we use
+# (MarkdownHeaderTextSplitter, RecursiveCharacterTextSplitter) are API-stable across the bump.
+langchain-text-splitters>=1.0,<2
 
 # LangGraph runtime (atlas #259 M5) — durable, resumable, interruptible agent graphs. Powers the
 # LangGraphEngine (RunEngine port) + human-in-the-loop spec refinement (interrupt/checkpoint).
