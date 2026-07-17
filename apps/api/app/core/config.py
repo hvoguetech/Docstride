@@ -89,6 +89,18 @@ class Settings(BaseSettings):
     ANTHROPIC_API_KEY: Optional[str] = None
     SPEC_EXTRACTION_MODEL: str = "claude-opus-4-8"  # plan default; sonnet for cost at scale
     SPEC_EXTRACTION_ENABLED: bool = True            # master switch (independent of key presence)
+    # Reflection memory (atlas #259): on a task-bearing run's close, spawn a `reflect` run that
+    # distills reusable lessons from its trace. Opt-in — it spends tokens + spawns a run per task.
+    REFLECTION_ENABLED: bool = False
+    # LangGraph runtime (atlas #259 M5): use the Postgres checkpointer so a paused (waiting) graph
+    # resumes on any worker. Off = in-process MemorySaver (correct only within one process).
+    LANGGRAPH_POSTGRES_CHECKPOINTER: bool = False
+    # E2B orchestrator bridge (atlas #259 M5): dispatch `claude -p` runs + capture their decisions.
+    # ORCHESTRATOR_URL empty → dispatch is disabled (no-op). *_SECRET are the shared secrets:
+    # INTERNAL for API→orchestrator (its INTERNAL_API_SECRET); INGEST for orchestrator→API posts.
+    ORCHESTRATOR_URL: Optional[str] = None
+    ORCHESTRATOR_INTERNAL_SECRET: Optional[str] = None
+    ORCHESTRATOR_INGEST_SECRET: Optional[str] = None
     # Advisory spec attribute scoring (docs/spec-attribute-scoring-plan.md). Shares the
     # extraction LLM boundary/key; this toggle turns scoring off independently. Advisory
     # only — scores never gate a transition.

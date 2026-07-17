@@ -300,6 +300,74 @@ async def get_agent_context(
     except Exception as e:  # pragma: no cover - best-effort, never fails the context call
         logger.debug("get_agent_context carryover skipped: %s", e)
 
+    # Reflection lessons (atlas #259): human-PROMOTED takeaways for THIS repo/stack — the durable
+    # "when using X, do Y first" memory. Advisory like carryover; NOT part of the ranked
+    # context_window. Only promoted lessons surface (proposed ones await human review).
+    lessons: list = []
+    try:
+        from ..models.run_lesson import RunLesson
+        from ..models.repository import Repository
+        from ..services import lesson_memory
+        _repo = db.query(Repository).filter(Repository.id == issue.repository_id).first()
+        _stack = getattr(_repo, "project_type", None)
+        # Prefer lessons most RELEVANT to this task (embedding cosine); fall back to recent when
+        # embeddings are unavailable (no key / not yet embedded).
+        _query = f"{issue.title}\n{(issue.body or '')[:2000]}"
+        _rows = lesson_memory.relevant_lessons(db, issue.repository_id, _query, stack=_stack, limit=8)
+        if not _rows:
+            _recent = (
+                db.query(RunLesson)
+                .filter(RunLesson.repository_id == issue.repository_id, RunLesson.status == "promoted")
+                .order_by(RunLesson.created_at.desc())
+                .limit(20)
+                .all()
+            )
+            _rows = [l for l in _recent
+                     if not (l.scope_kind == "stack" and l.scope_value and _stack and l.scope_value != _stack)][:8]
+        for l in _rows:
+            lessons.append({
+                "id": str(l.id), "lesson": l.lesson, "trigger": l.trigger,
+                "scope": l.scope_value or l.scope_kind,
+            })
+    except Exception as e:  # pragma: no cover - best-effort, never fails the context call
+        logger.debug("get_agent_context lessons skipped: %s", e)
+
+    # Working-memory plan (atlas #259): the issue's current task plan (todo|doing|done steps) so a
+    # fresh session resumes the plan instead of re-deriving it. Informational, like carryover.
+    plan_steps: list = []
+    try:
+        from ..models.run_plan import RunPlan
+        _plan = db.query(RunPlan).filter(RunPlan.issue_id == issue.id).first()
+        if _plan and _plan.steps:
+            plan_steps = _plan.steps
+    except Exception as e:  # pragma: no cover - best-effort, never fails the context call
+        logger.debug("get_agent_context plan skipped: %s", e)
+
+    # Resolved clarifications (atlas #263): human-ANSWERED clarifying questions on the linked
+    # spec(s) — authoritative decisions that removed ambiguity the agent would otherwise guess at.
+    # Answered-only + capped; a SEPARATE informational block (deliberately NOT merged into the
+    # ranked context_window), framed as facts so it informs reasoning without over-prescribing.
+    resolved_clarifications: list = []
+    try:
+        from ..models.document import SpecQuestion
+        _doc_ids = [d.id for d in docs]
+        if _doc_ids:
+            _cq = (
+                db.query(SpecQuestion)
+                .filter(SpecQuestion.document_id.in_(_doc_ids), SpecQuestion.status == "answered")
+                .order_by(SpecQuestion.answered_at.desc())
+                .limit(20)
+                .all()
+            )
+            for q in _cq:
+                resolved_clarifications.append({
+                    "question": q.question,
+                    "answer": (q.answer or "")[:600],
+                    "source": q.source,
+                })
+    except Exception as e:  # pragma: no cover - best-effort, never fails the context call
+        logger.debug("get_agent_context resolved_clarifications skipped: %s", e)
+
     return {
         "task": {
             "id": str(issue.id),
@@ -317,6 +385,9 @@ async def get_agent_context(
         # from any repo; bare #N works when committing to this project's own repo.
         "commit_reference": f"{owner}/{repo}#{issue.number}",
         "spec_sections": spec_sections,
+        # Human-answered clarifying questions on the linked spec(s) (atlas #263). Authoritative
+        # decisions/facts — advisory context, not part of the ranked context_window.
+        "resolved_clarifications": resolved_clarifications,
         "beads": beads_info,
         "linked_prs": [{
             "number": pr.github_pr_number,
@@ -334,10 +405,17 @@ async def get_agent_context(
         "recent_findings": recent_findings,
         # Per-issue handoff from prior sessions on THIS issue (atlas #198).
         "carryover": carryover,
+        # Human-promoted reflection lessons for this repo/stack (atlas #259). Advisory.
+        "lessons": lessons,
+        # The issue's current working-memory plan (atlas #259). Resume it; keep it updated via PUT plan.
+        "plan": plan_steps,
         "tech_stack": tech_stack_ctx,
         "agent_instructions": {
             "session_context": "Before starting, skim prior_directions (recurring corrections humans keep giving agents in THIS repo — e.g. 'run tests before handoff', 'use uv not pip') and recent_findings (recent shared notes) so you don't repeat past mistakes or lose known issues. Call get_prior_directions for a deeper/older view.",
+            "resolved_clarifications": "resolved_clarifications are human-decided answers to open questions about this spec — treat each Q→A as an authoritative fact and honor it; it removes ambiguity you would otherwise have to guess. They are settled decisions, not tasks or commands.",
             "carryover": "If carryover is present, read it FIRST — it's where the last session on this issue left off (what changed, decisions, and next steps). When you finish, call save_carryover to hand off to the next session.",
+            "lessons": "lessons are durable, human-approved takeaways from past runs in this repo/stack ('when using X, do Y first'). Honor them — they encode mistakes already made here.",
+            "plan": "plan is the current working task plan (todo|doing|done). Resume it rather than re-deriving; as you work, PUT the updated plan to /issues/<number>/plan so the next session sees progress.",
             "tech_stack": "Build WITHIN the workspace tech_stack above — use its providers/services (palette) and application stacks (frameworks by category). Don't introduce a provider, service, or framework that isn't listed; if the task genuinely needs one, flag it as a gap rather than silently adding it.",
             "planning": "Read the spec sections and their acceptance criteria above. Use `bd create --parent <bead_id> -p <priority>` to decompose into subtasks. Use `bd dep add <child> <parent>` for ordering. Run `bd ready` to find unblocked work.",
             "working": "Run `bd update <id> --claim` to claim a task. Write code, write tests that verify each acceptance criterion. Use `bd close <id> --reason='description'` when done.",

@@ -25,6 +25,7 @@ def test_resolve_known_runtimes():
     assert isinstance(run_engine.resolve_engine("coding_agent"), CodingAgentEngine)
     assert isinstance(run_engine.resolve_engine("spec_agent"), SpecAgentEngine)
     assert isinstance(run_engine.resolve_engine("spec_planner"), SpecPlannerEngine)
+    assert run_engine.resolve_engine("langgraph").runtime == "langgraph"   # shipped in M5
 
 
 def test_resolve_none_falls_back_to_default():
@@ -32,9 +33,7 @@ def test_resolve_none_falls_back_to_default():
     assert run_engine.resolve_engine(None).runtime == run_engine.DEFAULT_RUNTIME
 
 
-def test_resolve_unavailable_or_unknown_raises():
-    with pytest.raises(ValueError):
-        run_engine.resolve_engine("langgraph")   # recognized but not shipped yet
+def test_resolve_unknown_raises():
     with pytest.raises(ValueError):
         run_engine.resolve_engine("nope")
 

@@ -131,6 +131,9 @@ from .api.document_categories import categories_repo_router, categories_ws_route
 from .api.skills import skills_repo_router, skills_ws_router
 from .api.agents import agents_ws_router, agents_repo_router
 from .api.spec_studio import router as spec_studio_router
+from .api.reflection import router as reflection_router
+from .api.plans import router as plans_router
+from .api.agent_bridge import router as agent_bridge_router
 from .api.workspace_llm import router as workspace_llm_router
 from .api.tech_stack import workspace_router as tech_stack_ws_router, repo_router as tech_stack_repo_router
 from .api.code_index import router as code_index_router
@@ -189,6 +192,8 @@ app.include_router(skills_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{
 app.include_router(agents_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/agents", tags=["agents"])
 app.include_router(agents_repo_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/agents", tags=["agents"])
 app.include_router(spec_studio_router, prefix=f"{settings.API_V1_STR}/studio", tags=["spec-studio"])
+app.include_router(reflection_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/lessons", tags=["reflection"])
+app.include_router(plans_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues/{{number}}/plan", tags=["plans"])
 app.include_router(workspace_llm_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/llm", tags=["workspace-llm"])
 app.include_router(tech_stack_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/tech-stack", tags=["tech-stack"])
 app.include_router(tech_stack_repo_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/tech-stack", tags=["tech-stack"])
@@ -205,6 +210,7 @@ app.include_router(rework_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}
 # runs_router's GET /runs/{run_id} (which would otherwise capture "diff" as a run id).
 app.include_router(run_analysis_router, prefix=f"{settings.API_V1_STR}/runs", tags=["runs"])
 app.include_router(runs_router, prefix=f"{settings.API_V1_STR}/runs", tags=["runs"])
+app.include_router(agent_bridge_router, prefix=f"{settings.API_V1_STR}/runs", tags=["agent-bridge"])
 app.include_router(telemetry_router, prefix=f"{settings.API_V1_STR}/telemetry", tags=["telemetry"])
 app.include_router(fleet_router, prefix=f"{settings.API_V1_STR}/fleet", tags=["fleet"])
 app.include_router(activity_router, prefix=f"{settings.API_V1_STR}/activity", tags=["activity"])

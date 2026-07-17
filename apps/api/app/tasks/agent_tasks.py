@@ -22,10 +22,39 @@ import logging
 from ..celery_app import celery
 from ..core.database import SessionLocal
 from ..services import spec_writer  # noqa: F401 — registers SpecWriterEngine on the port (worker side)
+from ..services import reflect_engine  # noqa: F401 — registers ReflectionEngine on the port (worker side)
+from ..services import langgraph_engine  # noqa: F401 — registers LangGraphEngine on the port (worker side)
 
 logger = logging.getLogger(__name__)
 
 _TERMINAL = ("completed", "failed", "aborted")
+
+
+def _maybe_trigger_reflection(db, run) -> None:
+    """After a task-bearing work run reaches a terminal state, dispatch a ``reflect`` run to
+    distill reusable lessons from its trace. Opt-in (``settings.REFLECTION_ENABLED``) and
+    best-effort — never affects the source run. Guarded so reflection runs never reflect on
+    themselves, and only task-bearing runs (an issue is bound) are reflected on."""
+    from ..core.config import settings
+    if not getattr(settings, "REFLECTION_ENABLED", False):
+        return
+    if run.runtime == "reflect" or run.issue_id is None:
+        return
+    try:
+        from ..models.agent_trace import AgentRun
+        from ..services import agent_dispatcher
+        reflect = AgentRun(
+            agent_name="reflector", model=run.model,
+            repository_id=run.repository_id, workspace_id=run.workspace_id,
+            issue_id=run.issue_id, runtime="reflect",
+            engine_input={"source_run_id": str(run.id)}, status="running",
+        )
+        db.add(reflect)
+        db.commit()
+        db.refresh(reflect)
+        agent_dispatcher.get_dispatcher().dispatch(str(reflect.id))
+    except Exception:  # pragma: no cover - reflection is best-effort, never fails the source run
+        logger.debug("reflection trigger skipped for run %s", run.id, exc_info=True)
 
 
 @celery.task(name="agent.execute_agent_run")
@@ -68,13 +97,24 @@ def execute_agent_run(run_id: str):
             if run.status not in _TERMINAL:
                 run_lifecycle.close_run(db, run, status="failed", outcome=f"engine error: {e}"[:2000])
                 db.commit()
+            _maybe_trigger_reflection(db, run)   # lessons from failures are worth capturing too
             return {"run_id": run_id, "status": "failed"}
+
+        # A LangGraph run can PAUSE for a human (interrupt): it's suspended, not finished. Mark it
+        # `waiting` (the reaper skips it; it resumes via services.langgraph_engine.resume_run) and
+        # do NOT close or reflect — there's no outcome yet.
+        if outcome.status == "waiting":
+            if run.status == "running":
+                run.status = "waiting"
+                db.commit()
+            return {"run_id": run_id, "status": "waiting", "detail": outcome.detail}
 
         # Close with the engine's outcome — unless the engine already closed the run (coding
         # agent, via stream_run), in which case re-closing would duplicate its close side effects.
         if run.status not in _TERMINAL:
             run_lifecycle.close_run(db, run, status=outcome.status, outcome=outcome.outcome)
             db.commit()
+        _maybe_trigger_reflection(db, run)
         logger.info("execute_agent_run %s finished via %s: status=%s",
                     run_id, run.runtime or run_engine.DEFAULT_RUNTIME, run.status)
         return {"run_id": run_id, "status": run.status, "detail": outcome.detail}
