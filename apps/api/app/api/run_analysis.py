@@ -43,6 +43,7 @@ from ..models.agent_trace import (
     AgentRun,
     AgentTraceEvent,
     AgentEventAnnotation,
+    RunBead,
 )
 
 logger = logging.getLogger(__name__)
@@ -67,6 +68,33 @@ def _accessible_repo_ids(db: Session, user: User) -> set:
         except Exception:  # pragma: no cover - RBAC lookup is best-effort
             pass
     return ids
+
+
+def _require_run_access(db: Session, run: AgentRun, current_user: User) -> None:
+    """Tenant guard for by-id run reads (diff/outcome/churn/annotations). The caller may
+    read a run only if it's their own OR attributable to a repo they can access (via
+    repository_id, else its bound issue). 404 (not 403) so we never confirm a run's
+    existence to an unauthorized caller. Local mirror of runs._require_run_access — kept
+    here to avoid importing the churn-free runs.py router (matches _accessible_repo_ids)."""
+    if run.agent_user_id is not None and run.agent_user_id == current_user.id:
+        return
+    accessible = _accessible_repo_ids(db, current_user)
+    repo_id = run.repository_id
+    if repo_id is None:
+        issue_id = run.issue_id
+        if issue_id is None:
+            link = (
+                db.query(RunBead)
+                .filter(RunBead.run_id == run.id, RunBead.issue_id.isnot(None))
+                .order_by(RunBead.claimed_at.desc())
+                .first()
+            )
+            issue_id = link.issue_id if link else None
+        if issue_id is not None:
+            row = db.query(Issue.repository_id).filter(Issue.id == issue_id).first()
+            repo_id = row[0] if row else None
+    if repo_id is None or repo_id not in accessible:
+        raise HTTPException(status_code=404, detail="Run not found")
 
 
 @router.get("/tool-analytics")
@@ -765,6 +793,8 @@ async def diff_runs(
     br = _load_run(run_b)
     if ar is None or br is None:
         raise HTTPException(status_code=404, detail="One or both runs not found")
+    _require_run_access(db, ar, current_user)
+    _require_run_access(db, br, current_user)
 
     def _events(run: AgentRun) -> list:
         return (
@@ -1045,9 +1075,7 @@ async def get_run_churn(
         run = None  # malformed UUID — not found, not a 500
     if not run:
         raise HTTPException(status_code=404, detail="Run not found")
-    repo_ids = _accessible_repo_ids(db, current_user)
-    if run.repository_id is not None and run.repository_id not in repo_ids:
-        raise HTTPException(status_code=404, detail="Run not found")
+    _require_run_access(db, run, current_user)
 
     events = (
         db.query(AgentTraceEvent)
@@ -1095,6 +1123,7 @@ async def get_run_outcome(
     run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
     if not run:
         raise HTTPException(status_code=404, detail="Run not found")
+    _require_run_access(db, run, current_user)
 
     # Linked PRs for the run's issue (the run's denormalized issue_id is the
     # authoritative correlation; an issue may have several PRs over its life).
@@ -1181,8 +1210,15 @@ def _annotation_dict(a: AgentEventAnnotation) -> dict:
     }
 
 
-def _load_event_for_run(db: Session, run_id: str, event_id: str) -> AgentTraceEvent:
-    """Resolve an event that belongs to the given run, or 404."""
+def _load_event_for_run(db: Session, run_id: str, event_id: str, current_user: User) -> AgentTraceEvent:
+    """Resolve an event that belongs to the given run (tenant-guarded), or 404."""
+    try:
+        run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+    except Exception:
+        run = None  # malformed UUID — not found, not a 500
+    if not run:
+        raise HTTPException(status_code=404, detail="Event not found for this run")
+    _require_run_access(db, run, current_user)
     try:
         event = (
             db.query(AgentTraceEvent)
@@ -1190,7 +1226,6 @@ def _load_event_for_run(db: Session, run_id: str, event_id: str) -> AgentTraceEv
             .first()
         )
     except Exception:
-        # Malformed UUID — not found, not a 500.
         event = None
     if not event:
         raise HTTPException(status_code=404, detail="Event not found for this run")
@@ -1210,7 +1245,7 @@ async def create_event_annotation(
     if not body:
         raise HTTPException(status_code=400, detail="Annotation body is required")
 
-    _load_event_for_run(db, run_id, event_id)
+    _load_event_for_run(db, run_id, event_id, current_user)
 
     annotation = AgentEventAnnotation(
         event_id=event_id,
@@ -1231,7 +1266,7 @@ async def list_event_annotations(
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     """List the 'why' notes pinned to a trace event, oldest first."""
-    _load_event_for_run(db, run_id, event_id)
+    _load_event_for_run(db, run_id, event_id, current_user)
 
     annotations = (
         db.query(AgentEventAnnotation)

@@ -47,3 +47,32 @@ def test_unfiltered_list_includes_own_orphans(client, db, owner, repo):
     assert resp.status_code == 200
     ids = {r["run_id"] for r in resp.json()["runs"]}
     assert str(orphan.id) in ids
+
+
+def test_by_id_run_reads_block_non_members(client, db, owner, repo, make_user):
+    """A run in someone else's repo must not be readable by a stranger via a guessed id —
+    detail, events, churn, and outcome all 404 (never leaked)."""
+    run = _run(db, repo_id=repo.id, owner_id=owner.id, name="theirs")
+    db.flush()
+
+    client.set_user(owner)  # the owner can read it
+    assert client.get(f"/api/v1/runs/{run.id}").status_code == 200
+
+    stranger = make_user()  # not a member of the repo's workspace
+    client.set_user(stranger)
+    assert client.get(f"/api/v1/runs/{run.id}").status_code == 404
+    assert client.get(f"/api/v1/runs/{run.id}/events").status_code == 404
+    assert client.get(f"/api/v1/runs/{run.id}/churn").status_code == 404
+    assert client.get(f"/api/v1/runs/{run.id}/outcome").status_code == 404
+
+
+def test_own_unattributed_run_is_owner_only(client, db, owner, make_user):
+    """An unattributed run (no repo, no issue) is readable only by the user who ran it."""
+    stranger = make_user()
+    run = _run(db, owner_id=stranger.id, name="orphan")
+    db.flush()
+
+    client.set_user(stranger)
+    assert client.get(f"/api/v1/runs/{run.id}").status_code == 200   # own run
+    client.set_user(owner)
+    assert client.get(f"/api/v1/runs/{run.id}").status_code == 404   # not theirs, unattributed

@@ -651,6 +651,35 @@ async def ingest_transcript(
     }
 
 
+def _require_run_access(db: Session, run: AgentRun, current_user: User) -> None:
+    """Tenant guard for by-id run reads. The caller may read a run only if it's their own
+    OR it's attributable to a repo they can access (via the denormalized repository_id,
+    else its bound issue). Without this, run detail / events / blobs — which can carry tool
+    output, file contents and prompts — were readable cross-tenant by a guessed run id.
+    Mirrors the /runs/{id}/churn guard."""
+    if run.agent_user_id is not None and run.agent_user_id == current_user.id:
+        return
+    from .fleet import _accessible_repo_ids
+    accessible = _accessible_repo_ids(db, current_user)
+    repo_id = run.repository_id
+    if repo_id is None:
+        issue_id = run.issue_id
+        if issue_id is None:
+            link = (
+                db.query(RunBead)
+                .filter(RunBead.run_id == run.id, RunBead.issue_id.isnot(None))
+                .order_by(RunBead.claimed_at.desc())
+                .first()
+            )
+            issue_id = link.issue_id if link else None
+        if issue_id is not None:
+            row = db.query(Issue.repository_id).filter(Issue.id == issue_id).first()
+            repo_id = row[0] if row else None
+    if repo_id is None or repo_id not in accessible:
+        # 404, not 403 — don't confirm the run's existence to an unauthorized caller.
+        raise HTTPException(status_code=404, detail="Run not found")
+
+
 @router.get("/{run_id}")
 async def get_run(
     run_id: str,
@@ -661,6 +690,7 @@ async def get_run(
     run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
     if not run:
         raise HTTPException(status_code=404, detail="Run not found")
+    _require_run_access(db, run, current_user)
     return _run_summary(db, run)
 
 
@@ -715,6 +745,7 @@ async def stream_run(
     run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
     if not run:
         raise HTTPException(status_code=404, detail="Run not found")
+    _require_run_access(db, run, current_user)
     # Don't hold the DB session open for the life of the stream.
     db.close()
 
@@ -776,6 +807,7 @@ async def get_run_events(
     run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
     if not run:
         raise HTTPException(status_code=404, detail="Run not found")
+    _require_run_access(db, run, current_user)
     q = db.query(AgentTraceEvent).filter(AgentTraceEvent.run_id == run_id)
     if message_subtype:
         q = q.filter(AgentTraceEvent.message_subtype == message_subtype)
@@ -792,6 +824,10 @@ async def get_event_blob(
 ):
     """Lazy-load an event's full payload from object storage (Bash stdout, file
     contents, etc.). The inline preview is on the event itself."""
+    run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+    _require_run_access(db, run, current_user)
     event = db.query(AgentTraceEvent).filter(
         AgentTraceEvent.id == event_id,
         AgentTraceEvent.run_id == run_id,
