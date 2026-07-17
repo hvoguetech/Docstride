@@ -63,3 +63,54 @@ def reap_stale_runs_task() -> int:
         return len(reap_stale_runs(db))
     finally:
         db.close()
+
+
+def reconcile_waiting_graphs(db) -> list[str]:
+    """Resume LangGraph runs stuck ``waiting`` whose delegated child coding run already finished
+    (the ``agent-completed`` resume callback was missed — network blip, worker crash). Purely
+    DB-driven: a terminal child coding run whose ``engine_input.resume_run_id`` points at a still
+    -``waiting`` parent means the parent should have resumed. Returns the resumed parent ids."""
+    from ..services import langgraph_engine
+
+    waiting = (
+        db.query(AgentRun)
+        .filter(AgentRun.status == "waiting", AgentRun.runtime == "langgraph")
+        .all()
+    )
+    resumed: list[str] = []
+    for parent in waiting:
+        child = (
+            db.query(AgentRun)
+            .filter(
+                AgentRun.runtime == "coding_agent",
+                AgentRun.status.in_(("completed", "failed", "aborted")),
+                AgentRun.engine_input["resume_run_id"].astext == str(parent.id),
+            )
+            .order_by(AgentRun.ended_at.desc())
+            .first()
+        )
+        if child is None:
+            continue  # its coding run is still running (or never dispatched) — leave it waiting
+        try:
+            langgraph_engine.resume_and_apply(
+                db, parent,
+                {"result": child.outcome or "", "is_error": child.status != "completed"},
+            )
+            db.commit()
+            resumed.append(str(parent.id))
+        except Exception:  # pragma: no cover - best-effort; a failed resume retries next sweep
+            db.rollback()
+            logger.exception("reconcile_waiting_graphs: failed to resume %s", parent.id)
+    if resumed:
+        logger.info("graph reconcile: resumed %d stuck waiting run(s)", len(resumed))
+    return resumed
+
+
+@celery.task(name="runs.reconcile_waiting_graphs")
+def reconcile_waiting_graphs_task() -> int:
+    """Beat entrypoint — resume graph runs whose coding delegation finished but never resumed."""
+    db = SessionLocal()
+    try:
+        return len(reconcile_waiting_graphs(db))
+    finally:
+        db.close()

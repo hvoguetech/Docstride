@@ -165,6 +165,9 @@ class Settings(BaseSettings):
     # and telemetry events bump last_seen; the reaper flips timed-out running runs to stale.
     RUN_HEARTBEAT_TIMEOUT_SECS: int = 300        # 5 min with no ping/event ⇒ stale
     RUN_REAPER_INTERVAL_SECS: int = 60           # how often the celery-beat reaper sweeps
+    # How often the reconcile sweep resumes LangGraph runs whose coding delegation finished but
+    # whose completion callback was missed (atlas #259 M5).
+    GRAPH_RECONCILE_INTERVAL_SECS: int = 60
 
     # Dedup (LLM duplicate detection). No-ops without an embeddings key (fail-open).
     OPENAI_API_KEY: Optional[str] = None

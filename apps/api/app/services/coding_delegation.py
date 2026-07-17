@@ -57,6 +57,26 @@ def dispatch_coding_run(db: Session, *, repository, prompt: str,
     return run
 
 
+def launch_coding_graph(db: Session, *, repository, prompt: str, agent_user_id=None,
+                        issue=None) -> AgentRun:
+    """Open a ``langgraph`` run that executes the coding graph (delegates the actual coding to a
+    ``claude -p`` E2B run) and dispatch it through the port. Returns the graph run."""
+    from . import agent_dispatcher
+    run = AgentRun(
+        agent_user_id=agent_user_id, agent_name="coding-graph",
+        repository_id=repository.id, workspace_id=repository.workspace_id,
+        issue_id=(issue.id if issue is not None else None),
+        runtime="langgraph",
+        engine_input={"graph": "coding", "prompt": prompt},
+        status="running",
+    )
+    db.add(run)
+    db.commit()
+    db.refresh(run)
+    agent_dispatcher.get_dispatcher().dispatch(str(run.id))
+    return run
+
+
 def make_coding_node(db: Session, repository, *, graph_run: AgentRun, agent_user_id=None, issue=None):
     """A LangGraph node that delegates coding to a `claude -p` E2B run and pauses the graph until
     it finishes. State must carry ``prompt``; the node stores the child ``coding_run_id`` and the

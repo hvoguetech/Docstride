@@ -89,20 +89,12 @@ async def agent_completed(run_id: str, body: AgentCompletedRequest,
 
 def _resume_parent(db: Session, parent_id: str, resume_value) -> Optional[dict]:
     """Best-effort: resume the parent LangGraph run from its checkpoint with the coding result."""
-    from ..services import langgraph_engine, run_lifecycle
+    from ..services import langgraph_engine
     parent = db.query(AgentRun).filter(AgentRun.id == parent_id).first()
     if parent is None:
         return None
     try:
-        outcome = langgraph_engine.resume_run(db, parent, resume_value)
-        # Resuming un-pauses the graph: waiting → running, then either it pauses again (waiting)
-        # or completes. close_run only transitions a `running` run, so lift it off `waiting` first.
-        if parent.status == "waiting":
-            parent.status = "running"
-        if outcome.status == "waiting":
-            parent.status = "waiting"
-        elif parent.status not in ("completed", "failed", "aborted"):
-            run_lifecycle.close_run(db, parent, status=outcome.status, outcome=outcome.outcome)
+        langgraph_engine.resume_and_apply(db, parent, resume_value)
         db.commit()
         return {"run_id": str(parent.id), "status": parent.status}
     except Exception:  # pragma: no cover - resume is best-effort; the reaper backstops stuck runs
