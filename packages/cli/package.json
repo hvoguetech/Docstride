@@ -1,0 +1,30 @@
+{
+  "name": "ros-cli",
+  "version": "0.1.0",
+  "description": "Install a repo's centrally-managed Claude Code skills (and optional telemetry hooks) into a local .claude/ — pulled live from the platform's skills API.",
+  "type": "module",
+  "bin": {
+    "ros": "bin/cli.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "assets",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node bin/cli.mjs"
+  },
+  "keywords": [
+    "claude-code",
+    "skills",
+    "hooks",
+    "cli",
+    "ros",
+    "gpm"
+  ],
+  "license": "UNLICENSED"
+}
