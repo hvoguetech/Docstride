@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { HowItWorksFlow } from './how-it-works-flow';
+import { SpecStudioChat } from './spec-studio-chat';
 import { AddToProjectDialog } from '@/components/members/add-to-project-dialog';
 
 interface DashboardData {
@@ -118,6 +119,7 @@ export default function DashboardPage() {
           <HowItWorksFlow base={base} />
         </aside>
         <div className="space-y-8 min-w-0">
+      {!loading && <SpecStudioChat repos={repos} />}
       {loading ? (
         <>
           <Skeleton className="h-8 w-48" />

@@ -1,0 +1,124 @@
+"""Spec Studio — dashboard entry point that turns an idea or a file into a spec + a run.
+
+The trigger the orchestrator was missing on the dashboard side. Two intents, each routed to the
+"relevant" RunEngine and dispatched through the port (payload = run_id only):
+
+- ``POST /studio/specs/generate`` — a free-text prompt → a new (empty) spec Document + a streamed
+  ``spec_writer`` run that drafts the spec into it.
+- ``POST /studio/specs/upload`` — an uploaded file → a parsed spec Document + a streamed
+  ``spec_planner`` run that decomposes it into an epic + INVEST stories (propose-only).
+
+Both return ``{run_id, stream_url, document_id, spec_url}`` so the dashboard chat can watch the
+run live at ``GET /api/v1/runs/{run_id}/stream`` and link through to the spec.
+
+Reuse over duplication: document creation/import goes through the existing documents endpoints
+(revisioning, chunking, spec extraction all intact); this module only adds the run launch.
+"""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, File, Form, UploadFile
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from ..core.config import settings
+from ..core.database import get_db
+from ..middleware.auth import get_current_user_or_api_key
+from ..models.document import Document
+from ..models.user import User
+from ..schemas.document import DocumentCreate
+from ..services import spec_writer  # noqa: F401 — registers SpecWriterEngine on the port
+from .documents import create_document, get_repository_or_404, import_document
+
+router = APIRouter()
+
+
+class GenerateSpecRequest(BaseModel):
+    owner: str
+    repo: str
+    prompt: str
+    title: str | None = None
+
+
+def _derive_title(prompt: str) -> str:
+    """A short doc title from the prompt's first line (spec writer sets the real H1)."""
+    first = (prompt or "").strip().splitlines()[0] if (prompt or "").strip() else ""
+    first = first.lstrip("# ").strip()
+    return (first[:80] or "Untitled spec")
+
+
+def _launch(db: Session, *, repository, document: Document, current_user: User,
+            owner: str, repo: str, runtime: str, agent_name: str, engine_input: dict) -> dict:
+    """Open a background run bound to (repo, doc) and dispatch it by id through the port."""
+    from ..models.agent_trace import AgentRun
+    from ..services import agent_dispatcher
+
+    run = AgentRun(
+        agent_user_id=current_user.id,
+        agent_name=agent_name,
+        model=settings.SPEC_EXTRACTION_MODEL,
+        repository_id=repository.id,
+        workspace_id=repository.workspace_id,
+        issue_id=None,
+        runtime=runtime,
+        engine_input=engine_input,
+        status="running",
+    )
+    db.add(run)
+    db.commit()
+    db.refresh(run)
+
+    agent_dispatcher.get_dispatcher().dispatch(str(run.id))
+    return {
+        "run_id": str(run.id),
+        "status": run.status,
+        "stream_url": f"/api/v1/runs/{run.id}/stream",
+        "document_id": str(document.id),
+        "spec_url": f"/{owner}/{repo}/docs/{document.id}",
+    }
+
+
+@router.post("/specs/generate")
+async def generate_spec(
+    body: GenerateSpecRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Prompt → a new spec doc + a streamed ``spec_writer`` run that drafts it."""
+    repository = get_repository_or_404(body.owner, body.repo, db, current_user)
+    doc = await create_document(
+        body.owner, body.repo,
+        DocumentCreate(title=body.title or _derive_title(body.prompt),
+                       content_text="", category="product-spec",
+                       summary="Drafting from a prompt…"),
+        db, current_user,
+    )
+    document = db.query(Document).filter(Document.id == doc.id).first()
+    return _launch(
+        db, repository=repository, document=document, current_user=current_user,
+        owner=body.owner, repo=body.repo, runtime="spec_writer", agent_name="spec-writer",
+        engine_input={"document_id": str(document.id), "prompt": body.prompt,
+                      "model": settings.SPEC_EXTRACTION_MODEL},
+    )
+
+
+@router.post("/specs/upload")
+async def upload_spec(
+    owner: str = Form(...),
+    repo: str = Form(...),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Uploaded file → a parsed spec doc + a streamed ``spec_planner`` run that decomposes it."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    doc = await import_document(
+        owner, repo, file=file, folder_id=None, category="product-spec",
+        db=db, current_user=current_user,
+    )
+    document = db.query(Document).filter(Document.id == doc.id).first()
+    return _launch(
+        db, repository=repository, document=document, current_user=current_user,
+        owner=owner, repo=repo, runtime="spec_planner", agent_name="spec-planner",
+        engine_input={"document_id": str(document.id), "model": settings.SPEC_EXTRACTION_MODEL},
+    )

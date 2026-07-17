@@ -21,6 +21,7 @@ import logging
 
 from ..celery_app import celery
 from ..core.database import SessionLocal
+from ..services import spec_writer  # noqa: F401 — registers SpecWriterEngine on the port (worker side)
 
 logger = logging.getLogger(__name__)
 
