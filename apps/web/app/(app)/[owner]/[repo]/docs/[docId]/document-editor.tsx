@@ -900,6 +900,15 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
   const [showLockDialog, setShowLockDialog] = useState(false);
   const [showUnlockDialog, setShowUnlockDialog] = useState(false);
 
+  // Keep the lock UI in sync with server truth when the document prop refetches (e.g. running the
+  // planner hard-locks the spec from the Plan dialog). The editor's key is the revision id, which
+  // does not change on lock, so it never remounts — this mirrors the fresh lock state into state.
+  useEffect(() => {
+    setIsLocked(document.isLocked ?? false);
+    setLockedByUsername(document.lockedByUsername ?? null);
+    setLockReason(document.lockReason ?? null);
+  }, [document.isLocked, document.lockedByUsername, document.lockReason]);
+
   // Resolve [[Title]] wiki-links rendered by renderMarkdown as <a data-spec-link="Title">: look
   // each title up in the repo's documents and set the anchor's href (or leave it plain if there's
   // no such spec). Runs after each render so freshly-rendered preview/read-only bodies get linked.

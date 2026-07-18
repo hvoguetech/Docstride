@@ -160,7 +160,7 @@ export default function DocumentPage() {
   };
 
   // TanStack Query so readiness-gate mutations can invalidate and refresh this doc.
-  const { data: apiDoc, isLoading: loading } = useApiQuery<ApiDocument>(
+  const { data: apiDoc, isLoading: loading, refetch: refetchDoc } = useApiQuery<ApiDocument>(
     queryKeys.docs.detail(owner, repo, docId),
     `/repos/${owner}/${repo}/documents/${docId}`,
   );
@@ -233,7 +233,7 @@ export default function DocumentPage() {
                 </DropdownMenuContent>
               </DropdownMenu>
               <TransferOwnerDialog owner={owner} repo={repo} docId={docId} open={transferOpen} onOpenChange={setTransferOpen} showTrigger={false} />
-              <PlanDialog owner={owner} repo={repo} docId={docId} open={planOpen} onOpenChange={setPlanOpen} />
+              <PlanDialog owner={owner} repo={repo} docId={docId} open={planOpen} onOpenChange={setPlanOpen} onLocked={() => refetchDoc()} />
               <div className="flex-1" />
               <Button
                 variant={agentOpen ? 'secondary' : 'ghost'} size="sm" className="h-8 shrink-0"

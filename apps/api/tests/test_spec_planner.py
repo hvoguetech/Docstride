@@ -149,6 +149,15 @@ def test_plan_stream_endpoint_opens_run_and_dispatches(client, db, owner, repo, 
     assert run.engine_input["document_id"] == str(doc.id)
     assert run.engine_input["answers"] == [{"question": "Which channels?", "answer": "#ops"}]
 
+    # Running the planner pins the plan to the source revision AND hard-locks the spec so edits
+    # are blocked until a human unlocks (chosen lock-on-plan-run semantics).
+    assert run.engine_input["revision_id"] == str(doc.current_revision_id)
+    assert body["locked"] is True and body["revision_id"] == str(doc.current_revision_id)
+    from app.models.document import Document
+    db.expire_all()
+    fresh = db.query(Document).filter(Document.id == doc.id).first()
+    assert fresh.is_locked is True and fresh.locked_by_id == owner.id
+
     assert len(calls) == 1
     (args, kwargs) = calls[0]
     assert args == (body["run_id"],) and not kwargs   # thin payload = run_id only

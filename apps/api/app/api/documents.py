@@ -3182,6 +3182,17 @@ async def stream_spec_plan(
     repository, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
     answers = [a.model_dump() for a in body.answers] if (body and body.answers) else None
 
+    # A plan is pinned to the revision it is generated from, and running the planner hard-locks
+    # the spec (chosen semantics): edits are blocked until a human unlocks, and clicking Plan
+    # again re-pins to the (possibly newer) current revision and re-locks — the fresh run
+    # supersedes the previous plan. Provenance (which revision) lives in engine_input so the run
+    # timeline + Plan dialog can show "planned from revision N".
+    pinned_rev = (db.query(DocumentRevision)
+                  .filter(DocumentRevision.id == document.current_revision_id).first())
+    document.is_locked = True
+    document.locked_by_id = current_user.id
+    document.locked_at = func.now()
+
     # Build the run directly (not run_lifecycle.open_run, whose session-adoption path could
     # attach to an unrelated running run). Self-describing: the whole kickoff lives in
     # engine_input so dispatch carries run_id only; the workspace key resolves at run time.
@@ -3196,6 +3207,8 @@ async def stream_spec_plan(
             "document_id": str(document.id),
             "answers": answers,
             "model": settings.SPEC_EXTRACTION_MODEL,
+            "revision_id": str(document.current_revision_id) if document.current_revision_id else None,
+            "revision_number": pinned_rev.revision_number if pinned_rev else None,
         },
         status="running",
     )
@@ -3205,7 +3218,10 @@ async def stream_spec_plan(
 
     agent_dispatcher.get_dispatcher().dispatch(str(run.id))
     return {"run_id": str(run.id), "status": run.status,
-            "stream_url": f"/api/v1/runs/{run.id}/stream"}
+            "stream_url": f"/api/v1/runs/{run.id}/stream",
+            "locked": True,
+            "revision_id": str(document.current_revision_id) if document.current_revision_id else None,
+            "revision_number": pinned_rev.revision_number if pinned_rev else None}
 
 
 # ── Clarifying / open questions: answer them, then refine the spec (atlas #263) ──

@@ -9,7 +9,7 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
-import { Loader2, Sparkles, HelpCircle } from 'lucide-react';
+import { Loader2, Sparkles, HelpCircle, Lock } from 'lucide-react';
 
 // Spec Planner (SDLC refiner) — decompose a spec into an epic + INVEST user stories with BDD
 // acceptance criteria. propose→review→create, human-gated. The proposal is now produced by a
@@ -31,9 +31,12 @@ type Plan = {
 const acText = (ac: AC) => ac.text || `Given ${ac.given} · When ${ac.when} · Then ${ac.then}`;
 
 export function PlanDialog({
-  owner, repo, docId, open, onOpenChange,
+  owner, repo, docId, open, onOpenChange, onLocked,
 }: {
   owner: string; repo: string; docId: string; open: boolean; onOpenChange: (o: boolean) => void;
+  // Called after the planner run locks the spec, so the parent can refetch the document and
+  // reflect its now-locked state in the editor.
+  onLocked?: () => void;
 }) {
   const router = useRouter();
   const base = `/repos/${owner}/${repo}/documents/${docId}`;
@@ -44,6 +47,9 @@ export function PlanDialog({
   const [error, setError] = useState<string | null>(null);
   const [include, setInclude] = useState<Record<number, boolean>>({});
   const [makeEpic, setMakeEpic] = useState(true);
+  // Revision the plan is pinned to (null until the run opens). Running the planner hard-locks
+  // the spec to this revision; editing requires unlocking, and re-planning re-pins + re-locks.
+  const [pinnedRev, setPinnedRev] = useState<number | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const thinkRef = useRef('');
@@ -97,13 +103,17 @@ export function PlanDialog({
     abortRef.current = ac;
     setError(null); setPlan(null); setThinking(''); thinkRef.current = '';
     gotPlanRef.current = false; setInclude({}); setMakeEpic(true); setStreaming(true);
+    setPinnedRev(null);
 
     let runId = '';
     try {
-      const launch = await apiFetch<{ run_id: string }>(
+      const launch = await apiFetch<{ run_id: string; revision_number: number | null; locked: boolean }>(
         `${base}/plan/stream`, { method: 'POST', body: JSON.stringify({ answers: [] }) },
       );
       runId = launch.run_id;
+      setPinnedRev(launch.revision_number ?? null);
+      // The run has locked the spec — let the parent refetch so the editor shows it locked.
+      if (launch.locked) onLocked?.();
     } catch (e: any) {
       setStreaming(false);
       setError(e?.message || 'Failed to start the planner');
@@ -188,6 +198,17 @@ export function PlanDialog({
             (INVEST, BDD acceptance criteria) and create them. Nothing is created until you click Create.
           </DialogDescription>
         </DialogHeader>
+
+        {pinnedRev != null && (
+          <div className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-200">
+            <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>
+              Spec locked and pinned to <span className="font-medium">revision {pinnedRev}</span>.
+              Editing is blocked until you unlock it; re-opening Plan re-plans and re-pins to the
+              latest revision.
+            </span>
+          </div>
+        )}
 
         {(streaming || thinking) && (
           <div className="space-y-2">
