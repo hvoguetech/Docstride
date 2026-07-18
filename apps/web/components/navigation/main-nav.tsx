@@ -54,6 +54,12 @@ const navigation: NavItem[] = [
     description: 'Overview'
   },
   {
+    title: 'Builder',
+    href: '/builder',
+    icon: Sparkles,
+    description: 'Chat → spec, plan, and preview in one workspace'
+  },
+  {
     title: 'Projects',
     href: '/repositories',
     icon: FolderOpen,
