@@ -31,6 +31,9 @@ interface RichTextEditorProps {
   onChange?: (markdown: string) => void;
   editable?: boolean;
   className?: string;
+  // Tailwind min-height for the editable area (defaults to the tall doc-editor height). Pass a
+  // shorter value like "min-h-[120px]" for compact surfaces such as comment boxes.
+  minHeight?: string;
 }
 
 function ToolbarButton({
@@ -111,7 +114,7 @@ function Toolbar({ editor }: { editor: Editor }) {
   );
 }
 
-export function RichTextEditor({ value, onChange, editable = true, className }: RichTextEditorProps) {
+export function RichTextEditor({ value, onChange, editable = true, className, minHeight }: RichTextEditorProps) {
   // Track the last markdown we emitted so external value-syncs (e.g. restoring a
   // revision) reset the editor, while our own keystroke updates do not (which would
   // otherwise fight the cursor on every change).
@@ -127,7 +130,7 @@ export function RichTextEditor({ value, onChange, editable = true, className }: 
     immediatelyRender: false, // required under Next.js SSR
     editorProps: {
       attributes: {
-        class: 'prose prose-sm dark:prose-invert max-w-none focus:outline-none min-h-[420px] px-4 py-3',
+        class: cn('prose prose-sm dark:prose-invert max-w-none focus:outline-none px-4 py-3', minHeight ?? 'min-h-[420px]'),
       },
     },
     onUpdate: ({ editor }) => {

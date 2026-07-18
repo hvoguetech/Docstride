@@ -18,7 +18,7 @@ import { Input } from '@/components/ui/input';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Separator } from '@/components/ui/separator';
 import { Textarea } from '@/components/ui/textarea';
-import { MentionTextarea } from '@/components/mention-textarea';
+import { RichTextEditor } from '@/components/rich-text-editor';
 import { IssueFoldersSection } from './issue-folders-section';
 import { IssueLinksSection } from './issue-links-section';
 import {
@@ -318,7 +318,6 @@ export default function IssuePage() {
   const [creatingDoc, setCreatingDoc] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadedFiles, setUploadedFiles] = useState<{ name: string; id: string }[]>([]);
-  const [showPreview, setShowPreview] = useState(false);
   const [labels, setLabels] = useState<LabelData[]>([]);
   const [assignees, setAssignees] = useState<UserData[]>([]);
   const [priority, setPriority] = useState<Priority>('normal');
@@ -668,7 +667,6 @@ export default function IssuePage() {
     setTimeline((prev) => [...prev, event]);
     setCommentText('');
     setCommentAttachments([]);
-    setShowPreview(false);
 
     // Persist to API, then replace the optimistic entry with the real comment.
     try {
@@ -939,13 +937,11 @@ export default function IssuePage() {
                 <CardContent>
                   {isEditingBody ? (
                     <div className="space-y-3">
-                      <MentionTextarea
-                        owner={owner}
-                        repo={repo}
+                      <RichTextEditor
                         value={editBody}
-                        onChange={(e) => setEditBody(e.target.value)}
-                        rows={12}
-                        className="font-mono text-sm"
+                        onChange={setEditBody}
+                        minHeight="min-h-[240px]"
+                        className="rounded-md border"
                       />
                       <div className="flex items-center justify-end gap-2">
                         <Button variant="outline" size="sm" onClick={cancelBodyEdit}>
@@ -1105,55 +1101,15 @@ export default function IssuePage() {
               </CardHeader>
               <CardContent>
                 <div className="space-y-3">
-                  {/* Write / Preview tabs */}
-                  <div className="flex border-b">
-                    <button
-                      className={`px-3 py-1.5 text-sm font-medium border-b-2 -mb-px transition-colors ${
-                        !showPreview
-                          ? 'border-primary text-primary'
-                          : 'border-transparent text-muted-foreground hover:text-foreground'
-                      }`}
-                      onClick={() => setShowPreview(false)}
-                    >
-                      Write
-                    </button>
-                    <button
-                      className={`px-3 py-1.5 text-sm font-medium border-b-2 -mb-px transition-colors ${
-                        showPreview
-                          ? 'border-primary text-primary'
-                          : 'border-transparent text-muted-foreground hover:text-foreground'
-                      }`}
-                      onClick={() => setShowPreview(true)}
-                    >
-                      Preview
-                    </button>
-                  </div>
-
-                  {showPreview ? (
-                    <div className="min-h-[120px] p-3 border rounded-md">
-                      {commentText.trim() ? (
-                        <div
-                          className="prose prose-sm max-w-none text-foreground"
-                          dangerouslySetInnerHTML={{ __html: renderMarkdown(commentText) }}
-                        />
-                      ) : (
-                        <p className="text-muted-foreground text-sm">Nothing to preview</p>
-                      )}
-                    </div>
-                  ) : (
-                    <MentionTextarea
-                      owner={owner}
-                      repo={repo}
-                      value={commentText}
-                      onChange={(e) => setCommentText(e.target.value)}
-                      placeholder="Leave a comment..."
-                      rows={4}
-                      className="min-h-[120px]"
-                    />
-                  )}
+                  <RichTextEditor
+                    value={commentText}
+                    onChange={setCommentText}
+                    minHeight="min-h-[120px]"
+                    className="rounded-md border"
+                  />
 
                   <p className="text-xs text-muted-foreground">
-                    Supports Markdown formatting.
+                    Rich text — headings, lists, bold, code. Type @username to mention someone.
                   </p>
 
                   <AttachmentUploader
