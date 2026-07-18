@@ -101,6 +101,14 @@ class Settings(BaseSettings):
     ORCHESTRATOR_URL: Optional[str] = None
     ORCHESTRATOR_INTERNAL_SECRET: Optional[str] = None
     ORCHESTRATOR_INGEST_SECRET: Optional[str] = None
+    # Interactive full-stack preview route (atlas #259): Neon branch-per-spec (durable data) +
+    # Freestyle persistent dev env (live preview URL). Both empty → the preview route is disabled
+    # (no-op) and only the E2B autonomous route is active. Additive; nothing else depends on these.
+    NEON_API_KEY: Optional[str] = None
+    NEON_API_URL: str = "https://console.neon.tech/api/v2"
+    NEON_PROJECT_ID: Optional[str] = None        # parent project a per-spec branch is cut from
+    FREESTYLE_API_KEY: Optional[str] = None
+    FREESTYLE_API_URL: str = "https://api.freestyle.sh"   # VERIFY against Freestyle's docs
     # Advisory spec attribute scoring (docs/spec-attribute-scoring-plan.md). Shares the
     # extraction LLM boundary/key; this toggle turns scoring off independently. Advisory
     # only — scores never gate a transition.

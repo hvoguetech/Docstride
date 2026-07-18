@@ -40,6 +40,16 @@ class GenerateSpecRequest(BaseModel):
     title: str | None = None
 
 
+class BuildRequest(BaseModel):
+    owner: str
+    repo: str
+    prompt: str = ""
+    # Optional mode hint: "interactive"/"preview" (Freestyle live preview) or "autonomous"/"task"
+    # (E2B). Omit to let the router decide (repo default → autonomous). The router falls back to
+    # autonomous if interactive is requested but the preview route isn't configured.
+    mode: str | None = None
+
+
 def _derive_title(prompt: str) -> str:
     """A short doc title from the prompt's first line (spec writer sets the real H1)."""
     first = (prompt or "").strip().splitlines()[0] if (prompt or "").strip() else ""
@@ -100,6 +110,21 @@ async def generate_spec(
         engine_input={"document_id": str(document.id), "prompt": body.prompt,
                       "model": settings.SPEC_EXTRACTION_MODEL},
     )
+
+
+@router.post("/build")
+async def build(body: BuildRequest, db: Session = Depends(get_db),
+                current_user: User = Depends(get_current_user_or_api_key)):
+    """One entry, router decides the path: E2B autonomous coding vs Freestyle live-preview build.
+    Returns ``{route, run_id, stream_url}`` — the caller watches the run regardless of route."""
+    from ..services import execution_router
+    repository = get_repository_or_404(body.owner, body.repo, db, current_user)
+    result = execution_router.launch_routed(
+        db, repository=repository, prompt=body.prompt, intent=body.mode,
+        agent_user_id=current_user.id,
+    )
+    result["stream_url"] = f"/api/v1/runs/{result['run_id']}/stream"
+    return result
 
 
 @router.post("/specs/upload")
