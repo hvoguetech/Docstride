@@ -101,10 +101,13 @@ class Settings(BaseSettings):
     ORCHESTRATOR_URL: Optional[str] = None
     ORCHESTRATOR_INTERNAL_SECRET: Optional[str] = None
     ORCHESTRATOR_INGEST_SECRET: Optional[str] = None
-    # Interactive full-stack preview route (atlas #259): Neon branch-per-spec (durable data). The
-    # Freestyle side runs on the ORCHESTRATOR (its SDK is Node) — the API reaches it via
-    # ORCHESTRATOR_URL, so FREESTYLE_API_KEY lives on the orchestrator, not here. Unset → the
-    # preview route is disabled (no-op) and only the E2B autonomous route is active.
+    # Interactive full-stack preview route (atlas #259): Neon branch-per-spec (durable data) + the
+    # standalone `freestyle-svc` (its SDK is Node) which the API reaches over the private network.
+    # FREESTYLE_API_KEY lives on freestyle-svc, never here or in a VM. Freestyle is DECOUPLED from
+    # the E2B orchestrator — the preview route needs only FREESTYLE_SERVICE_URL (+ its shared secret)
+    # and Neon, not ORCHESTRATOR_URL. Unset → the preview route is disabled and only E2B is active.
+    FREESTYLE_SERVICE_URL: Optional[str] = None
+    FREESTYLE_SERVICE_SECRET: Optional[str] = None
     NEON_API_KEY: Optional[str] = None
     NEON_API_URL: str = "https://console.neon.tech/api/v2"
     NEON_PROJECT_ID: Optional[str] = None        # parent project a per-spec branch is cut from
