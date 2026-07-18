@@ -6,11 +6,9 @@
 // fills in <claude>/telemetry.env and sources it. We still require explicit consent.
 
 import { mkdir, copyFile, readFile, writeFile, chmod, access } from 'node:fs/promises';
-import { join, dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { readJson, info, ok, warn, c } from './util.mjs';
-
-const ASSETS = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'assets');
+import { ASSETS } from './paths.mjs';
 
 // The events we wire telemetry into, with per-event timeouts (mirrors the repo's settings.json).
 const EVENTS = [

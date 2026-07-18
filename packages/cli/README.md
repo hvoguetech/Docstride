@@ -9,10 +9,14 @@ command is `ros`.
 > Confirm `ros-cli` is available on npm before `npm publish` (or set your own scope, e.g.
 > `@your-org/ros`).
 
+Two modes: **online** (default — always current) or **offline** (from a snapshot baked into
+the package by `ros bundle`, so a downloaded folder installs with no network).
+
 ## Usage
 
 ```bash
-npx ros-cli init [owner/repo] [options]
+npx ros-cli init   [owner/repo] [options]    # install skills + hooks into .claude/
+npx ros-cli bundle [owner/repo] [options]    # snapshot the repo's skills into the package
 ```
 
 `owner/repo`, the API key, and the API base are resolved in this order:
@@ -31,6 +35,7 @@ npx ros-cli init [owner/repo] [options]
 | `--api <url>` | API base URL |
 | `--key <gpc_…>` | Agent API key |
 | `--owner` / `--repo` | Repo, if not given as `owner/repo` |
+| `--offline` | (`init`) Install skills from the bundled snapshot instead of the API |
 | `--global` | Install into `~/.claude` instead of `./.claude` |
 | `--dir <path>` | Install into `<path>/.claude` |
 | `--skills-only` | Skills only (skip hooks) |
@@ -49,6 +54,23 @@ npx ros-cli init --skills-only
 
 # Everything into ~/.claude, no prompts (CI/onboarding scripts)
 npx ros-cli init marut/atlas --global --yes
+
+# Fully offline — install from the snapshot baked into this folder (no network, no key)
+npx ros-cli init --offline
+```
+
+## Offline bundle
+
+`ros bundle` fetches the repo's live skills and writes them into the package's own
+`assets/skills/<slug>/SKILL.md` (plus an `assets/skills/bundle.json` manifest). Commit that —
+or publish the package — and the folder becomes **self-contained**: `ros init --offline` then
+installs those skills with no network and no key. Re-run `ros bundle` to refresh the snapshot
+(it fully replaces the previous one, so skills removed upstream drop out). Hooks are always
+bundled, so they install offline regardless.
+
+```bash
+npx ros-cli bundle marut/atlas --key gpc_…    # refresh the baked-in snapshot
+npx ros-cli init --offline                    # install it anywhere, no network
 ```
 
 ## What it writes
