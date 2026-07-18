@@ -44,9 +44,10 @@ class BuildRequest(BaseModel):
     owner: str
     repo: str
     prompt: str = ""
+    document_id: str | None = None      # the spec to build from (living spec, interactive route)
     # Optional mode hint: "interactive"/"preview" (Freestyle live preview) or "autonomous"/"task"
-    # (E2B). Omit to let the router decide (repo default → autonomous). The router falls back to
-    # autonomous if interactive is requested but the preview route isn't configured.
+    # (E2B). Omit to let the router decide (default → interactive, falling back to autonomous when
+    # the preview route isn't configured).
     mode: str | None = None
 
 
@@ -121,7 +122,7 @@ async def build(body: BuildRequest, db: Session = Depends(get_db),
     repository = get_repository_or_404(body.owner, body.repo, db, current_user)
     result = execution_router.launch_routed(
         db, repository=repository, prompt=body.prompt, intent=body.mode,
-        agent_user_id=current_user.id,
+        document_id=body.document_id, agent_user_id=current_user.id,
     )
     result["stream_url"] = f"/api/v1/runs/{result['run_id']}/stream"
     return result

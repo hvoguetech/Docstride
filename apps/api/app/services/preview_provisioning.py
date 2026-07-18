@@ -36,7 +36,8 @@ def provision_preview(db: Session, repository, *, spec_name: str,
 
     if not is_enabled():
         return {"enabled": False,
-                "reason": "preview route not configured (set NEON_API_KEY + NEON_PROJECT_ID + FREESTYLE_API_KEY)"}
+                "reason": "preview route not configured (API: NEON_API_KEY + NEON_PROJECT_ID + "
+                          "ORCHESTRATOR_URL; orchestrator: FREESTYLE_API_KEY)"}
 
     branch = neon_client.provision_branch(f"spec-{spec_name}"[:63])
     if not branch or not branch.get("connection_uri"):

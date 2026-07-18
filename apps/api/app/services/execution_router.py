@@ -49,8 +49,9 @@ def _decide(repository, *, intent, override) -> str:
         return ROUTE_INTERACTIVE
     if default == "autonomous":
         return ROUTE_AUTONOMOUS
-    # 4. Safe default: the isolated, governed path.
-    return ROUTE_AUTONOMOUS
+    # 4. Default to the interactive preview route (product choice: "show something built"). The
+    #    guard in resolve_execution_route falls this back to autonomous when preview is unconfigured.
+    return ROUTE_INTERACTIVE
 
 
 def resolve_execution_route(repository, *, intent: str | None = None,

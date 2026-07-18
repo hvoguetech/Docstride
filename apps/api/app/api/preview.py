@@ -63,6 +63,21 @@ async def launch_preview_build(body: LaunchPreviewRequest, db: Session = Depends
     return {"run_id": str(run.id), "stream_url": f"/api/v1/runs/{run.id}/stream"}
 
 
+@router.get("/{run_id}")
+async def get_preview(run_id: str, db: Session = Depends(get_db),
+                      current_user: User = Depends(get_current_user_or_api_key)):
+    """Poll a preview run: its status + the live ``preview_url`` (once provisioned) to embed."""
+    run = _preview_run_or_404(db, run_id)
+    ei = run.engine_input or {}
+    return {
+        "run_id": run_id,
+        "status": run.status,
+        "preview_url": ei.get("preview_url"),
+        "document_id": ei.get("document_id"),
+        "outcome": run.outcome,
+    }
+
+
 class SyncSpecRequest(BaseModel):
     content: str                        # the spec markdown reflecting what got built
     summary: str = "Synced from the live build"

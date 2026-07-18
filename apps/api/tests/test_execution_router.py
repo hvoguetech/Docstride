@@ -36,7 +36,13 @@ def test_repo_default(preview_on):
     assert er.resolve_execution_route(r) == er.ROUTE_INTERACTIVE
 
 
-def test_default_is_autonomous(preview_on):
+def test_default_is_interactive_when_configured(preview_on):
+    assert er.resolve_execution_route(_Repo()) == er.ROUTE_INTERACTIVE
+
+
+def test_default_falls_back_to_autonomous_when_preview_unconfigured(monkeypatch):
+    from app.services import preview_provisioning
+    monkeypatch.setattr(preview_provisioning, "is_enabled", lambda: False)
     assert er.resolve_execution_route(_Repo()) == er.ROUTE_AUTONOMOUS
 
 
