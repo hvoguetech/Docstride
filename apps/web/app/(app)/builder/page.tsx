@@ -15,6 +15,7 @@ import { apiFetch } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
 import { SpecStudioChat } from '../dashboard/spec-studio-chat';
 import { BuilderResume } from './builder-resume';
+import { SpecQuestionsPanel } from '../[owner]/[repo]/docs/[docId]/spec-questions-panel';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import {
@@ -35,6 +36,9 @@ export default function BuilderPage() {
   const [repos, setRepos] = useState<Repo[]>([]);
   const [activeRepo, setActiveRepo] = useState<string>(''); // "owner/name"
   const [loading, setLoading] = useState(true);
+  // The spec a generate/upload run just created — surfaces its captured clarifying questions as
+  // answerable cards in the middle pane (Builder P2).
+  const [createdSpec, setCreatedSpec] = useState<{ owner: string; repo: string; docId: string } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -104,8 +108,17 @@ export default function BuilderPage() {
 
       {/* ── Middle: chat + decisions ────────────────────────────────────────── */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden border-r">
-        <div className="flex-1 overflow-y-auto p-4">
-          <SpecStudioChat repos={repos} />
+        <div className="flex-1 space-y-4 overflow-y-auto p-4">
+          <SpecStudioChat repos={repos} onSpecCreated={setCreatedSpec} />
+          {/* Decisions: the generated spec's clarifying questions as answerable cards, separate
+              from the spec body (self-hides when there are none). */}
+          {createdSpec && (
+            <SpecQuestionsPanel
+              owner={createdSpec.owner}
+              repo={createdSpec.repo}
+              docId={createdSpec.docId}
+            />
+          )}
         </div>
       </div>
 

@@ -41,7 +41,15 @@ interface LaunchResponse {
 
 type Launch = LaunchResponse & { owner: string; repo: string };
 
-export function SpecStudioChat({ repos: initialRepos }: { repos: Repo[] }) {
+export function SpecStudioChat({
+  repos: initialRepos,
+  onSpecCreated,
+}: {
+  repos: Repo[];
+  // Fired when a generate/upload run finishes and a spec doc exists — lets a host (the Builder)
+  // surface the doc's captured clarifying questions as separate answerable cards.
+  onSpecCreated?: (info: { owner: string; repo: string; docId: string }) => void;
+}) {
   const [repos, setRepos] = useState<Repo[]>(initialRepos);
   useEffect(() => { setRepos(initialRepos); }, [initialRepos]);
 
@@ -185,6 +193,11 @@ export function SpecStudioChat({ repos: initialRepos }: { repos: Repo[] }) {
       setOutput(bufRef.current.output);
       setStreaming(false);
       setDone(true);
+      // Draft produced → the doc exists and its open questions are captured; let the host surface
+      // them as answerable cards.
+      if (bufRef.current.output && l.document_id) {
+        onSpecCreated?.({ owner: l.owner, repo: l.repo, docId: l.document_id });
+      }
       if (!bufRef.current.output && !bufRef.current.thinking) {
         setError(
           'No output yet — the run may still be pending. Make sure the background worker is running ' +
