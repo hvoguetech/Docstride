@@ -3,6 +3,7 @@
 from .user import User
 from .workspace import Workspace
 from .repository import Repository, RepositoryMember
+from .connected_repo import ConnectedRepo, SCAN_STATUSES, INDEX_STATUSES
 from .issue import Issue, Label, Milestone, Comment
 from .issue_dependency import IssueDependency
 from .issue_event import IssueEvent
@@ -95,6 +96,9 @@ __all__ = [
     "Workspace",
     "Repository",
     "RepositoryMember",
+    "ConnectedRepo",
+    "SCAN_STATUSES",
+    "INDEX_STATUSES",
     "Issue",
     "IssueDependency",
     "IssueEvent",
