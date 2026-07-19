@@ -55,7 +55,7 @@ app.post<{ Body: CreateBody }>("/preview", async (req, reply) => {
   }
   try {
     const result = await createPreview(req.body ?? {});
-    return { previewUrl: result.previewUrl, id: result.id, repoId: result.repoId };
+    return { previewUrl: result.previewUrl, id: result.id, vmId: result.vmId };
   } catch (err) {
     req.log.error(err, "createPreview failed");
     return reply.code(502).send({ error: (err as Error).message });
@@ -66,7 +66,7 @@ app.get<{ Params: { id: string } }>("/preview/:id/status", async (req, reply) =>
   const status = getStatus(req.params.id);
   if (!status) return reply.code(404).send({ error: "unknown preview id (no provisioning tracked)" });
   return {
-    id: status.id, repoId: status.repoId, vmId: status.vmId ?? null,
+    id: status.id, vmId: status.vmId,
     state: status.state, ready: status.state === "ready", log: status.log, error: status.error,
   };
 });

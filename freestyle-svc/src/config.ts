@@ -29,4 +29,8 @@ export const config = {
   startCommand: opt("PREVIEW_START_COMMAND", "npm run dev"),
   appDir: opt("PREVIEW_APP_DIR", "/root/app"),
   idleTimeoutSeconds: Number(opt("PREVIEW_IDLE_TIMEOUT_SECONDS", String(30 * 60))),
+  // VM persistence: "persistent" needs a paid plan; "sticky" (priority-evicted) keeps it warm for
+  // interactive iteration on any plan; "ephemeral" dies on idle. Default sticky.
+  persistence: opt("PREVIEW_PERSISTENCE", "sticky") as "persistent" | "sticky" | "ephemeral",
+  stickyPriority: Number(opt("PREVIEW_STICKY_PRIORITY", "1")),
 };
