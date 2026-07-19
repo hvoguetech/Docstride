@@ -43,18 +43,21 @@ def _api(method: str, path: str, body: Optional[dict] = None, timeout: float = 6
 
 def create_preview(*, repo_url: str, env: Optional[dict] = None, brief: Optional[str] = None,
                    run_id: Optional[str] = None, project_type: Optional[str] = None,
-                   git_token: Optional[str] = None) -> Optional[dict]:
+                   run_recipe: Optional[dict] = None, git_token: Optional[str] = None) -> Optional[dict]:
     """Provision a live preview VM (via freestyle-svc) and return ``{env_id, preview_url}`` —
-    ``env_id`` is the Freestyle repoId (the stable preview handle), ``preview_url`` is its live
-    domain. ``project_type`` (python / nextjs / java-spring-boot) selects the VM runtime(s). The
-    service returns the URL immediately (the domain exists before the app boots); readiness is polled
-    via ``status``. ``None`` when disabled / on failure."""
+    ``env_id`` is the Freestyle vmId (the stable preview handle), ``preview_url`` is its live domain.
+    ``run_recipe`` (atlas #304/#305), when provided, drives the VM runtimes/subdir/install/build/dev/
+    port/migrate; absent → the ``project_type`` + stack-defaults path (unchanged). The service returns
+    the URL immediately (the domain exists before the app boots); readiness is polled via ``status``.
+    ``None`` when disabled / on failure."""
     if not is_enabled():
         logger.info("freestyle_client: FREESTYLE_SERVICE_URL unset — preview env is a no-op")
         return None
-    resp = _api("POST", "/preview",
-                {"repoUrl": repo_url, "projectType": project_type, "env": env or {},
-                 "brief": brief, "runId": run_id, "gitToken": git_token})
+    body = {"repoUrl": repo_url, "projectType": project_type, "env": env or {},
+            "brief": brief, "runId": run_id, "gitToken": git_token}
+    if run_recipe:
+        body["runRecipe"] = run_recipe
+    resp = _api("POST", "/preview", body)
     if not resp or not resp.get("previewUrl"):
         return None
     return {"env_id": resp.get("id") or resp.get("vmId"), "preview_url": resp.get("previewUrl")}

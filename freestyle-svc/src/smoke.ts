@@ -12,8 +12,9 @@ const TIMEOUT_MS = 12 * 60_000;
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 async function main() {
-  console.log(`SMOKE: createPreview repo=${REPO} projectType=nextjs`);
-  const res = await createPreview({ repoUrl: REPO, projectType: "nextjs" });
+  const recipe = process.env.SMOKE_RECIPE ? JSON.parse(process.env.SMOKE_RECIPE) : undefined;
+  console.log(`SMOKE: createPreview repo=${REPO} recipe=${recipe ? JSON.stringify(recipe) : "(none, projectType=nextjs)"}`);
+  const res = await createPreview({ repoUrl: REPO, projectType: "nextjs", runRecipe: recipe });
   console.log("SMOKE: created →", JSON.stringify(res));
   const id = res.id;
 

@@ -13,7 +13,7 @@
 import { timingSafeEqual } from "node:crypto";
 import Fastify from "fastify";
 import { config } from "./config.js";
-import { createPreview, getStatus, commitPush, teardownPreview, freestyleEnabled } from "./freestyle.js";
+import { createPreview, getStatus, commitPush, teardownPreview, freestyleEnabled, type CreatePreviewInput } from "./freestyle.js";
 
 const app = Fastify({ logger: true, bodyLimit: 4 * 1024 * 1024 });
 
@@ -36,20 +36,7 @@ app.addHook("onRequest", async (req, reply) => {
 
 app.get("/healthz", async () => ({ ok: true, freestyle: freestyleEnabled() }));
 
-interface CreateBody {
-  repoUrl?: string;
-  projectType?: string;
-  env?: Record<string, string>;
-  brief?: string;
-  runId?: string;
-  name?: string;
-  installCommand?: string;
-  startCommand?: string;
-  devPort?: number;
-  gitToken?: string;
-}
-
-app.post<{ Body: CreateBody }>("/preview", async (req, reply) => {
+app.post<{ Body: CreatePreviewInput }>("/preview", async (req, reply) => {
   if (!freestyleEnabled()) {
     return reply.code(503).send({ error: "FREESTYLE_API_KEY unset — preview disabled" });
   }

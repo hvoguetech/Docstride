@@ -50,9 +50,27 @@ function authedUrl(url: string, token?: string): string {
   return url;
 }
 
+// The detected run recipe (atlas #304), serialized snake_case by the Python RunRecipe model.
+// OPTIONAL: absent → the projectType + stack-defaults path below (today's behavior, unchanged).
+export interface RunRecipe {
+  project_type?: string;
+  runtimes?: string[]; // e.g. ["node@20", "python@3.12"]
+  subdir?: string;     // monorepo app root the commands run in ("." = repo root)
+  package_manager?: string;
+  install?: string;
+  build?: string;      // optional pre-dev step
+  dev?: string;        // long-running dev-server command
+  port?: number;
+  env?: { required?: string[] };
+  database?: { needed?: boolean; provider?: string; migrate?: string };
+  confidence?: number;
+  notes?: string[];
+}
+
 export interface CreatePreviewInput {
   repoUrl?: string;
   projectType?: string; // "nextjs" | "node" | "python" | "java-spring-boot"
+  runRecipe?: RunRecipe; // #305: when present, drives runtimes/subdir/install/build/dev/port/migrate
   env?: Record<string, string>;
   brief?: string;
   runId?: string;
@@ -61,6 +79,17 @@ export interface CreatePreviewInput {
   startCommand?: string;
   devPort?: number;
   gitToken?: string;
+}
+
+// The effective boot plan — resolved from the recipe when present, else stack defaults.
+interface EffectivePlan {
+  withRuntimes: Record<string, unknown>;
+  install: string;
+  build?: string;
+  dev: string;
+  port: number;
+  subdir: string; // "" = repo root
+  migrate?: string;
 }
 
 export interface PreviewResult {
@@ -105,6 +134,52 @@ function runtimeWith(projectType?: string): Record<string, unknown> {
   }
 }
 
+/** Runtime builders from a recipe's `runtimes` (["node@20", …]); falls back to project-type map. */
+function runtimeFromRecipe(r: RunRecipe): Record<string, unknown> {
+  const rts = r.runtimes || [];
+  if (rts.length === 0) return runtimeWith(r.project_type);
+  const out: Record<string, unknown> = {};
+  for (const rt of rts) {
+    const [lang, version] = rt.split("@");
+    if (lang === "node") out.node = version ? new VmNodeJs({ version }) : new VmNodeJs();
+    else if (lang === "python") out.python = new VmPython();
+    else if (lang === "java") out.java = new VmJava();
+  }
+  return Object.keys(out).length ? out : runtimeWith(r.project_type);
+}
+
+/**
+ * Resolve the effective boot plan. With a recipe, it drives runtimes/subdir/install/build/dev/port/
+ * migrate. WITHOUT a recipe, this returns exactly today's values (runtimeWith + stackDefaults +
+ * explicit *Command/devPort overrides) — the backward-compatible path.
+ */
+function resolvePlan(input: CreatePreviewInput): EffectivePlan {
+  const r = input.runRecipe;
+  if (r) {
+    const d = stackDefaults(r.project_type || input.projectType);
+    const subdir = r.subdir && r.subdir !== "." ? r.subdir.replace(/^\/+|\/+$/g, "") : "";
+    return {
+      withRuntimes: runtimeFromRecipe(r),
+      install: input.installCommand || r.install || d.install,
+      build: r.build || undefined,
+      dev: input.startCommand || r.dev || d.start,
+      port: input.devPort || r.port || d.port,
+      subdir,
+      migrate: r.database?.needed ? r.database?.migrate || undefined : undefined,
+    };
+  }
+  const d = stackDefaults(input.projectType);
+  return {
+    withRuntimes: runtimeWith(input.projectType),
+    install: input.installCommand || d.install,
+    build: undefined,
+    dev: input.startCommand || d.start,
+    port: input.devPort || d.port,
+    subdir: "",
+    migrate: undefined,
+  };
+}
+
 type VmHandle = {
   exec(o: { command: string; timeoutMs?: number }): Promise<{ stdout?: string | null; stderr?: string | null; statusCode?: number | null }>;
   fs: { writeTextFile(path: string, content: string): Promise<void> };
@@ -137,40 +212,52 @@ async function waitForReady(vm: VmHandle, devPort: number, attempts: number): Pr
  * exec drops Freestyle's exec HTTP connection → "fetch failed"), so the only execs are short:
  * clone, launch, and readiness polls.
  */
-async function bootApp(vm: VmHandle, id: string, input: CreatePreviewInput, appDir: string, devPort: number, install: string, start: string): Promise<void> {
+async function bootApp(vm: VmHandle, id: string, input: CreatePreviewInput, appDir: string, plan: EffectivePlan): Promise<void> {
   const status = boots.get(id)!;
   const append = (line: string) => { status.log = `${status.log}${status.log ? "\n" : ""}${line}`.slice(-8000); };
+  const devPort = plan.port;
+  const workdir = plan.subdir ? `${appDir}/${plan.subdir}` : appDir; // monorepo app root
 
-  // 1. Clone the repo (shallow, fast).
+  // 1. Clone the repo (shallow, fast) into the repo root.
   const cloneUrl = authedUrl(input.repoUrl!, input.gitToken);
-  append(`clone ${input.repoUrl} → ${appDir}`);
+  append(`clone ${input.repoUrl} → ${appDir}${plan.subdir ? ` (app: ${plan.subdir})` : ""}`);
   await execChecked(vm, `bash -lc 'rm -rf ${appDir} && git clone --depth 1 ${shq(cloneUrl)} ${appDir}'`, 5 * 60_000, "clone");
 
-  // 2. Inject env → .env + .env.local (Next reads .env.local; most tools read .env).
+  // 2. Inject env → .env + .env.local in the app dir (Next reads .env.local; most tools read .env).
   const env = input.env || {};
   const keys = Object.keys(env);
   if (keys.length) {
     const dotenv = keys.map((k) => `${k}=${env[k]}`).join("\n") + "\n";
-    await vm.fs.writeTextFile(`${appDir}/.env`, dotenv);
-    await vm.fs.writeTextFile(`${appDir}/.env.local`, dotenv);
+    await vm.fs.writeTextFile(`${workdir}/.env`, dotenv);
+    await vm.fs.writeTextFile(`${workdir}/.env.local`, dotenv);
     append(`injected env: ${keys.join(", ")}`);
   }
 
-  // 3. Write a boot script (install → dev) and launch it DETACHED. Progress markers land in
-  //    /tmp/boot.state so we can report where it is; logs in /tmp/{install,devserver}.log.
+  // 3. Write a boot script (install → [build] → [migrate] → dev) and launch it DETACHED. Long steps
+  //    run detached (a multi-minute *blocking* exec drops Freestyle's exec connection → "fetch
+  //    failed"); the only execs are short (clone, launch, readiness polls). Markers → /tmp/boot.state.
   const exportLines = ["export HOST=0.0.0.0", `export PORT=${devPort}`, "export BROWSER=none", "export CI=1",
     ...keys.map((k) => `export ${k}=${shq(env[k])}`)].join("\n");
+  const steps = [
+    `echo installing > /tmp/boot.state`,
+    `${plan.install} > /tmp/install.log 2>&1 || { echo install-failed > /tmp/boot.state; exit 1; }`,
+  ];
+  if (plan.build) steps.push(
+    `echo building > /tmp/boot.state`,
+    `${plan.build} > /tmp/build.log 2>&1 || { echo build-failed > /tmp/boot.state; exit 1; }`);
+  if (plan.migrate) steps.push(
+    `echo migrating > /tmp/boot.state`,
+    // Non-fatal: without a wired DB (P2) migrations may not run yet; log and continue to the dev server.
+    `${plan.migrate} > /tmp/migrate.log 2>&1 || echo "migrate skipped/failed (continuing)" >> /tmp/migrate.log`);
+  steps.push(`echo starting-dev > /tmp/boot.state`, `exec ${plan.dev} > /tmp/devserver.log 2>&1`);
   const bootScript =
     `#!/usr/bin/env bash\n` +
-    `cd ${appDir} || { echo "no appdir" > /tmp/boot.state; exit 1; }\n` +
+    `cd ${workdir} || { echo "no appdir" > /tmp/boot.state; exit 1; }\n` +
     `${exportLines}\n` +
-    `echo installing > /tmp/boot.state\n` +
-    `${install} > /tmp/install.log 2>&1 || { echo install-failed > /tmp/boot.state; exit 1; }\n` +
-    `echo starting-dev > /tmp/boot.state\n` +
-    `exec ${start} > /tmp/devserver.log 2>&1\n`;
+    `${steps.join("\n")}\n`;
   await vm.fs.writeTextFile(`/tmp/boot.sh`, bootScript);
   await vm.exec({ command: `bash -lc 'setsid nohup bash /tmp/boot.sh >/tmp/boot.out 2>&1 </dev/null & echo launched'`, timeoutMs: 20000 });
-  append(`boot script launched (install → dev): ${install} → ${start}`);
+  append(`boot launched: ${plan.install}${plan.build ? ` → ${plan.build}` : ""}${plan.migrate ? ` → ${plan.migrate}` : ""} → ${plan.dev}`);
 
   // 4. Poll the dev port over a long window (covers install + first compile).
   const ready = await waitForReady(vm, devPort, 130); // 130 × 4s ≈ 8.5 min
@@ -180,11 +267,11 @@ async function bootApp(vm: VmHandle, id: string, input: CreatePreviewInput, appD
   } else {
     status.state = "failed";
     const diag = await vm.exec({
-      command: `bash -lc 'echo "state=$(cat /tmp/boot.state 2>/dev/null)"; echo "--- install.log ---"; tail -20 /tmp/install.log 2>/dev/null; echo "--- devserver.log ---"; tail -20 /tmp/devserver.log 2>/dev/null'`,
+      command: `bash -lc 'echo "state=$(cat /tmp/boot.state 2>/dev/null)"; for f in install build migrate devserver; do echo "--- $f.log ---"; tail -15 /tmp/$f.log 2>/dev/null; done'`,
       timeoutMs: 10000,
     }).catch(() => ({ stdout: "" }));
     status.error = `dev server did not answer on :${devPort}`;
-    append(`FAILED. ${(diag.stdout ?? "").slice(-2000)}`);
+    append(`FAILED. ${(diag.stdout ?? "").slice(-2500)}`);
   }
 }
 
@@ -194,10 +281,7 @@ async function bootApp(vm: VmHandle, id: string, input: CreatePreviewInput, appD
  */
 export async function createPreview(input: CreatePreviewInput): Promise<PreviewResult> {
   if (!input.repoUrl) throw new Error("repoUrl is required");
-  const d = stackDefaults(input.projectType);
-  const devPort = input.devPort || d.port;
-  const install = input.installCommand || d.install;
-  const start = input.startCommand || d.start;
+  const plan = resolvePlan(input);       // recipe-driven, or today's defaults when no recipe
   const appDir = config.appDir;
 
   const persistence =
@@ -206,22 +290,23 @@ export async function createPreview(input: CreatePreviewInput): Promise<PreviewR
     : { type: "sticky" as const, priority: config.stickyPriority };
 
   // 1. Create a VM with the runtime(s) declared (fast — no snapshot build).
-  const createOpts: any = { with: runtimeWith(input.projectType), persistence, idleTimeoutSeconds: config.idleTimeoutSeconds };
+  const createOpts: any = { with: plan.withRuntimes, persistence, idleTimeoutSeconds: config.idleTimeoutSeconds };
   const res: any = await fs().vms.create(createOpts);
   const vm: VmHandle = res.vm;
   const vmId: string = res.vmId;
 
   // 2. Map a stable .style.dev domain to the dev port.
   const domain = `preview-${vmId}.style.dev`;
-  await fs().domains.mappings.create({ domain, vmId, vmPort: devPort });
+  await fs().domains.mappings.create({ domain, vmId, vmPort: plan.port });
 
+  const label = input.runRecipe?.project_type || input.projectType || "nextjs";
   boots.set(vmId, {
-    id: vmId, vmId, state: "provisioning", domain, devPort,
-    log: `provisioning ${(input.projectType || "nextjs")} preview (install: ${install}; start: ${start})`,
+    id: vmId, vmId, state: "provisioning", domain, devPort: plan.port,
+    log: `provisioning ${label} preview (install: ${plan.install}; dev: ${plan.dev}${plan.subdir ? `; app: ${plan.subdir}` : ""})`,
   });
 
   // 3. Boot the app in the background (clone/install/dev is minutes-long).
-  bootApp(vm, vmId, input, appDir, devPort, install, start).catch((err) => {
+  bootApp(vm, vmId, input, appDir, plan).catch((err) => {
     const s = boots.get(vmId);
     if (s) { s.state = "failed"; s.error = (err as Error).message; s.log = `${s.log}\nBOOT FAILED: ${(err as Error).message}`.slice(-8000); }
   });
