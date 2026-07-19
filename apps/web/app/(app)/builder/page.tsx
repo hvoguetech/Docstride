@@ -41,7 +41,7 @@ export default function BuilderPage() {
     (async () => {
       try {
         const res = await apiFetch<ReposResponse>('/repos');
-        const list = res.repositories || [];
+        const list = Array.isArray(res?.repositories) ? res.repositories : [];
         if (!cancelled) {
           setRepos(list);
           const first = list.find((r) => r.owner?.username);

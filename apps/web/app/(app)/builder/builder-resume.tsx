@@ -71,8 +71,10 @@ export function BuilderResume({ owner, repo }: { owner: string; repo: string }) 
     let cancelled = false;
     setSpecsLoading(true);
     setDocId(''); setIssues(null); setSelected({}); setMsg(null); setError(null);
-    apiFetch<SpecSummary[]>(`${base}/documents`)
-      .then((rows) => { if (!cancelled) setSpecs(rows || []); })
+    // specs-overview is the bare-array summary (id/title/readiness/ac_*); /documents itself
+    // returns a {documents,total} wrapper, which is NOT what we want here.
+    apiFetch<SpecSummary[]>(`${base}/documents/specs-overview`)
+      .then((rows) => { if (!cancelled) setSpecs(Array.isArray(rows) ? rows : []); })
       .catch(() => { if (!cancelled) setSpecs([]); })
       .finally(() => { if (!cancelled) setSpecsLoading(false); });
     return () => { cancelled = true; };
@@ -84,10 +86,11 @@ export function BuilderResume({ owner, repo }: { owner: string; repo: string }) 
     setIssuesLoading(true);
     apiFetch<LinkedIssue[]>(`${base}/documents/${id}/issues`)
       .then((rows) => {
-        setIssues(rows || []);
+        const arr = Array.isArray(rows) ? rows : [];
+        setIssues(arr);
         // Pre-select the still-open (buildable) stories.
         const pre: Record<number, boolean> = {};
-        (rows || []).filter((i) => i.type !== 'epic').forEach((i) => {
+        arr.filter((i) => i.type !== 'epic').forEach((i) => {
           pre[i.number] = i.state !== 'closed' && (i.status ?? 'open') === 'open';
         });
         setSelected(pre);
