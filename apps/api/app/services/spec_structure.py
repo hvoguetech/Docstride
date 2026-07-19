@@ -10,7 +10,6 @@ key resolver, and the prompt registry — exactly like spec_scoring.
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 from typing import Optional
@@ -20,7 +19,7 @@ from ..core.database import SessionLocal
 from ..models.document import Document, DocumentRevision
 from ..models.repository import Repository
 from ..models.spec_structure import SpecStructureCheck, STRUCTURE_STATUSES
-from . import prompt_registry, workspace_llm
+from . import prompt_registry, structured_output, workspace_llm
 from .llm import call_llm
 
 logger = logging.getLogger(__name__)
@@ -73,20 +72,11 @@ def _normalize(text: str) -> str:
 
 
 def _parse_json(raw: str) -> Optional[dict]:
-    if not raw:
-        return None
-    s = raw.strip()
-    if s.startswith("```"):
-        s = re.sub(r"^```[a-zA-Z]*\n?", "", s)
-        s = re.sub(r"\n?```$", "", s).strip()
-    start, end = s.find("{"), s.rfind("}")
-    if start == -1 or end == -1 or end < start:
-        return None
-    try:
-        return json.loads(s[start:end + 1])
-    except json.JSONDecodeError:
+    """Tolerant JSON extraction — delegates to the shared parser, keeps the local warning."""
+    obj = structured_output.extract_json(raw)
+    if obj is None and raw:
         logger.warning("spec structure: unparseable JSON")
-        return None
+    return obj
 
 
 def _structural_user(rubric: list[dict], title: str, content: str) -> str:

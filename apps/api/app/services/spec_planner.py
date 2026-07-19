@@ -14,21 +14,17 @@ feeding prior Q&A back into `answers`.
 
 from __future__ import annotations
 
-import json
 import logging
-import re
 from typing import Callable, Optional
 
 from sqlalchemy.orm import Session
 
 from ..models.document import Document, DocumentRevision
 from ..models.repository import Repository
-from . import workspace_llm
+from . import structured_output, workspace_llm
 from .llm import call_llm, stream_llm
 
 logger = logging.getLogger(__name__)
-
-_FENCE_RE = re.compile(r"```(?:json)?\s*\n(.*?)\n```", re.DOTALL)
 
 SYSTEM = (
     "You are an expert Agile Product Owner and technical planner. You decompose a product spec "
@@ -40,22 +36,8 @@ SYSTEM = (
 
 
 def _extract_json(raw: str) -> Optional[dict]:
-    """Pull a JSON object out of the model's reply (handles an optional ```json fence)."""
-    if not raw:
-        return None
-    m = _FENCE_RE.search(raw)
-    candidate = m.group(1) if m else raw
-    candidate = candidate.strip()
-    # If there's leading/trailing prose, grab the outermost {...}.
-    if not candidate.startswith("{"):
-        s, e = candidate.find("{"), candidate.rfind("}")
-        if s == -1 or e == -1 or e <= s:
-            return None
-        candidate = candidate[s : e + 1]
-    try:
-        return json.loads(candidate)
-    except json.JSONDecodeError:
-        return None
+    """Pull a JSON object out of the model's reply — delegates to the shared parser."""
+    return structured_output.extract_json(raw)
 
 
 def _normalize(plan: dict) -> dict:
