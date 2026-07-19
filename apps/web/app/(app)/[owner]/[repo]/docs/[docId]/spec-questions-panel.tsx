@@ -73,6 +73,9 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
   };
 
   const answeredCount = questions.filter((q) => q.status === 'answered').length;
+  // Refine is gated on EVERY question being answered + recorded — no half-answered refinements.
+  const allAnswered = questions.length > 0 && answeredCount === questions.length;
+  const remaining = questions.length - answeredCount;
 
   const refine = async () => {
     if (refining) return;
@@ -128,13 +131,16 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
             {questions.length > 0 && (
               <span className="text-xs font-normal text-muted-foreground">
                 {answeredCount}/{questions.length} answered
+                {!allAnswered && ' · answer all to refine'}
               </span>
             )}
           </CardTitle>
           <Button
             variant="outline" size="sm" className="h-7 gap-1 text-xs"
-            onClick={refine} disabled={refining || answeredCount === 0}
-            title="Rewrite the spec incorporating your answers"
+            onClick={refine} disabled={refining || !allAnswered}
+            title={allAnswered
+              ? 'Rewrite the spec incorporating your answers'
+              : `Answer all ${questions.length} questions to enable Refine (${remaining} left)`}
           >
             {refining ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />} Refine spec
           </Button>
