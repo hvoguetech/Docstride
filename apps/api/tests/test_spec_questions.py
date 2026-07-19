@@ -127,6 +127,40 @@ def test_refine_requires_an_answered_question(client, owner, repo, make_spec_doc
     assert r.status_code == 400
 
 
+def test_refine_gated_until_all_resolved_dismiss_unblocks(client, db, owner, repo, make_spec_doc, monkeypatch):
+    """Refine is blocked while ANY question is open; dismissing the N/A one (with ≥1 answered)
+    unblocks it, and un-dismissing re-blocks it."""
+    from app.models.document import SpecQuestion
+    from app.tasks import agent_tasks
+    calls = []
+    monkeypatch.setattr(agent_tasks.execute_agent_run, "delay", lambda *a, **k: calls.append(a))
+
+    doc = make_spec_doc()
+    sq.capture(db, doc, ["Q1?", "Q2?"], "spec_writer")
+    db.commit()
+    qs = (db.query(SpecQuestion).filter(SpecQuestion.document_id == doc.id)
+          .order_by(SpecQuestion.created_at).all())
+    q1, q2 = str(qs[0].id), str(qs[1].id)
+
+    client.post(f"{_docs(owner, repo, doc)}/questions/{q1}/answer", json={"answer": "A1"})
+    # q2 still open → refine blocked, nothing dispatched.
+    r = client.post(f"{_docs(owner, repo, doc)}/refine")
+    assert r.status_code == 400 and "open" in r.json()["detail"].lower()
+    assert not calls
+
+    # Dismiss q2 → all resolved (one answered) → refine dispatches.
+    d = client.post(f"{_docs(owner, repo, doc)}/questions/{q2}/dismiss")
+    assert d.status_code == 200 and d.json()["status"] == "dismissed"
+    r2 = client.post(f"{_docs(owner, repo, doc)}/refine")
+    assert r2.status_code == 200, r2.text
+    assert len(calls) == 1
+
+    # Un-dismiss q2 → open again → refine re-blocked.
+    d2 = client.post(f"{_docs(owner, repo, doc)}/questions/{q2}/dismiss")
+    assert d2.json()["status"] == "open"
+    assert client.post(f"{_docs(owner, repo, doc)}/refine").status_code == 400
+
+
 def test_context_surfaces_answered_clarifications(client, db, repo, make_issue, make_spec_doc, link_issue_doc):
     """get_issue_context surfaces ANSWERED clarifications (authoritative facts) for the linked
     spec — and excludes still-open ones — so a fresh agent run consumes the decisions."""

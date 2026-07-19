@@ -3276,6 +3276,28 @@ async def answer_spec_question(
     return _question_dict(q)
 
 
+@router.post("/{doc_id}/questions/{qid}/dismiss")
+async def dismiss_spec_question(
+    owner: str, repo: str, doc_id: str, qid: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Toggle a clarifying question as dismissed (not applicable) <-> open. Dismissing resolves it
+    without an answer so it no longer blocks Refine; toggling again reopens it. Human action."""
+    _, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
+    q = (db.query(SpecQuestion)
+         .filter(SpecQuestion.id == qid, SpecQuestion.document_id == document.id).first())
+    if q is None:
+        raise HTTPException(status_code=404, detail="question not found")
+    q.status = "open" if q.status == "dismissed" else "dismissed"
+    if q.status == "dismissed":
+        q.answer = None
+        q.answered_by_id = None
+        q.answered_at = None
+    db.commit(); db.refresh(q)
+    return _question_dict(q)
+
+
 @router.post("/{doc_id}/refine")
 async def refine_spec(
     owner: str, repo: str, doc_id: str,
@@ -3288,6 +3310,15 @@ async def refine_spec(
     from ..services import agent_dispatcher, spec_questions
 
     repository, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
+    # Gate: every clarifying question must be resolved (answered or dismissed) before refining —
+    # no half-answered refinements. Dismiss the ones that don't apply.
+    open_count = (db.query(SpecQuestion)
+                  .filter(SpecQuestion.document_id == document.id,
+                          SpecQuestion.status == "open").count())
+    if open_count:
+        raise HTTPException(status_code=400,
+                            detail=f"Answer or dismiss all clarifying questions before refining "
+                                   f"({open_count} still open).")
     qa = spec_questions.answered_pairs(db, document.id)
     if not qa:
         raise HTTPException(status_code=400,

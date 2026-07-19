@@ -72,10 +72,24 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
     }
   };
 
+  // Toggle a question as not-applicable (dismissed) <-> open, so N/A ones don't block Refine.
+  const dismiss = async (q: Question) => {
+    setSavingId(q.id);
+    try {
+      const updated = await apiFetch<Question>(`${base}/questions/${q.id}/dismiss`, { method: 'POST' });
+      setQuestions((prev) => prev.map((x) => (x.id === q.id ? updated : x)));
+    } catch (e: any) {
+      toast.error(e?.message || 'Failed to update question');
+    } finally {
+      setSavingId(null);
+    }
+  };
+
   const answeredCount = questions.filter((q) => q.status === 'answered').length;
-  // Refine is gated on EVERY question being answered + recorded — no half-answered refinements.
-  const allAnswered = questions.length > 0 && answeredCount === questions.length;
-  const remaining = questions.length - answeredCount;
+  const openCount = questions.filter((q) => q.status === 'open').length;
+  // Refine unlocks only when EVERY question is resolved (answered or dismissed) and at least one
+  // is answered so there's something to fold in — enforced server-side too.
+  const canRefine = questions.length > 0 && openCount === 0 && answeredCount >= 1;
 
   const refine = async () => {
     if (refining) return;
@@ -131,16 +145,16 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
             {questions.length > 0 && (
               <span className="text-xs font-normal text-muted-foreground">
                 {answeredCount}/{questions.length} answered
-                {!allAnswered && ' · answer all to refine'}
+                {openCount > 0 && ` · ${openCount} to resolve`}
               </span>
             )}
           </CardTitle>
           <Button
             variant="outline" size="sm" className="h-7 gap-1 text-xs"
-            onClick={refine} disabled={refining || !allAnswered}
-            title={allAnswered
+            onClick={refine} disabled={refining || !canRefine}
+            title={canRefine
               ? 'Rewrite the spec incorporating your answers'
-              : `Answer all ${questions.length} questions to enable Refine (${remaining} left)`}
+              : `Resolve all clarifying questions to enable Refine (${openCount} open)`}
           >
             {refining ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />} Refine spec
           </Button>
@@ -157,6 +171,7 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
             q={q}
             saving={savingId === q.id}
             onSave={(answer) => saveAnswer(q, answer)}
+            onDismiss={() => dismiss(q)}
           />
         ))}
       </CardContent>
@@ -170,15 +185,17 @@ const MULTI_SEP = ' | ';
 // Single-select saves on click; multi-select and free text save explicitly. Falls back to a plain
 // textarea when the drafting agent supplied no options.
 function QuestionItem({
-  q, saving, onSave,
+  q, saving, onSave, onDismiss,
 }: {
   q: Question;
   saving: boolean;
   onSave: (answer: string) => void;
+  onDismiss: () => void;
 }) {
   const options = q.options || [];
   const hasOptions = options.length > 0;
   const answered = q.status === 'answered';
+  const dismissed = q.status === 'dismissed';
   const answerIsCustom = !!q.answer && hasOptions && !q.multi && !options.includes(q.answer);
 
   const [sel, setSel] = useState<string[]>(() => {
@@ -192,6 +209,17 @@ function QuestionItem({
   const pickSingle = (opt: string) => { setSel([opt]); onSave(opt); };
   const toggleMulti = (opt: string) =>
     setSel((prev) => (prev.includes(opt) ? prev.filter((x) => x !== opt) : [...prev, opt]));
+
+  if (dismissed) {
+    return (
+      <div className="flex items-center justify-between rounded-md border border-dashed px-2 py-2 text-xs text-muted-foreground">
+        <span className="min-w-0 flex-1 truncate line-through" title={q.question}>{q.question}</span>
+        <Button size="sm" variant="ghost" className="h-7 shrink-0 text-xs" onClick={onDismiss} disabled={saving}>
+          Un-dismiss
+        </Button>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-1.5 rounded-md border px-2 py-2">
@@ -246,6 +274,14 @@ function QuestionItem({
           {q.source.replace('spec_', '')}
         </span>
         <div className="flex items-center gap-1">
+          <Button
+            size="sm" variant="ghost"
+            className="h-7 text-xs text-muted-foreground"
+            onClick={onDismiss} disabled={saving}
+            title="Not applicable — resolve without an answer"
+          >
+            N/A
+          </Button>
           {hasOptions && other && (
             <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setOther(false)}>
               Back to options
