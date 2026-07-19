@@ -29,7 +29,7 @@ def is_enabled() -> bool:
 
 def provision_preview(db: Session, repository, *, spec_name: str,
                       run_id: Optional[str] = None, brief: Optional[str] = None,
-                      run_recipe: Optional[dict] = None) -> dict:
+                      run_recipe: Optional[dict] = None, git_token: Optional[str] = None) -> dict:
     """Provision a per-spec Neon branch + a Freestyle preview env wired to it, building from
     ``brief`` (the spec/prompt). Returns ``{enabled, preview_url?, neon_branch_id?,
     freestyle_env_id?, reason?}``. Best-effort — a failure at either step is reported, not raised."""
@@ -52,6 +52,7 @@ def provision_preview(db: Session, repository, *, spec_name: str,
     env = freestyle_client.create_preview(
         repo_url=repo_url, env={"DATABASE_URL": branch["connection_uri"]}, brief=brief, run_id=run_id,
         project_type=getattr(repository, "project_type", None), run_recipe=run_recipe,
+        git_token=git_token,
     )
     if not env or not env.get("preview_url"):
         neon_client.delete_branch(branch["branch_id"])  # roll back the branch on env failure

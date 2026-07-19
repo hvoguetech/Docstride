@@ -32,6 +32,18 @@ def _require_enabled() -> None:
         raise HTTPException(status_code=404, detail="builder attach-repo mode is not enabled")
 
 
+def _installation_token(db: Session, repository) -> Optional[str]:
+    """Mint a scoped GitHub App installation token for the repo's workspace (#306). None for
+    public repos / no install → clone/scan proceeds unauthenticated."""
+    if not getattr(repository, "workspace_id", None):
+        return None
+    try:
+        from ..services import github_install
+        return github_install.installation_token(db, repository.workspace_id)
+    except Exception:
+        return None
+
+
 def _github_coords(repository) -> Optional[tuple[str, str]]:
     owner = getattr(repository, "github_owner", None)
     name = getattr(repository, "github_repo", None)
@@ -79,14 +91,7 @@ def connect(body: ConnectRequest, db: Session = Depends(get_db),
         raise HTTPException(status_code=400, detail="repository has no GitHub coordinates to scan")
     gh_owner, gh_repo = coords
 
-    token = None
-    if getattr(repository, "workspace_id", None):
-        try:
-            from ..services import github_install
-            token = github_install.installation_token(db, repository.workspace_id)
-        except Exception:
-            token = None  # public repo / no install → unauthenticated scan
-
+    token = _installation_token(db, repository)  # None for public repos → unauthenticated scan
     branch = body.branch or getattr(repository, "github_default_branch", None)
     recipe = github_scan.scan_repo(gh_owner, gh_repo, branch=branch, token=token)
 
@@ -122,7 +127,8 @@ def preview(body: PreviewRequest, db: Session = Depends(get_db),
 
     from ..services import preview_provisioning
     result = preview_provisioning.provision_preview(
-        db, repository, spec_name=f"builder-{repository.name}", run_recipe=cr.run_recipe)
+        db, repository, spec_name=f"builder-{repository.name}", run_recipe=cr.run_recipe,
+        git_token=_installation_token(db, repository))  # private-repo clone (#306)
 
     if result.get("freestyle_env_id"):
         cr.active_vm_id = result["freestyle_env_id"]
@@ -131,3 +137,45 @@ def preview(body: PreviewRequest, db: Session = Depends(get_db),
         raise HTTPException(status_code=502, detail=result.get("reason") or "preview provisioning failed")
     return {"preview_url": result["preview_url"], "connected_repo_id": str(cr.id),
             "neon_branch_id": result.get("neon_branch_id")}
+
+
+class PromoteRequest(BaseModel):
+    owner: str
+    repo: str
+    branch: Optional[str] = None
+    title: Optional[str] = None
+
+
+@router.post("/promote")
+def promote(body: PromoteRequest, db: Session = Depends(get_db),
+            current_user: User = Depends(get_current_user)):
+    """Promote the live preview: push a branch from the VM, then open a GitHub PR (#306).
+    Human-gated (this is a release action)."""
+    _require_enabled()
+    repository = get_repository_or_404(body.owner, body.repo, db, current_user)
+    cr = db.query(ConnectedRepo).filter(ConnectedRepo.repository_id == repository.id).first()
+    if cr is None or not cr.active_vm_id:
+        raise HTTPException(status_code=400, detail="no live preview to promote (build one first)")
+    coords = _github_coords(repository)
+    if not coords:
+        raise HTTPException(status_code=400, detail="repository has no GitHub coordinates")
+    gh_owner, gh_repo = coords
+
+    token = _installation_token(db, repository)
+    branch = body.branch or f"builder/{str(cr.id)[:8]}"
+    title = body.title or f"Builder preview changes for {gh_owner}/{gh_repo}"
+
+    from ..services import freestyle_client
+    pushed = freestyle_client.promote(cr.active_vm_id, branch=branch,
+                                      message=title, git_token=token)
+    if pushed is None:
+        raise HTTPException(status_code=502, detail="push from preview failed")
+
+    pr_url = None
+    if token:
+        from ..services.connectors import github_api
+        base = cr.default_branch or getattr(repository, "github_default_branch", None) or "main"
+        pr = github_api.create_pull_request(token, gh_owner, gh_repo, head=branch, base=base,
+                                            title=title, body="Opened from the builder live preview.")
+        pr_url = (pr or {}).get("html_url")
+    return {"pushed": True, "branch": branch, "pr_url": pr_url}

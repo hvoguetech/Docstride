@@ -52,3 +52,39 @@ def test_connect_disabled_returns_404(client, monkeypatch):
     monkeypatch.setattr(settings, "BUILDER_ATTACH_REPO_ENABLED", False)
     r = client.post("/api/v1/builder/connect", json={"owner": "x", "repo": "y"})
     assert r.status_code == 404
+
+
+def test_promote_pushes_and_opens_pr(client, db, repo, owner, monkeypatch):
+    monkeypatch.setattr(settings, "BUILDER_ATTACH_REPO_ENABLED", True)
+    repo.github_owner = "acme"
+    repo.github_repo = "widgets"
+    db.flush()
+    db.add(ConnectedRepo(repository_id=repo.id, active_vm_id="vm-123",
+                         run_recipe={"project_type": "nextjs"}, github_full_name="acme/widgets",
+                         default_branch="main"))
+    db.flush()
+
+    from app.api import builder
+    from app.services import freestyle_client
+    from app.services.connectors import github_api
+    monkeypatch.setattr(builder, "_installation_token", lambda db_, repository: "tok-xyz")
+    monkeypatch.setattr(freestyle_client, "promote",
+                        lambda vmid, **kw: {"pushed": True, "branch": kw["branch"]})
+    monkeypatch.setattr(github_api, "create_pull_request",
+                        lambda token, o, r, **kw: {"html_url": "https://github.com/acme/widgets/pull/7"})
+
+    resp = client.post("/api/v1/builder/promote", json={"owner": owner.username, "repo": repo.name})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["pushed"] is True
+    assert resp.json()["pr_url"] == "https://github.com/acme/widgets/pull/7"
+
+
+def test_promote_requires_active_vm(client, db, repo, owner, monkeypatch):
+    monkeypatch.setattr(settings, "BUILDER_ATTACH_REPO_ENABLED", True)
+    repo.github_owner = "acme"
+    repo.github_repo = "widgets"
+    db.flush()
+    db.add(ConnectedRepo(repository_id=repo.id, run_recipe={"x": 1}))  # no active_vm_id
+    db.flush()
+    resp = client.post("/api/v1/builder/promote", json={"owner": owner.username, "repo": repo.name})
+    assert resp.status_code == 400

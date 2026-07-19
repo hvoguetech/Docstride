@@ -58,14 +58,14 @@ app.get<{ Params: { id: string } }>("/preview/:id/status", async (req, reply) =>
   };
 });
 
-app.post<{ Params: { id: string }; Body: { branch?: string; message?: string } }>(
+app.post<{ Params: { id: string }; Body: { branch?: string; message?: string; gitToken?: string } }>(
   "/preview/:id/commit-push",
   async (req, reply) => {
     if (!freestyleEnabled()) return reply.code(503).send({ error: "preview disabled" });
     const branch = req.body?.branch || "preview";
     const message = req.body?.message || "Preview changes";
     try {
-      return await commitPush(req.params.id, { branch, message });
+      return await commitPush(req.params.id, { branch, message, gitToken: req.body?.gitToken });
     } catch (err) {
       req.log.error(err, "commitPush failed");
       return reply.code(502).send({ error: (err as Error).message });

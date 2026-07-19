@@ -131,6 +131,31 @@ def list_pull_requests(token: str, owner: str, repo: str, *, state: str = "open"
         return []
 
 
+def create_pull_request(token: str, owner: str, repo: str, *, head: str, base: str,
+                        title: str, body: str = "") -> Optional[dict]:
+    """Open a PR ``head`` → ``base`` using the installation token. Returns the PR object
+    ({html_url, number, ...}) or None. If a PR for ``head`` already exists, returns that one."""
+    try:
+        resp = httpx.post(
+            f"{GITHUB_API_BASE}/repos/{owner}/{repo}/pulls",
+            headers=_token_headers(token),
+            json={"title": title, "head": head, "base": base, "body": body}, timeout=20.0,
+        )
+        if resp.status_code == 201:
+            return resp.json()
+        # 422 = a PR for this head already exists — return the existing open one.
+        if resp.status_code == 422:
+            existing = list_pull_requests(token, owner, repo, state="open", limit=100)
+            for pr in existing:
+                if (pr.get("head") or {}).get("ref") == head:
+                    return pr
+        logger.warning("github create_pull_request %s/%s → %s", owner, repo, resp.status_code)
+        return None
+    except (httpx.HTTPError, ValueError):
+        logger.exception("github create_pull_request failed")
+        return None
+
+
 def list_branches(token: str, owner: str, repo: str, *, limit: int = 100) -> list[dict]:
     """List branches for a repo using the installation token."""
     try:

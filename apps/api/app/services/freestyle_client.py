@@ -77,7 +77,7 @@ def promote(env_id: str, *, branch: str, message: str,
     if not is_enabled() or not env_id:
         return None
     resp = _api("POST", f"/preview/{env_id}/commit-push",
-                {"branch": branch, "message": message})
+                {"branch": branch, "message": message, "gitToken": git_token})
     if resp is None:
         return None
     return {"branch": resp.get("branch") or branch, "pushed": bool(resp.get("pushed")),

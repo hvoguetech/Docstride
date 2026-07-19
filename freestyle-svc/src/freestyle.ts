@@ -320,11 +320,26 @@ export function getStatus(id: string): BootStatus | null {
 }
 
 /** Commit + push the working tree from a preview VM to a branch (the promote gate). */
-export async function commitPush(id: string, opts: { branch: string; message: string }): Promise<{ pushed: boolean; branch: string; log: string }> {
+export async function commitPush(id: string, opts: { branch: string; message: string; gitToken?: string }): Promise<{ pushed: boolean; branch: string; log: string }> {
   const status = boots.get(id);
   const vmId = status?.vmId ?? id;
   const { vm } = await fs().vms.get({ vmId });
+  const handle = vm as unknown as VmHandle;
   const appDir = config.appDir;
+
+  // With a (fresh) token, re-point origin at the authenticated URL so `git push` reaches GitHub
+  // (the clone token may have expired; installation tokens live ~1h). Read origin, strip any stale
+  // creds, re-embed the token in JS (no fragile in-shell sed).
+  if (opts.gitToken) {
+    const cur = await handle.exec({ command: `git -C ${appDir} remote get-url origin`, timeoutMs: 15000 });
+    const originUrl = `${cur.stdout ?? ""}`.trim();
+    if (originUrl) {
+      const clean = originUrl.replace(/https:\/\/[^@/]*@/, "https://");
+      const authed = authedUrl(clean, opts.gitToken);
+      await execChecked(handle, `git -C ${appDir} remote set-url origin ${shq(authed)}`, 15000, "set-remote");
+    }
+  }
+
   const script =
     `bash -lc 'cd ${appDir} && ` +
     `git config user.email "preview@freestyle.local" && ` +
@@ -333,7 +348,7 @@ export async function commitPush(id: string, opts: { branch: string; message: st
     `git add -A && ` +
     `(git commit -m ${shq(opts.message)} || echo nothing-to-commit) && ` +
     `git push -u origin ${shq(opts.branch)} --force'`;
-  const out = await execChecked(vm as unknown as VmHandle, script, 5 * 60_000, "commit-push");
+  const out = await execChecked(handle, script, 5 * 60_000, "commit-push");
   return { pushed: true, branch: opts.branch, log: out.slice(-2000) };
 }
 
