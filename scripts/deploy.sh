@@ -36,9 +36,11 @@ trap cleanup EXIT
 
 up_args() {   # `railway up` args, run from INSIDE the worktree
   case "$1" in
-    web)                          echo "apps/web --path-as-root --service web" ;;
-    api|mcp|worker|freestyle-svc) echo "--service $1" ;;
-    *)                            echo "__ERR__" ;;
+    web)            echo "apps/web --path-as-root --service web" ;;
+    # freestyle-svc has no rootDirectory set (source {}) — like web, upload ONLY its own dir.
+    freestyle-svc)  echo "freestyle-svc --path-as-root --service freestyle-svc" ;;
+    api|mcp|worker) echo "--service $1" ;;
+    *)              echo "__ERR__" ;;
   esac
 }
 
