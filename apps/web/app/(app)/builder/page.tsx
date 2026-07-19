@@ -16,6 +16,7 @@ import { cn } from '@/lib/utils';
 import { SpecStudioChat } from '../dashboard/spec-studio-chat';
 import { BuilderResume } from './builder-resume';
 import { BuilderDecisions } from './builder-decisions';
+import { BuilderRuns } from './builder-runs';
 import { SpecQuestionsPanel } from '../[owner]/[repo]/docs/[docId]/spec-questions-panel';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
@@ -142,6 +143,9 @@ export default function BuilderPage() {
             <TabsTrigger value="decisions" className="gap-1.5">
               <ScrollText className="h-3.5 w-3.5" /> Decisions
             </TabsTrigger>
+            <TabsTrigger value="runs" className="gap-1.5">
+              <Activity className="h-3.5 w-3.5" /> Runs
+            </TabsTrigger>
             <TabsTrigger value="design" className="gap-1.5">
               <PenTool className="h-3.5 w-3.5" /> Design
             </TabsTrigger>
@@ -175,6 +179,10 @@ export default function BuilderPage() {
               <BuilderDecisions owner={owner} repo={repo} docId={activeDocId || null} />
             </TabsContent>
 
+            <TabsContent value="runs" className="mt-0">
+              <BuilderRuns owner={owner} repo={repo} />
+            </TabsContent>
+
             <TabsContent value="design" className="mt-0">
               <CanvasPane
                 title="Design"
@@ -186,8 +194,8 @@ export default function BuilderPage() {
             <TabsContent value="test" className="mt-0">
               <CanvasPane
                 title="Test Report"
-                blurb="The coding agent's end-to-end test report and run artifacts — with the Verified badge once a human attests. Runs stream into the run inspector."
-                links={repoBase ? [{ href: `${repoBase}/runs`, label: 'Runs', icon: Activity }] : []}
+                blurb="The coding agent's end-to-end test report artifact — with the Verified badge once a human attests. (The live run list is now in the Runs tab.)"
+                links={[]}
               />
             </TabsContent>
 
