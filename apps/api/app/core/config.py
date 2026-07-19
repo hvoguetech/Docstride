@@ -108,6 +108,10 @@ class Settings(BaseSettings):
     # and Neon, not ORCHESTRATOR_URL. Unset → the preview route is disabled and only E2B is active.
     FREESTYLE_SERVICE_URL: Optional[str] = None
     FREESTYLE_SERVICE_SECRET: Optional[str] = None
+    # Attach-existing-repo builder mode (atlas #302). OFF by default — the whole connect/scan/provision
+    # entry is gated here so it's unreachable until explicitly enabled (instant kill switch); nothing
+    # in the spec workflow changes while it's off.
+    BUILDER_ATTACH_REPO_ENABLED: bool = False
     NEON_API_KEY: Optional[str] = None
     NEON_API_URL: str = "https://console.neon.tech/api/v2"
     NEON_PROJECT_ID: Optional[str] = None        # parent project a per-spec branch is cut from
