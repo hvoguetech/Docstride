@@ -14,10 +14,11 @@ import {
   AlertCircle,
   Clock,
   FolderPlus,
+  Sparkles,
+  ArrowRight,
 } from 'lucide-react';
 import Link from 'next/link';
 import { HowItWorksFlow } from './how-it-works-flow';
-import { SpecStudioChat } from './spec-studio-chat';
 
 interface DashboardData {
   stats: { total: number; open: number; in_progress: number; closed: number; blocked: number; epics: number; releases: number };
@@ -47,7 +48,6 @@ export default function DashboardPage() {
   // The dashboard is scoped to the signed-in user's first repository (resolved at
   // runtime) — never a hardcoded alice/demo-project. null repo = user has no repos.
   const [repoRef, setRepoRef] = useState<{ owner: string; repo: string } | null>(null);
-  const [repos, setRepos] = useState<Repo[]>([]);
   const [noRepos, setNoRepos] = useState(false);
 
   useEffect(() => {
@@ -56,7 +56,6 @@ export default function DashboardPage() {
       try {
         const reposRes = await apiFetch<ReposResponse>('/repos');
         const repos = reposRes.repositories || [];
-        if (!cancelled) setRepos(repos);
         const first = repos.find((r) => r.owner?.username);
         if (!first) {
           if (!cancelled) { setNoRepos(true); setLoading(false); }
@@ -90,7 +89,21 @@ export default function DashboardPage() {
           <HowItWorksFlow base={base} />
         </aside>
         <div className="space-y-8 min-w-0">
-      {!loading && <SpecStudioChat repos={repos} />}
+      {!loading && (
+        <Card className="flex flex-col gap-4 border-primary/20 bg-primary/5 p-5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 text-base font-semibold">
+              <Sparkles className="h-4 w-4 text-primary" /> Start building
+            </div>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Turn an idea into a spec, plan, and live preview — in one conversational workspace.
+            </p>
+          </div>
+          <Button asChild className="shrink-0 gap-1.5">
+            <Link href="/builder">Open Builder <ArrowRight className="h-4 w-4" /></Link>
+          </Button>
+        </Card>
+      )}
       {loading ? (
         <>
           <Skeleton className="h-8 w-48" />
