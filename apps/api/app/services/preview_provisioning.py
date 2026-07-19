@@ -50,6 +50,7 @@ def provision_preview(db: Session, repository, *, spec_name: str,
 
     env = freestyle_client.create_preview(
         repo_url=repo_url, env={"DATABASE_URL": branch["connection_uri"]}, brief=brief, run_id=run_id,
+        project_type=getattr(repository, "project_type", None),
     )
     if not env or not env.get("preview_url"):
         neon_client.delete_branch(branch["branch_id"])  # roll back the branch on env failure

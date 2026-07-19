@@ -2,11 +2,13 @@
  * freestyle-svc HTTP API (atlas #259) — the standalone Freestyle preview service.
  *
  * Endpoints (all but /healthz require `Authorization: Bearer <FREESTYLE_SERVICE_SECRET>`):
- *   GET    /healthz                     → liveness
- *   POST   /preview                     → provision a preview VM, return { previewUrl, vmId, domains }
- *   GET    /preview/:vmId/status        → in-VM boot progress { state, log, ready }
- *   POST   /preview/:vmId/commit-push   → commit + push a branch from the VM (promote gate)
- *   DELETE /preview/:vmId               → tear down the VM
+ *   GET    /healthz                  → liveness
+ *   POST   /preview                  → provision a preview VM, return { previewUrl, id, repoId }
+ *   GET    /preview/:id/status       → provisioning progress { state, ready, log }
+ *   POST   /preview/:id/commit-push  → commit + push a branch from the VM (promote gate)
+ *   DELETE /preview/:id              → tear down the VM
+ *
+ * `id` is the Freestyle repoId (the stable preview handle).
  */
 import { timingSafeEqual } from "node:crypto";
 import Fastify from "fastify";
@@ -36,7 +38,7 @@ app.get("/healthz", async () => ({ ok: true, freestyle: freestyleEnabled() }));
 
 interface CreateBody {
   repoUrl?: string;
-  gitToken?: string;
+  projectType?: string;
   env?: Record<string, string>;
   brief?: string;
   runId?: string;
@@ -44,6 +46,7 @@ interface CreateBody {
   installCommand?: string;
   startCommand?: string;
   devPort?: number;
+  gitToken?: string;
 }
 
 app.post<{ Body: CreateBody }>("/preview", async (req, reply) => {
@@ -52,28 +55,30 @@ app.post<{ Body: CreateBody }>("/preview", async (req, reply) => {
   }
   try {
     const result = await createPreview(req.body ?? {});
-    return { previewUrl: result.previewUrl, vmId: result.vmId, domains: result.domains };
+    return { previewUrl: result.previewUrl, id: result.id, repoId: result.repoId };
   } catch (err) {
     req.log.error(err, "createPreview failed");
     return reply.code(502).send({ error: (err as Error).message });
   }
 });
 
-app.get<{ Params: { vmId: string } }>("/preview/:vmId/status", async (req, reply) => {
-  const status = getStatus(req.params.vmId);
-  if (!status) return reply.code(404).send({ error: "unknown vmId (no boot tracked)" });
-  return { vmId: status.vmId, state: status.state, ready: status.state === "ready", log: status.log, error: status.error };
+app.get<{ Params: { id: string } }>("/preview/:id/status", async (req, reply) => {
+  const status = getStatus(req.params.id);
+  if (!status) return reply.code(404).send({ error: "unknown preview id (no provisioning tracked)" });
+  return {
+    id: status.id, repoId: status.repoId, vmId: status.vmId ?? null,
+    state: status.state, ready: status.state === "ready", log: status.log, error: status.error,
+  };
 });
 
-app.post<{ Params: { vmId: string }; Body: { branch?: string; message?: string; gitToken?: string } }>(
-  "/preview/:vmId/commit-push",
+app.post<{ Params: { id: string }; Body: { branch?: string; message?: string } }>(
+  "/preview/:id/commit-push",
   async (req, reply) => {
     if (!freestyleEnabled()) return reply.code(503).send({ error: "preview disabled" });
     const branch = req.body?.branch || "preview";
     const message = req.body?.message || "Preview changes";
     try {
-      const result = await commitPush(req.params.vmId, { branch, message, gitToken: req.body?.gitToken });
-      return result;
+      return await commitPush(req.params.id, { branch, message });
     } catch (err) {
       req.log.error(err, "commitPush failed");
       return reply.code(502).send({ error: (err as Error).message });
@@ -81,11 +86,11 @@ app.post<{ Params: { vmId: string }; Body: { branch?: string; message?: string; 
   },
 );
 
-app.delete<{ Params: { vmId: string } }>("/preview/:vmId", async (req, reply) => {
+app.delete<{ Params: { id: string } }>("/preview/:id", async (req, reply) => {
   if (!freestyleEnabled()) return reply.code(503).send({ error: "preview disabled" });
   try {
-    await teardownPreview(req.params.vmId);
-    return { deleted: true, vmId: req.params.vmId };
+    await teardownPreview(req.params.id);
+    return { deleted: true, id: req.params.id };
   } catch (err) {
     req.log.error(err, "teardownPreview failed");
     return reply.code(502).send({ error: (err as Error).message });
