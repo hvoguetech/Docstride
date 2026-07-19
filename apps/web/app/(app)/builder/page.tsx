@@ -14,10 +14,11 @@ import Link from 'next/link';
 import { apiFetch } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
 import { SpecStudioChat } from '../dashboard/spec-studio-chat';
+import { BuilderResume } from './builder-resume';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import {
-  Sparkles, Plus, LayoutGrid, PenTool, ClipboardCheck, Monitor, FileText, Activity, ArrowRight,
+  Sparkles, Plus, LayoutGrid, PenTool, ClipboardCheck, Monitor, Activity, ArrowRight,
 } from 'lucide-react';
 
 interface Repo {
@@ -128,18 +129,15 @@ export default function BuilderPage() {
 
           <div className="flex-1 overflow-y-auto p-4">
             <TabsContent value="plan" className="mt-0">
-              <CanvasPane
-                title="Plan"
-                blurb="The epic + INVEST user stories the Spec Planner decomposes from the active spec. Generate a spec in the chat, run Plan, and the epic/stories land here — and on the Spec Board."
-                links={
-                  repoBase
-                    ? [
-                        { href: `${repoBase}/specs`, label: 'Spec Board', icon: LayoutGrid },
-                        { href: `${repoBase}/docs`, label: 'Specs', icon: FileText },
-                      ]
-                    : []
-                }
-              />
+              {owner && repo ? (
+                <BuilderResume owner={owner} repo={repo} />
+              ) : (
+                <CanvasPane
+                  title="Plan"
+                  blurb="Select a project on the left to resume one of its specs — see its plan, approval state, and build it. Or generate a new spec in the chat."
+                  links={[]}
+                />
+              )}
             </TabsContent>
 
             <TabsContent value="design" className="mt-0">
