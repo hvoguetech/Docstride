@@ -15,11 +15,12 @@ import { apiFetch } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
 import { SpecStudioChat } from '../dashboard/spec-studio-chat';
 import { BuilderResume } from './builder-resume';
+import { BuilderDecisions } from './builder-decisions';
 import { SpecQuestionsPanel } from '../[owner]/[repo]/docs/[docId]/spec-questions-panel';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import {
-  Sparkles, Plus, LayoutGrid, PenTool, ClipboardCheck, Monitor, Activity, ArrowRight,
+  Sparkles, Plus, LayoutGrid, PenTool, ClipboardCheck, Monitor, Activity, ArrowRight, ScrollText,
 } from 'lucide-react';
 
 interface Repo {
@@ -36,9 +37,15 @@ export default function BuilderPage() {
   const [repos, setRepos] = useState<Repo[]>([]);
   const [activeRepo, setActiveRepo] = useState<string>(''); // "owner/name"
   const [loading, setLoading] = useState(true);
-  // The spec a generate/upload run just created — surfaces its captured clarifying questions as
-  // answerable cards in the middle pane (Builder P2).
-  const [createdSpec, setCreatedSpec] = useState<{ owner: string; repo: string; docId: string } | null>(null);
+  // The Builder's single "active spec" — set by a completed generate/upload OR by picking a spec
+  // in the Plan tab. The middle questions, the Plan tab, and the Decisions tab all track it.
+  const [activeDoc, setActiveDoc] = useState<{ owner: string; repo: string; docId: string } | null>(null);
+
+  // A finished generation focuses its project + spec so every pane lines up on it.
+  const onSpecCreated = (info: { owner: string; repo: string; docId: string }) => {
+    setActiveDoc(info);
+    setActiveRepo(`${info.owner}/${info.repo}`);
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -65,6 +72,9 @@ export default function BuilderPage() {
   const usable = repos.filter((r) => r.owner?.username);
   const [owner, repo] = activeRepo.split('/');
   const repoBase = owner && repo ? `/${owner}/${repo}` : null;
+  // The active spec's id when it belongs to the currently-focused project (drives Plan + Decisions).
+  const activeDocId =
+    activeDoc && activeDoc.owner === owner && activeDoc.repo === repo ? activeDoc.docId : '';
 
   return (
     <div className="flex h-[calc(100vh-4rem)] overflow-hidden border-t bg-background">
@@ -109,14 +119,14 @@ export default function BuilderPage() {
       {/* ── Middle: chat + decisions ────────────────────────────────────────── */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden border-r">
         <div className="flex-1 space-y-4 overflow-y-auto p-4">
-          <SpecStudioChat repos={repos} onSpecCreated={setCreatedSpec} />
-          {/* Decisions: the generated spec's clarifying questions as answerable cards, separate
-              from the spec body (self-hides when there are none). */}
-          {createdSpec && (
+          <SpecStudioChat repos={repos} onSpecCreated={onSpecCreated} />
+          {/* Open clarifying questions as answerable cards (answer → Refine). Live dialogue lives
+              here in the conversation; the resolved record is the right-pane Decisions tab. */}
+          {activeDoc && (
             <SpecQuestionsPanel
-              owner={createdSpec.owner}
-              repo={createdSpec.repo}
-              docId={createdSpec.docId}
+              owner={activeDoc.owner}
+              repo={activeDoc.repo}
+              docId={activeDoc.docId}
             />
           )}
         </div>
@@ -128,6 +138,9 @@ export default function BuilderPage() {
           <TabsList className="m-2 self-start">
             <TabsTrigger value="plan" className="gap-1.5">
               <LayoutGrid className="h-3.5 w-3.5" /> Plan
+            </TabsTrigger>
+            <TabsTrigger value="decisions" className="gap-1.5">
+              <ScrollText className="h-3.5 w-3.5" /> Decisions
             </TabsTrigger>
             <TabsTrigger value="design" className="gap-1.5">
               <PenTool className="h-3.5 w-3.5" /> Design
@@ -143,7 +156,12 @@ export default function BuilderPage() {
           <div className="flex-1 overflow-y-auto p-4">
             <TabsContent value="plan" className="mt-0">
               {owner && repo ? (
-                <BuilderResume owner={owner} repo={repo} />
+                <BuilderResume
+                  owner={owner}
+                  repo={repo}
+                  docId={activeDocId}
+                  onSelectSpec={(id) => setActiveDoc(id ? { owner, repo, docId: id } : null)}
+                />
               ) : (
                 <CanvasPane
                   title="Plan"
@@ -151,6 +169,10 @@ export default function BuilderPage() {
                   links={[]}
                 />
               )}
+            </TabsContent>
+
+            <TabsContent value="decisions" className="mt-0">
+              <BuilderDecisions owner={owner} repo={repo} docId={activeDocId || null} />
             </TabsContent>
 
             <TabsContent value="design" className="mt-0">

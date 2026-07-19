@@ -54,11 +54,22 @@ function statusMeta(s: string | null, state: string) {
   }
 }
 
-export function BuilderResume({ owner, repo }: { owner: string; repo: string }) {
+export function BuilderResume({
+  owner,
+  repo,
+  docId,
+  onSelectSpec,
+}: {
+  owner: string;
+  repo: string;
+  // Controlled by the Builder page's shared "active spec" so the picker, the middle
+  // questions, and the Decisions tab all track the same document.
+  docId: string;
+  onSelectSpec: (docId: string) => void;
+}) {
   const base = `/repos/${owner}/${repo}`;
   const [specs, setSpecs] = useState<SpecSummary[]>([]);
   const [specsLoading, setSpecsLoading] = useState(true);
-  const [docId, setDocId] = useState<string>('');
   const [issues, setIssues] = useState<LinkedIssue[] | null>(null);
   const [issuesLoading, setIssuesLoading] = useState(false);
   const [selected, setSelected] = useState<Record<number, boolean>>({});
@@ -70,7 +81,6 @@ export function BuilderResume({ owner, repo }: { owner: string; repo: string }) 
   useEffect(() => {
     let cancelled = false;
     setSpecsLoading(true);
-    setDocId(''); setIssues(null); setSelected({}); setMsg(null); setError(null);
     // specs-overview is the bare-array summary (id/title/readiness/ac_*); /documents itself
     // returns a {documents,total} wrapper, which is NOT what we want here.
     apiFetch<SpecSummary[]>(`${base}/documents/specs-overview`)
@@ -99,10 +109,11 @@ export function BuilderResume({ owner, repo }: { owner: string; repo: string }) 
       .finally(() => setIssuesLoading(false));
   }, [base]);
 
-  const onPick = (id: string) => {
-    setDocId(id); setMsg(null); setError(null);
-    loadIssues(id);
-  };
+  // Load the active spec's plan whenever it changes (picker or an external select).
+  useEffect(() => {
+    setMsg(null); setError(null);
+    loadIssues(docId);
+  }, [docId, loadIssues]);
 
   const spec = specs.find((s) => s.id === docId);
   const readiness = spec?.readiness ?? 'draft';
@@ -169,7 +180,7 @@ export function BuilderResume({ owner, repo }: { owner: string; repo: string }) 
         <label className="mb-1 block text-xs font-medium text-muted-foreground">Resume a spec</label>
         <select
           value={docId}
-          onChange={(e) => onPick(e.target.value)}
+          onChange={(e) => onSelectSpec(e.target.value)}
           disabled={specsLoading}
           className="w-full rounded-md border bg-background px-2.5 py-2 text-sm"
         >
