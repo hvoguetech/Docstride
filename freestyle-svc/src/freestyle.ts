@@ -207,10 +207,32 @@ async function waitForReady(vm: VmHandle, devPort: number, attempts: number): Pr
 }
 
 /**
+ * Best-effort boot-time toolchain (atlas #310 follow-up) — brings the Freestyle VM up to parity
+ * with the E2B `claude-runner` image (pnpm via corepack, gh, postgres-client, build tools, uv,
+ * Playwright/Chromium for headless E2E). Snapshots/custom images are gated on this plan, so we
+ * install at boot instead; a `/tmp/tools.ready` marker means sticky VMs pay it only once. Fully
+ * NON-FATAL (`|| true`) so a hiccup never breaks a node/npm-only preview — the tools are additive.
+ * Runs inside the detached boot script, so it never blocks Freestyle's exec HTTP connection.
+ */
+function toolchainPrepareScript(): string {
+  return [
+    `if [ ! -f /tmp/tools.ready ]; then {`,
+    `  export DEBIAN_FRONTEND=noninteractive`,
+    `  (apt-get update && apt-get install -y --no-install-recommends build-essential git curl wget ca-certificates gnupg jq ripgrep unzip postgresql-client sqlite3 python3-venv python3-pip openssh-client) || true`,
+    `  (command -v gh >/dev/null 2>&1) || (curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg && chmod go+r /usr/share/keyrings/githubcli-archive-keyring.gpg && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list && apt-get update && apt-get install -y gh) || true`,
+    `  (corepack enable && corepack prepare pnpm@latest --activate) || npm i -g pnpm || true`,
+    `  (command -v uv >/dev/null 2>&1) || (curl -fsSL https://astral.sh/uv/install.sh | sh) || true`,
+    `  (npx -y playwright@latest install --with-deps chromium) || true`,
+    `  touch /tmp/tools.ready`,
+    `} > /tmp/prepare.log 2>&1 || true; fi`,
+  ].join("\n");
+}
+
+/**
  * Background boot: clone (short exec) → inject env → launch a DETACHED boot script that does
- * install THEN dev, then poll the dev port. Install/dev run detached (a multi-minute *blocking*
- * exec drops Freestyle's exec HTTP connection → "fetch failed"), so the only execs are short:
- * clone, launch, and readiness polls.
+ * prepare-tools THEN install THEN dev, then poll the dev port. Long steps run detached (a
+ * multi-minute *blocking* exec drops Freestyle's exec HTTP connection → "fetch failed"), so the
+ * only execs are short: clone, launch, and readiness polls.
  */
 async function bootApp(vm: VmHandle, id: string, input: CreatePreviewInput, appDir: string, plan: EffectivePlan): Promise<void> {
   const status = boots.get(id)!;
@@ -239,6 +261,9 @@ async function bootApp(vm: VmHandle, id: string, input: CreatePreviewInput, appD
   const exportLines = ["export HOST=0.0.0.0", `export PORT=${devPort}`, "export BROWSER=none", "export CI=1",
     ...keys.map((k) => `export ${k}=${shq(env[k])}`)].join("\n");
   const steps = [
+    // Prepare the toolchain first (best-effort; a marker makes sticky VMs pay it once).
+    `echo preparing > /tmp/boot.state`,
+    toolchainPrepareScript(),
     `echo installing > /tmp/boot.state`,
     `${plan.install} > /tmp/install.log 2>&1 || { echo install-failed > /tmp/boot.state; exit 1; }`,
   ];
@@ -259,15 +284,16 @@ async function bootApp(vm: VmHandle, id: string, input: CreatePreviewInput, appD
   await vm.exec({ command: `bash -lc 'setsid nohup bash /tmp/boot.sh >/tmp/boot.out 2>&1 </dev/null & echo launched'`, timeoutMs: 20000 });
   append(`boot launched: ${plan.install}${plan.build ? ` → ${plan.build}` : ""}${plan.migrate ? ` → ${plan.migrate}` : ""} → ${plan.dev}`);
 
-  // 4. Poll the dev port over a long window (covers install + first compile).
-  const ready = await waitForReady(vm, devPort, 130); // 130 × 4s ≈ 8.5 min
+  // 4. Poll the dev port over a long window (covers the first-boot toolchain prepare + install +
+  //    first compile; sticky VMs skip prepare on later boots so this is only hit once).
+  const ready = await waitForReady(vm, devPort, 200); // 200 × 4s ≈ 13 min
   if (ready) {
     status.state = "ready";
     append(`dev server is answering — live at https://${status.domain}`);
   } else {
     status.state = "failed";
     const diag = await vm.exec({
-      command: `bash -lc 'echo "state=$(cat /tmp/boot.state 2>/dev/null)"; for f in install build migrate devserver; do echo "--- $f.log ---"; tail -15 /tmp/$f.log 2>/dev/null; done'`,
+      command: `bash -lc 'echo "state=$(cat /tmp/boot.state 2>/dev/null)"; for f in prepare install build migrate devserver; do echo "--- $f.log ---"; tail -15 /tmp/$f.log 2>/dev/null; done'`,
       timeoutMs: 10000,
     }).catch(() => ({ stdout: "" }));
     status.error = `dev server did not answer on :${devPort}`;
