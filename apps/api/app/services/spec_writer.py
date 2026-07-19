@@ -109,7 +109,13 @@ class SpecWriterEngine(run_engine.RunEngine):
             return run_engine.RunOutcome(status="failed",
                                          outcome="the spec writer returned no content")
 
-        # Persist the draft as the doc's content (new revision) — filling the initially-empty doc.
+        # Extract the draft's "Open questions" into answerable SpecQuestion rows, and strip that
+        # section out of the persisted body so the questions live in the clickable panel — not
+        # duplicated as prose in the spec (atlas #263). Parse once; strip only when we found some.
+        questions = spec_questions.parse_open_questions(draft)
+        body = spec_questions.strip_open_questions(draft) if questions else draft
+
+        # Persist the body as the doc's content (new revision) — filling the initially-empty doc.
         max_rev = (db.query(func.max(DocumentRevision.revision_number))
                    .filter(DocumentRevision.document_id == document.id).scalar() or 0)
         revision = DocumentRevision(
@@ -117,8 +123,8 @@ class SpecWriterEngine(run_engine.RunEngine):
             # Launches always carry the initiating user; fall back to the doc author defensively
             # (editor_id is NOT NULL).
             editor_id=run.agent_user_id or document.author_id, title=document.title,
-            content_json={"type": "doc", "format": "markdown", "source": draft},
-            content_html="", content_text=draft, summary="Drafted by the spec writer",
+            content_json={"type": "doc", "format": "markdown", "source": body},
+            content_html="", content_text=body, summary="Drafted by the spec writer",
         )
         db.add(revision)
         db.flush()
@@ -128,15 +134,13 @@ class SpecWriterEngine(run_engine.RunEngine):
         except Exception:  # pragma: no cover - reindex is best-effort
             logger.debug("reindex after spec draft skipped", exc_info=True)
 
-        # Capture the draft's "Open questions" so a human can answer them → refine (atlas #263).
         new_qs = 0
         try:
-            new_qs = spec_questions.capture(
-                db, document, spec_questions.parse_open_questions(draft), "spec_writer")
+            new_qs = spec_questions.capture(db, document, questions, "spec_writer")
         except Exception:  # pragma: no cover - capture is best-effort
             logger.debug("open-question capture skipped", exc_info=True)
 
-        writer.write(type="message", role="assistant", preview=draft[:_PREVIEW_MAX])
+        writer.write(type="message", role="assistant", preview=body[:_PREVIEW_MAX])
         return run_engine.RunOutcome(
             status="completed",
             outcome=f"Drafted “{document.title}” ({len(draft)} chars).",

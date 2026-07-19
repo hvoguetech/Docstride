@@ -24,6 +24,35 @@ def test_parse_open_questions_absent_or_empty():
     assert sq.parse_open_questions("") == []
 
 
+def test_parse_open_questions_bare_heading_and_label_lines():
+    # The format a model actually produced: a bare (non-#) "Open questions" line + "Topic: q?"
+    # lines with no bullets. The old parser missed all of these.
+    md = (
+        "# OMS\n\nSummary.\n\nOpen questions\n"
+        "Platform: Is this a web app, desktop, or API? Single-user or multi-tenant?\n"
+        "Payments: Handle processing, or reference an external system?\n"
+    )
+    assert sq.parse_open_questions(md) == [
+        "Platform: Is this a web app, desktop, or API? Single-user or multi-tenant?",
+        "Payments: Handle processing, or reference an external system?",
+    ]
+
+
+def test_parse_open_questions_bold_heading_and_numbered():
+    md = "## Spec\n\n**Open Questions:**\n1. Which auth provider?\n2) What SLA?\n"
+    assert sq.parse_open_questions(md) == ["Which auth provider?", "What SLA?"]
+
+
+def test_strip_open_questions_removes_section():
+    md = "# OMS\n\nBody.\n\nOpen questions\nPlatform: web or API?\nPayments: external?\n"
+    cleaned = sq.strip_open_questions(md)
+    assert "Open questions" not in cleaned
+    assert "Platform: web or API?" not in cleaned
+    assert "Body." in cleaned
+    # No section → returned unchanged.
+    assert sq.strip_open_questions("# Spec\n\nBody only.") == "# Spec\n\nBody only."
+
+
 def test_capture_dedups_by_normalized_text(db, repo, owner, make_spec_doc):
     from app.models.document import SpecQuestion
     doc = make_spec_doc()

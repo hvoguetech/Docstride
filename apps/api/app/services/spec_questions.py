@@ -16,31 +16,69 @@ from sqlalchemy.orm import Session
 
 from ..models.document import Document, SpecQuestion
 
-# Bullets under an "Open questions" heading in a spec_writer draft.
-_OPEN_Q_HEADING = re.compile(r"^#{1,6}\s*open\s+questions\b.*$", re.IGNORECASE | re.MULTILINE)
+# The "Open questions" section a drafting agent appends — matched leniently because models vary
+# the format. The HEADING may be a real markdown heading ("## Open Questions") OR a bare/bold line
+# ("Open questions", "**Open Questions:**") — the title-only anchor ($ after the words) avoids
+# matching prose that merely mentions "open questions". The ITEMS likewise vary: "-"/"*"/"1."
+# bullets, or bare "Topic: question?" lines with no bullet at all.
+_OPEN_Q_HEADING = re.compile(
+    r"^[ \t]*(?:#{1,6}[ \t]*)?(?:\*\*|__)?[ \t]*"
+    r"(?:open\s+questions|clarifying\s+questions|open\s+issues)"
+    r"[ \t]*:?[ \t]*(?:\*\*|__)?[ \t]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
 _HEADING = re.compile(r"^#{1,6}\s+", re.MULTILINE)
 _BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(.*\S)\s*$")
 
 
-def parse_open_questions(markdown: Optional[str]) -> list[str]:
-    """Extract the bullet items under an 'Open questions' heading of a spec draft (or [])."""
-    if not markdown:
-        return []
+def _open_q_section(markdown: str):
+    """(heading_start, body_start, body_end) span of the Open-questions section — its body runs
+    from after the heading line to the next markdown heading or EOF — or None when absent."""
     m = _OPEN_Q_HEADING.search(markdown)
     if not m:
+        return None
+    nxt = _HEADING.search(markdown, m.end())
+    return (m.start(), m.end(), nxt.start() if nxt else len(markdown))
+
+
+def parse_open_questions(markdown: Optional[str]) -> list[str]:
+    """Extract the questions under an 'Open questions' heading of a spec draft (or []). Handles
+    both bulleted items AND bare 'Topic: question?' lines — models don't always use bullets."""
+    if not markdown:
         return []
-    rest = markdown[m.end():]
-    nxt = _HEADING.search(rest)  # the section ends at the next heading
-    section = rest[: nxt.start()] if nxt else rest
+    span = _open_q_section(markdown)
+    if span is None:
+        return []
+    _, body_start, body_end = span
     out: list[str] = []
-    for line in section.splitlines():
+    for line in markdown[body_start:body_end].splitlines():
+        raw = line.strip()
+        if not raw or raw.startswith("#"):
+            continue
         bm = _BULLET.match(line)
         if bm:
-            # Strip a trailing bold/italic marker noise and surrounding whitespace.
-            q = bm.group(1).strip().strip("*_").strip()
-            if q:
-                out.append(q)
+            q = bm.group(1)
+        elif "?" in raw:
+            q = raw          # a non-bulleted question line, e.g. "Platform: Is this ...?"
+        else:
+            continue
+        q = q.strip().strip("*_").strip()
+        if q:
+            out.append(q)
     return out
+
+
+def strip_open_questions(markdown: Optional[str]) -> str:
+    """Remove the 'Open questions' section (heading + body) from a draft, so the questions live
+    only in the answerable panel — not duplicated as prose in the spec body. Returns the draft
+    unchanged when there is no such section."""
+    if not markdown:
+        return markdown or ""
+    span = _open_q_section(markdown)
+    if span is None:
+        return markdown
+    head_start, _, body_end = span
+    return (markdown[:head_start].rstrip() + "\n" + markdown[body_end:].lstrip()).rstrip() + "\n"
 
 
 def _norm(q: str) -> str:
