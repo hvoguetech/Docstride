@@ -3396,6 +3396,52 @@ def _story_body(s: PlanStoryIn) -> str:
     return "\n".join(parts).strip()
 
 
+def _ac_description(ac: PlanACIn) -> str:
+    """Render a plan AC (BDD or free-text) into a single AcceptanceCriterion description."""
+    if ac.text:
+        return ac.text.strip()
+    parts = []
+    if ac.given:
+        parts.append(f"Given {ac.given}")
+    if ac.when:
+        parts.append(f"When {ac.when}")
+    if ac.then:
+        parts.append(f"Then {ac.then}")
+    return " ".join(parts).strip()
+
+
+def _persist_story_acs(db: Session, doc_id, issue: Issue, s: PlanStoryIn, position: int) -> None:
+    """Persist a story's acceptance criteria as first-class ``AcceptanceCriterion`` rows under a
+    ``SpecSection`` tied to the story issue (``linked_issue_id``) — the queryable + verifiable form
+    of the plan's ACs, so the wedge closes spec→AC→verify instead of leaving ACs as issue-body
+    prose. Reuses the existing AC machinery (stable ``next_ac_ref``, not_met default). ORM writes
+    here bypass the spec-lock guard on purpose: these rows are system-derived from the human-
+    confirmed plan, not a human edit of a locked document."""
+    section = SpecSection(
+        document_id=doc_id,
+        title=s.title[:500],
+        content=_story_body(s) or s.title,
+        position=position,
+        linked_issue_id=issue.id,
+        status="not_started",
+    )
+    db.add(section)
+    db.flush()
+    ac_pos = 0
+    for ac in s.acceptance_criteria:
+        desc = _ac_description(ac)
+        if not desc:
+            continue
+        db.add(AcceptanceCriterion(
+            section_id=section.id,
+            ref=next_ac_ref(db, doc_id),
+            description=desc,
+            position=ac_pos,
+        ))
+        db.flush()  # so next_ac_ref sees this row when numbering the next
+        ac_pos += 1
+
+
 @router.post("/{doc_id}/plan/create")
 async def create_from_plan(
     owner: str, repo: str, doc_id: str,
@@ -3436,6 +3482,13 @@ async def create_from_plan(
     if body.create_epic and body.epic and (body.epic.get("title") or "").strip():
         epic_issue = _new_issue(body.epic["title"], (body.epic.get("summary") or ""), "epic", "normal")
 
+    # Story ACs become first-class AcceptanceCriterion rows (not just prose in the issue body),
+    # each under a SpecSection linked to its story issue — so the plan's ACs are queryable +
+    # verifiable (spec→AC→verify). Sections are appended after any existing spec-structure ones.
+    existing_positions = [p for (p,) in db.query(SpecSection.position)
+                          .filter(SpecSection.document_id == doc.id).all()]
+    section_pos = (max(existing_positions) + 1) if existing_positions else 0
+
     created = []
     for s in body.stories:
         if not s.title.strip():
@@ -3446,6 +3499,8 @@ async def create_from_plan(
                 issue_graph.set_parent(db, issue.id, epic_issue.id, created_by=current_user.id)
             except ValueError:
                 pass
+        _persist_story_acs(db, doc.id, issue, s, section_pos)
+        section_pos += 1
         created.append({"number": issue.number, "title": issue.title})
 
     db.commit()

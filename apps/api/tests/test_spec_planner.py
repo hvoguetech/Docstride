@@ -183,3 +183,55 @@ def test_streaming_path_uses_stream_llm_and_forwards_deltas(db, repo, owner, mak
     assert out["enabled"] is True and out["epic"]["title"] == "Slack alerting"
     assert ("thinking", "weigh personas") in captured
     assert captured[-1][0] == "text"
+
+
+def test_plan_create_persists_structured_acs(client, owner, repo, make_spec_doc, db):
+    """/plan/create writes each story's ACs as first-class AcceptanceCriterion rows under a
+    SpecSection linked to the story issue (spec→AC→verify, atlas #312) — not just prose."""
+    from app.models.document import SpecSection, AcceptanceCriterion, ACStatus
+    from app.models.issue import Issue
+
+    doc = make_spec_doc()
+    payload = {
+        "epic": {"title": "Slack alerting", "summary": "Post alerts to Slack."},
+        "stories": [
+            {"title": "Configure webhook", "as_a": "an admin", "i_want": "to add a webhook",
+             "so_that": "alerts post", "priority": "high",
+             "acceptance_criteria": [
+                 {"given": "a valid webhook", "when": "an alert fires", "then": "a message posts"},
+                 {"text": "an invalid webhook shows an error"},
+             ]},
+            {"title": "Choose severities", "priority": "low",
+             "acceptance_criteria": [{"text": "only high+ severities notify"}]},
+        ],
+        "create_epic": True,
+    }
+    r = client.post(f"/api/v1/repos/{owner.username}/{repo.name}/documents/{doc.id}/plan/create", json=payload)
+    assert r.status_code == 200, r.text
+    story_nums = [s["number"] for s in r.json()["issues"]]
+    assert len(story_nums) == 2
+
+    issues = {n: db.query(Issue).filter(Issue.number == n, Issue.repository_id == repo.id).first()
+              for n in story_nums}
+    sections = db.query(SpecSection).filter(SpecSection.document_id == doc.id).all()
+    by_issue = {sec.linked_issue_id: sec for sec in sections if sec.linked_issue_id}
+
+    # every story issue has its own SpecSection linked back to it
+    for n in story_nums:
+        assert issues[n].id in by_issue, f"story #{n} has no linked SpecSection"
+
+    # story 1: BDD + free-text ACs persisted as structured rows, not_met, with stable refs
+    acs1 = (db.query(AcceptanceCriterion)
+            .filter(AcceptanceCriterion.section_id == by_issue[issues[story_nums[0]].id].id)
+            .order_by(AcceptanceCriterion.position).all())
+    assert len(acs1) == 2
+    assert "Given a valid webhook" in acs1[0].description and "Then a message posts" in acs1[0].description
+    assert acs1[1].description == "an invalid webhook shows an error"
+    assert all(a.status == ACStatus.not_met for a in acs1)
+    assert all(a.ref and a.ref.startswith("AC-") for a in acs1)
+
+    # refs are unique across the whole document (3 ACs total across both stories)
+    all_refs = [a.ref for a in db.query(AcceptanceCriterion)
+                .join(SpecSection, AcceptanceCriterion.section_id == SpecSection.id)
+                .filter(SpecSection.document_id == doc.id).all()]
+    assert len(all_refs) == len(set(all_refs)) == 3
