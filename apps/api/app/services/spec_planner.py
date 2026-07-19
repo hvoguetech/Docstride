@@ -72,9 +72,24 @@ def _normalize(plan: dict) -> dict:
         "epic": {"title": (epic.get("title") or "").strip(),
                  "summary": (epic.get("summary") or "").strip()},
         "stories": [s for s in stories if s["title"]],
-        "clarifying_questions": [q.strip() for q in (plan.get("clarifying_questions") or [])
-                                 if isinstance(q, str) and q.strip()],
+        "clarifying_questions": _normalize_questions(plan.get("clarifying_questions")),
     }
+
+
+def _normalize_questions(raw) -> list[dict]:
+    """Coerce clarifying_questions into ``[{question, options, multi}]`` — accepts plain strings
+    (legacy) or ``{question, options, multi}`` dicts (MCQ, atlas #310)."""
+    out: list[dict] = []
+    for q in (raw or []):
+        if isinstance(q, str) and q.strip():
+            out.append({"question": q.strip(), "options": [], "multi": False})
+        elif isinstance(q, dict):
+            text = (q.get("question") or q.get("text") or "").strip()
+            if not text:
+                continue
+            opts = [str(o).strip() for o in (q.get("options") or []) if str(o).strip()]
+            out.append({"question": text, "options": opts, "multi": bool(q.get("multi"))})
+    return out
 
 
 def _spec_text(db: Session, document: Document) -> str:
@@ -98,10 +113,12 @@ def _build_user(title: str, content: str, answers: Optional[list[dict]]) -> str:
         '     "priority": "urgent|high|normal|low", "type": "user_story",\n'
         '     "invest_notes": str,\n'
         '     "acceptance_criteria": [{"given": str, "when": str, "then": str}]}],\n'
-        '  "clarifying_questions": [str]\n'
+        '  "clarifying_questions": [{"question": str, "options": [str], "multi": bool}]\n'
         "}\n"
         "Put genuine gaps (persona/goal/value/edge cases the spec leaves open) in "
-        "clarifying_questions rather than inventing answers. JSON only."
+        "clarifying_questions rather than inventing answers. Since the human answers by clicking, "
+        "give each question 2-4 concrete `options` to choose from (empty only when truly open-"
+        "ended); set `multi` true when several options can apply. JSON only."
     )
 
 

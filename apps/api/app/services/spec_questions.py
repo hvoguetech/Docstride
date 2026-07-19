@@ -29,6 +29,23 @@ _OPEN_Q_HEADING = re.compile(
 )
 _HEADING = re.compile(r"^#{1,6}\s+", re.MULTILINE)
 _BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(.*\S)\s*$")
+# MCQ: the drafting agent appends candidate answers as a trailing "[a | b | c]" (atlas #310), and
+# marks multi-select questions with "select all"/"all that apply" phrasing.
+_OPTIONS = re.compile(r"\[([^\[\]]+)\]\s*$")
+_MULTI = re.compile(r"select all|all that apply|choose all|multi[- ]?select", re.IGNORECASE)
+
+
+def _parse_question(text: str) -> dict:
+    """Split one raw question line into {question, options, multi}. A trailing "[a | b | c]" is
+    lifted out as MCQ options; the remaining text is the question."""
+    text = text.strip().strip("*_").strip()
+    options: list[str] = []
+    m = _OPTIONS.search(text)
+    if m:
+        options = [o.strip().strip("*_").strip() for o in m.group(1).split("|")]
+        options = [o for o in options if o]
+        text = text[: m.start()].strip()
+    return {"question": text, "options": options, "multi": bool(_MULTI.search(text))}
 
 
 def _open_q_section(markdown: str):
@@ -41,16 +58,17 @@ def _open_q_section(markdown: str):
     return (m.start(), m.end(), nxt.start() if nxt else len(markdown))
 
 
-def parse_open_questions(markdown: Optional[str]) -> list[str]:
-    """Extract the questions under an 'Open questions' heading of a spec draft (or []). Handles
-    both bulleted items AND bare 'Topic: question?' lines — models don't always use bullets."""
+def parse_open_questions(markdown: Optional[str]) -> list[dict]:
+    """Extract the questions under an 'Open questions' heading of a spec draft as
+    ``[{question, options, multi}]`` (or []). Handles bulleted items AND bare 'Topic: question?'
+    lines, and lifts a trailing "[a | b | c]" into MCQ options — models don't always use bullets."""
     if not markdown:
         return []
     span = _open_q_section(markdown)
     if span is None:
         return []
     _, body_start, body_end = span
-    out: list[str] = []
+    out: list[dict] = []
     for line in markdown[body_start:body_end].splitlines():
         raw = line.strip()
         if not raw or raw.startswith("#"):
@@ -58,13 +76,13 @@ def parse_open_questions(markdown: Optional[str]) -> list[str]:
         bm = _BULLET.match(line)
         if bm:
             q = bm.group(1)
-        elif "?" in raw:
-            q = raw          # a non-bulleted question line, e.g. "Platform: Is this ...?"
+        elif "?" in raw or _OPTIONS.search(raw):
+            q = raw          # a non-bulleted question line, e.g. "Platform: Is this ...? [a | b]"
         else:
             continue
-        q = q.strip().strip("*_").strip()
-        if q:
-            out.append(q)
+        item = _parse_question(q)
+        if item["question"]:
+            out.append(item)
     return out
 
 
@@ -85,10 +103,20 @@ def _norm(q: str) -> str:
     return " ".join((q or "").lower().split())
 
 
-def capture(db: Session, document: Document, questions: list[str], source: str) -> int:
+def capture(db: Session, document: Document, questions: list, source: str) -> int:
     """Upsert ``questions`` for ``document`` (dedup by normalized text vs. all existing rows).
-    Returns how many NEW rows were added. Never raises on empty input."""
-    fresh = [q.strip() for q in (questions or []) if q and q.strip()]
+    Each item is a plain question string OR a ``{question, options, multi}`` dict (MCQ, atlas
+    #310). Returns how many NEW rows were added. Never raises on empty input."""
+    fresh: list[tuple[str, list, bool]] = []
+    for it in (questions or []):
+        if isinstance(it, dict):
+            q = (it.get("question") or "").strip()
+            opts = [str(o).strip() for o in (it.get("options") or []) if str(o).strip()]
+            multi = bool(it.get("multi"))
+        else:
+            q, opts, multi = str(it).strip(), [], False
+        if q:
+            fresh.append((q, opts, multi))
     if not fresh:
         return 0
     seen = {
@@ -96,10 +124,11 @@ def capture(db: Session, document: Document, questions: list[str], source: str) 
         for row in db.query(SpecQuestion.question).filter(SpecQuestion.document_id == document.id).all()
     }
     added = 0
-    for q in fresh:
+    for q, opts, multi in fresh:
         if _norm(q) in seen:
             continue
-        db.add(SpecQuestion(document_id=document.id, question=q, source=source, status="open"))
+        db.add(SpecQuestion(document_id=document.id, question=q, options=opts, multi=multi,
+                            source=source, status="open"))
         seen.add(_norm(q))
         added += 1
     if added:

@@ -3230,6 +3230,7 @@ def _question_dict(q: SpecQuestion) -> dict:
     return {
         "id": str(q.id), "question": q.question, "answer": q.answer,
         "status": q.status, "source": q.source,
+        "options": q.options or [], "multi": bool(q.multi),
         "answered_at": str(q.answered_at) if q.answered_at else None,
     }
 

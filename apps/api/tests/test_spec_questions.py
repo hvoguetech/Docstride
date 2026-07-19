@@ -13,10 +13,14 @@ def _docs(owner, repo, doc):
 
 # ── service: parse / capture / answered_pairs ──────────────────────────────────
 
+def _texts(md):
+    return [q["question"] for q in sq.parse_open_questions(md)]
+
+
 def test_parse_open_questions_extracts_bullets():
     md = ("# Slack alerts\n\nSummary.\n\n## Open Questions\n"
           "- Which alert severities notify?\n* What retry policy?\n\n## Rollout\n- unrelated\n")
-    assert sq.parse_open_questions(md) == ["Which alert severities notify?", "What retry policy?"]
+    assert _texts(md) == ["Which alert severities notify?", "What retry policy?"]
 
 
 def test_parse_open_questions_absent_or_empty():
@@ -32,7 +36,7 @@ def test_parse_open_questions_bare_heading_and_label_lines():
         "Platform: Is this a web app, desktop, or API? Single-user or multi-tenant?\n"
         "Payments: Handle processing, or reference an external system?\n"
     )
-    assert sq.parse_open_questions(md) == [
+    assert _texts(md) == [
         "Platform: Is this a web app, desktop, or API? Single-user or multi-tenant?",
         "Payments: Handle processing, or reference an external system?",
     ]
@@ -40,7 +44,35 @@ def test_parse_open_questions_bare_heading_and_label_lines():
 
 def test_parse_open_questions_bold_heading_and_numbered():
     md = "## Spec\n\n**Open Questions:**\n1. Which auth provider?\n2) What SLA?\n"
-    assert sq.parse_open_questions(md) == ["Which auth provider?", "What SLA?"]
+    assert _texts(md) == ["Which auth provider?", "What SLA?"]
+
+
+def test_parse_open_questions_extracts_mcq_options_and_multi():
+    md = (
+        "# App\n\n## Open Questions\n"
+        "- Platform: web, desktop, or API? [web | desktop | API]\n"
+        "- Which notifications (select all that apply)? [email | SMS | in-app]\n"
+        "- What is the target launch date?\n"  # genuinely open-ended → no options
+    )
+    parsed = sq.parse_open_questions(md)
+    assert parsed[0] == {"question": "Platform: web, desktop, or API?",
+                         "options": ["web", "desktop", "API"], "multi": False}
+    assert parsed[1]["options"] == ["email", "SMS", "in-app"] and parsed[1]["multi"] is True
+    assert parsed[2]["options"] == [] and parsed[2]["multi"] is False
+
+
+def test_capture_stores_options_and_multi(db, repo, owner, make_spec_doc):
+    from app.models.document import SpecQuestion
+    doc = make_spec_doc()
+    n = sq.capture(db, doc, [
+        {"question": "Platform?", "options": ["web", "API"], "multi": False},
+        "Legacy free-text question?",  # plain string still supported
+    ], "spec_planner")
+    assert n == 2
+    mcq = db.query(SpecQuestion).filter(SpecQuestion.question == "Platform?").first()
+    assert mcq.options == ["web", "API"] and mcq.multi is False
+    plain = db.query(SpecQuestion).filter(SpecQuestion.question == "Legacy free-text question?").first()
+    assert plain.options == [] and plain.multi is False
 
 
 def test_strip_open_questions_removes_section():

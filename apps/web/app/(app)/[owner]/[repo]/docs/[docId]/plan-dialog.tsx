@@ -25,7 +25,8 @@ type Story = {
 type Plan = {
   enabled: boolean; reason?: string;
   epic: { title: string; summary: string };
-  stories: Story[]; clarifying_questions: string[];
+  stories: Story[];
+  clarifying_questions: (string | { question: string; options?: string[]; multi?: boolean })[];
 };
 
 const acText = (ac: AC) => ac.text || `Given ${ac.given} · When ${ac.when} · Then ${ac.then}`;
@@ -231,7 +232,16 @@ export function PlanDialog({
                   <HelpCircle className="h-4 w-4" /> Clarifying questions (answering these improves the plan)
                 </div>
                 <ul className="list-disc space-y-0.5 pl-5 text-muted-foreground">
-                  {plan.clarifying_questions.map((q, i) => <li key={i}>{q}</li>)}
+                  {plan.clarifying_questions.map((q, i) => {
+                    const text = typeof q === 'string' ? q : q.question;
+                    const opts = typeof q === 'string' ? [] : (q.options || []);
+                    return (
+                      <li key={i}>
+                        {text}
+                        {opts.length > 0 && <span className="opacity-70"> — {opts.join(' / ')}</span>}
+                      </li>
+                    );
+                  })}
                 </ul>
               </div>
             )}

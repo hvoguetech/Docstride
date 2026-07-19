@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/use-api';
+import { cn } from '@/lib/utils';
 import { queryKeys } from '@/lib/query-keys';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -27,6 +28,8 @@ interface Question {
   answer: string | null;
   status: string;
   source: string;
+  options: string[];
+  multi: boolean;
   answered_at: string | null;
 }
 
@@ -35,7 +38,6 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
   const qc = useQueryClient();
   const [questions, setQuestions] = useState<Question[]>([]);
   const [loading, setLoading] = useState(true);
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
   const [refining, setRefining] = useState(false);
   const [thinking, setThinking] = useState('');
@@ -45,9 +47,7 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
     setLoading(true);
     try {
       const res = await apiFetch<{ questions: Question[] }>(`${base}/questions`);
-      const qs = res.questions || [];
-      setQuestions(qs);
-      setDrafts(Object.fromEntries(qs.map((q) => [q.id, q.answer || ''])));
+      setQuestions(res.questions || []);
     } catch (e) {
       console.error('Failed to load clarifying questions', e);
     } finally {
@@ -58,11 +58,11 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
   useEffect(() => { load(); }, [load]);
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  const save = async (q: Question) => {
+  const saveAnswer = async (q: Question, answer: string) => {
     setSavingId(q.id);
     try {
       const updated = await apiFetch<Question>(`${base}/questions/${q.id}/answer`, {
-        method: 'POST', body: JSON.stringify({ answer: drafts[q.id] ?? '' }),
+        method: 'POST', body: JSON.stringify({ answer }),
       });
       setQuestions((prev) => prev.map((x) => (x.id === q.id ? updated : x)));
     } catch (e: any) {
@@ -146,35 +146,116 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
         )}
         {refining && <Reasoning text={thinking} active={refining} />}
         {questions.map((q) => (
-          <div key={q.id} className="space-y-1.5 rounded-md border px-2 py-2">
-            <div className="flex items-start gap-1.5">
-              {q.status === 'answered'
-                ? <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                : <HelpCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />}
-              <span className="text-xs font-medium">{q.question}</span>
-            </div>
-            <Textarea
-              value={drafts[q.id] ?? ''}
-              onChange={(e) => setDrafts((d) => ({ ...d, [q.id]: e.target.value }))}
-              placeholder="Answer…"
-              rows={2}
-              className="text-xs"
-            />
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] uppercase tracking-wide text-muted-foreground/70">
-                {q.source.replace('spec_', '')}
-              </span>
-              <Button
-                size="sm" variant="ghost" className="h-7 text-xs"
-                onClick={() => save(q)}
-                disabled={savingId === q.id || (drafts[q.id] ?? '') === (q.answer ?? '')}
-              >
-                {savingId === q.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Save'}
-              </Button>
-            </div>
-          </div>
+          <QuestionItem
+            key={q.id}
+            q={q}
+            saving={savingId === q.id}
+            onSave={(answer) => saveAnswer(q, answer)}
+          />
         ))}
       </CardContent>
     </Card>
+  );
+}
+
+const MULTI_SEP = ' | ';
+
+// One question as MCQ (Claude-Code style): clickable options + an "Other…" free-text escape.
+// Single-select saves on click; multi-select and free text save explicitly. Falls back to a plain
+// textarea when the drafting agent supplied no options.
+function QuestionItem({
+  q, saving, onSave,
+}: {
+  q: Question;
+  saving: boolean;
+  onSave: (answer: string) => void;
+}) {
+  const options = q.options || [];
+  const hasOptions = options.length > 0;
+  const answered = q.status === 'answered';
+  const answerIsCustom = !!q.answer && hasOptions && !q.multi && !options.includes(q.answer);
+
+  const [sel, setSel] = useState<string[]>(() => {
+    if (!q.answer) return [];
+    return q.multi ? q.answer.split('|').map((s) => s.trim()).filter(Boolean) : [q.answer];
+  });
+  const [other, setOther] = useState(!hasOptions || answerIsCustom);
+  const [otherText, setOtherText] = useState(!hasOptions || answerIsCustom ? (q.answer ?? '') : '');
+
+  const chosen = (opt: string) => sel.includes(opt);
+  const pickSingle = (opt: string) => { setSel([opt]); onSave(opt); };
+  const toggleMulti = (opt: string) =>
+    setSel((prev) => (prev.includes(opt) ? prev.filter((x) => x !== opt) : [...prev, opt]));
+
+  return (
+    <div className="space-y-1.5 rounded-md border px-2 py-2">
+      <div className="flex items-start gap-1.5">
+        {answered
+          ? <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-500" />
+          : <HelpCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />}
+        <span className="text-xs font-medium">
+          {q.question}
+          {q.multi && <span className="ml-1 text-[10px] font-normal text-muted-foreground">(select all)</span>}
+        </span>
+      </div>
+
+      {hasOptions && !other && (
+        <div className="flex flex-wrap gap-1.5">
+          {options.map((opt) => (
+            <button
+              key={opt}
+              type="button"
+              disabled={saving}
+              onClick={() => (q.multi ? toggleMulti(opt) : pickSingle(opt))}
+              className={cn(
+                'rounded-full border px-2.5 py-1 text-xs transition-colors disabled:opacity-50',
+                chosen(opt) ? 'border-primary bg-primary/10 text-primary' : 'hover:bg-muted',
+              )}
+            >
+              {q.multi && chosen(opt) && '✓ '}{opt}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => setOther(true)}
+            className="rounded-full border px-2.5 py-1 text-xs text-muted-foreground hover:bg-muted"
+          >
+            Other…
+          </button>
+        </div>
+      )}
+
+      {other && (
+        <Textarea
+          value={otherText}
+          onChange={(e) => setOtherText(e.target.value)}
+          placeholder="Type an answer…"
+          rows={2}
+          className="text-xs"
+        />
+      )}
+
+      <div className="flex items-center justify-between">
+        <span className="text-[10px] uppercase tracking-wide text-muted-foreground/70">
+          {q.source.replace('spec_', '')}
+        </span>
+        <div className="flex items-center gap-1">
+          {hasOptions && other && (
+            <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setOther(false)}>
+              Back to options
+            </Button>
+          )}
+          {(q.multi || other) && (
+            <Button
+              size="sm" variant="ghost" className="h-7 text-xs"
+              onClick={() => onSave(other ? otherText.trim() : sel.join(MULTI_SEP))}
+              disabled={saving}
+            >
+              {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Save'}
+            </Button>
+          )}
+        </div>
+      </div>
+    </div>
   );
 }

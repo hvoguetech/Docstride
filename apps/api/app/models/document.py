@@ -720,6 +720,10 @@ class SpecQuestion(Base):
     status = Column(String(16), nullable=False, default="open", server_default="open")
     # spec_writer | spec_planner | manual (SPEC_QUESTION_SOURCES) — where the question came from.
     source = Column(String(20), nullable=False, default="manual", server_default="manual")
+    # MCQ answer choices the drafting agent proposed (list[str]); [] = open-ended free text.
+    # multi = the human may pick several (joined into ``answer``). Answering is the same either way.
+    options = Column(JSON, nullable=False, default=list, server_default="[]")
+    multi = Column(Boolean, nullable=False, default=False, server_default="false")
     answered_by_id = Column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True,
     )

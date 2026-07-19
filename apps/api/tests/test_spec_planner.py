@@ -48,7 +48,9 @@ def test_propose_plan_parses_and_normalizes(db, repo, owner, make_spec_doc, monk
     s = out["stories"][0]
     assert s["as_a"] == "an admin" and s["priority"] == "high"
     assert s["acceptance_criteria"][0]["then"] == "a message is posted"
-    assert out["clarifying_questions"] == ["Which alert severities should notify?"]
+    assert out["clarifying_questions"] == [
+        {"question": "Which alert severities should notify?", "options": [], "multi": False}
+    ]
 
 
 def test_bad_llm_output_is_soft(db, repo, owner, make_spec_doc, monkeypatch):

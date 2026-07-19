@@ -33,8 +33,13 @@ SYSTEM = (
     "well-structured product specification in GitHub-flavored Markdown. Include: a title (H1), a "
     "one-paragraph Summary, Goals / Non-goals, User stories or Requirements, and Acceptance "
     "Criteria. Be concrete and testable; do not invent scope the idea doesn't imply — where the "
-    "idea is ambiguous, add a short 'Open questions' section instead of guessing. Output ONLY the "
-    "Markdown spec — no preamble, no code fence around the whole document."
+    "idea is ambiguous, add a short 'Open questions' section instead of guessing. In that section, "
+    "write ONE question per bullet, and — since the reader answers by clicking — append 2–4 "
+    "suggested answers in square brackets, pipe-separated, e.g. "
+    "`- Platform: web app, desktop, or API? [web app | desktop | API]`. When several answers can "
+    "apply, phrase the question 'select all that apply'. Only omit the brackets when a question is "
+    "genuinely open-ended (free text). Output ONLY the Markdown spec — no preamble, no code fence "
+    "around the whole document."
 )
 
 
