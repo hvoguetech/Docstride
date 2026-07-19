@@ -36,9 +36,9 @@ trap cleanup EXIT
 
 up_args() {   # `railway up` args, run from INSIDE the worktree
   case "$1" in
-    web)            echo "apps/web --path-as-root --service web" ;;
-    api|mcp|worker) echo "--service $1" ;;
-    *)              echo "__ERR__" ;;
+    web)                          echo "apps/web --path-as-root --service web" ;;
+    api|mcp|worker|freestyle-svc) echo "--service $1" ;;
+    *)                            echo "__ERR__" ;;
   esac
 }
 
