@@ -228,6 +228,10 @@ export const TOOLCHAIN_STEPS: string[] = [
   `npm install -g --prefix /usr/local pnpm@latest >/dev/null 2>&1 && /usr/local/bin/pnpm --version || true`,
   `(command -v uv >/dev/null 2>&1) || (curl -fsSL https://astral.sh/uv/install.sh | sh) || true`,
   `(npx -y playwright@latest install --with-deps chromium) || true`,
+  // Claude Code CLI — makes the VM agent-capable (build from spec inside the preview VM). Download
+  // then run with a timeout + /dev/null stdin so the installer can't hang the detached build; copy
+  // onto the login PATH. ros skills/hooks are baked separately (build-image.ts).
+  `(curl -fsSL https://claude.ai/install.sh -o /tmp/ci.sh && timeout 300 bash /tmp/ci.sh </dev/null && cp "$HOME/.local/bin/claude" /usr/local/bin/claude && chmod 0755 /usr/local/bin/claude) || true`,
 ];
 
 function toolchainPrepareScript(): string {

@@ -12,10 +12,29 @@ import { Freestyle } from "freestyle";
 import { VmNodeJs } from "@freestyle-sh/with-nodejs";
 import { VmPython } from "@freestyle-sh/with-python";
 import { VmJava } from "@freestyle-sh/with-java";
+import { execSync } from "node:child_process";
+import { resolve } from "node:path";
 import { config } from "./config.js";
 import { TOOLCHAIN_STEPS } from "./freestyle.js";
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** Bake the atlas platform's ros skills + hooks + settings into the VM's ~/.claude — the cloned
+ *  project repo won't have them (they live in the atlas repo). Excludes secrets (telemetry.env)
+ *  and local state (settings.local.json). Best-effort. */
+async function bakeRosSkills(vm: any): Promise<void> {
+  const repoRoot = process.env.ATLAS_REPO_ROOT || resolve(process.cwd(), "..");
+  const tar = execSync(
+    `tar czf - -C ${JSON.stringify(repoRoot)} .claude/skills .claude/hooks .claude/settings.json`,
+    { maxBuffer: 128 * 1024 * 1024 },
+  );
+  await vm.fs.writeTextFile("/tmp/claude.tar.gz.b64", tar.toString("base64"));
+  const r: any = await vm.exec({
+    command: `bash -lc 'base64 -d /tmp/claude.tar.gz.b64 | tar xzf - -C "$HOME" && echo "skills: $(ls "$HOME/.claude/skills" | wc -l)"'`,
+    timeoutMs: 30000,
+  });
+  console.log("BUILD-IMAGE: baked ros skills/hooks/settings →", `${r.stdout ?? ""}`.trim());
+}
 
 async function main() {
   const fs = new Freestyle({ apiKey: config.freestyleApiKey });
@@ -56,10 +75,13 @@ async function main() {
     if (!ready) throw new Error("toolchain install did not finish within 15m");
 
     const versions: any = await vm.exec({
-      command: `bash -lc 'echo node $(node --version); echo python $(python3 --version 2>&1); java -version 2>&1 | head -1; pnpm --version >/dev/null 2>&1 && echo "pnpm $(pnpm --version)" || echo no-pnpm; gh --version 2>/dev/null | head -1 || echo no-gh; uv --version 2>/dev/null || echo no-uv; psql --version 2>/dev/null || echo no-psql; npx playwright --version 2>/dev/null || echo no-playwright'`,
+      command: `bash -lc 'echo node $(node --version); echo python $(python3 --version 2>&1); pnpm --version >/dev/null 2>&1 && echo "pnpm $(pnpm --version)" || echo no-pnpm; gh --version 2>/dev/null | head -1 || echo no-gh; uv --version 2>/dev/null || echo no-uv; psql --version 2>/dev/null || echo no-psql; npx playwright --version 2>/dev/null || echo no-playwright; claude --version 2>/dev/null || echo no-claude'`,
       timeoutMs: 30000,
     });
     console.log("BUILD-IMAGE: builder tool versions →\n" + `${versions.stdout ?? ""}`);
+
+    // Bake the platform ros skills/hooks/settings into ~/.claude so the agent has them.
+    try { await bakeRosSkills(vm); } catch (e) { console.error("BUILD-IMAGE: skill bake failed →", (e as Error).message); }
 
     console.log("BUILD-IMAGE: snapshotting…");
     const snap: any = await vm.snapshot({ name: "atlas-agent-image" });
@@ -77,7 +99,7 @@ async function main() {
     console.log("BUILD-IMAGE: verifying a fresh VM booted from the snapshot has the toolchain…");
     const boot: any = await fs.vms.create({ snapshotId, persistence: { type: "sticky", priority: 1 } } as any);
     const v: any = await boot.vm
-      .exec({ command: `bash -lc 'node --version && python3 --version && (pnpm --version || echo no-pnpm) && (npx playwright --version 2>/dev/null || echo no-playwright) && (command -v uv >/dev/null && uv --version || echo no-uv) && (psql --version || echo no-psql)'`, timeoutMs: 30000 })
+      .exec({ command: `bash -lc 'node --version && python3 --version && (pnpm --version || echo no-pnpm) && (npx playwright --version 2>/dev/null || echo no-playwright) && (command -v uv >/dev/null && uv --version || echo no-uv) && (psql --version || echo no-psql) && (claude --version 2>/dev/null || echo no-claude) && echo "ros-skills: $(ls "$HOME/.claude/skills" 2>/dev/null | wc -l)"'`, timeoutMs: 30000 })
       .catch((e: any) => ({ stdout: "", stderr: String(e?.message ?? e) }));
     verifyOut = `${v.stdout ?? ""}${v.stderr ?? ""}`.trim();
     console.log("BUILD-IMAGE: from-snapshot check →\n" + verifyOut);
