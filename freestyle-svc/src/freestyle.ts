@@ -222,9 +222,10 @@ export const TOOLCHAIN_STEPS: string[] = [
   `export DEBIAN_FRONTEND=noninteractive`,
   `(apt-get update && apt-get install -y --no-install-recommends build-essential git curl wget ca-certificates gnupg jq ripgrep unzip postgresql-client sqlite3 python3-venv python3-pip openssh-client) || true`,
   `(command -v gh >/dev/null 2>&1) || (curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg && chmod go+r /usr/share/keyrings/githubcli-archive-keyring.gpg && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list && apt-get update && apt-get install -y gh) || true`,
-  // pnpm: drop the standalone binary where the *login* shell finds node (the detached build shell
-  // resolves node on a different PATH), plus /usr/local/bin as backup. Arch-aware; best-effort.
-  `NODE_DIR="$(bash -lc 'command -v node >/dev/null && dirname "$(command -v node)"' 2>/dev/null || echo /usr/local/bin)"; case "$(uname -m)" in aarch64|arm64) PA=arm64;; *) PA=x64;; esac; curl -fsSL "https://github.com/pnpm/pnpm/releases/latest/download/pnpm-linux-$PA" -o /tmp/pnpm && chmod +x /tmp/pnpm && cp /tmp/pnpm "$NODE_DIR/pnpm" 2>/dev/null; cp /tmp/pnpm /usr/local/bin/pnpm 2>/dev/null; true`,
+  // pnpm: /usr/local/bin is on the preview login PATH but npm's nvm global prefix is NOT — so
+  // install pnpm into the /usr/local prefix (→ /usr/local/bin/pnpm, on PATH). Uses node's npm, no
+  // external download. Best-effort.
+  `npm install -g --prefix /usr/local pnpm@latest >/dev/null 2>&1 && /usr/local/bin/pnpm --version || true`,
   `(command -v uv >/dev/null 2>&1) || (curl -fsSL https://astral.sh/uv/install.sh | sh) || true`,
   `(npx -y playwright@latest install --with-deps chromium) || true`,
 ];
