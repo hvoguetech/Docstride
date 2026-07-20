@@ -18,10 +18,11 @@ import { BuilderResume } from './builder-resume';
 import { BuilderDecisions } from './builder-decisions';
 import { BuilderRuns } from './builder-runs';
 import { SpecQuestionsPanel } from '../[owner]/[repo]/docs/[docId]/spec-questions-panel';
+import { AttachRepo } from '@/components/builder/attach-repo';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import {
-  Sparkles, Plus, LayoutGrid, PenTool, ClipboardCheck, Monitor, Activity, ArrowRight, ScrollText,
+  Sparkles, Plus, LayoutGrid, PenTool, ClipboardCheck, Monitor, Activity, ArrowRight, ScrollText, Github,
 } from 'lucide-react';
 
 interface Repo {
@@ -146,6 +147,9 @@ export default function BuilderPage() {
             <TabsTrigger value="runs" className="gap-1.5">
               <Activity className="h-3.5 w-3.5" /> Runs
             </TabsTrigger>
+            <TabsTrigger value="attach" className="gap-1.5">
+              <Github className="h-3.5 w-3.5" /> Attach repo
+            </TabsTrigger>
             <TabsTrigger value="design" className="gap-1.5">
               <PenTool className="h-3.5 w-3.5" /> Design
             </TabsTrigger>
@@ -181,6 +185,18 @@ export default function BuilderPage() {
 
             <TabsContent value="runs" className="mt-0">
               <BuilderRuns owner={owner} repo={repo} />
+            </TabsContent>
+
+            <TabsContent value="attach" className="mt-0">
+              {owner && repo ? (
+                <AttachRepo owner={owner} repo={repo} />
+              ) : (
+                <CanvasPane
+                  title="Attach a repo"
+                  blurb="Select a project on the left, then attach an existing GitHub repo — pick an installed one or paste a URL — to scan it, preview it live, and open a PR."
+                  links={[]}
+                />
+              )}
             </TabsContent>
 
             <TabsContent value="design" className="mt-0">
