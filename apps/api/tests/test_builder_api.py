@@ -79,6 +79,54 @@ def test_promote_pushes_and_opens_pr(client, db, repo, owner, monkeypatch):
     assert resp.json()["pr_url"] == "https://github.com/acme/widgets/pull/7"
 
 
+def test_installed_repos_lists_when_installed(client, repo, owner, monkeypatch):
+    monkeypatch.setattr(settings, "BUILDER_ATTACH_REPO_ENABLED", True)
+    from app.api import builder
+    from app.services.connectors import github_api
+    monkeypatch.setattr(builder, "_installation_token", lambda db_, repository: "tok")
+    monkeypatch.setattr(github_api, "list_installation_repositories",
+                        lambda token, limit=300: [{"full_name": "acme/a", "private": True,
+                                                    "default_branch": "main", "html_url": "u"}])
+    r = client.get(f"/api/v1/builder/installed-repos?owner={owner.username}&repo={repo.name}")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["installed"] is True
+    assert body["repos"][0]["full_name"] == "acme/a"
+    assert body["repos"][0]["private"] is True
+
+
+def test_installed_repos_no_install(client, repo, owner, monkeypatch):
+    monkeypatch.setattr(settings, "BUILDER_ATTACH_REPO_ENABLED", True)
+    from app.api import builder
+    monkeypatch.setattr(builder, "_installation_token", lambda db_, repository: None)
+    r = client.get(f"/api/v1/builder/installed-repos?owner={owner.username}&repo={repo.name}")
+    assert r.status_code == 200
+    assert r.json() == {"installed": False, "repos": []}
+
+
+def test_attach_sets_coords_and_scans(client, db, repo, owner, monkeypatch):
+    monkeypatch.setattr(settings, "BUILDER_ATTACH_REPO_ENABLED", True)
+    monkeypatch.setattr(github_scan, "scan_repo",
+                        lambda o, r, branch=None, token=None: RunRecipe(project_type="nextjs", dev="npm run dev", confidence=0.9))
+    r = client.post("/api/v1/builder/attach", json={
+        "owner": owner.username, "repo": repo.name,
+        "github_full_name": "https://github.com/acme/widgets.git"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["github_full_name"] == "acme/widgets"
+    assert body["recipe"]["project_type"] == "nextjs"
+    db.refresh(repo)
+    assert repo.github_owner == "acme" and repo.github_repo == "widgets"
+    cr = db.query(ConnectedRepo).filter(ConnectedRepo.repository_id == repo.id).first()
+    assert cr is not None and cr.github_full_name == "acme/widgets"
+
+
+def test_installed_repos_disabled_404(client, monkeypatch):
+    monkeypatch.setattr(settings, "BUILDER_ATTACH_REPO_ENABLED", False)
+    r = client.get("/api/v1/builder/installed-repos?owner=x&repo=y")
+    assert r.status_code == 404
+
+
 def test_promote_requires_active_vm(client, db, repo, owner, monkeypatch):
     monkeypatch.setattr(settings, "BUILDER_ATTACH_REPO_ENABLED", True)
     repo.github_owner = "acme"

@@ -80,19 +80,11 @@ class ConnectRequest(BaseModel):
     branch: Optional[str] = None
 
 
-@router.post("/connect")
-def connect(body: ConnectRequest, db: Session = Depends(get_db),
-            current_user: User = Depends(get_current_user)):
-    """Scan the repo's GitHub coords + upsert a ConnectedRepo (the human-confirm gate reads this)."""
-    _require_enabled()
-    repository = get_repository_or_404(body.owner, body.repo, db, current_user)
-    coords = _github_coords(repository)
-    if not coords:
-        raise HTTPException(status_code=400, detail="repository has no GitHub coordinates to scan")
-    gh_owner, gh_repo = coords
-
+def _scan_and_upsert(db: Session, repository, gh_owner: str, gh_repo: str,
+                     branch: Optional[str]) -> dict:
+    """Scan gh_owner/gh_repo (token if available) + upsert the ConnectedRepo. Shared by connect/attach."""
     token = _installation_token(db, repository)  # None for public repos → unauthenticated scan
-    branch = body.branch or getattr(repository, "github_default_branch", None)
+    branch = branch or getattr(repository, "github_default_branch", None)
     recipe = github_scan.scan_repo(gh_owner, gh_repo, branch=branch, token=token)
 
     cr = db.query(ConnectedRepo).filter(ConnectedRepo.repository_id == repository.id).first()
@@ -107,7 +99,72 @@ def connect(body: ConnectRequest, db: Session = Depends(get_db),
     db.commit()
     db.refresh(cr)
     return {"connected_repo_id": str(cr.id), "recipe": recipe.model_dump(),
-            "confidence": recipe.confidence, "notes": recipe.notes}
+            "confidence": recipe.confidence, "notes": recipe.notes,
+            "github_full_name": cr.github_full_name}
+
+
+@router.get("/installed-repos")
+def installed_repos(owner: str, repo: str, db: Session = Depends(get_db),
+                    current_user: User = Depends(get_current_user)):
+    """List the GitHub repos this project's workspace App install can access — the attach picker's
+    source. ``installed=false`` (empty) when there's no install → the UI offers paste-a-URL instead."""
+    _require_enabled()
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    token = _installation_token(db, repository)
+    if not token:
+        return {"installed": False, "repos": []}
+    from ..services.connectors import github_api
+    raw = github_api.list_installation_repositories(token, limit=300)
+    repos = [{"full_name": r.get("full_name"), "private": bool(r.get("private")),
+              "default_branch": r.get("default_branch"), "html_url": r.get("html_url")}
+             for r in raw if r.get("full_name")]
+    return {"installed": True, "repos": repos}
+
+
+@router.post("/connect")
+def connect(body: ConnectRequest, db: Session = Depends(get_db),
+            current_user: User = Depends(get_current_user)):
+    """Scan the repo's *already-linked* GitHub coords + upsert a ConnectedRepo."""
+    _require_enabled()
+    repository = get_repository_or_404(body.owner, body.repo, db, current_user)
+    coords = _github_coords(repository)
+    if not coords:
+        raise HTTPException(status_code=400, detail="repository has no GitHub coordinates to scan")
+    return _scan_and_upsert(db, repository, coords[0], coords[1], body.branch)
+
+
+class AttachRequest(BaseModel):
+    owner: str                 # our project coords
+    repo: str
+    github_full_name: str      # the GitHub repo to attach — "gh_owner/gh_repo" (or a github.com URL)
+    branch: Optional[str] = None
+
+
+@router.post("/attach")
+def attach(body: AttachRequest, db: Session = Depends(get_db),
+           current_user: User = Depends(get_current_user)):
+    """Attach a chosen GitHub repo to this project (set its coords), then scan + upsert. The picker
+    (installed repos) and paste-a-URL both land here."""
+    _require_enabled()
+    repository = get_repository_or_404(body.owner, body.repo, db, current_user)
+
+    full = body.github_full_name.strip()
+    if "github.com/" in full:  # accept a pasted URL
+        full = full.split("github.com/", 1)[1].rstrip("/")
+        if full.endswith(".git"):
+            full = full[:-4]
+    parts = [p for p in full.split("/") if p]
+    if len(parts) < 2:
+        raise HTTPException(status_code=400, detail="github_full_name must be 'owner/repo' or a GitHub URL")
+    gh_owner, gh_repo = parts[0], parts[1]
+
+    repository.github_owner = gh_owner
+    repository.github_repo = gh_repo
+    repository.github_url = f"https://github.com/{gh_owner}/{gh_repo}"
+    if body.branch:
+        repository.github_default_branch = body.branch
+    db.flush()
+    return _scan_and_upsert(db, repository, gh_owner, gh_repo, body.branch)
 
 
 class PreviewRequest(BaseModel):
