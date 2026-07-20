@@ -40,6 +40,36 @@ def test_runs_are_scoped_to_the_requested_repo(client, db, owner, repo, make_iss
     assert str(orphan.id) not in ids     # global orphans don't belong to a specific project
 
 
+def test_runs_scoped_to_epic_subtree(client, db, owner, repo, make_issue):
+    """epic_number scopes to the epic + its stories' runs (spec-wise) — via primary issue OR a
+    RunBead link — and excludes runs on unrelated issues."""
+    from app.models.agent_trace import RunBead
+    from app.services import issue_graph
+
+    epic = make_issue()
+    story = make_issue()
+    other = make_issue()                       # unrelated issue in the same repo
+    issue_graph.set_parent(db, story.id, epic.id, created_by=owner.id)
+    db.flush()
+
+    r_epic = _run(db, issue_id=epic.id, owner_id=owner.id, name="planner")      # linked to the epic
+    r_story = _run(db, issue_id=story.id, owner_id=owner.id, name="coding")     # linked to a story (code build)
+    r_other = _run(db, issue_id=other.id, owner_id=owner.id, name="unrelated")  # a different issue
+    r_bead = _run(db, repo_id=repo.id, owner_id=owner.id, name="beadlinked")    # linked to the story via RunBead
+    db.add(RunBead(run_id=r_bead.id, issue_id=story.id))
+    db.flush()
+
+    resp = client.get(
+        f"/api/v1/runs?owner={owner.username}&repo={repo.name}&epic_number={epic.number}&limit=200")
+    assert resp.status_code == 200
+    ids = {r["run_id"] for r in resp.json()["runs"]}
+
+    assert str(r_epic.id) in ids       # epic-linked run
+    assert str(r_story.id) in ids      # story-linked run (the code build)
+    assert str(r_bead.id) in ids       # RunBead-linked run
+    assert str(r_other.id) not in ids  # unrelated issue's run is excluded
+
+
 def test_unfiltered_list_includes_own_orphans(client, db, owner, repo):
     orphan = _run(db, owner_id=owner.id, name="orphan")   # no repo, no issue, mine
     db.flush()

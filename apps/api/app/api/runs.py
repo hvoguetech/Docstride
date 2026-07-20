@@ -98,6 +98,22 @@ class IngestTranscriptRequest(BaseModel):
     transcript_path: Optional[str] = None
 
 
+def _epic_subtree_issue_ids(db: Session, root_id, max_nodes: int = 2000) -> list:
+    """The epic + all descendant issue ids (BFS over issue_graph parent links). Bounded."""
+    from ..services import issue_graph
+    seen = {root_id}
+    frontier = [root_id]
+    while frontier and len(seen) < max_nodes:
+        nxt = []
+        for pid in frontier:
+            for child in issue_graph.get_children(db, pid):
+                if child.id not in seen:
+                    seen.add(child.id)
+                    nxt.append(child.id)
+        frontier = nxt
+    return list(seen)
+
+
 def _run_summary(db: Session, run: AgentRun) -> dict:
     event_count = db.query(AgentTraceEvent).filter(AgentTraceEvent.run_id == run.id).count()
     # Turns-per-run: one assistant model response = one turn. Prefer the denormalized
@@ -850,6 +866,7 @@ async def list_runs(
     status: Optional[str] = Query(None),
     owner: Optional[str] = Query(None),
     repo: Optional[str] = Query(None),
+    epic_number: Optional[int] = Query(None),
     limit: int = Query(50, le=200),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
@@ -877,6 +894,24 @@ async def list_runs(
         q = q.filter(AgentRun.session_id == session_id)
     if status:
         q = q.filter(AgentRun.status == status)
+
+    # Spec-wise scope (atlas #302): narrow to an EPIC's subtree — the epic + all descendant issues,
+    # matched via a run's primary issue OR a RunBead link. This is the "runs for this spec/build"
+    # view (spec-writer/planner/preview runs link to the epic; code builds link to its stories).
+    # Requires a resolved, accessible repo (tenant isolation preserved — issues are repo-scoped).
+    if epic_number is not None:
+        if not target_repo_ids:
+            return {"runs": [], "total": 0}
+        epic = (db.query(Issue)
+                .filter(Issue.repository_id.in_(target_repo_ids), Issue.number == epic_number)
+                .first())
+        if epic is None:
+            return {"runs": [], "total": 0}
+        issue_ids = _epic_subtree_issue_ids(db, epic.id)
+        bead_run_ids = db.query(RunBead.run_id).filter(RunBead.issue_id.in_(issue_ids))
+        q = q.filter(or_(AgentRun.issue_id.in_(issue_ids), AgentRun.id.in_(bead_run_ids)))
+        runs = q.order_by(AgentRun.started_at.desc()).limit(limit).all()
+        return {"runs": [_run_summary(db, r) for r in runs], "total": len(runs)}
 
     # Scope. A run belongs to a repo via its denormalized ``repository_id`` (stamped at
     # autobind even without a claimed issue) OR via a bound issue in that repo. When the

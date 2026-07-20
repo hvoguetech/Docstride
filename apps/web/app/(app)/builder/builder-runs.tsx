@@ -29,16 +29,32 @@ function timeAgo(iso?: string | null): string {
   return `${Math.floor(h / 24)}d ago`;
 }
 
-export function BuilderRuns({ owner, repo }: { owner: string; repo: string }) {
+export function BuilderRuns({ owner, repo, docId }: { owner: string; repo: string; docId?: string }) {
   const [runs, setRuns] = useState<Run[]>([]);
   const [loading, setLoading] = useState(true);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [epicNumber, setEpicNumber] = useState<number | null>(null);
+
+  // Spec-wise scope: resolve the active spec → its epic (the run-scope root). Runs = the epic subtree.
+  useEffect(() => {
+    if (!docId || !owner || !repo) { setEpicNumber(null); return; }
+    let cancelled = false;
+    apiFetch<{ number: number; type?: string }[]>(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${docId}/issues`)
+      .then((issues) => {
+        if (cancelled) return;
+        const epic = (Array.isArray(issues) ? issues : []).find((i) => i.type === 'epic');
+        setEpicNumber(epic ? epic.number : null);
+      })
+      .catch(() => { if (!cancelled) setEpicNumber(null); });
+    return () => { cancelled = true; };
+  }, [owner, repo, docId]);
 
   const load = useCallback(async () => {
-    if (!owner || !repo) return;
+    if (!owner || !repo || epicNumber == null) { setRuns([]); setLoading(false); return; }
     try {
       const res = await apiFetch<RunsResponse>(
-        `/runs?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}&limit=25`,
+        `/runs?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}&epic_number=${epicNumber}&limit=25`,
       );
       setRuns(Array.isArray(res?.runs) ? res.runs : []);
     } catch {
@@ -46,7 +62,7 @@ export function BuilderRuns({ owner, repo }: { owner: string; repo: string }) {
     } finally {
       setLoading(false);
     }
-  }, [owner, repo]);
+  }, [owner, repo, epicNumber]);
 
   // Poll so in-flight runs update live without leaving the Builder.
   useEffect(() => {
@@ -56,10 +72,10 @@ export function BuilderRuns({ owner, repo }: { owner: string; repo: string }) {
     return () => clearInterval(id);
   }, [load]);
 
-  if (!owner || !repo) {
+  if (!docId) {
     return (
       <p className="rounded-lg border border-dashed p-6 text-xs text-muted-foreground">
-        Select a project to see its runs.
+        Select or create a spec — its runs (the epic and its stories’ builds) show here.
       </p>
     );
   }
@@ -74,7 +90,7 @@ export function BuilderRuns({ owner, repo }: { owner: string; repo: string }) {
 
       {!loading && runs.length === 0 ? (
         <div className="rounded-lg border border-dashed p-6 text-xs text-muted-foreground">
-          No runs yet for this project. Generate a spec, run Plan, or start a build — they stream here.
+          No runs yet for this spec. Run Plan or start a build — the epic and its stories’ runs stream here.
         </div>
       ) : (
         <div className="divide-y rounded-lg border">

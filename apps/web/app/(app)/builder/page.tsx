@@ -193,7 +193,7 @@ export default function BuilderPage() {
             </TabsContent>
 
             <TabsContent value="runs" className="mt-0">
-              <BuilderRuns owner={owner} repo={repo} />
+              <BuilderRuns owner={owner} repo={repo} docId={activeDocId || undefined} />
             </TabsContent>
 
             <TabsContent value="attach" className="mt-0">
