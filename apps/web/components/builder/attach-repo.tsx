@@ -27,7 +27,7 @@ interface InstalledRepo { full_name: string; private: boolean; default_branch: s
 
 type Phase = 'attach' | 'detected' | 'building' | 'live';
 
-export function AttachRepo({ owner, repo }: { owner: string; repo: string }) {
+export function AttachRepo({ owner, repo, initialGithub }: { owner: string; repo: string; initialGithub?: string }) {
   const [phase, setPhase] = useState<Phase>('attach');
   const [busy, setBusy] = useState(false);
   const [installed, setInstalled] = useState<InstalledRepo[]>([]);
@@ -58,8 +58,15 @@ export function AttachRepo({ owner, repo }: { owner: string; repo: string }) {
     return () => { cancelled = true; };
   }, [owner, repo]);
 
-  async function attach() {
-    const target = (selected || pasted).trim();
+  // When the chat composer hands us a repo (initialGithub), pre-fill + auto-attach.
+  useEffect(() => {
+    const g = (initialGithub || '').trim();
+    if (g) { setPasted(g); setPhase('attach'); attach(g); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialGithub, owner, repo]);
+
+  async function attach(targetArg?: string) {
+    const target = (targetArg || selected || pasted).trim();
     if (!target) { setError('Pick a repo or paste an owner/repo or GitHub URL.'); return; }
     setBusy(true); setError(null); setRecipe(null); setPreviewUrl(null); setPrUrl(null);
     try {
@@ -166,7 +173,7 @@ export function AttachRepo({ owner, repo }: { owner: string; repo: string }) {
               </p>
             )}
 
-            <Button onClick={attach} disabled={busy || (!selected && !pasted.trim())}>
+            <Button onClick={() => attach()} disabled={busy || (!selected && !pasted.trim())}>
               {busy ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Search className="h-4 w-4 mr-1" />}
               Attach &amp; scan
             </Button>
