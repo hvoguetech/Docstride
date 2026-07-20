@@ -45,6 +45,7 @@ from .code_chunk import CodeChunk
 from .github_integration import WorkspaceGitHubConfig, WorkspaceGitHubInstall, WorkspaceGitHubOAuth
 from .gate import TransitionGate
 from .agent_trace import AgentRun, AgentTraceEvent, RunBead, AgentEventAnnotation, RUN_STATUSES, EVENT_TYPES
+from .migration import Migration, MIGRATION_STAGES, MIGRATION_STATUSES, MIGRATION_PHASES
 from .ci import (
     CIRun,
     TestCase,
@@ -173,6 +174,10 @@ __all__ = [
     "AgentEventAnnotation",
     "RUN_STATUSES",
     "EVENT_TYPES",
+    "Migration",
+    "MIGRATION_STAGES",
+    "MIGRATION_STATUSES",
+    "MIGRATION_PHASES",
     "CIRun",
     "TestCase",
     "TestResult",

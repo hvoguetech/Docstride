@@ -1,0 +1,201 @@
+"""Migration router — Lovable → Vercel + own Supabase (spec v3, doc 06e914ee).
+
+The front door for the migration feature. Connect creates a ``Migration`` row for a Lovable
+GitHub repo and launches the read-only Detect run (streamed at the shared run SSE endpoint);
+the UI then drives the stages. Human gates (Confirm access / Cutover / Go-live) are enforced
+here — an agent may execute stages but a human releases the gates.
+
+Runs are launched exactly like ``spec_studio._launch``: build an ``AgentRun`` with the
+migration-family ``runtime`` + ``engine_input={"migration_id": ...}``, dispatch by id, return the
+stream URL. No new streaming plumbing — the migration UI reuses ``GET /runs/{id}/stream``.
+"""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from ..core.database import get_db
+from ..middleware.auth import get_current_user_or_api_key
+from ..models.migration import Migration
+from ..models.user import User
+from ..services import migration_engine  # noqa: F401 — registers MigrationDetectEngine on the port
+from .documents import get_repository_or_404
+
+router = APIRouter()
+
+
+class CreateMigrationRequest(BaseModel):
+    owner: str
+    repo: str
+    source_repo: str                 # the Lovable app's GitHub repo: "owner/name" or a URL
+    source_ref: str | None = None
+
+
+class ConfirmAccessRequest(BaseModel):
+    owner: str
+    repo: str
+    # Slice stub: how extraction access was granted. "oauth" (Connect Supabase) or "manual".
+    method: str = "oauth"
+    note: str | None = None
+
+
+def _migration_dict(m: Migration) -> dict:
+    return {
+        "id": str(m.id),
+        "source_repo": m.source_repo,
+        "source_ref": m.source_ref,
+        "status": m.status,
+        "current_stage": m.current_stage,
+        "phase": m.phase,
+        "detected": m.detected,
+        "target": m.target,
+        "stages": m.stages or {},
+        "created_at": str(m.created_at) if m.created_at else None,
+        "updated_at": str(m.updated_at) if m.updated_at else None,
+    }
+
+
+def _require_human(user: User) -> None:
+    """Gate releases (Confirm access / Cutover / Go-live) are human-only — an agent may execute
+    stages but a human takes accountability for releasing a gate (platform accountability model)."""
+    if getattr(user, "user_type", None) == "agent":
+        raise HTTPException(status_code=403, detail="This action requires a human, not an agent.")
+
+
+def _launch_detect(db: Session, *, repository, migration: Migration, current_user: User) -> dict:
+    """Open a ``migration_detect`` run for this migration and dispatch it by id through the port."""
+    from ..models.agent_trace import AgentRun
+    from ..services import agent_dispatcher
+
+    run = AgentRun(
+        agent_user_id=current_user.id,
+        agent_name="migration-detect",
+        repository_id=repository.id,
+        workspace_id=repository.workspace_id,
+        issue_id=None,
+        runtime="migration_detect",
+        engine_input={"migration_id": str(migration.id)},
+        status="running",
+    )
+    db.add(run)
+    db.commit()
+    db.refresh(run)
+
+    migration.stages = {**(migration.stages or {}),
+                        "detect": {"status": "running", "run_id": str(run.id)}}
+    migration.status = "running"
+    migration.current_stage = "detect"
+    db.commit()
+
+    agent_dispatcher.get_dispatcher().dispatch(str(run.id))
+    return {"run_id": str(run.id), "status": run.status,
+            "stream_url": f"/api/v1/runs/{run.id}/stream"}
+
+
+@router.post("/migrations")
+async def create_migration(
+    body: CreateMigrationRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Connect: create a Migration for a Lovable repo + launch the Detect run."""
+    repository = get_repository_or_404(body.owner, body.repo, db, current_user)
+    migration = Migration(
+        repository_id=repository.id,
+        workspace_id=repository.workspace_id,
+        created_by_id=current_user.id,
+        source_repo=body.source_repo.strip(),
+        source_ref=body.source_ref,
+        status="created",
+        current_stage="connect",
+        stages={},
+    )
+    db.add(migration)
+    db.commit()
+    db.refresh(migration)
+
+    launched = _launch_detect(db, repository=repository, migration=migration, current_user=current_user)
+    db.refresh(migration)
+    return {
+        "migration": _migration_dict(migration),
+        "migration_url": f"/{body.owner}/{body.repo}/migrate/{migration.id}",
+        **launched,
+    }
+
+
+@router.get("/migrations")
+async def list_migrations(
+    owner: str,
+    repo: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """List migrations scoped to this atlas repo (most recent first)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    rows = (
+        db.query(Migration)
+        .filter(Migration.repository_id == repository.id)
+        .order_by(Migration.created_at.desc())
+        .all()
+    )
+    return {"migrations": [_migration_dict(m) for m in rows]}
+
+
+def _get_or_404(db: Session, migration_id: str) -> Migration:
+    m = db.query(Migration).filter(Migration.id == migration_id).first()
+    if m is None:
+        raise HTTPException(status_code=404, detail="migration not found")
+    return m
+
+
+@router.get("/migrations/{migration_id}")
+async def get_migration(
+    migration_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    return _migration_dict(_get_or_404(db, migration_id))
+
+
+@router.post("/migrations/{migration_id}/redetect")
+async def redetect(
+    migration_id: str,
+    owner: str,
+    repo: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Re-run Detect (idempotent — the engine overwrites the detect stage artifacts)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    migration = _get_or_404(db, migration_id)
+    launched = _launch_detect(db, repository=repository, migration=migration, current_user=current_user)
+    db.refresh(migration)
+    return {"migration": _migration_dict(migration), **launched}
+
+
+@router.post("/migrations/{migration_id}/confirm-access")
+async def confirm_access(
+    migration_id: str,
+    body: ConfirmAccessRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Human gate: release the Detect credential/access gate (Situation B). Records how access
+    was granted and unblocks the migration so it can proceed to Plan."""
+    _require_human(current_user)
+    migration = _get_or_404(db, migration_id)
+    if migration.status == "blocked":
+        migration.status = "running"
+    migration.stages = {
+        **(migration.stages or {}),
+        "detect": {
+            **(migration.stages or {}).get("detect", {}),
+            "access": {"granted": True, "method": body.method,
+                       "by": str(current_user.id), "note": body.note},
+        },
+    }
+    db.commit()
+    db.refresh(migration)
+    return _migration_dict(migration)

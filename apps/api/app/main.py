@@ -131,6 +131,7 @@ from .api.document_categories import categories_repo_router, categories_ws_route
 from .api.skills import skills_repo_router, skills_ws_router
 from .api.agents import agents_ws_router, agents_repo_router
 from .api.spec_studio import router as spec_studio_router
+from .api.migration import router as migration_router
 from .api.preview import router as preview_router
 from .api.builder import router as builder_router
 from .api.reflection import router as reflection_router
@@ -194,6 +195,7 @@ app.include_router(skills_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{
 app.include_router(agents_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/agents", tags=["agents"])
 app.include_router(agents_repo_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/agents", tags=["agents"])
 app.include_router(spec_studio_router, prefix=f"{settings.API_V1_STR}/studio", tags=["spec-studio"])
+app.include_router(migration_router, prefix=f"{settings.API_V1_STR}/migration", tags=["migration"])
 app.include_router(preview_router, prefix=f"{settings.API_V1_STR}/studio/preview", tags=["preview"])
 app.include_router(builder_router, prefix=f"{settings.API_V1_STR}/builder", tags=["builder"])
 app.include_router(reflection_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/lessons", tags=["reflection"])

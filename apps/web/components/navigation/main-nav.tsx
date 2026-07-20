@@ -33,6 +33,7 @@ import {
   Inbox,
   StickyNote,
   Compass,
+  Rocket,
 } from 'lucide-react';
 
 interface NavItem {
@@ -145,6 +146,11 @@ export function getRepoNavigation(owner: string, repo: string): NavItem[] {
       title: 'Agent',
       href: `/${owner}/${repo}/agent`,
       icon: Bot
+    },
+    {
+      title: 'Migrate',
+      href: `/${owner}/${repo}/migrate`,
+      icon: Rocket
     },
     {
       title: 'Runs',

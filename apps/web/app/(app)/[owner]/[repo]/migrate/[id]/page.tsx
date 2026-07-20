@@ -1,0 +1,178 @@
+'use client';
+
+/** Migration stage console (spec v3): left = stage stepper, center = active-stage panel + CTA,
+ *  right = live run stream. This slice fully wires Connect + Detect end-to-end; later stages
+ *  render as placeholders behind their human gates. */
+import Link from 'next/link';
+import { useParams } from 'next/navigation';
+import { useQuery, useMutation } from '@tanstack/react-query';
+import { Button } from '@/components/ui/button';
+import { queryKeys } from '@/lib/query-keys';
+import { ArrowLeft, Loader2, ShieldCheck, RefreshCw, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import {
+  migrationApi, MigrationStepper, RunStreamPane, StatusPill, useRunStream,
+  type Migration, type Detected,
+} from '../_shared';
+
+function Field({ label, value }: { label: string; value?: React.ReactNode }) {
+  if (value == null || value === '') return null;
+  return (
+    <div className="space-y-0.5">
+      <div className="text-[11px] uppercase tracking-wide text-muted-foreground">{label}</div>
+      <div className="text-sm font-medium">{value}</div>
+    </div>
+  );
+}
+
+function DetectedGrid({ d }: { d: Detected }) {
+  const services = d.services || {};
+  const usedServices = Object.entries(services).filter(([, v]) => v).map(([k]) => k);
+  return (
+    <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
+      <Field label="Archetype" value={d.archetype} />
+      <Field label="Era" value={d.era} />
+      <Field label="Backend" value={d.backend} />
+      <Field label="Situation" value={d.situation} />
+      <Field label="Key scheme" value={d.key_scheme} />
+      <Field label="Client" value={d.client_hardcoded === undefined ? undefined : (d.client_hardcoded ? 'hardcoded' : 'env-driven')} />
+      {usedServices.length > 0 && <Field label="Services" value={usedServices.join(', ')} />}
+      {d.notes && <div className="col-span-full"><Field label="Notes" value={d.notes} /></div>}
+    </div>
+  );
+}
+
+export default function MigrationConsolePage() {
+  const { owner, repo, id } = useParams<{ owner: string; repo: string; id: string }>();
+
+  const migQuery = useQuery({
+    queryKey: queryKeys.migrations.detail(owner, repo, id),
+    queryFn: () => migrationApi.get(id),
+    refetchInterval: (q) => {
+      const m = q.state.data as Migration | undefined;
+      const cur = m?.stages?.[m.current_stage];
+      return cur?.status === 'running' ? 2500 : false;
+    },
+  });
+
+  const m = migQuery.data;
+  const cur = m ? m.stages?.[m.current_stage] : undefined;
+  const activeRunId = cur?.status === 'running' ? (cur.run_id ?? null) : null;
+  const { text, rows, streaming } = useRunStream(activeRunId, () => migQuery.refetch());
+
+  const confirm = useMutation({
+    mutationFn: () => migrationApi.confirmAccess(id, owner, repo),
+    onSuccess: () => migQuery.refetch(),
+  });
+  const redetect = useMutation({
+    mutationFn: () => migrationApi.redetect(id, owner, repo),
+    onSuccess: () => migQuery.refetch(),
+  });
+
+  if (migQuery.isLoading || !m) {
+    return <div className="p-6 text-sm text-muted-foreground">Loading migration…</div>;
+  }
+
+  const det = m.detected;
+  const detectInfo = m.stages?.detect;
+  const detecting = detectInfo?.status === 'running';
+  const needsCreds = m.status === 'blocked' || !!det?.needs_credentials;
+
+  return (
+    <div className="flex h-[calc(100vh-4rem)] flex-col">
+      <div className="flex items-center gap-3 border-b px-4 py-3">
+        <Link href={`/${owner}/${repo}/migrate`} className="text-muted-foreground hover:text-foreground">
+          <ArrowLeft className="h-4 w-4" />
+        </Link>
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-sm font-semibold">{m.source_repo}</div>
+          <div className="text-xs text-muted-foreground">Lovable → Vercel + own Supabase</div>
+        </div>
+        <StatusPill status={m.status} />
+      </div>
+
+      <div className="flex min-h-0 flex-1">
+        {/* Left: stage stepper */}
+        <aside className="w-60 shrink-0 overflow-auto border-r p-3">
+          <MigrationStepper migration={m} />
+        </aside>
+
+        {/* Center: active-stage panel */}
+        <main className="min-w-0 flex-1 overflow-auto p-6">
+          <div className="mb-4 flex items-center justify-between">
+            <h2 className="text-lg font-semibold">Detect</h2>
+            <Button
+              variant="ghost" size="sm"
+              onClick={() => redetect.mutate()}
+              disabled={redetect.isPending || detecting}
+            >
+              <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${redetect.isPending ? 'animate-spin' : ''}`} />
+              Re-run Detect
+            </Button>
+          </div>
+
+          {detecting && !det && (
+            <div className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin" /> Classifying {m.source_repo}… watch the run stream →
+            </div>
+          )}
+
+          {detectInfo?.status === 'blocked' && detectInfo?.error && (
+            <div className="flex items-start gap-2 rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-950 dark:text-red-300">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{detectInfo.error}</span>
+            </div>
+          )}
+
+          {det && (
+            <div className="space-y-5">
+              <DetectedGrid d={det} />
+
+              {needsCreds ? (
+                <div className="rounded-md border border-amber-300 bg-amber-50 p-4 dark:border-amber-800 dark:bg-amber-950">
+                  <div className="flex items-center gap-2 text-sm font-medium text-amber-800 dark:text-amber-200">
+                    <ShieldCheck className="h-4 w-4" /> Extraction access required
+                  </div>
+                  <p className="mt-1 text-sm text-amber-800/90 dark:text-amber-200/90">
+                    This looks like a Lovable&nbsp;Cloud project. Connect Supabase (or provide the DB
+                    connection string + service-role key) so we can migrate your data and users. Without
+                    access we can only rebuild the schema from <code>types.ts</code> — existing data and
+                    users would <strong>not</strong> be recovered.
+                  </p>
+                  <div className="mt-3 flex items-center gap-2">
+                    <Button onClick={() => confirm.mutate()} disabled={confirm.isPending}>
+                      {confirm.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <ShieldCheck className="mr-2 h-4 w-4" />}
+                      Connect Supabase
+                    </Button>
+                    <span className="text-xs text-amber-700/80 dark:text-amber-300/80">Human approval — releases the gate.</span>
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-md border border-green-300 bg-green-50 p-4 dark:border-green-800 dark:bg-green-950">
+                  <div className="flex items-center gap-2 text-sm font-medium text-green-800 dark:text-green-200">
+                    <CheckCircle2 className="h-4 w-4" /> Ready to plan
+                  </div>
+                  <p className="mt-1 text-sm text-green-800/90 dark:text-green-200/90">
+                    Detect classified this app and access is available. The next stage (Plan) produces a
+                    reviewable migration plan for your approval.
+                  </p>
+                  <div className="mt-3">
+                    <Button disabled title="Plan stage lands next">Review plan (coming soon)</Button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {!det && !detecting && detectInfo?.status !== 'blocked' && (
+            <p className="text-sm text-muted-foreground">Detect hasn&apos;t run yet.</p>
+          )}
+        </main>
+
+        {/* Right: live run stream */}
+        <aside className="w-[36%] shrink-0 border-l">
+          <RunStreamPane text={text} rows={rows} streaming={streaming} />
+        </aside>
+      </div>
+    </div>
+  );
+}
