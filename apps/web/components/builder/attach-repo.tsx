@@ -41,6 +41,37 @@ export function AttachRepo({ owner, repo, initialGithub }: { owner: string; repo
   const [promoting, setPromoting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [iframeKey, setIframeKey] = useState(0);
+  const [envValues, setEnvValues] = useState<Record<string, string>>({});
+  const [envSetKeys, setEnvSetKeys] = useState<string[]>([]);
+  const [envSaving, setEnvSaving] = useState(false);
+
+  // Which env keys are already saved for this repo (names only — values never leave the server).
+  useEffect(() => {
+    if (!recipe?.env?.required?.length || !owner || !repo) { setEnvSetKeys([]); return; }
+    let cancelled = false;
+    apiFetch<{ keys: string[] }>(`/builder/env?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}`)
+      .then((r) => { if (!cancelled) setEnvSetKeys(r.keys || []); })
+      .catch(() => { if (!cancelled) setEnvSetKeys([]); });
+    return () => { cancelled = true; };
+  }, [recipe, owner, repo]);
+
+  async function saveEnv() {
+    const values: Record<string, string> = {};
+    for (const [k, v] of Object.entries(envValues)) if (v.trim()) values[k] = v;
+    if (!Object.keys(values).length) return;
+    setEnvSaving(true); setError(null);
+    try {
+      const r = await apiFetch<{ keys: string[] }>('/builder/env', {
+        method: 'POST', body: JSON.stringify({ owner, repo, values }),
+      });
+      setEnvSetKeys(r.keys || []);
+      setEnvValues({});
+    } catch (e: any) {
+      setError(e?.message || 'Could not save env');
+    } finally {
+      setEnvSaving(false);
+    }
+  }
 
   const hint = (e: any) => (e?.status === 404 ? 'Builder mode is not enabled for this deployment.' : e?.message || 'Request failed');
 
@@ -199,10 +230,34 @@ export function AttachRepo({ owner, repo, initialGithub }: { owner: string; repo
               <dt className="text-muted-foreground">port</dt><dd className="font-mono text-xs">{recipe.port}</dd>
             </dl>
             {recipe.env?.required?.length ? (
-              <div className="text-xs">
-                <span className="text-amber-600 font-medium">Needs env: </span>
-                {recipe.env.required.map((k) => (<span key={k} className="font-mono bg-amber-50 text-amber-800 rounded px-1 mr-1">{k}</span>))}
-                <span className="text-muted-foreground"> — supply these for a fully-working preview.</span>
+              <div className="space-y-1.5 rounded-md bg-amber-50/60 p-2 text-xs">
+                <div className="font-medium text-amber-700">
+                  Environment — supply these for a fully-working preview:
+                </div>
+                {recipe.env.required.map((k) => (
+                  <div key={k} className="flex items-center gap-2">
+                    <label className="flex w-44 shrink-0 items-center gap-1 font-mono text-[11px]">
+                      {k}
+                      {envSetKeys.includes(k) && <span className="text-green-600">✓</span>}
+                    </label>
+                    <input
+                      type="password"
+                      value={envValues[k] || ''}
+                      onChange={(e) => setEnvValues((v) => ({ ...v, [k]: e.target.value }))}
+                      placeholder={envSetKeys.includes(k) ? 'saved — blank keeps it' : 'value'}
+                      className="min-w-0 flex-1 rounded border bg-background px-2 py-1 font-mono text-[11px]"
+                    />
+                  </div>
+                ))}
+                <div className="flex items-center gap-2 pt-0.5">
+                  <Button size="sm" variant="outline" onClick={saveEnv}
+                          disabled={envSaving || !Object.values(envValues).some((v) => v.trim())}>
+                    {envSaving ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : null}Save env
+                  </Button>
+                  <span className="text-[11px] text-muted-foreground">
+                    DATABASE_URL is provisioned automatically (Neon); secrets are stored encrypted.
+                  </span>
+                </div>
               </div>
             ) : null}
             {recipe.notes?.length ? (

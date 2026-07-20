@@ -160,6 +160,62 @@ def test_preview_provisions_when_vm_dead(client, db, repo, owner, monkeypatch):
     assert r.json()["preview_url"] == "https://preview-new.style.dev"
 
 
+def test_env_set_get_and_encrypted(client, db, repo, owner, monkeypatch):
+    monkeypatch.setattr(settings, "BUILDER_ATTACH_REPO_ENABLED", True)
+    db.add(ConnectedRepo(repository_id=repo.id, run_recipe={"project_type": "nextjs"}))
+    db.flush()
+
+    r = client.post("/api/v1/builder/env", json={
+        "owner": owner.username, "repo": repo.name, "values": {"STRIPE_KEY": "sk_test", "API_URL": "https://x"}})
+    assert r.status_code == 200, r.text
+    assert r.json()["keys"] == ["API_URL", "STRIPE_KEY"]
+
+    r2 = client.get(f"/api/v1/builder/env?owner={owner.username}&repo={repo.name}")
+    assert r2.json()["keys"] == ["API_URL", "STRIPE_KEY"]   # names only
+
+    cr = db.query(ConnectedRepo).filter(ConnectedRepo.repository_id == repo.id).first()
+    assert cr.env_values_enc and "sk_test" not in cr.env_values_enc  # stored encrypted
+
+
+def test_env_merge_and_delete(client, db, repo, owner, monkeypatch):
+    monkeypatch.setattr(settings, "BUILDER_ATTACH_REPO_ENABLED", True)
+    db.add(ConnectedRepo(repository_id=repo.id, run_recipe={"x": 1}))
+    db.flush()
+    client.post("/api/v1/builder/env", json={"owner": owner.username, "repo": repo.name,
+                                             "values": {"A": "1", "B": "2"}})
+    r = client.post("/api/v1/builder/env", json={"owner": owner.username, "repo": repo.name,
+                                                 "values": {"B": "", "C": "3"}})  # "" deletes B
+    assert r.json()["keys"] == ["A", "C"]
+
+
+def test_preview_injects_stored_env(client, db, repo, owner, monkeypatch):
+    monkeypatch.setattr(settings, "BUILDER_ATTACH_REPO_ENABLED", True)
+    db.add(ConnectedRepo(repository_id=repo.id, run_recipe={"project_type": "nextjs"}))
+    db.flush()
+    client.post("/api/v1/builder/env", json={"owner": owner.username, "repo": repo.name,
+                                             "values": {"STRIPE_KEY": "sk"}})
+    from app.api import builder
+    from app.services import preview_provisioning
+    monkeypatch.setattr(builder, "_installation_token", lambda db_, r: None)
+    captured: dict = {}
+
+    def fake_provision(db_, repository, **kw):
+        captured.update(kw)
+        return {"preview_url": "https://preview-x.style.dev", "freestyle_env_id": "vm-x"}
+    monkeypatch.setattr(preview_provisioning, "provision_preview", fake_provision)
+
+    r = client.post("/api/v1/builder/preview", json={"owner": owner.username, "repo": repo.name})
+    assert r.status_code == 200, r.text
+    assert captured["extra_env"] == {"STRIPE_KEY": "sk"}
+
+
+def test_env_disabled_404(client, monkeypatch):
+    monkeypatch.setattr(settings, "BUILDER_ATTACH_REPO_ENABLED", False)
+    assert client.get("/api/v1/builder/env?owner=x&repo=y").status_code == 404
+    assert client.post("/api/v1/builder/env",
+                       json={"owner": "x", "repo": "y", "values": {}}).status_code == 404
+
+
 def test_installed_repos_disabled_404(client, monkeypatch):
     monkeypatch.setattr(settings, "BUILDER_ATTACH_REPO_ENABLED", False)
     r = client.get("/api/v1/builder/installed-repos?owner=x&repo=y")

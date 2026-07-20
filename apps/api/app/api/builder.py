@@ -10,6 +10,7 @@ no existing routing and nothing the spec workflow reads/writes. Endpoints:
 
 from __future__ import annotations
 
+import json
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -17,12 +18,23 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from ..core.config import settings
+from ..core.crypto import decrypt_secret, encrypt_secret
 from ..core.database import get_db
 from ..middleware.auth import get_current_user
 from ..models.connected_repo import ConnectedRepo
 from ..models.user import User
 from ..services import github_scan
 from .documents import get_repository_or_404
+
+
+def _stored_env(cr: Optional[ConnectedRepo]) -> dict:
+    """Decrypt a ConnectedRepo's user-supplied env ({KEY: value}); {} if none/undecryptable."""
+    if not cr or not cr.env_values_enc:
+        return {}
+    try:
+        return json.loads(decrypt_secret(cr.env_values_enc) or "{}")
+    except Exception:
+        return {}
 
 router = APIRouter()
 
@@ -181,6 +193,43 @@ def attach(body: AttachRequest, db: Session = Depends(get_db),
     return _scan_and_upsert(db, repository, gh_owner, gh_repo, body.branch)
 
 
+class EnvRequest(BaseModel):
+    owner: str
+    repo: str
+    values: dict = {}          # {KEY: value}; a null/empty value deletes that key
+
+
+@router.get("/env")
+def get_env(owner: str, repo: str, db: Session = Depends(get_db),
+            current_user: User = Depends(get_current_user)):
+    """Which env keys are set for this repo's preview (names only — values are never returned)."""
+    _require_enabled()
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    cr = db.query(ConnectedRepo).filter(ConnectedRepo.repository_id == repository.id).first()
+    return {"keys": sorted(_stored_env(cr).keys())}
+
+
+@router.post("/env")
+def set_env(body: EnvRequest, db: Session = Depends(get_db),
+            current_user: User = Depends(get_current_user)):
+    """Set/merge the user-supplied env/secrets injected into the preview (#302 P2). Stored
+    Fernet-encrypted; merges with existing (empty value deletes a key). Returns the key names only."""
+    _require_enabled()
+    repository = get_repository_or_404(body.owner, body.repo, db, current_user)
+    cr = db.query(ConnectedRepo).filter(ConnectedRepo.repository_id == repository.id).first()
+    if cr is None:
+        raise HTTPException(status_code=400, detail="connect the repo first")
+    current = _stored_env(cr)
+    for k, v in (body.values or {}).items():
+        if v is None or str(v) == "":
+            current.pop(str(k), None)
+        else:
+            current[str(k)] = str(v)
+    cr.env_values_enc = encrypt_secret(json.dumps(current)) if current else None
+    db.commit()
+    return {"keys": sorted(current.keys())}
+
+
 class PreviewRequest(BaseModel):
     owner: str
     repo: str
@@ -206,7 +255,8 @@ def preview(body: PreviewRequest, db: Session = Depends(get_db),
 
     result = preview_provisioning.provision_preview(
         db, repository, spec_name=f"builder-{repository.name}", run_recipe=cr.run_recipe,
-        git_token=_installation_token(db, repository))  # private-repo clone (#306)
+        git_token=_installation_token(db, repository),  # private-repo clone (#306)
+        extra_env=_stored_env(cr))                       # user-supplied secrets (#302 P2)
 
     if result.get("freestyle_env_id"):
         cr.active_vm_id = result["freestyle_env_id"]

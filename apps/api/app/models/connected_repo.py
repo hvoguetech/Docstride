@@ -11,7 +11,7 @@ writes (the isolation guarantee — docs/attach-existing-repo-builder-plan.md §
 
 import uuid
 
-from sqlalchemy import BigInteger, Column, DateTime, Float, ForeignKey, String, UniqueConstraint
+from sqlalchemy import BigInteger, Column, DateTime, Float, ForeignKey, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.sql import func
 
@@ -54,6 +54,11 @@ class ConnectedRepo(Base):
 
     # Warm VM reused across iterations (#308) — avoids cold re-provision (no snapshots on this plan).
     active_vm_id = Column(String(255), nullable=True)
+
+    # User-supplied env/secrets for the preview (#302 P2), Fernet-encrypted JSON ({KEY: value}).
+    # Merged with the provisioned Neon DATABASE_URL and injected into the VM; never stored plaintext,
+    # never sent back to the client (only which keys are set).
+    env_values_enc = Column(Text, nullable=True)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(),

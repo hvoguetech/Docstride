@@ -29,7 +29,8 @@ def is_enabled() -> bool:
 
 def provision_preview(db: Session, repository, *, spec_name: str,
                       run_id: Optional[str] = None, brief: Optional[str] = None,
-                      run_recipe: Optional[dict] = None, git_token: Optional[str] = None) -> dict:
+                      run_recipe: Optional[dict] = None, git_token: Optional[str] = None,
+                      extra_env: Optional[dict] = None) -> dict:
     """Provision a per-spec Neon branch + a Freestyle preview env wired to it, building from
     ``brief`` (the spec/prompt). Returns ``{enabled, preview_url?, neon_branch_id?,
     freestyle_env_id?, reason?}``. Best-effort — a failure at either step is reported, not raised."""
@@ -49,8 +50,10 @@ def provision_preview(db: Session, repository, *, spec_name: str,
         neon_client.delete_branch(branch["branch_id"])  # don't leak the branch
         return {"enabled": True, "reason": "repository has no github_url to build a preview from"}
 
+    env_vars = dict(extra_env or {})                          # user-supplied secrets (#302 P2)
+    env_vars["DATABASE_URL"] = branch["connection_uri"]       # provisioned Neon DB wins
     env = freestyle_client.create_preview(
-        repo_url=repo_url, env={"DATABASE_URL": branch["connection_uri"]}, brief=brief, run_id=run_id,
+        repo_url=repo_url, env=env_vars, brief=brief, run_id=run_id,
         project_type=getattr(repository, "project_type", None), run_recipe=run_recipe,
         git_token=git_token,
     )
