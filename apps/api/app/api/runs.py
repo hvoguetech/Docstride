@@ -867,6 +867,7 @@ async def list_runs(
     owner: Optional[str] = Query(None),
     repo: Optional[str] = Query(None),
     epic_number: Optional[int] = Query(None),
+    document_id: Optional[str] = Query(None),
     limit: int = Query(50, le=200),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
@@ -910,6 +911,35 @@ async def list_runs(
         issue_ids = _epic_subtree_issue_ids(db, epic.id)
         bead_run_ids = db.query(RunBead.run_id).filter(RunBead.issue_id.in_(issue_ids))
         q = q.filter(or_(AgentRun.issue_id.in_(issue_ids), AgentRun.id.in_(bead_run_ids)))
+        runs = q.order_by(AgentRun.started_at.desc()).limit(limit).all()
+        return {"runs": [_run_summary(db, r) for r in runs], "total": len(runs)}
+
+    # Whole-lifecycle spec scope (atlas #302): a spec's runs = runs tagged with the doc
+    # (engine_input.document_id — the drafting/planning runs, which exist BEFORE any epic) UNION the
+    # runs on the doc's linked issues' subtrees (the epic + its stories' code builds, once
+    # /plan/create has run). Covers the pre-epic authoring window the epic-only filter misses.
+    if document_id is not None:
+        from ..models.document import Document
+        from ..models.reference import issue_document_table
+        if not target_repo_ids:
+            return {"runs": [], "total": 0}
+        doc = (db.query(Document)
+               .filter(Document.id == document_id, Document.repository_id.in_(target_repo_ids))
+               .first())
+        if doc is None:
+            return {"runs": [], "total": 0}
+        conds = [AgentRun.engine_input["document_id"].astext == str(doc.id)]
+        linked = [row[0] for row in db.query(issue_document_table.c.issue_id)
+                  .filter(issue_document_table.c.document_id == doc.id).all()]
+        issue_ids: set = set()
+        for iid in linked:
+            issue_ids.update(_epic_subtree_issue_ids(db, iid))
+        if issue_ids:
+            ids = list(issue_ids)
+            bead_run_ids = db.query(RunBead.run_id).filter(RunBead.issue_id.in_(ids))
+            conds.append(AgentRun.issue_id.in_(ids))
+            conds.append(AgentRun.id.in_(bead_run_ids))
+        q = q.filter(or_(*conds))
         runs = q.order_by(AgentRun.started_at.desc()).limit(limit).all()
         return {"runs": [_run_summary(db, r) for r in runs], "total": len(runs)}
 

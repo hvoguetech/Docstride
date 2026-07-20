@@ -33,28 +33,14 @@ export function BuilderRuns({ owner, repo, docId }: { owner: string; repo: strin
   const [runs, setRuns] = useState<Run[]>([]);
   const [loading, setLoading] = useState(true);
   const [expanded, setExpanded] = useState<string | null>(null);
-  const [epicNumber, setEpicNumber] = useState<number | null>(null);
 
-  // Spec-wise scope: resolve the active spec → its epic (the run-scope root). Runs = the epic subtree.
-  useEffect(() => {
-    if (!docId || !owner || !repo) { setEpicNumber(null); return; }
-    let cancelled = false;
-    apiFetch<{ number: number; type?: string }[]>(
-      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${docId}/issues`)
-      .then((issues) => {
-        if (cancelled) return;
-        const epic = (Array.isArray(issues) ? issues : []).find((i) => i.type === 'epic');
-        setEpicNumber(epic ? epic.number : null);
-      })
-      .catch(() => { if (!cancelled) setEpicNumber(null); });
-    return () => { cancelled = true; };
-  }, [owner, repo, docId]);
-
+  // Spec-wise scope over the whole lifecycle: the server unions the doc-tagged runs (drafting/
+  // planning, before any epic) with the doc's epic-subtree runs (the stories' builds).
   const load = useCallback(async () => {
-    if (!owner || !repo || epicNumber == null) { setRuns([]); setLoading(false); return; }
+    if (!owner || !repo || !docId) { setRuns([]); setLoading(false); return; }
     try {
       const res = await apiFetch<RunsResponse>(
-        `/runs?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}&epic_number=${epicNumber}&limit=25`,
+        `/runs?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}&document_id=${encodeURIComponent(docId)}&limit=25`,
       );
       setRuns(Array.isArray(res?.runs) ? res.runs : []);
     } catch {
@@ -62,7 +48,7 @@ export function BuilderRuns({ owner, repo, docId }: { owner: string; repo: strin
     } finally {
       setLoading(false);
     }
-  }, [owner, repo, epicNumber]);
+  }, [owner, repo, docId]);
 
   // Poll so in-flight runs update live without leaving the Builder.
   useEffect(() => {

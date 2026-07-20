@@ -70,6 +70,39 @@ def test_runs_scoped_to_epic_subtree(client, db, owner, repo, make_issue):
     assert str(r_other.id) not in ids  # unrelated issue's run is excluded
 
 
+def test_runs_scoped_by_document_union_epic(client, db, owner, repo, make_issue):
+    """document_id = doc-tagged runs (pre-epic drafting) UNION the doc's epic-subtree runs (builds).
+    Covers the authoring window before /plan/create creates the epic."""
+    from app.models.document import Document
+    from app.models.reference import issue_document_table
+    from app.services import issue_graph
+
+    doc = Document(repository_id=repo.id, title="Spec", author_id=owner.id, readiness="draft")
+    db.add(doc)
+    db.flush()
+
+    epic = make_issue()
+    story = make_issue()
+    other = make_issue()
+    issue_graph.set_parent(db, story.id, epic.id, created_by=owner.id)
+    db.execute(issue_document_table.insert().values(issue_id=epic.id, document_id=doc.id))
+    db.flush()
+
+    r_draft = _run(db, repo_id=repo.id, owner_id=owner.id, name="spec-writer")   # doc-tagged, pre-epic
+    r_draft.engine_input = {"document_id": str(doc.id)}
+    r_story = _run(db, issue_id=story.id, owner_id=owner.id, name="coding")       # epic subtree (build)
+    r_other = _run(db, issue_id=other.id, owner_id=owner.id, name="unrelated")
+    db.flush()
+
+    resp = client.get(
+        f"/api/v1/runs?owner={owner.username}&repo={repo.name}&document_id={doc.id}&limit=200")
+    assert resp.status_code == 200
+    ids = {r["run_id"] for r in resp.json()["runs"]}
+    assert str(r_draft.id) in ids      # doc-tagged drafting run (before any epic)
+    assert str(r_story.id) in ids      # epic-subtree build run
+    assert str(r_other.id) not in ids  # unrelated issue's run excluded
+
+
 def test_unfiltered_list_includes_own_orphans(client, db, owner, repo):
     orphan = _run(db, owner_id=owner.id, name="orphan")   # no repo, no issue, mine
     db.flush()
