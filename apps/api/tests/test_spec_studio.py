@@ -72,6 +72,30 @@ def test_generate_unknown_repo_404(client, owner, spy_dispatch):
     assert not spy_dispatch
 
 
+def test_refine_with_instruction_skips_question_gate(client, db, owner, repo, make_spec_doc, spy_dispatch):
+    """Freeform refine: a free-text instruction refines the spec with no clarifying questions, and
+    the prompt carries the ID-preservation directive."""
+    doc = make_spec_doc()
+    r = client.post(
+        f"/api/v1/repos/{owner.username}/{repo.name}/documents/{doc.id}/refine",
+        json={"instruction": "Add rate limiting to FR-1"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    run = db.query(AgentRun).filter(AgentRun.id == body["run_id"]).first()
+    assert run.runtime == "spec_writer" and run.engine_input.get("mode") == "refine"
+    assert "Add rate limiting to FR-1" in run.engine_input["prompt"]
+    assert "PRESERVE every existing stable identifier" in run.engine_input["prompt"]
+    assert spy_dispatch == [((body["run_id"],), {})]
+
+
+def test_refine_without_instruction_or_questions_400(client, db, owner, repo, make_spec_doc, spy_dispatch):
+    """No instruction and no answered questions → refine is refused (nothing to fold in)."""
+    doc = make_spec_doc()
+    r = client.post(f"/api/v1/repos/{owner.username}/{repo.name}/documents/{doc.id}/refine", json={})
+    assert r.status_code == 400
+    assert not spy_dispatch
+
+
 # ── SpecWriterEngine ─────────────────────────────────────────────────────────────
 
 class _Creds:

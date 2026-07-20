@@ -232,11 +232,16 @@ export function SpecStudioChat({
     }
   }
 
-  async function run(mode: 'generate' | 'upload', file?: File) {
+  async function run(mode: 'generate' | 'upload' | 'refine' | 'build', file?: File) {
     if (busy) return;
     const { owner, repo } = splitTarget();
     if (!owner || !repo) { setError('Pick or create a project first'); return; }
     if (mode === 'generate' && !prompt.trim()) { setError('Describe the spec you want'); return; }
+    if (mode === 'refine') {
+      if (!pickedSpec) { setError('Select a spec to refine'); return; }
+      if (!prompt.trim()) { setError('Describe the change to make'); return; }
+    }
+    if (mode === 'build' && !pickedSpec) { setError('Select a spec to build'); return; }
     setBusy(true); setError(null); setLaunch(null);
     try {
       let res: LaunchResponse;
@@ -244,6 +249,20 @@ export function SpecStudioChat({
         res = await apiFetch<LaunchResponse>('/studio/specs/generate', {
           method: 'POST', body: JSON.stringify({ owner, repo, prompt }),
         });
+      } else if (mode === 'refine') {
+        // Freeform refine: fold the typed change into the selected spec (preserves stable IDs).
+        const rr = await apiFetch<{ run_id: string; stream_url: string }>(
+          `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/refine`,
+          { method: 'POST', body: JSON.stringify({ instruction: prompt }) });
+        res = { run_id: rr.run_id, status: 'running', stream_url: rr.stream_url,
+                document_id: pickedSpec, spec_url: `/${owner}/${repo}/docs/${pickedSpec}` };
+      } else if (mode === 'build') {
+        // Build the selected spec — the execution router picks preview vs autonomous.
+        const br = await apiFetch<{ run_id: string; stream_url: string; route?: string }>(
+          '/studio/build',
+          { method: 'POST', body: JSON.stringify({ owner, repo, document_id: pickedSpec, mode: 'interactive' }) });
+        res = { run_id: br.run_id, status: 'running', stream_url: br.stream_url,
+                document_id: pickedSpec, spec_url: `/${owner}/${repo}/docs/${pickedSpec}` };
       } else {
         const fd = new FormData();
         fd.append('file', file!);
@@ -265,6 +284,9 @@ export function SpecStudioChat({
       setBusy(false);
     }
   }
+
+  // Stage-aware: with a spec selected, the primary action is to build it (+ refine); otherwise draft.
+  const specSelected = Boolean(activeRepo && pickedSpec);
 
   return (
     <Card className="border-primary/20">
@@ -340,10 +362,12 @@ export function SpecStudioChat({
         <Textarea
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
-          placeholder="e.g. A Slack integration that posts an alert to a channel when a run fails…"
+          placeholder={specSelected
+            ? 'Describe a change to this spec (e.g. add rate-limiting to FR-2), then Refine…'
+            : 'e.g. A Slack integration that posts an alert to a channel when a run fails…'}
           rows={3}
           disabled={busy}
-          onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) run('generate'); }}
+          onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) run(specSelected ? 'refine' : 'generate'); }}
         />
 
         <div className="flex items-center gap-2">
@@ -362,21 +386,37 @@ export function SpecStudioChat({
               <Github className="h-4 w-4" />
             </Button>
           )}
-          <Button onClick={() => run('generate')} disabled={busy || !target}>
-            {busy ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Sparkles className="h-4 w-4 mr-1" />}
-            Generate spec
-          </Button>
-          <label className="inline-flex">
-            <input
-              type="file" className="hidden" accept=".md,.markdown,.txt,.html,.pdf,.docx"
-              disabled={busy || !target}
-              onChange={(e) => { const f = e.target.files?.[0]; if (f) run('upload', f); e.currentTarget.value = ''; }}
-            />
-            <Button asChild variant="outline" disabled={busy || !target}>
-              <span><Upload className="h-4 w-4 mr-1" /> Upload spec</span>
-            </Button>
-          </label>
-          <span className="text-xs text-muted-foreground ml-auto">⌘/Ctrl+Enter to generate</span>
+          {specSelected ? (
+            <>
+              <Button onClick={() => run('build')} disabled={busy}>
+                {busy ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Sparkles className="h-4 w-4 mr-1" />}
+                Generate code
+              </Button>
+              <Button variant="outline" onClick={() => run('refine')} disabled={busy || !prompt.trim()}>
+                Refine spec
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button onClick={() => run('generate')} disabled={busy || !target}>
+                {busy ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Sparkles className="h-4 w-4 mr-1" />}
+                Generate spec
+              </Button>
+              <label className="inline-flex">
+                <input
+                  type="file" className="hidden" accept=".md,.markdown,.txt,.html,.pdf,.docx"
+                  disabled={busy || !target}
+                  onChange={(e) => { const f = e.target.files?.[0]; if (f) run('upload', f); e.currentTarget.value = ''; }}
+                />
+                <Button asChild variant="outline" disabled={busy || !target}>
+                  <span><Upload className="h-4 w-4 mr-1" /> Upload spec</span>
+                </Button>
+              </label>
+            </>
+          )}
+          <span className="text-xs text-muted-foreground ml-auto">
+            {specSelected ? 'Type a change → Refine · or Generate code to build' : '⌘/Ctrl+Enter to generate'}
+          </span>
         </div>
 
         {error && <p className="text-sm text-destructive">{error}</p>}

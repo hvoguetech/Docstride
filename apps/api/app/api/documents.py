@@ -3298,47 +3298,59 @@ async def dismiss_spec_question(
     return _question_dict(q)
 
 
+class RefineRequest(BaseModel):
+    # Optional free-text change ("add rate-limiting to FR-2"). Without it, refine folds in the
+    # answered clarifying questions (the guided loop).
+    instruction: Optional[str] = None
+
+
 @router.post("/{doc_id}/refine")
 async def refine_spec(
     owner: str, repo: str, doc_id: str,
+    body: Optional[RefineRequest] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Refine the spec by folding in answered clarifying questions — a streamed ``spec_writer``
-    run that rewrites the doc (new revision) resolving the answers. Returns {run_id, stream_url}."""
+    """Refine the spec — fold in answered clarifying questions and/or a free-text ``instruction`` —
+    a streamed ``spec_writer`` run that rewrites the doc (new revision), PRESERVING stable IDs.
+    Returns {run_id, stream_url}."""
     from ..models.agent_trace import AgentRun
     from ..services import agent_dispatcher, spec_questions
 
     repository, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
-    # Gate: every clarifying question must be resolved (answered or dismissed) before refining —
-    # no half-answered refinements. Dismiss the ones that don't apply.
-    open_count = (db.query(SpecQuestion)
-                  .filter(SpecQuestion.document_id == document.id,
-                          SpecQuestion.status == "open").count())
-    if open_count:
-        raise HTTPException(status_code=400,
-                            detail=f"Answer or dismiss all clarifying questions before refining "
-                                   f"({open_count} still open).")
+    instruction = (body.instruction.strip() if (body and body.instruction) else "")
     qa = spec_questions.answered_pairs(db, document.id)
-    if not qa:
-        raise HTTPException(status_code=400,
-                            detail="Answer at least one clarifying question before refining.")
+    # Questions-driven refine requires all clarifying questions resolved + at least one answered. A
+    # free-text instruction may refine at any time (and still folds in any answered Q&A that exist).
+    if not instruction:
+        open_count = (db.query(SpecQuestion)
+                      .filter(SpecQuestion.document_id == document.id,
+                              SpecQuestion.status == "open").count())
+        if open_count:
+            raise HTTPException(status_code=400,
+                                detail=f"Answer or dismiss all clarifying questions before refining "
+                                       f"({open_count} still open).")
+        if not qa:
+            raise HTTPException(status_code=400,
+                                detail="Answer a clarifying question or pass an instruction to refine.")
     rev = (db.query(DocumentRevision)
            .filter(DocumentRevision.id == document.current_revision_id).first())
     content = (rev.content_text if rev else "") or ""
-    qa_block = "\n".join(f"- Q: {a['question']}\n  A: {a['answer']}" for a in qa)
-    prompt = (
-        f"Refine the product specification titled \"{document.title}\" by incorporating the answers "
-        f"to its clarifying questions. Resolve each answered question in the spec (update the "
-        f"relevant sections, tighten scope, add acceptance criteria where warranted) and remove "
-        f"those items from the 'Open questions' section; keep any still-unanswered questions.\n\n"
-        f"PRESERVE every existing stable identifier EXACTLY (G-N, NG-N, FR-N, NFR-N, AC-N) — do NOT "
-        f"renumber or reorder existing items; give any newly-added item the next unused number in "
-        f"its section; keep each acceptance criterion's '(verifies FR-N)' reference consistent. This "
-        f"keeps requirements trackable across revisions.\n\n"
-        f"Current spec:\n\"\"\"\n{content}\n\"\"\"\n\n"
-        f"Answered clarifying questions:\n{qa_block}\n"
-    )
+
+    parts = [f"Refine the product specification titled \"{document.title}\"."]
+    if instruction:
+        parts.append(f"Apply this requested change: {instruction}")
+    if qa:
+        qa_block = "\n".join(f"- Q: {a['question']}\n  A: {a['answer']}" for a in qa)
+        parts.append("Incorporate the answers to its clarifying questions (resolve each in the "
+                     "relevant sections; remove them from 'Open questions'; keep any unanswered):\n"
+                     + qa_block)
+    parts.append("PRESERVE every existing stable identifier EXACTLY (G-N, NG-N, FR-N, NFR-N, AC-N) — "
+                 "do NOT renumber or reorder existing items; give any newly-added item the next "
+                 "unused number in its section; keep each acceptance criterion's '(verifies FR-N)' "
+                 "reference consistent. This keeps requirements trackable across revisions.")
+    parts.append(f"Current spec:\n\"\"\"\n{content}\n\"\"\"")
+    prompt = "\n\n".join(parts)
     run = AgentRun(
         agent_user_id=current_user.id, agent_name="spec-writer",
         model=settings.SPEC_EXTRACTION_MODEL,
