@@ -85,7 +85,21 @@ def _scan_and_upsert(db: Session, repository, gh_owner: str, gh_repo: str,
     """Scan gh_owner/gh_repo (token if available) + upsert the ConnectedRepo. Shared by connect/attach."""
     token = _installation_token(db, repository)  # None for public repos → unauthenticated scan
     branch = branch or getattr(repository, "github_default_branch", None)
-    recipe = github_scan.scan_repo(gh_owner, gh_repo, branch=branch, token=token)
+
+    from ..services import repo_scan
+    files = github_scan.fetch_files(gh_owner, gh_repo, branch=branch, token=token)
+    recipe = repo_scan.detect_recipe(files)
+    # #304 LLM gap-fill: when the deterministic detector is low-confidence, let the workspace LLM
+    # complete the recipe from the file tree + configs. Best-effort — deterministic recipe stands.
+    if recipe.confidence < 0.6:
+        try:
+            from ..services import recipe_llm, workspace_llm
+            creds = workspace_llm.resolve_for_repository(db, repository)
+            if creds and getattr(creds, "api_key", None):
+                recipe = recipe_llm.refine(files, recipe, api_key=creds.api_key,
+                                           model=getattr(creds, "model", None))
+        except Exception:
+            pass
 
     cr = db.query(ConnectedRepo).filter(ConnectedRepo.repository_id == repository.id).first()
     if cr is None:

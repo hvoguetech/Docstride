@@ -31,9 +31,8 @@ def test_connect_persists_connected_repo(client, db, repo, owner, monkeypatch):
     repo.github_owner = "acme"
     repo.github_repo = "widgets"
     db.flush()
-    monkeypatch.setattr(github_scan, "scan_repo",
-                        lambda o, r, branch=None, token=None: RunRecipe(
-                            project_type="nextjs", dev="npm run dev", package_manager="npm", confidence=0.9))
+    monkeypatch.setattr(github_scan, "fetch_files", lambda o, r, branch=None, token=None: {
+        "package.json": '{"dependencies":{"next":"14"},"scripts":{"dev":"next dev"}}'})
 
     r = client.post("/api/v1/builder/connect", json={"owner": owner.username, "repo": repo.name})
     assert r.status_code == 200, r.text
@@ -106,8 +105,8 @@ def test_installed_repos_no_install(client, repo, owner, monkeypatch):
 
 def test_attach_sets_coords_and_scans(client, db, repo, owner, monkeypatch):
     monkeypatch.setattr(settings, "BUILDER_ATTACH_REPO_ENABLED", True)
-    monkeypatch.setattr(github_scan, "scan_repo",
-                        lambda o, r, branch=None, token=None: RunRecipe(project_type="nextjs", dev="npm run dev", confidence=0.9))
+    monkeypatch.setattr(github_scan, "fetch_files", lambda o, r, branch=None, token=None: {
+        "package.json": '{"dependencies":{"next":"14"},"scripts":{"dev":"next dev"}}'})
     r = client.post("/api/v1/builder/attach", json={
         "owner": owner.username, "repo": repo.name,
         "github_full_name": "https://github.com/acme/widgets.git"})
