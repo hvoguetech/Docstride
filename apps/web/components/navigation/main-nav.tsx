@@ -33,7 +33,6 @@ import {
   Inbox,
   StickyNote,
   Compass,
-  ChevronDown,
 } from 'lucide-react';
 
 interface NavItem {
@@ -95,6 +94,12 @@ const navigation: NavItem[] = [
     icon: BookOpen,
     description: 'Product documentation (user guide)',
     external: true
+  },
+  {
+    title: 'Settings',
+    href: '/settings',
+    icon: Settings,
+    description: 'Workspace settings — storage, integrations, keys'
   }
 ];
 
@@ -179,69 +184,6 @@ export function getRepoNavigation(owner: string, repo: string): NavItem[] {
   ];
 }
 
-interface MeSupportCustomer {
-  id: string;
-  name: string;
-  workspace_slug: string;
-  workspace_name: string;
-}
-
-// Global-nav Support entry: a hover flyout listing every customer the signed-in
-// user can reach (across all workspaces they have support access to). Clicking a
-// customer routes straight to that customer's tickets. Renders nothing when the
-// user has no reachable customers, so non-support users see no clutter.
-function SupportNavMenu() {
-  const pathname = usePathname();
-  const { data } = useQuery<MeSupportCustomer[]>({
-    queryKey: ['me-support-customers'],
-    queryFn: () => apiFetch('/me/support/customers'),
-    retry: false,
-  });
-  const customers = data ?? [];
-  if (customers.length === 0) return null;
-
-  const isActive = pathname.includes('/support');
-  // Whether customers span more than one workspace — show the workspace label
-  // as a disambiguator only when it's needed.
-  const multiWorkspace = new Set(customers.map((c) => c.workspace_slug)).size > 1;
-  // Click target for the label itself: the first customer's workspace console.
-  const consoleHref = `/workspaces/${customers[0].workspace_slug}/support`;
-
-  return (
-    <div className="group relative">
-      <Link
-        href={consoleHref}
-        className={cn(
-          'flex items-center space-x-2 text-sm font-medium transition-colors hover:text-primary',
-          isActive ? 'text-primary' : 'text-muted-foreground'
-        )}
-      >
-        <LifeBuoy className="h-4 w-4" />
-        <span>Support</span>
-        <ChevronDown className="h-3 w-3" />
-      </Link>
-      {/* pt-2 (not margin) keeps a hover bridge so the menu stays open while the
-          cursor travels from the label into the panel. */}
-      <div className="absolute left-0 top-full z-50 hidden pt-2 group-hover:block">
-        <div className="max-h-[70vh] w-64 overflow-y-auto rounded-md border bg-popover p-1 shadow-lg">
-          {customers.map((c) => (
-            <Link
-              key={c.id}
-              href={`/workspaces/${c.workspace_slug}/support/${c.id}/tickets`}
-              className="flex flex-col gap-0.5 rounded-sm px-3 py-2 hover:bg-muted"
-            >
-              <span className="truncate text-sm font-medium text-foreground">{c.name}</span>
-              {multiWorkspace && (
-                <span className="truncate text-xs text-muted-foreground">{c.workspace_name}</span>
-              )}
-            </Link>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-}
-
 export function MainNav() {
   const pathname = usePathname();
 
@@ -301,7 +243,6 @@ export function MainNav() {
           </Link>
         );
       })}
-      <SupportNavMenu />
     </nav>
   );
 }
@@ -338,11 +279,6 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
       title: 'Support',
       href: `/workspaces/${slug}/support`,
       icon: LifeBuoy,
-    },
-    {
-      title: 'Settings',
-      href: `/workspaces/${slug}/settings`,
-      icon: Settings,
     },
   ];
 }
