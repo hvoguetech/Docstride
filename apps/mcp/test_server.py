@@ -254,6 +254,37 @@ def test_create_acceptance_criterion_defaults(api):
     assert "verification_method" not in body          # "" -> None -> dropped (manual default)
 
 
+def test_delete_acceptance_criterion_path_and_method(api):
+    api.respond(204)
+    result = server.delete_acceptance_criterion(section_id="sec-1", ac_id="ac-9", owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "DELETE"
+    assert req.url.path == "/api/v1/repos/alice/repo/agent/sections/sec-1/acceptance-criteria/ac-9"
+    assert _body(req) is None            # DELETE carries no body
+    assert result == {"ok": True}        # 204 -> ok
+
+
+def test_update_document_builds_revision_body(api):
+    api.respond(201, json={"revision_number": 2})
+    server.update_document(doc_id="doc-1", content="line1\nline2", summary="tidy up",
+                           owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/repos/alice/repo/agent/documents/doc-1/revision"
+    body = _body(req)
+    assert body["content_text"] == "line1\nline2"
+    assert body["summary"] == "tidy up"
+    # content_json/html are derived from the text so the stored revision renders in the editor.
+    assert body["content_json"]["type"] == "doc"
+    assert "<p>line1</p><p>line2</p>" == body["content_html"]
+
+
+def test_update_document_omits_empty_summary(api):
+    api.respond(201, json={"revision_number": 2})
+    server.update_document(doc_id="doc-1", content="body", owner="alice", repo="repo")
+    assert "summary" not in _body(api.requests[0])   # "" -> None -> dropped
+
+
 # ── request body serialization ──────────────────────────────────────────────────
 
 

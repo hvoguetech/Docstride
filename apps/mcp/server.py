@@ -460,6 +460,19 @@ def create_acceptance_criterion(section_id: str, description: str, category: str
 
 
 @mcp.tool()
+def delete_acceptance_criterion(section_id: str, ac_id: str,
+                                owner: str = "", repo: str = "") -> Any:
+    """Delete an acceptance criterion from a spec section. Use to remove a wrong or redundant
+    criterion while authoring/refining a spec. `ac_id` is the AC's id (from get_document, which
+    returns each section's ACs, or from create_acceptance_criterion). Same draft-stage/lock gate
+    as create_acceptance_criterion — allowed only while the spec is unapproved (readiness
+    draft/needs_rework) and unlocked (403/409 otherwise). To instead mark an AC met/waived rather
+    than remove it, use update_acceptance_criterion; waiving on an approved spec stays human-only."""
+    o, r = _repo(owner, repo)
+    return _request("DELETE", f"/repos/{o}/{r}/agent/sections/{section_id}/acceptance-criteria/{ac_id}")
+
+
+@mcp.tool()
 def link_pull_request(issue_number: int, pr_number: int, pr_url: str, title: str,
                       state: str = "open", author: str = "", branch: str = "",
                       owner: str = "", repo: str = "") -> Any:
@@ -920,6 +933,30 @@ def create_document(
         "category": category or None,
         "is_template": is_template,
         "folder_id": folder_id or None,
+    })
+
+
+@mcp.tool()
+def update_document(doc_id: str, content: str, summary: str = "",
+                    owner: str = "", repo: str = "") -> Any:
+    """Replace a spec/document's BODY with new content (creates a new revision).
+
+    `content` is the FULL new body as plain text/markdown — it REPLACES the whole body, so pass
+    the complete text, not a diff (read the current body first with get_document, edit it, send it
+    back whole). `summary` optionally notes what changed. Returns the created revision.
+
+    Agent access is gated the same way as create_spec_section / create_acceptance_criterion: an
+    agent may revise only while the spec is unapproved (readiness draft/needs_rework) and unlocked
+    — a human owns approval (403 if approved, 409 if locked). Saving the revision re-triggers
+    acceptance-criteria / test-spec extraction and scoring for human review, so edit the body and
+    the derived ACs/tests re-draft automatically. To change AC status use update_acceptance_criterion;
+    to add/remove ACs use create_/delete_acceptance_criterion."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/agent/documents/{doc_id}/revision", json={
+        "content_text": content,
+        "content_json": _text_to_doc(content),
+        "content_html": _text_to_html(content),
+        "summary": summary or None,
     })
 
 

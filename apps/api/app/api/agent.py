@@ -3,7 +3,7 @@
 import logging
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
-from typing import Optional
+from typing import Any, Optional
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
@@ -15,6 +15,7 @@ from ..models.repository import Repository
 from ..models.issue import Issue, issue_assignee_table
 from ..models.document import (
     Document,
+    DocumentRevision,
     Folder,
     DocumentComment,
     DocumentReview,
@@ -1061,6 +1062,159 @@ async def create_section_acceptance_criterion(
         "description": ac.description,
         "category": ac.category,
         "status": ac.status.value if hasattr(ac.status, "value") else str(ac.status),
+    }
+
+
+@router.delete("/sections/{section_id}/acceptance-criteria/{ac_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_section_acceptance_criterion(
+    owner: str,
+    repo: str,
+    section_id: str,
+    ac_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Agent-facing: delete an acceptance criterion from a spec section (mirrors the human
+    endpoint). Same draft-stage/lock gate as create — an agent may remove an AC only while the
+    spec is unapproved (readiness draft/needs_rework) and unlocked; waiving an AC on an approved
+    spec stays human-only."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    section = db.query(SpecSection).filter(SpecSection.id == section_id).first()
+    if not section:
+        raise HTTPException(status_code=404, detail="Section not found")
+    document = db.query(Document).filter(
+        Document.id == section.document_id,
+        Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    _ensure_may_edit_structure(document, current_user)
+
+    ac = db.query(AcceptanceCriterion).filter(
+        AcceptanceCriterion.id == ac_id,
+        AcceptanceCriterion.section_id == section_id,
+    ).first()
+    if not ac:
+        raise HTTPException(status_code=404, detail="Acceptance criterion not found")
+
+    ref = ac.ref
+    db.delete(ac)
+    db.flush()
+    activity_log.record_event(
+        db, "ac_deleted", repository_id=repository.id,
+        actor=current_user.username, actor_id=current_user.id,
+        old_value=ref, comment=f"AC {ref} on section: {section.title}",
+    )
+    db.commit()
+
+
+def _text_to_doc_min(text: str) -> dict:
+    """Minimal TipTap/ProseMirror content_json from plain text (one paragraph per line) — the
+    fallback when a caller supplies only content_text (the MCP tool normally builds this itself)."""
+    lines = text.split("\n") if text else []
+    content = [
+        {"type": "paragraph", "content": ([{"type": "text", "text": ln}] if ln else [])}
+        for ln in lines
+    ]
+    return {"type": "doc", "content": content or [{"type": "paragraph"}]}
+
+
+def _text_to_html_min(text: str) -> str:
+    import html as _html
+    if not text:
+        return "<p></p>"
+    return "".join(f"<p>{_html.escape(ln)}</p>" for ln in text.split("\n"))
+
+
+class ReviseSpecBodyRequest(BaseModel):
+    content_text: str = Field(..., min_length=1, description="New FULL spec body (markdown/plain text); replaces the whole body")
+    content_json: Optional[Any] = None  # TipTap JSON; built from content_text when omitted
+    content_html: Optional[str] = None  # built from content_text when omitted
+    summary: Optional[str] = Field(None, max_length=500)
+
+
+@router.post("/documents/{doc_id}/revision", status_code=status.HTTP_201_CREATED)
+async def revise_spec_body(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: ReviseSpecBodyRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Agent-facing: replace a spec's BODY with a new revision (mirrors the human
+    ``/documents/{doc_id}/revisions``). ``content_text`` REPLACES the whole body — pass the
+    complete text, not a diff. Same draft-stage/lock gate as ``create_spec_section``: an agent
+    may revise only while the spec is unapproved (readiness draft/needs_rework) and unlocked.
+    Creating the revision re-triggers AC/test-spec extraction, scoring, and structure/KB
+    re-indexing for human review — exactly like a human edit."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    _ensure_may_edit_structure(document, current_user)
+
+    content_json = data.content_json or _text_to_doc_min(data.content_text)
+    content_html = data.content_html or _text_to_html_min(data.content_text)
+
+    # Reuse the human revision's downstream side-effects so an agent edit and a human edit
+    # converge (lazy import avoids any import-time cycle between the two API modules).
+    from ..services import chunking
+    from ..services.event_bus import event_bus
+    from .documents import (
+        _schedule_spec_extraction, _schedule_spec_scoring,
+        _schedule_spec_structure, _schedule_onyx_index,
+    )
+
+    max_rev = db.query(func.max(DocumentRevision.revision_number)).filter(
+        DocumentRevision.document_id == document.id,
+    ).scalar() or 0
+    revision = DocumentRevision(
+        document_id=document.id,
+        revision_number=max_rev + 1,
+        editor_id=current_user.id,
+        title=document.title,
+        content_json=content_json,
+        content_html=content_html,
+        content_text=data.content_text,
+        summary=data.summary,
+    )
+    db.add(revision)
+    db.flush()
+    document.current_revision_id = revision.id
+    chunking.reindex_document(db, document)  # rebuild retrieval chunks for the new content
+    activity_log.record_event(
+        db, "document_revised", repository_id=repository.id,
+        actor=current_user.username, actor_id=current_user.id,
+        new_value=f"rev {revision.revision_number}",
+        comment=data.summary or f"Spec body revised: {document.title}",
+    )
+    db.commit()
+    db.refresh(revision)
+
+    _schedule_spec_extraction(document.id)  # re-draft AC + test specs for human review
+    _schedule_spec_scoring(document.id)     # re-score quality for the new revision
+    _schedule_spec_structure(document.id)   # re-check required-structure coverage
+    _schedule_onyx_index(document.id)        # re-index new content into the workspace KB
+    await event_bus.emit("document_revised", {
+        "document": {"id": str(document.id), "title": document.title},
+        "revision": {"id": str(revision.id), "number": revision.revision_number,
+                     "summary": revision.summary},
+        "actor": {"id": str(current_user.id), "username": current_user.username},
+        "repository": {"id": str(repository.id)},
+    })
+
+    return {
+        "id": str(revision.id),
+        "document_id": str(document.id),
+        "revision_number": revision.revision_number,
+        "title": revision.title,
     }
 
 
