@@ -121,6 +121,46 @@ def test_attach_sets_coords_and_scans(client, db, repo, owner, monkeypatch):
     assert cr is not None and cr.github_full_name == "acme/widgets"
 
 
+def test_preview_reuses_warm_vm(client, db, repo, owner, monkeypatch):
+    monkeypatch.setattr(settings, "BUILDER_ATTACH_REPO_ENABLED", True)
+    db.add(ConnectedRepo(repository_id=repo.id, active_vm_id="vm-warm",
+                         run_recipe={"project_type": "nextjs"}))
+    db.flush()
+    from app.api import builder
+    from app.services import freestyle_client, preview_provisioning
+    monkeypatch.setattr(builder, "_installation_token", lambda db_, r: None)
+    monkeypatch.setattr(freestyle_client, "preview_alive",
+                        lambda env_id: {"alive": True, "preview_url": "https://preview-vm-warm.style.dev"})
+
+    def _no_provision(*a, **k):
+        raise AssertionError("should reuse the warm VM, not provision")
+    monkeypatch.setattr(preview_provisioning, "provision_preview", _no_provision)
+
+    r = client.post("/api/v1/builder/preview", json={"owner": owner.username, "repo": repo.name})
+    assert r.status_code == 200, r.text
+    assert r.json()["reused"] is True
+    assert r.json()["preview_url"] == "https://preview-vm-warm.style.dev"
+
+
+def test_preview_provisions_when_vm_dead(client, db, repo, owner, monkeypatch):
+    monkeypatch.setattr(settings, "BUILDER_ATTACH_REPO_ENABLED", True)
+    db.add(ConnectedRepo(repository_id=repo.id, active_vm_id="vm-dead",
+                         run_recipe={"project_type": "nextjs"}))
+    db.flush()
+    from app.api import builder
+    from app.services import freestyle_client, preview_provisioning
+    monkeypatch.setattr(builder, "_installation_token", lambda db_, r: None)
+    monkeypatch.setattr(freestyle_client, "preview_alive", lambda env_id: {"alive": False, "preview_url": None})
+    monkeypatch.setattr(preview_provisioning, "provision_preview",
+                        lambda db_, repository, **kw: {"preview_url": "https://preview-new.style.dev",
+                                                       "freestyle_env_id": "vm-new"})
+
+    r = client.post("/api/v1/builder/preview", json={"owner": owner.username, "repo": repo.name})
+    assert r.status_code == 200, r.text
+    assert r.json()["reused"] is False
+    assert r.json()["preview_url"] == "https://preview-new.style.dev"
+
+
 def test_installed_repos_disabled_404(client, monkeypatch):
     monkeypatch.setattr(settings, "BUILDER_ATTACH_REPO_ENABLED", False)
     r = client.get("/api/v1/builder/installed-repos?owner=x&repo=y")

@@ -13,7 +13,7 @@
 import { timingSafeEqual } from "node:crypto";
 import Fastify from "fastify";
 import { config } from "./config.js";
-import { createPreview, getStatus, commitPush, teardownPreview, freestyleEnabled, type CreatePreviewInput } from "./freestyle.js";
+import { createPreview, getStatus, vmAlive, commitPush, teardownPreview, freestyleEnabled, type CreatePreviewInput } from "./freestyle.js";
 
 const app = Fastify({ logger: true, bodyLimit: 4 * 1024 * 1024 });
 
@@ -56,6 +56,16 @@ app.get<{ Params: { id: string } }>("/preview/:id/status", async (req, reply) =>
     id: status.id, vmId: status.vmId,
     state: status.state, ready: status.state === "ready", log: status.log, error: status.error,
   };
+});
+
+// #308 warm-VM reuse: is a previously-provisioned VM still alive (reusable)?
+app.get<{ Params: { id: string } }>("/preview/:id/alive", async (req, reply) => {
+  if (!freestyleEnabled()) return reply.code(503).send({ error: "preview disabled" });
+  try {
+    return await vmAlive(req.params.id);
+  } catch (err) {
+    return reply.code(502).send({ error: (err as Error).message });
+  }
 });
 
 app.post<{ Params: { id: string }; Body: { branch?: string; message?: string; gitToken?: string } }>(

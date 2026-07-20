@@ -70,6 +70,17 @@ def status(env_id: str) -> Optional[dict]:
     return _api("GET", f"/preview/{env_id}/status", timeout=15.0)
 
 
+def preview_alive(env_id: str) -> Optional[dict]:
+    """Is a previously-provisioned preview VM still alive/reusable (#308 warm-VM reuse)? Returns
+    ``{alive, preview_url}`` or ``None`` on error/disabled."""
+    if not is_enabled() or not env_id:
+        return None
+    resp = _api("GET", f"/preview/{env_id}/alive", timeout=15.0)
+    if resp is None:
+        return None
+    return {"alive": bool(resp.get("alive")), "preview_url": resp.get("previewUrl")}
+
+
 def promote(env_id: str, *, branch: str, message: str,
             git_token: Optional[str] = None) -> Optional[dict]:
     """Commit + push a branch from the preview VM (the promote-to-PR gate). Routes through

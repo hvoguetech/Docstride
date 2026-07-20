@@ -182,7 +182,14 @@ def preview(body: PreviewRequest, db: Session = Depends(get_db),
     if cr is None or not cr.run_recipe:
         raise HTTPException(status_code=400, detail="connect + scan the repo first")
 
-    from ..services import preview_provisioning
+    from ..services import freestyle_client, preview_provisioning
+    # #308 warm-VM reuse: if a previously-provisioned VM is still alive, reuse it (our plan has no
+    # snapshots → cold re-provision is a minutes-long clone+install).
+    if cr.active_vm_id:
+        alive = freestyle_client.preview_alive(cr.active_vm_id)
+        if alive and alive.get("alive") and alive.get("preview_url"):
+            return {"preview_url": alive["preview_url"], "connected_repo_id": str(cr.id), "reused": True}
+
     result = preview_provisioning.provision_preview(
         db, repository, spec_name=f"builder-{repository.name}", run_recipe=cr.run_recipe,
         git_token=_installation_token(db, repository))  # private-repo clone (#306)
@@ -193,7 +200,7 @@ def preview(body: PreviewRequest, db: Session = Depends(get_db),
     if not result.get("preview_url"):
         raise HTTPException(status_code=502, detail=result.get("reason") or "preview provisioning failed")
     return {"preview_url": result["preview_url"], "connected_repo_id": str(cr.id),
-            "neon_branch_id": result.get("neon_branch_id")}
+            "neon_branch_id": result.get("neon_branch_id"), "reused": False}
 
 
 class PromoteRequest(BaseModel):
