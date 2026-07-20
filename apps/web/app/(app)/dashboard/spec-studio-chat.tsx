@@ -19,7 +19,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
-import { Sparkles, Upload, Loader2, FileText, Activity, Plus } from 'lucide-react';
+import { Sparkles, Upload, Loader2, FileText, Activity, Plus, Github } from 'lucide-react';
 import { subscribeRunStream } from '@/lib/run-stream';
 import { Reasoning } from '@/components/ai/reasoning';
 import { Response } from '@/components/ai/response';
@@ -44,11 +44,19 @@ type Launch = LaunchResponse & { owner: string; repo: string };
 export function SpecStudioChat({
   repos: initialRepos,
   onSpecCreated,
+  activeRepo,
+  onAttachRepo,
+  onSpecSelected,
 }: {
   repos: Repo[];
   // Fired when a generate/upload run finishes and a spec doc exists — lets a host (the Builder)
   // surface the doc's captured clarifying questions as separate answerable cards.
   onSpecCreated?: (info: { owner: string; repo: string; docId: string }) => void;
+  // Builder host context: when set, the project is chosen upstream (left rail), so we drop the
+  // redundant project picker and show a SPEC picker instead; the GitHub attach CTA lives here too.
+  activeRepo?: string;
+  onAttachRepo?: (text: string) => void;
+  onSpecSelected?: (docId: string) => void;
 }) {
   const [repos, setRepos] = useState<Repo[]>(initialRepos);
   useEffect(() => { setRepos(initialRepos); }, [initialRepos]);
@@ -57,8 +65,25 @@ export function SpecStudioChat({
   const usable = repos.filter((r) => r.owner?.username);
   const [target, setTarget] = useState<string>(''); // "owner/name"
   useEffect(() => {
-    if (!target && usable.length) setTarget(`${usable[0].owner!.username}/${usable[0].name}`);
-  }, [usable, target]);
+    if (!activeRepo && !target && usable.length) setTarget(`${usable[0].owner!.username}/${usable[0].name}`);
+  }, [usable, target, activeRepo]);
+  // Builder controls the project via the left rail → keep target in sync.
+  useEffect(() => { if (activeRepo) setTarget(activeRepo); }, [activeRepo]);
+
+  // Specs of the active project — the composer's picker in Builder context.
+  const [specs, setSpecs] = useState<{ id: string; title: string }[]>([]);
+  const [pickedSpec, setPickedSpec] = useState('');
+  useEffect(() => {
+    if (!activeRepo) { setSpecs([]); return; }
+    const [o, ...rest] = activeRepo.split('/');
+    const r = rest.join('/');
+    let cancelled = false;
+    apiFetch<{ id: string; title: string }[]>(`/repos/${o}/${r}/documents/specs-overview`)
+      .then((res) => { if (!cancelled) setSpecs(Array.isArray(res) ? res : []); })
+      .catch(() => { if (!cancelled) setSpecs([]); });
+    setPickedSpec('');
+    return () => { cancelled = true; };
+  }, [activeRepo]);
 
   const [prompt, setPrompt] = useState('');
   const [busy, setBusy] = useState(false);
@@ -252,7 +277,21 @@ export function SpecStudioChat({
         </p>
       </CardHeader>
       <CardContent className="space-y-3">
-        {/* Target project */}
+        {/* Target: Builder shows a Spec picker (project is chosen in the left rail); the dashboard
+            shows the Project picker. */}
+        {activeRepo ? (
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-sm text-muted-foreground">Spec</span>
+            <select
+              value={pickedSpec}
+              onChange={(e) => { const id = e.target.value; setPickedSpec(id); if (id) onSpecSelected?.(id); }}
+              className="h-8 max-w-[280px] rounded-md border bg-background px-2 text-sm"
+            >
+              <option value="">New spec…</option>
+              {specs.map((s) => <option key={s.id} value={s.id}>{s.title || 'Untitled'}</option>)}
+            </select>
+          </div>
+        ) : (
         <div className="flex items-center gap-2 flex-wrap">
           <span className="text-sm text-muted-foreground">Project</span>
           {creating ? (
@@ -295,6 +334,7 @@ export function SpecStudioChat({
             </>
           )}
         </div>
+        )}
 
         {/* Prompt */}
         <Textarea
@@ -307,6 +347,21 @@ export function SpecStudioChat({
         />
 
         <div className="flex items-center gap-2">
+          {onAttachRepo && (
+            <Button
+              variant="outline" size="icon" title="Attach an existing GitHub repo"
+              onClick={() => {
+                const p = prompt.trim();
+                // If the prompt is a repo ref (owner/repo or a github URL) attach it; otherwise
+                // just open the attach picker in the pane.
+                const isRepo = /github\.com\//.test(p) || /^[\w.-]+\/[\w.-]+$/.test(p);
+                onAttachRepo(isRepo ? p : '');
+              }}
+              disabled={busy}
+            >
+              <Github className="h-4 w-4" />
+            </Button>
+          )}
           <Button onClick={() => run('generate')} disabled={busy || !target}>
             {busy ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Sparkles className="h-4 w-4 mr-1" />}
             Generate spec
