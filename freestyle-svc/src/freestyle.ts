@@ -214,15 +214,23 @@ async function waitForReady(vm: VmHandle, devPort: number, attempts: number): Pr
  * NON-FATAL (`|| true`) so a hiccup never breaks a node/npm-only preview — the tools are additive.
  * Runs inside the detached boot script, so it never blocks Freestyle's exec HTTP connection.
  */
+// The toolchain that brings a Freestyle VM to parity with the E2B claude-runner image. Shared by
+// the boot-time prepare (below) and the snapshot builder (build-image.ts) so they never drift.
+export const TOOLCHAIN_STEPS: string[] = [
+  `export DEBIAN_FRONTEND=noninteractive`,
+  `(apt-get update && apt-get install -y --no-install-recommends build-essential git curl wget ca-certificates gnupg jq ripgrep unzip postgresql-client sqlite3 python3-venv python3-pip openssh-client) || true`,
+  `(command -v gh >/dev/null 2>&1) || (curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg && chmod go+r /usr/share/keyrings/githubcli-archive-keyring.gpg && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list && apt-get update && apt-get install -y gh) || true`,
+  // pnpm: drop the standalone binary where the *login* shell finds node (the detached build shell
+  // resolves node on a different PATH), plus /usr/local/bin as backup. Arch-aware; best-effort.
+  `NODE_DIR="$(bash -lc 'command -v node >/dev/null && dirname "$(command -v node)"' 2>/dev/null || echo /usr/local/bin)"; case "$(uname -m)" in aarch64|arm64) PA=arm64;; *) PA=x64;; esac; curl -fsSL "https://github.com/pnpm/pnpm/releases/latest/download/pnpm-linux-$PA" -o /tmp/pnpm && chmod +x /tmp/pnpm && cp /tmp/pnpm "$NODE_DIR/pnpm" 2>/dev/null; cp /tmp/pnpm /usr/local/bin/pnpm 2>/dev/null; true`,
+  `(command -v uv >/dev/null 2>&1) || (curl -fsSL https://astral.sh/uv/install.sh | sh) || true`,
+  `(npx -y playwright@latest install --with-deps chromium) || true`,
+];
+
 function toolchainPrepareScript(): string {
   return [
     `if [ ! -f /tmp/tools.ready ]; then {`,
-    `  export DEBIAN_FRONTEND=noninteractive`,
-    `  (apt-get update && apt-get install -y --no-install-recommends build-essential git curl wget ca-certificates gnupg jq ripgrep unzip postgresql-client sqlite3 python3-venv python3-pip openssh-client) || true`,
-    `  (command -v gh >/dev/null 2>&1) || (curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg && chmod go+r /usr/share/keyrings/githubcli-archive-keyring.gpg && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list && apt-get update && apt-get install -y gh) || true`,
-    `  (corepack enable && corepack prepare pnpm@latest --activate) || npm i -g pnpm || true`,
-    `  (command -v uv >/dev/null 2>&1) || (curl -fsSL https://astral.sh/uv/install.sh | sh) || true`,
-    `  (npx -y playwright@latest install --with-deps chromium) || true`,
+    ...TOOLCHAIN_STEPS.map((s) => `  ${s}`),
     `  touch /tmp/tools.ready`,
     `} > /tmp/prepare.log 2>&1 || true; fi`,
   ].join("\n");
@@ -234,7 +242,7 @@ function toolchainPrepareScript(): string {
  * multi-minute *blocking* exec drops Freestyle's exec HTTP connection → "fetch failed"), so the
  * only execs are short: clone, launch, and readiness polls.
  */
-async function bootApp(vm: VmHandle, id: string, input: CreatePreviewInput, appDir: string, plan: EffectivePlan): Promise<void> {
+async function bootApp(vm: VmHandle, id: string, input: CreatePreviewInput, appDir: string, plan: EffectivePlan, skipPrepare: boolean): Promise<void> {
   const status = boots.get(id)!;
   const append = (line: string) => { status.log = `${status.log}${status.log ? "\n" : ""}${line}`.slice(-8000); };
   const devPort = plan.port;
@@ -260,13 +268,16 @@ async function bootApp(vm: VmHandle, id: string, input: CreatePreviewInput, appD
   //    failed"); the only execs are short (clone, launch, readiness polls). Markers → /tmp/boot.state.
   const exportLines = ["export HOST=0.0.0.0", `export PORT=${devPort}`, "export BROWSER=none", "export CI=1",
     ...keys.map((k) => `export ${k}=${shq(env[k])}`)].join("\n");
-  const steps = [
-    // Prepare the toolchain first (best-effort; a marker makes sticky VMs pay it once).
-    `echo preparing > /tmp/boot.state`,
-    toolchainPrepareScript(),
+  const steps: string[] = [];
+  // Prepare the toolchain first (best-effort; a marker makes sticky VMs pay it once) — UNLESS we
+  // booted from a prebaked snapshot image, which already has the toolchain.
+  if (!skipPrepare) {
+    steps.push(`echo preparing > /tmp/boot.state`, toolchainPrepareScript());
+  }
+  steps.push(
     `echo installing > /tmp/boot.state`,
     `${plan.install} > /tmp/install.log 2>&1 || { echo install-failed > /tmp/boot.state; exit 1; }`,
-  ];
+  );
   if (plan.build) steps.push(
     `echo building > /tmp/boot.state`,
     `${plan.build} > /tmp/build.log 2>&1 || { echo build-failed > /tmp/boot.state; exit 1; }`);
@@ -315,8 +326,12 @@ export async function createPreview(input: CreatePreviewInput): Promise<PreviewR
     : config.persistence === "ephemeral" ? { type: "ephemeral" as const }
     : { type: "sticky" as const, priority: config.stickyPriority };
 
-  // 1. Create a VM with the runtime(s) declared (fast — no snapshot build).
-  const createOpts: any = { with: plan.withRuntimes, persistence, idleTimeoutSeconds: config.idleTimeoutSeconds };
+  // 1. Create the VM. Prefer a prebaked snapshot image (toolchain already inside → fast boot, no
+  //    boot-time prepare); fall back to declaring runtimes + installing the toolchain at boot.
+  const fromSnapshot = Boolean(config.snapshotId);
+  const createOpts: any = fromSnapshot
+    ? { snapshotId: config.snapshotId, persistence, idleTimeoutSeconds: config.idleTimeoutSeconds }
+    : { with: plan.withRuntimes, persistence, idleTimeoutSeconds: config.idleTimeoutSeconds };
   const res: any = await fs().vms.create(createOpts);
   const vm: VmHandle = res.vm;
   const vmId: string = res.vmId;
@@ -331,8 +346,9 @@ export async function createPreview(input: CreatePreviewInput): Promise<PreviewR
     log: `provisioning ${label} preview (install: ${plan.install}; dev: ${plan.dev}${plan.subdir ? `; app: ${plan.subdir}` : ""})`,
   });
 
-  // 3. Boot the app in the background (clone/install/dev is minutes-long).
-  bootApp(vm, vmId, input, appDir, plan).catch((err) => {
+  // 3. Boot the app in the background (clone/install/dev is minutes-long). Skip toolchain prepare
+  //    when booting from a snapshot image (it's already baked in).
+  bootApp(vm, vmId, input, appDir, plan, fromSnapshot).catch((err) => {
     const s = boots.get(vmId);
     if (s) { s.state = "failed"; s.error = (err as Error).message; s.log = `${s.log}\nBOOT FAILED: ${(err as Error).message}`.slice(-8000); }
   });

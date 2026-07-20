@@ -33,4 +33,8 @@ export const config = {
   // interactive iteration on any plan; "ephemeral" dies on idle. Default sticky.
   persistence: opt("PREVIEW_PERSISTENCE", "sticky") as "persistent" | "sticky" | "ephemeral",
   stickyPriority: Number(opt("PREVIEW_STICKY_PRIORITY", "1")),
+  // Prebaked Freestyle snapshot image (built by build-image.ts) with the full toolchain baked in.
+  // When set, preview VMs boot from it (fast, no boot-time toolchain install). Empty → boot the
+  // declared runtimes + install the toolchain at boot.
+  snapshotId: opt("FREESTYLE_SNAPSHOT_ID", ""),
 };
