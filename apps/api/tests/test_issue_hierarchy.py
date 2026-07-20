@@ -65,6 +65,23 @@ def test_standalone_issue_has_no_edges(client, db, repo, owner, make_issue):
     assert body["children"] == []
 
 
+def test_list_endpoint_carries_parent_ref(client, db, repo, owner, make_issue):
+    """The Issues list surfaces each child's ``parent`` (one batch query, no N+1) so the UI
+    can render the epic→children tree; top-level issues carry ``parent: null``."""
+    epic = make_issue()
+    epic.type = "epic"
+    child = make_issue()
+    _parent_edge(db, child, epic)
+
+    resp = client.get(f"/api/v1/repos/{owner.username}/{repo.name}/issues?state=all&limit=100")
+    assert resp.status_code == 200, resp.text
+    by_number = {i["number"]: i for i in resp.json()["issues"]}
+
+    assert by_number[child.number]["parent"] is not None
+    assert by_number[child.number]["parent"]["number"] == epic.number
+    assert by_number[epic.number]["parent"] is None
+
+
 def test_get_parent_helper_returns_none_for_top_level(db, make_issue):
     epic = make_issue()
     child = make_issue()

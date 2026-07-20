@@ -1,7 +1,7 @@
 'use client';
 import { formatDate, formatDateTime } from '@/lib/format-date';
 
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, Fragment } from 'react';
 import { useParams } from 'next/navigation';
 import { apiFetch, useApi } from '@/lib/use-api';
 import { Card, CardContent } from '@/components/ui/card';
@@ -64,6 +64,9 @@ interface Issue {
   updatedAt: string;
   isLocked: boolean;
   lockedAt: string | null;
+  // The epic/parent this issue rolls up to (issue_dependencies type='parent'), or null
+  // for a top-level issue. Drives the collapsible epic→children tree.
+  parentNumber: number | null;
 }
 
 // Maps a raw API issue (snake_case) to the client Issue shape. Shared by the
@@ -90,6 +93,7 @@ function mapIssue(iss: any): Issue {
     updatedAt: iss.updated_at,
     isLocked: !!iss.is_locked,
     lockedAt: iss.locked_at ?? null,
+    parentNumber: iss.parent?.number ?? null,
   };
 }
 
@@ -172,6 +176,15 @@ export default function IssuesPage() {
   const [devDoneMode, setDevDoneMode] = useState(false);
   const [claimingNum, setClaimingNum] = useState<number | null>(null);
   const [claimError, setClaimError] = useState<string | null>(null);
+  // Epics/parents whose children are hidden. Empty = everything expanded (default), so the
+  // hierarchy is visible on load; users collapse the epics they don't care about.
+  const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
+  const toggleCollapse = (n: number) =>
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      next.has(n) ? next.delete(n) : next.add(n);
+      return next;
+    });
 
   // Fetch real issues from the API. A failed fetch leaves apiIssues null so the
   // loading skeleton stays until the request settles; empty data is a real
@@ -354,9 +367,43 @@ export default function IssuesPage() {
     return result;
   }, [baseList, readyMode, devDoneMode, stateFilter, searchQuery, labelFilter, assigneeFilter, milestoneFilter, sortBy]);
 
-  const totalPages = Math.max(1, Math.ceil(filteredAndSorted.length / ITEMS_PER_PAGE));
+  // Epic→children tree. Only in the normal state views — Ready mode keeps the server's
+  // priority order and Dev Done is a flat review queue, so both render flat.
+  const treeMode = !readyMode && !devDoneMode;
+
+  // Numbers present in the current filtered view: a child only nests when its parent is
+  // also visible here (else it surfaces as its own top-level row so it's never lost).
+  const presentNumbers = useMemo(
+    () => new Set(filteredAndSorted.map((i) => i.number)),
+    [filteredAndSorted]
+  );
+
+  // parent number → its children (in filtered order).
+  const childrenByParent = useMemo(() => {
+    const m = new Map<number, Issue[]>();
+    if (!treeMode) return m;
+    for (const i of filteredAndSorted) {
+      if (i.parentNumber != null && presentNumbers.has(i.parentNumber)) {
+        const arr = m.get(i.parentNumber);
+        if (arr) arr.push(i);
+        else m.set(i.parentNumber, [i]);
+      }
+    }
+    return m;
+  }, [filteredAndSorted, presentNumbers, treeMode]);
+
+  // Top-level rows: everything, minus issues nested under a visible parent.
+  const roots = useMemo(() => {
+    if (!treeMode) return filteredAndSorted;
+    return filteredAndSorted.filter(
+      (i) => !(i.parentNumber != null && presentNumbers.has(i.parentNumber))
+    );
+  }, [filteredAndSorted, presentNumbers, treeMode]);
+
+  // Pagination pages over top-level rows; children ride along under their parent.
+  const totalPages = Math.max(1, Math.ceil(roots.length / ITEMS_PER_PAGE));
   const currentPage = Math.min(page, totalPages);
-  const paginatedIssues = filteredAndSorted.slice(
+  const paginatedRoots = roots.slice(
     (currentPage - 1) * ITEMS_PER_PAGE,
     currentPage * ITEMS_PER_PAGE
   );
@@ -365,6 +412,166 @@ export default function IssuesPage() {
   const handleFilterChange = (setter: (val: any) => void, val: any) => {
     setter(val);
     setPage(1);
+  };
+
+  // A single issue row. `depth` indents nested children; a chevron toggles an epic/parent's
+  // children (a spacer keeps leaf rows aligned). Children ride under their parent via renderNode.
+  const renderIssueRow = (issue: Issue, depth: number, childCount: number, isCollapsed: boolean) => (
+    <Link
+      key={issue.id}
+      href={`/${owner}/${repo}/issues/${issue.number}`}
+      className="flex items-start gap-3 py-3 pr-4 hover:bg-muted/30 transition-colors cursor-pointer"
+      style={{ paddingLeft: 16 + depth * 24 }}
+    >
+      {/* Expand/collapse toggle for parents; alignment spacer for leaves */}
+      {childCount > 0 ? (
+        <button
+          type="button"
+          aria-label={isCollapsed ? 'Expand child issues' : 'Collapse child issues'}
+          onClick={(e) => { e.preventDefault(); e.stopPropagation(); toggleCollapse(issue.number); }}
+          className="mt-1 flex-shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+        >
+          {isCollapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+        </button>
+      ) : (
+        <span className="mt-1 h-5 w-5 flex-shrink-0" aria-hidden />
+      )}
+
+      {/* State icon */}
+      <div className="mt-1 flex-shrink-0">
+        {issue.state === 'open' ? (
+          <AlertCircle className="h-5 w-5 text-green-600" />
+        ) : (
+          <CheckCircle className="h-5 w-5 text-purple-600" />
+        )}
+      </div>
+
+      {/* Content */}
+      <div className="flex-1 min-w-0">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <IssueTypeBadge type={issue.type} hideTask />
+          <span className="text-base font-semibold text-foreground hover:text-primary hover:underline leading-tight">
+            {issue.title}
+          </span>
+          {childCount > 0 && (
+            <Badge variant="secondary" className="text-[10px] px-1.5 py-0" title="Child issues">
+              {childCount} {childCount === 1 ? 'child' : 'children'}
+            </Badge>
+          )}
+          {issue.createdVia === 'agent' && (
+            <Badge
+              variant="outline"
+              className="gap-1 text-[10px] px-1.5 py-0 border-violet-300 text-violet-600 dark:border-violet-700 dark:text-violet-300"
+              title="Created by an agent (via the API / MCP)"
+            >
+              🤖 agent
+            </Badge>
+          )}
+          {issue.labels.map((label) => (
+            <Badge
+              key={label.name}
+              variant="outline"
+              className="cursor-pointer text-[11px] px-2 py-0"
+              style={{
+                backgroundColor: `${label.color}18`,
+                borderColor: label.color,
+                color: label.color,
+              }}
+              onClick={(e) => { e.preventDefault(); handleFilterChange(setLabelFilter, label.name); }}
+            >
+              {label.name}
+            </Badge>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-2 mt-1 text-xs text-muted-foreground">
+          <span>#{issue.number}</span>
+          <span>opened {relativeTime(issue.createdAt)}</span>
+          <span>by {issue.author.username}</span>
+          {issue.milestone && (
+            <>
+              <span className="hidden sm:inline">-</span>
+              <span className="hidden sm:inline">{issue.milestone.title}</span>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Right-side indicators */}
+      <div className="flex items-center gap-4 flex-shrink-0 mt-0.5">
+        {/* Lock state */}
+        {issue.isLocked && (
+          <Badge
+            variant="outline"
+            className="gap-1 text-[10px] px-1.5 py-0 border-amber-300 text-amber-600 dark:border-amber-700 dark:text-amber-300"
+            title={issue.lockedAt ? `Claimed ${relativeTime(issue.lockedAt)}` : 'Claimed'}
+          >
+            <Lock className="h-3 w-3" />
+            Claimed
+          </Badge>
+        )}
+
+        {/* Claim action — only in Ready mode, only for unclaimed issues */}
+        {readyMode && !issue.isLocked && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7"
+            disabled={claimingNum === issue.number}
+            onClick={(e) => handleClaim(e, issue.number)}
+          >
+            {claimingNum === issue.number ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : (
+              'Claim'
+            )}
+          </Button>
+        )}
+
+        {/* Priority */}
+        <div title={`Priority: ${issue.priority}`}>
+          <PriorityIcon priority={issue.priority} />
+        </div>
+
+        {/* Assignees */}
+        {issue.assignees.length > 0 && (
+          <div className="flex -space-x-1.5">
+            {issue.assignees.slice(0, 3).map((a, idx) => (
+              <Avatar key={idx} className="h-6 w-6 border-2 border-background" title={a.username}>
+                <AvatarFallback className="text-[10px]">
+                  {a.username.charAt(0).toUpperCase()}
+                </AvatarFallback>
+              </Avatar>
+            ))}
+            {issue.assignees.length > 3 && (
+              <span className="flex items-center justify-center h-6 w-6 rounded-full bg-muted border-2 border-background text-[10px] font-medium text-muted-foreground">
+                +{issue.assignees.length - 3}
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* Comments */}
+        {issue.comments > 0 && (
+          <span className="flex items-center gap-1 text-xs text-muted-foreground">
+            <MessageSquare className="h-4 w-4" />
+            <span>{issue.comments}</span>
+          </span>
+        )}
+      </div>
+    </Link>
+  );
+
+  // Recursively render an issue and (unless collapsed) its children, indented one level deeper.
+  const renderNode = (issue: Issue, depth: number) => {
+    const kids = childrenByParent.get(issue.number) ?? [];
+    const isCollapsed = collapsed.has(issue.number);
+    return (
+      <Fragment key={issue.id}>
+        {renderIssueRow(issue, depth, kids.length, isCollapsed)}
+        {!isCollapsed && kids.map((kid) => renderNode(kid, depth + 1))}
+      </Fragment>
+    );
   };
 
   const breadcrumbs = [
@@ -653,141 +860,9 @@ export default function IssuesPage() {
           )}
 
           {/* Issue rows */}
-          {paginatedIssues.length > 0 ? (
+          {paginatedRoots.length > 0 ? (
             <div className="divide-y">
-              {paginatedIssues.map((issue) => (
-                <Link
-                  key={issue.id}
-                  href={`/${owner}/${repo}/issues/${issue.number}`}
-                  className="flex items-start gap-3 px-4 py-3 hover:bg-muted/30 transition-colors cursor-pointer"
-                >
-                  {/* State icon */}
-                  <div className="mt-1 flex-shrink-0">
-                    {issue.state === 'open' ? (
-                      <AlertCircle className="h-5 w-5 text-green-600" />
-                    ) : (
-                      <CheckCircle className="h-5 w-5 text-purple-600" />
-                    )}
-                  </div>
-
-                  {/* Content */}
-                  <div className="flex-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                      <IssueTypeBadge type={issue.type} hideTask />
-                      <span
-                        className="text-base font-semibold text-foreground hover:text-primary hover:underline leading-tight"
-                      >
-                        {issue.title}
-                      </span>
-                      {issue.createdVia === 'agent' && (
-                        <Badge
-                          variant="outline"
-                          className="gap-1 text-[10px] px-1.5 py-0 border-violet-300 text-violet-600 dark:border-violet-700 dark:text-violet-300"
-                          title="Created by an agent (via the API / MCP)"
-                        >
-                          🤖 agent
-                        </Badge>
-                      )}
-                      {issue.labels.map((label) => (
-                        <Badge
-                          key={label.name}
-                          variant="outline"
-                          className="cursor-pointer text-[11px] px-2 py-0"
-                          style={{
-                            backgroundColor: `${label.color}18`,
-                            borderColor: label.color,
-                            color: label.color,
-                          }}
-                          onClick={(e) => { e.preventDefault(); handleFilterChange(setLabelFilter, label.name); }}
-                        >
-                          {label.name}
-                        </Badge>
-                      ))}
-                    </div>
-
-                    <div className="flex items-center gap-2 mt-1 text-xs text-muted-foreground">
-                      <span>#{issue.number}</span>
-                      <span>opened {relativeTime(issue.createdAt)}</span>
-                      <span>by {issue.author.username}</span>
-                      {issue.milestone && (
-                        <>
-                          <span className="hidden sm:inline">-</span>
-                          <span className="hidden sm:inline">{issue.milestone.title}</span>
-                        </>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Right-side indicators */}
-                  <div className="flex items-center gap-4 flex-shrink-0 mt-0.5">
-                    {/* Lock state */}
-                    {issue.isLocked && (
-                      <Badge
-                        variant="outline"
-                        className="gap-1 text-[10px] px-1.5 py-0 border-amber-300 text-amber-600 dark:border-amber-700 dark:text-amber-300"
-                        title={issue.lockedAt ? `Claimed ${relativeTime(issue.lockedAt)}` : 'Claimed'}
-                      >
-                        <Lock className="h-3 w-3" />
-                        Claimed
-                      </Badge>
-                    )}
-
-                    {/* Claim action — only in Ready mode, only for unclaimed issues */}
-                    {readyMode && !issue.isLocked && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className="h-7"
-                        disabled={claimingNum === issue.number}
-                        onClick={(e) => handleClaim(e, issue.number)}
-                      >
-                        {claimingNum === issue.number ? (
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : (
-                          'Claim'
-                        )}
-                      </Button>
-                    )}
-
-                    {/* Priority */}
-                    <div title={`Priority: ${issue.priority}`}>
-                      <PriorityIcon priority={issue.priority} />
-                    </div>
-
-                    {/* Assignees */}
-                    {issue.assignees.length > 0 && (
-                      <div className="flex -space-x-1.5">
-                        {issue.assignees.slice(0, 3).map((a, idx) => (
-                          <Avatar
-                            key={idx}
-                            className="h-6 w-6 border-2 border-background"
-                            title={a.username}
-                          >
-                            <AvatarFallback className="text-[10px]">
-                              {a.username.charAt(0).toUpperCase()}
-                            </AvatarFallback>
-                          </Avatar>
-                        ))}
-                        {issue.assignees.length > 3 && (
-                          <span className="flex items-center justify-center h-6 w-6 rounded-full bg-muted border-2 border-background text-[10px] font-medium text-muted-foreground">
-                            +{issue.assignees.length - 3}
-                          </span>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Comments */}
-                    {issue.comments > 0 && (
-                      <span
-                        className="flex items-center gap-1 text-xs text-muted-foreground"
-                      >
-                        <MessageSquare className="h-4 w-4" />
-                        <span>{issue.comments}</span>
-                      </span>
-                    )}
-                  </div>
-                </Link>
-              ))}
+              {paginatedRoots.map((root) => renderNode(root, 0))}
             </div>
           ) : (
             <div className="py-16 text-center">
@@ -821,8 +896,10 @@ export default function IssuesPage() {
           <div className="flex items-center justify-between pt-2">
             <p className="text-sm text-muted-foreground">
               Showing {(currentPage - 1) * ITEMS_PER_PAGE + 1}-
-              {Math.min(currentPage * ITEMS_PER_PAGE, filteredAndSorted.length)} of{' '}
-              {filteredAndSorted.length}
+              {Math.min(currentPage * ITEMS_PER_PAGE, roots.length)} of{' '}
+              {roots.length}
+              {treeMode && roots.length !== filteredAndSorted.length &&
+                ` top-level (${filteredAndSorted.length} total)`}
             </p>
             <div className="flex items-center gap-1">
               <Button

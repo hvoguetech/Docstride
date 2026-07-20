@@ -18,6 +18,7 @@ from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository
 from ..models.issue import Issue, Label, Milestone, Comment
+from ..models.issue_dependency import IssueDependency
 from ..models.issue_carryover import IssueCarryover
 from ..models.group import Group
 from ..models.release import Release
@@ -85,6 +86,29 @@ def get_repository_or_404(owner: str, repo: str, db: Session, current_user: User
 
 # Issues endpoints
 
+def _attach_parent_refs(db: Session, responses: List[IssueResponse]) -> List[IssueResponse]:
+    """Populate each response's ``parent`` (IssueRef) via ONE batch query over 'parent' edges,
+    so the Issues list can render an epic→children tree without an N+1 per row. Leaves ``parent``
+    as ``None`` for top-level issues (and never overwrites an already-set parent)."""
+    id_to_resp = {r.id: r for r in responses}
+    if not id_to_resp:
+        return responses
+    rows = (
+        db.query(IssueDependency.issue_id, Issue)
+        .join(Issue, Issue.id == IssueDependency.depends_on_issue_id)
+        .filter(
+            IssueDependency.issue_id.in_(list(id_to_resp.keys())),
+            IssueDependency.type == "parent",
+        )
+        .all()
+    )
+    for child_id, parent in rows:
+        r = id_to_resp.get(child_id)
+        if r is not None and r.parent is None:
+            r.parent = IssueRef.from_orm(parent)
+    return responses
+
+
 @router.get("", response_model=IssueListResponse)
 async def list_issues(
     owner: str,
@@ -134,7 +158,7 @@ async def list_issues(
         # Slice before serialising so only the page's relationships load.
         page = ready_issues[skip: skip + limit]
         return IssueListResponse(
-            issues=[IssueResponse.from_orm(issue) for issue in page],
+            issues=_attach_parent_refs(db, [IssueResponse.from_orm(issue) for issue in page]),
             total=total,
             skip=skip,
             limit=limit,
@@ -207,7 +231,7 @@ async def list_issues(
     issues = query.offset(skip).limit(limit).all()
 
     return IssueListResponse(
-        issues=[IssueResponse.from_orm(issue) for issue in issues],
+        issues=_attach_parent_refs(db, [IssueResponse.from_orm(issue) for issue in issues]),
         total=total,
         skip=skip,
         limit=limit
