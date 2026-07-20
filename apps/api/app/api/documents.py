@@ -3332,6 +3332,10 @@ async def refine_spec(
         f"to its clarifying questions. Resolve each answered question in the spec (update the "
         f"relevant sections, tighten scope, add acceptance criteria where warranted) and remove "
         f"those items from the 'Open questions' section; keep any still-unanswered questions.\n\n"
+        f"PRESERVE every existing stable identifier EXACTLY (G-N, NG-N, FR-N, NFR-N, AC-N) — do NOT "
+        f"renumber or reorder existing items; give any newly-added item the next unused number in "
+        f"its section; keep each acceptance criterion's '(verifies FR-N)' reference consistent. This "
+        f"keeps requirements trackable across revisions.\n\n"
         f"Current spec:\n\"\"\"\n{content}\n\"\"\"\n\n"
         f"Answered clarifying questions:\n{qa_block}\n"
     )
