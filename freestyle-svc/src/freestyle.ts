@@ -1,10 +1,12 @@
 /**
  * Freestyle preview (atlas #259) — a VM whose mapped domain serves the live app.
  *
- * Uses the `with`-runtime + programmatic path (VALIDATED against this plan; the VmSpec/`.snapshot()`
- * build path returns INTERNAL_ERROR here — snapshots appear gated, like persistent VMs):
- *   1. `vms.create({ with: { node | python | java }, persistence: "sticky" })` → a VM that actually
- *      HAS the runtime (node/npm/git are on PATH at /usr/local/bin).
+ * Two boot paths (atlas #310): PREFERRED — boot from a prebaked snapshot image (FREESTYLE_SNAPSHOT_ID,
+ * built by build-image.ts) that already has all runtimes + the full toolchain, so VMs are ready in
+ * seconds (snapshots now work on the upgraded plan; verified end-to-end). FALLBACK (no snapshot id)
+ * — `vms.create({ with: { node | python | java } })` + install the toolchain at boot:
+ *   1. `vms.create({ snapshotId })` OR `vms.create({ with: {…}, persistence })` → a VM with the
+ *      runtime (node/npm/git on PATH).
  *   2. `domains.mappings.create({ domain: <id>.style.dev, vmId, vmPort })` → the domain serves :port.
  *   3. In-VM boot via `vm.exec`: clone the repo, inject env (Neon DATABASE_URL), install, and start
  *      the dev server DETACHED on 0.0.0.0:<port>.
@@ -359,6 +361,20 @@ export async function createPreview(input: CreatePreviewInput): Promise<PreviewR
 /** Report provisioning progress for a preview. */
 export function getStatus(id: string): BootStatus | null {
   return boots.get(id) ?? null;
+}
+
+/**
+ * Is a previously-provisioned VM still usable? (#308 warm-VM reuse). Sticky VMs suspend on idle but
+ * resume on access, so "exists" == reusable; its domain (preview-<vmId>.style.dev) still serves. A
+ * gone/deleted VM throws → not alive → the caller re-provisions.
+ */
+export async function vmAlive(vmId: string): Promise<{ alive: boolean; previewUrl: string }> {
+  try {
+    await fs().vms.get({ vmId });
+    return { alive: true, previewUrl: `https://preview-${vmId}.style.dev` };
+  } catch {
+    return { alive: false, previewUrl: "" };
+  }
 }
 
 /** Commit + push the working tree from a preview VM to a branch (the promote gate). */
