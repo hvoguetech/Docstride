@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import or_
 
 from ..core.database import get_db
-from ..core.access import ensure_repo_access, ensure_workspace_full_access
+from ..core.access import ensure_repo_access, ensure_workspace_full_access, listable_repo_ids_for_user
 from ..middleware.auth import get_current_user
 from ..models.user import User
 from ..models.repository import Repository, RepositoryMember
@@ -42,21 +42,13 @@ async def list_repositories(
             )
         )
 
-    # Return repositories the user owns or has been explicitly granted access to
-    # (confined user/customer roles). Full workspace visibility for admins is via
-    # the workspace dashboard, which scopes with accessible_repo_ids.
-    assigned_ids = [
-        rm.repository_id
-        for rm in db.query(RepositoryMember.repository_id)
-        .filter(RepositoryMember.user_id == current_user.id)
-        .all()
-    ]
-    query = query.filter(
-        or_(
-            Repository.owner_id == current_user.id,
-            Repository.id.in_(assigned_ids) if assigned_ids else False,
-        )
-    )
+    # Role-aware visibility: repos the user owns + explicit grants + every repo in a workspace
+    # where they own it or hold a full-access role (owner/admin/agent). Confined roles
+    # (user/customer) see only owned + assigned. Mirrors ensure_repo_access — so a workspace
+    # admin/agent who owns no repo and has no explicit grant still sees the workspace's projects
+    # (the previous owner-OR-member-only filter hid every project from them).
+    visible_ids = listable_repo_ids_for_user(db, current_user)
+    query = query.filter(Repository.id.in_(visible_ids) if visible_ids else False)
 
     total = query.count()
     repositories = query.offset(skip).limit(limit).all()
