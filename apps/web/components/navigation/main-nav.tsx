@@ -272,11 +272,6 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
       icon: Tags,
     },
     {
-      title: 'Tech Stack',
-      href: `/workspaces/${slug}/tech-stack`,
-      icon: Boxes,
-    },
-    {
       title: 'Skills',
       href: `/workspaces/${slug}/skills`,
       icon: Sparkles,
