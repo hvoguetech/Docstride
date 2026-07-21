@@ -32,7 +32,7 @@ export default function AuthCallbackPage() {
       establishSessionAction(access)
         .catch(() => {})
         .finally(() => {
-          router.replace('/dashboard');
+          router.replace('/builder');
           router.refresh();
         });
     } else {

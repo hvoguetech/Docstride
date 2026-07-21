@@ -6,7 +6,6 @@ import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
 import {
-  Home,
   FolderOpen,
   GitBranch,
   Kanban,
@@ -47,12 +46,6 @@ interface NavItem {
 }
 
 const navigation: NavItem[] = [
-  {
-    title: 'Dashboard',
-    href: '/dashboard',
-    icon: Home,
-    description: 'Overview'
-  },
   {
     title: 'Builder',
     href: '/builder',
@@ -250,11 +243,8 @@ export function MainNav() {
 // Workspace-scoped navigation (shown when inside a workspace)
 export function getWorkspaceNavigation(slug: string): NavItem[] {
   return [
-    {
-      title: 'Overview',
-      href: `/workspaces/${slug}`,
-      icon: Building2,
-    },
+    // "Overview" tab intentionally omitted — it duplicated the workspace landing (clicking the
+    // workspace already opens the overview), so the tab was redundant.
     {
       title: 'Team',
       href: `/workspaces/${slug}/team`,

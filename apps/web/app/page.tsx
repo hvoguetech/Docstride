@@ -139,10 +139,10 @@ export default async function LandingPage() {
           <div className="flex items-center gap-3 text-sm">
             {user ? (
               <Link
-                href="/dashboard"
+                href="/builder"
                 className="inline-flex items-center gap-1.5 rounded-lg bg-white px-4 py-2 font-semibold text-slate-900 transition-colors hover:bg-indigo-50"
               >
-                Go to dashboard <ArrowRight className="h-4 w-4" />
+                Open app <ArrowRight className="h-4 w-4" />
               </Link>
             ) : (
               <>
@@ -293,10 +293,10 @@ export default async function LandingPage() {
         </p>
         <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
           <Link
-            href={user ? '/dashboard' : '/register'}
+            href={user ? '/builder' : '/register'}
             className="inline-flex items-center gap-1.5 rounded-lg bg-white px-6 py-3 text-sm font-semibold text-slate-900 shadow-sm transition-colors hover:bg-indigo-50"
           >
-            {user ? 'Go to dashboard' : 'Start free'} <ArrowRight className="h-4 w-4" />
+            {user ? 'Open app' : 'Start free'} <ArrowRight className="h-4 w-4" />
           </Link>
           {!user && (
             <Link
