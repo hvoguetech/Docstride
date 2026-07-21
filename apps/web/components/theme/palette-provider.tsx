@@ -15,9 +15,10 @@ import { createContext, useCallback, useContext, useEffect, useState } from 'rea
 export const PALETTE_STORAGE_KEY = 'ui-palette';
 
 // `color` is a representative swatch (roughly the palette's primary) for the picker dots.
+// 'default' is now Copper (the app-wide base in globals.css); Slate is an opt-in palette.
 export const PALETTES = [
-  { id: 'default', label: 'Slate', color: '#334155' },
-  { id: 'copper', label: 'Copper', color: '#b1542f' },
+  { id: 'default', label: 'Copper', color: '#b1542f' },
+  { id: 'slate', label: 'Slate', color: '#334155' },
   { id: 'ocean', label: 'Ocean', color: '#1a75d1' },
   { id: 'forest', label: 'Forest', color: '#268052' },
   { id: 'rose', label: 'Rose', color: '#d6295e' },
@@ -53,7 +54,14 @@ export function PaletteProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     try {
       const stored = window.localStorage.getItem(PALETTE_STORAGE_KEY);
-      if (stored && PALETTE_IDS.includes(stored)) setPaletteState(stored as PaletteId);
+      if (stored && PALETTE_IDS.includes(stored)) {
+        setPaletteState(stored as PaletteId);
+      } else if (stored) {
+        // Stale id (e.g. a palette that was renamed/removed) — normalize to default so
+        // the pre-paint script's leftover data-theme doesn't linger with no matching rule.
+        window.localStorage.removeItem(PALETTE_STORAGE_KEY);
+        document.documentElement.removeAttribute('data-theme');
+      }
     } catch {
       /* private mode / storage disabled — stay on default */
     }
