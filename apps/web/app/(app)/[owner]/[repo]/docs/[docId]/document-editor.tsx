@@ -406,6 +406,20 @@ function SpecSectionsPanel({
     });
   };
 
+  // Jump to a section from the index: expand it, then scroll it into view.
+  const scrollToSection = (id: string) => {
+    setExpandedSections((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+    requestAnimationFrame(() => {
+      window.document
+        .getElementById(`spec-section-${id}`)
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  };
+
   const handleAddSection = async () => {
     if (!newTitle.trim()) return;
     setIsAddingSection(true);
@@ -550,6 +564,42 @@ function SpecSectionsPanel({
         </div>
       )}
 
+      {/* Index — clickable jump-to-section list (rendered live from sections, so it never goes stale) */}
+      {sections.length > 1 && (
+        <div className="rounded-lg border bg-muted/30 px-4 py-3">
+          <div className="flex items-center gap-2 mb-2">
+            <List className="h-4 w-4 text-muted-foreground" />
+            <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Index
+            </span>
+          </div>
+          <ol className="space-y-1">
+            {sections.map((section, index) => (
+              <li key={section.id}>
+                <button
+                  type="button"
+                  onClick={() => scrollToSection(section.id)}
+                  className="group flex w-full items-center gap-2 text-left text-sm"
+                >
+                  <span
+                    className="h-5 w-5 rounded-full flex items-center justify-center shrink-0 text-[10px] font-bold text-white"
+                    style={{
+                      backgroundColor:
+                        SECTION_STATUS_CONFIG[section.status]?.color || '#94A3B8',
+                    }}
+                  >
+                    {index + 1}
+                  </span>
+                  <span className="truncate group-hover:text-primary group-hover:underline">
+                    {section.title}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+
       {/* Sections list */}
       {sections.length === 0 && (
         <p className="text-sm text-muted-foreground italic py-4">
@@ -562,7 +612,7 @@ function SpecSectionsPanel({
         const isExpanded = expandedSections.has(section.id);
 
         return (
-          <Card key={section.id}>
+          <Card key={section.id} id={`spec-section-${section.id}`} className="scroll-mt-20">
             <CardContent className="pt-4 pb-3">
               {/* Section header */}
               <div
