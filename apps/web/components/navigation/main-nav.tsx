@@ -251,6 +251,11 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
       icon: Users,
     },
     {
+      title: 'Roles',
+      href: `/workspaces/${slug}/roles`,
+      icon: ShieldCheck,
+    },
+    {
       title: 'Doc Categories',
       href: `/workspaces/${slug}/document-categories`,
       icon: Tags,
