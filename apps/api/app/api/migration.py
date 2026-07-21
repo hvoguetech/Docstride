@@ -50,9 +50,10 @@ class TargetCredentialsRequest(BaseModel):
     repo: str
     vercel_token: str
     vercel_team_id: str | None = None
-    # Situation B (create a managed Supabase project) — accepted now, used when that stage lands.
+    # Situation B (create a managed Supabase project).
     supabase_mgmt_token: str | None = None
     supabase_org: str | None = None
+    supabase_region: str | None = None
     db_pass: str | None = None
 
 
@@ -233,6 +234,7 @@ async def set_target_credentials(
         "vercel_team_id": body.vercel_team_id,
         "supabase_mgmt_token": body.supabase_mgmt_token,
         "supabase_org": body.supabase_org,
+        "supabase_region": body.supabase_region,
         "db_pass": body.db_pass,
     }.items() if v}
     migration.target_secrets_enc = encrypt_secret(json.dumps(creds))

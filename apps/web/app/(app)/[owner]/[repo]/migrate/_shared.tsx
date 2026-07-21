@@ -154,9 +154,12 @@ export const migrationApi = {
     apiFetch<{ run_id: string }>(
       `/migration/migrations/${id}/redetect?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}`,
       { method: 'POST' }),
-  setTargetCredentials: (id: string, owner: string, repo: string, vercel_token: string) =>
+  setTargetCredentials: (
+    id: string, owner: string, repo: string,
+    creds: { vercel_token: string; supabase_mgmt_token?: string; supabase_org?: string; supabase_region?: string },
+  ) =>
     apiFetch<Migration>(`/migration/migrations/${id}/target-credentials`,
-      { method: 'POST', body: JSON.stringify({ owner, repo, vercel_token }) }),
+      { method: 'POST', body: JSON.stringify({ owner, repo, ...creds }) }),
   provision: (id: string, owner: string, repo: string) =>
     apiFetch<{ run_id: string }>(
       `/migration/migrations/${id}/provision?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}`,

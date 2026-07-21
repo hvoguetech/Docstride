@@ -71,9 +71,15 @@ export default function MigrationConsolePage() {
     onSuccess: () => migQuery.refetch(),
   });
   const [vercelToken, setVercelToken] = useState('');
+  const [supabaseMgmtToken, setSupabaseMgmtToken] = useState('');
+  const [supabaseOrg, setSupabaseOrg] = useState('');
   const setCreds = useMutation({
-    mutationFn: () => migrationApi.setTargetCredentials(id, owner, repo, vercelToken),
-    onSuccess: () => { setVercelToken(''); migQuery.refetch(); },
+    mutationFn: () => migrationApi.setTargetCredentials(id, owner, repo, {
+      vercel_token: vercelToken,
+      supabase_mgmt_token: supabaseMgmtToken || undefined,
+      supabase_org: supabaseOrg || undefined,
+    }),
+    onSuccess: () => { setVercelToken(''); setSupabaseMgmtToken(''); setSupabaseOrg(''); migQuery.refetch(); },
   });
   const provisionMut = useMutation({
     mutationFn: () => migrationApi.provision(id, owner, repo),
@@ -244,15 +250,31 @@ export default function MigrationConsolePage() {
                         Paste a <strong>Vercel access token</strong> (Vercel → Account Settings → Tokens) so we can
                         create the target project. Stored encrypted, used only for provisioning.
                       </p>
-                      <div className="flex gap-2">
-                        <Input
-                          type="password" placeholder="vercel_xxx" value={vercelToken}
-                          onChange={(e) => setVercelToken(e.target.value)} className="flex-1"
-                        />
-                        <Button variant="outline" onClick={() => setCreds.mutate()} disabled={!vercelToken.trim() || setCreds.isPending}>
-                          {setCreds.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Save token'}
-                        </Button>
-                      </div>
+                      <Input
+                        type="password" placeholder="Vercel token (vercel_xxx)" value={vercelToken}
+                        onChange={(e) => setVercelToken(e.target.value)}
+                      />
+                      {det?.situation !== 'own' && (
+                        <div className="space-y-2 rounded border border-amber-300 bg-amber-50/50 p-2 dark:border-amber-800 dark:bg-amber-950/30">
+                          <p className="text-xs text-amber-800 dark:text-amber-200">
+                            This is a Lovable&nbsp;Cloud app, so we&apos;ll create a <strong>new</strong> Supabase project for it.
+                            Paste a Supabase <strong>Management</strong> token (supabase.com → Account → Access Tokens). Org is optional
+                            if your account has a single org.
+                          </p>
+                          <Input
+                            type="password" placeholder="Supabase Management token (sbp_xxx)" value={supabaseMgmtToken}
+                            onChange={(e) => setSupabaseMgmtToken(e.target.value)}
+                          />
+                          <Input
+                            placeholder="Supabase org id (optional)" value={supabaseOrg}
+                            onChange={(e) => setSupabaseOrg(e.target.value)}
+                          />
+                        </div>
+                      )}
+                      <Button variant="outline" onClick={() => setCreds.mutate()} disabled={!vercelToken.trim() || setCreds.isPending}>
+                        {setCreds.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+                        Save credentials
+                      </Button>
                     </div>
                   ) : (
                     <div className="flex items-center gap-2">
