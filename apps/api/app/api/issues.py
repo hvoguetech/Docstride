@@ -1385,7 +1385,7 @@ async def link_document_to_issue(
     number: int,
     document_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Link a document to an issue (idempotent — re-linking returns 200, not an error)."""
     # _get_issue_or_404 -> get_repository_or_404 already enforces ensure_repo_access.
@@ -1421,7 +1421,7 @@ async def list_issue_documents(
     repo: str,
     number: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),
 ):
     """List documents linked to an issue."""
     repository, issue = _get_issue_or_404(owner, repo, number, db, current_user)
@@ -1441,7 +1441,7 @@ async def unlink_document_from_issue(
     number: int,
     document_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Unlink a document from an issue."""
     # _get_issue_or_404 -> get_repository_or_404 already enforces ensure_repo_access.
