@@ -28,6 +28,7 @@ from .reference import (
     group_document_table,
 )
 from .automation import AutomationRule, AutomationExecution
+from .proposal import Proposal, PROPOSAL_KINDS, PROPOSAL_STATUSES
 from .linked_pr import LinkedPullRequest
 from .linked_commit import LinkedCommit
 from .spec_quality_score import SpecQualityScore, SPEC_QUALITY_ATTRIBUTES
@@ -142,6 +143,9 @@ __all__ = [
     "group_document_table",
     "AutomationRule",
     "AutomationExecution",
+    "Proposal",
+    "PROPOSAL_KINDS",
+    "PROPOSAL_STATUSES",
     "LinkedPullRequest",
     "LinkedCommit",
     "SpecQualityScore",

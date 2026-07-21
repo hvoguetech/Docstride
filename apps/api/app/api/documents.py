@@ -330,6 +330,42 @@ async def specs_overview(
     return out
 
 
+@router.get("/{doc_id}/coverage-gaps")
+async def document_coverage_gaps(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Decomposition coverage gaps (AI-PM Phase 1, atlas #361): spec sections of this document with
+    NO implementing issue (``SpecSection.linked_issue_id is null``). One call answers "which spec
+    sections have zero implementing issues?" — the first slice of the decomposition lint."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id
+    ).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+    sections = (
+        db.query(SpecSection)
+        .filter(SpecSection.document_id == document.id)
+        .order_by(SpecSection.position)
+        .all()
+    )
+    gaps = [s for s in sections if s.linked_issue_id is None]
+    return {
+        "document_id": str(document.id),
+        "sections_total": len(sections),
+        "uncovered_count": len(gaps),
+        "gaps": [
+            {"section_id": str(s.id), "title": s.title, "position": s.position, "status": s.status}
+            for s in gaps
+        ],
+    }
+
+
 @router.get("/{doc_id}/requirements-coverage")
 async def requirements_coverage_map(
     owner: str,
