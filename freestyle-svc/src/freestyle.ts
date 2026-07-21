@@ -468,7 +468,14 @@ export async function runCommands(input: RunCommandsInput): Promise<RunCommandsR
     const cloneScript =
       `set -e\nrm -rf ${appDir}\ngit clone --depth 1 ${shq(authedUrl(input.repoUrl, input.gitToken))} ${appDir}\n`;
     await vm.fs.writeTextFile(`/tmp/mig-clone.sh`, cloneScript);
-    const cloneR = await vm.exec({ command: `bash -lc 'bash /tmp/mig-clone.sh'`, timeoutMs: 5 * 60_000 });
+    let cloneR: { stdout?: string | null; stderr?: string | null; statusCode?: number | null };
+    try {
+      cloneR = await vm.exec({ command: `bash -lc 'bash /tmp/mig-clone.sh'`, timeoutMs: 5 * 60_000 });
+    } catch (e) {
+      // exec itself threw (timeout / dropped connection) — record it, don't lose the run.
+      results.push({ command: "git clone", stdout: "", stderr: `exec error: ${(e as Error).message}`, exitCode: 1 });
+      return { ok: false, vmId, results };
+    }
     results.push({ command: "git clone", stdout: cap(cloneR.stdout), stderr: cap(cloneR.stderr), exitCode: cloneR.statusCode ?? 0 });
     if ((cloneR.statusCode ?? 0) !== 0) return { ok: false, vmId, results };
 
@@ -484,8 +491,14 @@ export async function runCommands(input: RunCommandsInput): Promise<RunCommandsR
     for (const command of input.commands) {
       const script = `set -e\ncd ${workdir}\n[ -f /tmp/mig.env ] && . /tmp/mig.env\n${command}\n`;
       await vm.fs.writeTextFile(`/tmp/mig-cmd.sh`, script);
-      const r = await vm.exec({ command: `bash -lc 'bash /tmp/mig-cmd.sh'`, timeoutMs: perTimeout });
-      const cr: CommandResult = { command, stdout: cap(r.stdout), stderr: cap(r.stderr), exitCode: r.statusCode ?? 0 };
+      let cr: CommandResult;
+      try {
+        const r = await vm.exec({ command: `bash -lc 'bash /tmp/mig-cmd.sh'`, timeoutMs: perTimeout });
+        cr = { command, stdout: cap(r.stdout), stderr: cap(r.stderr), exitCode: r.statusCode ?? 0 };
+      } catch (e) {
+        // exec threw mid-command — capture it as a failed step (don't drop the partial results).
+        cr = { command, stdout: "", stderr: `exec error: ${(e as Error).message}`, exitCode: 1 };
+      }
       results.push(cr);
       if (cr.exitCode !== 0) return { ok: false, vmId, results };
     }

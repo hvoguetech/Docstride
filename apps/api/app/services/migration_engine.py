@@ -71,6 +71,10 @@ REASON_MESSAGE = {
     "auth": (
         "GitHub authorization failed or expired. Reconnect GitHub in Settings, then retry."
     ),
+    "empty_tree": (
+        "We reached {repo} but couldn't read any files — the repo may be empty, or the connected "
+        "GitHub token lacks contents access. Reconnect GitHub or double-check the repo, then retry."
+    ),
     "error": "Detect couldn't read {repo} from GitHub. Please retry.",
 }
 
@@ -271,6 +275,10 @@ class MigrationDetectEngine(run_engine.RunEngine):
 
         resolved_ref = ref or probe.json().get("default_branch") or "main"
         paths = set(github_scan._tree(owner, name, resolved_ref, token))
+        if not paths:
+            # The repo probe succeeded but the tree came back empty — empty repo, or the token
+            # can't read contents. Don't classify a blank tree into a misleading "unknown".
+            return fail("empty_tree", repo_label)
         files: dict[str, str] = {}
         for path in _INTEREST:
             if path in paths:
