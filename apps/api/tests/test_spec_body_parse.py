@@ -78,6 +78,43 @@ def test_ac_ref_prefix_is_stripped_from_description():
     assert ac["description"] == "The job retries on a transient error."
 
 
+def test_bold_inline_ac_line():
+    """spec_writer emits `**AC-1** (verifies FR-1): …`; the parser must recognize that bold-inline
+    form (optional ** markers + optional parenthetical), anywhere in a section — not only under an
+    'Acceptance criteria' heading (atlas #366)."""
+    body = (
+        "## Requirements\n"
+        "**AC-1** (verifies FR-1): Given a valid request, when it succeeds, then it returns 200.\n\n"
+        "## Acceptance Criteria\n"
+        "**AC-2**: A missing id returns a 404 response to the caller.\n"
+    )
+    parsed = parse_body_to_structure("x", body)
+
+    # Both sections are emitted because each has a detected AC (the level-1 rule is unrelated here);
+    # the FR-1 bullet is NOT mistaken for an AC.
+    assert [s["title"] for s in parsed["sections"]] == ["Requirements", "Acceptance Criteria"]
+
+    all_descs = [ac["description"] for s in parsed["sections"] for ac in s["acceptance_criteria"]]
+    assert all_descs == [
+        "Given a valid request, when it succeeds, then it returns 200.",
+        "A missing id returns a 404 response to the caller.",
+    ]
+
+    # The bold markers / parenthetical are dropped from the description, but source_span stays
+    # verbatim so persist_extraction's span-verification still passes.
+    for section in parsed["sections"]:
+        for ac in section["acceptance_criteria"]:
+            assert ac["source_span"] in body
+
+
+def test_plain_ac_line_still_matches_after_bold_extension():
+    """Regression: extending the regex for bold-inline must not break the plain `AC:` / bullet form."""
+    body = "## Acceptance criteria\n- AC: The endpoint returns 200 on success.\nAC-2: A retry happens.\n"
+    parsed = parse_body_to_structure("x", body)
+    descs = [ac["description"] for ac in parsed["sections"][0]["acceptance_criteria"]]
+    assert descs == ["The endpoint returns 200 on success.", "A retry happens."]
+
+
 # ── DB-backed persistence path ──────────────────────────────────────────────
 
 def test_structure_from_body_persists_draft_sections_and_acs(db, make_spec_doc):

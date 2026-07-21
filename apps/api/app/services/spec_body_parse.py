@@ -27,8 +27,13 @@ logger = logging.getLogger(__name__)
 
 # ATX heading, level 2-6 (level-1 "# Title" is the document title, not a section).
 _HEADING = re.compile(r"^\s{0,3}(#{2,6})\s+(.+?)\s*#*\s*$")
-# An explicit acceptance-criterion line: "AC:", "- AC:", "* AC-3 —", "1. AC:", etc.
-_AC_LINE = re.compile(r"^\s*(?:[-*+]|\d+[.)])?\s*AC\b[-\w]*\s*[:\-—]\s*(.+\S)\s*$", re.IGNORECASE)
+# An explicit acceptance-criterion line: "AC:", "- AC:", "* AC-3 —", "1. AC:", and the
+# spec_writer bold-inline form "**AC-1** (verifies FR-1): …" — optional ** markers around the
+# AC<id> token and an optional parenthetical (e.g. "(verifies FR-1)") before the separator.
+_AC_LINE = re.compile(
+    r"^\s*(?:[-*+]|\d+[.)])?\s*(?:\*\*)?\s*AC\b[-\w]*\s*(?:\*\*)?\s*(?:\([^)]*\))?\s*[:\-—]\s*(.+\S)\s*$",
+    re.IGNORECASE,
+)
 # A bullet line — only treated as an AC when inside an "acceptance criteria" section.
 _BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(.+\S)\s*$")
 _AC_HEADING = re.compile(r"acceptance\s+criteri", re.IGNORECASE)

@@ -145,6 +145,28 @@ class SpecWriterEngine(run_engine.RunEngine):
         except Exception:  # pragma: no cover - reindex is best-effort
             logger.debug("reindex after spec draft skipped", exc_info=True)
 
+        # Structure the freshly-drafted body into SpecSection + draft AcceptanceCriterion rows so a
+        # generated spec lands DECOMPOSED (feeds the readiness/AC gate + the doc Index) instead of as
+        # one blob. spec_writer writes the revision directly and runs on the worker, so it bypasses the
+        # documents-endpoint extraction hook (and its asyncio scheduler) — we structure inline on our
+        # own session. Prefer the span-verified LLM extraction (we already hold a key); fall back to the
+        # deterministic body parser. Best-effort: a failure here must never fail the draft. All emitted
+        # ACs are drafts (not_met) and readiness is untouched — accountability holds.
+        try:
+            from . import prompt_registry, spec_body_parse, spec_extraction
+            resolved = prompt_registry.resolve(db, spec_extraction.PROMPT_KEY, repository)
+            parsed = spec_extraction.extract_from_text(
+                document.title, body, model=creds.model, api_key=creds.api_key,
+                system=resolved.system, preamble=resolved.preamble,
+            )
+            if not (parsed and parsed.get("sections")):
+                parsed = spec_body_parse.parse_body_to_structure(document.title, body)
+            if parsed and parsed.get("sections"):
+                summary = spec_extraction.persist_extraction(db, document, parsed)
+                logger.info("spec_writer structured %s: %s", document.id, summary)
+        except Exception:  # pragma: no cover - structuring is best-effort
+            logger.debug("spec section extraction after draft skipped", exc_info=True)
+
         new_qs = 0
         try:
             new_qs = spec_questions.capture(db, document, questions, "spec_writer")
