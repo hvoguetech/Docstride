@@ -185,8 +185,20 @@ def get_user_roles(username: str, workspace_slug: str) -> list:
 
 
 def get_workspace_members(workspace_slug: str) -> list:
-    """Get all members and their roles."""
+    """Get all members and their roles.
+
+    Reloads the policy from the DB adapter first so the list reflects role grants (e.g. a
+    freshly-created agent, or a just-added member) made by ANY api worker. The enforcer is a
+    per-process in-memory singleton and there's no cross-worker watcher, so without this reload a
+    grant persisted by one worker would be invisible to a read served by another until restart —
+    which showed up as "created an agent but it doesn't appear in the Team list". Best-effort: if
+    the reload fails we fall back to the in-memory policy rather than erroring the members list.
+    """
     e = get_enforcer()
+    try:
+        e.load_policy()
+    except Exception:
+        pass
     all_g = e.get_grouping_policy()
     return [{"username": p[0], "role": p[1]} for p in all_g if len(p) >= 3 and p[2] == workspace_slug]
 
