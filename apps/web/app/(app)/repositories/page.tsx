@@ -11,6 +11,7 @@ import { Input } from '@/components/ui/input';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { Plus, Search, FolderOpen, Lock, Globe, GitBranch, Loader2 } from 'lucide-react';
 import Link from 'next/link';
+import { ProjectActionsMenu } from '@/components/members/project-actions-menu';
 
 interface Repository {
   id: string;
@@ -20,6 +21,7 @@ interface Repository {
   visibility: string;
   created_at: string;
   updated_at: string;
+  workspace_id?: string | null;
   owner?: { username: string; email: string };
 }
 
@@ -30,10 +32,19 @@ interface RepoListResponse {
   limit: number;
 }
 
+interface WorkspaceLite {
+  id: string;
+  slug: string;
+}
+
 export default function ProjectsPage() {
   const router = useRouter();
   const [search, setSearch] = useState('');
   const { data, loading, error } = useApi<RepoListResponse>('/repos');
+  // Map workspace_id → slug so a project card can offer member actions scoped to its workspace
+  // (the repo list carries only workspace_id; the team/invite surfaces are keyed by slug).
+  const { data: wsData } = useApi<{ workspaces: WorkspaceLite[] }>('/workspaces');
+  const slugById = new Map((wsData?.workspaces ?? []).map((w) => [w.id, w.slug]));
 
   const filteredRepos = data?.repositories?.filter(
     (r) =>
@@ -117,6 +128,12 @@ export default function ProjectsPage() {
                       <p className="text-muted-foreground">{repo.description}</p>
                     )}
                   </div>
+                  <ProjectActionsMenu
+                    owner={repo.owner?.username || ''}
+                    repo={repo.name}
+                    repoId={repo.id}
+                    workspaceSlug={repo.workspace_id ? slugById.get(repo.workspace_id) : undefined}
+                  />
                 </div>
               </CardHeader>
               <CardContent>

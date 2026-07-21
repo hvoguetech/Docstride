@@ -19,6 +19,7 @@ import { BuilderDecisions } from './builder-decisions';
 import { BuilderRuns } from './builder-runs';
 import { SpecQuestionsPanel } from '../[owner]/[repo]/docs/[docId]/spec-questions-panel';
 import { AttachRepo } from '@/components/builder/attach-repo';
+import { ProjectActionsMenu } from '@/components/members/project-actions-menu';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import {
@@ -39,6 +40,8 @@ export default function BuilderPage() {
   const [repos, setRepos] = useState<Repo[]>([]);
   const [activeRepo, setActiveRepo] = useState<string>(''); // "owner/name"
   const [loading, setLoading] = useState(true);
+  // workspace_id → slug, so a project row can offer member actions scoped to its workspace.
+  const [wsSlugById, setWsSlugById] = useState<Map<string, string>>(new Map());
   // The Builder's single "active spec" — set by a completed generate/upload OR by picking a spec
   // in the Plan tab. The middle questions, the Plan tab, and the Decisions tab all track it.
   const [activeDoc, setActiveDoc] = useState<{ owner: string; repo: string; docId: string } | null>(null);
@@ -63,6 +66,11 @@ export default function BuilderPage() {
           const first = list.find((r) => r.owner?.username);
           if (first) setActiveRepo(`${first.owner!.username}/${first.name}`);
         }
+        // Resolve workspace slugs (best-effort; member actions just hide without them).
+        try {
+          const ws = await apiFetch<{ workspaces: { id: string; slug: string }[] }>('/workspaces');
+          if (!cancelled) setWsSlugById(new Map((ws?.workspaces ?? []).map((w) => [w.id, w.slug])));
+        } catch { /* member actions degrade gracefully */ }
       } catch {
         /* left rail simply shows the empty state */
       } finally {
@@ -100,17 +108,31 @@ export default function BuilderPage() {
           {usable.map((r) => {
             const key = `${r.owner!.username}/${r.name}`;
             return (
-              <button
+              <div
                 key={key}
-                onClick={() => setActiveRepo(key)}
                 className={cn(
-                  'w-full truncate rounded-md px-2 py-1.5 text-left text-sm hover:bg-muted',
-                  activeRepo === key && 'bg-muted font-medium',
+                  'group flex items-center rounded-md pr-1 hover:bg-muted',
+                  activeRepo === key && 'bg-muted',
                 )}
-                title={key}
               >
-                {r.name}
-              </button>
+                <button
+                  onClick={() => setActiveRepo(key)}
+                  className={cn(
+                    'min-w-0 flex-1 truncate rounded-md px-2 py-1.5 text-left text-sm',
+                    activeRepo === key && 'font-medium',
+                  )}
+                  title={key}
+                >
+                  {r.name}
+                </button>
+                <ProjectActionsMenu
+                  owner={r.owner!.username}
+                  repo={r.name}
+                  repoId={r.id}
+                  workspaceSlug={r.workspace_id ? wsSlugById.get(r.workspace_id) : undefined}
+                  className="opacity-0 group-hover:opacity-100 data-[state=open]:opacity-100"
+                />
+              </div>
             );
           })}
           {!loading && usable.length === 0 && (
