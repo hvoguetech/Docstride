@@ -78,7 +78,7 @@
 /* Builder surface — a scoped warm copper/terracotta accent applied ONLY inside the
    Builder workspace (`.builder-scope`). Overriding the semantic tokens re-tints
    primary CTAs, focus rings and hover/accent surfaces without touching the rest of
-   the app. The extra --copper*/--terracotta vars drive the header gradient, the
+   the app. The extra copper / terracotta vars drive the header gradient, the
    active tab pill, empty-state chrome and AI/streaming states. */
 @layer base {
   .builder-scope {
