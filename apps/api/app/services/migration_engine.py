@@ -4,23 +4,26 @@
 classifies a Lovable repo on the two-axis matrix (frontend archetype × backend type), the
 Situation A/B fork (own Supabase vs Lovable Cloud), the Supabase key scheme, and which Supabase
 services are used — then advances the ``Migration`` row and, for Situation B (Lovable Cloud),
-leaves it ``blocked`` at the credential/access gate for a human to Connect Supabase.
+leaves it ``blocked`` at the credential/access gate.
 
 Detect is deterministic (no LLM / no API key) and read-only: it fetches a handful of key files
-via the GitHub API + raw endpoints. The Freestyle VM is reserved for the later command-executing
-stages (Transfer/Codemod/Deploy), so this stage stays a cheap classifier.
+via the GitHub REST API, authenticating with the workspace's connected GitHub token
+(``github_install.workspace_token``) so PRIVATE repos work — public repos work without one. The
+Freestyle VM is reserved for the later command-executing stages (Transfer/Codemod/Deploy).
+
+On failure it records a tiered ``reason`` the UI turns into a friendly, step-by-step panel:
+``not_github`` (bad input), ``private_or_missing`` (404, no GitHub connected),
+``no_access`` (404 with a token — repo not in the install), ``auth`` (401/403), ``error``.
 
 Self-registers on the RunEngine port so neither the API process nor the Celery worker edits
-``run_engine.py``; both import this module (the migration router + ``tasks.agent_tasks``).
-
-Follow-up (not in this slice): private source repos need the workspace's connected-GitHub token;
-today Detect fetches unauthenticated (public repos) or with ``settings.GITHUB_TOKEN`` when set.
+``run_engine.py``.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Optional
 
 import httpx
@@ -28,15 +31,14 @@ from sqlalchemy.orm import Session
 
 from ..models.agent_trace import AgentRun
 from ..models.migration import Migration
-from . import run_engine
+from . import github_install, github_scan, run_engine
 
 logger = logging.getLogger(__name__)
 
 _PREVIEW_MAX = 2000
 GITHUB_API = "https://api.github.com"
-GITHUB_RAW = "https://raw.githubusercontent.com"
 
-# Files whose contents Detect inspects (fetched via raw when present in the tree).
+# Files whose contents Detect inspects (fetched when present in the tree).
 _INTEREST = (
     "package.json",
     "index.html",
@@ -48,54 +50,66 @@ _INTEREST = (
     ".env",
 )
 
+_OWNER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*$")
+_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
-def _gh_headers() -> dict:
-    from ..core.config import settings
-    headers = {"Accept": "application/vnd.github+json", "User-Agent": "atlas-migration"}
-    token = getattr(settings, "GITHUB_TOKEN", "") or ""
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    return headers
+# Concise per-reason blurb stored on the run/migration; the UI renders the rich step-by-step.
+REASON_MESSAGE = {
+    "not_github": (
+        "That's not a GitHub repository. Paste the GitHub repo your Lovable project is connected "
+        "to — e.g. your-org/your-app or https://github.com/your-org/your-app. (In Lovable: open "
+        "the project → Settings → GitHub to find or connect it.)"
+    ),
+    "private_or_missing": (
+        "We couldn't find {repo} on GitHub. If it's private, connect GitHub so the migrator can "
+        "read it. If it's public, double-check the owner/name."
+    ),
+    "no_access": (
+        "GitHub is connected, but we still can't see {repo}. Re-run the GitHub install and grant "
+        "access to this repository (or check the owner/name)."
+    ),
+    "auth": (
+        "GitHub authorization failed or expired. Reconnect GitHub in Settings, then retry."
+    ),
+    "error": "Detect couldn't read {repo} from GitHub. Please retry.",
+}
+
+
+class SourceParseError(Exception):
+    """Raised when the source_repo isn't a parseable GitHub owner/repo."""
 
 
 def parse_source_repo(source_repo: str) -> tuple[str, str, Optional[str]]:
-    """Normalize ``owner/name``, a github URL, or ``owner/name#branch`` → (owner, name, ref)."""
+    """Normalize ``owner/repo``, a github.com URL, or ``…#branch`` → (owner, name, ref).
+
+    Rejects anything that isn't a GitHub repo (e.g. https://lovable.dev) with SourceParseError
+    so Detect can show a precise message instead of querying a garbage path."""
     s = (source_repo or "").strip()
-    ref = None
+    if not s:
+        raise SourceParseError("empty source")
+    ref: Optional[str] = None
     if "#" in s:
         s, ref = s.split("#", 1)
-    s = s.removeprefix("https://github.com/").removeprefix("http://github.com/")
-    s = s.removeprefix("git@github.com:").removesuffix(".git").strip("/")
+    low = s.lower()
+    if "://" in low:
+        if "github.com/" not in low:
+            raise SourceParseError("not a github.com URL")
+        s = s[low.index("github.com/") + len("github.com/"):]
+    elif low.startswith("git@github.com:"):
+        s = s[len("git@github.com:"):]
+    elif "github.com/" in low:
+        s = s[low.index("github.com/") + len("github.com/"):]
+    elif "." in s.split("/")[0]:
+        # a bare host like "lovable.dev/…" (owner segment contains a dot) is not owner/repo
+        raise SourceParseError("looks like a website, not a github owner/repo")
+    s = s.removesuffix(".git").strip("/")
     parts = [p for p in s.split("/") if p]
     if len(parts) < 2:
-        raise ValueError(f"could not parse a github owner/name from {source_repo!r}")
-    return parts[0], parts[1], (ref or None)
-
-
-def _fetch_repo(owner: str, name: str, ref: Optional[str]) -> tuple[set[str], dict, str]:
-    """Return (paths, files, resolved_ref) for the repo: the full tree path set + the contents
-    of the interesting files that exist. Raises on an unreachable repo (private/no-auth/404)."""
-    headers = _gh_headers()
-    with httpx.Client(timeout=20.0, headers=headers, follow_redirects=True) as client:
-        resolved_ref = ref
-        if not resolved_ref:
-            r = client.get(f"{GITHUB_API}/repos/{owner}/{name}")
-            r.raise_for_status()
-            resolved_ref = r.json().get("default_branch") or "main"
-        tree = client.get(
-            f"{GITHUB_API}/repos/{owner}/{name}/git/trees/{resolved_ref}",
-            params={"recursive": "1"},
-        )
-        tree.raise_for_status()
-        paths = {n.get("path", "") for n in (tree.json().get("tree") or []) if n.get("type") == "blob"}
-        files: dict[str, str] = {}
-        for path in _INTEREST:
-            if path not in paths:
-                continue
-            raw = client.get(f"{GITHUB_RAW}/{owner}/{name}/{resolved_ref}/{path}")
-            if raw.status_code == 200:
-                files[path] = raw.text
-    return paths, files, resolved_ref
+        raise SourceParseError("expected owner/repo")
+    owner, name = parts[0], parts[1].removesuffix(".git")
+    if not _OWNER_RE.match(owner) or not _NAME_RE.match(name):
+        raise SourceParseError("invalid github owner or repo name")
+    return owner, name, (ref or None)
 
 
 def _json_field(blob: str, key: str) -> str:
@@ -114,7 +128,6 @@ def classify(paths: set[str], files: dict) -> dict:
     client_server = files.get("src/integrations/supabase/client.server.ts", "")
     env = files.get(".env", "")
 
-    # ── Frontend archetype + era ──────────────────────────────────────────────
     lovable_template = _json_field(files.get(".lovable/project.json", ""), "template")
     is_tanstack = ("tanstack" in (lovable_template or "").lower()) or ("@tanstack/react-start" in pkg)
     is_classic = (
@@ -125,7 +138,6 @@ def classify(paths: set[str], files: dict) -> dict:
     archetype = "tanstack_ssr" if is_tanstack else ("classic_spa" if is_classic else "unknown")
     era = "current" if any(p.startswith(".lovable/") for p in paths) else "legacy"
 
-    # ── Backend type ─────────────────────────────────────────────────────────
     has_supabase = (
         any(p.startswith("supabase/") for p in paths)
         or any(p.startswith("src/integrations/supabase/") for p in paths)
@@ -137,26 +149,21 @@ def classify(paths: set[str], files: dict) -> dict:
     result = {"archetype": archetype, "era": era, "backend": backend}
 
     if backend == "supabase":
-        # Situation A/B heuristic — Lovable Cloud client code references "Lovable Cloud".
         blob = client_ts + client_server
         result["situation"] = "lovable_cloud" if "Lovable Cloud" in blob else "own"
-        # Key scheme.
         keyish = env + client_ts + client_server
         if "sb_publishable_" in keyish or "sb_secret_" in keyish:
             result["key_scheme"] = "new"
-        elif "eyJ" in keyish:  # a JWT (legacy anon/service_role)
+        elif "eyJ" in keyish:
             result["key_scheme"] = "legacy"
         else:
             result["key_scheme"] = "unknown"
-        # Whether the generated client hardcodes creds (classic) vs reads env (new template).
         result["client_hardcoded"] = "createClient(" in client_ts and "import.meta.env" not in client_ts
-        # Services actually used.
         result["services"] = {
             "edge_functions": any(p.startswith("supabase/functions/") for p in paths),
             "migrations": any(p.startswith("supabase/migrations/") for p in paths),
             "storage": any("supabase.storage" in f or "storage.objects" in f for f in files.values()),
         }
-        # Situation B (or unknown) needs extraction credentials before we can migrate data.
         result["needs_credentials"] = result["situation"] != "own"
     elif backend == "custom_api":
         result["needs_credentials"] = False
@@ -205,30 +212,60 @@ class MigrationDetectEngine(run_engine.RunEngine):
             except Exception:  # streaming is best-effort; the persisted rows are the record
                 pass
 
+        def fail(reason: str, repo_label: str = "") -> run_engine.RunOutcome:
+            msg = REASON_MESSAGE.get(reason, REASON_MESSAGE["error"]).format(repo=repo_label or "the repo")
+            emit(msg + "\n")
+            writer.write(type="error", role="system", is_error=True, preview=msg[:_PREVIEW_MAX])
+            mig.status = "blocked"
+            mig.stages = {**(mig.stages or {}),
+                          "detect": {"status": "blocked", "run_id": str(run.id),
+                                     "reason": reason, "message": msg}}
+            db.commit()
+            return run_engine.RunOutcome(status="failed", outcome=msg[:2000], detail={"reason": reason})
+
+        # 1) Validate the input is a GitHub repo (before any network call).
         try:
             owner, name, ref = parse_source_repo(mig.source_repo)
-        except ValueError as e:
-            writer.write(type="error", role="system", is_error=True, preview=str(e))
-            return run_engine.RunOutcome(status="failed", outcome=str(e))
+        except SourceParseError:
+            return fail("not_github")
 
-        emit(f"Scanning {owner}/{name}…\n")
+        repo_label = f"{owner}/{name}"
+
+        # 2) Resolve the workspace's GitHub token (App install or OAuth) so private repos work.
+        token: Optional[str] = None
         try:
-            paths, files, resolved_ref = _fetch_repo(owner, name, ref)
-        except httpx.HTTPStatusError as e:
-            code = e.response.status_code if e.response is not None else "?"
-            msg = (f"Could not read {owner}/{name} (HTTP {code}). If it's private, connect GitHub "
-                   f"so Detect can authenticate.")
-            emit(msg + "\n")
-            writer.write(type="error", role="system", is_error=True, preview=msg)
-            mig.status = "blocked"
-            (mig.stages or {}).setdefault("detect", {})
-            mig.stages = {**(mig.stages or {}), "detect": {"status": "blocked", "run_id": str(run.id), "error": msg}}
-            db.commit()
-            return run_engine.RunOutcome(status="failed", outcome=msg)
-        except Exception as e:  # network/parse — surface, don't crash the worker
-            msg = f"Detect could not scan {owner}/{name}: {e}"
-            writer.write(type="error", role="system", is_error=True, preview=msg[:_PREVIEW_MAX])
-            return run_engine.RunOutcome(status="failed", outcome=msg[:2000])
+            tok = github_install.workspace_token(db, run.workspace_id) if run.workspace_id else None
+            if tok:
+                token = tok[0]
+        except Exception:  # token resolution is best-effort; fall back to unauthenticated
+            logger.debug("migration_detect: workspace_token failed", exc_info=True)
+
+        # 3) Probe the repo — the status tells us which tiered reason to show. (GitHub returns 404
+        # for a private repo you can't see, so 404 means "private, connect GitHub" when we have no
+        # token, or "not in the install / typo" when we do.)
+        emit(f"Scanning {repo_label}…\n")
+        try:
+            probe = httpx.get(f"{GITHUB_API}/repos/{owner}/{name}",
+                              headers=github_scan._headers(token), timeout=20.0)
+        except httpx.HTTPError as e:
+            logger.debug("migration_detect probe failed: %s", e)
+            return fail("error", repo_label)
+
+        if probe.status_code == 404:
+            return fail("no_access" if token else "private_or_missing", repo_label)
+        if probe.status_code in (401, 403):
+            return fail("auth", repo_label)
+        if probe.status_code != 200:
+            return fail("error", repo_label)
+
+        resolved_ref = ref or probe.json().get("default_branch") or "main"
+        paths = set(github_scan._tree(owner, name, resolved_ref, token))
+        files: dict[str, str] = {}
+        for path in _INTEREST:
+            if path in paths:
+                content = github_scan._file(owner, name, path, resolved_ref, token)
+                if content is not None:
+                    files[path] = content
 
         emit(f"Fetched {len(paths)} paths; classifying…\n")
         det = classify(paths, files)

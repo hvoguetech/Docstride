@@ -8,9 +8,10 @@ import { useParams } from 'next/navigation';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { queryKeys } from '@/lib/query-keys';
-import { ArrowLeft, Loader2, ShieldCheck, RefreshCw, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { ArrowLeft, Loader2, ShieldCheck, RefreshCw, AlertTriangle, CheckCircle2, Github } from 'lucide-react';
 import {
   migrationApi, MigrationStepper, RunStreamPane, StatusPill, useRunStream,
+  REASON_HELP, CONNECT_GITHUB_STEPS,
   type Migration, type Detected,
 } from '../_shared';
 
@@ -75,7 +76,9 @@ export default function MigrationConsolePage() {
   const det = m.detected;
   const detectInfo = m.stages?.detect;
   const detecting = detectInfo?.status === 'running';
-  const needsCreds = m.status === 'blocked' || !!det?.needs_credentials;
+  const readFailed = detectInfo?.status === 'blocked' && !!detectInfo?.reason;
+  const help = readFailed ? (REASON_HELP[detectInfo!.reason as string] ?? REASON_HELP.error) : null;
+  const needsCreds = !!det?.needs_credentials;
 
   return (
     <div className="flex h-[calc(100vh-4rem)] flex-col">
@@ -116,10 +119,34 @@ export default function MigrationConsolePage() {
             </div>
           )}
 
-          {detectInfo?.status === 'blocked' && detectInfo?.error && (
-            <div className="flex items-start gap-2 rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-950 dark:text-red-300">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{detectInfo.error}</span>
+          {readFailed && help && (
+            <div className="space-y-3 rounded-md border border-amber-300 bg-amber-50 p-4 dark:border-amber-800 dark:bg-amber-950">
+              <div className="flex items-center gap-2 text-sm font-medium text-amber-800 dark:text-amber-200">
+                <AlertTriangle className="h-4 w-4" /> {help.title}
+              </div>
+              <p className="text-sm text-amber-800/90 dark:text-amber-200/90">{help.body}</p>
+              {help.connect && (
+                <ol className="ml-4 list-decimal space-y-1 text-sm text-amber-800/90 dark:text-amber-200/90">
+                  {CONNECT_GITHUB_STEPS.map((s, i) => <li key={i}>{s}</li>)}
+                </ol>
+              )}
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {help.connect && (
+                  <Button asChild>
+                    <Link href="/settings"><Github className="mr-2 h-4 w-4" />Connect GitHub</Link>
+                  </Button>
+                )}
+                {help.retry && (
+                  <Button variant="outline" onClick={() => redetect.mutate()} disabled={redetect.isPending}>
+                    <RefreshCw className={`mr-2 h-4 w-4 ${redetect.isPending ? 'animate-spin' : ''}`} /> Retry
+                  </Button>
+                )}
+                {help.startOver && (
+                  <Button asChild variant="outline">
+                    <Link href={`/${owner}/${repo}/migrate`}>Start a new migration</Link>
+                  </Button>
+                )}
+              </div>
             </div>
           )}
 

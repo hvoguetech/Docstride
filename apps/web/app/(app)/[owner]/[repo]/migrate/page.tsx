@@ -13,6 +13,14 @@ import { queryKeys } from '@/lib/query-keys';
 import { Rocket, Loader2 } from 'lucide-react';
 import { migrationApi, StatusPill, type Migration } from './_shared';
 
+/** Client-side sanity check so obvious non-GitHub input (e.g. lovable.dev) is caught before submit;
+ *  the engine validates authoritatively. Accepts `owner/repo` or a github.com URL. */
+function looksLikeGithubRepo(s: string): boolean {
+  const t = s.trim().replace(/^https?:\/\//i, '').replace(/^git@github\.com:/i, '').replace(/\.git$/i, '');
+  if (/^github\.com\/[^/]+\/[^/]+/i.test(t)) return true;
+  return /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+$/.test(t);
+}
+
 export default function MigrationsListPage() {
   const { owner, repo } = useParams<{ owner: string; repo: string }>();
   const router = useRouter();
@@ -32,6 +40,8 @@ export default function MigrationsListPage() {
     },
   });
 
+  const trimmed = sourceRepo.trim();
+  const invalidInput = trimmed.length > 0 && !looksLikeGithubRepo(trimmed);
   const migrations = list.data?.migrations ?? [];
 
   return (
@@ -49,25 +59,31 @@ export default function MigrationsListPage() {
         <CardHeader>
           <CardTitle className="text-base">New migration</CardTitle>
           <CardDescription>
-            Paste the Lovable app&apos;s GitHub repo (owner/name or URL). Detect classifies the app and
-            checks whether we can reach its data.
+            Paste your app&apos;s <strong>GitHub repository</strong> — not the Lovable website.
+            Use <code>owner/repo</code> or <code>https://github.com/owner/repo</code>.
+            Don&apos;t know it? In Lovable → open your project → <strong>Settings → GitHub</strong>.
           </CardDescription>
         </CardHeader>
         <CardContent>
           <form
-            onSubmit={(e) => { e.preventDefault(); if (sourceRepo.trim()) create.mutate(); }}
+            onSubmit={(e) => { e.preventDefault(); if (trimmed && looksLikeGithubRepo(trimmed)) create.mutate(); }}
             className="flex gap-2"
           >
             <Input
-              placeholder="owner/name or https://github.com/owner/name"
+              placeholder="your-org/your-app  or  https://github.com/your-org/your-app"
               value={sourceRepo}
               onChange={(e) => setSourceRepo(e.target.value)}
               className="flex-1"
             />
-            <Button type="submit" disabled={!sourceRepo.trim() || create.isPending}>
+            <Button type="submit" disabled={!trimmed || invalidInput || create.isPending}>
               {create.isPending ? (<><Loader2 className="mr-2 h-4 w-4 animate-spin" />Analyzing…</>) : 'Analyze'}
             </Button>
           </form>
+          {invalidInput && (
+            <p className="mt-2 text-xs text-amber-600">
+              That doesn&apos;t look like a GitHub repo. Expected <code>owner/repo</code> or a github.com URL.
+            </p>
+          )}
           {create.isError && (
             <p className="mt-2 text-xs text-red-600">{(create.error as Error).message}</p>
           )}

@@ -24,7 +24,51 @@ export interface StageInfo {
   artifacts?: unknown;
   error?: string;
   access?: unknown;
+  reason?: string;   // Detect read-failure reason: not_github | private_or_missing | no_access | auth | error
+  message?: string;
 }
+
+// Step-by-step for connecting GitHub, written for non-technical users.
+export const CONNECT_GITHUB_STEPS = [
+  'Click "Connect GitHub" below — a GitHub window opens.',
+  'Sign in to GitHub if it asks.',
+  'Choose the account or organization that owns your app (e.g. your-org).',
+  'Under "Repository access", pick "Only select repositories" → your app\'s repo (or "All repositories").',
+  'Click "Install & Authorize" — you\'ll come back here.',
+  'Come back and click "Retry".',
+];
+
+// Tiered help for each Detect read-failure reason. `connect` shows the GitHub steps + button;
+// `retry` shows a Retry (re-run Detect) button; `startOver` links back to start a new migration.
+export const REASON_HELP: Record<string, {
+  title: string; body: string; connect?: boolean; retry?: boolean; startOver?: boolean;
+}> = {
+  not_github: {
+    title: "That's not a GitHub repository",
+    body: "The migrator reads your app's code from GitHub — not the Lovable website. Start a new migration with the GitHub repo your Lovable project is connected to (e.g. your-org/your-app). In Lovable → open the project → Settings → GitHub to find or connect it.",
+    startOver: true,
+  },
+  private_or_missing: {
+    title: "We couldn't find that repo",
+    body: "GitHub returned “not found”. Either the owner/name has a typo, or the repo is private and we don't have access yet. To read a private repo, connect GitHub (read-only, only the repo you pick):",
+    connect: true, retry: true,
+  },
+  no_access: {
+    title: "GitHub is connected, but we can't see this repo",
+    body: "We have a GitHub connection, but this repo isn't included in it. Re-run the GitHub install and grant access to this repository — or double-check the owner/name.",
+    connect: true, retry: true,
+  },
+  auth: {
+    title: "GitHub authorization expired",
+    body: "Your GitHub connection needs refreshing. Reconnect GitHub, then retry.",
+    connect: true, retry: true,
+  },
+  error: {
+    title: "Couldn't read the repo",
+    body: "Something went wrong reaching GitHub. Please retry in a moment.",
+    retry: true,
+  },
+};
 
 export interface Detected {
   archetype?: string;
