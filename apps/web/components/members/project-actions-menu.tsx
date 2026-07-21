@@ -9,7 +9,7 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { MoreVertical, UserPlus, Users, CircleDot, Settings } from 'lucide-react';
+import { MoreVertical, UserPlus, Users, CircleDot, Settings, LayoutDashboard } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import {
   DropdownMenu,
@@ -71,6 +71,11 @@ export function ProjectActionsMenu({
           )}
           {(canInvite || workspaceSlug) && <DropdownMenuSeparator />}
           <DropdownMenuItem asChild className="cursor-pointer">
+            <Link href={`/${owner}/${repo}`}>
+              <LayoutDashboard className="h-4 w-4 mr-2" /> Project dashboard
+            </Link>
+          </DropdownMenuItem>
+          <DropdownMenuItem asChild className="cursor-pointer">
             <Link href={`/${owner}/${repo}/issues`}>
               <CircleDot className="h-4 w-4 mr-2" /> Open issues
             </Link>
@@ -83,13 +88,17 @@ export function ProjectActionsMenu({
         </DropdownMenuContent>
       </DropdownMenu>
 
+      {/* The dialog is portaled, but React bubbles portal events through the JSX tree — this
+          wrapper stops a member-row click from reaching a click-to-navigate ancestor. */}
       {canInvite && (
-        <AddToProjectDialog
-          slug={workspaceSlug!}
-          open={inviteOpen}
-          onClose={() => setInviteOpen(false)}
-          fixedProject={{ repository_id: repoId!, name: repo }}
-        />
+        <div onClick={(e) => e.stopPropagation()}>
+          <AddToProjectDialog
+            slug={workspaceSlug!}
+            open={inviteOpen}
+            onClose={() => setInviteOpen(false)}
+            fixedProject={{ repository_id: repoId!, name: repo }}
+          />
+        </div>
       )}
     </>
   );
