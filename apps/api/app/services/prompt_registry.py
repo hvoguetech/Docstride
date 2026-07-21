@@ -64,6 +64,21 @@ DEFAULTS: dict[str, dict] = {
         ),
         "user_preamble": "",
     },
+    "spec.writer": {
+        # Editable RUBRIC (voice/quality) only. The structural contract — the stable
+        # ID conventions (FR-N/AC-N…), the `**AC-1** (verifies FR-1): …` format, the
+        # Open-questions format, and "output only the Markdown spec" — is LOCKED in
+        # spec_writer._STRUCTURAL_TAIL and always appended, so an override can tune the
+        # voice without breaking downstream structuring / open-question parsing.
+        "system_text": (
+            "You are an expert product/technical spec writer. From a short idea you "
+            "produce ONE clear, well-structured product specification in GitHub-flavored "
+            "Markdown. Be concrete and testable; do not invent scope the idea doesn't "
+            "imply — where the idea is genuinely ambiguous, add a short 'Open questions' "
+            "section instead of guessing."
+        ),
+        "user_preamble": "",
+    },
 }
 
 

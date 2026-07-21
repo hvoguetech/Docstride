@@ -83,6 +83,12 @@ KEY_META = {
         "description": "Drafts acceptance criteria + test-case specs from a spec on ingest, each "
                        "with a verbatim source span.",
     },
+    "spec.writer": {
+        "label": "Spec writer (draft from an idea)",
+        "description": "Drafts a full spec from a short idea. Editable rubric (voice/quality) only — "
+                       "the stable ID + acceptance-criteria format is locked in code so structuring "
+                       "keeps working.",
+    },
 }
 
 
