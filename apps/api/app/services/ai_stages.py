@@ -1,0 +1,76 @@
+"""Catalog of AI stages — the fixed vocabulary the per-stage config layer configures.
+
+Each AI activity in the product is a "stage". Provider/model/key are resolved per
+(workspace, stage) via ai_stage_resolver.resolve_stage; this module is the single source of
+truth for which stages exist, their kind (llm vs embedding — embedding stages are subject to
+the re-index constraint), and the platform default provider/model used only when a stage's
+own default is needed. See epic #356.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Dict
+
+from ..core.config import settings
+
+# Provider kinds a stage can use.
+PROVIDER_KINDS = ("llm", "embedding", "kb")
+
+
+@dataclass(frozen=True)
+class AIStage:
+    key: str
+    label: str
+    kind: str                 # one of PROVIDER_KINDS
+    default_provider: str     # anthropic | openai | onyx
+    # Resolved lazily against settings so tests/env changes are reflected.
+    default_model_setting: str = ""
+
+    @property
+    def default_model(self) -> str:
+        return getattr(settings, self.default_model_setting, "") if self.default_model_setting else ""
+
+
+def _stage(key, label, kind, provider, model_setting=""):
+    return AIStage(key=key, label=label, kind=kind, default_provider=provider,
+                   default_model_setting=model_setting)
+
+
+# The ~14 AI stages. Order is display order.
+AI_STAGES: Dict[str, AIStage] = {
+    s.key: s for s in [
+        _stage("spec_extraction",  "Spec extraction",      "llm",       "anthropic", "SPEC_EXTRACTION_MODEL"),
+        _stage("spec_scoring",     "Spec quality scoring", "llm",       "anthropic", "SPEC_EXTRACTION_MODEL"),
+        _stage("spec_structure",   "Spec structure check", "llm",       "anthropic", "SPEC_EXTRACTION_MODEL"),
+        _stage("spec_agent",       "Spec agent / advisor", "llm",       "anthropic", "SPEC_EXTRACTION_MODEL"),
+        _stage("triage",           "Support triage",       "llm",       "anthropic", "SPEC_EXTRACTION_MODEL"),
+        _stage("assistant",        "Assistant",            "llm",       "anthropic", "SPEC_EXTRACTION_MODEL"),
+        _stage("known_issue_agent","Known-issue agent",    "llm",       "anthropic", "SPEC_EXTRACTION_MODEL"),
+        _stage("tech_stack",       "Tech-stack inference", "llm",       "anthropic", "SPEC_EXTRACTION_MODEL"),
+        _stage("coding_agent",     "Coding agent",         "llm",       "anthropic", "SPEC_EXTRACTION_MODEL"),
+        _stage("dedup",            "Ticket dedup",         "embedding", "openai",    "DEDUP_EMBEDDING_MODEL"),
+        _stage("issue_similarity", "Issue similarity",     "embedding", "openai",    "DEDUP_EMBEDDING_MODEL"),
+        _stage("code_index",       "Code index",           "embedding", "openai",    "DEDUP_EMBEDDING_MODEL"),
+        _stage("context_assembly", "Context assembly",     "embedding", "openai",    "DEDUP_EMBEDDING_MODEL"),
+        _stage("onyx",             "KnowledgeHub (Onyx)",  "kb",        "onyx"),
+    ]
+}
+
+STAGE_KEYS = tuple(AI_STAGES.keys())
+
+
+def is_stage(key: str) -> bool:
+    return key in AI_STAGES
+
+
+def get_stage(key: str) -> AIStage:
+    try:
+        return AI_STAGES[key]
+    except KeyError:
+        raise ValueError(f"unknown AI stage {key!r}")
+
+
+def embedding_stages() -> tuple[str, ...]:
+    """Stages whose model change requires a vector re-index (see #369)."""
+    return tuple(k for k, s in AI_STAGES.items() if s.kind == "embedding")

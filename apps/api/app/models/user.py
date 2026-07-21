@@ -1,6 +1,6 @@
 """User model."""
 
-from sqlalchemy import Column, String, DateTime, Text, JSON
+from sqlalchemy import Column, String, DateTime, Text, JSON, Boolean
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.sql import func
 import uuid
@@ -63,6 +63,14 @@ class User(Base):
         nullable=True,
         unique=True,
         index=True
+    )
+    # Platform-level superadmin — gates the cross-workspace AI-config dashboard (epic #356).
+    # Distinct from per-workspace RBAC roles; only a handful of platform operators.
+    is_superadmin = Column(
+        Boolean,
+        nullable=False,
+        server_default="false",
+        default=False,
     )
     created_at = Column(
         DateTime(timezone=True),

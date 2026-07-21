@@ -1,0 +1,86 @@
+"""Per-stage AI config resolution — the 3-tier precedence (epic #356, P1 #357).
+
+hard-disable → owner override → admin config → unconfigured (NO platform-env fallback)."""
+
+import pytest
+
+from app.core.crypto import encrypt_secret
+from app.models.ai_stage import AIStageConfig, AIStageOverride
+from app.services import ai_stage_resolver as R
+from app.services import ai_stages
+
+
+STAGE = "spec_scoring"
+
+
+def _admin(db, ws, *, key=None, model=None, provider=None, disabled=False):
+    row = AIStageConfig(workspace_id=ws.id, stage=STAGE, provider=provider, model=model,
+                        api_key_enc=(encrypt_secret(key) if key else None), disabled=disabled)
+    db.add(row); db.flush(); return row
+
+
+def _owner(db, ws, *, key=None, model=None, provider=None):
+    row = AIStageOverride(workspace_id=ws.id, stage=STAGE, provider=provider, model=model,
+                          api_key_enc=(encrypt_secret(key) if key else None))
+    db.add(row); db.flush(); return row
+
+
+def test_unconfigured_is_unavailable_no_platform_fallback(db, support_ws, monkeypatch):
+    # Even with platform env keys present, an unconfigured stage must NOT run.
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "ANTHROPIC_API_KEY", "env-key", raising=False)
+    res = R.resolve_stage(db, support_ws.id, STAGE)
+    assert res.available is False and res.source == "none"
+    assert res.api_key is None
+
+
+def test_admin_config_used(db, support_ws):
+    _admin(db, support_ws, key="admin-key", model="claude-x", provider="anthropic")
+    res = R.resolve_stage(db, support_ws.id, STAGE)
+    assert res.available is True and res.source == "admin"
+    assert res.api_key == "admin-key" and res.model == "claude-x" and res.provider == "anthropic"
+
+
+def test_owner_override_beats_admin(db, support_ws):
+    _admin(db, support_ws, key="admin-key", model="admin-model")
+    _owner(db, support_ws, key="owner-key", model="owner-model")
+    res = R.resolve_stage(db, support_ws.id, STAGE)
+    assert res.source == "owner" and res.api_key == "owner-key" and res.model == "owner-model"
+
+
+def test_hard_disable_beats_everything(db, support_ws):
+    _admin(db, support_ws, key="admin-key", disabled=True)
+    _owner(db, support_ws, key="owner-key")  # owner has a key, but admin disabled the stage
+    res = R.resolve_stage(db, support_ws.id, STAGE)
+    assert res.available is False and res.source == "disabled"
+    assert res.api_key is None
+
+
+def test_admin_config_without_key_is_not_usable(db, support_ws):
+    # A config row that only sets provider/model but no key ≠ usable; falls through to none.
+    _admin(db, support_ws, provider="anthropic", model="claude-x")
+    res = R.resolve_stage(db, support_ws.id, STAGE)
+    assert res.available is False and res.source == "none"
+
+
+def test_default_model_when_unset(db, support_ws):
+    _admin(db, support_ws, key="admin-key", provider="anthropic")  # no model → stage default
+    res = R.resolve_stage(db, support_ws.id, STAGE)
+    assert res.available is True
+    assert res.model == ai_stages.get_stage(STAGE).default_model
+
+
+def test_unknown_stage_rejected(db, support_ws):
+    with pytest.raises(ValueError):
+        R.resolve_stage(db, support_ws.id, "not_a_stage")
+
+
+def test_no_workspace_context(db):
+    res = R.resolve_stage(db, None, STAGE)
+    assert res.available is False and res.source == "none"
+
+
+def test_superadmin_flag_defaults_false(db, make_user):
+    u = make_user()
+    db.flush()
+    assert u.is_superadmin is False
