@@ -64,6 +64,11 @@ export const REASON_HELP: Record<string, {
     body: "Your GitHub connection needs refreshing. Reconnect GitHub, then retry.",
     connect: true, retry: true,
   },
+  empty_tree: {
+    title: "Couldn't read the repo's files",
+    body: "We reached the repo but got no files — it may be empty, or the connected GitHub token can't read its contents. Reconnect GitHub (grant this repo), or check the repo, then retry.",
+    connect: true, retry: true,
+  },
   error: {
     title: "Couldn't read the repo",
     body: "Something went wrong reaching GitHub. Please retry in a moment.",

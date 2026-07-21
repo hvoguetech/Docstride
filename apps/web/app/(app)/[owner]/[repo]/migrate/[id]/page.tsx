@@ -90,8 +90,20 @@ export default function MigrationConsolePage() {
     onSuccess: () => migQuery.refetch(),
   });
 
-  if (migQuery.isLoading || !m) {
+  if (migQuery.isLoading) {
     return <div className="p-6 text-sm text-muted-foreground">Loading migration…</div>;
+  }
+  if (migQuery.isError || !m) {
+    return (
+      <div className="p-6 text-sm">
+        <Link href={`/${owner}/${repo}/migrate`} className="text-muted-foreground hover:text-foreground">
+          ← Migrations
+        </Link>
+        <p className="mt-2 text-red-600">
+          Couldn&apos;t load this migration{migQuery.error ? `: ${(migQuery.error as Error).message}` : ''}.
+        </p>
+      </div>
+    );
   }
 
   const det = m.detected;
@@ -103,6 +115,10 @@ export default function MigrationConsolePage() {
   const provisionInfo = m.stages?.provision;
   const provisioning = provisionInfo?.status === 'running';
   const transferInfo = m.stages?.transfer;
+  // Surface any action (launch) failure — the stage panels show runtime failures, this shows
+  // failed POSTs (bad request / network / 500) that otherwise silently re-enable the button.
+  const actionError = (confirm.error || redetect.error || setCreds.error
+    || provisionMut.error || transferMut.error) as Error | undefined;
 
   return (
     <div className="flex h-[calc(100vh-4rem)] flex-col">
@@ -125,6 +141,12 @@ export default function MigrationConsolePage() {
 
         {/* Center: active-stage panel */}
         <main className="min-w-0 flex-1 overflow-auto p-6">
+          {actionError && (
+            <div className="mb-4 flex items-start gap-2 rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-950 dark:text-red-300">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{actionError.message}</span>
+            </div>
+          )}
           <div className="mb-4 flex items-center justify-between">
             <h2 className="text-lg font-semibold">Detect</h2>
             <Button

@@ -103,7 +103,7 @@ function CategoryBadge({ name, isTemplate }: { name?: string | null; isTemplate?
   return (
     <>
       {name && (
-        <Badge variant="outline" className="text-[10px] px-1.5 shrink-0 bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950 dark:text-sky-300">
+        <Badge variant="outline" className="text-[10px] px-1.5 shrink-0 bg-primary/10 text-primary border-primary/30 dark:bg-primary/15">
           {name}
         </Badge>
       )}

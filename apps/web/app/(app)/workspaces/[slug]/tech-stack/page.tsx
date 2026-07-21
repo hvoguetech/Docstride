@@ -243,7 +243,7 @@ export default function TechStackPage() {
           <Card>
             <CardHeader>
               <CardTitle className="text-base flex items-center gap-1.5">
-                <Wand2 className="h-4 w-4 text-violet-500" /> Capabilities <span className="text-xs font-normal text-muted-foreground">(auto)</span>
+                <Wand2 className="h-4 w-4 text-primary" /> Capabilities <span className="text-xs font-normal text-muted-foreground">(auto)</span>
               </CardTitle>
               <CardDescription>
                 Derived from your services — these are the options the Architect chooses from.
@@ -354,10 +354,10 @@ function SeedRow({ slug, onProposed }: { slug: string; onProposed: (f: Fragment)
         <span className="text-xs text-muted-foreground self-center mr-1">Populate:</span>
         <Badge variant="outline" className="py-1">Pick providers below</Badge>
         <Button variant="outline" size="sm" onClick={() => setExtractOpen(true)}>
-          <FileSearch className="h-4 w-4 mr-1.5 text-blue-500" /> Extract from code
+          <FileSearch className="h-4 w-4 mr-1.5 text-primary" /> Extract from code
         </Button>
         <Button variant="outline" size="sm" onClick={() => setAiOpen(true)}>
-          <Sparkles className="h-4 w-4 mr-1.5 text-violet-500" /> Seed with AI
+          <Sparkles className="h-4 w-4 mr-1.5 text-primary" /> Seed with AI
         </Button>
         <Button variant="outline" size="sm" disabled title="Needs a connected Railway account — coming soon">
           <Cloud className="h-4 w-4 mr-1.5" /> Auto-detect from Railway

@@ -125,7 +125,7 @@ export default async function LandingPage() {
       <header className="sticky top-0 z-50 border-b border-white/10 bg-[#05050b]/80 backdrop-blur">
         <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-6">
           <div className="flex items-center gap-2">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500 to-fuchsia-500 text-sm font-bold">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-primary to-primary/70 text-sm font-bold">
               R
             </div>
             <span className="font-semibold tracking-tight">Ramanaos</span>
@@ -140,7 +140,7 @@ export default async function LandingPage() {
             {user ? (
               <Link
                 href="/builder"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-4 py-2 font-semibold text-slate-900 transition-colors hover:bg-indigo-50"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-4 py-2 font-semibold text-slate-900 transition-colors hover:bg-accent"
               >
                 Open app <ArrowRight className="h-4 w-4" />
               </Link>
@@ -151,7 +151,7 @@ export default async function LandingPage() {
                 </Link>
                 <Link
                   href="/register"
-                  className="rounded-lg bg-white px-4 py-2 font-semibold text-slate-900 transition-colors hover:bg-indigo-50"
+                  className="rounded-lg bg-white px-4 py-2 font-semibold text-slate-900 transition-colors hover:bg-accent"
                 >
                   Start free
                 </Link>
@@ -176,7 +176,7 @@ export default async function LandingPage() {
             'Human close-gate on every issue',
           ].map((t) => (
             <div key={t} className="flex items-center gap-2 bg-[#08080f] px-4 py-3 text-white/75">
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-indigo-400" />
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-primary" />
               {t}
             </div>
           ))}
@@ -187,7 +187,7 @@ export default async function LandingPage() {
       <section className="mx-auto max-w-6xl px-6 py-20">
         <h2 className="max-w-3xl text-3xl font-bold tracking-tight sm:text-4xl">
           The agent problems everyone hits —{' '}
-          <span className="bg-gradient-to-r from-indigo-300 to-fuchsia-300 bg-clip-text text-transparent">
+          <span className="bg-gradient-to-r from-primary to-primary/80 bg-clip-text text-transparent">
             solved at the source
           </span>
         </h2>
@@ -201,7 +201,7 @@ export default async function LandingPage() {
               key={p.answer}
               className="rounded-2xl border border-white/10 bg-white/[0.03] p-5 transition-colors hover:border-white/20"
             >
-              <p.icon className="h-6 w-6 text-indigo-400" />
+              <p.icon className="h-6 w-6 text-primary" />
               <p className="mt-4 text-xs uppercase tracking-wide text-white/40 line-through decoration-white/30">
                 {p.problem}
               </p>
@@ -223,7 +223,7 @@ export default async function LandingPage() {
             {STEPS.map((s, i) => (
               <div key={s.title} className="relative rounded-2xl border border-white/10 bg-[#08080f] p-6">
                 <div className="flex items-center gap-3">
-                  <span className="flex h-8 w-8 items-center justify-center rounded-full border border-white/15 text-sm font-semibold text-indigo-300">
+                  <span className="flex h-8 w-8 items-center justify-center rounded-full border border-white/15 text-sm font-semibold text-primary">
                     {i + 1}
                   </span>
                   <s.icon className="h-5 w-5 text-white/70" />
@@ -249,9 +249,9 @@ export default async function LandingPage() {
           {FEATURES.map((f) => (
             <div
               key={f.title}
-              className="group rounded-2xl border border-white/10 bg-white/[0.03] p-6 transition-colors hover:border-indigo-400/40"
+              className="group rounded-2xl border border-white/10 bg-white/[0.03] p-6 transition-colors hover:border-primary/30"
             >
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500/20 to-fuchsia-500/20 text-indigo-300">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-primary/20 to-primary/10 text-primary">
                 <f.icon className="h-5 w-5" />
               </div>
               <h3 className="mt-4 font-semibold">{f.title}</h3>
@@ -263,14 +263,14 @@ export default async function LandingPage() {
 
       {/* Accountability differentiator */}
       <section id="accountability" className="relative overflow-hidden border-y border-white/10">
-        <div className="pointer-events-none absolute inset-0 bg-gradient-to-br from-indigo-600/15 via-transparent to-fuchsia-600/15" />
+        <div className="pointer-events-none absolute inset-0 bg-gradient-to-br from-primary/15 via-transparent to-primary/15" />
         <div className="relative mx-auto max-w-4xl px-6 py-24 text-center">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 py-1 text-xs font-medium text-indigo-100">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 py-1 text-xs font-medium text-primary">
             <ShieldCheck className="h-3.5 w-3.5" /> The Ramanaos difference
           </span>
           <h2 className="mt-6 text-3xl font-bold tracking-tight sm:text-5xl">
             Agents execute.{' '}
-            <span className="bg-gradient-to-r from-indigo-300 to-fuchsia-300 bg-clip-text text-transparent">
+            <span className="bg-gradient-to-r from-primary to-primary/80 bg-clip-text text-transparent">
               Humans stay accountable.
             </span>
           </h2>
@@ -294,7 +294,7 @@ export default async function LandingPage() {
         <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
           <Link
             href={user ? '/builder' : '/register'}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-white px-6 py-3 text-sm font-semibold text-slate-900 shadow-sm transition-colors hover:bg-indigo-50"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-white px-6 py-3 text-sm font-semibold text-slate-900 shadow-sm transition-colors hover:bg-accent"
           >
             {user ? 'Open app' : 'Start free'} <ArrowRight className="h-4 w-4" />
           </Link>
@@ -313,7 +313,7 @@ export default async function LandingPage() {
       <footer className="border-t border-white/10">
         <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-4 px-6 py-10 text-sm text-white/50 sm:flex-row">
           <div className="flex items-center gap-2">
-            <div className="flex h-6 w-6 items-center justify-center rounded bg-gradient-to-br from-indigo-500 to-fuchsia-500 text-xs font-bold text-white">
+            <div className="flex h-6 w-6 items-center justify-center rounded bg-gradient-to-br from-primary to-primary/70 text-xs font-bold text-white">
               R
             </div>
             <span>Ramanaos — spec-driven development, run by agents.</span>
