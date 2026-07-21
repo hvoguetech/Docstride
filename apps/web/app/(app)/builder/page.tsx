@@ -130,7 +130,9 @@ export default function BuilderPage() {
                   repo={r.name}
                   repoId={r.id}
                   workspaceSlug={r.workspace_id ? wsSlugById.get(r.workspace_id) : undefined}
-                  className="opacity-0 group-hover:opacity-100 data-[state=open]:opacity-100"
+                  // Always visible (subtle) so the affordance is discoverable — including on touch,
+                  // where hover-reveal never fires; brightens on hover / when open.
+                  className="opacity-60 hover:opacity-100 data-[state=open]:opacity-100"
                 />
               </div>
             );
