@@ -172,14 +172,16 @@ export default function TeamPage() {
   }
 
   async function handleAdd() {
-    const username = newUsername.trim();
-    if (!username) return;
+    const value = newUsername.trim();
+    if (!value) return;
     setAdding(true);
     setActionError(null);
     try {
+      // One box accepts a username OR an email; send whichever it looks like.
+      const identifier = value.includes('@') ? { email: value } : { username: value };
       await apiFetch(`/workspaces/${slug}/members`, {
         method: 'POST',
-        body: JSON.stringify({ username, role: newRole }),
+        body: JSON.stringify({ ...identifier, role: newRole }),
       });
       setNewUsername('');
       setNewRole('user');
@@ -285,12 +287,12 @@ export default function TeamPage() {
           <CardTitle className="flex items-center gap-2 text-base">
             <UserPlus className="h-4 w-4" /> Add a member
           </CardTitle>
-          <CardDescription>Add an existing user by username and assign a role.</CardDescription>
+          <CardDescription>Add an existing user by username or email and assign a role.</CardDescription>
         </CardHeader>
         <CardContent>
           <div className="flex flex-col sm:flex-row gap-2">
             <Input
-              placeholder="username"
+              placeholder="username or email"
               value={newUsername}
               onChange={(e) => setNewUsername(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && handleAdd()}
