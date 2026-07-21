@@ -164,6 +164,17 @@ def classify(paths: set[str], files: dict) -> dict:
             "migrations": any(p.startswith("supabase/migrations/") for p in paths),
             "storage": any("supabase.storage" in f or "storage.objects" in f for f in files.values()),
         }
+        # Source project ref/url — for Situation A this IS the migration target (their own project).
+        config = files.get("supabase/config.toml", "")
+        ref = ""
+        pm = re.search(r'project_id\s*=\s*"([^"]+)"', config)
+        if pm:
+            ref = pm.group(1)
+        um = re.search(r"https://([a-z0-9]+)\.supabase\.co", env + client_ts + client_server)
+        if um and not ref:
+            ref = um.group(1)
+        result["supabase_ref"] = ref or None
+        result["supabase_url"] = (f"https://{ref}.supabase.co" if ref else (um.group(0) if um else None))
         result["needs_credentials"] = result["situation"] != "own"
     elif backend == "custom_api":
         result["needs_credentials"] = False

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import Column, String, DateTime, ForeignKey, Index
+from sqlalchemy import Column, String, Text, DateTime, ForeignKey, Index
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.sql import func
 
@@ -62,8 +62,11 @@ class Migration(Base):
 
     # Detect output: {archetype, backend, situation, key_scheme, services, needs_credentials, notes}.
     detected = Column(JSONB, nullable=True)
-    # Provision output: {supabase_project_ref, vercel_project_id, ...}.
+    # Provision output: {supabase_ref, supabase_url, vercel_project_id, vercel_project_name}.
     target = Column(JSONB, nullable=True)
+    # Encrypted JSON of target-side credentials (Vercel token, Supabase Management token, …).
+    # Never returned by the API; decrypted only at execution time (NFR-4).
+    target_secrets_enc = Column(Text, nullable=True)
     # Per-stage progress: {stage: {status, run_id, artifacts, error}} — keyed by stage so a
     # re-run of a stage converges (idempotency) rather than duplicating.
     stages = Column(JSONB, nullable=False, default=dict)

@@ -16,11 +16,15 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+import json
+
+from ..core.crypto import encrypt_secret
 from ..core.database import get_db
 from ..middleware.auth import get_current_user_or_api_key
 from ..models.migration import Migration
 from ..models.user import User
 from ..services import migration_engine  # noqa: F401 — registers MigrationDetectEngine on the port
+from ..services import migration_provision  # noqa: F401 — registers MigrationProvisionEngine on the port
 from .documents import get_repository_or_404
 
 router = APIRouter()
@@ -41,6 +45,17 @@ class ConfirmAccessRequest(BaseModel):
     note: str | None = None
 
 
+class TargetCredentialsRequest(BaseModel):
+    owner: str
+    repo: str
+    vercel_token: str
+    vercel_team_id: str | None = None
+    # Situation B (create a managed Supabase project) — accepted now, used when that stage lands.
+    supabase_mgmt_token: str | None = None
+    supabase_org: str | None = None
+    db_pass: str | None = None
+
+
 def _migration_dict(m: Migration) -> dict:
     return {
         "id": str(m.id),
@@ -51,6 +66,7 @@ def _migration_dict(m: Migration) -> dict:
         "phase": m.phase,
         "detected": m.detected,
         "target": m.target,
+        "has_target_secrets": bool(m.target_secrets_enc),
         "stages": m.stages or {},
         "created_at": str(m.created_at) if m.created_at else None,
         "updated_at": str(m.updated_at) if m.updated_at else None,
@@ -199,3 +215,76 @@ async def confirm_access(
     db.commit()
     db.refresh(migration)
     return _migration_dict(migration)
+
+
+@router.post("/migrations/{migration_id}/target-credentials")
+async def set_target_credentials(
+    migration_id: str,
+    body: TargetCredentialsRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Human: store the target-side tokens (Vercel, optional Supabase Management) encrypted.
+    Never returned by the API — decrypted only at Provision execution time (NFR-4)."""
+    _require_human(current_user)
+    migration = _get_or_404(db, migration_id)
+    creds = {k: v for k, v in {
+        "vercel_token": body.vercel_token,
+        "vercel_team_id": body.vercel_team_id,
+        "supabase_mgmt_token": body.supabase_mgmt_token,
+        "supabase_org": body.supabase_org,
+        "db_pass": body.db_pass,
+    }.items() if v}
+    migration.target_secrets_enc = encrypt_secret(json.dumps(creds))
+    db.commit()
+    db.refresh(migration)
+    return _migration_dict(migration)
+
+
+def _launch_provision(db: Session, *, repository, migration: Migration, current_user: User) -> dict:
+    """Open a ``migration_provision`` run and dispatch it by id through the port."""
+    from ..models.agent_trace import AgentRun
+    from ..services import agent_dispatcher
+
+    run = AgentRun(
+        agent_user_id=current_user.id,
+        agent_name="migration-provision",
+        repository_id=repository.id,
+        workspace_id=repository.workspace_id,
+        issue_id=None,
+        runtime="migration_provision",
+        engine_input={"migration_id": str(migration.id)},
+        status="running",
+    )
+    db.add(run)
+    db.commit()
+    db.refresh(run)
+
+    migration.stages = {**(migration.stages or {}),
+                        "provision": {"status": "running", "run_id": str(run.id)}}
+    migration.status = "running"
+    migration.current_stage = "provision"
+    db.commit()
+
+    agent_dispatcher.get_dispatcher().dispatch(str(run.id))
+    return {"run_id": str(run.id), "status": run.status,
+            "stream_url": f"/api/v1/runs/{run.id}/stream"}
+
+
+@router.post("/migrations/{migration_id}/provision")
+async def provision(
+    migration_id: str,
+    owner: str,
+    repo: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Launch Provision — create the Vercel project + record the Supabase target (API-only)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    migration = _get_or_404(db, migration_id)
+    if not migration.target_secrets_enc:
+        raise HTTPException(status_code=400,
+                            detail="Set target credentials (a Vercel token) before provisioning.")
+    launched = _launch_provision(db, repository=repository, migration=migration, current_user=current_user)
+    db.refresh(migration)
+    return {"migration": _migration_dict(migration), **launched}

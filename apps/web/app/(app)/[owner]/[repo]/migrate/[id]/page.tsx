@@ -3,12 +3,14 @@
 /** Migration stage console (spec v3): left = stage stepper, center = active-stage panel + CTA,
  *  right = live run stream. This slice fully wires Connect + Detect end-to-end; later stages
  *  render as placeholders behind their human gates. */
+import { useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { queryKeys } from '@/lib/query-keys';
-import { ArrowLeft, Loader2, ShieldCheck, RefreshCw, AlertTriangle, CheckCircle2, Github } from 'lucide-react';
+import { ArrowLeft, Loader2, ShieldCheck, RefreshCw, AlertTriangle, CheckCircle2, Github, Server } from 'lucide-react';
 import {
   migrationApi, MigrationStepper, RunStreamPane, StatusPill, useRunStream,
   REASON_HELP, CONNECT_GITHUB_STEPS,
@@ -68,6 +70,15 @@ export default function MigrationConsolePage() {
     mutationFn: () => migrationApi.redetect(id, owner, repo),
     onSuccess: () => migQuery.refetch(),
   });
+  const [vercelToken, setVercelToken] = useState('');
+  const setCreds = useMutation({
+    mutationFn: () => migrationApi.setTargetCredentials(id, owner, repo, vercelToken),
+    onSuccess: () => { setVercelToken(''); migQuery.refetch(); },
+  });
+  const provisionMut = useMutation({
+    mutationFn: () => migrationApi.provision(id, owner, repo),
+    onSuccess: () => migQuery.refetch(),
+  });
 
   if (migQuery.isLoading || !m) {
     return <div className="p-6 text-sm text-muted-foreground">Loading migration…</div>;
@@ -79,6 +90,8 @@ export default function MigrationConsolePage() {
   const readFailed = detectInfo?.status === 'blocked' && !!detectInfo?.reason;
   const help = readFailed ? (REASON_HELP[detectInfo!.reason as string] ?? REASON_HELP.error) : null;
   const needsCreds = !!det?.needs_credentials;
+  const provisionInfo = m.stages?.provision;
+  const provisioning = provisionInfo?.status === 'running';
 
   return (
     <div className="flex h-[calc(100vh-4rem)] flex-col">
@@ -185,6 +198,72 @@ export default function MigrationConsolePage() {
                   <div className="mt-3">
                     <Button disabled title="Plan stage lands next">Review plan (coming soon)</Button>
                   </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {det && !readFailed && (
+            <div className="mt-6 space-y-3 rounded-md border p-4">
+              <div className="flex items-center gap-2 text-sm font-semibold">
+                <Server className="h-4 w-4" /> Provision — Vercel + Supabase target
+              </div>
+              {m.target ? (
+                <div className="space-y-1 text-sm">
+                  <div className="flex items-center gap-2 font-medium text-green-700 dark:text-green-400">
+                    <CheckCircle2 className="h-4 w-4" /> Provisioned
+                  </div>
+                  <div className="text-muted-foreground">
+                    Vercel project: <span className="font-medium text-foreground">{m.target.vercel_project_name}</span>
+                  </div>
+                  {m.target.supabase_ref && (
+                    <div className="text-muted-foreground">
+                      Supabase target: <span className="font-medium text-foreground">{m.target.supabase_ref}</span>
+                    </div>
+                  )}
+                  {m.target.supabase_pending && (
+                    <div className="text-amber-600 dark:text-amber-400">
+                      Supabase target pending — Situation B project-creation lands next.
+                    </div>
+                  )}
+                </div>
+              ) : provisioning ? (
+                <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <Loader2 className="h-4 w-4 animate-spin" /> Provisioning… watch the run stream →
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {provisionInfo?.status === 'blocked' && provisionInfo?.message && (
+                    <div className="flex items-start gap-2 rounded border border-red-300 bg-red-50 p-2 text-xs text-red-700 dark:border-red-800 dark:bg-red-950 dark:text-red-300">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />{provisionInfo.message}
+                    </div>
+                  )}
+                  {!m.has_target_secrets ? (
+                    <div className="space-y-2">
+                      <p className="text-sm text-muted-foreground">
+                        Paste a <strong>Vercel access token</strong> (Vercel → Account Settings → Tokens) so we can
+                        create the target project. Stored encrypted, used only for provisioning.
+                      </p>
+                      <div className="flex gap-2">
+                        <Input
+                          type="password" placeholder="vercel_xxx" value={vercelToken}
+                          onChange={(e) => setVercelToken(e.target.value)} className="flex-1"
+                        />
+                        <Button variant="outline" onClick={() => setCreds.mutate()} disabled={!vercelToken.trim() || setCreds.isPending}>
+                          {setCreds.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Save token'}
+                        </Button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2">
+                      <Button onClick={() => provisionMut.mutate()} disabled={provisionMut.isPending}>
+                        {provisionMut.isPending
+                          ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Provisioning…</>
+                          : <><Server className="mr-2 h-4 w-4" />Provision</>}
+                      </Button>
+                      <span className="text-xs text-muted-foreground">Vercel token saved ✓</span>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

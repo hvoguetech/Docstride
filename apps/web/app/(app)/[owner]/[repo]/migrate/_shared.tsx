@@ -83,6 +83,14 @@ export interface Detected {
   source_ref?: string;
 }
 
+export interface Target {
+  vercel_project_id?: string;
+  vercel_project_name?: string;
+  supabase_ref?: string;
+  supabase_url?: string;
+  supabase_pending?: boolean;
+}
+
 export interface Migration {
   id: string;
   source_repo: string;
@@ -91,7 +99,8 @@ export interface Migration {
   current_stage: MigrationStage;
   phase: string;
   detected?: Detected | null;
-  target?: unknown;
+  target?: Target | null;
+  has_target_secrets?: boolean;
   stages: Record<string, StageInfo>;
   created_at?: string;
   updated_at?: string;
@@ -144,6 +153,13 @@ export const migrationApi = {
   redetect: (id: string, owner: string, repo: string) =>
     apiFetch<{ run_id: string }>(
       `/migration/migrations/${id}/redetect?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}`,
+      { method: 'POST' }),
+  setTargetCredentials: (id: string, owner: string, repo: string, vercel_token: string) =>
+    apiFetch<Migration>(`/migration/migrations/${id}/target-credentials`,
+      { method: 'POST', body: JSON.stringify({ owner, repo, vercel_token }) }),
+  provision: (id: string, owner: string, repo: string) =>
+    apiFetch<{ run_id: string }>(
+      `/migration/migrations/${id}/provision?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}`,
       { method: 'POST' }),
 };
 
