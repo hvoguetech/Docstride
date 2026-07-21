@@ -139,7 +139,7 @@ export default function BuilderPage() {
 
   const activeSpec = specs.find((s) => s.id === activeDocId) || null;
   const status: { label: string; tone: Tone } = !activeDocId
-    ? { label: 'New session', tone: 'neutral' }
+    ? { label: 'New project', tone: 'neutral' }
     : activeSpec?.readiness === 'agent_ready'
       ? { label: 'Approved', tone: 'green' }
       : activeSpec?.readiness === 'in_review'
