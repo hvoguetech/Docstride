@@ -26,6 +26,7 @@ export interface StageInfo {
   access?: unknown;
   reason?: string;   // Detect read-failure reason: not_github | private_or_missing | no_access | auth | error
   message?: string;
+  note?: string;     // human note (e.g. Transfer no-op / done summary)
 }
 
 // Step-by-step for connecting GitHub, written for non-technical users.
@@ -163,6 +164,10 @@ export const migrationApi = {
   provision: (id: string, owner: string, repo: string) =>
     apiFetch<{ run_id: string }>(
       `/migration/migrations/${id}/provision?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}`,
+      { method: 'POST' }),
+  transfer: (id: string, owner: string, repo: string) =>
+    apiFetch<{ run_id: string }>(
+      `/migration/migrations/${id}/transfer?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}`,
       { method: 'POST' }),
 };
 

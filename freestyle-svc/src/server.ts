@@ -13,7 +13,7 @@
 import { timingSafeEqual } from "node:crypto";
 import Fastify from "fastify";
 import { config } from "./config.js";
-import { createPreview, getStatus, vmAlive, commitPush, teardownPreview, freestyleEnabled, type CreatePreviewInput } from "./freestyle.js";
+import { createPreview, getStatus, vmAlive, commitPush, teardownPreview, runCommands, freestyleEnabled, type CreatePreviewInput, type RunCommandsInput } from "./freestyle.js";
 
 const app = Fastify({ logger: true, bodyLimit: 4 * 1024 * 1024 });
 
@@ -82,6 +82,19 @@ app.post<{ Params: { id: string }; Body: { branch?: string; message?: string; gi
     }
   },
 );
+
+// One-shot command runner for the migration stages (Transfer/Codemod/Deploy): clone + run an
+// ordered command list in an ephemeral VM, return each command's output. Synchronous — the whole
+// job runs before the response (the caller uses a long HTTP timeout).
+app.post<{ Body: RunCommandsInput }>("/exec", async (req, reply) => {
+  if (!freestyleEnabled()) return reply.code(503).send({ error: "preview disabled" });
+  try {
+    return await runCommands(req.body ?? ({} as RunCommandsInput));
+  } catch (err) {
+    req.log.error(err, "runCommands failed");
+    return reply.code(502).send({ error: (err as Error).message });
+  }
+});
 
 app.delete<{ Params: { id: string } }>("/preview/:id", async (req, reply) => {
   if (!freestyleEnabled()) return reply.code(503).send({ error: "preview disabled" });

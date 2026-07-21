@@ -27,6 +27,7 @@ from ..services import langgraph_engine  # noqa: F401 — registers LangGraphEng
 from ..services import preview_provisioning  # noqa: F401 — registers PreviewEngine on the port (worker side)
 from ..services import migration_engine  # noqa: F401 — registers MigrationDetectEngine on the port (worker side)
 from ..services import migration_provision  # noqa: F401 — registers MigrationProvisionEngine on the port (worker side)
+from ..services import migration_transfer  # noqa: F401 — registers MigrationTransferEngine on the port (worker side)
 
 logger = logging.getLogger(__name__)
 

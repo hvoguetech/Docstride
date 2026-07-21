@@ -100,3 +100,22 @@ def teardown(env_id: str) -> bool:
     if not is_enabled() or not env_id:
         return False
     return _api("DELETE", f"/preview/{env_id}") is not None
+
+
+def run_commands(*, repo_url: str, commands: list[str], env: Optional[dict] = None,
+                 git_token: Optional[str] = None, subdir: Optional[str] = None,
+                 timeout_ms_per_command: Optional[int] = None,
+                 http_timeout: float = 900.0) -> Optional[dict]:
+    """One-shot command runner (atlas #332 — migration Transfer): clone ``repo_url`` in a fresh
+    ephemeral VM, run ``commands`` in order (each its own exec), tear the VM down, and return
+    ``{ok, vmId, results:[{command, stdout, stderr, exitCode}]}``. Synchronous — the whole job runs
+    before the response, so a long ``http_timeout`` is used. ``None`` when disabled / transport error."""
+    if not is_enabled():
+        logger.info("freestyle_client: FREESTYLE_SERVICE_URL unset — run_commands is a no-op")
+        return None
+    body: dict = {"repoUrl": repo_url, "commands": commands, "env": env or {}, "gitToken": git_token}
+    if subdir:
+        body["subdir"] = subdir
+    if timeout_ms_per_command:
+        body["timeoutMsPerCommand"] = timeout_ms_per_command
+    return _api("POST", "/exec", body, timeout=http_timeout)

@@ -422,3 +422,75 @@ export async function teardownPreview(id: string): Promise<void> {
   boots.delete(id);
   await fs().vms.delete({ vmId });
 }
+
+// ── One-shot command runner (atlas #332 — migration Transfer/Codemod/Deploy) ─────────────────
+
+export interface RunCommandsInput {
+  repoUrl: string;
+  commands: string[];
+  env?: Record<string, string>;
+  gitToken?: string;
+  subdir?: string;
+  timeoutMsPerCommand?: number;
+}
+export interface CommandResult { command: string; stdout: string; stderr: string; exitCode: number; }
+export interface RunCommandsResult { ok: boolean; vmId: string; results: CommandResult[]; }
+
+/**
+ * Run an ordered command list in a fresh EPHEMERAL VM against a cloned repo, returning each
+ * command's {stdout, stderr, exitCode}. Unlike the preview path (which starts a long-running dev
+ * server), this is a one-shot job for the migration stages (e.g. `supabase link` / `db push` /
+ * `functions deploy`). Each command is its OWN short exec — a single multi-minute *blocking* exec
+ * drops Freestyle's HTTP connection, so we never run one giant script. Stops at the first non-zero
+ * exit and always tears the VM down.
+ */
+export async function runCommands(input: RunCommandsInput): Promise<RunCommandsResult> {
+  if (!input.repoUrl) throw new Error("repoUrl is required");
+  if (!input.commands?.length) throw new Error("commands is required and non-empty");
+  const appDir = config.appDir;
+  const perTimeout = input.timeoutMsPerCommand ?? 5 * 60_000;
+  const subdir = input.subdir ? input.subdir.replace(/^\/+|\/+$/g, "") : "";
+  const workdir = subdir ? `${appDir}/${subdir}` : appDir;
+
+  // Prefer the prebaked snapshot (toolchain + postgres-client already inside); else a node VM.
+  const persistence = { type: "ephemeral" as const };
+  const createOpts: any = config.snapshotId
+    ? { snapshotId: config.snapshotId, persistence, idleTimeoutSeconds: config.idleTimeoutSeconds }
+    : { with: { node: new VmNodeJs() }, persistence, idleTimeoutSeconds: config.idleTimeoutSeconds };
+  const res: any = await fs().vms.create(createOpts);
+  const vm: VmHandle = res.vm;
+  const vmId: string = res.vmId;
+
+  const results: CommandResult[] = [];
+  const cap = (s: string | null | undefined) => `${s ?? ""}`.slice(-4000);
+  try {
+    // 1. Clone (its own script file → no nested-quote escaping of the authed URL).
+    const cloneScript =
+      `set -e\nrm -rf ${appDir}\ngit clone --depth 1 ${shq(authedUrl(input.repoUrl, input.gitToken))} ${appDir}\n`;
+    await vm.fs.writeTextFile(`/tmp/mig-clone.sh`, cloneScript);
+    const cloneR = await vm.exec({ command: `bash -lc 'bash /tmp/mig-clone.sh'`, timeoutMs: 5 * 60_000 });
+    results.push({ command: "git clone", stdout: cap(cloneR.stdout), stderr: cap(cloneR.stderr), exitCode: cloneR.statusCode ?? 0 });
+    if ((cloneR.statusCode ?? 0) !== 0) return { ok: false, vmId, results };
+
+    // 2. Inject env as sourced export lines (robust for values with spaces/special chars).
+    const env = input.env || {};
+    const envKeys = Object.keys(env);
+    if (envKeys.length) {
+      const envFile = envKeys.map((k) => `export ${k}=${shq(env[k])}`).join("\n") + "\n";
+      await vm.fs.writeTextFile(`/tmp/mig.env`, envFile);
+    }
+
+    // 3. Each command → its own script (source env, cd workdir), run as a short exec.
+    for (const command of input.commands) {
+      const script = `set -e\ncd ${workdir}\n[ -f /tmp/mig.env ] && . /tmp/mig.env\n${command}\n`;
+      await vm.fs.writeTextFile(`/tmp/mig-cmd.sh`, script);
+      const r = await vm.exec({ command: `bash -lc 'bash /tmp/mig-cmd.sh'`, timeoutMs: perTimeout });
+      const cr: CommandResult = { command, stdout: cap(r.stdout), stderr: cap(r.stderr), exitCode: r.statusCode ?? 0 };
+      results.push(cr);
+      if (cr.exitCode !== 0) return { ok: false, vmId, results };
+    }
+    return { ok: true, vmId, results };
+  } finally {
+    try { await fs().vms.delete({ vmId }); } catch { /* best-effort teardown */ }
+  }
+}

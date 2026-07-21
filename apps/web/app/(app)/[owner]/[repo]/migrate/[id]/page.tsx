@@ -10,7 +10,7 @@ import { useQuery, useMutation } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { queryKeys } from '@/lib/query-keys';
-import { ArrowLeft, Loader2, ShieldCheck, RefreshCw, AlertTriangle, CheckCircle2, Github, Server } from 'lucide-react';
+import { ArrowLeft, Loader2, ShieldCheck, RefreshCw, AlertTriangle, CheckCircle2, Github, Server, Database } from 'lucide-react';
 import {
   migrationApi, MigrationStepper, RunStreamPane, StatusPill, useRunStream,
   REASON_HELP, CONNECT_GITHUB_STEPS,
@@ -85,6 +85,10 @@ export default function MigrationConsolePage() {
     mutationFn: () => migrationApi.provision(id, owner, repo),
     onSuccess: () => migQuery.refetch(),
   });
+  const transferMut = useMutation({
+    mutationFn: () => migrationApi.transfer(id, owner, repo),
+    onSuccess: () => migQuery.refetch(),
+  });
 
   if (migQuery.isLoading || !m) {
     return <div className="p-6 text-sm text-muted-foreground">Loading migration…</div>;
@@ -98,6 +102,7 @@ export default function MigrationConsolePage() {
   const needsCreds = !!det?.needs_credentials;
   const provisionInfo = m.stages?.provision;
   const provisioning = provisionInfo?.status === 'running';
+  const transferInfo = m.stages?.transfer;
 
   return (
     <div className="flex h-[calc(100vh-4rem)] flex-col">
@@ -286,6 +291,40 @@ export default function MigrationConsolePage() {
                       <span className="text-xs text-muted-foreground">Vercel token saved ✓</span>
                     </div>
                   )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {det && !readFailed && m.target && (
+            <div className="mt-4 space-y-3 rounded-md border p-4">
+              <div className="flex items-center gap-2 text-sm font-semibold">
+                <Database className="h-4 w-4" /> Transfer — schema → target Supabase
+              </div>
+              {transferInfo?.status === 'done' ? (
+                <div className="flex items-center gap-2 text-sm font-medium text-green-700 dark:text-green-400">
+                  <CheckCircle2 className="h-4 w-4" /> {transferInfo.note || 'Schema applied'}
+                </div>
+              ) : transferInfo?.status === 'running' ? (
+                <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <Loader2 className="h-4 w-4 animate-spin" /> Transferring… watch the run stream →
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {transferInfo?.status === 'blocked' && transferInfo?.message && (
+                    <div className="flex items-start gap-2 rounded border border-red-300 bg-red-50 p-2 text-xs text-red-700 dark:border-red-800 dark:bg-red-950 dark:text-red-300">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />{transferInfo.message}
+                    </div>
+                  )}
+                  <p className="text-sm text-muted-foreground">
+                    Clone the repo in a VM and apply the schema (<code>supabase db push</code>) to the target project.
+                    {det?.situation === 'own' && ' (Situation A: data already lives in your project — this is a no-op.)'}
+                  </p>
+                  <Button onClick={() => transferMut.mutate()} disabled={transferMut.isPending}>
+                    {transferMut.isPending
+                      ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Transferring…</>
+                      : <><Database className="mr-2 h-4 w-4" />Transfer schema</>}
+                  </Button>
                 </div>
               )}
             </div>

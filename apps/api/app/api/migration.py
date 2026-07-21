@@ -25,6 +25,7 @@ from ..models.migration import Migration
 from ..models.user import User
 from ..services import migration_engine  # noqa: F401 — registers MigrationDetectEngine on the port
 from ..services import migration_provision  # noqa: F401 — registers MigrationProvisionEngine on the port
+from ..services import migration_transfer  # noqa: F401 — registers MigrationTransferEngine on the port
 from .documents import get_repository_or_404
 
 router = APIRouter()
@@ -288,5 +289,51 @@ async def provision(
         raise HTTPException(status_code=400,
                             detail="Set target credentials (a Vercel token) before provisioning.")
     launched = _launch_provision(db, repository=repository, migration=migration, current_user=current_user)
+    db.refresh(migration)
+    return {"migration": _migration_dict(migration), **launched}
+
+
+def _launch_transfer(db: Session, *, repository, migration: Migration, current_user: User) -> dict:
+    """Open a ``migration_transfer`` run (clone in a VM + apply schema) and dispatch it by id."""
+    from ..models.agent_trace import AgentRun
+    from ..services import agent_dispatcher
+
+    run = AgentRun(
+        agent_user_id=current_user.id,
+        agent_name="migration-transfer",
+        repository_id=repository.id,
+        workspace_id=repository.workspace_id,
+        issue_id=None,
+        runtime="migration_transfer",
+        engine_input={"migration_id": str(migration.id)},
+        status="running",
+    )
+    db.add(run)
+    db.commit()
+    db.refresh(run)
+
+    migration.stages = {**(migration.stages or {}),
+                        "transfer": {"status": "running", "run_id": str(run.id)}}
+    migration.status = "running"
+    migration.current_stage = "transfer"
+    db.commit()
+
+    agent_dispatcher.get_dispatcher().dispatch(str(run.id))
+    return {"run_id": str(run.id), "status": run.status,
+            "stream_url": f"/api/v1/runs/{run.id}/stream"}
+
+
+@router.post("/migrations/{migration_id}/transfer")
+async def transfer(
+    migration_id: str,
+    owner: str,
+    repo: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Launch Transfer — clone the repo in a VM and apply the schema to the target Supabase project."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    migration = _get_or_404(db, migration_id)
+    launched = _launch_transfer(db, repository=repository, migration=migration, current_user=current_user)
     db.refresh(migration)
     return {"migration": _migration_dict(migration), **launched}
