@@ -74,3 +74,35 @@
     @apply bg-background text-foreground;
   }
 }
+
+/* Builder surface — a scoped warm copper/terracotta accent applied ONLY inside the
+   Builder workspace (`.builder-scope`). Overriding the semantic tokens re-tints
+   primary CTAs, focus rings and hover/accent surfaces without touching the rest of
+   the app. The extra --copper*/--terracotta vars drive the header gradient, the
+   active tab pill, empty-state chrome and AI/streaming states. */
+@layer base {
+  .builder-scope {
+    --primary: 18 62% 42%;          /* copper */
+    --primary-foreground: 28 60% 98%;
+    --accent: 24 60% 95%;           /* soft copper hover */
+    --accent-foreground: 18 45% 22%;
+    --ring: 18 62% 46%;
+
+    --copper: 18 62% 44%;
+    --terracotta: 8 58% 52%;
+    --copper-soft: 26 70% 96%;
+    --copper-border: 22 45% 85%;
+  }
+  .dark .builder-scope {
+    --primary: 20 70% 55%;
+    --primary-foreground: 20 40% 10%;
+    --accent: 18 30% 18%;
+    --accent-foreground: 26 60% 90%;
+    --ring: 20 70% 55%;
+
+    --copper: 22 72% 60%;
+    --terracotta: 10 62% 62%;
+    --copper-soft: 18 30% 15%;
+    --copper-border: 20 30% 28%;
+  }
+}

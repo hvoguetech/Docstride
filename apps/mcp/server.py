@@ -1015,6 +1015,33 @@ def list_document_references(doc_id: str, owner: str = "", repo: str = "") -> An
 
 
 @mcp.tool()
+def link_document_to_issue(issue_number: int, doc_id: str, owner: str = "", repo: str = "") -> Any:
+    """Link a spec/document to an EXISTING issue (idempotent). This is how you SET or RE-POINT an
+    issue's spec after it was created — `create_task`'s `spec_id` only applies at creation, so use
+    this to bind a spec authored later, or to move an issue onto a revised/superseding spec. The
+    issue then gates its close on that spec's acceptance criteria (the AC gate reads ACs from all
+    linked spec docs). Organizational/execution action (agent-allowed); a human still approves the
+    spec and closes the work. Returns the linked document."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/documents/{doc_id}")
+
+
+@mcp.tool()
+def unlink_document_from_issue(issue_number: int, doc_id: str, owner: str = "", repo: str = "") -> Any:
+    """Unlink a spec/document from an issue (idempotent). Removes the issue↔spec link so the issue
+    no longer gates on that document's acceptance criteria."""
+    o, r = _repo(owner, repo)
+    return _request("DELETE", f"/repos/{o}/{r}/issues/{issue_number}/documents/{doc_id}")
+
+
+@mcp.tool()
+def list_issue_documents(issue_number: int, owner: str = "", repo: str = "") -> Any:
+    """List the documents/specs linked to an issue — each a {id, title, ...}."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/documents")
+
+
+@mcp.tool()
 def extract_spec_sections_from_body(doc_id: str, owner: str = "", repo: str = "") -> Any:
     """Derive spec sections + draft acceptance criteria from a document's markdown body,
     deterministically (no LLM key needed). Call right after create_document so a spec has

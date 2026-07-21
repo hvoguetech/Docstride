@@ -47,6 +47,8 @@ export function SpecStudioChat({
   activeRepo,
   onAttachRepo,
   onSpecSelected,
+  layout = 'card',
+  children,
 }: {
   repos: Repo[];
   // Fired when a generate/upload run finishes and a spec doc exists — lets a host (the Builder)
@@ -57,6 +59,12 @@ export function SpecStudioChat({
   activeRepo?: string;
   onAttachRepo?: (text: string) => void;
   onSpecSelected?: (docId: string) => void;
+  // 'card'  → the dashboard widget (bordered Card, everything stacked).
+  // 'panel' → the Builder middle pane: a full-height chat column whose transcript (empty-state,
+  //           streamed run, and `children` such as the clarifying-questions panel) scrolls above
+  //           a sticky composer pinned to the bottom.
+  layout?: 'card' | 'panel';
+  children?: React.ReactNode;
 }) {
   const [repos, setRepos] = useState<Repo[]>(initialRepos);
   useEffect(() => { setRepos(initialRepos); }, [initialRepos]);
@@ -288,6 +296,189 @@ export function SpecStudioChat({
   // Stage-aware: with a spec selected, the primary action is to build it (+ refine); otherwise draft.
   const specSelected = Boolean(activeRepo && pickedSpec);
 
+  // ── Reusable pieces (shared by the card + panel layouts) ───────────────────
+  // Target: Builder shows a Spec picker (project is chosen in the left rail); the dashboard
+  // shows the Project picker.
+  const pickerRow = activeRepo ? (
+    <div className="flex items-center gap-2 flex-wrap">
+      <span className="text-sm text-muted-foreground">Spec</span>
+      <select
+        value={pickedSpec}
+        onChange={(e) => { const id = e.target.value; setPickedSpec(id); if (id) onSpecSelected?.(id); }}
+        className="h-8 max-w-[280px] rounded-md border bg-background px-2 text-sm"
+      >
+        <option value="">New spec…</option>
+        {specs.map((s) => <option key={s.id} value={s.id}>{s.title || 'Untitled'}</option>)}
+      </select>
+    </div>
+  ) : (
+    <div className="flex items-center gap-2 flex-wrap">
+      <span className="text-sm text-muted-foreground">Project</span>
+      {creating ? (
+        <>
+          <Input
+            autoFocus value={newName} onChange={(e) => setNewName(e.target.value)}
+            placeholder="new-project-name" className="h-8 w-56"
+            onKeyDown={(e) => { if (e.key === 'Enter') createProject(); }}
+          />
+          <select
+            value={newType}
+            onChange={(e) => setNewType(e.target.value)}
+            className="h-8 rounded-md border bg-background px-2 text-sm"
+            title="Stack — seeds a prebuilt template for code generation"
+          >
+            <option value="">No stack</option>
+            <option value="python">Python</option>
+            <option value="nextjs">Next.js</option>
+            <option value="java-spring-boot">Java / Spring Boot</option>
+          </select>
+          <Button size="sm" onClick={createProject}>Create</Button>
+          <Button size="sm" variant="ghost" onClick={() => { setCreating(false); setNewName(''); setNewType(''); }}>Cancel</Button>
+        </>
+      ) : (
+        <>
+          <select
+            value={target}
+            onChange={(e) => setTarget(e.target.value)}
+            className="h-8 rounded-md border bg-background px-2 text-sm"
+          >
+            {usable.length === 0 && <option value="">No projects yet</option>}
+            {usable.map((r) => {
+              const key = `${r.owner!.username}/${r.name}`;
+              return <option key={key} value={key}>{key}</option>;
+            })}
+          </select>
+          <Button size="sm" variant="outline" onClick={() => setCreating(true)}>
+            <Plus className="h-3.5 w-3.5 mr-1" /> New
+          </Button>
+        </>
+      )}
+    </div>
+  );
+
+  const composer = (
+    <>
+      <Textarea
+        value={prompt}
+        onChange={(e) => setPrompt(e.target.value)}
+        placeholder={specSelected
+          ? 'Describe a change to this spec (e.g. add rate-limiting to FR-2), then Refine…'
+          : 'e.g. A Slack integration that posts an alert to a channel when a run fails…'}
+        rows={3}
+        disabled={busy}
+        onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) run(specSelected ? 'refine' : 'generate'); }}
+      />
+
+      <div className="flex items-center gap-2">
+        {onAttachRepo && (
+          <Button
+            variant="outline" size="icon" title="Attach an existing GitHub repo"
+            onClick={() => {
+              const p = prompt.trim();
+              // If the prompt is a repo ref (owner/repo or a github URL) attach it; otherwise
+              // just open the attach picker in the pane.
+              const isRepo = /github\.com\//.test(p) || /^[\w.-]+\/[\w.-]+$/.test(p);
+              onAttachRepo(isRepo ? p : '');
+            }}
+            disabled={busy}
+          >
+            <Github className="h-4 w-4" />
+          </Button>
+        )}
+        {specSelected ? (
+          <>
+            <Button onClick={() => run('build')} disabled={busy}>
+              {busy ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Sparkles className="h-4 w-4 mr-1" />}
+              Generate code
+            </Button>
+            <Button variant="outline" onClick={() => run('refine')} disabled={busy || !prompt.trim()}>
+              Refine spec
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button onClick={() => run('generate')} disabled={busy || !target}>
+              {busy ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Sparkles className="h-4 w-4 mr-1" />}
+              Generate spec
+            </Button>
+            <label className="inline-flex">
+              <input
+                type="file" className="hidden" accept=".md,.markdown,.txt,.html,.pdf,.docx"
+                disabled={busy || !target}
+                onChange={(e) => { const f = e.target.files?.[0]; if (f) run('upload', f); e.currentTarget.value = ''; }}
+              />
+              <Button asChild variant="outline" disabled={busy || !target}>
+                <span><Upload className="h-4 w-4 mr-1" /> Upload spec</span>
+              </Button>
+            </label>
+          </>
+        )}
+        <span className="text-xs text-muted-foreground ml-auto">
+          {specSelected ? 'Type a change → Refine · or Generate code to build' : '⌘/Ctrl+Enter to generate'}
+        </span>
+      </div>
+    </>
+  );
+
+  const errorNode = error ? <p className="text-sm text-destructive">{error}</p> : null;
+
+  const liveRunNode = launch ? (
+    <div className="rounded-xl border bg-muted/30 p-3 space-y-2">
+      <div className="flex items-center gap-2 text-sm">
+        {streaming
+          ? <><Loader2 className="h-4 w-4 animate-spin text-primary" /> <span>Orchestrator running…</span></>
+          : done
+            ? <><Activity className="h-4 w-4 text-green-600" /> <span>Done</span></>
+            : <span>Starting…</span>}
+        <div className="ml-auto flex items-center gap-3 text-xs">
+          <Link className="underline" href={`/${launch.owner}/${launch.repo}/docs/${launch.document_id}`}>
+            <FileText className="h-3.5 w-3.5 inline mr-1" />Open spec
+          </Link>
+          <Link className="underline" href={`/${launch.owner}/${launch.repo}/runs/${launch.run_id}`}>
+            Open run
+          </Link>
+        </div>
+      </div>
+      <Reasoning text={thinking} active={streaming && !output} />
+      {output && (
+        <div className="max-h-80 overflow-auto rounded-lg border bg-background p-3">
+          <Response>{output}</Response>
+        </div>
+      )}
+    </div>
+  ) : null;
+
+  // ── Panel layout: full-height chat column with a sticky composer (Builder) ──
+  if (layout === 'panel') {
+    const showIntro = !launch && !children;
+    return (
+      <div className="flex h-full flex-col">
+        <div className="flex-1 space-y-4 overflow-y-auto p-4">
+          {showIntro && (
+            <div className="flex h-full flex-col items-center justify-center px-6 text-center">
+              <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-[hsl(var(--copper))] to-[hsl(var(--terracotta))] text-white shadow-lg shadow-[hsl(var(--copper))]/20">
+                <Sparkles className="h-7 w-7" />
+              </div>
+              <h2 className="text-base font-semibold">Start with a spec</h2>
+              <p className="mt-1 max-w-sm text-sm text-muted-foreground">
+                Describe an idea to draft a spec, upload one, or resume an existing spec —
+                then watch the orchestrator take it from there.
+              </p>
+            </div>
+          )}
+          {liveRunNode}
+          {children}
+        </div>
+        <div className="shrink-0 space-y-2 border-t bg-background/80 p-3 backdrop-blur supports-[backdrop-filter]:bg-background/60">
+          {pickerRow}
+          {composer}
+          {errorNode}
+        </div>
+      </div>
+    );
+  }
+
+  // ── Card layout: the dashboard widget (unchanged) ──────────────────────────
   return (
     <Card className="border-primary/20">
       <CardHeader>
@@ -299,154 +490,10 @@ export function SpecStudioChat({
         </p>
       </CardHeader>
       <CardContent className="space-y-3">
-        {/* Target: Builder shows a Spec picker (project is chosen in the left rail); the dashboard
-            shows the Project picker. */}
-        {activeRepo ? (
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-sm text-muted-foreground">Spec</span>
-            <select
-              value={pickedSpec}
-              onChange={(e) => { const id = e.target.value; setPickedSpec(id); if (id) onSpecSelected?.(id); }}
-              className="h-8 max-w-[280px] rounded-md border bg-background px-2 text-sm"
-            >
-              <option value="">New spec…</option>
-              {specs.map((s) => <option key={s.id} value={s.id}>{s.title || 'Untitled'}</option>)}
-            </select>
-          </div>
-        ) : (
-        <div className="flex items-center gap-2 flex-wrap">
-          <span className="text-sm text-muted-foreground">Project</span>
-          {creating ? (
-            <>
-              <Input
-                autoFocus value={newName} onChange={(e) => setNewName(e.target.value)}
-                placeholder="new-project-name" className="h-8 w-56"
-                onKeyDown={(e) => { if (e.key === 'Enter') createProject(); }}
-              />
-              <select
-                value={newType}
-                onChange={(e) => setNewType(e.target.value)}
-                className="h-8 rounded-md border bg-background px-2 text-sm"
-                title="Stack — seeds a prebuilt template for code generation"
-              >
-                <option value="">No stack</option>
-                <option value="python">Python</option>
-                <option value="nextjs">Next.js</option>
-                <option value="java-spring-boot">Java / Spring Boot</option>
-              </select>
-              <Button size="sm" onClick={createProject}>Create</Button>
-              <Button size="sm" variant="ghost" onClick={() => { setCreating(false); setNewName(''); setNewType(''); }}>Cancel</Button>
-            </>
-          ) : (
-            <>
-              <select
-                value={target}
-                onChange={(e) => setTarget(e.target.value)}
-                className="h-8 rounded-md border bg-background px-2 text-sm"
-              >
-                {usable.length === 0 && <option value="">No projects yet</option>}
-                {usable.map((r) => {
-                  const key = `${r.owner!.username}/${r.name}`;
-                  return <option key={key} value={key}>{key}</option>;
-                })}
-              </select>
-              <Button size="sm" variant="outline" onClick={() => setCreating(true)}>
-                <Plus className="h-3.5 w-3.5 mr-1" /> New
-              </Button>
-            </>
-          )}
-        </div>
-        )}
-
-        {/* Prompt */}
-        <Textarea
-          value={prompt}
-          onChange={(e) => setPrompt(e.target.value)}
-          placeholder={specSelected
-            ? 'Describe a change to this spec (e.g. add rate-limiting to FR-2), then Refine…'
-            : 'e.g. A Slack integration that posts an alert to a channel when a run fails…'}
-          rows={3}
-          disabled={busy}
-          onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) run(specSelected ? 'refine' : 'generate'); }}
-        />
-
-        <div className="flex items-center gap-2">
-          {onAttachRepo && (
-            <Button
-              variant="outline" size="icon" title="Attach an existing GitHub repo"
-              onClick={() => {
-                const p = prompt.trim();
-                // If the prompt is a repo ref (owner/repo or a github URL) attach it; otherwise
-                // just open the attach picker in the pane.
-                const isRepo = /github\.com\//.test(p) || /^[\w.-]+\/[\w.-]+$/.test(p);
-                onAttachRepo(isRepo ? p : '');
-              }}
-              disabled={busy}
-            >
-              <Github className="h-4 w-4" />
-            </Button>
-          )}
-          {specSelected ? (
-            <>
-              <Button onClick={() => run('build')} disabled={busy}>
-                {busy ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Sparkles className="h-4 w-4 mr-1" />}
-                Generate code
-              </Button>
-              <Button variant="outline" onClick={() => run('refine')} disabled={busy || !prompt.trim()}>
-                Refine spec
-              </Button>
-            </>
-          ) : (
-            <>
-              <Button onClick={() => run('generate')} disabled={busy || !target}>
-                {busy ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Sparkles className="h-4 w-4 mr-1" />}
-                Generate spec
-              </Button>
-              <label className="inline-flex">
-                <input
-                  type="file" className="hidden" accept=".md,.markdown,.txt,.html,.pdf,.docx"
-                  disabled={busy || !target}
-                  onChange={(e) => { const f = e.target.files?.[0]; if (f) run('upload', f); e.currentTarget.value = ''; }}
-                />
-                <Button asChild variant="outline" disabled={busy || !target}>
-                  <span><Upload className="h-4 w-4 mr-1" /> Upload spec</span>
-                </Button>
-              </label>
-            </>
-          )}
-          <span className="text-xs text-muted-foreground ml-auto">
-            {specSelected ? 'Type a change → Refine · or Generate code to build' : '⌘/Ctrl+Enter to generate'}
-          </span>
-        </div>
-
-        {error && <p className="text-sm text-destructive">{error}</p>}
-
-        {/* Live run */}
-        {launch && (
-          <div className="rounded-md border bg-muted/30 p-3 space-y-2">
-            <div className="flex items-center gap-2 text-sm">
-              {streaming
-                ? <><Loader2 className="h-4 w-4 animate-spin text-primary" /> <span>Orchestrator running…</span></>
-                : done
-                  ? <><Activity className="h-4 w-4 text-green-600" /> <span>Done</span></>
-                  : <span>Starting…</span>}
-              <div className="ml-auto flex items-center gap-3 text-xs">
-                <Link className="underline" href={`/${launch.owner}/${launch.repo}/docs/${launch.document_id}`}>
-                  <FileText className="h-3.5 w-3.5 inline mr-1" />Open spec
-                </Link>
-                <Link className="underline" href={`/${launch.owner}/${launch.repo}/runs/${launch.run_id}`}>
-                  Open run
-                </Link>
-              </div>
-            </div>
-            <Reasoning text={thinking} active={streaming && !output} />
-            {output && (
-              <div className="max-h-80 overflow-auto rounded-md border bg-background p-3">
-                <Response>{output}</Response>
-              </div>
-            )}
-          </div>
-        )}
+        {pickerRow}
+        {composer}
+        {errorNode}
+        {liveRunNode}
       </CardContent>
     </Card>
   );
