@@ -306,12 +306,24 @@ export default function DocsPage() {
     setNewDocIsTemplate(false);
     setShowNewDoc(true);
   };
-  const submitNewDoc = () => {
+  const submitNewDoc = async () => {
     setShowNewDoc(false);
-    createDocWithContent(newDocTitle.trim() || 'Untitled Document', '', {
-      category: newDocCategory === 'none' ? undefined : newDocCategory,
-      isTemplate: newDocIsTemplate,
-    });
+    const cat = newDocCategory === 'none' ? undefined : newDocCategory;
+    const title = newDocTitle.trim() || 'Untitled Document';
+    let content = '';
+    if (cat) {
+      // Scaffold the body from the document type's structure template (atlas #372).
+      try {
+        const tpls = await apiFetch<{ key: string; content: string }[]>(
+          `/repos/${owner}/${repo}/documents/templates?category=${encodeURIComponent(cat)}`,
+        );
+        const skel = tpls.find((t) => t.key.startsWith('category:'));
+        if (skel?.content) content = skel.content.replace(/\{title\}/g, title);
+      } catch {
+        /* fall back to a blank doc */
+      }
+    }
+    createDocWithContent(title, content, { category: cat, isTemplate: newDocIsTemplate });
   };
 
   // Template dropdown keeps creating from a skeleton; carry the chosen category if one is set.
