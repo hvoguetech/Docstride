@@ -86,6 +86,7 @@ export interface Detected {
   needs_credentials?: boolean;
   services?: { edge_functions?: boolean; migrations?: boolean; storage?: boolean };
   edge_secrets?: string[];   // third-party secret names the edge functions read (values needed)
+  api_base_urls?: string[];  // custom-API backend: hardcoded base URL(s) to repoint (out of scope)
   notes?: string;
   source_ref?: string;
 }
@@ -175,6 +176,10 @@ export const migrationApi = {
   transfer: (id: string, owner: string, repo: string) =>
     apiFetch<{ run_id: string }>(
       `/migration/migrations/${id}/transfer?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}`,
+      { method: 'POST' }),
+  codemod: (id: string, owner: string, repo: string) =>
+    apiFetch<{ run_id: string }>(
+      `/migration/migrations/${id}/codemod?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}`,
       { method: 'POST' }),
   setFunctionSecrets: (id: string, owner: string, repo: string, secrets: Record<string, string>) =>
     apiFetch<Migration>(`/migration/migrations/${id}/function-secrets`,

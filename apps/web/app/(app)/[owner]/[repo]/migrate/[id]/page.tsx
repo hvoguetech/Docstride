@@ -10,7 +10,7 @@ import { useQuery, useMutation } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { queryKeys } from '@/lib/query-keys';
-import { ArrowLeft, Loader2, ShieldCheck, RefreshCw, AlertTriangle, CheckCircle2, Github, Server, Database } from 'lucide-react';
+import { ArrowLeft, Loader2, ShieldCheck, RefreshCw, AlertTriangle, CheckCircle2, Github, Server, Database, Wand2 } from 'lucide-react';
 import {
   migrationApi, MigrationStepper, RunStreamPane, StatusPill, useRunStream,
   REASON_HELP, CONNECT_GITHUB_STEPS,
@@ -89,6 +89,10 @@ export default function MigrationConsolePage() {
     mutationFn: () => migrationApi.transfer(id, owner, repo),
     onSuccess: () => migQuery.refetch(),
   });
+  const codemodMut = useMutation({
+    mutationFn: () => migrationApi.codemod(id, owner, repo),
+    onSuccess: () => migQuery.refetch(),
+  });
   const [fnSecrets, setFnSecrets] = useState<Record<string, string>>({});
   const fnSecretsMut = useMutation({
     mutationFn: () => migrationApi.setFunctionSecrets(id, owner, repo, fnSecrets),
@@ -120,10 +124,11 @@ export default function MigrationConsolePage() {
   const provisionInfo = m.stages?.provision;
   const provisioning = provisionInfo?.status === 'running';
   const transferInfo = m.stages?.transfer;
+  const codemodInfo = m.stages?.codemod;
   // Surface any action (launch) failure — the stage panels show runtime failures, this shows
   // failed POSTs (bad request / network / 500) that otherwise silently re-enable the button.
   const actionError = (confirm.error || redetect.error || setCreds.error
-    || provisionMut.error || transferMut.error || fnSecretsMut.error) as Error | undefined;
+    || provisionMut.error || transferMut.error || codemodMut.error || fnSecretsMut.error) as Error | undefined;
 
   return (
     <div className="flex h-[calc(100vh-4rem)] flex-col">
@@ -389,6 +394,56 @@ export default function MigrationConsolePage() {
                     {transferMut.isPending
                       ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Transferring…</>
                       : <><Database className="mr-2 h-4 w-4" />Transfer schema</>}
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {det && !readFailed && m.target && det.backend !== 'none' && (
+            <div className="mt-4 space-y-3 rounded-md border p-4">
+              <div className="flex items-center gap-2 text-sm font-semibold">
+                <Wand2 className="h-4 w-4" /> Codemod — repoint the app to the target
+              </div>
+              {codemodInfo?.status === 'done' ? (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2 text-sm font-medium text-green-700 dark:text-green-400">
+                    <CheckCircle2 className="h-4 w-4" /> {codemodInfo.note || 'Repointed'}
+                  </div>
+                  {(() => {
+                    const list = (codemodInfo.artifacts as { oauth_checklist?: string[] })?.oauth_checklist;
+                    return list && list.length > 0 ? (
+                      <div className="rounded border bg-muted/40 p-2 text-xs">
+                        <div className="mb-1 font-medium">Manual follow-ups (OAuth + auth lib):</div>
+                        <ul className="list-disc space-y-1 pl-4 text-muted-foreground">
+                          {list.map((it, i) => <li key={i}>{it}</li>)}
+                        </ul>
+                      </div>
+                    ) : null;
+                  })()}
+                </div>
+              ) : codemodInfo?.status === 'running' ? (
+                <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <Loader2 className="h-4 w-4 animate-spin" /> Repointing… watch the run stream →
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {codemodInfo?.status === 'blocked' && codemodInfo?.message && (
+                    <div className="flex items-start gap-2 rounded border border-red-300 bg-red-50 p-2 text-xs text-red-700 dark:border-red-800 dark:bg-red-950 dark:text-red-300">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />{codemodInfo.message}
+                    </div>
+                  )}
+                  <p className="text-sm text-muted-foreground">
+                    {det?.situation === 'own'
+                      ? 'Situation A: keys are unchanged — this just records the auth-lib / OAuth follow-ups.'
+                      : det?.archetype === 'tanstack_ssr'
+                        ? 'Set VITE_SUPABASE_* / SUPABASE_* on the Vercel project (env-only; generated code untouched).'
+                        : 'Rewrite the hardcoded Supabase URL + publishable key in client.ts and push branch atlas/migrate.'}
+                  </p>
+                  <Button onClick={() => codemodMut.mutate()} disabled={codemodMut.isPending}>
+                    {codemodMut.isPending
+                      ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Repointing…</>
+                      : <><Wand2 className="mr-2 h-4 w-4" />Repoint app</>}
                   </Button>
                 </div>
               )}

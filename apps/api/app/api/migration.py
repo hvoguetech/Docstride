@@ -26,6 +26,7 @@ from ..models.user import User
 from ..services import migration_engine  # noqa: F401 — registers MigrationDetectEngine on the port
 from ..services import migration_provision  # noqa: F401 — registers MigrationProvisionEngine on the port
 from ..services import migration_transfer  # noqa: F401 — registers MigrationTransferEngine on the port
+from ..services import migration_codemod  # noqa: F401 — registers MigrationCodemodEngine on the port
 from .documents import get_repository_or_404
 
 router = APIRouter()
@@ -379,5 +380,55 @@ async def transfer(
     repository = get_repository_or_404(owner, repo, db, current_user)
     migration = _get_or_404(db, migration_id)
     launched = _launch_transfer(db, repository=repository, migration=migration, current_user=current_user)
+    db.refresh(migration)
+    return {"migration": _migration_dict(migration), **launched}
+
+
+def _launch_run(db: Session, *, repository, migration: Migration, current_user: User,
+                runtime: str, agent_name: str, stage: str) -> dict:
+    """Open a migration-family run for ``runtime`` and dispatch it by id through the port."""
+    from ..models.agent_trace import AgentRun
+    from ..services import agent_dispatcher
+
+    run = AgentRun(
+        agent_user_id=current_user.id,
+        agent_name=agent_name,
+        repository_id=repository.id,
+        workspace_id=repository.workspace_id,
+        issue_id=None,
+        runtime=runtime,
+        engine_input={"migration_id": str(migration.id)},
+        status="running",
+    )
+    db.add(run)
+    db.commit()
+    db.refresh(run)
+
+    migration.stages = {**(migration.stages or {}), stage: {"status": "running", "run_id": str(run.id)}}
+    migration.status = "running"
+    migration.current_stage = stage
+    db.commit()
+
+    agent_dispatcher.get_dispatcher().dispatch(str(run.id))
+    return {"run_id": str(run.id), "status": run.status,
+            "stream_url": f"/api/v1/runs/{run.id}/stream"}
+
+
+@router.post("/migrations/{migration_id}/codemod")
+async def codemod(
+    migration_id: str,
+    owner: str,
+    repo: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Launch Codemod — repoint the app to the target (Vercel env vars, or rewrite client.ts + push
+    branch ``atlas/migrate``). Requires a provisioned target."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    migration = _get_or_404(db, migration_id)
+    if not (migration.target or {}).get("vercel_project_id"):
+        raise HTTPException(status_code=400, detail="Run Provision before Codemod (no target yet).")
+    launched = _launch_run(db, repository=repository, migration=migration, current_user=current_user,
+                           runtime="migration_codemod", agent_name="migration-codemod", stage="codemod")
     db.refresh(migration)
     return {"migration": _migration_dict(migration), **launched}
