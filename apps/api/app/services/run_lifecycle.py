@@ -126,13 +126,11 @@ def resolve_primary_spec(db: Session, issue):
     """Return ``(document_id, current_revision_id)`` of the issue's primary linked spec, or
     ``(None, None)`` when there is none. Best-effort — never raises.
 
-    Deterministic pick (oldest linked spec doc with a current revision) so every consumer
-    agrees on the SAME document: run capture (``AgentRun.spec_revision_id``) and PR
-    stamping (``LinkedPullRequest.spec_*`` — atlas #180) both call this, so a PR and the
-    runs on its issue point at the same spec/revision.
-
-    Limitation: watches only this one doc; a different linked doc's staleness isn't tracked
-    (follow-up if multi-doc specs become common).
+    Pick order (atlas #355): the issue's explicitly-designated PRIMARY spec link wins; if none
+    is set, fall back to the legacy deterministic heuristic (oldest linked spec doc with a
+    current revision). Either way every consumer agrees on the SAME document: run capture
+    (``AgentRun.spec_revision_id``) and PR stamping (``LinkedPullRequest.spec_*`` — atlas #180)
+    both call this, so a PR and the runs on its issue point at the same spec/revision.
     """
     if issue is None:
         return (None, None)
@@ -140,15 +138,17 @@ def resolve_primary_spec(db: Session, issue):
         from ..models.document import Document
         from ..models.reference import issue_document_table
 
-        row = (
+        base = (
             db.query(Document.id, Document.current_revision_id)
             .join(issue_document_table, issue_document_table.c.document_id == Document.id)
             .filter(
                 issue_document_table.c.issue_id == issue.id,
                 Document.current_revision_id.isnot(None),
             )
-            .order_by(Document.created_at, Document.id)
-            .first()
+        )
+        row = (
+            base.filter(issue_document_table.c.is_primary.is_(True)).first()
+            or base.order_by(Document.created_at, Document.id).first()
         )
         return (row[0], row[1]) if row else (None, None)
     except Exception as e:  # pragma: no cover - best-effort, never fails the caller

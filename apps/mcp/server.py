@@ -1015,28 +1015,48 @@ def list_document_references(doc_id: str, owner: str = "", repo: str = "") -> An
 
 
 @mcp.tool()
-def link_document_to_issue(issue_number: int, doc_id: str, owner: str = "", repo: str = "") -> Any:
+def link_document_to_issue(issue_number: int, doc_id: str, primary: bool = False,
+                           owner: str = "", repo: str = "") -> Any:
     """Link a spec/document to an EXISTING issue (idempotent). This is how you SET or RE-POINT an
     issue's spec after it was created — `create_task`'s `spec_id` only applies at creation, so use
-    this to bind a spec authored later, or to move an issue onto a revised/superseding spec. The
-    issue then gates its close on that spec's acceptance criteria (the AC gate reads ACs from all
-    linked spec docs). Organizational/execution action (agent-allowed); a human still approves the
-    spec and closes the work. Returns the linked document."""
+    this to bind a spec authored later, or to move an issue onto a revised/superseding spec.
+
+    Two kinds of link (atlas #355): pass `primary=True` to make it the issue's PRIMARY spec — the
+    ONE document whose acceptance criteria drive the close-gate (setting a new primary clears the
+    old one and stamps the current revision for staleness). Omit it (default) for a SECONDARY
+    reference, which is linked for context but does not gate. Organizational/execution action
+    (agent-allowed); a human still approves the spec and closes the work. Returns the linked
+    document with its is_primary / spec_is_stale flags."""
     o, r = _repo(owner, repo)
-    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/documents/{doc_id}")
+    suffix = "?primary=true" if primary else ""
+    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/documents/{doc_id}{suffix}")
+
+
+@mcp.tool()
+def set_primary_spec(issue_number: int, doc_id: str, owner: str = "", repo: str = "") -> Any:
+    """Designate a document as the issue's PRIMARY spec (atlas #355) — the one whose acceptance
+    criteria drive the close-gate. Links it if needed, clears any other primary, and stamps the
+    current revision as the staleness anchor. Returns the re-evaluated AC snapshot
+    (acceptance_total / met / not_met) plus spec_is_stale, readiness, and is_locked, so you can see
+    the gate impact immediately. Agent-allowed; a human still approves the spec and closes."""
+    o, r = _repo(owner, repo)
+    return _request("PUT", f"/repos/{o}/{r}/issues/{issue_number}/documents/{doc_id}/primary")
 
 
 @mcp.tool()
 def unlink_document_from_issue(issue_number: int, doc_id: str, owner: str = "", repo: str = "") -> Any:
     """Unlink a spec/document from an issue (idempotent). Removes the issue↔spec link so the issue
-    no longer gates on that document's acceptance criteria."""
+    no longer gates on that document's acceptance criteria. Removing the primary leaves the issue
+    with no primary spec (the gate then falls back to any remaining linked docs)."""
     o, r = _repo(owner, repo)
     return _request("DELETE", f"/repos/{o}/{r}/issues/{issue_number}/documents/{doc_id}")
 
 
 @mcp.tool()
 def list_issue_documents(issue_number: int, owner: str = "", repo: str = "") -> Any:
-    """List the documents/specs linked to an issue — each a {id, title, ...}."""
+    """List the documents/specs linked to an issue — each a {id, title, is_primary, spec_is_stale,
+    ...}, primary first. `is_primary` marks the spec that drives the close-gate; `spec_is_stale` is
+    true when that primary has been revised since it was made primary (atlas #355)."""
     o, r = _repo(owner, repo)
     return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/documents")
 
