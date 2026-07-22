@@ -1,19 +1,114 @@
-"""Casbin enforcer setup with SQLAlchemy adapter."""
+"""Casbin enforcer setup with SQLAlchemy adapter.
 
+Cross-worker consistency: the api runs multiple uvicorn workers, each with its own in-process
+Casbin enforcer. A role change (assign_role, edit the permission matrix, …) writes to the shared
+DB but only refreshes the worker that served it. ``_PolicyWatcher`` closes that gap with a Redis
+pub/sub channel — after any write the worker publishes, and every OTHER worker reloads its policy
+from the DB. When a watcher is active we use ``casbin.SyncedEnforcer`` so the background reload
+thread and request threads access the policy under a lock. Without Redis (tests / local) it falls
+back to a plain in-process enforcer; reads still self-heal via ``get_workspace_members``.
+"""
+
+import logging
 import os
+import secrets
+import sys
+import threading
+import time
+
 import casbin
 from casbin_sqlalchemy_adapter import Adapter
 from ..core.config import settings
 
+logger = logging.getLogger(__name__)
+
 _enforcer = None
+_watcher = None  # Optional[_PolicyWatcher] — set alongside _enforcer when Redis is reachable
+
+
+class _PolicyWatcher:
+    """Redis pub/sub sync for the Casbin policy across api workers.
+
+    Each worker publishes a short instance-id message after it changes policy; every other
+    worker's subscriber thread reloads the policy from the DB adapter. The constructor pings
+    Redis and RAISES if it's unreachable, so ``get_enforcer`` can fall back cleanly.
+    """
+
+    _CHANNEL = "rbac:casbin:policy-changed"
+
+    def __init__(self, redis_url: str):
+        import redis  # already a dependency (Celery broker)
+
+        # No socket_timeout: the subscriber blocks on get_message(timeout=…); a socket_timeout
+        # would abort that poll every few seconds and churn reconnects.
+        self._redis = redis.Redis.from_url(redis_url, socket_connect_timeout=2)
+        self._redis.ping()  # verify reachable NOW → raises to the caller on failure
+        self._id = f"{os.getpid()}-{secrets.token_hex(4)}"
+        self._reload = None
+        threading.Thread(target=self._listen, name="rbac-casbin-watcher", daemon=True).start()
+
+    def set_reload(self, fn) -> None:
+        self._reload = fn
+
+    def publish(self) -> None:
+        """Announce a local policy change to the other workers (best-effort)."""
+        try:
+            self._redis.publish(self._CHANNEL, self._id)
+        except Exception:
+            logger.debug("RBAC watcher publish failed", exc_info=True)
+
+    def _listen(self) -> None:
+        while True:
+            try:
+                pubsub = self._redis.pubsub(ignore_subscribe_messages=True)
+                pubsub.subscribe(self._CHANNEL)
+                while True:
+                    msg = pubsub.get_message(timeout=1.0)
+                    if not msg or msg.get("type") != "message":
+                        continue
+                    data = msg.get("data")
+                    sender = data.decode() if isinstance(data, (bytes, bytearray)) else str(data)
+                    if sender == self._id:
+                        continue  # our own change is already applied in memory
+                    if self._reload is not None:
+                        try:
+                            self._reload()
+                        except Exception:
+                            logger.warning("RBAC watcher reload failed", exc_info=True)
+            except Exception:
+                logger.debug("RBAC watcher subscriber reconnecting", exc_info=True)
+                time.sleep(2)
+
+
+def _notify_policy_changed() -> None:
+    """Tell the other api workers to reload their Casbin policy (no-op without a watcher)."""
+    if _watcher is not None:
+        _watcher.publish()
 
 
 def get_enforcer():
-    global _enforcer
+    global _enforcer, _watcher
     if _enforcer is None:
         adapter = Adapter(settings.DATABASE_URL)
         model_path = os.path.join(os.path.dirname(__file__), "model.conf")
-        _enforcer = casbin.Enforcer(model_path, adapter)
+
+        # Enable the cross-worker watcher when Redis is reachable. Skipped under pytest (keep
+        # tests hermetic — no bg threads / shared Redis channel) and eager mode; those run a
+        # single in-process enforcer.
+        watcher = None
+        if not settings.CELERY_TASK_ALWAYS_EAGER and "pytest" not in sys.modules:
+            try:
+                watcher = _PolicyWatcher(settings.REDIS_URL)
+            except Exception as exc:
+                logger.info("RBAC Redis watcher disabled (%s); using in-process enforcer", exc)
+                watcher = None
+
+        if watcher is not None:
+            _enforcer = casbin.SyncedEnforcer(model_path, adapter)  # thread-safe for bg reloads
+            watcher.set_reload(_enforcer.load_policy)
+            _watcher = watcher
+        else:
+            _enforcer = casbin.Enforcer(model_path, adapter)
 
         if len(_enforcer.get_policy()) == 0:
             _setup_default_policies(_enforcer)
@@ -112,6 +207,7 @@ def seed_workspace_roles(slug: str, overwrite: bool = False):
         changed = True
     if changed:
         e.save_policy()
+        _notify_policy_changed()
 
 
 def get_workspace_role_matrix(slug: str) -> dict:
@@ -154,6 +250,7 @@ def set_workspace_role_permissions(slug: str, role: str, perms: dict):
         for act in acts:
             e.add_policy(role, slug, res, act)
     e.save_policy()
+    _notify_policy_changed()
 
 
 def check_permission(username: str, workspace_slug: str, resource: str, action: str) -> bool:
@@ -167,6 +264,7 @@ def assign_role(username: str, role: str, workspace_slug: str):
     e = get_enforcer()
     e.add_grouping_policy(username, role, workspace_slug)
     e.save_policy()
+    _notify_policy_changed()
 
 
 def remove_role(username: str, role: str, workspace_slug: str):
@@ -174,6 +272,7 @@ def remove_role(username: str, role: str, workspace_slug: str):
     e = get_enforcer()
     e.remove_grouping_policy(username, role, workspace_slug)
     e.save_policy()
+    _notify_policy_changed()
 
 
 def get_user_roles(username: str, workspace_slug: str) -> list:
