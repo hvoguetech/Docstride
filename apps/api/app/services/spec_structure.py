@@ -56,11 +56,14 @@ RUBRICS: dict[str, list[dict]] = {
 }
 
 
-def get_rubric(category_slug: Optional[str]) -> tuple[str, list[dict]]:
-    """Resolve (slug_used, rubric) for a category slug, falling back to the default rubric."""
-    if category_slug and category_slug in RUBRICS:
-        return category_slug, RUBRICS[category_slug]
-    return ("default", RUBRICS["default"])
+def get_rubric(category_slug: Optional[str], db=None, repository=None, workspace=None) -> tuple[str, list[dict]]:
+    """Resolve (slug_used, rubric) — the per-type required structure — via the document_template
+    registry (atlas #372): a DB template (repo → workspace → platform) wins, else the code default
+    for the type, else the generic 'default'. Backward compatible — called with just a slug it
+    returns the code default. (The module-local RUBRICS above is superseded by the registry's
+    CODE_DEFAULT_TEMPLATES; kept only for reference.)"""
+    from . import document_template
+    return document_template.resolve_sections(db, category_slug, repository, workspace)
 
 
 def is_enabled() -> bool:
@@ -169,7 +172,7 @@ def analyze_document(db, document: Document, model: Optional[str] = None) -> dic
     if not (settings.SPEC_SCORING_ENABLED and creds.api_key):
         return {"checked": 0, "reason": "disabled or no Anthropic key"}
     slug = document.category.slug if getattr(document, "category", None) else None
-    slug_used, rubric = get_rubric(slug)
+    slug_used, rubric = get_rubric(slug, db=db, repository=repository)
     resolved = prompt_registry.resolve(db, PROMPT_KEY, repository)
     parsed = analyze_text(rubric, document.title, content or "",
                           system=resolved.system, preamble=resolved.preamble,

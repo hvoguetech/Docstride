@@ -922,7 +922,7 @@ async def score_quality_now(
 def _build_structure_report(db: Session, document: Document) -> dict:
     from ..services import spec_structure
     slug = document.category.slug if getattr(document, "category", None) else None
-    slug_used, rubric = spec_structure.get_rubric(slug)
+    slug_used, rubric = spec_structure.get_rubric(slug, db=db, repository=getattr(document, "repository", None))
     checks = {c.element_key: c for c in spec_structure.latest_checks(db, document.id)}
     elements = []
     present = 0
