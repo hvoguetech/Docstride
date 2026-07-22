@@ -12,6 +12,7 @@ import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
+import { ProjectSwitcher } from '@/components/navigation/project-switcher';
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -591,8 +592,11 @@ export default function IssuesPage() {
 
       <div className="container mx-auto px-4 py-6 space-y-4">
         {/* Header row */}
-        <div className="flex items-center justify-between">
-          <h1 className="text-2xl font-bold">Issues</h1>
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <h1 className="text-2xl font-bold">Issues</h1>
+            <ProjectSwitcher owner={owner} repo={repo} />
+          </div>
           <Button asChild>
             <Link href={`/${owner}/${repo}/issues/new`}>
               <Plus className="h-4 w-4 mr-2" />
