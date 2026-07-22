@@ -104,4 +104,6 @@ def test_structure_endpoint_shape_before_analysis(client, db, owner, repo, make_
     assert body["category_slug"] == "backend-dev"
     assert body["total"] == 13 and body["present"] == 0 and body["analyzed"] is False
     assert {e["key"] for e in body["elements"]} == set(BACKEND_KEYS)
-    assert all(e["status"] is None for e in body["elements"])  # not analyzed yet
+    # No LLM analysis + no matching sections → deterministic "missing" per element (atlas #372).
+    assert all(e["status"] == "missing" for e in body["elements"])
+    assert all("required" in e for e in body["elements"])

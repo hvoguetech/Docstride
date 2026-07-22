@@ -179,3 +179,16 @@ def resolve_sections(db: Optional[Session], category_slug: Optional[str],
     if slug in CODE_DEFAULT_TEMPLATES:
         return slug, CODE_DEFAULT_TEMPLATES[slug]
     return "default", CODE_DEFAULT_TEMPLATES["default"]
+
+
+def _norm_title(t: str) -> str:
+    return re.sub(r"\s+", " ", (t or "").strip().lower())
+
+
+def template_title_sets(db, category_slug, repository=None, workspace=None) -> tuple[set, set]:
+    """``(all_titles, required_titles)`` (normalized) for a category's resolved template — used by
+    the AC bar to exempt sections a type explicitly marks OPTIONAL (atlas #372)."""
+    _slug, sections = resolve_sections(db, category_slug, repository, workspace)
+    allt = {_norm_title(s.get("title", "")) for s in sections}
+    req = {_norm_title(s.get("title", "")) for s in sections if s.get("required", True)}
+    return allt, req

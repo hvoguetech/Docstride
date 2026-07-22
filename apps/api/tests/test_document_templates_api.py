@@ -50,3 +50,21 @@ def test_upsert_requires_owner(client, support_ws, make_user):
 def test_delete_missing_override_is_404(client, support_ws):
     base = f"/api/v1/workspaces/{support_ws.slug}/document-templates"
     assert client.delete(f"{base}/runbook").status_code == 404
+
+
+def test_templates_endpoint_serves_category_skeleton(client, repo):
+    """GET /documents/templates?category=X prepends a skeleton scaffolded from the type's
+    structure template (atlas #372)."""
+    url = f"/api/v1/repos/{repo.owner.username}/{repo.name}/documents/templates?category=product-spec"
+    r = client.get(url)
+    assert r.status_code == 200, r.text
+    items = r.json()
+    top = items[0]
+    assert top["key"].startswith("category:")
+    assert "# {title}" in top["content"]                       # title placeholder for client substitution
+    assert "## Requirements" in top["content"]                 # a product-spec section heading
+
+    # Without a category, only the plain built-in skeletons (no category: entry).
+    r2 = client.get(f"/api/v1/repos/{repo.owner.username}/{repo.name}/documents/templates")
+    assert r2.status_code == 200
+    assert not any(t["key"].startswith("category:") for t in r2.json())

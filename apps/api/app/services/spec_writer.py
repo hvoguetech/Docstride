@@ -34,8 +34,7 @@ _PREVIEW_MAX = 2000
 # (atlas #366), and the Open-questions format spec_questions parses — so a workspace/repo rubric
 # override can tune the voice without breaking structuring or open-question capture.
 _STRUCTURAL_TAIL = (
-    "Structure the document, in order: a title (H1), a one-paragraph Summary, Goals / Non-goals, a "
-    "Requirements section, and Acceptance Criteria. In every tracked section give each item a "
+    "Begin with a title (H1) and a one-paragraph Summary. In every tracked section give each item a "
     "STABLE, consistent identifier — one item per line as `**<ID>**: <text>`, never plain unlabeled "
     "bullets — so items are easy to track and cross-reference: Goals G-1, G-2, …; Non-goals "
     "NG-1, NG-2, …; functional requirements FR-1, FR-2, …; non-functional requirements "
@@ -54,9 +53,29 @@ _STRUCTURAL_TAIL = (
 PROMPT_KEY = "spec.writer"
 
 
-def _compose_system(rubric: str) -> str:
-    """Editable rubric + the locked structural contract → the full system prompt."""
-    return f"{(rubric or '').strip()}\n\n{_STRUCTURAL_TAIL}"
+# The ordered section list — parameterized by the document type's structure template (atlas #372)
+# when available, else a generic default. Kept SEPARATE from the locked tail (ID conventions +
+# output contract) so a per-type structure can never drop the traceability/format rules.
+_DEFAULT_STRUCTURE_CLAUSE = (
+    "Structure the document, in order: Goals / Non-goals, a Requirements section (functional + "
+    "non-functional), and Acceptance Criteria."
+)
+
+
+def _structure_clause(sections=None) -> str:
+    if not sections:
+        return _DEFAULT_STRUCTURE_CLAUSE
+    listed = "; ".join(
+        (f'{s["title"]} — {s["hint"]}' if s.get("hint") else s["title"]) for s in sections
+    )
+    return (f"Structure the document with these sections, in this order: {listed}. "
+            "Include a section for each.")
+
+
+def _compose_system(rubric: str, sections=None) -> str:
+    """Editable rubric (voice) + the per-type structure clause + the LOCKED structural contract
+    (ID conventions, open-question format, output rules) → the full system prompt."""
+    return f"{(rubric or '').strip()}\n\n{_structure_clause(sections)}\n\n{_STRUCTURAL_TAIL}"
 
 
 class SpecWriterEngine(run_engine.RunEngine):
@@ -67,8 +86,8 @@ class SpecWriterEngine(run_engine.RunEngine):
 
         from ..models.document import Document, DocumentRevision
         from ..models.repository import Repository
-        from . import (chunking, prompt_registry, run_lifecycle, run_stream, spec_questions,
-                       workspace_llm)
+        from . import (chunking, document_template, prompt_registry, run_lifecycle, run_stream,
+                       spec_questions, workspace_llm)
         from .coding_agent_runner import RunEventWriter
         from .llm import stream_llm
 
@@ -119,7 +138,10 @@ class SpecWriterEngine(run_engine.RunEngine):
         # compose it with the locked structural contract. Overrides are versioned per scope with
         # append-only history (see prompt_registry / the Prompts UI).
         writer_prompt = prompt_registry.resolve(db, PROMPT_KEY, repository)
-        system = _compose_system(writer_prompt.system)
+        # Draft to the document type's structure template (repo → workspace → platform → code).
+        _slug = getattr(getattr(document, "category", None), "slug", None)
+        _slug_used, _tmpl_sections = document_template.resolve_sections(db, _slug, repository)
+        system = _compose_system(writer_prompt.system, _tmpl_sections)
         user = (
             "Write a complete product specification in Markdown for this idea:\n\n"
             f"\"\"\"\n{prompt}\n\"\"\"\n"

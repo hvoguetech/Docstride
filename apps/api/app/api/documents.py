@@ -245,14 +245,31 @@ async def list_documents(
 async def list_spec_templates(
     owner: str,
     repo: str,
+    category: Optional[str] = Query(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Built-in spec templates (skeletons) offered when creating a document. Defined BEFORE
-    the /{doc_id} route so 'templates' isn't captured as a document id."""
-    get_repository_or_404(owner, repo, db, current_user)
-    from ..services import spec_templates
-    return spec_templates.list_templates()
+    the /{doc_id} route so 'templates' isn't captured as a document id.
+
+    When ``category`` is given, a skeleton for that document TYPE (derived from its structure
+    template — repo → workspace → platform → code) is prepended, so a new doc of that type is
+    scaffolded with the right sections (atlas #372)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    from ..services import spec_templates, document_template
+    result = list(spec_templates.list_templates())
+    if category:
+        slug_used, sections = document_template.resolve_sections(db, category, repository)
+        body = "# {title}\n\n" + "\n\n".join(
+            f"## {s['title']}" + (f"\n_{s['hint']}_" if s.get("hint") else "") for s in sections
+        ) + "\n"
+        result.insert(0, {
+            "key": f"category:{slug_used}",
+            "name": f"{slug_used.replace('-', ' ').title()} structure",
+            "description": "Recommended structure for this document type.",
+            "content": body,
+        })
+    return result
 
 
 @router.get("/specs-overview")
@@ -924,16 +941,27 @@ def _build_structure_report(db: Session, document: Document) -> dict:
     slug = document.category.slug if getattr(document, "category", None) else None
     slug_used, rubric = spec_structure.get_rubric(slug, db=db, repository=getattr(document, "repository", None))
     checks = {c.element_key: c for c in spec_structure.latest_checks(db, document.id)}
+    # Deterministic (keyless) presence — which template sections the doc actually has, by title —
+    # so the structure report is useful even with no LLM key (atlas #372).
+    import re as _re
+    doc_titles = {
+        _re.sub(r"\s+", " ", (s.title or "").strip().lower())
+        for s in db.query(SpecSection).filter(SpecSection.document_id == document.id).all()
+    }
     elements = []
     present = 0
     for pos, e in enumerate(rubric):
         c = checks.get(e["key"])
-        st = c.status if c else None
+        if c is not None:
+            st = c.status  # LLM verdict: present | weak | missing
+        else:
+            st = "present" if _re.sub(r"\s+", " ", (e["title"] or "").strip().lower()) in doc_titles else "missing"
         if st == "present":
             present += 1
         elements.append({
             "key": e["key"], "title": e["title"], "hint": e["hint"], "position": pos,
-            "status": st,  # present | weak | missing | None (not yet analyzed)
+            "required": e.get("required", True),
+            "status": st,  # present | weak | missing
             "rationale": c.rationale if c else None,
             "suggestion": c.suggestion if c else None,
             "evidence_span": c.evidence_span if c else None,
@@ -2851,19 +2879,28 @@ def _require_human(current_user: User) -> None:
 
 def _sections_missing_ac(document: Document, db: Session):
     """Return None if the spec has no sections, else a list of *requirement* section titles that
-    have zero acceptance criteria (empty list = the bar is satisfied). Narrative/prose sections
-    (Goal, Risks, Open questions, …) are exempt — they carry no testable behavior, so they never
-    block submission (see ``is_prose_section``; a template-driven required/optional model
-    supersedes this heuristic — spec #372)."""
+    have zero acceptance criteria (empty list = the bar is satisfied). A section is exempt if it's
+    narrative/prose (``is_prose_section``) OR the document type's structure template marks it
+    OPTIONAL (atlas #372) — so prose + explicitly-optional sections never block submission."""
+    import re as _re
     from ..services.spec_body_parse import is_prose_section
+    from ..services import document_template as _dt
     sections = db.query(SpecSection).filter(SpecSection.document_id == document.id).all()
     if not sections:
         return None
-    return [
-        s.title for s in sections
-        if not is_prose_section(s.title)
-        and db.query(AcceptanceCriterion).filter(AcceptanceCriterion.section_id == s.id).count() == 0
-    ]
+    slug = document.category.slug if getattr(document, "category", None) else None
+    all_titles, required_titles = _dt.template_title_sets(
+        db, slug, getattr(document, "repository", None))
+    missing = []
+    for s in sections:
+        if is_prose_section(s.title):
+            continue
+        n = _re.sub(r"\s+", " ", (s.title or "").strip().lower())
+        if n in all_titles and n not in required_titles:   # explicitly optional in the type's template
+            continue
+        if db.query(AcceptanceCriterion).filter(AcceptanceCriterion.section_id == s.id).count() == 0:
+            missing.append(s.title)
+    return missing
 
 
 def _enforce_ac_bar(document: Document, db: Session) -> None:
