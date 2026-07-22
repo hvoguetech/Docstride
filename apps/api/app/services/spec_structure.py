@@ -19,7 +19,7 @@ from ..core.database import SessionLocal
 from ..models.document import Document, DocumentRevision
 from ..models.repository import Repository
 from ..models.spec_structure import SpecStructureCheck, STRUCTURE_STATUSES
-from . import prompt_registry, structured_output, workspace_llm
+from . import prompt_registry, structured_output, ai_stage_resolver
 from .llm import call_llm
 
 logger = logging.getLogger(__name__)
@@ -165,7 +165,7 @@ def analyze_document(db, document: Document, model: Optional[str] = None) -> dic
     )
     content = revision.content_text if revision else None
     repository = db.query(Repository).filter(Repository.id == document.repository_id).first()
-    creds = workspace_llm.resolve_for_repository(db, repository)
+    creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_structure")
     if not (settings.SPEC_SCORING_ENABLED and creds.api_key):
         return {"checked": 0, "reason": "disabled or no Anthropic key"}
     slug = document.category.slug if getattr(document, "category", None) else None

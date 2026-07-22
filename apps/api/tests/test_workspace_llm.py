@@ -10,6 +10,7 @@ from app.core.crypto import encrypt_secret
 from app.models.document import DocumentRevision
 from app.models.spec_quality_score import SpecQualityScore, SPEC_QUALITY_ATTRIBUTES
 from app.models.workspace_llm import WorkspaceLLMConfig
+from app.models.ai_stage import AIStageConfig
 from app.services import workspace_llm, spec_scoring
 
 
@@ -55,11 +56,14 @@ def _canned():
                        for a in SPEC_QUALITY_ATTRIBUTES})
 
 
-def test_scorer_uses_workspace_key_over_env(db, repo, support_ws, make_spec_doc, monkeypatch):
+def test_scorer_uses_per_stage_key_over_env(db, repo, support_ws, make_spec_doc, monkeypatch):
+    # Per-stage config (epic #356) now drives the scorer — it wins over the platform env key
+    # via effective_creds (WorkspaceLLMConfig is superseded for resolution).
     monkeypatch.setattr(settings, "ANTHROPIC_API_KEY", "env-key", raising=False)
     monkeypatch.setattr(settings, "SPEC_SCORING_ENABLED", True, raising=False)
     repo.workspace_id = support_ws.id
-    db.add(WorkspaceLLMConfig(workspace_id=support_ws.id, anthropic_api_key_enc=encrypt_secret("ws-key")))
+    db.add(AIStageConfig(workspace_id=support_ws.id, stage="spec_scoring",
+                         api_key_enc=encrypt_secret("ws-key")))
     db.flush()
 
     captured = {}
@@ -69,7 +73,7 @@ def test_scorer_uses_workspace_key_over_env(db, repo, support_ws, make_spec_doc,
     monkeypatch.setattr(spec_scoring, "call_llm", fake_llm)
 
     spec_scoring.score_document(db, _doc(db, make_spec_doc))
-    assert captured["api_key"] == "ws-key"   # workspace key won over env-key
+    assert captured["api_key"] == "ws-key"   # per-stage config won over env-key
 
 
 def test_scorer_noops_when_no_key(db, repo, make_spec_doc, monkeypatch):
