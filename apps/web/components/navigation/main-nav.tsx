@@ -276,6 +276,11 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
       icon: Tags,
     },
     {
+      title: 'Doc Templates',
+      href: `/workspaces/${slug}/document-templates`,
+      icon: FileText,
+    },
+    {
       title: 'Skills',
       href: `/workspaces/${slug}/skills`,
       icon: Sparkles,
@@ -367,50 +372,56 @@ export function RepoNav({ owner, repo }: { owner: string; repo: string }) {
 
   const width = collapsed ? 'w-14' : 'w-56';
 
+  // ONE in-flow flex child (no wrapper div, no absolute, no z-index): it reserves its width in the
+  // layout's flex row, so changing the width PUSHES the content column (which is flex-1 min-w-0)
+  // rather than overlaying it. Sticky keeps it visible while the page scrolls.
   return (
-    <div className={cn('sticky top-16 h-[calc(100vh-4rem)] shrink-0 z-40 transition-[width] duration-200 ease-out', width)}>
-      <nav className="flex h-full w-full flex-col overflow-hidden border-r bg-background">
-        {/* Repo header — a project switcher (dropdown) instead of static text */}
-        <ProjectSwitcher owner={owner} repo={repo} variant="rail" expanded={!collapsed} />
+    <nav
+      className={cn(
+        'sticky top-16 flex h-[calc(100vh-4rem)] shrink-0 flex-col overflow-hidden border-r bg-background transition-[width] duration-200 ease-out',
+        width,
+      )}
+    >
+      {/* Repo header — a project switcher (dropdown) instead of static text */}
+      <ProjectSwitcher owner={owner} repo={repo} variant="rail" expanded={!collapsed} />
 
-        {/* Items */}
-        <div className="flex flex-1 flex-col gap-1 overflow-y-auto py-2">
-          {repoNav.map((item) => {
-            const Icon = item.icon;
-            const isActive = pathname === item.href ||
-              (item.href !== `/${owner}/${repo}` && pathname.startsWith(item.href));
+      {/* Items */}
+      <div className="flex flex-1 flex-col gap-1 overflow-y-auto py-2">
+        {repoNav.map((item) => {
+          const Icon = item.icon;
+          const isActive = pathname === item.href ||
+            (item.href !== `/${owner}/${repo}` && pathname.startsWith(item.href));
 
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                title={item.title}
-                className={cn(
-                  "mx-2 flex items-center gap-3 rounded-md px-[0.625rem] py-2 text-sm font-medium transition-colors hover:bg-muted",
-                  isActive ? "bg-muted text-primary" : "text-muted-foreground hover:text-foreground"
-                )}
-              >
-                <Icon className="h-5 w-5 shrink-0" />
-                {!collapsed && <span className="whitespace-nowrap">{item.title}</span>}
-              </Link>
-            );
-          })}
-        </div>
+          return (
+            <Link
+              key={item.href}
+              href={item.href}
+              title={item.title}
+              className={cn(
+                "mx-2 flex items-center gap-3 rounded-md px-[0.625rem] py-2 text-sm font-medium transition-colors hover:bg-muted",
+                isActive ? "bg-muted text-primary" : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <Icon className="h-5 w-5 shrink-0" />
+              {!collapsed && <span className="whitespace-nowrap">{item.title}</span>}
+            </Link>
+          );
+        })}
+      </div>
 
-        {/* Expand / collapse toggle */}
-        <div className="shrink-0 border-t p-2">
-          <button
-            type="button"
-            onClick={toggleCollapsed}
-            title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            aria-pressed={!collapsed}
-            className="flex w-full items-center gap-3 rounded-md px-[0.625rem] py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-          >
-            {collapsed ? <PanelLeftOpen className="h-5 w-5 shrink-0" /> : <PanelLeftClose className="h-5 w-5 shrink-0" />}
-            {!collapsed && <span className="whitespace-nowrap">Collapse</span>}
-          </button>
-        </div>
-      </nav>
-    </div>
+      {/* Expand / collapse toggle */}
+      <div className="shrink-0 border-t p-2">
+        <button
+          type="button"
+          onClick={toggleCollapsed}
+          title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          aria-pressed={!collapsed}
+          className="flex w-full items-center gap-3 rounded-md px-[0.625rem] py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+        >
+          {collapsed ? <PanelLeftOpen className="h-5 w-5 shrink-0" /> : <PanelLeftClose className="h-5 w-5 shrink-0" />}
+          {!collapsed && <span className="whitespace-nowrap">Collapse</span>}
+        </button>
+      </div>
+    </nav>
   );
 }
