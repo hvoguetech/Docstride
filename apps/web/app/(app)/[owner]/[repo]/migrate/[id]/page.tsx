@@ -89,6 +89,11 @@ export default function MigrationConsolePage() {
     mutationFn: () => migrationApi.transfer(id, owner, repo),
     onSuccess: () => migQuery.refetch(),
   });
+  const [fnSecrets, setFnSecrets] = useState<Record<string, string>>({});
+  const fnSecretsMut = useMutation({
+    mutationFn: () => migrationApi.setFunctionSecrets(id, owner, repo, fnSecrets),
+    onSuccess: () => { setFnSecrets({}); migQuery.refetch(); },
+  });
 
   if (migQuery.isLoading) {
     return <div className="p-6 text-sm text-muted-foreground">Loading migration…</div>;
@@ -118,7 +123,7 @@ export default function MigrationConsolePage() {
   // Surface any action (launch) failure — the stage panels show runtime failures, this shows
   // failed POSTs (bad request / network / 500) that otherwise silently re-enable the button.
   const actionError = (confirm.error || redetect.error || setCreds.error
-    || provisionMut.error || transferMut.error) as Error | undefined;
+    || provisionMut.error || transferMut.error || fnSecretsMut.error) as Error | undefined;
 
   return (
     <div className="flex h-[calc(100vh-4rem)] flex-col">
@@ -315,6 +320,44 @@ export default function MigrationConsolePage() {
                   )}
                 </div>
               )}
+            </div>
+          )}
+
+          {det && !readFailed && (det.edge_secrets?.length ?? 0) > 0 && (
+            <div className="mt-4 space-y-3 rounded-md border p-4">
+              <div className="flex items-center gap-2 text-sm font-semibold">
+                <ShieldCheck className="h-4 w-4" /> Edge-function secrets
+              </div>
+              <p className="text-sm text-muted-foreground">
+                Your edge functions read these secrets (Supabase-provided ones are auto-set). Paste the values
+                for the rest — stored encrypted, applied to the target during Transfer.
+              </p>
+              <div className="space-y-2">
+                {det.edge_secrets!.map((nm) => {
+                  const isSet = (m.function_secrets_set || []).includes(nm);
+                  return (
+                    <div key={nm} className="flex items-center gap-2">
+                      <code className="w-56 shrink-0 truncate text-xs">{nm}</code>
+                      <Input
+                        type="password"
+                        placeholder={isSet ? '•••••• (saved — re-enter to change)' : 'value'}
+                        value={fnSecrets[nm] ?? ''}
+                        onChange={(e) => setFnSecrets((s) => ({ ...s, [nm]: e.target.value }))}
+                        className="flex-1"
+                      />
+                      {isSet && <CheckCircle2 className="h-4 w-4 shrink-0 text-green-600" />}
+                    </div>
+                  );
+                })}
+              </div>
+              <Button
+                variant="outline"
+                onClick={() => fnSecretsMut.mutate()}
+                disabled={fnSecretsMut.isPending || Object.values(fnSecrets).every((v) => !v?.trim())}
+              >
+                {fnSecretsMut.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+                Save secrets
+              </Button>
             </div>
           )}
 

@@ -85,6 +85,7 @@ export interface Detected {
   client_hardcoded?: boolean;
   needs_credentials?: boolean;
   services?: { edge_functions?: boolean; migrations?: boolean; storage?: boolean };
+  edge_secrets?: string[];   // third-party secret names the edge functions read (values needed)
   notes?: string;
   source_ref?: string;
 }
@@ -107,6 +108,7 @@ export interface Migration {
   detected?: Detected | null;
   target?: Target | null;
   has_target_secrets?: boolean;
+  function_secrets_set?: string[];   // edge-function secret names already stored (values hidden)
   stages: Record<string, StageInfo>;
   created_at?: string;
   updated_at?: string;
@@ -174,6 +176,9 @@ export const migrationApi = {
     apiFetch<{ run_id: string }>(
       `/migration/migrations/${id}/transfer?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}`,
       { method: 'POST' }),
+  setFunctionSecrets: (id: string, owner: string, repo: string, secrets: Record<string, string>) =>
+    apiFetch<Migration>(`/migration/migrations/${id}/function-secrets`,
+      { method: 'POST', body: JSON.stringify({ owner, repo, secrets }) }),
 };
 
 const LIVE_CONTROL = new Set(['connected', 'run_completed', 'reconciled']);
