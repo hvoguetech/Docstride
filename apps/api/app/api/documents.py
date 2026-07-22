@@ -2850,14 +2850,19 @@ def _require_human(current_user: User) -> None:
 
 
 def _sections_missing_ac(document: Document, db: Session):
-    """Return None if the spec has no sections, else a list of section titles that
-    have zero acceptance criteria (empty list = every section has >=1 AC)."""
+    """Return None if the spec has no sections, else a list of *requirement* section titles that
+    have zero acceptance criteria (empty list = the bar is satisfied). Narrative/prose sections
+    (Goal, Risks, Open questions, …) are exempt — they carry no testable behavior, so they never
+    block submission (see ``is_prose_section``; a template-driven required/optional model
+    supersedes this heuristic — spec #372)."""
+    from ..services.spec_body_parse import is_prose_section
     sections = db.query(SpecSection).filter(SpecSection.document_id == document.id).all()
     if not sections:
         return None
     return [
         s.title for s in sections
-        if db.query(AcceptanceCriterion).filter(AcceptanceCriterion.section_id == s.id).count() == 0
+        if not is_prose_section(s.title)
+        and db.query(AcceptanceCriterion).filter(AcceptanceCriterion.section_id == s.id).count() == 0
     ]
 
 

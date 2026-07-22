@@ -38,6 +38,29 @@ _AC_LINE = re.compile(
 _BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(.+\S)\s*$")
 _AC_HEADING = re.compile(r"acceptance\s+criteri", re.IGNORECASE)
 
+# Narrative/context sections carry no directly-testable behavior, so the acceptance-criteria bar
+# (PM submit-for-review + the issue ``has_acceptance_criteria`` gate) does NOT require ACs on them
+# — only on "requirement" sections. Heuristic by title (matched against the START of the heading,
+# so plurals like "Risks"/"Goals" are covered); a template-driven required/optional model
+# supersedes this (spec #372). Erring toward exemption is deliberate: the reviewer still reviews,
+# and over-blocking prose sections is the friction we're removing.
+PROSE_SECTION_PREFIXES = (
+    "goal", "non-goal", "objective", "overview", "summary", "abstract", "background", "context",
+    "problem", "motivation", "why", "scope", "out of scope", "out-of-scope", "assumption",
+    "constraint", "risk", "rollout", "roll-out", "timeline", "milestone", "open question",
+    "question", "reference", "appendix", "glossary", "resolved", "decision", "dependenc", "reuse",
+    "note", "future work", "success metric", "metric", "definition", "terminology", "prior art",
+    "alternative",
+)
+
+
+def is_prose_section(title: str) -> bool:
+    """True if a spec section is narrative/context (no acceptance criteria expected) — e.g. Goal,
+    Overview, Risks, Rollout, Open questions, Reuse/Dependencies. Used by the AC bar so prose
+    sections don't block an otherwise well-specified spec."""
+    t = (title or "").strip().lstrip("#").strip().lower()
+    return any(t.startswith(p) for p in PROSE_SECTION_PREFIXES)
+
 # Coarse category inference from the criterion text (defaults to functional).
 _CATEGORY_HINTS = (
     ("performance", ("performance", "latency", "throughput", "p95", "p99", "scale", "concurren")),

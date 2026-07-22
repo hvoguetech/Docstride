@@ -93,3 +93,36 @@ def test_submit_for_review_legal_from_draft(
     assert resp.status_code == 200, resp.text
     db.refresh(doc)
     assert doc.readiness == "in_review"
+
+
+def test_submit_for_review_exempts_prose_sections(
+    client, repo, make_spec_doc, make_section, make_ac, db
+):
+    """Prose/narrative sections (Risks, Open questions, …) with no AC must NOT block submission,
+    as long as the requirement sections have ACs (spec #372 — prose carries no testable behavior)."""
+    doc = make_spec_doc(readiness="draft")
+    req = make_section(doc, title="Data model")   # requirement section
+    make_ac(req)                                  # satisfies the bar
+    make_section(doc, title="Risks")              # prose — exempt, no AC
+    make_section(doc, title="Open questions")     # prose — exempt, no AC
+
+    url = f"/api/v1/repos/{repo.owner.username}/{repo.name}/documents/{doc.id}/submit-for-review"
+    resp = client.post(url, json={})
+
+    assert resp.status_code == 200, resp.text
+    db.refresh(doc)
+    assert doc.readiness == "in_review"
+
+
+def test_submit_for_review_still_blocks_requirement_section_without_ac(
+    client, repo, make_spec_doc, make_section
+):
+    """A non-prose (requirement) section with zero ACs still blocks the PM bar."""
+    doc = make_spec_doc(readiness="draft")
+    make_section(doc, title="Data model")   # requirement, no AC
+
+    url = f"/api/v1/repos/{repo.owner.username}/{repo.name}/documents/{doc.id}/submit-for-review"
+    resp = client.post(url, json={})
+
+    assert resp.status_code == 422
+    assert "acceptance criteria" in resp.json()["detail"].lower()

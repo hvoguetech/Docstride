@@ -281,8 +281,13 @@ class GateChecker:
         if not sections:
             return {"passed": False, "message": "Linked spec has no sections"}
 
+        # Prose/narrative sections (Goal, Risks, Open questions, …) carry no testable behavior, so
+        # they're exempt from the AC bar — only requirement sections must have ACs (spec #372).
+        from .spec_body_parse import is_prose_section
         missing = []
         for sec in sections:
+            if is_prose_section(sec.title):
+                continue
             ac_count = db.query(AcceptanceCriterion).filter(
                 AcceptanceCriterion.section_id == sec.id
             ).count()
