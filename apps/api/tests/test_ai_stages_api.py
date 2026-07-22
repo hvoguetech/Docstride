@@ -97,3 +97,25 @@ def test_owner_clear_override_falls_back(client, db, owner, support_ws):
 def test_owner_route_requires_owner(client, support_ws, make_user):
     client.set_user(make_user(user_type="human"))
     assert client.get(_owner_base(support_ws)).status_code == 403
+
+
+# ── admin: list workspaces + apply-to-all ─────────────────────────────────────────
+
+def test_admin_list_workspaces(client, db, owner, support_ws):
+    _make_super(db, owner)
+    ids = {w["id"] for w in client.get("/api/v1/admin/ai-stages/workspaces").json()}
+    assert str(support_ws.id) in ids
+
+
+def test_admin_list_workspaces_forbidden_for_non_super(client, support_ws):
+    assert client.get("/api/v1/admin/ai-stages/workspaces").status_code == 403
+
+
+def test_apply_all_sets_every_stage(client, db, owner, support_ws):
+    _make_super(db, owner)
+    resp = client.put(f"/api/v1/admin/ai-stages/workspaces/{support_ws.id}/apply-all",
+                      json={"provider": "anthropic", "model": "claude-x", "api_key": "sk-all"})
+    assert resp.status_code == 200, resp.text
+    rows = resp.json()
+    assert len(rows) >= 10
+    assert all(r["has_key"] and r["provider"] == "anthropic" and r["model"] == "claude-x" for r in rows)

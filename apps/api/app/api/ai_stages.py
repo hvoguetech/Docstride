@@ -70,6 +70,45 @@ def _validate_or_422(provider: str, key: str) -> None:
 
 # ── admin (superadmin, cross-workspace) ──────────────────────────────────────────
 
+@admin_router.get("/workspaces")
+async def admin_list_workspaces(db: Session = Depends(get_db),
+                                current_user: User = Depends(get_current_user)):
+    """All workspaces, for the cross-workspace config grid (superadmin only)."""
+    _require_superadmin(current_user)
+    rows = db.query(Workspace).order_by(Workspace.name).all()
+    return [{"id": str(w.id), "name": w.name, "slug": w.slug} for w in rows]
+
+
+@admin_router.put("/workspaces/{workspace_id}/apply-all", response_model=list[AdminStageStatus])
+async def admin_apply_all_stages(workspace_id: str, data: StageConfigUpdate,
+                                 db: Session = Depends(get_db),
+                                 current_user: User = Depends(get_current_user)):
+    """Bulk "apply to all stages": set the same provider/model/key/disabled across every
+    stage for one workspace (the dashboard's apply-to-all CTA). Validates the key once."""
+    _require_superadmin(current_user)
+    ws = _workspace_or_404(db, workspace_id)
+    key_val = data.api_key.strip() if data.api_key is not None else None
+    if key_val:
+        # Validate once up front against the provided provider (or a sane default).
+        _validate_or_422(data.provider or "anthropic", key_val)
+    existing = {c.stage: c for c in db.query(AIStageConfig).filter(AIStageConfig.workspace_id == ws.id).all()}
+    for key in ai_stages.AI_STAGES:
+        cfg = existing.get(key)
+        if cfg is None:
+            cfg = AIStageConfig(workspace_id=ws.id, stage=key, created_by_id=current_user.id)
+            db.add(cfg)
+        if data.provider is not None:
+            cfg.provider = data.provider.strip() or None
+        if data.model is not None:
+            cfg.model = data.model.strip() or None
+        if data.api_key is not None:
+            cfg.api_key_enc = encrypt_secret(key_val) if key_val else None
+        if data.disabled is not None:
+            cfg.disabled = data.disabled
+    db.commit()
+    return await admin_list_stages(workspace_id, db, current_user)  # type: ignore[arg-type]
+
+
 @admin_router.get("/workspaces/{workspace_id}/stages", response_model=list[AdminStageStatus])
 async def admin_list_stages(workspace_id: str, db: Session = Depends(get_db),
                             current_user: User = Depends(get_current_user)):
