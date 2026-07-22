@@ -272,6 +272,11 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
       icon: Sparkles,
     },
     {
+      title: 'Agents',
+      href: `/workspaces/${slug}/agents`,
+      icon: Bot,
+    },
+    {
       title: 'Support',
       href: `/workspaces/${slug}/support`,
       icon: LifeBuoy,
