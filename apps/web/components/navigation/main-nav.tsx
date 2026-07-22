@@ -5,6 +5,7 @@ import { usePathname } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
+import { ProjectSwitcher } from '@/components/navigation/project-switcher';
 import {
   FolderOpen,
   GitBranch,
@@ -347,13 +348,8 @@ export function RepoNav({ owner, repo }: { owner: string; repo: string }) {
       <nav
         className="group absolute inset-y-0 left-0 flex w-14 flex-col overflow-hidden border-r bg-background transition-[width] duration-200 ease-out hover:w-56 hover:shadow-lg"
       >
-        {/* Repo header */}
-        <div className="flex h-14 shrink-0 items-center gap-2 px-[1.125rem] border-b">
-          <FolderOpen className="h-5 w-5 shrink-0 text-muted-foreground" />
-          <span className="whitespace-nowrap font-semibold opacity-0 transition-opacity duration-200 group-hover:opacity-100">
-            {repo}
-          </span>
-        </div>
+        {/* Repo header — a project switcher (dropdown) instead of static text */}
+        <ProjectSwitcher owner={owner} repo={repo} variant="rail" />
 
         {/* Items */}
         <div className="flex flex-1 flex-col gap-1 overflow-y-auto py-2">
