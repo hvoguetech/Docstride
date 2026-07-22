@@ -8,6 +8,14 @@ from app.models.support import SupportCustomer, SupportTicket, EMBEDDING_DIM
 from app.services import dedup
 
 
+@pytest.fixture(autouse=True)
+def _openai_key(monkeypatch):
+    """A platform OpenAI key makes the 'dedup' stage resolvable (transition fallback) so
+    adjudication runs; embedding is mocked per-test."""
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "test-openai", raising=False)
+
+
 def _vec(i: int):
     """A unit basis vector — cosine sim is 1.0 with itself, 0.0 with a different index."""
     v = [0.0] * EMBEDDING_DIM
@@ -47,7 +55,7 @@ def test_new_when_nothing_similar(db, customers, monkeypatch):
     _candidate(db, a, _vec(5))                      # orthogonal to the incoming vector
     incoming = _incoming(db, a)
     monkeypatch.setattr(dedup, "embed", lambda text: _vec(0))
-    monkeypatch.setattr(dedup, "adjudicate", lambda s, u: pytest.fail("should not adjudicate"))
+    monkeypatch.setattr(dedup, "adjudicate", lambda s, u, **k: pytest.fail("should not adjudicate"))
     res = dedup.run_dedup(db, incoming.id)
     assert res["decision"] == "new"
 
@@ -58,7 +66,7 @@ def test_same_customer_duplicate(db, customers, monkeypatch):
     incoming = _incoming(db, a)
     monkeypatch.setattr(dedup, "embed", lambda text: _vec(0))   # identical → sim 1.0
     monkeypatch.setattr(dedup, "adjudicate",
-                        lambda s, u: json.dumps({"match_ticket_id": str(cand.id), "confidence": 0.95}))
+                        lambda s, u, **k: json.dumps({"match_ticket_id": str(cand.id), "confidence": 0.95}))
     res = dedup.run_dedup(db, incoming.id)
     assert res["decision"] == "same_customer_dup"
     db.refresh(incoming)
@@ -73,7 +81,7 @@ def test_cross_customer_link(db, customers, monkeypatch):
     incoming = _incoming(db, b)                     # different customer
     monkeypatch.setattr(dedup, "embed", lambda text: _vec(0))
     monkeypatch.setattr(dedup, "adjudicate",
-                        lambda s, u: json.dumps({"match_ticket_id": str(cand.id), "confidence": 0.92}))
+                        lambda s, u, **k: json.dumps({"match_ticket_id": str(cand.id), "confidence": 0.92}))
     res = dedup.run_dedup(db, incoming.id)
     assert res["decision"] == "cross_customer_link"
     db.refresh(incoming)
@@ -87,7 +95,7 @@ def test_medium_confidence_routes_to_review(db, customers, monkeypatch):
     incoming = _incoming(db, a)
     monkeypatch.setattr(dedup, "embed", lambda text: _vec(0))
     monkeypatch.setattr(dedup, "adjudicate",
-                        lambda s, u: json.dumps({"match_ticket_id": str(cand.id), "confidence": 0.5}))
+                        lambda s, u, **k: json.dumps({"match_ticket_id": str(cand.id), "confidence": 0.5}))
     res = dedup.run_dedup(db, incoming.id)
     assert res["decision"] == "review"
     db.refresh(incoming)
