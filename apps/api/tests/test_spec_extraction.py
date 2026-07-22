@@ -90,6 +90,54 @@ def test_extract_and_persist_drops_hallucinations(db, doc_with_content, monkeypa
     assert ac.verification_method == "automated:tests/test_auth.py::test_login"
 
 
+def test_persist_extraction_idempotent_on_rerun(db, doc_with_content, monkeypatch):
+    """atlas #378: a second extraction pass over the same body must not duplicate ACs."""
+    monkeypatch.setattr(spec_extraction, "call_llm", lambda *a, **k: _LLM_JSON)
+    parsed = spec_extraction.extract_from_text(doc_with_content.title, _DOC_TEXT)
+
+    first = spec_extraction.persist_extraction(db, doc_with_content, parsed)
+    db.flush()
+    second = spec_extraction.persist_extraction(db, doc_with_content, parsed)
+    db.flush()
+
+    assert first["acs_created"] == 1
+    assert second["acs_created"] == 0            # idempotent — no duplicate on re-run
+    acs = db.query(AcceptanceCriterion).join(
+        SpecSection, AcceptanceCriterion.section_id == SpecSection.id
+    ).filter(SpecSection.document_id == doc_with_content.id).all()
+    assert len(acs) == 1
+
+
+def test_ac_deduped_across_sections(db, doc_with_content):
+    """atlas #378: the same criterion under a DIFFERENTLY-titled section is not duplicated, and a
+    section whose only AC is a duplicate is not created."""
+    span = "log in with email and password"          # verbatim substring of _DOC_TEXT
+    desc = "Users can log in with email and password"
+
+    def parsed(title):
+        return {"sections": [{
+            "title": title,
+            "acceptance_criteria": [{
+                "description": desc, "category": "functional",
+                "verification_method": "manual", "source_span": span,
+            }],
+            "test_case_specs": [],
+        }]}
+
+    spec_extraction.persist_extraction(db, doc_with_content, parsed("Authentication"))
+    db.flush()
+    second = spec_extraction.persist_extraction(db, doc_with_content, parsed("Login (dup heading)"))
+    db.flush()
+
+    assert second["acs_created"] == 0            # same criterion, other section → deduped
+    acs = db.query(AcceptanceCriterion).join(
+        SpecSection, AcceptanceCriterion.section_id == SpecSection.id
+    ).filter(SpecSection.document_id == doc_with_content.id).all()
+    assert len(acs) == 1
+    sections = db.query(SpecSection).filter(SpecSection.document_id == doc_with_content.id).all()
+    assert [s.title for s in sections] == ["Authentication"]   # dup-only section not created
+
+
 def test_test_case_spec_is_proposed_and_linked(db, doc_with_content, monkeypatch):
     monkeypatch.setattr(spec_extraction, "call_llm", lambda *a, **k: _LLM_JSON)
     parsed = spec_extraction.extract_from_text(doc_with_content.title, _DOC_TEXT)

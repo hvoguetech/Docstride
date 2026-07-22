@@ -168,9 +168,11 @@ def _find_or_create_section(db, document: Document, title: str, existing: dict, 
 def persist_extraction(db, document: Document, parsed: dict) -> dict:
     """Create AC + test_case_spec rows from a parsed+unverified extraction.
 
-    Idempotent-ish: skips an AC whose (section, description) already exists and a
-    test spec whose (document, title) already exists — so re-running on a revision
-    does not duplicate, and human-confirmed specs are preserved."""
+    Idempotent: skips an AC whose NORMALIZED description already exists anywhere on the
+    document — any section (atlas #378) — and a test spec whose (document, title) already
+    exists. So re-running (create-time extract + submit-for-review parse + per-revision
+    re-extract), or the same criterion under a differently-titled section, does not
+    duplicate, and human-confirmed specs are preserved."""
     revision = (
         db.query(DocumentRevision)
         .filter(DocumentRevision.id == document.current_revision_id)
@@ -185,6 +187,18 @@ def persist_extraction(db, document: Document, parsed: dict) -> dict:
     existing_spec_titles = {
         t.title.strip().lower()
         for t in db.query(TestCaseSpec).filter(TestCaseSpec.document_id == document.id).all()
+    }
+    # atlas #378: dedupe ACs per DOCUMENT (across ALL sections) by NORMALIZED description, so a
+    # second extraction pass (create-time LLM extract + submit-for-review deterministic parse +
+    # per-revision re-extract) or a differently-titled section can't create duplicate criteria.
+    existing_ac_by_norm = {
+        _normalize(ac.description): ac
+        for ac in (
+            db.query(AcceptanceCriterion)
+            .join(SpecSection, AcceptanceCriterion.section_id == SpecSection.id)
+            .filter(SpecSection.document_id == document.id)
+            .all()
+        )
     }
 
     acs_created = 0
@@ -204,20 +218,15 @@ def persist_extraction(db, document: Document, parsed: dict) -> dict:
             if not desc or not _span_verified(span, normalized_doc):
                 dropped += 1
                 continue
-            if section is None:
-                section = _find_or_create_section(db, document, sec_title, existing_sections, span)
-            # dedupe within section
-            dup = (
-                db.query(AcceptanceCriterion)
-                .filter(
-                    AcceptanceCriterion.section_id == section.id,
-                    AcceptanceCriterion.description == desc,
-                )
-                .first()
-            )
+            # Dedupe per-DOCUMENT by normalized description (atlas #378) BEFORE creating the
+            # section, so a section whose ACs are all duplicates isn't created either.
+            norm = _normalize(desc)
+            dup = existing_ac_by_norm.get(norm)
             if dup is not None:
                 ac_by_desc[desc.lower()] = dup
                 continue
+            if section is None:
+                section = _find_or_create_section(db, document, sec_title, existing_sections, span)
             new_ac = AcceptanceCriterion(
                 section_id=section.id,
                 ref=next_ac_ref(db, document.id),
@@ -230,6 +239,7 @@ def persist_extraction(db, document: Document, parsed: dict) -> dict:
             db.add(new_ac)
             db.flush()
             ac_by_desc[desc.lower()] = new_ac
+            existing_ac_by_norm[norm] = new_ac
             acs_created += 1
 
         for spec in sec.get("test_case_specs", []) or []:
