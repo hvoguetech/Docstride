@@ -1062,8 +1062,9 @@ async def update_issue(
         # Gate passed — apply the state change.
         issue.state = update_dict['state']
 
-    # Release the lock when the holder closes the issue.
-    if closing and issue.is_locked and issue.locked_by_id == current_user.id:
+    # Release the claim lock on close — unconditionally, not only when the closer is the holder
+    # (a closed issue must never remain locked/claimed; atlas #346 state-transition integrity).
+    if closing and issue.is_locked:
         issue.is_locked = False
         issue.locked_by_id = None
         issue.locked_at = None

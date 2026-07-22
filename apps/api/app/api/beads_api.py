@@ -149,10 +149,17 @@ def _gate_and_close_bead(
     prior_status = pg_issue.status if pg_issue is not None else "open"
     already_closed = pg_issue is not None and pg_issue.state == IssueState.CLOSED
 
-    if pg_issue is not None and not already_closed:
-        pg_issue.state = IssueState.CLOSED
-        pg_issue.status = "closed"
-        pg_issue.closed_at = datetime.now(timezone.utc)
+    if pg_issue is not None:
+        if not already_closed:
+            pg_issue.state = IssueState.CLOSED
+            pg_issue.status = "closed"
+            pg_issue.closed_at = datetime.now(timezone.utc)
+        # A closed issue must NEVER remain locked/claimed. Release the claim lock on every close
+        # (idempotent — also heals a stuck lock, the atlas #145 "closed + still locked" residue).
+        pg_issue.is_locked = False
+        pg_issue.locked_by_id = None
+        pg_issue.locked_at = None
+        pg_issue.lock_reason = None
 
     if not already_closed:
         activity_log.record_event(
@@ -172,8 +179,26 @@ def _gate_and_close_bead(
         if section:
             section.status = "implemented"
         db.commit()
+        # #346 state-transition integrity: assert the post-condition on a FRESH read — a close
+        # takes effect or errors; it can never report success while the state is unchanged. This
+        # is what retires the client-side verify-after-close guardrail.
+        db.refresh(pg_issue)
+        if pg_issue.state != IssueState.CLOSED or pg_issue.is_locked:
+            raise HTTPException(
+                status_code=500,
+                detail=(f"Close did not take effect for {bead_id} "
+                        f"(state={getattr(pg_issue.state, 'value', pg_issue.state)}, "
+                        f"is_locked={pg_issue.is_locked})"),
+            )
 
-    return {"status": "closed", "bead_id": bead_id, "reason": reason}
+    # Authoritative post-state (re-read), not a hard-coded literal.
+    return {
+        "status": pg_issue.status if pg_issue is not None else "closed",
+        "state": "closed",
+        "bead_id": bead_id,
+        "reason": reason,
+        "is_locked": bool(pg_issue.is_locked) if pg_issue is not None else False,
+    }
 
 
 # NOTE (P3): the POST /beads/sync-issues bridge (one-way Dolt->Postgres mirror) and its
