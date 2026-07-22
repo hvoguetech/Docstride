@@ -46,3 +46,39 @@ def test_close_unknown_ref_is_404_not_phantom(client, repo):
     # An unresolved ref must 404 — never return {status: closed} having mutated nothing (#145).
     r = client.post(_close_url(repo, 999999))
     assert r.status_code == 404
+
+
+def test_mark_dev_done_takes_effect_and_releases_lock(client, db, repo, make_issue, owner):
+    issue = make_issue()
+    issue.is_locked = True
+    issue.locked_by_id = owner.id      # holder == caller, so the hand-off is allowed
+    db.flush()
+
+    url = f"/api/v1/repos/{repo.owner.username}/{repo.name}/agent/mark-dev-done"
+    r = client.post(url, params={"issue_number": issue.number})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["status"] == "dev_done" and body["locked"] is False
+
+    db.refresh(issue)
+    assert issue.status == "dev_done" and issue.is_locked is False and issue.locked_by_id is None
+
+
+def test_update_ac_status_takes_effect(
+    client, db, repo, make_issue, make_spec_doc, make_section, make_ac, link_issue_doc
+):
+    issue = make_issue()
+    doc = make_spec_doc()
+    link_issue_doc(issue, doc)
+    section = make_section(doc)
+    ac = make_ac(section)              # defaults not_met
+
+    url = f"/api/v1/repos/{repo.owner.username}/{repo.name}/agent/update-ac-status"
+    r = client.post(url, params={"bead_id": str(issue.number)}, json={
+        "ac_id": str(ac.id), "status": "met", "evidence": "https://ci.example/run/1",
+    })
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "met"
+
+    db.refresh(ac)
+    assert (ac.status.value if hasattr(ac.status, "value") else ac.status) == "met"
