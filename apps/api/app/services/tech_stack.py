@@ -350,12 +350,12 @@ def extract_from_repo(db, workspace_id, owner: str, repo: str) -> dict:
     import json
     import re
 
-    from . import github_install, workspace_llm
+    from . import github_install, ai_stage_resolver
     from .connectors import github_api
     from .llm import call_llm
 
-    creds = workspace_llm.resolve_for_workspace(db, workspace_id)
-    if not creds.enabled:
+    creds = ai_stage_resolver.effective_creds(db, workspace_id, "tech_stack")
+    if not creds.available:
         return empty_fragment()
     pair = github_install.workspace_token(db, workspace_id)
     if not pair:
@@ -422,13 +422,13 @@ def propose_fragment(db, workspace_id, description: str) -> dict:
     import json
     import re
 
-    from . import workspace_llm
+    from . import ai_stage_resolver
     from .llm import call_llm
 
     if not (description or "").strip():
         return empty_fragment()
-    creds = workspace_llm.resolve_for_workspace(db, workspace_id)
-    if not creds.enabled:
+    creds = ai_stage_resolver.effective_creds(db, workspace_id, "tech_stack")
+    if not creds.available:
         return empty_fragment()
 
     system = (
