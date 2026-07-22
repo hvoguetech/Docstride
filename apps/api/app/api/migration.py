@@ -27,6 +27,7 @@ from ..services import migration_engine  # noqa: F401 — registers MigrationDet
 from ..services import migration_provision  # noqa: F401 — registers MigrationProvisionEngine on the port
 from ..services import migration_transfer  # noqa: F401 — registers MigrationTransferEngine on the port
 from ..services import migration_codemod  # noqa: F401 — registers MigrationCodemodEngine on the port
+from ..services import migration_deploy  # noqa: F401 — registers MigrationDeployEngine on the port
 from .documents import get_repository_or_404
 
 router = APIRouter()
@@ -385,7 +386,7 @@ async def transfer(
 
 
 def _launch_run(db: Session, *, repository, migration: Migration, current_user: User,
-                runtime: str, agent_name: str, stage: str) -> dict:
+                runtime: str, agent_name: str, stage: str, extra: dict | None = None) -> dict:
     """Open a migration-family run for ``runtime`` and dispatch it by id through the port."""
     from ..models.agent_trace import AgentRun
     from ..services import agent_dispatcher
@@ -397,7 +398,7 @@ def _launch_run(db: Session, *, repository, migration: Migration, current_user: 
         workspace_id=repository.workspace_id,
         issue_id=None,
         runtime=runtime,
-        engine_input={"migration_id": str(migration.id)},
+        engine_input={"migration_id": str(migration.id), **(extra or {})},
         status="running",
     )
     db.add(run)
@@ -432,3 +433,67 @@ async def codemod(
                            runtime="migration_codemod", agent_name="migration-codemod", stage="codemod")
     db.refresh(migration)
     return {"migration": _migration_dict(migration), **launched}
+
+
+@router.post("/migrations/{migration_id}/deploy")
+async def deploy(
+    migration_id: str,
+    owner: str,
+    repo: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Launch Deploy — `vercel deploy` the Codemod'd app to a PREVIEW deployment in a VM + smoke it.
+    Go-live (production) is a separate human-gated CTA."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    migration = _get_or_404(db, migration_id)
+    if (migration.stages or {}).get("codemod", {}).get("status") != "done":
+        raise HTTPException(status_code=400, detail="Run Codemod before Deploy.")
+    launched = _launch_run(db, repository=repository, migration=migration, current_user=current_user,
+                           runtime="migration_deploy", agent_name="migration-deploy", stage="deploy")
+    db.refresh(migration)
+    return {"migration": _migration_dict(migration), **launched}
+
+
+@router.post("/migrations/{migration_id}/go-live")
+async def go_live(
+    migration_id: str,
+    owner: str,
+    repo: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Human gate: promote to PRODUCTION (`vercel deploy --prod`). A human takes go-live accountability."""
+    _require_human(current_user)
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    migration = _get_or_404(db, migration_id)
+    if (migration.stages or {}).get("deploy", {}).get("status") != "done":
+        raise HTTPException(status_code=400, detail="Run a preview Deploy (and smoke-test it) before go-live.")
+    launched = _launch_run(db, repository=repository, migration=migration, current_user=current_user,
+                           runtime="migration_deploy", agent_name="migration-golive", stage="deploy",
+                           extra={"production": True})
+    db.refresh(migration)
+    return {"migration": _migration_dict(migration), **launched}
+
+
+@router.post("/migrations/{migration_id}/rollback")
+async def rollback(
+    migration_id: str,
+    owner: str,
+    repo: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Human gate: record a rollback decision — we don't promote; the previous production alias
+    stays live (use Vercel's instant rollback for an already-live alias)."""
+    _require_human(current_user)
+    migration = _get_or_404(db, migration_id)
+    migration.stages = {
+        **(migration.stages or {}),
+        "deploy": {**(migration.stages or {}).get("deploy", {}),
+                   "rolled_back": True, "rolled_back_by": str(current_user.id)},
+    }
+    migration.status = "running"
+    db.commit()
+    db.refresh(migration)
+    return _migration_dict(migration)

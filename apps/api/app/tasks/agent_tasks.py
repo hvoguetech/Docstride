@@ -29,6 +29,7 @@ from ..services import migration_engine  # noqa: F401 — registers MigrationDet
 from ..services import migration_provision  # noqa: F401 — registers MigrationProvisionEngine on the port (worker side)
 from ..services import migration_transfer  # noqa: F401 — registers MigrationTransferEngine on the port (worker side)
 from ..services import migration_codemod  # noqa: F401 — registers MigrationCodemodEngine on the port (worker side)
+from ..services import migration_deploy  # noqa: F401 — registers MigrationDeployEngine on the port (worker side)
 
 logger = logging.getLogger(__name__)
 

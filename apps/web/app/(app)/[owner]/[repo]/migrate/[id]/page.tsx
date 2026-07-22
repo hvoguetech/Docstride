@@ -10,7 +10,7 @@ import { useQuery, useMutation } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { queryKeys } from '@/lib/query-keys';
-import { ArrowLeft, Loader2, ShieldCheck, RefreshCw, AlertTriangle, CheckCircle2, Github, Server, Database, Wand2 } from 'lucide-react';
+import { ArrowLeft, Loader2, ShieldCheck, RefreshCw, AlertTriangle, CheckCircle2, Github, Server, Database, Wand2, Rocket, ExternalLink, Undo2 } from 'lucide-react';
 import {
   migrationApi, MigrationStepper, RunStreamPane, StatusPill, useRunStream,
   REASON_HELP, CONNECT_GITHUB_STEPS,
@@ -93,6 +93,18 @@ export default function MigrationConsolePage() {
     mutationFn: () => migrationApi.codemod(id, owner, repo),
     onSuccess: () => migQuery.refetch(),
   });
+  const deployMut = useMutation({
+    mutationFn: () => migrationApi.deploy(id, owner, repo),
+    onSuccess: () => migQuery.refetch(),
+  });
+  const goLiveMut = useMutation({
+    mutationFn: () => migrationApi.goLive(id, owner, repo),
+    onSuccess: () => migQuery.refetch(),
+  });
+  const rollbackMut = useMutation({
+    mutationFn: () => migrationApi.rollback(id, owner, repo),
+    onSuccess: () => migQuery.refetch(),
+  });
   const [fnSecrets, setFnSecrets] = useState<Record<string, string>>({});
   const fnSecretsMut = useMutation({
     mutationFn: () => migrationApi.setFunctionSecrets(id, owner, repo, fnSecrets),
@@ -125,10 +137,12 @@ export default function MigrationConsolePage() {
   const provisioning = provisionInfo?.status === 'running';
   const transferInfo = m.stages?.transfer;
   const codemodInfo = m.stages?.codemod;
+  const deployInfo = m.stages?.deploy;
   // Surface any action (launch) failure — the stage panels show runtime failures, this shows
   // failed POSTs (bad request / network / 500) that otherwise silently re-enable the button.
   const actionError = (confirm.error || redetect.error || setCreds.error
-    || provisionMut.error || transferMut.error || codemodMut.error || fnSecretsMut.error) as Error | undefined;
+    || provisionMut.error || transferMut.error || codemodMut.error || fnSecretsMut.error
+    || deployMut.error || goLiveMut.error || rollbackMut.error) as Error | undefined;
 
   return (
     <div className="flex h-[calc(100vh-4rem)] flex-col">
@@ -447,6 +461,101 @@ export default function MigrationConsolePage() {
                   </Button>
                 </div>
               )}
+            </div>
+          )}
+
+          {codemodInfo?.status === 'done' && (
+            <div className="mt-4 space-y-3 rounded-md border p-4">
+              <div className="flex items-center gap-2 text-sm font-semibold">
+                <Rocket className="h-4 w-4" /> Deploy — Vercel + verify
+              </div>
+              {(() => {
+                const dep = deployInfo?.artifacts as
+                  | { url?: string; target?: string; smoke?: { boots?: boolean; status?: number };
+                      smoke_checklist?: string[] }
+                  | undefined;
+                if (deployInfo?.status === 'running') {
+                  return (
+                    <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                      <Loader2 className="h-4 w-4 animate-spin" /> Deploying… watch the run stream →
+                    </div>
+                  );
+                }
+                if (deployInfo?.status === 'done') {
+                  return (
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-center gap-2 text-sm">
+                        {dep?.smoke?.boots
+                          ? <CheckCircle2 className="h-4 w-4 text-green-600" />
+                          : <AlertTriangle className="h-4 w-4 text-amber-600" />}
+                        <span className="font-medium">
+                          {dep?.target === 'production' ? 'Production' : 'Preview'} deployment
+                        </span>
+                        {dep?.url && (
+                          <a href={dep.url} target="_blank" rel="noreferrer"
+                             className="inline-flex items-center gap-1 text-blue-600 hover:underline">
+                            {dep.url.replace('https://', '')} <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
+                        <span className="text-muted-foreground">
+                          {dep?.smoke?.boots ? '· boots ✓' : `· did not boot (status ${dep?.smoke?.status ?? '—'})`}
+                        </span>
+                      </div>
+
+                      {dep?.smoke_checklist && dep.smoke_checklist.length > 0 && (
+                        <div className="rounded border bg-muted/40 p-2 text-xs">
+                          <div className="mb-1 font-medium">Smoke-test checklist (verify manually):</div>
+                          <ul className="list-disc space-y-1 pl-4 text-muted-foreground">
+                            {dep.smoke_checklist.map((it, i) => <li key={i}>{it}</li>)}
+                          </ul>
+                        </div>
+                      )}
+
+                      {deployInfo?.rolled_back ? (
+                        <div className="flex items-center gap-2 text-sm text-amber-700 dark:text-amber-400">
+                          <Undo2 className="h-4 w-4" /> Rolled back — production alias unchanged.
+                        </div>
+                      ) : m.target?.vercel_production_url ? (
+                        <div className="flex items-center gap-2 text-sm text-green-700 dark:text-green-400">
+                          <CheckCircle2 className="h-4 w-4" /> Live in production.
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-2">
+                          <Button onClick={() => goLiveMut.mutate()} disabled={goLiveMut.isPending || deployMut.isPending}>
+                            {goLiveMut.isPending
+                              ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Going live…</>
+                              : <><Rocket className="mr-2 h-4 w-4" />Go live (production)</>}
+                          </Button>
+                          <Button variant="outline" onClick={() => rollbackMut.mutate()} disabled={rollbackMut.isPending}>
+                            <Undo2 className="mr-2 h-4 w-4" />Rollback
+                          </Button>
+                          <Button variant="ghost" onClick={() => deployMut.mutate()} disabled={deployMut.isPending}>
+                            {deployMut.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}
+                            Re-deploy preview
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
+                return (
+                  <div className="space-y-2">
+                    {deployInfo?.status === 'blocked' && deployInfo?.message && (
+                      <div className="flex items-start gap-2 rounded border border-red-300 bg-red-50 p-2 text-xs text-red-700 dark:border-red-800 dark:bg-red-950 dark:text-red-300">
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />{deployInfo.message}
+                      </div>
+                    )}
+                    <p className="text-sm text-muted-foreground">
+                      Run <code>vercel deploy</code> in a VM to ship a preview, then smoke-test it before go-live.
+                    </p>
+                    <Button onClick={() => deployMut.mutate()} disabled={deployMut.isPending}>
+                      {deployMut.isPending
+                        ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Deploying…</>
+                        : <><Rocket className="mr-2 h-4 w-4" />Deploy preview</>}
+                    </Button>
+                  </div>
+                );
+              })()}
             </div>
           )}
 
