@@ -13,7 +13,7 @@
  * Accountability: close / approve / waive / release are never capabilities and never appear here.
  */
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { apiFetch } from '@/lib/use-api';
 import { useApiQuery } from '@/lib/api-query';
@@ -30,7 +30,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
 } from '@/components/ui/dialog';
-import { Bot, Plus, Pencil, Trash2, Loader2, Power, X, ShieldCheck } from 'lucide-react';
+import { Bot, Plus, Pencil, Trash2, Loader2, Power, X, ShieldCheck, Eye } from 'lucide-react';
 import { toast } from 'sonner';
 
 interface Agent {
@@ -166,6 +166,7 @@ function AgentsTab({
   const [draft, setDraft] = useState<AgentDraft>(EMPTY_AGENT);
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const [preview, setPreview] = useState<Agent | null>(null);
 
   const openCreate = () => setDraft({ ...EMPTY_AGENT, open: true });
   const openEdit = (a: Agent) => setDraft({
@@ -241,6 +242,7 @@ function AgentsTab({
                       <Button variant="ghost" size="sm" className="h-8 gap-1.5" onClick={() => patch(a, { enabled: !a.enabled }, a.enabled ? 'Disabled' : 'Enabled')} disabled={busy === a.key}>
                         {busy === a.key ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Power className="h-3.5 w-3.5" />}{a.enabled ? 'Disable' : 'Enable'}
                       </Button>
+                      <Button variant="ghost" size="sm" className="h-8 gap-1.5" onClick={() => setPreview(a)}><Eye className="h-3.5 w-3.5" /> Preview</Button>
                       <Button variant="ghost" size="sm" className="h-8 gap-1.5" onClick={() => openEdit(a)}><Pencil className="h-3.5 w-3.5" /> Edit</Button>
                       {!a.is_builtin && <Button variant="ghost" size="sm" className="h-8 gap-1.5 text-destructive hover:text-destructive" onClick={() => remove(a)} disabled={busy === a.key}><Trash2 className="h-3.5 w-3.5" /> Delete</Button>}
                     </div>
@@ -341,7 +343,101 @@ function AgentsTab({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <PreviewDialog slug={slug} agent={preview} onClose={() => setPreview(null)} />
     </>
+  );
+}
+
+// ─────────── Effective-config preview (atlas #376) ───────────
+
+interface EffRepo { name: string; workspace_id?: string | null; owner?: { username: string } | null }
+interface EffectiveConfig {
+  prompt: { system?: string; preamble?: string; version?: number; scope?: string } | null;
+  skills: { slug: string; name: string }[];
+  model: string | null;
+  tool_policy: string[];
+}
+
+function PreviewDialog({ slug, agent, onClose }: { slug: string; agent: Agent | null; onClose: () => void }) {
+  const open = !!agent;
+  const { data: wsResp } = useApiQuery<{ workspaces: { id: string; slug: string }[] }>(['workspaces'], '/workspaces');
+  const wsId = wsResp?.workspaces?.find((w) => w.slug === slug)?.id;
+  const { data: reposResp } = useApiQuery<{ repositories: EffRepo[] }>(['repos-all'], '/repos');
+  const repos = useMemo(
+    () => (reposResp?.repositories ?? []).filter((r) => r.owner?.username && (!wsId || r.workspace_id === wsId)),
+    [reposResp, wsId],
+  );
+
+  const [repo, setRepo] = useState('');
+  const [eff, setEff] = useState<EffectiveConfig | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => { if (open) { setRepo(repos[0] ? `${repos[0].owner!.username}/${repos[0].name}` : ''); setEff(null); setErr(null); } }, [open, repos]);
+
+  useEffect(() => {
+    if (!open || !agent || !repo) { setEff(null); return; }
+    const [o, n] = repo.split('/');
+    let cancelled = false;
+    setLoading(true); setErr(null);
+    apiFetch<EffectiveConfig>(`/repos/${o}/${n}/agents/${agent.key}/effective`)
+      .then((r) => { if (!cancelled) setEff(r); })
+      .catch((e: any) => { if (!cancelled) setErr(e?.message || 'Failed to resolve'); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [open, agent, repo]);
+
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2"><Eye className="h-4 w-4" /> Effective config — {agent?.display_name}</DialogTitle>
+          <DialogDescription>
+            What the runtime actually uses for this agent at a chosen repo — the resolved prompt,
+            capabilities, skills, and model (repo → workspace → default overrides applied).
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-4 py-1 text-sm">
+          <Field label="Repo scope" hint="Overrides resolve against this repo">
+            {repos.length === 0 ? (
+              <p className="text-xs text-muted-foreground">No projects in this workspace to resolve against.</p>
+            ) : (
+              <select className={selectCls} value={repo} onChange={(e) => setRepo(e.target.value)}>
+                {repos.map((r) => {
+                  const k = `${r.owner!.username}/${r.name}`;
+                  return <option key={k} value={k}>{r.name}</option>;
+                })}
+              </select>
+            )}
+          </Field>
+
+          {loading ? (
+            <div className="flex items-center gap-2 text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Resolving…</div>
+          ) : err ? (
+            <p className="text-sm text-destructive">{err}</p>
+          ) : eff ? (
+            <>
+              <Meta label="Model" value={eff.model || 'inherit workspace default'} mono={!!eff.model} />
+              <ChipRow label="Capabilities" items={(eff.tool_policy ?? []).map((t) => TOOL_LABEL[t] ?? t)} empty="none" />
+              <ChipRow label="Skills" items={(eff.skills ?? []).map((s) => s.name || s.slug)} empty="none" />
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] uppercase tracking-wide text-muted-foreground">Prompt</span>
+                  {eff.prompt?.scope && <Badge variant="outline" className="text-[10px]">{eff.prompt.scope}{eff.prompt.version ? ` v${eff.prompt.version}` : ''}</Badge>}
+                </div>
+                {eff.prompt?.system ? (
+                  <pre className="max-h-64 overflow-y-auto whitespace-pre-wrap rounded-md border bg-muted/30 p-2 text-xs">{eff.prompt.system}</pre>
+                ) : (
+                  <p className="text-xs text-muted-foreground">No prompt registered for this agent (the node supplies its own).</p>
+                )}
+              </div>
+            </>
+          ) : null}
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 
