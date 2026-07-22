@@ -25,6 +25,7 @@ from ..models.agent_definition import AgentDefinition, BUILTIN_AGENTS
 from ..models.skill import Skill
 from ..models.workspace_llm import WorkspaceLLMConfig
 from . import prompt_registry
+from . import agent_role_registry
 
 
 @dataclass
@@ -41,6 +42,7 @@ class ResolvedAgent:
     skill_slugs: list
     model: Optional[str]
     tool_policy: list
+    role_key: Optional[str] = None
 
 
 @dataclass
@@ -59,6 +61,8 @@ def _from_builtin(key: str, b: dict) -> ResolvedAgent:
         node_type=b["node_type"], enabled=True, runtime=b.get("runtime", "spec_agent"),
         is_builtin=True, prompt_key=b.get("prompt_key"), skill_slugs=[], model=None,
         tool_policy=list(b.get("tool_policy", [])),
+        # A built-in agent's role defaults to its pipeline node_type (same-key built-in role).
+        role_key=b["node_type"],
     )
 
 
@@ -69,6 +73,7 @@ def _from_row(row: AgentDefinition) -> ResolvedAgent:
         is_builtin=row.is_builtin, prompt_key=row.prompt_key,
         skill_slugs=list(row.skill_slugs or []), model=row.model,
         tool_policy=list(row.tool_policy or []),
+        role_key=getattr(row, "role_key", None),
     )
 
 
@@ -153,10 +158,16 @@ def get_effective_config(db: Session, workspace, repository, key: str) -> Option
             # -built node prompt) — resolve to no prompt rather than raising; the node falls back.
             prompt = None
 
+    # Effective capabilities: a governed role (assigned, non-'custom') supplies the tool policy the
+    # agent inherits; otherwise the agent's own tool_policy stands. This is what makes roles govern
+    # — editing a role's capabilities changes every agent on it.
+    inherited = agent_role_registry.capabilities_for(db, workspace, agent.role_key)
+    tool_policy = inherited if inherited is not None else list(agent.tool_policy)
+
     return EffectiveConfig(
         agent=agent,
         prompt=prompt,
         skills=_materialize_skills(db, workspace, agent.skill_slugs),
         model=_resolve_model(db, workspace, agent),
-        tool_policy=list(agent.tool_policy),
+        tool_policy=tool_policy,
     )

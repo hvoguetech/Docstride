@@ -1,0 +1,111 @@
+"""Agent roles — a governed capability catalog for agents (spec 6162984c follow-on).
+
+An *agent role* bundles a set of ros MCP capabilities (tool names) under a named, reusable role
+(e.g. Developer, Program Manager, Spec Writer). An agent is assigned a role and INHERITS its
+capabilities — change the role once and every agent on it updates ("define once, reuse"), exactly
+like the workspace Roles tab governs member permissions, but at ros-tool granularity.
+
+Built-in role defaults live in code (``BUILTIN_ROLES``); this table stores only per-workspace
+overrides of a built-in and workspace-authored custom roles (a row with a built-in's key overrides
+that built-in). The ``custom`` role is the freeform escape hatch: an agent on ``custom`` sets its
+own tool_policy directly rather than inheriting a role.
+
+Accountability: capability sets are ros-tool allow-lists only. Human-only actions — close /
+approve / waive / release / force-unlock — are NEVER capabilities and never appear here; run-time
+writes still pass through the ros MCP's human gates whatever a role grants.
+"""
+
+from __future__ import annotations
+
+import uuid
+
+from sqlalchemy import Column, String, Text, Boolean, DateTime, ForeignKey, JSON, UniqueConstraint, func
+from sqlalchemy.dialects.postgresql import UUID
+
+from ..core.database import Base
+
+# The freeform role: an agent on this role carries its OWN tool_policy (no inheritance).
+CUSTOM_ROLE_KEY = "custom"
+
+# Built-in roles, seeded from code. `capabilities` is a starter ros MCP allow-list per role
+# (gate-respecting reads + draft-writes). `pipeline` marks the four spec-pipeline node roles
+# (their keys match agent_definition.NODE_TYPES). Keep human-only actions out of every set.
+BUILTIN_ROLES: dict[str, dict] = {
+    "spec_writer": {
+        "label": "Spec Writer",
+        "description": "Drafts spec sections + acceptance criteria from a brief and repo context.",
+        "pipeline": True,
+        "capabilities": [
+            "get_document", "search_code", "create_spec_section",
+            "create_acceptance_criterion", "extract_spec_sections_from_body", "update_section_status",
+        ],
+    },
+    "reviewer": {
+        "label": "Reviewer",
+        "description": "Advisory quality + structure + tech-readiness review over the spec and linked code.",
+        "pipeline": True,
+        "capabilities": ["get_document", "search_code", "add_document_reference", "add_comment"],
+    },
+    "architecture_planner": {
+        "label": "Architecture Planner",
+        "description": "Code-grounded plan proposal; decomposes a spec into tasks with dependencies.",
+        "pipeline": True,
+        "capabilities": [
+            "get_document", "search_code", "create_task", "add_dependency", "set_parent", "link_issues",
+        ],
+    },
+    "test_case_planner": {
+        "label": "Test Case Planner",
+        "description": "Proposes test-case specs bound to acceptance criteria.",
+        "pipeline": True,
+        "capabilities": ["get_document", "create_acceptance_criterion", "update_acceptance_criterion"],
+    },
+    "developer": {
+        "label": "Developer",
+        "description": "Implements issues: reads context, reports progress, links commits/PRs, marks dev done. Cannot close issues — that is a human/PM action.",
+        "pipeline": False,
+        "capabilities": [
+            "get_document", "get_issue", "get_issue_context", "get_issue_links", "search_code",
+            "mark_dev_done", "report_blocker", "link_commit", "link_pull_request", "add_comment",
+        ],
+    },
+    "program_manager": {
+        "label": "Program Manager",
+        "description": "Plans and coordinates: creates/links issues + releases, updates issue fields, comments. Still cannot close/approve — humans release.",
+        "pipeline": False,
+        "capabilities": [
+            "get_document", "get_issue", "get_issue_context", "list_issues", "find_similar_issues",
+            "create_task", "add_dependency", "set_parent", "link_issues", "create_release",
+            "attach_issue_to_release", "update_issue", "add_comment", "report_blocker",
+        ],
+    },
+    CUSTOM_ROLE_KEY: {
+        "label": "Custom",
+        "description": "Freeform — this agent sets its own capabilities directly instead of inheriting a role.",
+        "pipeline": False,
+        "capabilities": [],
+    },
+}
+
+
+class AgentRole(Base):
+    """One workspace's override of a built-in role, or a workspace-authored custom role."""
+
+    __tablename__ = "agent_roles"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "key", name="uq_agent_role_workspace_key"),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    workspace_id = Column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    key = Column(String(80), nullable=False)                 # stable slug, e.g. program_manager
+    label = Column(String(160), nullable=False)
+    description = Column(Text, nullable=False, default="", server_default="")
+    capabilities = Column(JSON, nullable=False, default=list, server_default="[]")  # list[str] ros tool names
+    is_builtin = Column(Boolean, nullable=False, default=False, server_default="false")
+    created_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)

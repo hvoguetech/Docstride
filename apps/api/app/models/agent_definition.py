@@ -92,6 +92,9 @@ class AgentDefinition(Base):
     display_name = Column(String(160), nullable=False)
     description = Column(Text, nullable=False, default="", server_default="")
     node_type = Column(String(40), nullable=False, default="custom", server_default="custom")  # NODE_TYPES
+    # Assigned agent role (agent_role.BUILTIN_ROLES / agent_roles). The agent INHERITS this role's
+    # capabilities as its effective tool_policy; null or 'custom' → use this row's own tool_policy.
+    role_key = Column(String(80), nullable=True)
     # Editable system prompt resolves from this prompt_registry key (per-repo/workspace override
     # chain); null = the node supplies its own prompt. No prompt content is stored here.
     prompt_key = Column(String(80), nullable=True)
