@@ -291,6 +291,11 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
       icon: Bot,
     },
     {
+      title: 'Pipelines',
+      href: `/workspaces/${slug}/pipelines`,
+      icon: GitBranch,
+    },
+    {
       title: 'Support',
       href: `/workspaces/${slug}/support`,
       icon: LifeBuoy,
