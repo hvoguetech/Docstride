@@ -342,47 +342,36 @@ export function WorkspaceNav({ slug }: { slug: string }) {
   );
 }
 
-const REPO_NAV_PINNED_KEY = 'repo-nav-pinned';
+const REPO_NAV_COLLAPSED_KEY = 'repo-nav-collapsed';
 
-// Vertical left rail. Two modes, toggled by the pin button and remembered in localStorage:
-//   • unpinned (default): collapsed to icons (w-14); hovering expands a drawer (w-56) that
-//     OVERLAYS the page (the w-14 slot stays reserved, so content doesn't reflow).
-//   • pinned: stays open at w-56 and PUSHES content (the slot widens to w-56).
-// Sits under the global h-16 top header (sticky top-16).
+// Vertical left rail with a clean expand/collapse toggle, remembered in localStorage:
+//   • open (default): full width (w-56), labels shown.
+//   • collapsed: icon-only (w-14), labels hidden — hover a row for its tooltip.
+// Either way the rail STAYS put (no hover-peek) and its width pushes page content (the layout is a
+// flex row). Sits under the global h-16 top header (sticky top-16).
 export function RepoNav({ owner, repo }: { owner: string; repo: string }) {
   const pathname = usePathname();
   const repoNav = getRepoNavigation(owner, repo);
 
-  // Persisted open/closed preference. Starts collapsed for SSR, then hydrates from storage.
-  const [pinned, setPinned] = useState(false);
+  // Open by default; hydrate the saved preference after mount (SSR has no localStorage).
+  const [collapsed, setCollapsed] = useState(false);
   useEffect(() => {
-    try { setPinned(window.localStorage.getItem(REPO_NAV_PINNED_KEY) === '1'); } catch { /* ignore */ }
+    try { setCollapsed(window.localStorage.getItem(REPO_NAV_COLLAPSED_KEY) === '1'); } catch { /* ignore */ }
   }, []);
-  const togglePin = () =>
-    setPinned((prev) => {
+  const toggleCollapsed = () =>
+    setCollapsed((prev) => {
       const next = !prev;
-      try { window.localStorage.setItem(REPO_NAV_PINNED_KEY, next ? '1' : '0'); } catch { /* ignore */ }
+      try { window.localStorage.setItem(REPO_NAV_COLLAPSED_KEY, next ? '1' : '0'); } catch { /* ignore */ }
       return next;
     });
 
-  // Pinned → always-open + labels shown; unpinned → collapsed with hover-to-peek.
-  const slotWidth = pinned ? 'w-56' : 'w-14';
-  const navWidth = pinned ? 'w-56' : 'w-14 hover:w-56';
-  const labelCls = pinned
-    ? 'opacity-100'
-    : 'opacity-0 transition-opacity duration-200 group-hover:opacity-100';
+  const width = collapsed ? 'w-14' : 'w-56';
 
   return (
-    <div className={cn('sticky top-16 h-[calc(100vh-4rem)] shrink-0 z-40', slotWidth)}>
-      <nav
-        className={cn(
-          'group absolute inset-y-0 left-0 flex flex-col overflow-hidden border-r bg-background transition-[width] duration-200 ease-out',
-          navWidth,
-          !pinned && 'hover:shadow-lg',
-        )}
-      >
+    <div className={cn('sticky top-16 h-[calc(100vh-4rem)] shrink-0 z-40 transition-[width] duration-200 ease-out', width)}>
+      <nav className="flex h-full w-full flex-col overflow-hidden border-r bg-background">
         {/* Repo header — a project switcher (dropdown) instead of static text */}
-        <ProjectSwitcher owner={owner} repo={repo} variant="rail" expanded={pinned} />
+        <ProjectSwitcher owner={owner} repo={repo} variant="rail" expanded={!collapsed} />
 
         {/* Items */}
         <div className="flex flex-1 flex-col gap-1 overflow-y-auto py-2">
@@ -402,27 +391,23 @@ export function RepoNav({ owner, repo }: { owner: string; repo: string }) {
                 )}
               >
                 <Icon className="h-5 w-5 shrink-0" />
-                <span className={cn('whitespace-nowrap', labelCls)}>
-                  {item.title}
-                </span>
+                {!collapsed && <span className="whitespace-nowrap">{item.title}</span>}
               </Link>
             );
           })}
         </div>
 
-        {/* Pin / collapse toggle — keeps the rail open or collapsed permanently. */}
+        {/* Expand / collapse toggle */}
         <div className="shrink-0 border-t p-2">
           <button
             type="button"
-            onClick={togglePin}
-            title={pinned ? 'Collapse sidebar' : 'Keep sidebar open'}
-            aria-pressed={pinned}
+            onClick={toggleCollapsed}
+            title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-pressed={!collapsed}
             className="flex w-full items-center gap-3 rounded-md px-[0.625rem] py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           >
-            {pinned ? <PanelLeftClose className="h-5 w-5 shrink-0" /> : <PanelLeftOpen className="h-5 w-5 shrink-0" />}
-            <span className={cn('whitespace-nowrap', labelCls)}>
-              {pinned ? 'Collapse' : 'Keep open'}
-            </span>
+            {collapsed ? <PanelLeftOpen className="h-5 w-5 shrink-0" /> : <PanelLeftClose className="h-5 w-5 shrink-0" />}
+            {!collapsed && <span className="whitespace-nowrap">Collapse</span>}
           </button>
         </div>
       </nav>
