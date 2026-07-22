@@ -30,6 +30,25 @@ class ProposalDecision(BaseModel):
     reason: Optional[str] = None
 
 
+# ── typed payloads (per kind) — the contract producers write + enactment reads ──
+
+
+class DecompositionStory(BaseModel):
+    """One proposed child issue: a title (+ optional body) and the spec sections it implements."""
+
+    title: str
+    description: Optional[str] = None
+    spec_section_ids: list[uuid.UUID] = Field(default_factory=list)
+
+
+class DecompositionPlanPayload(BaseModel):
+    """Payload for a ``decomposition_plan`` proposal: break a spec into child issues, each linked
+    to the spec sections it covers, optionally under a parent (epic) issue."""
+
+    parent_issue_number: Optional[int] = None
+    stories: list[DecompositionStory] = Field(default_factory=list)
+
+
 class ProposalResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

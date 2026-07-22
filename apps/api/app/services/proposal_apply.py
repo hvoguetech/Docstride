@@ -1,0 +1,119 @@
+"""On-accept enactment for proposals (atlas #361, AI-PM Phase 1).
+
+The difference between "the AI suggested X" and "a human approved X and it happened". Called from
+``POST /proposals/{id}/decide`` when a human ACCEPTS, in the SAME transaction as the accept — so the
+accept and its enactment commit together or not at all (auto-enact). One handler per kind; a kind
+with no handler is a no-op (the accept is still recorded, but nothing is materialized). A handler
+raises ``HTTPException`` on an invalid/inapplicable payload, and the caller rolls the accept back —
+so you can never "accept" a proposal that can't actually be carried out.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Callable, Optional
+
+from fastapi import HTTPException
+from sqlalchemy.orm import Session
+
+from ..models.user import User
+from ..models.repository import Repository
+from ..models.issue import Issue
+from ..models.document import SpecSection
+from ..models.proposal import Proposal
+from ..schemas.proposal import DecompositionPlanPayload
+from . import issue_graph
+
+logger = logging.getLogger(__name__)
+
+
+def apply_accepted_proposal(db: Session, proposal: Proposal, actor: User) -> Optional[dict]:
+    """Enact an accepted proposal by kind. Returns a result dict (recorded on the proposal under
+    ``payload['_enacted']``) or ``None`` if the kind has no enactment yet. Raises ``HTTPException``
+    on a payload that can't be carried out — the caller then rolls the accept back."""
+    handler = _HANDLERS.get(proposal.kind)
+    if handler is None:
+        return None
+    return handler(db, proposal, actor)
+
+
+def _apply_decomposition_plan(db: Session, proposal: Proposal, actor: User) -> dict:
+    """Create one child issue per story, each linked to the spec sections it covers, optionally
+    under a parent (epic) issue. Mirrors the create-from-plan pattern: one max-read + local
+    increment for the number (no unique constraint on (repo, number)); ``issue_graph.set_parent``
+    for parentage; ``SpecSection.linked_issue_id`` for coverage."""
+    if proposal.repository_id is None:
+        raise HTTPException(
+            status_code=422, detail="decomposition_plan must be a repository-scoped proposal"
+        )
+    try:
+        payload = DecompositionPlanPayload.model_validate(proposal.payload or {})
+    except Exception as exc:  # pydantic ValidationError → 422
+        raise HTTPException(status_code=422, detail=f"invalid decomposition_plan payload: {exc}")
+    if not payload.stories:
+        raise HTTPException(status_code=422, detail="decomposition_plan has no stories")
+
+    repo = db.query(Repository).filter(Repository.id == proposal.repository_id).first()
+    if repo is None:
+        raise HTTPException(status_code=404, detail="Repository not found")
+
+    parent_issue = None
+    if payload.parent_issue_number is not None:
+        parent_issue = (
+            db.query(Issue)
+            .filter(Issue.repository_id == repo.id, Issue.number == payload.parent_issue_number)
+            .first()
+        )
+        if parent_issue is None:
+            raise HTTPException(
+                status_code=422,
+                detail=f"parent issue #{payload.parent_issue_number} not found in this repository",
+            )
+
+    # No unique constraint on (repository_id, number) — read the max once, increment locally
+    # (flushed-but-uncommitted rows are already the new max within this session).
+    row = (
+        db.query(Issue.number)
+        .filter(Issue.repository_id == repo.id)
+        .order_by(Issue.number.desc())
+        .first()
+    )
+    n = row[0] if row else 0
+
+    created: list[dict] = []
+    for story in payload.stories:
+        n += 1
+        issue = Issue(
+            repository_id=repo.id,
+            number=n,
+            title=story.title[:255],
+            body=story.description or None,
+            type="task",
+            author_id=actor.id,
+            created_via="human",
+        )
+        db.add(issue)
+        db.flush()  # populate issue.id
+        if parent_issue is not None:
+            issue_graph.set_parent(db, issue.id, parent_issue.id, created_by=actor.id)
+        linked: list[str] = []
+        for sid in story.spec_section_ids:
+            section = db.query(SpecSection).filter(SpecSection.id == sid).first()
+            if section is not None:
+                section.linked_issue_id = issue.id
+                linked.append(str(sid))
+        created.append(
+            {"issue_number": n, "issue_id": str(issue.id), "linked_sections": linked}
+        )
+
+    db.flush()
+    return {
+        "kind": "decomposition_plan",
+        "parent_issue_number": payload.parent_issue_number,
+        "created_issues": created,
+    }
+
+
+_HANDLERS: dict[str, Callable[[Session, Proposal, User], dict]] = {
+    "decomposition_plan": _apply_decomposition_plan,
+}
