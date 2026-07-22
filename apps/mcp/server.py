@@ -170,6 +170,16 @@ def _request(method: str, path: str, *, params: Optional[dict] = None, json: Opt
     return resp.json()
 
 
+def _repo_id(owner: str, repo: str) -> Any:
+    """Resolve owner/repo → the repository's UUID. Proposals are keyed by ``repository_id`` (the
+    /proposals API is top-level, not repo-scoped), so the proposal tools resolve the id here.
+    Returns the id string on success, or the ``_request`` error dict on failure."""
+    res = _request("GET", f"/repos/{owner}/{repo}")
+    if isinstance(res, dict) and res.get("error"):
+        return res
+    return res.get("id") if isinstance(res, dict) else None
+
+
 # ── tools: the agent development loop ──────────────────────────────────────────
 
 
@@ -274,6 +284,63 @@ def list_document_categories(owner: str = "", repo: str = "") -> Any:
     valid `category` for create_document or to filter list_documents."""
     o, r = _repo(owner, repo)
     return _request("GET", f"/repos/{o}/{r}/document-categories")
+
+
+# ── tools: proposals (governance — "agents propose, humans decide") ─────────────
+
+
+@mcp.tool()
+def create_proposal(kind: str, payload: Optional[dict] = None, rationale: str = "",
+                    owner: str = "", repo: str = "") -> Any:
+    """Propose something for a human to accept/reject — the governed record behind "agents
+    propose, humans decide". You (an agent) may CREATE a proposal but NOT decide it; it stays
+    `pending` until a human does. Use this instead of acting directly whenever the action needs
+    a human's yes.
+
+    kind — one of: decomposition_plan, ac_finalization, roadmap_order, blocker_answer,
+      dedup_merge, direction_nomination, template_amendment, measurement_result.
+    payload — the typed suggestion. For `decomposition_plan`:
+      {"parent_issue_number": <epic #>?, "stories": [{"title": str, "description": str?,
+       "spec_section_ids": [<section uuid>, ...]?}, ...]}.
+    rationale — why you're proposing it (inspectable by the human).
+
+    On accept, `decomposition_plan` is auto-enacted: the child issues are created and each is
+    linked to its spec sections. Scoped to THIS repo."""
+    o, r = _repo(owner, repo)
+    rid = _repo_id(o, r)
+    if isinstance(rid, dict):          # error resolving the repo
+        return rid
+    return _request("POST", "/proposals", json={
+        "kind": kind, "payload": payload, "rationale": rationale or None, "repository_id": rid,
+    })
+
+
+@mcp.tool()
+def list_proposals(status: str = "", kind: str = "", limit: int = 50,
+                   owner: str = "", repo: str = "") -> Any:
+    """List governance proposals for THIS repo, newest first. Filter by status
+    (pending | accepted | rejected | expired | superseded) and/or kind. Use to see what's
+    awaiting a human decision, or an agent's track record of accepted/rejected proposals."""
+    o, r = _repo(owner, repo)
+    rid = _repo_id(o, r)
+    if isinstance(rid, dict):
+        return rid
+    params: dict = {"repository_id": rid, "limit": limit}
+    if status:
+        params["status"] = status
+    if kind:
+        params["kind"] = kind
+    return _request("GET", "/proposals", params=params)
+
+
+@mcp.tool()
+def decide_proposal(proposal_id: str, decision: str, reason: str = "") -> Any:
+    """Accept or reject a pending proposal. HUMAN-ONLY (accountability) — an agent credential
+    gets 403 here. decision — 'accepted' or 'rejected'. On accept, the proposal is enacted
+    (e.g. a decomposition_plan creates its child issues). `reason` is recorded as a training
+    signal for the trust ladder."""
+    return _request("POST", f"/proposals/{proposal_id}/decide",
+                    json={"decision": decision, "reason": reason or None})
 
 
 @mcp.tool()
