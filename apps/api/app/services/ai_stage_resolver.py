@@ -17,6 +17,7 @@ from typing import Optional
 
 from sqlalchemy.orm import Session
 
+from ..core.config import settings
 from ..core.crypto import decrypt_secret
 from ..models.ai_stage import AIStageConfig, AIStageOverride
 from ..models.repository import Repository
@@ -82,3 +83,46 @@ def resolve_stage(db: Session, workspace_id, stage: str) -> StageResolution:
 def resolve_stage_for_repository(db: Session, repository: Optional[Repository], stage: str) -> StageResolution:
     ws_id = repository.workspace_id if repository is not None else None
     return resolve_stage(db, ws_id, stage)
+
+
+def _platform_env(stage) -> tuple[Optional[str], Optional[str]]:
+    """Platform env (key, model) for a stage's default provider — the transition fallback."""
+    p = stage.default_provider
+    if p == "anthropic":
+        return settings.ANTHROPIC_API_KEY, (stage.default_model or settings.SPEC_EXTRACTION_MODEL)
+    if p == "openai":
+        return settings.OPENAI_API_KEY, (stage.default_model or settings.DEDUP_EMBEDDING_MODEL)
+    if p == "onyx":
+        return getattr(settings, "ONYX_API_KEY", None), None
+    return None, None
+
+
+def effective_creds(db: Session, workspace_id, stage: str) -> StageResolution:
+    """resolve_stage + the transition-period platform fallback (epic #356 rollout).
+
+    Consumers call THIS (not resolve_stage) so they run during rollout: a hard-disabled
+    stage is always off; an *unconfigured* stage (source 'none') falls back to the platform
+    env key while ``settings.AI_STAGE_PLATFORM_FALLBACK`` is on, and is unavailable once it's
+    flipped off (the cost policy). Owner/admin configs always win over the fallback."""
+    res = resolve_stage(db, workspace_id, stage)
+    if res.available or res.source == "disabled":
+        return res
+    # source == "none" (unconfigured, not disabled)
+    if settings.AI_STAGE_PLATFORM_FALLBACK:
+        st = ai_stages.get_stage(stage)
+        key, model = _platform_env(st)
+        if key:
+            return StageResolution(stage=stage, available=True, source="platform",
+                                   provider=st.default_provider, model=model, api_key=key)
+    return res
+
+
+def effective_creds_for_repository(db: Session, repository: Optional[Repository], stage: str) -> StageResolution:
+    ws_id = repository.workspace_id if repository is not None else None
+    return effective_creds(db, ws_id, stage)
+
+
+def effective_creds_for_document(db: Session, document, stage: str) -> StageResolution:
+    repo = (db.query(Repository).filter(Repository.id == document.repository_id).first()
+            if document is not None else None)
+    return effective_creds_for_repository(db, repo, stage)

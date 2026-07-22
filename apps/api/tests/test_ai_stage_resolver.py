@@ -84,3 +84,39 @@ def test_superadmin_flag_defaults_false(db, make_user):
     u = make_user()
     db.flush()
     assert u.is_superadmin is False
+
+
+# ── effective_creds: the transition-period platform fallback ─────────────────────
+
+def test_effective_unconfigured_falls_back_when_flag_on(db, support_ws, monkeypatch):
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "AI_STAGE_PLATFORM_FALLBACK", True, raising=False)
+    monkeypatch.setattr(settings, "ANTHROPIC_API_KEY", "env-key", raising=False)
+    res = R.effective_creds(db, support_ws.id, STAGE)
+    assert res.available is True and res.source == "platform" and res.api_key == "env-key"
+
+
+def test_effective_unconfigured_unavailable_when_flag_off(db, support_ws, monkeypatch):
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "AI_STAGE_PLATFORM_FALLBACK", False, raising=False)
+    monkeypatch.setattr(settings, "ANTHROPIC_API_KEY", "env-key", raising=False)
+    res = R.effective_creds(db, support_ws.id, STAGE)
+    assert res.available is False and res.source == "none"
+
+
+def test_effective_disabled_never_falls_back(db, support_ws, monkeypatch):
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "AI_STAGE_PLATFORM_FALLBACK", True, raising=False)
+    monkeypatch.setattr(settings, "ANTHROPIC_API_KEY", "env-key", raising=False)
+    _admin(db, support_ws, key="admin-key", disabled=True)
+    res = R.effective_creds(db, support_ws.id, STAGE)
+    assert res.available is False and res.source == "disabled"  # hard-off beats the fallback
+
+
+def test_effective_admin_config_wins_over_fallback(db, support_ws, monkeypatch):
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "AI_STAGE_PLATFORM_FALLBACK", True, raising=False)
+    monkeypatch.setattr(settings, "ANTHROPIC_API_KEY", "env-key", raising=False)
+    _admin(db, support_ws, key="admin-key")
+    res = R.effective_creds(db, support_ws.id, STAGE)
+    assert res.source == "admin" and res.api_key == "admin-key"
