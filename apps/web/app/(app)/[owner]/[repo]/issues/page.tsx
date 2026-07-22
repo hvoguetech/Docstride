@@ -142,7 +142,8 @@ const sortLabels: Record<SortKey, string> = {
   'most-commented': 'Most commented',
 };
 
-const ITEMS_PER_PAGE = 5;
+// Rows per page is user-configurable (see pageSize state); options below.
+const PAGE_SIZE_OPTIONS = [10, 20, 50, 100];
 // The API returns issues in windows (skip/limit + total). We load up to MAX_LOADED
 // issues so the client-side filters, tab counts, and pagination below operate over
 // the whole repo instead of a silent first-100 window (#214). Repos larger than
@@ -164,6 +165,7 @@ export default function IssuesPage() {
   const [milestoneFilter, setMilestoneFilter] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<SortKey>('newest');
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);   // rows per page — user-configurable (10/20/50/100)
   const [apiIssues, setApiIssues] = useState<Issue[] | null>(null);
   const [totalAvailable, setTotalAvailable] = useState(0);
 
@@ -177,11 +179,11 @@ export default function IssuesPage() {
   const [devDoneMode, setDevDoneMode] = useState(false);
   const [claimingNum, setClaimingNum] = useState<number | null>(null);
   const [claimError, setClaimError] = useState<string | null>(null);
-  // Epics/parents whose children are hidden. Empty = everything expanded (default), so the
-  // hierarchy is visible on load; users collapse the epics they don't care about.
-  const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
-  const toggleCollapse = (n: number) =>
-    setCollapsed((prev) => {
+  // Epics/parents the user has expanded. Empty = everything COLLAPSED (default), so the list opens
+  // compact with epics as single rows; expand the ones you want to drill into.
+  const [expandedEpics, setExpandedEpics] = useState<Set<number>>(new Set());
+  const toggleExpand = (n: number) =>
+    setExpandedEpics((prev) => {
       const next = new Set(prev);
       next.has(n) ? next.delete(n) : next.add(n);
       return next;
@@ -402,11 +404,11 @@ export default function IssuesPage() {
   }, [filteredAndSorted, presentNumbers, treeMode]);
 
   // Pagination pages over top-level rows; children ride along under their parent.
-  const totalPages = Math.max(1, Math.ceil(roots.length / ITEMS_PER_PAGE));
+  const totalPages = Math.max(1, Math.ceil(roots.length / pageSize));
   const currentPage = Math.min(page, totalPages);
   const paginatedRoots = roots.slice(
-    (currentPage - 1) * ITEMS_PER_PAGE,
-    currentPage * ITEMS_PER_PAGE
+    (currentPage - 1) * pageSize,
+    currentPage * pageSize
   );
 
   // Reset page when filters change
@@ -429,7 +431,7 @@ export default function IssuesPage() {
         <button
           type="button"
           aria-label={isCollapsed ? 'Expand child issues' : 'Collapse child issues'}
-          onClick={(e) => { e.preventDefault(); e.stopPropagation(); toggleCollapse(issue.number); }}
+          onClick={(e) => { e.preventDefault(); e.stopPropagation(); toggleExpand(issue.number); }}
           className="mt-1 flex-shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
         >
           {isCollapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
@@ -566,7 +568,7 @@ export default function IssuesPage() {
   // Recursively render an issue and (unless collapsed) its children, indented one level deeper.
   const renderNode = (issue: Issue, depth: number) => {
     const kids = childrenByParent.get(issue.number) ?? [];
-    const isCollapsed = collapsed.has(issue.number);
+    const isCollapsed = !expandedEpics.has(issue.number);  // collapsed by default until expanded
     return (
       <Fragment key={issue.id}>
         {renderIssueRow(issue, depth, kids.length, isCollapsed)}
@@ -895,47 +897,61 @@ export default function IssuesPage() {
           )}
         </div>
 
-        {/* Pagination */}
-        {totalPages > 1 && (
-          <div className="flex items-center justify-between pt-2">
-            <p className="text-sm text-muted-foreground">
-              Showing {(currentPage - 1) * ITEMS_PER_PAGE + 1}-
-              {Math.min(currentPage * ITEMS_PER_PAGE, roots.length)} of{' '}
-              {roots.length}
-              {treeMode && roots.length !== filteredAndSorted.length &&
-                ` top-level (${filteredAndSorted.length} total)`}
-            </p>
-            <div className="flex items-center gap-1">
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={currentPage <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-              >
-                <ChevronLeft className="h-4 w-4" />
-                Previous
-              </Button>
-              {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
-                <Button
-                  key={p}
-                  variant={p === currentPage ? 'default' : 'outline'}
-                  size="sm"
-                  className="w-9"
-                  onClick={() => setPage(p)}
-                >
-                  {p}
-                </Button>
-              ))}
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={currentPage >= totalPages}
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              >
-                Next
-                <ChevronRight className="h-4 w-4" />
-              </Button>
+        {/* Pagination + per-page selector (shown whenever there are results) */}
+        {roots.length > 0 && (
+          <div className="flex flex-col gap-3 pt-2 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-wrap items-center gap-3">
+              <p className="text-sm text-muted-foreground">
+                Showing {(currentPage - 1) * pageSize + 1}-
+                {Math.min(currentPage * pageSize, roots.length)} of{' '}
+                {roots.length}
+                {treeMode && roots.length !== filteredAndSorted.length &&
+                  ` top-level (${filteredAndSorted.length} total)`}
+              </p>
+              {/* Rows per page */}
+              <DropdownMenu>
+                <DropdownMenuTrigger className="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-sm font-medium hover:bg-accent transition-colors">
+                  {pageSize} / page
+                  <ChevronDown className="h-3.5 w-3.5 opacity-50" />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start">
+                  {PAGE_SIZE_OPTIONS.map((n) => (
+                    <DropdownMenuItem
+                      key={n}
+                      className={`cursor-pointer ${n === pageSize ? 'font-semibold' : ''}`}
+                      onClick={() => { setPageSize(n); setPage(1); }}
+                    >
+                      {n} per page
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
+            {totalPages > 1 && (
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={currentPage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                  Previous
+                </Button>
+                <span className="px-1 text-sm text-muted-foreground">
+                  Page {currentPage} of {totalPages}
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={currentPage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                >
+                  Next
+                  <ChevronRight className="h-4 w-4" />
+                </Button>
+              </div>
+            )}
           </div>
         )}
         </>)}
