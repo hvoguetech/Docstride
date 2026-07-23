@@ -15,6 +15,13 @@ interface StructureElement {
   rationale?: string | null;
   suggestion?: string | null;
 }
+interface EarsFinding {
+  index: number;
+  text: string;
+  shape: string | null;
+  ok: boolean;
+  message: string;
+}
 interface StructureReport {
   document_id: string;
   category_slug: string;
@@ -22,6 +29,7 @@ interface StructureReport {
   total: number;
   analyzed: boolean;
   elements: StructureElement[];
+  ears?: { checked: number; violations: number; findings: EarsFinding[] };
 }
 
 function StatusIcon({ status }: { status: StructureElement['status'] }) {
@@ -107,6 +115,38 @@ export function SpecStructurePanel({ owner, repo, docId }: { owner: string; repo
             </li>
           ))}
         </ul>
+      )}
+
+      {report?.ears && report.ears.checked > 0 && (
+        <div className="space-y-1.5 border-t border-border pt-2">
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] font-medium">EARS syntax</span>
+            <Badge
+              variant="outline"
+              className="text-[10px]"
+              style={report.ears.violations
+                ? { borderColor: '#F59E0B', color: '#F59E0B' }
+                : { borderColor: '#10B981', color: '#10B981' }}
+            >
+              {report.ears.violations ? `${report.ears.violations} to fix` : 'all valid'}
+            </Badge>
+          </div>
+          <ul className="space-y-1">
+            {report.ears.findings.map((f) => (
+              <li key={f.index} className="space-y-0.5">
+                <div className="flex items-start gap-1.5">
+                  {f.ok
+                    ? <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-green-600" />
+                    : <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />}
+                  <span className={`text-[11px] ${f.ok ? '' : 'text-muted-foreground'}`}>{f.text}</span>
+                </div>
+                {!f.ok && f.message && (
+                  <p className="pl-5 text-[10px] text-muted-foreground">{f.message}</p>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
 
       {report && !report.analyzed && (

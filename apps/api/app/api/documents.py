@@ -966,7 +966,7 @@ def _build_structure_report(db: Session, document: Document) -> dict:
             "suggestion": c.suggestion if c else None,
             "evidence_span": c.evidence_span if c else None,
         })
-    return {
+    report = {
         "document_id": str(document.id),
         "category_slug": slug_used,
         "present": present,
@@ -974,6 +974,11 @@ def _build_structure_report(db: Session, document: Document) -> dict:
         "analyzed": bool(checks),
         "elements": elements,
     }
+    # EARS requirement-syntax lint (atlas #381) — advisory, deterministic, ears-prd only.
+    if slug_used == "ears-prd":
+        from ..services import ears
+        report["ears"] = ears.findings_for_document(db, document)
+    return report
 
 
 @router.get("/{doc_id}/structure")
