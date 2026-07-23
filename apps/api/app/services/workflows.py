@@ -1,0 +1,93 @@
+"""Workflow (methodology profile) registry (atlas #386 / #387).
+
+A Workflow bundles a methodology's lifecycle phases (the rail), its template set, and terminology.
+Phases reference RULE keys in `lifecycle.RULES` — the shared, stable rule library — so the rules
+are reused across methodologies and only the labels / subset / order differ. This is the "flexible
+external" layer over the invariant internals (SpecSections, FR/NFR + AC contract, gates).
+
+Built-ins here are the code default; a DB-backed custom-workflow layer (scope-resolved, like
+document_template) is a follow-up (#390), and the persisted per-scope ACTIVE selection is #388.
+"""
+
+from __future__ import annotations
+
+from typing import Optional
+
+
+def _p(key: str, label: str, rule: str) -> dict:
+    return {"key": key, "label": label, "rule": rule}
+
+
+# Built-in methodology profiles. `rule` values MUST exist in lifecycle.RULES.
+WORKFLOWS: dict[str, dict] = {
+    "gstack": {
+        "slug": "gstack", "name": "gstack", "methodology": "gstack",
+        "phases": [
+            _p("think", "Think", "spec_linked"),
+            _p("plan", "Plan", "acs_defined"),
+            _p("build", "Build", "run_executed"),
+            _p("review", "Review", "review"),
+            _p("test", "Test", "acs_met"),
+            _p("ship", "Ship", "shipped"),
+            _p("reflect", "Reflect", "reflect"),
+        ],
+        "templates": {"spec": "gstack-plan", "design": "design-doc"},
+        "skill": "gstack-ros-adapter",
+    },
+    "spec-kit": {
+        "slug": "spec-kit", "name": "Spec Kit", "methodology": "spec-kit",
+        "phases": [
+            _p("specify", "Specify", "spec_linked"),
+            _p("plan", "Plan", "acs_defined"),
+            _p("tasks", "Tasks", "acs_defined"),
+            _p("implement", "Implement", "run_executed"),
+            _p("verify", "Verify", "acs_met"),
+            _p("ship", "Ship", "shipped"),
+        ],
+        "templates": {"spec": "spec-kit-spec", "plan": "spec-kit-plan", "tasks": "spec-kit-tasks"},
+        "skill": None,
+    },
+    "kiro": {
+        "slug": "kiro", "name": "Kiro", "methodology": "kiro",
+        "phases": [
+            _p("requirements", "Requirements", "spec_linked"),
+            _p("design", "Design", "acs_defined"),
+            _p("tasks", "Tasks", "run_executed"),
+            _p("execute", "Execute", "acs_met"),
+            _p("ship", "Ship", "shipped"),
+        ],
+        "templates": {"spec": "ears-prd", "design": "design-doc"},
+        "skill": None,
+    },
+    "atlas-native": {
+        "slug": "atlas-native", "name": "Atlas (native)", "methodology": "native",
+        "phases": [
+            _p("spec", "Spec", "spec_linked"),
+            _p("plan", "Plan", "acs_defined"),
+            _p("build", "Build", "run_executed"),
+            _p("verify", "Verify", "acs_met"),
+            _p("ship", "Ship", "shipped"),
+            _p("reflect", "Reflect", "reflect"),
+        ],
+        "templates": {"spec": "product-spec", "design": "design-doc", "backend": "backend-dev"},
+        "skill": None,
+    },
+}
+
+DEFAULT_WORKFLOW = "gstack"
+
+
+def get_workflow(slug: Optional[str]) -> dict:
+    """The workflow for ``slug`` (built-in), or the platform default (gstack) if unknown/empty."""
+    return WORKFLOWS.get((slug or "").strip(), WORKFLOWS[DEFAULT_WORKFLOW])
+
+
+def available() -> list[dict]:
+    """``[{slug, name}]`` for the workflow picker."""
+    return [{"slug": w["slug"], "name": w["name"]} for w in WORKFLOWS.values()]
+
+
+def resolve_active_workflow(db=None, repository=None, workspace=None) -> dict:
+    """The ACTIVE workflow for a scope. The persisted per-scope setting lands in #388; until then
+    this is the platform default (gstack), so behaviour is unchanged."""
+    return WORKFLOWS[DEFAULT_WORKFLOW]

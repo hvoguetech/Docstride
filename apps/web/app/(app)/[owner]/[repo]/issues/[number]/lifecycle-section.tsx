@@ -19,8 +19,11 @@ interface Phase {
 }
 interface Lifecycle {
   issue_number: number;
+  workflow: string;
+  workflow_name: string;
   phases: Phase[];
   current: string | null;
+  available: { slug: string; name: string }[];
 }
 
 function PhaseIcon({ status }: { status: PhaseStatus }) {
@@ -48,22 +51,37 @@ export function LifecycleSection({
 }) {
   const [data, setData] = useState<Lifecycle | null>(null);
   const [loading, setLoading] = useState(true);
+  const [wf, setWf] = useState<string>('');  // '' = the project's active workflow (server default)
 
   useEffect(() => {
     let alive = true;
     setLoading(true);
-    apiFetch<Lifecycle>(`/repos/${owner}/${repo}/issues/${issueNumber}/lifecycle`)
+    const qs = wf ? `?workflow=${encodeURIComponent(wf)}` : '';
+    apiFetch<Lifecycle>(`/repos/${owner}/${repo}/issues/${issueNumber}/lifecycle${qs}`)
       .then((d) => { if (alive) setData(d); })
       .catch((e) => console.error('Failed to load lifecycle', e))
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [owner, repo, issueNumber]);
+  }, [owner, repo, issueNumber, wf]);
 
   return (
     <div className="rounded-lg border border-border p-4 space-y-3">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <span className="text-sm font-medium">Sprint lifecycle</span>
-        <span className="text-[10px] text-muted-foreground/70">gstack · advisory</span>
+        {data?.available && data.available.length > 0 ? (
+          <select
+            value={data.workflow}
+            onChange={(e) => setWf(e.target.value)}
+            className="rounded border bg-transparent px-1 py-0.5 text-[10px] text-muted-foreground"
+            title="Methodology / workflow"
+          >
+            {data.available.map((w) => (
+              <option key={w.slug} value={w.slug}>{w.name}</option>
+            ))}
+          </select>
+        ) : (
+          <span className="text-[10px] text-muted-foreground/70">advisory</span>
+        )}
       </div>
 
       {/* Phase rail */}

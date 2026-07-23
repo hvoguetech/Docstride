@@ -909,11 +909,12 @@ async def get_lifecycle(
     owner: str,
     repo: str,
     number: int,
+    workflow: str | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """The gstack 7-phase lifecycle (Think→Plan→Build→Review→Test→Ship→Reflect) for this issue,
-    computed from its spec/ACs/runs/PRs/release/status. Advisory (atlas #384)."""
+    """The lifecycle phase rail for this issue under the active (or ?workflow=<slug>) methodology
+    profile — computed from its spec/ACs/runs/PRs/release/status. Advisory (atlas #384/#387)."""
     repository = get_repository_or_404(owner, repo, db, current_user)
     issue = db.query(Issue).filter(
         Issue.repository_id == repository.id, Issue.number == number
@@ -921,7 +922,8 @@ async def get_lifecycle(
     if not issue:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Issue not found")
     from ..services import lifecycle
-    return {"issue_number": number, **lifecycle.summary_for_issue(db, issue)}
+    return {"issue_number": number,
+            **lifecycle.summary_for_issue(db, issue, workflow_slug=workflow, repository=repository)}
 
 
 @router.patch("/{number}", response_model=IssueResponse)
