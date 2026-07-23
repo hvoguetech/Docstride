@@ -42,6 +42,9 @@ class GenerateSpecRequest(BaseModel):
     # drafts against (document_template.resolve_sections keys off the doc's category). Defaults to
     # the product-spec template when omitted.
     category: str | None = None
+    # Existing documents (ids) to reference: their content is fed to spec_writer as context AND the
+    # new spec is linked to them (document_references backlink graph).
+    reference_document_ids: list[str] | None = None
 
 
 class BuildRequest(BaseModel):
@@ -53,6 +56,34 @@ class BuildRequest(BaseModel):
     # (E2B). Omit to let the router decide (default → interactive, falling back to autonomous when
     # the preview route isn't configured).
     mode: str | None = None
+
+
+def _link_reference_docs(db: Session, repository, document, ref_ids) -> list[str]:
+    """Link ``document`` → each referenced doc (same repo) in the document_references backlink
+    graph, idempotently. Returns the valid referenced ids (to hand spec_writer as context)."""
+    if not ref_ids:
+        return []
+    from ..models.reference import document_reference_table
+    valid: list[str] = []
+    for rid in ref_ids:
+        ref = db.query(Document).filter(
+            Document.id == rid, Document.repository_id == repository.id,
+        ).first()
+        if ref is None or str(ref.id) == str(document.id):
+            continue
+        exists = db.execute(
+            document_reference_table.select().where(
+                (document_reference_table.c.document_id == document.id)
+                & (document_reference_table.c.referenced_document_id == ref.id)
+            )
+        ).first()
+        if not exists:
+            db.execute(document_reference_table.insert().values(
+                document_id=document.id, referenced_document_id=ref.id))
+        valid.append(str(ref.id))
+    if valid:
+        db.commit()
+    return valid
 
 
 def _derive_title(prompt: str) -> str:
@@ -109,10 +140,12 @@ async def generate_spec(
         db, current_user,
     )
     document = db.query(Document).filter(Document.id == doc.id).first()
+    ref_ids = _link_reference_docs(db, repository, document, body.reference_document_ids)
     return _launch(
         db, repository=repository, document=document, current_user=current_user,
         owner=body.owner, repo=body.repo, runtime="spec_writer", agent_name="spec-writer",
         engine_input={"document_id": str(document.id), "prompt": body.prompt,
+                      "reference_document_ids": ref_ids,
                       "model": settings.SPEC_EXTRACTION_MODEL},
     )
 

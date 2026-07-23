@@ -19,7 +19,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
-import { Sparkles, Upload, Loader2, FileText, Activity, Plus, Github } from 'lucide-react';
+import { Sparkles, Upload, Loader2, FileText, Activity, Plus, Github, X } from 'lucide-react';
 import { subscribeRunStream } from '@/lib/run-stream';
 import { Reasoning } from '@/components/ai/reasoning';
 import { Response } from '@/components/ai/response';
@@ -117,6 +117,23 @@ export function SpecStudioChat({
       .catch(() => { if (!cancelled) setCategories([]); });
     return () => { cancelled = true; };
   }, [target]);
+
+  // Reference documents (@ mention / + picker): existing docs whose content seeds + links the draft.
+  const [docs, setDocs] = useState<{ id: string; title: string }[]>([]);
+  const [refs, setRefs] = useState<{ id: string; title: string }[]>([]);
+  const [mention, setMention] = useState<{ open: boolean; query: string; start: number }>({ open: false, query: '', start: -1 });
+  const [mentionIdx, setMentionIdx] = useState(0);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const [o, r] = target.split('/');
+    if (!o || !r) { setDocs([]); return; }
+    let cancelled = false;
+    apiFetch<{ documents: { id: string; title: string }[] }>(`/repos/${o}/${r}/documents?limit=200`)
+      .then((d) => { if (!cancelled) setDocs((d?.documents ?? []).map((x) => ({ id: x.id, title: x.title }))); })
+      .catch(() => { if (!cancelled) setDocs([]); });
+    return () => { cancelled = true; };
+  }, [target]);
+
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -278,7 +295,8 @@ export function SpecStudioChat({
       let res: LaunchResponse;
       if (mode === 'generate') {
         res = await apiFetch<LaunchResponse>('/studio/specs/generate', {
-          method: 'POST', body: JSON.stringify({ owner, repo, prompt, category }),
+          method: 'POST',
+          body: JSON.stringify({ owner, repo, prompt, category, reference_document_ids: refs.map((r) => r.id) }),
         });
       } else if (mode === 'refine') {
         // Freeform refine: fold the typed change into the selected spec (preserves stable IDs).
@@ -379,20 +397,104 @@ export function SpecStudioChat({
     </div>
   );
 
+  // Reference-doc autocomplete: only in generate mode (references seed a NEW draft).
+  const refsEnabled = !specSelected;
+  const mentionMatches = mention.open && refsEnabled
+    ? docs.filter((d) => !refs.some((r) => r.id === d.id) &&
+        (!mention.query || d.title.toLowerCase().includes(mention.query.toLowerCase()))).slice(0, 8)
+    : [];
+  const addRef = (doc: { id: string; title: string }) =>
+    setRefs((prev) => (prev.some((r) => r.id === doc.id) ? prev : [...prev, doc]));
+  const removeRef = (id: string) => setRefs((prev) => prev.filter((r) => r.id !== id));
+  const closeMention = () => setMention({ open: false, query: '', start: -1 });
+
+  function onPromptChange(e: React.ChangeEvent<HTMLTextAreaElement>) {
+    const val = e.target.value;
+    setPrompt(val);
+    if (!refsEnabled) return;
+    const pos = e.target.selectionStart ?? val.length;
+    const m = val.slice(0, pos).match(/(?:^|\s)@([\w .\-]{0,40})$/);
+    if (m) { setMention({ open: true, query: m[1], start: pos - m[1].length - 1 }); setMentionIdx(0); }
+    else if (mention.open) closeMention();
+  }
+
+  function pickDoc(doc: { id: string; title: string }) {
+    addRef(doc);
+    if (mention.start >= 0) {   // came from an @-token in the text → strip it back out
+      const pos = textareaRef.current?.selectionStart ?? prompt.length;
+      setPrompt(prompt.slice(0, mention.start) + prompt.slice(pos));
+    }
+    closeMention();
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  }
+
+  function onComposerKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (mention.open && mentionMatches.length) {
+      if (e.key === 'ArrowDown') { e.preventDefault(); setMentionIdx((i) => Math.min(i + 1, mentionMatches.length - 1)); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); setMentionIdx((i) => Math.max(i - 1, 0)); return; }
+      if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) { e.preventDefault(); pickDoc(mentionMatches[Math.min(mentionIdx, mentionMatches.length - 1)]); return; }
+      if (e.key === 'Escape') { e.preventDefault(); closeMention(); return; }
+    }
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) run(specSelected ? 'refine' : 'generate');
+  }
+
   const composer = (
     <>
-      <Textarea
-        value={prompt}
-        onChange={(e) => setPrompt(e.target.value)}
-        placeholder={specSelected
-          ? 'Describe a change to this spec (e.g. add rate-limiting to FR-2), then Refine…'
-          : 'e.g. A Slack integration that posts an alert to a channel when a run fails…'}
-        rows={3}
-        disabled={busy}
-        onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) run(specSelected ? 'refine' : 'generate'); }}
-      />
+      {refsEnabled && refs.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {refs.map((r) => (
+            <span key={r.id} className="inline-flex items-center gap-1 rounded-full border bg-muted/50 px-2 py-0.5 text-xs">
+              <FileText className="h-3 w-3 text-muted-foreground" />
+              <span className="max-w-[180px] truncate">{r.title || 'Untitled'}</span>
+              <button type="button" onClick={() => removeRef(r.id)} className="text-muted-foreground hover:text-foreground" aria-label="Remove reference">
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+      <div className="relative">
+        <Textarea
+          ref={textareaRef}
+          value={prompt}
+          onChange={onPromptChange}
+          placeholder={specSelected
+            ? 'Describe a change to this spec (e.g. add rate-limiting to FR-2), then Refine…'
+            : 'e.g. A Slack integration that posts an alert to a channel when a run fails…  (type @ to reference a doc)'}
+          rows={3}
+          disabled={busy}
+          onKeyDown={onComposerKeyDown}
+          onBlur={() => requestAnimationFrame(closeMention)}
+        />
+        {mention.open && mentionMatches.length > 0 && (
+          <div className="absolute left-0 right-0 top-full z-50 mt-1 max-h-56 overflow-y-auto rounded-md border bg-popover p-1 shadow-lg">
+            <div className="px-2 py-1 text-[11px] uppercase tracking-wide text-muted-foreground">Reference a document</div>
+            {mentionMatches.map((d, i) => (
+              <button
+                key={d.id}
+                type="button"
+                // onMouseDown (not onClick) so it fires before the textarea's onBlur closes the menu.
+                onMouseDown={(e) => { e.preventDefault(); pickDoc(d); }}
+                className={`flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm ${i === mentionIdx ? 'bg-muted' : 'hover:bg-muted'}`}
+              >
+                <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                <span className="truncate">{d.title || 'Untitled'}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
 
       <div className="flex items-center gap-2">
+        {refsEnabled && (
+          <Button
+            variant="outline" size="icon" title="Reference an existing document (or type @)"
+            onClick={() => { setMention({ open: true, query: '', start: -1 }); setMentionIdx(0); textareaRef.current?.focus(); }}
+            disabled={busy || !target}
+          >
+            <Plus className="h-4 w-4" />
+          </Button>
+        )}
         {onAttachRepo && (
           <Button
             variant="outline" size="icon" title="Attach an existing GitHub repo"

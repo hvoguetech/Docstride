@@ -78,6 +78,32 @@ def _compose_system(rubric: str, sections=None) -> str:
     return f"{(rubric or '').strip()}\n\n{_structure_clause(sections)}\n\n{_STRUCTURAL_TAIL}"
 
 
+def _reference_context(db, ref_ids, *, per_doc: int = 4000, max_docs: int = 6) -> str:
+    """Format the user-attached reference documents (title + current content) into a context block
+    prepended to the writer prompt. Bounded per doc + in count so the prompt stays reasonable."""
+    from ..models.document import Document, DocumentRevision
+    parts: list[str] = []
+    for rid in (ref_ids or [])[:max_docs]:
+        doc = db.query(Document).filter(Document.id == rid).first()
+        if doc is None:
+            continue
+        rev = (
+            db.query(DocumentRevision).filter(DocumentRevision.id == doc.current_revision_id).first()
+            if doc.current_revision_id else None
+        )
+        text = ((rev.content_text if rev else "") or "").strip()
+        if not text:
+            continue
+        parts.append(f"### {doc.title}\n{text[:per_doc]}")
+    if not parts:
+        return ""
+    return (
+        "The user attached these existing documents as references. Treat them as authoritative "
+        "context — align with them, reuse their terminology and decisions, and cite by title where "
+        "relevant; do NOT copy them verbatim:\n\n" + "\n\n".join(parts)
+    )
+
+
 class SpecWriterEngine(run_engine.RunEngine):
     runtime = "spec_writer"
 
@@ -148,6 +174,10 @@ class SpecWriterEngine(run_engine.RunEngine):
         )
         if writer_prompt.preamble:
             user = f"{writer_prompt.preamble}\n\n{user}"
+        # Prepend any attached reference documents' content as authoritative context (atlas #302).
+        _refs = _reference_context(db, params.get("reference_document_ids"))
+        if _refs:
+            user = f"{_refs}\n\n{user}"
         draft = stream_llm(system, user, model=params.get("model") or run.model or creds.model,
                            api_key=creds.api_key, on_delta=on_delta)
 

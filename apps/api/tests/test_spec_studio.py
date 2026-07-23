@@ -94,6 +94,26 @@ def test_generate_rejects_unknown_category(client, owner, repo, spy_dispatch):
     assert not spy_dispatch
 
 
+def test_generate_links_and_passes_reference_docs(client, db, owner, repo, make_spec_doc, spy_dispatch):
+    """Attached reference docs are linked to the new spec (backlink graph) and their ids are handed
+    to spec_writer (which folds their content into the drafting prompt)."""
+    ref = make_spec_doc()
+    r = client.post("/api/v1/studio/specs/generate",
+                    json={"owner": owner.username, "repo": repo.name,
+                          "prompt": "Build on the existing spec",
+                          "reference_document_ids": [str(ref.id)]})
+    assert r.status_code == 200, r.text
+    body = r.json()
+
+    run = db.query(AgentRun).filter(AgentRun.id == body["run_id"]).first()
+    assert run.engine_input["reference_document_ids"] == [str(ref.id)]
+
+    from app.models.reference import document_reference_table
+    link = db.execute(document_reference_table.select().where(
+        document_reference_table.c.referenced_document_id == ref.id)).first()
+    assert link is not None  # the new spec references the attached doc
+
+
 def test_refine_with_instruction_skips_question_gate(client, db, owner, repo, make_spec_doc, spy_dispatch):
     """Freeform refine: a free-text instruction refines the spec with no clarifying questions, and
     the prompt carries the ID-preservation directive."""
