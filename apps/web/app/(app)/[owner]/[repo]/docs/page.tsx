@@ -33,6 +33,7 @@ import {
 } from '@/components/ui/dialog';
 import { DocumentsTreeView } from './documents-tree-view';
 import { DocsOverview } from './docs-overview';
+import { WorkflowPicker } from './workflow-picker';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   DropdownMenu,
@@ -299,10 +300,12 @@ export default function DocsPage() {
   const [newDocTitle, setNewDocTitle] = useState('Untitled Document');
   const [newDocCategory, setNewDocCategory] = useState<string>('none');
   const [newDocIsTemplate, setNewDocIsTemplate] = useState(false);
+  // The active workflow's primary spec category (from WorkflowPicker) — the New Document default.
+  const [activeSpecCat, setActiveSpecCat] = useState<string | undefined>(undefined);
 
   const openNewDoc = () => {
     setNewDocTitle('Untitled Document');
-    setNewDocCategory('none');
+    setNewDocCategory(activeSpecCat || 'none');
     setNewDocIsTemplate(false);
     setShowNewDoc(true);
   };
@@ -485,6 +488,7 @@ export default function DocsPage() {
               <FolderPlus className="h-4 w-4 mr-2" />
               New Folder
             </Button>
+            <WorkflowPicker owner={owner} repo={repo} onActive={setActiveSpecCat} />
             <Button
               variant="outline"
               size="sm"
