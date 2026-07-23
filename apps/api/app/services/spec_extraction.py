@@ -33,7 +33,7 @@ from ..models.document import (
 from ..models.test_case_spec import TestCaseSpec, TEST_CASE_SPEC_CATEGORIES
 from ..models.repository import Repository
 from ..core.config import settings
-from . import workspace_llm, prompt_registry, ai_stage_resolver
+from . import prompt_registry, ai_stage_resolver
 from .llm import call_llm, is_enabled
 
 # Registry key for the editable system prompt (overridable per repo/workspace in the Prompts UI).

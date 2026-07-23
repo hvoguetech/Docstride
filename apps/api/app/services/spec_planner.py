@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from ..models.document import Document, DocumentRevision
 from ..models.repository import Repository
-from . import structured_output, workspace_llm
+from . import structured_output, ai_stage_resolver
 from .llm import call_llm, stream_llm
 
 logger = logging.getLogger(__name__)
@@ -136,7 +136,7 @@ def propose_plan(db: Session, document: Document, answers: Optional[list[dict]] 
     content = _spec_text(db, document)
     repository = db.query(Repository).filter(Repository.id == document.repository_id).first()
 
-    creds = workspace_llm.resolve_for_repository(db, repository)
+    creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_planner")
     if not creds.api_key:
         return {"enabled": False, "epic": {"title": "", "summary": ""}, "stories": [],
                 "clarifying_questions": [],

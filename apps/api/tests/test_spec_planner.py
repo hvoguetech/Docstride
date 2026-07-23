@@ -28,7 +28,8 @@ _PLAN = {
 
 
 def _force_key(mp):
-    mp.setattr(sp.workspace_llm, "resolve_for_repository", lambda db, repository: _Creds())
+    mp.setattr(sp.ai_stage_resolver, "effective_creds_for_repository",
+               lambda db, repository, stage: _Creds())
 
 
 def test_extract_json_handles_fence_and_prose():
@@ -61,8 +62,8 @@ def test_bad_llm_output_is_soft(db, repo, owner, make_spec_doc, monkeypatch):
 
 
 def test_disabled_without_key(db, repo, owner, make_spec_doc, monkeypatch):
-    monkeypatch.setattr(sp.workspace_llm, "resolve_for_repository",
-                        lambda db, repository: type("C", (), {"api_key": None, "model": None})())
+    monkeypatch.setattr(sp.ai_stage_resolver, "effective_creds_for_repository",
+                        lambda db, repository, stage: type("C", (), {"api_key": None, "model": None})())
     out = spec_planner.propose_plan(db, make_spec_doc())
     assert out["enabled"] is False and "isn't configured" in out["reason"]
 

@@ -57,7 +57,7 @@ class SpecWriterEngine(run_engine.RunEngine):
 
         from ..models.document import Document, DocumentRevision
         from ..models.repository import Repository
-        from . import chunking, run_lifecycle, run_stream, spec_questions, workspace_llm
+        from . import chunking, run_lifecycle, run_stream, spec_questions, ai_stage_resolver
         from .coding_agent_runner import RunEventWriter
         from .llm import stream_llm
 
@@ -72,7 +72,7 @@ class SpecWriterEngine(run_engine.RunEngine):
             return run_engine.RunOutcome(status="failed", outcome="spec_writer run has no prompt")
 
         repository = db.query(Repository).filter(Repository.id == document.repository_id).first()
-        creds = workspace_llm.resolve_for_repository(db, repository)
+        creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_writer")
 
         try:
             repo_id = run_lifecycle.repo_id_for_run(db, run)
