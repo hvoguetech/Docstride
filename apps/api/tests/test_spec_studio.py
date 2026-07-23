@@ -141,8 +141,11 @@ def test_intent_active_spec_llm_routes(client, db, owner, repo, make_spec_doc, m
     monkeypatch.setattr(llm_mod, "call_llm", lambda *a, **k: "refine")
     assert client.post(url, json=payload).json()["intent"] == "refine"
 
-    monkeypatch.setattr(llm_mod, "call_llm", lambda *a, **k: None)   # LLM unavailable → default refine
-    assert client.post(url, json=payload).json()["intent"] == "refine"
+    monkeypatch.setattr(llm_mod, "call_llm", lambda *a, **k: "unsure")   # non-committal → ask the user
+    assert client.post(url, json=payload).json()["intent"] == "unsure"
+
+    monkeypatch.setattr(llm_mod, "call_llm", lambda *a, **k: None)   # LLM unavailable → ask the user
+    assert client.post(url, json=payload).json()["intent"] == "unsure"
 
 
 def test_intent_empty_prompt_400(client, owner, repo):

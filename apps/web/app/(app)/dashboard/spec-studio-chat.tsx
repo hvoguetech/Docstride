@@ -136,6 +136,7 @@ export function SpecStudioChat({
 
   const [busy, setBusy] = useState(false);
   const [routing, setRouting] = useState(false);   // classifying intent for the unified Send
+  const [askIntent, setAskIntent] = useState(false); // classifier was unsure → ask refine vs new
   const [error, setError] = useState<string | null>(null);
 
   // Inline "create new project" — name + optional stack (drives code-gen scaffolding).
@@ -412,6 +413,7 @@ export function SpecStudioChat({
   function onPromptChange(e: React.ChangeEvent<HTMLTextAreaElement>) {
     const val = e.target.value;
     setPrompt(val);
+    if (askIntent) setAskIntent(false);   // editing the message invalidates the pending choice
     if (!refsEnabled) return;
     const pos = e.target.selectionStart ?? val.length;
     const m = val.slice(0, pos).match(/(?:^|\s)@([\w .\-]{0,40})$/);
@@ -446,16 +448,19 @@ export function SpecStudioChat({
     if (!prompt.trim()) { setError('Type a message'); return; }
     const { owner, repo } = splitTarget();
     if (!owner || !repo) { setError('Pick or create a project first'); return; }
+    setAskIntent(false);
     if (!specSelected) { run('generate'); return; }
     setRouting(true); setError(null);
-    let intent: 'generate' | 'refine' = 'refine';
+    let intent = 'unsure';
     try {
       const res = await apiFetch<{ intent: string }>('/studio/intent', {
         method: 'POST', body: JSON.stringify({ owner, repo, prompt, document_id: pickedSpec }),
       });
-      intent = res?.intent === 'generate' ? 'generate' : 'refine';
-    } catch { /* fall back to refining the open spec */ } finally { setRouting(false); }
-    run(intent);
+      intent = res?.intent || 'unsure';
+    } catch { intent = 'unsure'; } finally { setRouting(false); }
+    if (intent === 'generate') run('generate');
+    else if (intent === 'refine') run('refine');
+    else setAskIntent(true);   // genuinely ambiguous → let the user decide
   }
 
   const composer = (
@@ -504,6 +509,21 @@ export function SpecStudioChat({
           </div>
         )}
       </div>
+
+      {askIntent && specSelected && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm dark:border-amber-800 dark:bg-amber-950/40">
+          <span className="text-amber-800 dark:text-amber-200">Not sure what you meant — refine this spec, or start a new one?</span>
+          <Button size="sm" variant="outline" onClick={() => { setAskIntent(false); run('refine'); }} disabled={busy}>
+            Refine this spec
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => { setAskIntent(false); run('generate'); }} disabled={busy}>
+            New spec
+          </Button>
+          <button type="button" className="ml-auto text-muted-foreground hover:text-foreground" onClick={() => setAskIntent(false)} aria-label="Dismiss">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
 
       <div className="flex items-center gap-2">
         {refsEnabled && (

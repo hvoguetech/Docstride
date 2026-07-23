@@ -158,24 +158,28 @@ class IntentRequest(BaseModel):
 
 
 def _classify_intent(db: Session, repository, document, prompt: str) -> str:
-    """LLM judge: is the message a change to the ACTIVE spec ('refine') or a brand-new spec
-    ('generate')? Defaults to 'refine' (a spec is open, and a refine is reversible via revisions)
-    when the model is unavailable or the answer is ambiguous."""
+    """LLM judge: is the message a change to the ACTIVE spec ('refine'), a brand-new spec
+    ('generate'), or genuinely ambiguous ('unsure')? Returns 'unsure' when the model is
+    unavailable or non-committal — the UI then asks the user which they meant."""
     from ..services import ai_stage_resolver
     from ..services.llm import call_llm
 
     creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_writer")
     if not creds.api_key:
-        return "refine"
+        return "unsure"
     system = (
         "You route messages in a product-spec assistant. The user has an ACTIVE spec open. Decide "
-        "whether their message is a change/addition/fix to THAT spec (answer 'refine') or describes "
-        "a DIFFERENT, brand-new spec to create instead (answer 'generate'). Answer with exactly one "
-        "word: refine or generate."
+        "whether their message is a change/addition/fix to THAT spec (answer 'refine'), describes a "
+        "DIFFERENT, brand-new spec to create instead (answer 'generate'), or is genuinely ambiguous "
+        "(answer 'unsure'). Answer with exactly one word: refine, generate, or unsure."
     )
     user = f"Active spec title: {document.title!r}\n\nUser message:\n\"\"\"\n{(prompt or '')[:1500]}\n\"\"\""
     out = (call_llm(system, user, model=creds.model, api_key=creds.api_key) or "").strip().lower()
-    return "generate" if "generate" in out else "refine"
+    if "generate" in out:
+        return "generate"
+    if "refine" in out:
+        return "refine"
+    return "unsure"
 
 
 @router.post("/intent")
