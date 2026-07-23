@@ -20,9 +20,9 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from ..core.config import settings
-from ..models.support import SupportTicket
+from ..models.support import SupportTicket, SupportCustomer
 from .llm_router import embed, is_enabled as _llm_enabled
-from . import onyx
+from . import onyx, ai_stage_resolver
 
 logger = logging.getLogger(__name__)
 
@@ -80,12 +80,12 @@ def _dispatch(db: Session, ticket: SupportTicket, name: str, args: dict, citatio
     return {"error": f"unknown tool {name}"}
 
 
-def _chat(messages: list, tools: list) -> dict:
+def _chat(messages: list, tools: list, *, api_key=None) -> dict:
     """One LLM turn → {content, tool_calls:[{id,name,args}]}. Real impl uses LiteLLM."""
     import litellm
     resp = litellm.completion(
         model=settings.KNOWN_ISSUE_AGENT_MODEL, messages=messages, tools=tools,
-        tool_choice="auto", temperature=0, api_key=settings.OPENAI_API_KEY,
+        tool_choice="auto", temperature=0, api_key=api_key or settings.OPENAI_API_KEY,
     )
     m = resp.choices[0].message
     return {
@@ -122,6 +122,14 @@ def investigate(db: Session, ticket: SupportTicket) -> Optional[dict]:
     or None when disabled."""
     if not is_enabled():
         return None
+    # Resolve the known_issue_agent-stage key for this ticket's workspace (via customer).
+    ws_id = None
+    if ticket.customer_id:
+        _c = db.query(SupportCustomer).filter(SupportCustomer.id == ticket.customer_id).first()
+        ws_id = _c.workspace_id if _c else None
+    creds = ai_stage_resolver.effective_creds(db, ws_id, "known_issue_agent")
+    if not creds.available:
+        return None
     messages = [
         {"role": "system", "content": _SYSTEM},
         {"role": "user", "content": f"NEW TICKET\nsubject: {ticket.subject or ''}\n"
@@ -129,7 +137,7 @@ def investigate(db: Session, ticket: SupportTicket) -> Optional[dict]:
     ]
     citations: list = []
     for _ in range(max(1, settings.KNOWN_ISSUE_AGENT_MAX_STEPS)):
-        out = _chat(messages, _TOOLS)
+        out = _chat(messages, _TOOLS, api_key=creds.api_key)
         if out.get("tool_calls"):
             messages.append({
                 "role": "assistant", "content": out.get("content") or None,
@@ -147,7 +155,8 @@ def investigate(db: Session, ticket: SupportTicket) -> Optional[dict]:
         verdict["kb_citations"] = citations or None
         return verdict
     # Steps exhausted → force a final answer without tools.
-    out = _chat(messages + [{"role": "user", "content": "Answer now with the JSON verdict."}], [])
+    out = _chat(messages + [{"role": "user", "content": "Answer now with the JSON verdict."}], [],
+                api_key=creds.api_key)
     verdict = _parse_verdict(out.get("content"))
     verdict["kb_citations"] = citations or None
     return verdict

@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from ..core.config import settings
 from ..models.document import Document, DocumentRevision
 from ..models.repository import Repository
-from . import prompt_registry, workspace_llm
+from . import prompt_registry, ai_stage_resolver
 from .llm import call_llm
 
 logger = logging.getLogger(__name__)
@@ -136,7 +136,7 @@ def chat(db: Session, document: Document, messages: list[dict], model: Optional[
         except Exception as e:  # pragma: no cover - never fail the turn over a bad ref
             logger.debug("spec_agent reference resolution skipped: %s", e)
 
-    creds = workspace_llm.resolve_for_repository(db, repository)
+    creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_agent")
     if not creds.api_key:
         return {
             "reply": "The AI assistant isn't configured for this workspace yet — set an "

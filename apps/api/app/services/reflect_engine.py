@@ -86,7 +86,7 @@ class ReflectionEngine(run_engine.RunEngine):
     def execute(self, db: Session, run: AgentRun) -> run_engine.RunOutcome:
         from ..models.repository import Repository
         from ..models.run_lesson import RunLesson
-        from . import run_lifecycle, run_stream, workspace_llm
+        from . import run_lifecycle, run_stream, ai_stage_resolver
         from .coding_agent_runner import RunEventWriter
         from .llm import stream_llm
 
@@ -100,7 +100,7 @@ class ReflectionEngine(run_engine.RunEngine):
         repository = None
         if source.repository_id:
             repository = db.query(Repository).filter(Repository.id == source.repository_id).first()
-        creds = workspace_llm.resolve_for_repository(db, repository)
+        creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "reflect")
 
         try:
             repo_id = run_lifecycle.repo_id_for_run(db, run)

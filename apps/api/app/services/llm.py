@@ -26,8 +26,8 @@ _STREAM_MAX_TOKENS = 16384
 
 def is_enabled() -> bool:
     """True when extraction may call the model using the PLATFORM env key (master switch +
-    env key present). Per-workspace BYO keys are gated by the caller via the resolved key
-    passed to ``call_llm`` (see services/workspace_llm.py)."""
+    env key present). Per-(workspace,stage) keys are gated by the caller via the resolved key
+    passed to ``call_llm`` (see services/ai_stage_resolver.py)."""
     return bool(settings.SPEC_EXTRACTION_ENABLED and settings.ANTHROPIC_API_KEY)
 
 

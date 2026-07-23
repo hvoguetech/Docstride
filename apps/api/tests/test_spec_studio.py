@@ -104,11 +104,12 @@ class _Creds:
 
 
 def test_spec_writer_drafts_and_writes_revision(db, owner, make_spec_doc, monkeypatch):
-    from app.services import chunking, run_engine, run_stream, spec_writer, workspace_llm
+    from app.services import chunking, run_engine, run_stream, spec_writer
     from app.services import llm as llm_mod
 
     doc = make_spec_doc()
-    monkeypatch.setattr(workspace_llm, "resolve_for_repository", lambda _db, repository: _Creds())
+    monkeypatch.setattr("app.services.ai_stage_resolver.effective_creds_for_repository",
+                        lambda _db, repository, stage: _Creds())
     monkeypatch.setattr(chunking, "reindex_document", lambda _db, d: None)
 
     frames = []
@@ -147,10 +148,10 @@ def test_spec_writer_without_document_fails_soft(db):
 
 
 def test_spec_writer_without_key_fails_soft(db, make_spec_doc, monkeypatch):
-    from app.services import run_engine, workspace_llm
+    from app.services import run_engine
     doc = make_spec_doc()
-    monkeypatch.setattr(workspace_llm, "resolve_for_repository",
-                        lambda _db, repository: type("C", (), {"api_key": None, "model": None})())
+    monkeypatch.setattr("app.services.ai_stage_resolver.effective_creds_for_repository",
+                        lambda _db, repository, stage: type("C", (), {"api_key": None, "model": None})())
     run = AgentRun(status="running", runtime="spec_writer", repository_id=doc.repository_id,
                    engine_input={"document_id": str(doc.id), "prompt": "idea"})
     db.add(run); db.flush()

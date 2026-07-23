@@ -15,8 +15,8 @@ class _Creds:
 
 
 def _force_key(monkeypatch):
-    monkeypatch.setattr(assistant_mod.workspace_llm, "resolve_for_repository",
-                        lambda db, repository: _Creds())
+    monkeypatch.setattr(assistant_mod.ai_stage_resolver, "effective_creds_for_repository",
+                        lambda db, repository, stage: _Creds())
 
 
 def _capture_llm(monkeypatch):
@@ -84,8 +84,8 @@ def test_tab_level_label(db, repo, owner, monkeypatch):
 
 
 def test_disabled_without_key(db, repo, owner, monkeypatch):
-    monkeypatch.setattr(assistant_mod.workspace_llm, "resolve_for_repository",
-                        lambda db, repository: type("C", (), {"api_key": None, "model": None})())
+    monkeypatch.setattr(assistant_mod.ai_stage_resolver, "effective_creds_for_repository",
+                        lambda db, repository, stage: type("C", (), {"api_key": None, "model": None})())
     out = assistant.chat(
         db, repo, owner.username, repo.name,
         {"kind": "issues"}, [{"role": "user", "content": "hi"}],

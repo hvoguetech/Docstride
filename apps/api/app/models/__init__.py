@@ -37,7 +37,7 @@ from .prompt_template import PromptTemplate, PROMPT_SCOPES
 from .document_category import DocumentCategory, BUILTIN_CATEGORIES
 from .skill import Skill, render_skill_md
 from .agent_definition import AgentDefinition, NODE_TYPES, AGENT_RUNTIMES, BUILTIN_AGENTS
-from .workspace_llm import WorkspaceLLMConfig
+from .ai_stage import AIStageConfig, AIStageOverride
 from .invitation import Invitation, INVITATION_STATUSES
 from .tech_stack import TechStackProfile
 from .repository_github_link import RepositoryGitHubLink
@@ -162,7 +162,6 @@ __all__ = [
     "NODE_TYPES",
     "AGENT_RUNTIMES",
     "BUILTIN_AGENTS",
-    "WorkspaceLLMConfig",
     "Invitation",
     "INVITATION_STATUSES",
     "TechStackProfile",

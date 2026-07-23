@@ -2,7 +2,7 @@
 
 Two scopes, two routers:
   - workspace_router (/workspaces/{slug}/tech-stack): the shared default palette.
-    Read+write are workspace-owner only (mirrors workspace_llm).
+    Read+write are workspace-owner only.
   - repo_router (/repos/{owner}/{repo}/tech-stack): the repo override + the
     RESOLVED palette (workspace default + this repo's add/exclude). The resolved
     GET is available to anyone with repo access — it's what the Architect/agents

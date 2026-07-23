@@ -23,7 +23,6 @@ from sqlalchemy.orm import Session
 from ..core.config import settings
 from ..models.agent_definition import AgentDefinition, BUILTIN_AGENTS
 from ..models.skill import Skill
-from ..models.workspace_llm import WorkspaceLLMConfig
 from . import prompt_registry
 
 
@@ -103,17 +102,10 @@ def get_agent(db: Session, workspace, key: str) -> Optional[ResolvedAgent]:
 
 
 def _resolve_model(db: Session, workspace, agent: ResolvedAgent) -> Optional[str]:
-    """agent.model → workspace_llm_config.anthropic_model → platform default."""
+    """agent.model → platform default. (Per-workspace model now comes from per-stage config
+    via ai_stage_resolver — e.g. the coding_agent stage — superseding WorkspaceLLMConfig; #356.)"""
     if agent.model:
         return agent.model
-    if workspace is not None:
-        cfg = (
-            db.query(WorkspaceLLMConfig)
-            .filter(WorkspaceLLMConfig.workspace_id == workspace.id)
-            .first()
-        )
-        if cfg and cfg.anthropic_model:
-            return cfg.anthropic_model
     return getattr(settings, "SPEC_EXTRACTION_MODEL", None)
 
 

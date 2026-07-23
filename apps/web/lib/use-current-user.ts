@@ -8,6 +8,7 @@ export interface CurrentUser {
   username: string;
   email: string;
   avatarUrl?: string | null;
+  isSuperadmin: boolean;
 }
 
 /**
@@ -38,7 +39,8 @@ export function useCurrentUser() {
         if (res.ok) {
           const d = await res.json();
           if (!cancelled) {
-            setUser({ id: d.id, username: d.username, email: d.email, avatarUrl: d.avatar_url });
+            setUser({ id: d.id, username: d.username, email: d.email, avatarUrl: d.avatar_url,
+                      isSuperadmin: !!d.is_superadmin });
           }
         }
       } catch {
