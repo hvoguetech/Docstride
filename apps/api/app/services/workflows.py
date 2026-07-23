@@ -87,6 +87,13 @@ def available() -> list[dict]:
     return [{"slug": w["slug"], "name": w["name"]} for w in WORKFLOWS.values()]
 
 
+def workflows_full() -> list[dict]:
+    """``[{slug, name, templates}]`` — lets the UI map a template category → the methodologies
+    whose template set includes it (Document Templates grouping)."""
+    return [{"slug": w["slug"], "name": w["name"], "templates": w.get("templates", {})}
+            for w in WORKFLOWS.values()]
+
+
 def resolve_active_slug(db=None, repository=None, workspace=None) -> tuple[str, str]:
     """``(slug, resolved_from)`` — the active workflow slug, precedence repo → workspace → platform
     default (gstack). ``resolved_from`` ∈ repo | workspace | default. Guarded: if the

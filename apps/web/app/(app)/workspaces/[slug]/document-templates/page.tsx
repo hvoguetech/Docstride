@@ -36,6 +36,18 @@ interface TemplateStructure {
   scope_used: string;
 }
 
+interface WorkflowFull {
+  slug: string;
+  name: string;
+  templates: Record<string, string>;
+}
+interface WorkflowInfo {
+  active: string;
+  name: string;
+  available: { slug: string; name: string }[];
+  workflows_full: WorkflowFull[];
+}
+
 // Prefill the editor: an overridden template uses its own body; otherwise derive a starting point
 // from the default sections so the author edits real structure rather than a blank box.
 function starterMarkdown(t: TemplateStructure): string {
@@ -57,6 +69,33 @@ export default function DocumentTemplatesPage() {
     `/workspaces/${slug}/document-templates`,
   );
   const templates = data ?? [];
+
+  // Active workflow (methodology) — for the picker + tagging templates by methodology (atlas #399).
+  const wfKey = ['ws-workflow', slug];
+  const { data: wfData } = useApiQuery<WorkflowInfo>(wfKey, `/workspaces/${slug}/workflow`);
+  const [settingWf, setSettingWf] = useState(false);
+  const setWorkflow = async (s: string) => {
+    setSettingWf(true);
+    try {
+      await apiFetch(`/workspaces/${slug}/workflow`, { method: 'PUT', body: JSON.stringify({ slug: s }) });
+      toast.success('Methodology updated');
+      qc.invalidateQueries({ queryKey: wfKey });
+    } catch (e: any) {
+      toast.error(e?.message || 'Failed to set methodology');
+    } finally {
+      setSettingWf(false);
+    }
+  };
+  const wfFull = wfData?.workflows_full ?? [];
+  const templateWorkflows: Record<string, string[]> = {};
+  for (const w of wfFull) {
+    for (const cat of Object.values(w.templates || {})) {
+      if (!templateWorkflows[cat]) templateWorkflows[cat] = [];
+      templateWorkflows[cat].push(w.name);
+    }
+  }
+  const activeWf = wfFull.find((w) => w.slug === wfData?.active);
+  const activeCats = new Set<string>(Object.values(activeWf?.templates || {}));
 
   const [draft, setDraft] = useState<Draft>({ open: false, t: null, body: '' });
   const [saving, setSaving] = useState(false);
@@ -113,6 +152,26 @@ export default function DocumentTemplatesPage() {
         </p>
       </div>
 
+      {wfData && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 p-3 text-sm">
+          <span className="font-medium">Active methodology</span>
+          <select
+            value={wfData.active}
+            onChange={(e) => setWorkflow(e.target.value)}
+            disabled={settingWf}
+            className="rounded border bg-background px-2 py-1 text-sm"
+          >
+            {wfData.available.map((w) => (
+              <option key={w.slug} value={w.slug}>{w.name}</option>
+            ))}
+          </select>
+          <span className="text-xs text-muted-foreground">
+            Drives the issue lifecycle rail and the default document type. Highlighted cards below
+            are this methodology&rsquo;s template set.
+          </span>
+        </div>
+      )}
+
       {isLoading ? (
         <div className="flex items-center text-muted-foreground text-sm">
           <Loader2 className="h-4 w-4 mr-2 animate-spin" /> Loading…
@@ -120,12 +179,17 @@ export default function DocumentTemplatesPage() {
       ) : (
         <div className="space-y-3">
           {templates.map((t) => (
-            <Card key={t.category_slug}>
+            <Card key={t.category_slug} className={activeCats.has(t.category_slug) ? 'ring-1 ring-primary' : ''}>
               <CardHeader className="pb-3">
                 <div className="flex items-start justify-between gap-3">
-                  <CardTitle className="text-base flex items-center gap-2">
+                  <CardTitle className="text-base flex flex-wrap items-center gap-2">
                     {t.name}
                     <code className="text-[11px] text-muted-foreground">{t.category_slug}</code>
+                    {(templateWorkflows[t.category_slug] || []).map((wn) => (
+                      <Badge key={wn} variant="outline" className="text-[10px] border-primary/40 text-primary">
+                        {wn}
+                      </Badge>
+                    ))}
                     {t.is_override ? (
                       <Badge variant="secondary" className="text-[10px]">Customized</Badge>
                     ) : (

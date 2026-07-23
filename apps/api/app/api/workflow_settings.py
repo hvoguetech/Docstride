@@ -12,12 +12,14 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from ..core.database import get_db
-from ..middleware.auth import get_current_user_or_api_key
+from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
+from ..models.workspace import Workspace
 from ..services import workflows
 from .issues import get_repository_or_404
 
 router = APIRouter()
+workflow_ws_router = APIRouter()  # workspace-scoped (mounted at /workspaces/{slug})
 
 
 class SetWorkflowRequest(BaseModel):
@@ -33,7 +35,15 @@ def _payload(slug: str, resolved_from: str) -> dict:
         "phases": wf["phases"],
         "templates": wf.get("templates", {}),
         "available": workflows.available(),
+        "workflows_full": workflows.workflows_full(),
     }
+
+
+def _ws_or_404(slug: str, db: Session) -> Workspace:
+    ws = db.query(Workspace).filter(Workspace.slug == slug).first()
+    if not ws:
+        raise HTTPException(status_code=404, detail="Workspace not found")
+    return ws
 
 
 @router.get("/workflow")
@@ -60,3 +70,35 @@ async def set_active_workflow(
                             detail=f"unknown workflow; expected one of {list(workflows.WORKFLOWS)}")
     workflows.set_active_workflow(db, body.slug, repository=repository, created_by_id=current_user.id)
     return _payload(body.slug, "repo")
+
+
+@workflow_ws_router.get("/workflow")
+async def get_ws_active_workflow(
+    slug: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The workspace's active workflow + the full profile list (for the Document Templates UI)."""
+    ws = _ws_or_404(slug, db)
+    active_slug, resolved_from = workflows.resolve_active_slug(db, workspace=ws)
+    return _payload(active_slug, resolved_from)
+
+
+@workflow_ws_router.put("/workflow")
+async def set_ws_active_workflow(
+    slug: str,
+    body: SetWorkflowRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Set the workspace's active workflow. Human + workspace-owner only (a config surface)."""
+    if getattr(current_user, "user_type", "human") == "agent":
+        raise HTTPException(status_code=403, detail="Only a human can set the workspace methodology")
+    ws = _ws_or_404(slug, db)
+    if ws.owner_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Only the workspace owner can set the methodology")
+    if body.slug not in workflows.WORKFLOWS:
+        raise HTTPException(status_code=422,
+                            detail=f"unknown workflow; expected one of {list(workflows.WORKFLOWS)}")
+    workflows.set_active_workflow(db, body.slug, workspace=ws, created_by_id=current_user.id)
+    return _payload(body.slug, "workspace")
