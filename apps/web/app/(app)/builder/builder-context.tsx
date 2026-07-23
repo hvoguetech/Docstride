@@ -12,6 +12,7 @@ import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FileText, CircleDot, Loader2, Send, Network, List as ListIcon, Sparkles } from 'lucide-react';
+import { BuilderLocate } from './builder-locate';
 
 const ContextGraph = dynamic(() => import('./builder-context-graph'), { ssr: false });
 
@@ -83,17 +84,16 @@ export function BuilderContext({ owner, repo, docId }: { owner: string; repo: st
     } finally { setAsking(false); }
   }
 
-  if (!docId) {
-    return <div className="text-sm text-muted-foreground">Select or generate a spec to see its context — related docs, issues, and a grounded Ask.</div>;
-  }
-  if (loading && !ctx) {
-    return <div className="flex justify-center py-8"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>;
-  }
-  if (!ctx) return <div className="text-sm text-muted-foreground">Couldn&apos;t load context.</div>;
+  const empty = !ctx || (!ctx.references.length && !ctx.backlinks.length && !ctx.issues.length && !ctx.sections.length);
 
-  const empty = !ctx.references.length && !ctx.backlinks.length && !ctx.issues.length && !ctx.sections.length;
-
-  return (
+  // Below the project-wide Locate, the active spec's own neighborhood (Ask + connections).
+  const specBody = !docId ? (
+    <div className="text-sm text-muted-foreground">Select or generate a spec to see its neighborhood — related docs, issues, sections, and a grounded Ask.</div>
+  ) : (loading && !ctx) ? (
+    <div className="flex justify-center py-8"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>
+  ) : !ctx ? (
+    <div className="text-sm text-muted-foreground">Couldn&apos;t load context.</div>
+  ) : (
     <div className="space-y-4">
       {/* Ask — grounded Q&A */}
       <div className="space-y-2 rounded-lg border p-3">
@@ -158,6 +158,13 @@ export function BuilderContext({ owner, repo, docId }: { owner: string; repo: st
                  items={ctx.sections.map((s) => ({ key: s.id, label: s.title, sub: `${s.ac_count} AC` }))} />
         </div>
       )}
+    </div>
+  );
+
+  return (
+    <div className="space-y-5">
+      <BuilderLocate owner={owner} repo={repo} />
+      <div className="border-t pt-4">{specBody}</div>
     </div>
   );
 }
