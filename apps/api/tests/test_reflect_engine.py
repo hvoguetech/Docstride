@@ -33,10 +33,11 @@ def _source_run(db, repo, *, issue=None) -> AgentRun:
 # ── ReflectionEngine ─────────────────────────────────────────────────────────────
 
 def test_reflect_drafts_proposed_lessons(db, repo, make_spec_doc, monkeypatch):
-    from app.services import run_engine, run_stream, workspace_llm
+    from app.services import run_engine, run_stream
     from app.services import llm as llm_mod
 
-    monkeypatch.setattr(workspace_llm, "resolve_for_repository", lambda _db, repository: _Creds())
+    monkeypatch.setattr("app.services.ai_stage_resolver.effective_creds_for_repository",
+                        lambda _db, repository, stage: _Creds())
     monkeypatch.setattr(run_stream, "publish", lambda *a, **k: None)
 
     def fake_stream(system, user, **kw):
@@ -61,9 +62,10 @@ def test_reflect_drafts_proposed_lessons(db, repo, make_spec_doc, monkeypatch):
 
 
 def test_reflect_empty_when_nothing_reusable(db, repo, monkeypatch):
-    from app.services import run_engine, run_stream, workspace_llm
+    from app.services import run_engine, run_stream
     from app.services import llm as llm_mod
-    monkeypatch.setattr(workspace_llm, "resolve_for_repository", lambda _db, r: _Creds())
+    monkeypatch.setattr("app.services.ai_stage_resolver.effective_creds_for_repository",
+                        lambda _db, r, stage: _Creds())
     monkeypatch.setattr(run_stream, "publish", lambda *a, **k: None)
     monkeypatch.setattr(llm_mod, "stream_llm", lambda s, u, **k: "[]")
 

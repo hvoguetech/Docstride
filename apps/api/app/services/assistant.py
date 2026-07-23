@@ -16,7 +16,7 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from ..models.repository import Repository
-from . import workspace_llm
+from . import ai_stage_resolver
 from .llm import call_llm
 
 logger = logging.getLogger(__name__)
@@ -140,7 +140,7 @@ def chat(db: Session, repository: Repository, owner: str, repo: str,
     except Exception as e:  # pragma: no cover — references are best-effort, never fatal
         logger.debug("assistant reference resolution skipped: %s", e)
 
-    creds = workspace_llm.resolve_for_repository(db, repository)
+    creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "assistant")
     if not creds.api_key:
         return {
             "reply": "The assistant isn't configured for this workspace yet — set an "

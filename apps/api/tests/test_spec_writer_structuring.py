@@ -40,10 +40,11 @@ _LLM_PARSED = {"sections": [{
 
 def _run_writer(db, owner, doc, monkeypatch):
     """Drive SpecWriterEngine.execute with a stubbed LLM draft; returns the RunOutcome."""
-    from app.services import chunking, run_engine, run_stream, workspace_llm
+    from app.services import chunking, run_engine, run_stream
     from app.services import llm as llm_mod
 
-    monkeypatch.setattr(workspace_llm, "resolve_for_repository", lambda _db, repository: _Creds())
+    monkeypatch.setattr("app.services.ai_stage_resolver.effective_creds_for_repository",
+                        lambda _db, repository, stage: _Creds())
     monkeypatch.setattr(chunking, "reindex_document", lambda _db, d: None)
     monkeypatch.setattr(run_stream, "publish", lambda *a, **k: None)
     monkeypatch.setattr(llm_mod, "stream_llm", lambda system, user, **kw: _BODY)

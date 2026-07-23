@@ -22,7 +22,7 @@ from ..models.repository import Repository
 from ..models.spec_quality_score import SpecQualityScore, SPEC_QUALITY_ATTRIBUTES
 from . import prompt_registry
 from . import structured_output
-from . import workspace_llm
+from . import ai_stage_resolver
 from .llm import call_llm, is_enabled as _llm_enabled
 
 logger = logging.getLogger(__name__)
@@ -190,7 +190,7 @@ def score_document(db, document: Document, model: Optional[str] = None) -> dict:
     )
     # Resolve the workspace's Anthropic key (BYO → env fallback). Self-gates here so both
     # the background trigger and the on-demand endpoint share one enablement check.
-    creds = workspace_llm.resolve_for_repository(db, repository)
+    creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_scoring")
     if not (settings.SPEC_SCORING_ENABLED and creds.api_key):
         return {"scored": 0, "reason": "scoring disabled or no Anthropic key"}
     resolved = prompt_registry.resolve(db, PROMPT_KEY, repository)

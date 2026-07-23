@@ -39,7 +39,7 @@ def test_agent_loop_calls_tool_then_answers(db, ticket, monkeypatch):
                                 "summary": "same export bug"}), "tool_calls": []},
     ]
     turns = []
-    def fake_chat(messages, tools):
+    def fake_chat(messages, tools, **k):
         turns.append(messages)
         return script.pop(0)
     monkeypatch.setattr(kia, "_chat", fake_chat)
@@ -67,7 +67,7 @@ def test_triage_uses_agent_verdict(db, ticket, monkeypatch):
     from app.models.ticket_analysis import TicketAnalysis
     t, other = ticket
     monkeypatch.setattr(settings, "OPENAI_API_KEY", "x")
-    monkeypatch.setattr(triage, "complete", lambda s, u: json.dumps(
+    monkeypatch.setattr(triage, "complete", lambda s, u, **k: json.dumps(
         {"category": "bug", "severity": "high", "blast_radius": "single",
          "confidence": 0.9, "intent_summary": "x"}))
     monkeypatch.setattr(kia, "is_enabled", lambda: True)

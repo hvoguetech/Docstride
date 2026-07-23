@@ -89,6 +89,11 @@ class Settings(BaseSettings):
     ANTHROPIC_API_KEY: Optional[str] = None
     SPEC_EXTRACTION_MODEL: str = "claude-opus-4-8"  # plan default; sonnet for cost at scale
     SPEC_EXTRACTION_ENABLED: bool = True            # master switch (independent of key presence)
+    # Per-stage AI config rollout (epic #356). While True, an UNCONFIGURED stage
+    # (no owner/admin key) falls back to the platform env key so nothing goes dark before
+    # per-stage configs are seeded. Flip to False to enforce the cost policy (unconfigured =
+    # off). Hard-disabled stages are OFF regardless of this flag.
+    AI_STAGE_PLATFORM_FALLBACK: bool = True
     # Reflection memory (atlas #259): on a task-bearing run's close, spawn a `reflect` run that
     # distills reusable lessons from its trace. Opt-in — it spends tokens + spawns a run per task.
     REFLECTION_ENABLED: bool = False

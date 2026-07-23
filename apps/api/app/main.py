@@ -140,7 +140,7 @@ from .api.builder import router as builder_router
 from .api.reflection import router as reflection_router
 from .api.plans import router as plans_router
 from .api.agent_bridge import router as agent_bridge_router
-from .api.workspace_llm import router as workspace_llm_router
+from .api.ai_stages import admin_router as ai_stage_admin_router, owner_router as ai_stage_owner_router
 from .api.tech_stack import workspace_router as tech_stack_ws_router, repo_router as tech_stack_repo_router
 from .api.code_index import router as code_index_router
 from .api.beads_api import router as beads_router
@@ -207,7 +207,8 @@ app.include_router(preview_router, prefix=f"{settings.API_V1_STR}/studio/preview
 app.include_router(builder_router, prefix=f"{settings.API_V1_STR}/builder", tags=["builder"])
 app.include_router(reflection_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/lessons", tags=["reflection"])
 app.include_router(plans_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues/{{number}}/plan", tags=["plans"])
-app.include_router(workspace_llm_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/llm", tags=["workspace-llm"])
+app.include_router(ai_stage_admin_router, prefix=f"{settings.API_V1_STR}/admin/ai-stages", tags=["ai-stages-admin"])
+app.include_router(ai_stage_owner_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/ai-stages", tags=["ai-stages-owner"])
 app.include_router(tech_stack_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/tech-stack", tags=["tech-stack"])
 app.include_router(tech_stack_repo_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/tech-stack", tags=["tech-stack"])
 app.include_router(code_index_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/code-index", tags=["code-index"])

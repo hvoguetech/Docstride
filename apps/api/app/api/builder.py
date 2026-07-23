@@ -105,8 +105,8 @@ def _scan_and_upsert(db: Session, repository, gh_owner: str, gh_repo: str,
     # complete the recipe from the file tree + configs. Best-effort — deterministic recipe stands.
     if recipe.confidence < 0.6:
         try:
-            from ..services import recipe_llm, workspace_llm
-            creds = workspace_llm.resolve_for_repository(db, repository)
+            from ..services import recipe_llm, ai_stage_resolver
+            creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "builder")
             if creds and getattr(creds, "api_key", None):
                 recipe = recipe_llm.refine(files, recipe, api_key=creds.api_key,
                                            model=getattr(creds, "model", None))

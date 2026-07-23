@@ -33,7 +33,7 @@ from ..models.document import (
 from ..models.test_case_spec import TestCaseSpec, TEST_CASE_SPEC_CATEGORIES
 from ..models.repository import Repository
 from ..core.config import settings
-from . import workspace_llm, prompt_registry
+from . import prompt_registry, ai_stage_resolver
 from .llm import call_llm, is_enabled
 
 # Registry key for the editable system prompt (overridable per repo/workspace in the Prompts UI).
@@ -283,7 +283,7 @@ def run_extraction_for_document(document_id: str) -> dict:
         document = db.query(Document).filter(Document.id == document_id).first()
         if document is None:
             return {"skipped": True, "reason": "document not found"}
-        creds = workspace_llm.resolve_for_document(db, document)
+        creds = ai_stage_resolver.effective_creds_for_document(db, document, "spec_extraction")
         if not (settings.SPEC_EXTRACTION_ENABLED and creds.api_key):
             return {"skipped": True, "reason": "extraction disabled or no Anthropic key"}
         revision = (

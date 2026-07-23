@@ -40,7 +40,7 @@ from .agent_definition import AgentDefinition, NODE_TYPES, AGENT_RUNTIMES, BUILT
 from .agent_role import AgentRole, BUILTIN_ROLES, CUSTOM_ROLE_KEY
 from .agent_pipeline import AgentPipeline
 from .document_template import DocumentTemplate, TEMPLATE_SCOPES
-from .workspace_llm import WorkspaceLLMConfig
+from .ai_stage import AIStageConfig, AIStageOverride
 from .invitation import Invitation, INVITATION_STATUSES
 from .tech_stack import TechStackProfile
 from .repository_github_link import RepositoryGitHubLink
@@ -165,7 +165,6 @@ __all__ = [
     "NODE_TYPES",
     "AGENT_RUNTIMES",
     "BUILTIN_AGENTS",
-    "WorkspaceLLMConfig",
     "Invitation",
     "INVITATION_STATUSES",
     "TechStackProfile",
