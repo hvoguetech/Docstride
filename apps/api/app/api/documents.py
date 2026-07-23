@@ -993,6 +993,58 @@ async def get_structure(
     return _build_structure_report(db, document)
 
 
+class ImportSpecRequest(BaseModel):
+    format: str                       # one of spec_import.FORMATS (== category slug)
+    text: str                         # the external file body (Spec Kit spec.md / gstack plan / …)
+    title: Optional[str] = None
+
+
+@router.post("/import")
+async def import_spec(
+    owner: str, repo: str,
+    body: ImportSpecRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Import an external SDD file (Spec Kit / gstack / EARS) as a governed Document + SpecSections
+    + draft ACs (incl. test-matrix table rows → ACs). `format` picks the category (atlas #382)."""
+    from ..services import spec_import
+    if body.format not in spec_import.FORMATS:
+        raise HTTPException(status_code=422,
+                            detail=f"format must be one of {list(spec_import.FORMATS)}")
+    if not (body.text or "").strip():
+        raise HTTPException(status_code=422, detail="text is empty")
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    document, counts = spec_import.import_file(db, repository, current_user, body.format, body.text, body.title)
+    return {
+        "document_id": str(document.id),
+        "title": document.title,
+        "category_slug": body.format,
+        "url": f"/{owner}/{repo}/docs/{document.id}",
+        **counts,
+    }
+
+
+@router.get("/{doc_id}/export")
+async def export_spec(
+    owner: str, repo: str, doc_id: str,
+    format: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Render this spec back to an external SDD file (`format`) — body sections preserved, the
+    acceptance-criteria section regenerated from the governed ACs (a test-matrix table for gstack)."""
+    from ..services import spec_import, spec_export
+    if format not in spec_import.FORMATS:
+        raise HTTPException(status_code=422,
+                            detail=f"format must be one of {list(spec_import.FORMATS)}")
+    document = _resolve_document_or_404(owner, repo, doc_id, db, current_user)
+    content = spec_export.export_document(db, document, format)
+    fname = {"spec-kit-spec": "spec.md", "spec-kit-plan": "plan.md", "spec-kit-tasks": "tasks.md",
+             "gstack-plan": "plan.md", "ears-prd": "prd.md"}.get(format, "spec.md")
+    return {"format": format, "filename": fname, "content": content}
+
+
 class AgentChatMessage(BaseModel):
     role: str
     content: str
