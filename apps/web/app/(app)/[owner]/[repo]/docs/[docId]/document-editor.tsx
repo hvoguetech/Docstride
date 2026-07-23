@@ -2041,7 +2041,7 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
                   <div className="flex items-center justify-between">
                     <span className="text-muted-foreground">Folder</span>
                     <span className="flex items-center space-x-1">
-                      <Folder className="h-3.5 w-3.5 text-blue-500" />
+                      <Folder className="h-3.5 w-3.5 text-primary" />
                       <span>{document.folderName}</span>
                     </span>
                   </div>

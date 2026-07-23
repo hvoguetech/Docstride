@@ -29,6 +29,41 @@ type EffectivePrompt = {
   override: PromptVersion | null; history: PromptVersion[];
 };
 
+// One row in the version-history list: expand to read that version's exact text, or restore it
+// (restore re-publishes it as a new active version — append-only, so it's itself reversible).
+function HistoryEntry({ h, onRestore, busy }: {
+  h: PromptVersion; onRestore: (h: PromptVersion) => void; busy: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <div className="rounded border bg-muted/20 p-2 text-xs">
+      <div className="flex items-center gap-2 text-muted-foreground">
+        <button className="flex items-center gap-1 hover:text-foreground" onClick={() => setExpanded((v) => !v)}>
+          {expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+          <span className="font-medium text-foreground">v{h.version}</span>
+        </button>
+        <span>· {formatDateTime(h.created_at)}</span>
+        {h.note && <span className="italic truncate">— {h.note}</span>}
+        <Button variant="ghost" size="sm" className="ml-auto h-6 px-2 shrink-0" disabled={busy}
+                onClick={() => onRestore(h)} title={`Re-publish v${h.version} as a new active version`}>
+          <RotateCcw className="h-3 w-3 mr-1" /> Restore
+        </Button>
+      </div>
+      {expanded && (
+        <div className="mt-2 space-y-2">
+          <pre className="whitespace-pre-wrap font-mono text-[11px] bg-background rounded p-2 border">{h.system_text}</pre>
+          {h.user_preamble ? (
+            <div>
+              <div className="text-[10px] uppercase tracking-wide text-muted-foreground mb-1">User preamble</div>
+              <pre className="whitespace-pre-wrap font-mono text-[11px] bg-background rounded p-2 border">{h.user_preamble}</pre>
+            </div>
+          ) : null}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function PromptCard({ owner, repo, meta }: { owner: string; repo: string; meta: KeyMeta }) {
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
@@ -77,6 +112,30 @@ function PromptCard({ owner, repo, meta }: { owner: string; repo: string; meta: 
       toast.success(`Reverted ${meta.label} to the default`);
     } catch (e: any) {
       toast.error(e?.message || 'Failed to revert (project owner only)');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Restore a past version by re-publishing its text as a new active version (append-only — the
+  // restore is itself just another entry in history, so nothing is lost and it's reversible).
+  const restoreVersion = async (h: PromptVersion) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await apiFetch(url, {
+        method: 'PUT',
+        body: JSON.stringify({
+          system_text: h.system_text,
+          user_preamble: h.user_preamble ?? '',
+          note: `Restored from v${h.version}`,
+        }),
+      });
+      reset();
+      qc.invalidateQueries({ queryKey: qk });
+      toast.success(`Restored ${meta.label} to v${h.version} (published as a new version)`);
+    } catch (e: any) {
+      toast.error(e?.message || 'Failed to restore (project owner only)');
     } finally {
       setBusy(false);
     }
@@ -145,13 +204,7 @@ function PromptCard({ owner, repo, meta }: { owner: string; repo: string; meta: 
                   {showHistory && (
                     <div className="mt-2 space-y-1.5">
                       {data.history.map((h) => (
-                        <div key={h.id} className="rounded border bg-muted/20 p-2 text-xs">
-                          <div className="flex items-center gap-2 text-muted-foreground">
-                            <span className="font-medium text-foreground">v{h.version}</span>
-                            <span>· {formatDateTime(h.created_at)}</span>
-                            {h.note && <span className="italic">— {h.note}</span>}
-                          </div>
-                        </div>
+                        <HistoryEntry key={h.id} h={h} onRestore={restoreVersion} busy={busy} />
                       ))}
                     </div>
                   )}
@@ -182,7 +235,8 @@ export default function PromptsPage() {
         <p className="text-sm text-muted-foreground mt-1">
           Customize the LLM prompts behind this project&apos;s spec quality checks. Overrides are
           versioned and resolve <strong>project → workspace → platform → default</strong>; revert to fall
-          back. Editing is limited to the project owner.
+          back, or view and restore any previous version from its history. Editing is limited to the
+          project owner.
         </p>
       </div>
 

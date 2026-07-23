@@ -50,14 +50,14 @@ export function HeroPlayer() {
       {/* Headline / CTAs (real DOM, overlaid) */}
       <div className="absolute inset-0 flex flex-col justify-center gap-4 px-6 sm:px-10 lg:px-14">
         <div style={enter(0)}>
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 py-1 text-xs font-medium text-indigo-100 backdrop-blur-sm">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 py-1 text-xs font-medium text-primary backdrop-blur-sm">
             <Sparkles className="h-3.5 w-3.5" />
             Agent-native · spec-driven
           </span>
         </div>
         <h1
           style={enter(90)}
-          className="max-w-2xl bg-gradient-to-br from-white to-indigo-200 bg-clip-text text-3xl font-bold leading-tight tracking-tight text-transparent sm:text-4xl lg:text-5xl"
+          className="max-w-2xl bg-gradient-to-br from-white to-primary/80 bg-clip-text text-3xl font-bold leading-tight tracking-tight text-transparent sm:text-4xl lg:text-5xl"
         >
           Where specs become software.
         </h1>
@@ -68,7 +68,7 @@ export function HeroPlayer() {
         <div style={enter(270)} className="flex flex-wrap items-center gap-3 pt-1">
           <Link
             href="/register"
-            className="inline-flex items-center gap-1.5 rounded-lg bg-white px-5 py-2.5 text-sm font-semibold text-slate-900 shadow-sm transition-colors hover:bg-indigo-50"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-white px-5 py-2.5 text-sm font-semibold text-slate-900 shadow-sm transition-colors hover:bg-accent"
           >
             Start free
             <ArrowRight className="h-4 w-4" />

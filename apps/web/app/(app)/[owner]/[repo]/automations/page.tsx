@@ -865,7 +865,7 @@ export default function AutomationsPage() {
         <div className="flex items-center justify-between">
           <div>
             <h2 className="text-xl font-bold flex items-center gap-2">
-              <Shield className="h-5 w-5 text-blue-500" />
+              <Shield className="h-5 w-5 text-primary" />
               Transition Gates
             </h2>
             <p className="text-muted-foreground text-sm mt-1">
@@ -906,8 +906,8 @@ export default function AutomationsPage() {
                 <CardContent className="p-5">
                   <div className="flex items-start justify-between">
                     <div className="flex items-start gap-4 flex-1 min-w-0">
-                      <div className="w-10 h-10 rounded-lg flex items-center justify-center flex-shrink-0 bg-blue-500/10">
-                        <Shield className="h-5 w-5 text-blue-500" />
+                      <div className="w-10 h-10 rounded-lg flex items-center justify-center flex-shrink-0 bg-primary/10">
+                        <Shield className="h-5 w-5 text-primary" />
                       </div>
 
                       <div className="flex-1 min-w-0">
@@ -991,7 +991,7 @@ export default function AutomationsPage() {
         <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <Shield className="h-5 w-5 text-blue-500" />
+              <Shield className="h-5 w-5 text-primary" />
               {editingGate ? 'Edit Transition Gate' : 'Create Transition Gate'}
             </DialogTitle>
             <DialogDescription>

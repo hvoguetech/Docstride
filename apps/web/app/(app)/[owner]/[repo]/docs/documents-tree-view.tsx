@@ -133,8 +133,8 @@ function FolderNodeComponent({
           ) : <span className="w-3.5" />}
         </button>
 
-        {isExpanded ? <FolderOpen className="h-4 w-4 text-blue-500 shrink-0" />
-                    : <Folder className="h-4 w-4 text-blue-500 shrink-0" />}
+        {isExpanded ? <FolderOpen className="h-4 w-4 text-primary shrink-0" />
+                    : <Folder className="h-4 w-4 text-primary shrink-0" />}
 
         <Link
           href={`/${owner}/${repo}/docs?folder=${folder.id}`}
@@ -227,7 +227,7 @@ function DocRow({ doc, owner, repo, level, activeDocId }: {
       ) : (
         <span className="w-5 shrink-0" />
       )}
-      <FileText className="h-4 w-4 text-blue-400 shrink-0" />
+      <FileText className="h-4 w-4 text-primary shrink-0" />
       {a.selectMode ? (
         <button type="button" onClick={() => a.toggleDoc(doc.id)} className="flex-1 text-sm truncate text-left">
           {doc.title}
@@ -739,7 +739,7 @@ export function DocumentsTreeView({
               !activeFolderId && !activeDocId ? 'bg-accent text-accent-foreground' : 'hover:bg-muted/50'
             }`}
           >
-            <Folder className="h-4 w-4 text-blue-500" />
+            <Folder className="h-4 w-4 text-primary" />
             <span>Root</span>
           </Link>
 
@@ -800,7 +800,7 @@ export function DocumentsTreeView({
               disabled={moveTarget?.folderId === null}
               onClick={() => doMove(null)}
             >
-              <Folder className="h-4 w-4 mr-2 inline text-blue-500" /> Root
+              <Folder className="h-4 w-4 mr-2 inline text-primary" /> Root
             </button>
             {folderOptions.map((f) => (
               <button
@@ -809,7 +809,7 @@ export function DocumentsTreeView({
                 disabled={moveTarget?.folderId === f.id}
                 onClick={() => doMove(f.id)}
               >
-                <Folder className="h-4 w-4 mr-2 inline text-blue-500" />
+                <Folder className="h-4 w-4 mr-2 inline text-primary" />
                 <span style={{ paddingLeft: `${f.depth * 12}px` }}>{f.name}</span>
               </button>
             ))}

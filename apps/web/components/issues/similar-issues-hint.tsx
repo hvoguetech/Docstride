@@ -71,7 +71,7 @@ export function SimilarIssuesHint({
             <Link
               href={`/${owner}/${repo}/issues/${m.number}`}
               target="_blank"
-              className="text-blue-600 hover:underline dark:text-blue-400"
+              className="text-primary hover:underline"
             >
               #{m.number} {m.title}
             </Link>

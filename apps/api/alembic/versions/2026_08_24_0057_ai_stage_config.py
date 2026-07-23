@@ -5,16 +5,16 @@ Foundation for centralized per-stage AI configuration (epic #356): two tiers
 and a platform ``users.is_superadmin`` flag. Additive + idempotent (no-op where objects
 already exist), safe on the adopted prod DB.
 
-Revision ID: 0056
-Revises: 0055
+Revision ID: 0057
+Revises: 0056
 """
 
 from alembic import op
 import sqlalchemy as sa
 
 
-revision = "0056"
-down_revision = "0055"
+revision = "0057"
+down_revision = "0056"
 branch_labels = None
 depends_on = None
 

@@ -64,6 +64,11 @@ export const REASON_HELP: Record<string, {
     body: "Your GitHub connection needs refreshing. Reconnect GitHub, then retry.",
     connect: true, retry: true,
   },
+  empty_tree: {
+    title: "Couldn't read the repo's files",
+    body: "We reached the repo but got no files — it may be empty, or the connected GitHub token can't read its contents. Reconnect GitHub (grant this repo), or check the repo, then retry.",
+    connect: true, retry: true,
+  },
   error: {
     title: "Couldn't read the repo",
     body: "Something went wrong reaching GitHub. Please retry in a moment.",
@@ -80,6 +85,7 @@ export interface Detected {
   client_hardcoded?: boolean;
   needs_credentials?: boolean;
   services?: { edge_functions?: boolean; migrations?: boolean; storage?: boolean };
+  edge_secrets?: string[];   // third-party secret names the edge functions read (values needed)
   notes?: string;
   source_ref?: string;
 }
@@ -102,6 +108,7 @@ export interface Migration {
   detected?: Detected | null;
   target?: Target | null;
   has_target_secrets?: boolean;
+  function_secrets_set?: string[];   // edge-function secret names already stored (values hidden)
   stages: Record<string, StageInfo>;
   created_at?: string;
   updated_at?: string;
@@ -169,6 +176,9 @@ export const migrationApi = {
     apiFetch<{ run_id: string }>(
       `/migration/migrations/${id}/transfer?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}`,
       { method: 'POST' }),
+  setFunctionSecrets: (id: string, owner: string, repo: string, secrets: Record<string, string>) =>
+    apiFetch<Migration>(`/migration/migrations/${id}/function-secrets`,
+      { method: 'POST', body: JSON.stringify({ owner, repo, secrets }) }),
 };
 
 const LIVE_CONTROL = new Set(['connected', 'run_completed', 'reconciled']);

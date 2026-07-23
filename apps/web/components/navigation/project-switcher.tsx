@@ -1,0 +1,89 @@
+'use client';
+
+/**
+ * Project switcher — a dropdown that changes which project's Issues you're viewing.
+ * Lives in the Issues header. Also records the active project in localStorage so the
+ * top-nav "Projects" link (the /projects resolver) can return you to the last one.
+ */
+
+import { useEffect, useMemo } from 'react';
+import { useRouter } from 'next/navigation';
+import Link from 'next/link';
+import { useApi } from '@/lib/use-api';
+import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuLabel,
+} from '@/components/ui/dropdown-menu';
+import { FolderOpen, ChevronDown, Check, Plus, LayoutGrid } from 'lucide-react';
+
+export const LAST_PROJECT_KEY = 'last-project';
+
+interface Repo {
+  id?: string;
+  name: string;
+  owner?: { username: string } | null;
+}
+
+export function ProjectSwitcher({ owner, repo }: { owner: string; repo: string }) {
+  const router = useRouter();
+  const { data } = useApi<{ repositories: Repo[] }>('/repos');
+  const repos = useMemo(
+    () => (data?.repositories ?? []).filter((r) => r.owner?.username),
+    [data],
+  );
+
+  // Remember the active project so the top-nav "Projects" link returns here.
+  useEffect(() => {
+    if (owner && repo) {
+      try { window.localStorage.setItem(LAST_PROJECT_KEY, `${owner}/${repo}`); } catch { /* ignore */ }
+    }
+  }, [owner, repo]);
+
+  const go = (o: string, r: string) => {
+    if (o === owner && r === repo) return;
+    router.push(`/${o}/${r}/issues`);
+  };
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="outline" className="max-w-[260px] gap-2">
+          <FolderOpen className="h-4 w-4 shrink-0 text-muted-foreground" />
+          <span className="truncate">{repo}</span>
+          <ChevronDown className="h-4 w-4 shrink-0 opacity-60" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="max-h-80 w-64 overflow-y-auto">
+        <DropdownMenuLabel className="text-[11px] uppercase tracking-wide text-muted-foreground">
+          Switch project
+        </DropdownMenuLabel>
+        {repos.map((r) => {
+          const o = r.owner!.username;
+          const active = o === owner && r.name === repo;
+          return (
+            <DropdownMenuItem
+              key={`${o}/${r.name}`}
+              onClick={() => go(o, r.name)}
+              className="justify-between gap-2"
+            >
+              <span className="truncate">{r.name}</span>
+              {active && <Check className="h-4 w-4 shrink-0" />}
+            </DropdownMenuItem>
+          );
+        })}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem asChild>
+          <Link href="/repositories"><LayoutGrid className="mr-2 h-4 w-4" /> All projects</Link>
+        </DropdownMenuItem>
+        <DropdownMenuItem asChild>
+          <Link href="/repositories/new"><Plus className="mr-2 h-4 w-4" /> New project</Link>
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}

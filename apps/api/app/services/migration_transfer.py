@@ -122,19 +122,28 @@ class MigrationTransferEngine(run_engine.RunEngine):
         except Exception:
             git_token = None
 
+        fx = creds.get("function_secrets") or {}
         commands = [
             "npm install -g supabase >/dev/null 2>&1 && supabase --version",
             f'supabase link --project-ref {ref} --password "$SUPABASE_DB_PASSWORD"',
             'supabase db push --password "$SUPABASE_DB_PASSWORD"',
         ]
         if (det.get("services") or {}).get("edge_functions"):
+            if fx:
+                # Set edge-function secrets before deploy. Values ride in env (below) and are
+                # referenced as $NAME so they never appear in the command string / logs.
+                commands.append("supabase secrets set "
+                                + " ".join(f'{n}="${n}"' for n in fx)
+                                + f" --project-ref {ref}")
             commands.append("supabase functions deploy")
 
+        env = {"SUPABASE_ACCESS_TOKEN": mgmt, "SUPABASE_DB_PASSWORD": db_pass,
+               **{k: str(v) for k, v in fx.items()}}
         emit(f"Cloning {owner}/{name} in a VM and applying schema to Supabase {ref}…\n")
         res = freestyle_client.run_commands(
             repo_url=repo_url,
             commands=commands,
-            env={"SUPABASE_ACCESS_TOKEN": mgmt, "SUPABASE_DB_PASSWORD": db_pass},
+            env=env,
             git_token=git_token,
         )
         if res is None:

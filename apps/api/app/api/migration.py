@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 import json
 
-from ..core.crypto import encrypt_secret
+from ..core.crypto import decrypt_secret, encrypt_secret
 from ..core.database import get_db
 from ..middleware.auth import get_current_user_or_api_key
 from ..models.migration import Migration
@@ -58,6 +58,17 @@ class TargetCredentialsRequest(BaseModel):
     db_pass: str | None = None
 
 
+def _function_secret_names(m: Migration) -> list:
+    """Names (not values) of the edge-function secrets already stored — for UI set/unset display."""
+    if not m.target_secrets_enc:
+        return []
+    try:
+        creds = json.loads(decrypt_secret(m.target_secrets_enc) or "{}")
+        return sorted((creds.get("function_secrets") or {}).keys())
+    except Exception:
+        return []
+
+
 def _migration_dict(m: Migration) -> dict:
     return {
         "id": str(m.id),
@@ -69,6 +80,7 @@ def _migration_dict(m: Migration) -> dict:
         "detected": m.detected,
         "target": m.target,
         "has_target_secrets": bool(m.target_secrets_enc),
+        "function_secrets_set": _function_secret_names(m),
         "stages": m.stages or {},
         "created_at": str(m.created_at) if m.created_at else None,
         "updated_at": str(m.updated_at) if m.updated_at else None,
@@ -321,6 +333,38 @@ def _launch_transfer(db: Session, *, repository, migration: Migration, current_u
     agent_dispatcher.get_dispatcher().dispatch(str(run.id))
     return {"run_id": str(run.id), "status": run.status,
             "stream_url": f"/api/v1/runs/{run.id}/stream"}
+
+
+class FunctionSecretsRequest(BaseModel):
+    owner: str
+    repo: str
+    secrets: dict[str, str]  # {NAME: VALUE} — the edge-function secret values (never in the repo)
+
+
+@router.post("/migrations/{migration_id}/function-secrets")
+async def set_function_secrets(
+    migration_id: str,
+    body: FunctionSecretsRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Human: store edge-function secret VALUES (encrypted, merged into target_secrets_enc) so
+    Transfer can `supabase secrets set` them on the target. Never returned by the API."""
+    _require_human(current_user)
+    migration = _get_or_404(db, migration_id)
+    creds: dict = {}
+    if migration.target_secrets_enc:
+        try:
+            creds = json.loads(decrypt_secret(migration.target_secrets_enc) or "{}")
+        except Exception:
+            creds = {}
+    fx = dict(creds.get("function_secrets") or {})
+    fx.update({k: v for k, v in (body.secrets or {}).items() if v})
+    creds["function_secrets"] = fx
+    migration.target_secrets_enc = encrypt_secret(json.dumps(creds))
+    db.commit()
+    db.refresh(migration)
+    return _migration_dict(migration)
 
 
 @router.post("/migrations/{migration_id}/transfer")

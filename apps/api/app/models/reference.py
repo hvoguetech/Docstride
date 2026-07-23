@@ -1,17 +1,26 @@
 """Cross-reference models for linking issues, documents, and files."""
 
-from sqlalchemy import Column, ForeignKey, Table
+from sqlalchemy import Boolean, Column, ForeignKey, Table, text
 from sqlalchemy.dialects.postgresql import UUID
 
 from ..core.database import Base
 
 
-# Issue-Document relationships
+# Issue-Document relationships.
+# atlas #355 — link lifecycle governance:
+#   * is_primary: exactly one link per issue may be the PRIMARY spec — the one that drives the
+#     AC close-gate (a partial unique index enforces "one primary per issue"). Other links are
+#     secondary references.
+#   * linked_revision_id: the primary doc's current revision captured when it was made primary,
+#     so staleness (doc revised since) can be flagged at the link level.
 issue_document_table = Table(
     'issue_documents',
     Base.metadata,
     Column('issue_id', UUID(as_uuid=True), ForeignKey('issues.id', ondelete='CASCADE'), primary_key=True),
-    Column('document_id', UUID(as_uuid=True), ForeignKey('documents.id', ondelete='CASCADE'), primary_key=True)
+    Column('document_id', UUID(as_uuid=True), ForeignKey('documents.id', ondelete='CASCADE'), primary_key=True),
+    Column('is_primary', Boolean, nullable=False, default=False, server_default=text('false')),
+    Column('linked_revision_id', UUID(as_uuid=True),
+           ForeignKey('document_revisions.id', ondelete='SET NULL'), nullable=True),
 )
 
 # Issue-Folder relationships (atlas #255): attach a whole folder to an issue; its docs

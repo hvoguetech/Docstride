@@ -28,25 +28,35 @@ logger = logging.getLogger(__name__)
 # Inline preview cap for the persisted thinking / draft rows (mirrors coding_agent_runner).
 _PREVIEW_MAX = 2000
 
-SYSTEM = (
-    "You are an expert product/technical spec writer. From a short idea you produce ONE clear, "
-    "well-structured product specification in GitHub-flavored Markdown. Include, in order: a title "
-    "(H1), a one-paragraph Summary, Goals / Non-goals, a Requirements section, and Acceptance "
-    "Criteria. In every tracked section give each item a STABLE, consistent identifier — one item "
-    "per line as `**<ID>**: <text>`, never plain unlabeled bullets — so items are easy to track and "
-    "cross-reference: Goals G-1, G-2, …; Non-goals NG-1, NG-2, …; functional requirements "
-    "FR-1, FR-2, …; non-functional requirements NFR-1, NFR-2, …; and acceptance criteria "
-    "AC-1, AC-2, … where each AC names the requirement it verifies, e.g. "
-    "`**AC-1** (verifies FR-1): Given … When … Then …`. Be concrete and testable; do not invent "
-    "scope the idea doesn't imply "
-    "— where the idea is ambiguous, add a short 'Open questions' section instead of guessing. In that section, "
-    "write ONE question per bullet, and — since the reader answers by clicking — append 2–4 "
-    "suggested answers in square brackets, pipe-separated, e.g. "
-    "`- Platform: web app, desktop, or API? [web app | desktop | API]`. When several answers can "
-    "apply, phrase the question 'select all that apply'. Only omit the brackets when a question is "
-    "genuinely open-ended (free text). Output ONLY the Markdown spec — no preamble, no code fence "
-    "around the whole document."
+# The LOCKED structural contract, always appended to the (editable) rubric in code. It pins the
+# format that downstream code depends on — the stable ID conventions (G-N/NG-N/FR-N/NFR-N/AC-N),
+# the `**AC-1** (verifies FR-1): …` line shape the spec_extraction/spec_body_parse structuring reads
+# (atlas #366), and the Open-questions format spec_questions parses — so a workspace/repo rubric
+# override can tune the voice without breaking structuring or open-question capture.
+_STRUCTURAL_TAIL = (
+    "Structure the document, in order: a title (H1), a one-paragraph Summary, Goals / Non-goals, a "
+    "Requirements section, and Acceptance Criteria. In every tracked section give each item a "
+    "STABLE, consistent identifier — one item per line as `**<ID>**: <text>`, never plain unlabeled "
+    "bullets — so items are easy to track and cross-reference: Goals G-1, G-2, …; Non-goals "
+    "NG-1, NG-2, …; functional requirements FR-1, FR-2, …; non-functional requirements "
+    "NFR-1, NFR-2, …; and acceptance criteria AC-1, AC-2, … where each AC names the requirement it "
+    "verifies, e.g. `**AC-1** (verifies FR-1): Given … When … Then …`. In the 'Open questions' "
+    "section, write ONE question per bullet, and — since the reader answers by clicking — append "
+    "2–4 suggested answers in square brackets, pipe-separated, e.g. "
+    "`- Platform: web app, desktop, or API? [web app | desktop | API]`; phrase the question "
+    "'select all that apply' when several answers can apply, and omit the brackets only when a "
+    "question is genuinely open-ended (free text). Output ONLY the Markdown spec — no preamble, no "
+    "code fence around the whole document."
 )
+
+# Registry key for the editable rubric (overridable per repo/workspace in the Prompts UI, with
+# append-only version history). The resolved rubric is composed with the locked tail below.
+PROMPT_KEY = "spec.writer"
+
+
+def _compose_system(rubric: str) -> str:
+    """Editable rubric + the locked structural contract → the full system prompt."""
+    return f"{(rubric or '').strip()}\n\n{_STRUCTURAL_TAIL}"
 
 
 class SpecWriterEngine(run_engine.RunEngine):
@@ -57,7 +67,8 @@ class SpecWriterEngine(run_engine.RunEngine):
 
         from ..models.document import Document, DocumentRevision
         from ..models.repository import Repository
-        from . import chunking, run_lifecycle, run_stream, spec_questions, ai_stage_resolver
+        from . import (chunking, prompt_registry, run_lifecycle, run_stream, spec_questions,
+                       ai_stage_resolver)
         from .coding_agent_runner import RunEventWriter
         from .llm import stream_llm
 
@@ -104,11 +115,18 @@ class SpecWriterEngine(run_engine.RunEngine):
             except Exception:  # streaming is best-effort; the persisted rows are the record
                 pass
 
+        # Resolve the editable drafting rubric (repo → workspace → platform → code default) and
+        # compose it with the locked structural contract. Overrides are versioned per scope with
+        # append-only history (see prompt_registry / the Prompts UI).
+        writer_prompt = prompt_registry.resolve(db, PROMPT_KEY, repository)
+        system = _compose_system(writer_prompt.system)
         user = (
             "Write a complete product specification in Markdown for this idea:\n\n"
             f"\"\"\"\n{prompt}\n\"\"\"\n"
         )
-        draft = stream_llm(SYSTEM, user, model=params.get("model") or run.model or creds.model,
+        if writer_prompt.preamble:
+            user = f"{writer_prompt.preamble}\n\n{user}"
+        draft = stream_llm(system, user, model=params.get("model") or run.model or creds.model,
                            api_key=creds.api_key, on_delta=on_delta)
 
         thinking = "".join(thinking_buf).strip()

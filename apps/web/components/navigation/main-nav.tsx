@@ -53,6 +53,12 @@ const navigation: NavItem[] = [
     description: 'Chat → spec, plan, and preview in one workspace; project actions live on each row'
   },
   {
+    title: 'Projects',
+    href: '/projects',
+    icon: FolderOpen,
+    description: 'Jump into a project’s issues (switch projects from the Issues header)'
+  },
+  {
     title: 'Reviews',
     href: '/reviews',
     icon: MessageSquare,
@@ -249,6 +255,11 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
       title: 'Team',
       href: `/workspaces/${slug}/team`,
       icon: Users,
+    },
+    {
+      title: 'Roles',
+      href: `/workspaces/${slug}/roles`,
+      icon: ShieldCheck,
     },
     {
       title: 'Doc Categories',

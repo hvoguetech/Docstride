@@ -71,6 +71,10 @@ REASON_MESSAGE = {
     "auth": (
         "GitHub authorization failed or expired. Reconnect GitHub in Settings, then retry."
     ),
+    "empty_tree": (
+        "We reached {repo} but couldn't read any files — the repo may be empty, or the connected "
+        "GitHub token lacks contents access. Reconnect GitHub or double-check the repo, then retry."
+    ),
     "error": "Detect couldn't read {repo} from GitHub. Please retry.",
 }
 
@@ -117,6 +121,24 @@ def _json_field(blob: str, key: str) -> str:
         return str(json.loads(blob).get(key, "") or "")
     except Exception:
         return ""
+
+
+# Secrets Supabase injects into edge functions automatically — the user never provides these.
+_SUPABASE_AUTO_ENV = {
+    "SUPABASE_URL", "SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY",
+    "SUPABASE_DB_URL", "SUPABASE_PUBLISHABLE_KEY",
+}
+
+
+def _edge_secrets(files: dict) -> list:
+    """Names of secrets the edge functions read via Deno.env.get(), minus the Supabase-auto ones —
+    i.e. the third-party secrets the user must supply on the target (Stripe keys, etc.)."""
+    names: set[str] = set()
+    for path, content in files.items():
+        if path.startswith("supabase/functions/") and content:
+            for m in re.finditer(r"Deno\.env\.get\(\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]", content):
+                names.add(m.group(1))
+    return sorted(n for n in names if n not in _SUPABASE_AUTO_ENV)
 
 
 def classify(paths: set[str], files: dict) -> dict:
@@ -175,6 +197,8 @@ def classify(paths: set[str], files: dict) -> dict:
             ref = um.group(1)
         result["supabase_ref"] = ref or None
         result["supabase_url"] = (f"https://{ref}.supabase.co" if ref else (um.group(0) if um else None))
+        # Third-party secrets the edge functions need (user must supply on the target).
+        result["edge_secrets"] = _edge_secrets(files) if result["services"]["edge_functions"] else []
         result["needs_credentials"] = result["situation"] != "own"
     elif backend == "custom_api":
         result["needs_credentials"] = False
@@ -271,12 +295,23 @@ class MigrationDetectEngine(run_engine.RunEngine):
 
         resolved_ref = ref or probe.json().get("default_branch") or "main"
         paths = set(github_scan._tree(owner, name, resolved_ref, token))
+        if not paths:
+            # The repo probe succeeded but the tree came back empty — empty repo, or the token
+            # can't read contents. Don't classify a blank tree into a misleading "unknown".
+            return fail("empty_tree", repo_label)
         files: dict[str, str] = {}
         for path in _INTEREST:
             if path in paths:
                 content = github_scan._file(owner, name, path, resolved_ref, token)
                 if content is not None:
                     files[path] = content
+        # Also fetch edge-function sources (bounded) to discover their required secret names.
+        fn_paths = [p for p in sorted(paths)
+                    if p.startswith("supabase/functions/") and p.endswith(".ts")][:12]
+        for path in fn_paths:
+            content = github_scan._file(owner, name, path, resolved_ref, token)
+            if content is not None:
+                files[path] = content
 
         emit(f"Fetched {len(paths)} paths; classifying…\n")
         det = classify(paths, files)

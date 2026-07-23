@@ -1,0 +1,48 @@
+"""Schemas for the AI-PM proposals governance API (atlas #361, Phase 1)."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Literal, Optional
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class ProposalCreate(BaseModel):
+    """Propose something (agent or human). Stays ``pending`` until a human decides.
+
+    A proposal must name a ``repository_id`` and/or ``workspace_id`` (both nullable on the row,
+    but at least one is required so the record is scoped + accessible)."""
+
+    kind: str
+    payload: Optional[dict] = None
+    rationale: Optional[str] = None
+    repository_id: Optional[uuid.UUID] = None
+    workspace_id: Optional[uuid.UUID] = None
+    expires_at: Optional[datetime] = None
+
+
+class ProposalDecision(BaseModel):
+    """A human's accept/reject on a pending proposal, with an optional reason (a training signal)."""
+
+    decision: Literal["accepted", "rejected"]
+    reason: Optional[str] = None
+
+
+class ProposalResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    repository_id: Optional[uuid.UUID] = None
+    workspace_id: Optional[uuid.UUID] = None
+    kind: str
+    payload: Optional[dict] = None
+    rationale: Optional[str] = None
+    status: str
+    proposed_by: Optional[uuid.UUID] = None
+    decided_by: Optional[uuid.UUID] = None
+    decision_reason: Optional[str] = None
+    expires_at: Optional[datetime] = None
+    created_at: datetime
+    updated_at: datetime

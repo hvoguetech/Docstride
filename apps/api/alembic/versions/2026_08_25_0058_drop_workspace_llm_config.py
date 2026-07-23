@@ -4,16 +4,16 @@ The per-workspace/per-provider table is no longer read by any consumer — all A
 resolve through ai_stage_config / ai_stage_override via ai_stage_resolver. It was empty in
 prod. Idempotent drop; downgrade recreates the original anthropic-only shape for reversibility.
 
-Revision ID: 0057
-Revises: 0056
+Revision ID: 0058
+Revises: 0057
 """
 
 from alembic import op
 import sqlalchemy as sa
 
 
-revision = "0057"
-down_revision = "0056"
+revision = "0058"
+down_revision = "0057"
 branch_labels = None
 depends_on = None
 
