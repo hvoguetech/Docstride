@@ -215,6 +215,15 @@ class Issue(Base):
         nullable=True,
     )
 
+    # Optimistic-concurrency version — bumped on each edit so a write based on a stale version can
+    # be rejected 409 instead of silently clobbering a concurrent change (atlas #347).
+    version = Column(
+        Integer,
+        nullable=False,
+        default=1,
+        server_default="1",
+    )
+
     # Relationships
     repository = relationship("Repository", backref="issues")
     # author_id and locked_by_id are both FKs to users -> disambiguate with foreign_keys

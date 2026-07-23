@@ -959,6 +959,19 @@ async def update_issue(
     assignee_ids = update_dict.pop('assignee_ids', None)
     group_ids = update_dict.pop('group_ids', None)
 
+    # Optimistic concurrency (atlas #347): if the caller sent expected_version, reject a stale
+    # write (based on a version other agents have since moved past) with 409 instead of silently
+    # overwriting. On any applied edit below, bump the version. Opt-in — omitting it is unchanged.
+    expected_version = update_dict.pop('expected_version', None)
+    if expected_version is not None and expected_version != (issue.version or 1):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(f"Stale update: issue #{number} is at version {issue.version}, you sent "
+                    f"{expected_version}. Re-read the issue and retry."),
+        )
+    if update_dict or label_ids is not None or assignee_ids is not None or group_ids is not None:
+        issue.version = (issue.version or 1) + 1
+
     # Release scope-lock — freeze scope, allow progress (atlas #231). If this issue is in a
     # scope-locked release, its scope-defining fields (title/body) and release membership are
     # frozen; status/assignees/priority/labels/milestone stay editable so work still
