@@ -19,7 +19,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
-import { Sparkles, Upload, Loader2, FileText, Activity, Plus, Github, X } from 'lucide-react';
+import { Sparkles, Upload, Loader2, FileText, Activity, Plus, Github, X, Send } from 'lucide-react';
 import { subscribeRunStream } from '@/lib/run-stream';
 import { Reasoning } from '@/components/ai/reasoning';
 import { Response } from '@/components/ai/response';
@@ -135,6 +135,7 @@ export function SpecStudioChat({
   }, [target]);
 
   const [busy, setBusy] = useState(false);
+  const [routing, setRouting] = useState(false);   // classifying intent for the unified Send
   const [error, setError] = useState<string | null>(null);
 
   // Inline "create new project" — name + optional stack (drives code-gen scaffolding).
@@ -435,7 +436,26 @@ export function SpecStudioChat({
       if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) { e.preventDefault(); pickDoc(mentionMatches[Math.min(mentionIdx, mentionMatches.length - 1)]); return; }
       if (e.key === 'Escape') { e.preventDefault(); closeMention(); return; }
     }
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) run(specSelected ? 'refine' : 'generate');
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); handleSend(); }
+  }
+
+  // Unified "Send": no active spec → draft a new one; active spec → let the LLM judge whether the
+  // message refines THAT spec or describes a new one, then dispatch to the matching flow.
+  async function handleSend() {
+    if (busy || routing) return;
+    if (!prompt.trim()) { setError('Type a message'); return; }
+    const { owner, repo } = splitTarget();
+    if (!owner || !repo) { setError('Pick or create a project first'); return; }
+    if (!specSelected) { run('generate'); return; }
+    setRouting(true); setError(null);
+    let intent: 'generate' | 'refine' = 'refine';
+    try {
+      const res = await apiFetch<{ intent: string }>('/studio/intent', {
+        method: 'POST', body: JSON.stringify({ owner, repo, prompt, document_id: pickedSpec }),
+      });
+      intent = res?.intent === 'generate' ? 'generate' : 'refine';
+    } catch { /* fall back to refining the open spec */ } finally { setRouting(false); }
+    run(intent);
   }
 
   const composer = (
@@ -459,7 +479,7 @@ export function SpecStudioChat({
           value={prompt}
           onChange={onPromptChange}
           placeholder={specSelected
-            ? 'Describe a change to this spec (e.g. add rate-limiting to FR-2), then Refine…'
+            ? 'Describe a change to this spec, or a new spec to draft — then Send…'
             : 'e.g. A Slack integration that posts an alert to a channel when a run fails…  (type @ to reference a doc)'}
           rows={3}
           disabled={busy}
@@ -512,12 +532,12 @@ export function SpecStudioChat({
         )}
         {specSelected ? (
           <>
-            <Button onClick={() => run('build')} disabled={busy}>
-              {busy ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Sparkles className="h-4 w-4 mr-1" />}
-              Generate code
+            <Button onClick={handleSend} disabled={busy || routing || !prompt.trim()}>
+              {busy || routing ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Send className="h-4 w-4 mr-1" />}
+              {routing ? 'Routing…' : 'Send'}
             </Button>
-            <Button variant="outline" onClick={() => run('refine')} disabled={busy || !prompt.trim()}>
-              Refine spec
+            <Button variant="outline" onClick={() => run('build')} disabled={busy || routing} title="Build code from this spec">
+              <Sparkles className="h-4 w-4 mr-1" /> Generate code
             </Button>
           </>
         ) : (
@@ -532,9 +552,9 @@ export function SpecStudioChat({
               {categories.length === 0 && <option value="product-spec">Product Spec</option>}
               {categories.map((c) => <option key={c.slug} value={c.slug}>{c.name}</option>)}
             </select>
-            <Button onClick={() => run('generate')} disabled={busy || !target}>
-              {busy ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Sparkles className="h-4 w-4 mr-1" />}
-              Generate spec
+            <Button onClick={handleSend} disabled={busy || routing || !target || !prompt.trim()}>
+              {busy || routing ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Send className="h-4 w-4 mr-1" />}
+              Send
             </Button>
             <label className="inline-flex">
               <input
@@ -549,7 +569,7 @@ export function SpecStudioChat({
           </>
         )}
         <span className="text-xs text-muted-foreground ml-auto">
-          {specSelected ? 'Type a change → Refine · or Generate code to build' : '⌘/Ctrl+Enter to generate'}
+          {specSelected ? 'Send — auto refine or new spec · Generate code to build' : '⌘/Ctrl+Enter to send'}
         </span>
       </div>
     </>

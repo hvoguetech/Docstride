@@ -114,6 +114,43 @@ def test_generate_links_and_passes_reference_docs(client, db, owner, repo, make_
     assert link is not None  # the new spec references the attached doc
 
 
+def test_intent_no_active_spec_is_generate(client, owner, repo):
+    """No spec open → nothing to refine, so a message drafts a new spec (no LLM needed)."""
+    r = client.post("/api/v1/studio/intent",
+                    json={"owner": owner.username, "repo": repo.name, "prompt": "A new billing system"})
+    assert r.status_code == 200, r.text
+    assert r.json()["intent"] == "generate"
+
+
+def test_intent_active_spec_llm_routes(client, db, owner, repo, make_spec_doc, monkeypatch):
+    """With a spec open, the LLM judge decides refine vs. new-spec; we assert both routings."""
+    from app.services import ai_stage_resolver
+    from app.services import llm as llm_mod
+
+    class _Creds:
+        api_key = "k"
+        model = "m"
+    monkeypatch.setattr(ai_stage_resolver, "effective_creds_for_repository", lambda *a, **k: _Creds())
+    doc = make_spec_doc()
+    url = "/api/v1/studio/intent"
+    payload = {"owner": owner.username, "repo": repo.name, "prompt": "add rate limiting", "document_id": str(doc.id)}
+
+    monkeypatch.setattr(llm_mod, "call_llm", lambda *a, **k: "generate")
+    assert client.post(url, json=payload).json()["intent"] == "generate"
+
+    monkeypatch.setattr(llm_mod, "call_llm", lambda *a, **k: "refine")
+    assert client.post(url, json=payload).json()["intent"] == "refine"
+
+    monkeypatch.setattr(llm_mod, "call_llm", lambda *a, **k: None)   # LLM unavailable → default refine
+    assert client.post(url, json=payload).json()["intent"] == "refine"
+
+
+def test_intent_empty_prompt_400(client, owner, repo):
+    r = client.post("/api/v1/studio/intent",
+                    json={"owner": owner.username, "repo": repo.name, "prompt": "  "})
+    assert r.status_code == 400
+
+
 def test_refine_with_instruction_skips_question_gate(client, db, owner, repo, make_spec_doc, spy_dispatch):
     """Freeform refine: a free-text instruction refines the spec with no clarifying questions, and
     the prompt carries the ID-preservation directive."""

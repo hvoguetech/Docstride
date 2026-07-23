@@ -17,7 +17,7 @@ Reuse over duplication: document creation/import goes through the existing docum
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, File, Form, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -148,6 +148,56 @@ async def generate_spec(
                       "reference_document_ids": ref_ids,
                       "model": settings.SPEC_EXTRACTION_MODEL},
     )
+
+
+class IntentRequest(BaseModel):
+    owner: str
+    repo: str
+    prompt: str
+    document_id: str | None = None   # the currently-active spec, if any
+
+
+def _classify_intent(db: Session, repository, document, prompt: str) -> str:
+    """LLM judge: is the message a change to the ACTIVE spec ('refine') or a brand-new spec
+    ('generate')? Defaults to 'refine' (a spec is open, and a refine is reversible via revisions)
+    when the model is unavailable or the answer is ambiguous."""
+    from ..services import ai_stage_resolver
+    from ..services.llm import call_llm
+
+    creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_writer")
+    if not creds.api_key:
+        return "refine"
+    system = (
+        "You route messages in a product-spec assistant. The user has an ACTIVE spec open. Decide "
+        "whether their message is a change/addition/fix to THAT spec (answer 'refine') or describes "
+        "a DIFFERENT, brand-new spec to create instead (answer 'generate'). Answer with exactly one "
+        "word: refine or generate."
+    )
+    user = f"Active spec title: {document.title!r}\n\nUser message:\n\"\"\"\n{(prompt or '')[:1500]}\n\"\"\""
+    out = (call_llm(system, user, model=creds.model, api_key=creds.api_key) or "").strip().lower()
+    return "generate" if "generate" in out else "refine"
+
+
+@router.post("/intent")
+async def classify_intent(
+    body: IntentRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Route a composer "send": refine the active spec vs. draft a new one. Trivially 'generate'
+    when no spec is active; LLM-judged when one is. The caller then hits generate/refine."""
+    repository = get_repository_or_404(body.owner, body.repo, db, current_user)
+    if not (body.prompt or "").strip():
+        raise HTTPException(status_code=400, detail="empty message")
+    document = None
+    if body.document_id:
+        document = db.query(Document).filter(
+            Document.id == body.document_id, Document.repository_id == repository.id,
+        ).first()
+    if document is None:
+        return {"intent": "generate"}
+    return {"intent": _classify_intent(db, repository, document, body.prompt),
+            "document_id": str(document.id)}
 
 
 @router.post("/build")
