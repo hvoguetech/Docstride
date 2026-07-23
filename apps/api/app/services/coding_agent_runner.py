@@ -27,7 +27,8 @@ from sqlalchemy.orm import Session
 from ..agent import AgentConfig, AgentResult, CodingAgent, ToolCall
 from ..core.config import settings
 from ..models.agent_trace import AgentRun, AgentTraceEvent
-from . import run_lifecycle, run_stream
+from ..models.repository import Repository
+from . import run_lifecycle, run_stream, ai_stage_resolver
 
 logger = logging.getLogger(__name__)
 
@@ -185,7 +186,15 @@ def stream_run(
 
     writer = RunEventWriter(db, run, repo_id=repo_id)
     writer.record_kickoff(prompt)
-    agent = CodingAgent(config or AgentConfig())
+    # Resolve the coding_agent-stage key for this run's workspace (via repo). Falls back to
+    # the platform key during the transition (epic #356); leaves cfg.api_key set otherwise.
+    cfg = config or AgentConfig()
+    if repo_id is not None and not cfg.api_key:
+        _repo = db.query(Repository).filter(Repository.id == repo_id).first()
+        _cc = ai_stage_resolver.effective_creds(db, (_repo.workspace_id if _repo else None), "coding_agent")
+        if _cc.available:
+            cfg.api_key = _cc.api_key
+    agent = CodingAgent(cfg)
 
     try:
         result = agent.run(prompt, on_event=writer.on_event)
