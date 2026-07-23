@@ -76,4 +76,10 @@ BUILTIN_CATEGORIES = [
     ("runbook",         "Runbook",         ContextType.durable_knowledge, "Operational runbook / how-to."),
     ("research-note",   "Research Note",   ContextType.working_state,      "Exploratory research, open questions, working notes."),
     ("backend-dev",     "Backend Development Spec", ContextType.durable_knowledge, "Implementation spec for backend work — checked against a required structure (goal, scope, data model, API contract, permissions, error handling, ACs, tests, …)."),
+    # SDD format-conformance categories (atlas #380) — external requirement-doc formats atlas can author.
+    ("spec-kit-spec",   "Spec Kit — Spec",  ContextType.durable_knowledge, "Spec Kit spec.md — requirements, scenarios, acceptance criteria (what & why, no implementation)."),
+    ("spec-kit-plan",   "Spec Kit — Plan",  ContextType.durable_knowledge, "Spec Kit plan.md — the technical plan (architecture, data model, contracts, phases)."),
+    ("spec-kit-tasks",  "Spec Kit — Tasks", ContextType.working_state,      "Spec Kit tasks.md — the ordered, dependency-aware task breakdown."),
+    ("gstack-plan",     "gstack Plan",      ContextType.durable_knowledge, "gstack plan-review artifact — locked scope, architecture, and the test matrix."),
+    ("ears-prd",        "EARS PRD",         ContextType.durable_knowledge, "PRD with requirements in EARS syntax (Kiro-style)."),
 ]

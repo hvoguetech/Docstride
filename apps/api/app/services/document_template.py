@@ -125,6 +125,50 @@ CODE_DEFAULT_TEMPLATES: dict[str, list[dict]] = {
         _s("open_questions", "Open questions", "What's still unresolved.", required=False),
         _s("recommendation", "Recommendation", "Suggested next step, if any.", required=False),
     ],
+    # ── SDD format-conformance templates (atlas #380) ──────────────────────────────────────
+    # Requirement-bearing formats: requirement + AC sections are required (the AC bar gates them);
+    # prose/support sections are optional. Section keys == slug(title) so DB-template and importer
+    # paths agree with these code defaults.
+    "spec-kit-spec": [
+        _s("overview", "Overview", "One-paragraph summary of the feature and the user/business outcome.", required=False),
+        _s("user_scenarios", "User scenarios", "Primary user stories: as a <role>, I want <goal> so that <benefit>.", required=False),
+        _s("functional_requirements", "Functional requirements", "Numbered FR-N — concrete, testable behaviors; no implementation detail."),
+        _s("non_functional_requirements", "Non-functional requirements", "Numbered NFR-N — perf/security/accessibility with the threshold stated.", required=False),
+        _s("key_entities", "Key entities", "Domain nouns and their relationships (no schema — that's the plan).", required=False),
+        _s("acceptance_criteria", "Acceptance criteria", "Atomic, observable, testable pass/fail conditions; one AC per FR where possible."),
+        _s("out_of_scope", "Out of scope", "Explicit non-goals for this feature.", required=False),
+        _s("open_questions", "Open questions", "Unresolved questions shaping or blocking the spec.", required=False),
+    ],
+    "ears-prd": [
+        _s("goal", "Goal", "What this achieves and the outcome it drives.", required=False),
+        _s("users_context", "Users & context", "Who uses this and the operating context/constraints.", required=False),
+        _s("requirements_ears", "Requirements (EARS)", "Each requirement in EARS syntax (ubiquitous / event / state / unwanted / optional)."),
+        _s("acceptance_criteria", "Acceptance criteria", "Atomic, observable, testable pass/fail conditions bound to the requirements above."),
+        _s("non_goals", "Non-goals", "Explicitly out of scope.", required=False),
+        _s("risks_open_questions", "Risks & open questions", "Known risks and unresolved questions.", required=False),
+    ],
+    # Plan-family formats: structure-only artifacts (not the AC-bearing primary spec), so their
+    # required sections gate on PRESENCE, not on acceptance criteria.
+    "spec-kit-plan": [
+        _s("technical_context", "Technical context", "Language/framework/versions, constraints, and the guardrails this must honor."),
+        _s("architecture", "Architecture", "Components and responsibilities; an ASCII diagram of the flow."),
+        _s("data_model", "Data model", "Entities/tables, fields, types, relationships.", required=False),
+        _s("contracts", "Contracts", "Endpoints/interfaces: request/response shapes, status codes, events.", required=False),
+        _s("phases", "Phases", "Ordered implementation phases, each a coherent shippable slice."),
+        _s("complexity_risks", "Complexity & risks", "Known complexity, risks, and mitigations.", required=False),
+    ],
+    "spec-kit-tasks": [
+        _s("tasks", "Tasks", "Ordered, dependency-aware task list; each maps to one issue and one PR."),
+        _s("parallelizable", "Parallelizable", "Tasks with no ordering dependency that can run concurrently.", required=False),
+        _s("definition_of_done", "Definition of done", "Every task closed, all ACs met with evidence, tests green."),
+    ],
+    "gstack-plan": [
+        _s("scope", "Scope", "Locked scope after CEO review; mid-sprint changes require re-review."),
+        _s("architecture", "Architecture", "The architecture decision as an ASCII diagram; confusion-protocol decisions explicit."),
+        _s("test_matrix", "Test matrix", "Each row a case that becomes an acceptance criterion (functional / edge / regression)."),
+        _s("design_review", "Design review", "Design audit outcome (0–10 per dimension) and required fixes.", required=False),
+        _s("definition_of_done", "Definition of done", "Coverage target, review sign-offs, ship checklist."),
+    ],
     # Fallback for any type without a specific structure.
     "default": [
         _s("goal", "Goal", "What this achieves and why."),
