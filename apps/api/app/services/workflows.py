@@ -87,7 +87,62 @@ def available() -> list[dict]:
     return [{"slug": w["slug"], "name": w["name"]} for w in WORKFLOWS.values()]
 
 
+def resolve_active_slug(db=None, repository=None, workspace=None) -> tuple[str, str]:
+    """``(slug, resolved_from)`` — the active workflow slug, precedence repo → workspace → platform
+    default (gstack). ``resolved_from`` ∈ repo | workspace | default. Guarded: if the
+    ``workflow_settings`` table doesn't exist yet (pre-migration) it falls back to the default."""
+    if db is not None:
+        try:
+            from ..models.workflow_setting import WorkflowSetting
+            if repository is not None:
+                row = (db.query(WorkflowSetting)
+                       .filter(WorkflowSetting.scope == "repo",
+                               WorkflowSetting.repository_id == repository.id).first())
+                if row and row.workflow_slug in WORKFLOWS:
+                    return row.workflow_slug, "repo"
+            ws_id = workspace.id if workspace is not None else getattr(repository, "workspace_id", None)
+            if ws_id is not None:
+                row = (db.query(WorkflowSetting)
+                       .filter(WorkflowSetting.scope == "workspace",
+                               WorkflowSetting.workspace_id == ws_id).first())
+                if row and row.workflow_slug in WORKFLOWS:
+                    return row.workflow_slug, "workspace"
+        except Exception:  # table absent (pre-migration) / lookup failed → default
+            try:
+                db.rollback()
+            except Exception:
+                pass
+    return DEFAULT_WORKFLOW, "default"
+
+
 def resolve_active_workflow(db=None, repository=None, workspace=None) -> dict:
-    """The ACTIVE workflow for a scope. The persisted per-scope setting lands in #388; until then
-    this is the platform default (gstack), so behaviour is unchanged."""
-    return WORKFLOWS[DEFAULT_WORKFLOW]
+    """The ACTIVE workflow dict for a scope (repo → workspace → platform default gstack)."""
+    slug, _ = resolve_active_slug(db, repository=repository, workspace=workspace)
+    return get_workflow(slug)
+
+
+def set_active_workflow(db, slug: str, *, repository=None, workspace=None,
+                        created_by_id=None) -> dict:
+    """Upsert the active workflow at repo scope (if ``repository``) or workspace scope. Commits.
+    Returns the workflow dict. Raises ValueError on an unknown slug / missing scope."""
+    from ..models.workflow_setting import WorkflowSetting
+    if slug not in WORKFLOWS:
+        raise ValueError(f"unknown workflow {slug!r}")
+    if repository is not None:
+        scope, ws_id, repo_id = "repo", None, repository.id
+        q = db.query(WorkflowSetting).filter(WorkflowSetting.scope == "repo",
+                                             WorkflowSetting.repository_id == repo_id)
+    elif workspace is not None:
+        scope, ws_id, repo_id = "workspace", workspace.id, None
+        q = db.query(WorkflowSetting).filter(WorkflowSetting.scope == "workspace",
+                                             WorkflowSetting.workspace_id == ws_id)
+    else:
+        raise ValueError("set_active_workflow needs a repository or workspace")
+    row = q.first()
+    if row is not None:
+        row.workflow_slug = slug
+    else:
+        db.add(WorkflowSetting(scope=scope, workspace_id=ws_id, repository_id=repo_id,
+                               workflow_slug=slug, created_by_id=created_by_id))
+    db.commit()
+    return get_workflow(slug)

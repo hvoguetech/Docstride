@@ -39,6 +39,13 @@ def test_kiro_and_native_order():
     assert native[0]["label"] == "Spec"
 
 
+def test_resolve_active_slug_defaults_without_db():
+    # No DB / no scope → platform default, marked as 'default'.
+    slug, source = w.resolve_active_slug(None)
+    assert slug == "gstack" and source == "default"
+    assert w.resolve_active_workflow(None)["slug"] == "gstack"
+
+
 def test_shared_rule_same_status_across_workflows():
     # spec_linked drives both gstack "Think" and spec-kit "Specify"; same signal → same status.
     sig = {**BASE, "has_spec": True}

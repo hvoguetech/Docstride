@@ -41,6 +41,7 @@ from .agent_role import AgentRole, BUILTIN_ROLES, CUSTOM_ROLE_KEY
 from .agent_pipeline import AgentPipeline
 from .document_template import DocumentTemplate, TEMPLATE_SCOPES
 from .ai_stage import AIStageConfig, AIStageOverride
+from .workflow_setting import WorkflowSetting, WORKFLOW_SETTING_SCOPES
 from .invitation import Invitation, INVITATION_STATUSES
 from .tech_stack import TechStackProfile
 from .repository_github_link import RepositoryGitHubLink
