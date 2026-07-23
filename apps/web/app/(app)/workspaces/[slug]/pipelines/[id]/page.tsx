@@ -7,7 +7,7 @@
  * node execution through the RunEngine is a follow-on. Owner-gated saves (API-enforced).
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import {
@@ -22,11 +22,12 @@ import { Input } from '@/components/ui/input';
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 } from '@/components/ui/dropdown-menu';
-import { ChevronLeft, Plus, Save, Loader2, Bot } from 'lucide-react';
+import { ChevronLeft, Plus, Save, Loader2, Bot, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { toast } from 'sonner';
+import { validatePipeline } from '@/lib/pipeline-validate';
 
 interface Pipeline { id: string; name: string; description: string; graph: { nodes?: Node[]; edges?: Edge[] }; }
-interface Agent { key: string; display_name: string; role_key: string | null; enabled: boolean; }
+interface Agent { key: string; display_name: string; role_key: string | null; enabled: boolean; runtime: string; }
 
 function AgentNode({ data }: NodeProps) {
   const d = data as { label?: string; role?: string };
@@ -50,13 +51,34 @@ export default function PipelineBuilderPage() {
 
   const { data: pipeline } = useApiQuery<Pipeline>(['ws-pipeline', slug, id], `/workspaces/${slug}/agent-pipelines/${id}`);
   const { data: agentsData } = useApiQuery<Agent[]>(['ws-agents', slug], `/workspaces/${slug}/agents`);
-  const agents = (agentsData ?? []).filter((a) => a.enabled);
+  const allAgents = useMemo(() => agentsData ?? [], [agentsData]);
+  const agents = allAgents.filter((a) => a.enabled);
+  const agentsByKey = useMemo(
+    () => Object.fromEntries(allAgents.map((a) => [a.key, { key: a.key, display_name: a.display_name, enabled: a.enabled, runtime: a.runtime }])),
+    [allAgents],
+  );
 
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const [name, setName] = useState('');
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  // Live validation (mirrors the server gate). Errors would block a run; warnings are advisory.
+  const issues = useMemo(
+    () => validatePipeline(nodes as { id: string; data?: { agentKey?: string } }[], edges as { source: string; target: string }[], agentsByKey),
+    [nodes, edges, agentsByKey],
+  );
+  const errorNodeIds = useMemo(
+    () => new Set(issues.filter((i) => i.level === 'error' && i.nodeId).map((i) => i.nodeId as string)),
+    [issues],
+  );
+  const styledNodes = useMemo(
+    () => nodes.map((n) => (errorNodeIds.has(n.id) ? { ...n, className: 'rounded-lg outline outline-2 outline-destructive' } : n)),
+    [nodes, errorNodeIds],
+  );
+  const errorCount = issues.filter((i) => i.level === 'error').length;
+  const warnCount = issues.filter((i) => i.level === 'warning').length;
 
   useEffect(() => {
     if (pipeline && !loaded) {
@@ -88,7 +110,17 @@ export default function PipelineBuilderPage() {
         method: 'PATCH',
         body: JSON.stringify({ name: name.trim() || 'Untitled pipeline', graph: { nodes, edges } }),
       });
-      toast.success('Pipeline saved');
+      // Authoritative server validation (adds capability checks the client can't resolve). Saving
+      // is always allowed (draft); a future run is what the errors block.
+      try {
+        const res = await apiFetch<{ issues: { level: string; message: string }[] }>(
+          `/workspaces/${slug}/agent-pipelines/validate`,
+          { method: 'POST', body: JSON.stringify({ graph: { nodes, edges } }) },
+        );
+        const errs = (res.issues || []).filter((i) => i.level === 'error');
+        if (errs.length) toast.warning(`Saved — but ${errs.length} validation error${errs.length === 1 ? '' : 's'} (a run stays blocked until fixed).`);
+        else toast.success('Pipeline saved');
+      } catch { toast.success('Pipeline saved'); }
     } catch (e: any) { toast.error(e?.message || 'Failed to save'); } finally { setSaving(false); }
   };
 
@@ -124,7 +156,7 @@ export default function PipelineBuilderPage() {
 
       <div className="min-h-0 flex-1">
         <ReactFlow
-          nodes={nodes}
+          nodes={styledNodes}
           edges={edges}
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
@@ -138,8 +170,40 @@ export default function PipelineBuilderPage() {
         </ReactFlow>
       </div>
 
-      <div className="border-t px-4 py-2 text-[11px] text-muted-foreground">
-        Drag agents onto the canvas, connect their handles to set order/branches, then Save. Select a node/edge and press Backspace to remove it.
+      <div className="border-t px-4 py-2">
+        {issues.length === 0 ? (
+          <span className="inline-flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-400">
+            <CheckCircle2 className="h-3.5 w-3.5" /> Pipeline looks valid.
+          </span>
+        ) : (
+          <details className="group">
+            <summary className="flex cursor-pointer list-none items-center gap-2 text-xs">
+              {errorCount > 0 && (
+                <span className="inline-flex items-center gap-1 font-medium text-destructive">
+                  <AlertTriangle className="h-3.5 w-3.5" /> {errorCount} error{errorCount === 1 ? '' : 's'}
+                </span>
+              )}
+              {warnCount > 0 && (
+                <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
+                  <AlertTriangle className="h-3.5 w-3.5" /> {warnCount} warning{warnCount === 1 ? '' : 's'}
+                </span>
+              )}
+              <span className="text-muted-foreground group-open:hidden">· show</span>
+              <span className="hidden text-muted-foreground group-open:inline">· hide</span>
+            </summary>
+            <ul className="mt-2 max-h-28 space-y-1 overflow-y-auto">
+              {issues.map((i, idx) => (
+                <li key={idx} className="flex items-start gap-1.5 text-xs">
+                  <AlertTriangle className={`mt-0.5 h-3 w-3 shrink-0 ${i.level === 'error' ? 'text-destructive' : 'text-amber-500'}`} />
+                  <span className={i.level === 'error' ? '' : 'text-muted-foreground'}>{i.message}</span>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+        <p className="mt-1 text-[11px] text-muted-foreground">
+          Drag agents onto the canvas, connect handles to set order/branches, then Save. Select a node/edge and press Backspace to remove it.
+        </p>
       </div>
     </div>
   );

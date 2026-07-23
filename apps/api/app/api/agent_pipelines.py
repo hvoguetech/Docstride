@@ -8,6 +8,7 @@ execution is a follow-on.
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ..core.database import get_db
@@ -15,6 +16,7 @@ from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.agent_pipeline import AgentPipeline
 from ..schemas.agent_pipeline import PipelineResponse, PipelineCreate, PipelineUpdate
+from ..services import pipeline_validation
 from .agents import _require_human, _ws_or_404, _require_owner
 
 agent_pipelines_ws_router = APIRouter()
@@ -43,6 +45,20 @@ async def list_pipelines(slug: str, db: Session = Depends(get_db),
         .all()
     )
     return [PipelineResponse.model_validate(r) for r in rows]
+
+
+class ValidateBody(BaseModel):
+    graph: dict = Field(default_factory=dict)
+
+
+@agent_pipelines_ws_router.post("/validate")
+async def validate_graph(slug: str, body: ValidateBody, db: Session = Depends(get_db),
+                         current_user: User = Depends(get_current_user_or_api_key)):
+    """Authoritative validation of a pipeline graph (saved or unsaved) against the workspace's
+    agents. Returns ``{issues: [{level, code, message, node_id?}]}``. A run must not dispatch a
+    pipeline that has any ``error`` issue."""
+    ws = _ws_or_404(slug, db)
+    return {"issues": pipeline_validation.validate_pipeline(db, ws, body.graph or {})}
 
 
 @agent_pipelines_ws_router.get("/{pipeline_id}", response_model=PipelineResponse)
