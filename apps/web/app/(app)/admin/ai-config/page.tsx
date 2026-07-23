@@ -109,10 +109,12 @@ export default function AdminAIConfigPage() {
   return (
     <div className="container space-y-6 py-8">
       <div>
-        <h1 className="flex items-center gap-2 text-2xl font-bold"><Sliders className="h-6 w-6" /> AI configuration</h1>
+        <h1 className="flex items-center gap-2 text-2xl font-bold"><Sliders className="h-6 w-6" /> Platform AI</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Set the provider, model, and key each workspace uses per AI stage — or disable a stage. A workspace owner can
-          override any non-disabled stage with their own key.
+          Platform-admin control across <strong>all workspaces</strong>. Set the default provider, model, and key each
+          workspace uses per AI stage, or hard-disable a stage (a cost cap owners can&apos;t override). Precedence:
+          admin&nbsp;disable → owner override → admin default. A workspace owner tunes their own workspace under its
+          &ldquo;AI&nbsp;Models&rdquo; tab.
         </p>
       </div>
 

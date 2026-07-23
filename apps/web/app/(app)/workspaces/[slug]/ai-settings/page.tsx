@@ -87,10 +87,11 @@ export default function WorkspaceAISettingsPage() {
   return (
     <div className="mx-auto max-w-3xl space-y-6 p-6">
       <div>
-        <h1 className="flex items-center gap-2 text-2xl font-bold"><Sparkles className="h-6 w-6" /> AI settings</h1>
+        <h1 className="flex items-center gap-2 text-2xl font-bold"><Sparkles className="h-6 w-6" /> AI Models</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Bring your own key + model per AI activity. Stages your platform admin has set run automatically;
-          you can override any of them with your own key. Disabled stages can't be turned on here.
+          For <strong>this workspace only</strong>. Bring your own key + model per AI stage to override the platform
+          default set by the admin. Precedence: admin&nbsp;disable → your override → admin default — you can&apos;t
+          enable a stage the admin disabled. Platform-wide defaults live in the admin &ldquo;Platform&nbsp;AI&rdquo; console.
         </p>
       </div>
 

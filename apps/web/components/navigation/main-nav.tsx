@@ -211,10 +211,10 @@ export function MainNav() {
   // Platform superadmins get the cross-workspace AI stage config console.
   const items: NavItem[] = user?.isSuperadmin
     ? [...navigation, {
-        title: 'AI Config',
+        title: 'Platform AI',
         href: '/admin/ai-config',
         icon: SlidersHorizontal,
-        description: 'Platform AI stage config — provider/model/key per workspace (superadmin)',
+        description: 'Platform-admin AI config across all workspaces (superadmin)',
       }]
     : navigation;
 
