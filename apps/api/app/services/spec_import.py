@@ -165,6 +165,13 @@ def import_file(db, repository, current_user, fmt: str, text: str,
     )
     db.add(document)
     db.flush()
+
+    try:  # FGA placement: author + repository. No-op while off.
+        from ..rbac import fga
+        fga.set_document_placement(document.id, current_user.username, repo_id=repository.id)
+    except Exception:
+        pass
+
     revision = DocumentRevision(
         document_id=document.id, revision_number=1, editor_id=current_user.id,
         title=title, content_text=text, summary=f"Imported from {fmt}",

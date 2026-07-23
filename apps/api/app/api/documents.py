@@ -697,6 +697,15 @@ async def create_document(
     db.add(document)
     db.flush()  # get document.id
 
+    try:  # FGA placement: document#author (+ folder or repository). No-op while off.
+        from ..rbac import fga
+        fga.set_document_placement(
+            document.id, current_user.username,
+            folder_id=doc_data.folder_id, repo_id=repository.id,
+        )
+    except Exception:
+        pass
+
     # Audit (gpm / MCP): log document creation to the shared activity trail (repo-scoped).
     activity_log.record_event(
         db, "document_created", repository_id=repository.id,
@@ -3229,6 +3238,7 @@ async def add_document_share(
 
     existing = db.query(DocumentShare).filter(
         DocumentShare.document_id == doc_id, DocumentShare.user_id == target.id).first()
+    old_role = existing.role if existing else None
     if existing:
         existing.role = data.role
         share = existing
@@ -3238,6 +3248,13 @@ async def add_document_share(
         db.add(share)
     db.commit()
     db.refresh(share)
+    try:  # mirror the document share into FGA (no-op while off)
+        from ..rbac import fga
+        if old_role and old_role != data.role:
+            fga.unshare_document(doc_id, old_role, username=target.username)
+        fga.share_document(doc_id, data.role, username=target.username)
+    except Exception:
+        pass
     activity_log.record_event(
         db, "document_shared", repository_id=repository.id,
         actor=current_user.username, actor_id=current_user.id,
@@ -3261,9 +3278,20 @@ async def remove_document_share(
     if not _can_manage_doc_shares(repository, document, current_user, db):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Only the repo owner, a workspace owner/admin, or the doc author can revoke shares")
+    row = db.query(DocumentShare).filter(
+        DocumentShare.document_id == doc_id, DocumentShare.user_id == user_id).first()
+    revoked_role = row.role if row else None
     db.query(DocumentShare).filter(
         DocumentShare.document_id == doc_id, DocumentShare.user_id == user_id).delete()
     db.commit()
+    if revoked_role:
+        try:  # mirror the revoke into FGA (no-op while off)
+            from ..rbac import fga
+            u = db.query(User).filter(User.id == user_id).first()
+            if u:
+                fga.unshare_document(doc_id, revoked_role, username=u.username)
+        except Exception:
+            pass
     activity_log.record_event(
         db, "document_unshared", repository_id=repository.id,
         actor=current_user.username, actor_id=current_user.id,

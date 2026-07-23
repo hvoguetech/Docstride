@@ -1,0 +1,98 @@
+model
+  schema 1.1
+
+# ─────────────────────────────────────────────────────────────────────────────
+# ReBAC authorization model for the documents/folders graph — the "Confluence for
+# agents" permission layer (atlas). Source of truth: edit THIS file, then re-run
+# scripts/fga_bootstrap.py to transform + push a new authorization model.
+#
+# Sharing is ADDITIVE (Drive-style): a share only ever WIDENS access — read/edit
+# are pure unions of grants + inherited access. There is no subtractive "restrict"
+# semantic here by design.
+#
+# Coarse workspace RBAC (the read/create/update/delete matrix) stays in Casbin;
+# this model owns the hierarchy, per-object sharing, and the human-vs-agent gate.
+# ─────────────────────────────────────────────────────────────────────────────
+
+type user
+
+# Groups carry team-granted permissions (Confluence-style). Membership is sourced
+# from the app's teams table and mirrored in as group:<name>#member@user:<u> tuples.
+type group
+  relations
+    define member: [user, group#member]   # nested groups supported; harmless if unused
+
+# An agent principal is created by a user; check_as_agent() ceilings the agent's authority to
+# that owner's access (agent <= creator, atlas #392). Enforced in app code, not the graph.
+type agent
+  relations
+    define owner: [user]
+
+type workspace
+  relations
+    # Mirrors Casbin roles. owner/admin/agent are structural; member = user/customer (confined).
+    define owner:  [user, group#member]
+    define admin:  [user, group#member]
+    define agent:  [user, group#member]
+    define member: [user, group#member]
+
+    define can_admin:   owner or admin
+    define full_access: owner or admin or agent
+
+    # Humanness gate — seed one tuple per workspace: workspace:<slug>#human@user:* (actor_is_human).
+    define human: [user:* with actor_is_human]
+
+type repository                            # the product's "project"
+  relations
+    define workspace:       [workspace]
+    define owner:           [user]
+    define confined_member: [user, group#member]   # repository_members grant
+
+    # Full-access workspace roles see every repo; confined roles need the explicit grant.
+    define reader:  owner or confined_member or full_access from workspace
+    define manager: owner or can_admin from workspace
+    define human:   human from workspace
+
+type folder
+  relations
+    define repository: [repository]
+    define parent:     [folder]            # null parent → root folder
+
+    # document_shares with folder_id — cascade DOWN the subtree via `from parent`.
+    define shared_viewer: [user, user:*, group#member]
+    define shared_editor: [user, group#member]
+
+    define viewer: shared_viewer or shared_editor or viewer from parent or reader from repository
+    define editor: shared_editor or editor from parent or manager from repository
+    define human:  human from parent or human from repository
+
+type document
+  relations
+    define folder:     [folder]
+    define repository: [repository]        # set when the doc sits at repo root (folder null)
+    define author:     [user]
+
+    # document_shares with document_id.
+    define shared_viewer: [user, user:*, group#member]
+    define shared_editor: [user, group#member]
+
+    # READ — additive union.
+    define viewer: author or shared_viewer or shared_editor or viewer from folder or reader from repository
+
+    # EDIT = content + submit-for-review (never release).
+    define editor: author or shared_editor or editor from folder or manager from repository
+
+    define human: human from folder or human from repository
+
+    # HUMAN-ACCOUNTABLE — supersede / deprecate / delete. Swap `editor` for
+    # `manager from repository` on any action you want to keep admin-only.
+    define can_release: editor and human
+    define can_share:   author or manager from repository
+    define can_verify:  viewer             # anyone who can read may attest
+
+# accountability-sits-with-humans: release/retire actions require a HUMAN actor.
+# Evaluated with context {"actor_type": "human"|"agent"} supplied at Check time.
+# (Conditions must be declared after all type definitions.)
+condition actor_is_human(actor_type: string) {
+  actor_type == "human"
+}

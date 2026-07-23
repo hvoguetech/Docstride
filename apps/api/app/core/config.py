@@ -240,6 +240,17 @@ class Settings(BaseSettings):
     # disable the hooks (manual /onyx/reindex still works).
     ONYX_AUTO_INDEX_DOCS: bool = True
 
+    # OpenFGA (ReBAC for the documents/folders graph — the "Confluence for agents"
+    # permission layer). OFF until a store is provisioned; while off the Casbin path
+    # stays authoritative and app/rbac/fga.py is a no-op. Provision with
+    # scripts/fga_bootstrap.py (sets FGA_STORE_ID + FGA_AUTHORIZATION_MODEL_ID), then
+    # backfill tuples with scripts/fga_backfill.py before flipping RBAC_FGA_ENABLED on.
+    RBAC_FGA_ENABLED: bool = False
+    FGA_API_URL: str = "http://localhost:8080"
+    FGA_STORE_ID: Optional[str] = None
+    FGA_AUTHORIZATION_MODEL_ID: Optional[str] = None   # pin the model; None = store's latest
+    FGA_API_TOKEN: Optional[str] = None                # optional preshared-key auth (Bearer)
+
     # Development
     DEBUG: bool = True
     LOG_LEVEL: str = "INFO"

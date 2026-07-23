@@ -98,7 +98,13 @@ async def create_workspace(
     # owner role so the workspace is manageable from the start.
     from ..rbac.enforcer import seed_workspace_roles, assign_role
     seed_workspace_roles(workspace.slug)
-    assign_role(current_user.username, "owner", workspace.slug)
+    assign_role(current_user.username, "owner", workspace.slug)  # dual-writes the FGA owner tuple
+    # Seed the FGA humanness gate for this workspace (best-effort; no-op while FGA is off).
+    try:
+        from ..rbac import fga
+        fga.seed_workspace_human(workspace.slug)
+    except Exception:
+        pass
 
     # Seed the product's must-have agent skills so a new workspace is agent-ready from the
     # start (agent loop, accountability, specs/ACs, context, PR/commit linking, code search,

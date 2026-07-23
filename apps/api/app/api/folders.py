@@ -153,6 +153,12 @@ async def create_folder(
     db.commit()
     db.refresh(folder)
 
+    try:  # FGA placement: folder#repository (+ folder#parent). No-op while off.
+        from ..rbac import fga
+        fga.set_folder_placement(folder.id, repository.id, parent_id=folder_data.parent_id)
+    except Exception:
+        pass
+
     return FolderResponse.model_validate(folder)
 
 
@@ -670,6 +676,7 @@ async def add_folder_share(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target user not found")
     existing = db.query(DocumentShare).filter(
         DocumentShare.folder_id == folder_id, DocumentShare.user_id == target.id).first()
+    old_role = existing.role if existing else None
     if existing:
         existing.role = data.role
         share = existing
@@ -679,6 +686,13 @@ async def add_folder_share(
         db.add(share)
     db.commit()
     db.refresh(share)
+    try:  # mirror the folder share into FGA (no-op while off)
+        from ..rbac import fga
+        if old_role and old_role != data.role:
+            fga.unshare_folder(folder_id, old_role, username=target.username)
+        fga.share_folder(folder_id, data.role, username=target.username)
+    except Exception:
+        pass
     activity_log.record_event(
         db, "folder_shared", repository_id=repository.id,
         actor=current_user.username, actor_id=current_user.id,
@@ -696,9 +710,20 @@ async def remove_folder_share(
     if not _can_manage_folder_shares(repository, owner, current_user, db):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Only the repo owner or a workspace owner/admin can revoke folder shares")
+    row = db.query(DocumentShare).filter(
+        DocumentShare.folder_id == folder_id, DocumentShare.user_id == user_id).first()
+    revoked_role = row.role if row else None
     db.query(DocumentShare).filter(
         DocumentShare.folder_id == folder_id, DocumentShare.user_id == user_id).delete()
     db.commit()
+    if revoked_role:
+        try:  # mirror the revoke into FGA (no-op while off)
+            from ..rbac import fga
+            u = db.query(User).filter(User.id == user_id).first()
+            if u:
+                fga.unshare_folder(folder_id, revoked_role, username=u.username)
+        except Exception:
+            pass
     activity_log.record_event(
         db, "folder_unshared", repository_id=repository.id,
         actor=current_user.username, actor_id=current_user.id,

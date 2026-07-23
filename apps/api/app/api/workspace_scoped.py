@@ -458,6 +458,12 @@ async def create_workspace_document(
     db.add(document)
     db.flush()
 
+    try:  # FGA placement (workspace-level doc: author + folder; repo-less). No-op while off.
+        from ..rbac import fga
+        fga.set_document_placement(document.id, current_user.username, folder_id=data.folder_id)
+    except Exception:
+        pass
+
     # Create first revision if content provided
     if data.content_json is not None:
         revision = DocumentRevision(

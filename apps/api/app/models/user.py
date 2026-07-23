@@ -1,6 +1,6 @@
 """User model."""
 
-from sqlalchemy import Column, String, DateTime, Text, JSON, Boolean
+from sqlalchemy import Column, String, DateTime, Text, JSON, Boolean, ForeignKey
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.sql import func
 import uuid
@@ -57,6 +57,16 @@ class User(Base):
     agent_config = Column(
         JSON,
         nullable=True  # agent-specific config: { "model": "claude-3", "capabilities": [...] }
+    )
+    # The user who created this principal. Set for agents (user_type='agent') so an agent's
+    # authority can be ceilinged to its creator — an agent never exceeds its creating user's
+    # boundaries (atlas #392). NULL for humans / self sign-up. SET NULL keeps agents on
+    # creator deletion (they just lose the ceiling link).
+    created_by_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
     )
     api_key = Column(
         String(64),

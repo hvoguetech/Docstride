@@ -322,6 +322,12 @@ def _promote_to_document(note: Note, repository: Repository, db: Session, curren
     db.add(document)
     db.flush()  # get document.id
 
+    try:  # FGA placement: author + repository. No-op while off.
+        from ..rbac import fga
+        fga.set_document_placement(document.id, current_user.username, repo_id=repository.id)
+    except Exception:
+        pass
+
     revision = DocumentRevision(
         document_id=document.id,
         revision_number=1,

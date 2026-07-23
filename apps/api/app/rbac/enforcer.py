@@ -86,6 +86,23 @@ def _notify_policy_changed() -> None:
         _watcher.publish()
 
 
+# Casbin team role → FGA workspace relation (user/customer are both "confined" → member).
+_FGA_ROLE = {"owner": "owner", "admin": "admin", "agent": "agent", "user": "member", "customer": "member"}
+
+
+def _fga_role_dual_write(username: str, role: str, workspace_slug: str, *, grant: bool) -> None:
+    """Mirror a Casbin role grant/revoke into OpenFGA (best-effort; no-op while FGA is off).
+    Never lets an FGA hiccup break the authoritative Casbin mutation."""
+    rel = _FGA_ROLE.get(role)
+    if not rel:
+        return
+    try:
+        from . import fga
+        (fga.grant_workspace_role if grant else fga.revoke_workspace_role)(username, rel, workspace_slug)
+    except Exception:
+        logger.debug("FGA role dual-write failed (%s %s@%s)", role, username, workspace_slug, exc_info=True)
+
+
 def get_enforcer():
     global _enforcer, _watcher
     if _enforcer is None:
@@ -265,6 +282,7 @@ def assign_role(username: str, role: str, workspace_slug: str):
     e.add_grouping_policy(username, role, workspace_slug)
     e.save_policy()
     _notify_policy_changed()
+    _fga_role_dual_write(username, role, workspace_slug, grant=True)
 
 
 def remove_role(username: str, role: str, workspace_slug: str):
@@ -273,6 +291,7 @@ def remove_role(username: str, role: str, workspace_slug: str):
     e.remove_grouping_policy(username, role, workspace_slug)
     e.save_policy()
     _notify_policy_changed()
+    _fga_role_dual_write(username, role, workspace_slug, grant=False)
 
 
 def get_user_roles(username: str, workspace_slug: str) -> list:

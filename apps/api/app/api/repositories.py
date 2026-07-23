@@ -99,6 +99,16 @@ async def create_repository(
     db.commit()
     db.refresh(repository)
 
+    try:  # FGA placement: repo#owner (+ repo#workspace when in a workspace). No-op while off.
+        from ..rbac import fga
+        slug = None
+        if repository.workspace_id:
+            w = db.query(Workspace).filter(Workspace.id == repository.workspace_id).first()
+            slug = w.slug if w else None
+        fga.set_repo_placement(repository.id, current_user.username, slug=slug)
+    except Exception:
+        pass
+
     return RepositoryResponse.from_orm(repository)
 
 
@@ -221,11 +231,27 @@ async def update_repository(
     update_data = repository_data.dict(exclude_unset=True)
     if update_data.get("workspace_id") is not None:
         ensure_workspace_full_access(db, update_data["workspace_id"], current_user)
+    old_ws_id = repository.workspace_id
     for field, value in update_data.items():
         setattr(repository, field, value)
 
     db.commit()
     db.refresh(repository)
+
+    if "workspace_id" in update_data:
+        try:  # keep the FGA repo#workspace tuple in sync on attach/detach (no-op while off)
+            from ..rbac import fga
+            new_ws_id = repository.workspace_id
+            if old_ws_id and old_ws_id != new_ws_id:
+                oldw = db.query(Workspace).filter(Workspace.id == old_ws_id).first()
+                if oldw:
+                    fga.write(deletes=[fga.Tuple(fga.ws(oldw.slug), "workspace", fga.repo(repository.id))])
+            if new_ws_id:
+                neww = db.query(Workspace).filter(Workspace.id == new_ws_id).first()
+                if neww:
+                    fga.set_repo_placement(repository.id, current_user.username, slug=neww.slug)
+        except Exception:
+            pass
 
     return RepositoryResponse.from_orm(repository)
 

@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from ..models.workspace import Workspace
 from ..models.repository import Repository, RepositoryMember
 from ..rbac.enforcer import get_user_roles
+from ..rbac import fga
 
 # Roles that see every project in a workspace.
 FULL_ACCESS_ROLES = {"owner", "admin", "agent"}
@@ -52,6 +53,13 @@ def ensure_workspace_full_access(db: Session, workspace_id, current_user) -> Wor
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found")
     if ws.owner_id == current_user.id:
         return ws
+    if fga.enabled():
+        if fga.check(fga.user_ref(current_user.username), "full_access", fga.ws(ws.slug)):
+            return ws
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You need an owner/admin/agent role in this workspace to put a project in it",
+        )
     try:
         roles = get_user_roles(current_user.username, ws.slug) or []
     except Exception:
@@ -76,6 +84,12 @@ def ensure_repo_access(repository, current_user, db: Session) -> None:
         return
     if repository.owner_id == current_user.id:
         return
+
+    if fga.enabled():
+        # reader = owner | confined_member | full_access-from-workspace (see model.fga).
+        if fga.check(fga.user_ref(current_user.username), "reader", fga.repo(repository.id)):
+            return
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
     workspace_id = getattr(repository, "workspace_id", None)
     if not workspace_id:
@@ -115,6 +129,13 @@ def accessible_repo_ids(db: Session, workspace, current_user):
     """
     if workspace.owner_id == current_user.id:
         return None
+    if fga.enabled():
+        u = fga.user_ref(current_user.username)
+        if fga.check(u, "full_access", fga.ws(workspace.slug)):
+            return None  # sees every repo in the workspace
+        allowed = set(fga.list_objects(u, "reader", "repository"))
+        rows = db.query(Repository.id).filter(Repository.workspace_id == workspace.id).all()
+        return [rid for (rid,) in rows if str(rid) in allowed]
     try:
         roles = get_user_roles(current_user.username, workspace.slug) or []
     except Exception:
@@ -149,6 +170,9 @@ def accessible_repo_ids_for_user(db: Session, user) -> set:
     """All repository ids the user may see across EVERY workspace — repos they own plus
     repos in any workspace they hold a role in. User-global (not per-workspace); use for
     cross-workspace list/feed endpoints (mirrors fleet._accessible_repo_ids)."""
+    if fga.enabled():
+        allowed = set(fga.list_objects(fga.user_ref(user.username), "reader", "repository"))
+        return {rid for (rid,) in db.query(Repository.id).all() if str(rid) in allowed}
     ids = {
         rid for (rid,) in db.query(Repository.id).filter(Repository.owner_id == user.id).all()
     }
@@ -174,6 +198,9 @@ def listable_repo_ids_for_user(db: Session, user) -> set:
     Confined roles (user/customer) do NOT get the whole workspace — only owned + assigned. This is
     what /repos should filter on; the owner-OR-member-only filter it used before hid projects from
     workspace admins/agents who own no repo and have no explicit grant."""
+    if fga.enabled():
+        allowed = set(fga.list_objects(fga.user_ref(user.username), "reader", "repository"))
+        return {rid for (rid,) in db.query(Repository.id).all() if str(rid) in allowed}
     ids = {rid for (rid,) in db.query(Repository.id).filter(Repository.owner_id == user.id).all()}
     ids.update(
         rm.repository_id
