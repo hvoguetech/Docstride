@@ -38,6 +38,10 @@ class GenerateSpecRequest(BaseModel):
     repo: str
     prompt: str
     title: str | None = None
+    # Document category slug (the "kind of spec"). Drives which structure template spec_writer
+    # drafts against (document_template.resolve_sections keys off the doc's category). Defaults to
+    # the product-spec template when omitted.
+    category: str | None = None
 
 
 class BuildRequest(BaseModel):
@@ -100,7 +104,7 @@ async def generate_spec(
     doc = await create_document(
         body.owner, body.repo,
         DocumentCreate(title=body.title or _derive_title(body.prompt),
-                       content_text="", category="product-spec",
+                       content_text="", category=(body.category or "product-spec"),
                        summary="Drafting from a prompt…"),
         db, current_user,
     )

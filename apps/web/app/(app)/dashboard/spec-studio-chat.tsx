@@ -94,6 +94,29 @@ export function SpecStudioChat({
   }, [activeRepo]);
 
   const [prompt, setPrompt] = useState('');
+  // "Kind of spec" = the target project's document category. Drives which structure template the
+  // backend spec_writer drafts against (product-spec by default). Fetched per project.
+  const [category, setCategory] = useState('product-spec');
+  const [categories, setCategories] = useState<{ slug: string; name: string }[]>([]);
+  useEffect(() => {
+    const [o, r] = target.split('/');
+    if (!o || !r) { setCategories([]); return; }
+    let cancelled = false;
+    apiFetch<{ slug: string; name: string }[]>(`/repos/${o}/${r}/document-categories`)
+      .then((rows) => {
+        if (cancelled) return;
+        const list = Array.isArray(rows) ? rows : [];
+        setCategories(list);
+        // Keep a valid selection: prefer product-spec, else the first category.
+        setCategory((cur) =>
+          list.some((c) => c.slug === cur)
+            ? cur
+            : (list.find((c) => c.slug === 'product-spec')?.slug ?? list[0]?.slug ?? 'product-spec'),
+        );
+      })
+      .catch(() => { if (!cancelled) setCategories([]); });
+    return () => { cancelled = true; };
+  }, [target]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -255,7 +278,7 @@ export function SpecStudioChat({
       let res: LaunchResponse;
       if (mode === 'generate') {
         res = await apiFetch<LaunchResponse>('/studio/specs/generate', {
-          method: 'POST', body: JSON.stringify({ owner, repo, prompt }),
+          method: 'POST', body: JSON.stringify({ owner, repo, prompt, category }),
         });
       } else if (mode === 'refine') {
         // Freeform refine: fold the typed change into the selected spec (preserves stable IDs).
@@ -397,6 +420,16 @@ export function SpecStudioChat({
           </>
         ) : (
           <>
+            <select
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              disabled={busy || !target}
+              title="Kind of spec — picks the structure template the draft follows"
+              className="h-9 max-w-[180px] rounded-md border bg-background px-2 text-sm"
+            >
+              {categories.length === 0 && <option value="product-spec">Product Spec</option>}
+              {categories.map((c) => <option key={c.slug} value={c.slug}>{c.name}</option>)}
+            </select>
             <Button onClick={() => run('generate')} disabled={busy || !target}>
               {busy ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Sparkles className="h-4 w-4 mr-1" />}
               Generate spec

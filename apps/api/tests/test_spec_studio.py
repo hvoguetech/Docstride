@@ -72,6 +72,28 @@ def test_generate_unknown_repo_404(client, owner, spy_dispatch):
     assert not spy_dispatch
 
 
+def test_generate_applies_selected_category(client, db, owner, repo, spy_dispatch):
+    """The "kind of spec" (document category) flows through to the created doc — which is what
+    spec_writer keys off to pick the structure template."""
+    r = client.post("/api/v1/studio/specs/generate",
+                    json={"owner": owner.username, "repo": repo.name,
+                          "prompt": "An API spec", "category": "product-spec"})
+    assert r.status_code == 200, r.text
+    doc = db.query(Document).filter(Document.id == r.json()["document_id"]).first()
+    assert doc is not None
+    assert getattr(doc.category, "slug", None) == "product-spec"
+
+
+def test_generate_rejects_unknown_category(client, owner, repo, spy_dispatch):
+    """Guards the pass-through: an unknown category slug reaches document category resolution (which
+    rejects it) rather than being silently ignored — i.e. the field is honored, not hardcoded."""
+    r = client.post("/api/v1/studio/specs/generate",
+                    json={"owner": owner.username, "repo": repo.name,
+                          "prompt": "x", "category": "not-a-real-category-xyz"})
+    assert r.status_code >= 400
+    assert not spy_dispatch
+
+
 def test_refine_with_instruction_skips_question_gate(client, db, owner, repo, make_spec_doc, spy_dispatch):
     """Freeform refine: a free-text instruction refines the spec with no clarifying questions, and
     the prompt carries the ID-preservation directive."""
