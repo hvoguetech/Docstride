@@ -80,6 +80,7 @@ interface GitHubRepo {
 
 export default function SettingsPage() {
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [repos, setRepos] = useState<Repository[]>([]);
   const [showLinkDialog, setShowLinkDialog] = useState(false);
   const [linkingRepo, setLinkingRepo] = useState<Repository | null>(null);
@@ -293,16 +294,29 @@ export default function SettingsPage() {
     finally { setStorageBusy(false); }
   };
 
-  // Fetch the current user's workspace from our API
+  // Fetch the user's workspaces. There is no server-side "active workspace", so remember the last
+  // one selected here (localStorage) — otherwise Settings jumps to whatever workspace was created
+  // most recently (a teammate's new workspace would hijack the view).
   useEffect(() => {
     apiFetch<{ workspaces: Workspace[] }>('/workspaces')
       .then((data) => {
-        if (data.workspaces?.length > 0) {
-          setWorkspace(data.workspaces[0]);
+        const list = data.workspaces ?? [];
+        setWorkspaces(list);
+        if (list.length > 0) {
+          let savedSlug: string | null = null;
+          try { savedSlug = localStorage.getItem('settings.workspaceSlug'); } catch {}
+          setWorkspace(list.find((w) => w.slug === savedSlug) ?? list[0]);
         }
       })
       .catch(() => {});
   }, []);
+
+  const selectWorkspace = (slug: string) => {
+    const w = workspaces.find((x) => x.slug === slug);
+    if (!w) return;
+    setWorkspace(w);
+    try { localStorage.setItem('settings.workspaceSlug', slug); } catch {}
+  };
 
   // Fetch repos from our API
   useEffect(() => {
@@ -490,6 +504,24 @@ export default function SettingsPage() {
           <CardDescription>Your organization workspace settings</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
+          {workspaces.length > 1 && (
+            <div>
+              <label className="text-sm font-medium">Workspace</label>
+              <select
+                value={workspace?.slug ?? ''}
+                onChange={(e) => selectWorkspace(e.target.value)}
+                className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm"
+              >
+                {workspaces.map((w) => (
+                  <option key={w.slug} value={w.slug}>{w.name} ({w.slug})</option>
+                ))}
+              </select>
+              <p className="mt-1 text-xs text-muted-foreground">
+                You belong to multiple workspaces — pick which one to configure. Your choice is
+                remembered on this device.
+              </p>
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label className="text-sm font-medium">Workspace Name</label>
