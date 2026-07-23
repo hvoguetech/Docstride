@@ -20,6 +20,7 @@ import { SpecStudioChat } from '../dashboard/spec-studio-chat';
 import { BuilderResume } from './builder-resume';
 import { BuilderDecisions } from './builder-decisions';
 import { BuilderRuns } from './builder-runs';
+import { BuilderContext } from './builder-context';
 import { SpecQuestionsPanel } from '../[owner]/[repo]/docs/[docId]/spec-questions-panel';
 import { AttachRepo } from '@/components/builder/attach-repo';
 import { ProjectActionsMenu } from '@/components/members/project-actions-menu';
@@ -30,7 +31,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import {
   Sparkles, Plus, LayoutGrid, PenTool, ClipboardCheck, Monitor, Activity, ArrowRight,
-  ScrollText, Github, Search, ChevronDown, ExternalLink,
+  ScrollText, Github, Search, ChevronDown, ExternalLink, Network,
 } from 'lucide-react';
 
 interface Repo {
@@ -60,6 +61,7 @@ const TONE_CLS: Record<Tone, string> = {
 // Primary tabs (always visible) + the secondary set tucked under a "More" menu.
 const PRIMARY_TABS = [
   { v: 'plan', label: 'Plan', icon: LayoutGrid },
+  { v: 'context', label: 'Context', icon: Network },
   { v: 'runs', label: 'Runs', icon: Activity },
   { v: 'decisions', label: 'Decisions', icon: ScrollText },
   { v: 'preview', label: 'Preview', icon: Monitor },
@@ -353,6 +355,14 @@ export default function BuilderPage() {
                     title="No project selected"
                     blurb="Select a project on the left to resume one of its specs — see its plan, approval state, and build it. Or generate a new spec in the chat."
                   />
+                )}
+              </TabsContent>
+
+              <TabsContent value="context" className="mt-0">
+                {owner && repo ? (
+                  <BuilderContext owner={owner} repo={repo} docId={activeDocId || undefined} />
+                ) : (
+                  <EmptyState icon={Network} title="Context" blurb="Select a project and spec to see related docs, issues, a graph, and a grounded Ask." />
                 )}
               </TabsContent>
 

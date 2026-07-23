@@ -118,6 +118,7 @@ from .api.workspace_scoped import router as workspace_scoped_router
 from .api.linked_prs import router as linked_prs_router
 from .api.linked_commits import router as linked_commits_router
 from .api.document_links import router as document_links_router
+from .api.spec_context import router as spec_context_router
 from .api.notifications import router as notifications_router
 from .api.inbox import router as inbox_router
 from .api.attachments import router as attachments_router
@@ -189,6 +190,7 @@ app.include_router(mentions_router, prefix=f"{settings.API_V1_STR}/repos/{{owner
 app.include_router(linked_prs_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues/{{number}}/prs", tags=["linked-prs"])
 app.include_router(linked_commits_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues/{{number}}/commits", tags=["linked-commits"])
 app.include_router(document_links_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}", tags=["document-links"])
+app.include_router(spec_context_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}", tags=["spec-context"])
 app.include_router(gates_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/gates", tags=["gates"])
 app.include_router(prompts_repo_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/prompts", tags=["prompts"])
 app.include_router(prompts_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/prompts", tags=["prompts"])
