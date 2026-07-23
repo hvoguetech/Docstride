@@ -569,10 +569,13 @@ async def claim_issue(
     """Agent claims an issue — assigns itself and sets state to in_progress."""
     repository = get_repository_or_404(owner, repo, db, current_user)
 
+    # Row-lock the issue for the duration of the claim so concurrent claims SERIALIZE (atlas #347):
+    # a second claimant blocks on SELECT ... FOR UPDATE until the first commits, then reads the
+    # now-held lock below and is rejected — exactly one of two racing claims wins.
     issue = db.query(Issue).filter(
         Issue.repository_id == repository.id,
         Issue.number == issue_number,
-    ).first()
+    ).with_for_update().first()
     if not issue:
         raise HTTPException(status_code=404, detail="Issue not found")
 
