@@ -484,7 +484,7 @@ export function SpecStudioChat({
           value={prompt}
           onChange={onPromptChange}
           placeholder={specSelected
-            ? 'Describe a change to this spec, or a new spec to draft — then Send…'
+            ? 'Describe a change or addition to this spec (extends it), or a new spec to draft — then Send…'
             : 'e.g. A Slack integration that posts an alert to a channel when a run fails…  (type @ to reference a doc)'}
           rows={3}
           disabled={busy}
@@ -512,9 +512,9 @@ export function SpecStudioChat({
 
       {askIntent && specSelected && (
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm dark:border-amber-800 dark:bg-amber-950/40">
-          <span className="text-amber-800 dark:text-amber-200">Not sure what you meant — refine this spec, or start a new one?</span>
+          <span className="text-amber-800 dark:text-amber-200">Not sure what you meant — update the current spec, or start a new one?</span>
           <Button size="sm" variant="outline" onClick={() => { setAskIntent(false); run('refine'); }} disabled={busy}>
-            Refine this spec
+            Refine / extend this spec
           </Button>
           <Button size="sm" variant="outline" onClick={() => { setAskIntent(false); run('generate'); }} disabled={busy}>
             New spec
@@ -589,7 +589,7 @@ export function SpecStudioChat({
           </>
         )}
         <span className="text-xs text-muted-foreground ml-auto">
-          {specSelected ? 'Send — auto refine or new spec · Generate code to build' : '⌘/Ctrl+Enter to send'}
+          {specSelected ? 'Send — refine/extend or new spec · Generate code to build' : '⌘/Ctrl+Enter to send'}
         </span>
       </div>
     </>
