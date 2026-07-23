@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/use-api';
+import { useCurrentUser } from '@/lib/use-current-user';
 import { cn } from '@/lib/utils';
 import { ProjectSwitcher } from '@/components/navigation/project-switcher';
 import {
@@ -35,6 +36,8 @@ import {
   StickyNote,
   Compass,
   Rocket,
+  Cpu,
+  SlidersHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
 } from 'lucide-react';
@@ -194,6 +197,7 @@ export function getRepoNavigation(owner: string, repo: string): NavItem[] {
 
 export function MainNav() {
   const pathname = usePathname();
+  const { user } = useCurrentUser();
 
   // Live unread @mention count for the Inbox badge (polls; fails silently).
   const { data: mentionUnread } = useQuery<{ count: number }>({
@@ -204,9 +208,19 @@ export function MainNav() {
   });
   const unread = mentionUnread?.count ?? 0;
 
+  // Platform superadmins get the cross-workspace AI stage config console.
+  const items: NavItem[] = user?.isSuperadmin
+    ? [...navigation, {
+        title: 'AI Config',
+        href: '/admin/ai-config',
+        icon: SlidersHorizontal,
+        description: 'Platform AI stage config — provider/model/key per workspace (superadmin)',
+      }]
+    : navigation;
+
   return (
     <nav className="flex items-center space-x-6 lg:space-x-8">
-      {navigation.map((item) => {
+      {items.map((item) => {
         const Icon = item.icon;
         const isActive = pathname === item.href ||
           (item.href !== '/' && pathname.startsWith(item.href));
@@ -294,6 +308,11 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
       title: 'Pipelines',
       href: `/workspaces/${slug}/pipelines`,
       icon: GitBranch,
+    },
+    {
+      title: 'AI Models',
+      href: `/workspaces/${slug}/ai-settings`,
+      icon: Cpu,
     },
     {
       title: 'Support',
