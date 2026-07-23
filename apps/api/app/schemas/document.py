@@ -191,6 +191,30 @@ class DocumentResponse(BaseModel):
         return obj
 
 
+class IssueLinkedDocument(DocumentResponse):
+    """A document linked to an issue + link-lifecycle governance (atlas #355). Extends
+    DocumentResponse (additive fields, so existing consumers are unaffected)."""
+    is_primary: bool = False
+    # True when the primary doc has been revised since it was made primary (link-level staleness).
+    spec_is_stale: bool = False
+
+
+class PrimarySpecResult(BaseModel):
+    """Result of designating an issue's primary spec (atlas #355): confirmation + the re-evaluated
+    acceptance-criteria snapshot so the caller sees the close-gate impact immediately."""
+    issue_number: int
+    document_id: uuid.UUID
+    is_primary: bool = True
+    spec_is_stale: bool = False
+    linked_revision_id: Optional[uuid.UUID] = None
+    current_revision_id: Optional[uuid.UUID] = None
+    readiness: str = "draft"
+    is_locked: bool = False
+    acceptance_total: int = 0
+    acceptance_met: int = 0
+    acceptance_not_met: int = 0
+
+
 class DocumentDetailResponse(DocumentResponse):
     """Schema for document response including current revision content."""
     current_revision: Optional[DocumentRevisionResponse] = None

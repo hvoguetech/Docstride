@@ -7,7 +7,7 @@ import { apiFetch, useApi } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Textarea } from '@/components/ui/textarea';
+import { RichTextEditor } from '@/components/rich-text-editor';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { SimilarIssuesHint } from '@/components/issues/similar-issues-hint';
 import { Badge } from '@/components/ui/badge';
@@ -34,8 +34,6 @@ import {
   ArrowUp,
   ArrowDown,
   Minus,
-  Eye,
-  Pencil,
 } from 'lucide-react';
 
 // ---------- Types ----------
@@ -104,24 +102,6 @@ const priorityConfig: Record<Priority, { label: string; className: string }> = {
   normal: { label: 'Normal', className: 'text-blue-600' },
   low: { label: 'Low', className: 'text-gray-500' },
 };
-
-function renderMarkdownPreview(text: string): string {
-  let html = text;
-  html = html.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  html = html.replace(/^### (.+)$/gm, '<h3 class="text-base font-semibold mt-4 mb-2">$1</h3>');
-  html = html.replace(/^## (.+)$/gm, '<h2 class="text-lg font-semibold mt-4 mb-2">$1</h2>');
-  html = html.replace(/^# (.+)$/gm, '<h1 class="text-xl font-bold mt-4 mb-2">$1</h1>');
-  html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-  html = html.replace(/\*(.+?)\*/g, '<em>$1</em>');
-  html = html.replace(/`([^`]+)`/g, '<code class="px-1.5 py-0.5 rounded bg-muted text-sm font-mono">$1</code>');
-  html = html.replace(/^- \[x\] (.+)$/gm, '<div class="flex items-center gap-2 my-1"><input type="checkbox" checked disabled class="rounded" /><span>$1</span></div>');
-  html = html.replace(/^- \[ \] (.+)$/gm, '<div class="flex items-center gap-2 my-1"><input type="checkbox" disabled class="rounded" /><span>$1</span></div>');
-  html = html.replace(/^- (.+)$/gm, '<li class="ml-4 list-disc">$1</li>');
-  html = html.replace(/^(\d+)\. (.+)$/gm, '<li class="ml-4 list-decimal">$2</li>');
-  html = html.replace(/\n\n/g, '</p><p class="mb-3">');
-  html = html.replace(/\n/g, '<br/>');
-  return `<p class="mb-3">${html}</p>`;
-}
 
 // ---------- Group Tree Component ----------
 
@@ -205,7 +185,7 @@ export function CreateIssueForm({ owner, repo, user }: CreateIssueFormProps) {
   const [selectedPriority, setSelectedPriority] = useState<Priority>('normal');
   const [selectedRelease, setSelectedRelease] = useState<string>('');
   const [selectedGroups, setSelectedGroups] = useState<{ path: string; name: string }[]>([]);
-  const [showPreview, setShowPreview] = useState(false);
+  const [selectedFolderIds, setSelectedFolderIds] = useState<string[]>([]);
   const [error, setError] = useState<string>('');
   const [isPending, startTransition] = useTransition();
   const router = useRouter();
@@ -220,6 +200,10 @@ export function CreateIssueForm({ owner, repo, user }: CreateIssueFormProps) {
   const { data: realReleases } = useApi<{ releases: any[] }>(`/repos/${owner}/${repo}/releases`);
   // /groups returns GroupListResponse ({ groups, total }), NOT a bare array — read .groups.
   const { data: realGroups } = useApi<{ groups: any[] }>(`/repos/${owner}/${repo}/groups`);
+  // Repo folders (GET /folders returns a bare array of {id,name,path}). Attaching a folder
+  // at creation links it whole; its docs resolve recursively/live on the issue (atlas #255).
+  const { data: realFolders } = useApi<any[]>(`/repos/${owner}/${repo}/folders`);
+  const availableFolders = realFolders ?? [];
 
   // Real assignees: the backend has no user-list endpoint that exposes ids, so we derive
   // candidate assignees (id + username) from the assignees already present on this repo's
@@ -265,6 +249,12 @@ export function CreateIssueForm({ owner, repo, user }: CreateIssueFormProps) {
     );
   };
 
+  const toggleFolder = (id: string) => {
+    setSelectedFolderIds((prev) =>
+      prev.includes(id) ? prev.filter((f) => f !== id) : [...prev, id]
+    );
+  };
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError('');
@@ -287,6 +277,7 @@ export function CreateIssueForm({ owner, repo, user }: CreateIssueFormProps) {
             milestone_id: (realMilestones ?? []).find((m: any) => m.title === selectedMilestone)?.id ?? null,
             release_id: selectedRelease || null,
             group_ids: selectedGroups.map((g) => groupPathToId[g.path]).filter(Boolean),
+            folder_ids: selectedFolderIds,
           }),
         });
 
@@ -319,62 +310,18 @@ export function CreateIssueForm({ owner, repo, user }: CreateIssueFormProps) {
               <SimilarIssuesHint owner={owner} repo={repo} title={title} body={body} />
             </div>
 
-            {/* Body with Write/Preview tabs */}
+            {/* Body — WYSIWYG rich-text editor */}
             <div className="space-y-2">
               <Label className="text-sm font-medium">Description</Label>
               <div className="border rounded-lg overflow-hidden">
-                {/* Tabs */}
-                <div className="flex border-b bg-muted/30">
-                  <button
-                    type="button"
-                    className={`flex items-center gap-1.5 px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
-                      !showPreview
-                        ? 'border-primary text-primary bg-background'
-                        : 'border-transparent text-muted-foreground hover:text-foreground'
-                    }`}
-                    onClick={() => setShowPreview(false)}
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                    Write
-                  </button>
-                  <button
-                    type="button"
-                    className={`flex items-center gap-1.5 px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
-                      showPreview
-                        ? 'border-primary text-primary bg-background'
-                        : 'border-transparent text-muted-foreground hover:text-foreground'
-                    }`}
-                    onClick={() => setShowPreview(true)}
-                  >
-                    <Eye className="h-3.5 w-3.5" />
-                    Preview
-                  </button>
-                </div>
-
-                {/* Content */}
-                {showPreview ? (
-                  <div className="p-4 min-h-[240px]">
-                    {body.trim() ? (
-                      <div
-                        className="prose prose-sm max-w-none text-foreground"
-                        dangerouslySetInnerHTML={{ __html: renderMarkdownPreview(body) }}
-                      />
-                    ) : (
-                      <p className="text-muted-foreground text-sm">Nothing to preview</p>
-                    )}
-                  </div>
-                ) : (
-                  <Textarea
-                    value={body}
-                    onChange={(e) => setBody(e.target.value)}
-                    placeholder="Describe the issue in detail... (supports Markdown)"
-                    rows={10}
-                    className="min-h-[240px] border-0 rounded-none focus-visible:ring-0 resize-y"
-                  />
-                )}
+                <RichTextEditor
+                  value={body}
+                  onChange={setBody}
+                  minHeight="min-h-[240px]"
+                />
               </div>
               <p className="text-xs text-muted-foreground">
-                Supports Markdown formatting -- headings, lists, task lists, bold, italic, and inline code.
+                Rich text — headings, lists, task lists, bold, italic, and inline code. Type @username to mention someone.
               </p>
             </div>
           </CardContent>
@@ -647,6 +594,34 @@ export function CreateIssueForm({ owner, repo, user }: CreateIssueFormProps) {
             </div>
           )}
         </div>
+
+        {/* Folders — attach whole folders; their docs resolve on the issue (atlas #255) */}
+        {availableFolders.length > 0 && (
+          <div className="py-4 border-t">
+            <div className="flex items-center justify-between mb-2">
+              <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
+                Folders
+              </h3>
+            </div>
+            <div className="space-y-0.5 max-h-48 overflow-y-auto">
+              {availableFolders.map((f: any) => {
+                const selected = selectedFolderIds.includes(f.id);
+                return (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => toggleFolder(f.id)}
+                    className={`flex w-full items-center gap-2 rounded px-2 py-1 text-left text-sm hover:bg-accent ${selected ? 'bg-accent' : ''}`}
+                  >
+                    <FolderTree className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    <span className="truncate">{f.path || f.name}</span>
+                    {selected && <Check className="ml-auto h-3.5 w-3.5 shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

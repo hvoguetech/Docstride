@@ -80,7 +80,7 @@ export function SpecAdvisorPanel({ owner, repo, docId }: { owner: string; repo: 
       <CardHeader className="pb-3">
         <div className="flex items-center justify-between">
           <CardTitle className="flex items-center gap-1.5 text-sm font-semibold">
-            <Sparkles className="h-4 w-4 text-violet-500" /> Spec Advisor
+            <Sparkles className="h-4 w-4 text-primary" /> Spec Advisor
           </CardTitle>
           <div className="flex items-center gap-1">
             <Button variant="ghost" size="sm" className="h-7 px-2" onClick={load} disabled={loading || running} title="Refresh">

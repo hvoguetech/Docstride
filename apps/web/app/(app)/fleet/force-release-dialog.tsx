@@ -51,7 +51,7 @@ export function ForceReleaseDialog({
   const mutation = useMutation<ForceReleaseLockResponse, Error>({
     mutationFn: async () => {
       if (!run || run.issue_number == null || !parts) {
-        throw new Error('Missing repository or issue for this run.');
+        throw new Error('Missing project or issue for this run.');
       }
       return apiFetch<ForceReleaseLockResponse>('/fleet/force-release-lock', {
         method: 'POST',

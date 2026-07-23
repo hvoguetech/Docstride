@@ -136,7 +136,7 @@ export function NotificationBell() {
                 <div
                   key={idx}
                   className={`flex items-start gap-3 px-4 py-3 border-b last:border-b-0 cursor-pointer hover:bg-muted/50 transition-colors ${
-                    !n.read ? 'bg-blue-50/50 dark:bg-blue-950/20' : ''
+                    !n.read ? 'bg-primary/10 dark:bg-primary/15' : ''
                   }`}
                   onClick={() => handleMarkRead(idx)}
                 >
@@ -152,7 +152,7 @@ export function NotificationBell() {
                     </p>
                   </div>
                   {!n.read && (
-                    <span className="mt-1.5 h-2 w-2 rounded-full bg-blue-500 flex-shrink-0" />
+                    <span className="mt-1.5 h-2 w-2 rounded-full bg-primary flex-shrink-0" />
                   )}
                 </div>
               ))}

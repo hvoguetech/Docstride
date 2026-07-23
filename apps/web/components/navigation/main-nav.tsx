@@ -6,7 +6,6 @@ import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
 import {
-  Home,
   FolderOpen,
   GitBranch,
   Kanban,
@@ -33,7 +32,7 @@ import {
   Inbox,
   StickyNote,
   Compass,
-  ChevronDown,
+  Rocket,
 } from 'lucide-react';
 
 interface NavItem {
@@ -48,16 +47,16 @@ interface NavItem {
 
 const navigation: NavItem[] = [
   {
-    title: 'Dashboard',
-    href: '/dashboard',
-    icon: Home,
-    description: 'Overview'
+    title: 'Builder',
+    href: '/builder',
+    icon: Sparkles,
+    description: 'Chat → spec, plan, and preview in one workspace; project actions live on each row'
   },
   {
     title: 'Projects',
-    href: '/repositories',
+    href: '/projects',
     icon: FolderOpen,
-    description: 'Your projects'
+    description: 'Jump into a project’s issues (switch projects from the Issues header)'
   },
   {
     title: 'Reviews',
@@ -89,6 +88,12 @@ const navigation: NavItem[] = [
     icon: BookOpen,
     description: 'Product documentation (user guide)',
     external: true
+  },
+  {
+    title: 'Settings',
+    href: '/settings',
+    icon: Settings,
+    description: 'Workspace settings — storage, integrations, keys'
   }
 ];
 
@@ -136,6 +141,11 @@ export function getRepoNavigation(owner: string, repo: string): NavItem[] {
       icon: Bot
     },
     {
+      title: 'Migrate',
+      href: `/${owner}/${repo}/migrate`,
+      icon: Rocket
+    },
+    {
       title: 'Runs',
       href: `/${owner}/${repo}/runs`,
       icon: Activity
@@ -161,74 +171,16 @@ export function getRepoNavigation(owner: string, repo: string): NavItem[] {
       icon: Zap
     },
     {
+      title: 'Prompts',
+      href: `/${owner}/${repo}/prompts`,
+      icon: Sparkles
+    },
+    {
       title: 'Settings',
       href: `/${owner}/${repo}/settings`,
       icon: Settings
     },
   ];
-}
-
-interface MeSupportCustomer {
-  id: string;
-  name: string;
-  workspace_slug: string;
-  workspace_name: string;
-}
-
-// Global-nav Support entry: a hover flyout listing every customer the signed-in
-// user can reach (across all workspaces they have support access to). Clicking a
-// customer routes straight to that customer's tickets. Renders nothing when the
-// user has no reachable customers, so non-support users see no clutter.
-function SupportNavMenu() {
-  const pathname = usePathname();
-  const { data } = useQuery<MeSupportCustomer[]>({
-    queryKey: ['me-support-customers'],
-    queryFn: () => apiFetch('/me/support/customers'),
-    retry: false,
-  });
-  const customers = data ?? [];
-  if (customers.length === 0) return null;
-
-  const isActive = pathname.includes('/support');
-  // Whether customers span more than one workspace — show the workspace label
-  // as a disambiguator only when it's needed.
-  const multiWorkspace = new Set(customers.map((c) => c.workspace_slug)).size > 1;
-  // Click target for the label itself: the first customer's workspace console.
-  const consoleHref = `/workspaces/${customers[0].workspace_slug}/support`;
-
-  return (
-    <div className="group relative">
-      <Link
-        href={consoleHref}
-        className={cn(
-          'flex items-center space-x-2 text-sm font-medium transition-colors hover:text-primary',
-          isActive ? 'text-primary' : 'text-muted-foreground'
-        )}
-      >
-        <LifeBuoy className="h-4 w-4" />
-        <span>Support</span>
-        <ChevronDown className="h-3 w-3" />
-      </Link>
-      {/* pt-2 (not margin) keeps a hover bridge so the menu stays open while the
-          cursor travels from the label into the panel. */}
-      <div className="absolute left-0 top-full z-50 hidden pt-2 group-hover:block">
-        <div className="max-h-[70vh] w-64 overflow-y-auto rounded-md border bg-popover p-1 shadow-lg">
-          {customers.map((c) => (
-            <Link
-              key={c.id}
-              href={`/workspaces/${c.workspace_slug}/support/${c.id}/tickets`}
-              className="flex flex-col gap-0.5 rounded-sm px-3 py-2 hover:bg-muted"
-            >
-              <span className="truncate text-sm font-medium text-foreground">{c.name}</span>
-              {multiWorkspace && (
-                <span className="truncate text-xs text-muted-foreground">{c.workspace_name}</span>
-              )}
-            </Link>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
 }
 
 export function MainNav() {
@@ -290,7 +242,6 @@ export function MainNav() {
           </Link>
         );
       })}
-      <SupportNavMenu />
     </nav>
   );
 }
@@ -298,25 +249,22 @@ export function MainNav() {
 // Workspace-scoped navigation (shown when inside a workspace)
 export function getWorkspaceNavigation(slug: string): NavItem[] {
   return [
-    {
-      title: 'Overview',
-      href: `/workspaces/${slug}`,
-      icon: Building2,
-    },
+    // "Overview" tab intentionally omitted — it duplicated the workspace landing (clicking the
+    // workspace already opens the overview), so the tab was redundant.
     {
       title: 'Team',
       href: `/workspaces/${slug}/team`,
       icon: Users,
     },
     {
+      title: 'Roles',
+      href: `/workspaces/${slug}/roles`,
+      icon: ShieldCheck,
+    },
+    {
       title: 'Doc Categories',
       href: `/workspaces/${slug}/document-categories`,
       icon: Tags,
-    },
-    {
-      title: 'Tech Stack',
-      href: `/workspaces/${slug}/tech-stack`,
-      icon: Boxes,
     },
     {
       title: 'Skills',
@@ -327,11 +275,6 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
       title: 'Support',
       href: `/workspaces/${slug}/support`,
       icon: LifeBuoy,
-    },
-    {
-      title: 'Settings',
-      href: `/workspaces/${slug}/settings`,
-      icon: Settings,
     },
   ];
 }

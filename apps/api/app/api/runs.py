@@ -29,7 +29,6 @@ from ..services import run_lifecycle
 from ..services import transcript_parser
 from ..services import run_stream
 from ..services import run_control
-from ..services import cost_service
 from ..services.object_store import blob_store, truncate_preview, PREVIEW_LIMIT
 
 # Heartbeat cadence for idle SSE connections — keeps proxies/load balancers from
@@ -97,6 +96,22 @@ class IngestTranscriptRequest(BaseModel):
     # Local/shared-filesystem fallback: a path the server can read directly.
     # Falls back to run.raw_transcript_key (captured by the Stop/SessionEnd hooks).
     transcript_path: Optional[str] = None
+
+
+def _epic_subtree_issue_ids(db: Session, root_id, max_nodes: int = 2000) -> list:
+    """The epic + all descendant issue ids (BFS over issue_graph parent links). Bounded."""
+    from ..services import issue_graph
+    seen = {root_id}
+    frontier = [root_id]
+    while frontier and len(seen) < max_nodes:
+        nxt = []
+        for pid in frontier:
+            for child in issue_graph.get_children(db, pid):
+                if child.id not in seen:
+                    seen.add(child.id)
+                    nxt.append(child.id)
+        frontier = nxt
+    return list(seen)
 
 
 def _run_summary(db: Session, run: AgentRun) -> dict:
@@ -208,8 +223,7 @@ async def launch_agent_run(
     """
     from ..agent import is_enabled as agent_enabled
     from ..core.access import ensure_repo_access
-    from ..services import coding_agent_runner
-    from ..tasks.agent_tasks import run_coding_agent
+    from ..services import agent_dispatcher, coding_agent_runner
 
     if not agent_enabled():
         raise HTTPException(
@@ -251,14 +265,21 @@ async def launch_agent_run(
     )
     run_lifecycle.autobind(db, run, owner=data.owner, repo=data.repo,
                            issue_number=data.issue_number)
+    # Persist the run's engine binding so the worker rehydrates everything from run_id alone
+    # (Inngest-clean: thin dispatch payload). No secrets here — the key resolves at run time.
+    run.runtime = "coding_agent"
+    run.engine_input = {
+        "prompt": data.prompt,
+        "workdir": workdir,
+        "model": data.model,
+        "allow_write": data.allow_write,
+        "allow_bash": data.allow_bash,
+    }
     db.commit()
     db.refresh(run)
 
-    # Enqueue off the request path. Eager mode (tests) runs it inline.
-    run_coding_agent.delay(
-        str(run.id), data.prompt, workdir,
-        model=data.model, allow_write=data.allow_write, allow_bash=data.allow_bash,
-    )
+    # Hand off to a worker by run_id only. Eager/inline drivers run it in-process (tests).
+    agent_dispatcher.get_dispatcher().dispatch(str(run.id))
 
     summary = _run_summary(db, run)
     summary["stream_url"] = f"/api/v1/runs/{run.id}/stream"
@@ -557,7 +578,6 @@ async def ingest_transcript(
     uuid_to_row: dict[str, AgentTraceEvent] = {}
     pending_parents: list[tuple[AgentTraceEvent, str]] = []
     inserted: list[AgentTraceEvent] = []
-    token_sum = 0
 
     for ev in parsed:
         text = ev.get("text") or ""
@@ -581,8 +601,7 @@ async def ingest_transcript(
                 payload[k] = ev[k]
 
         tokens = ev.get("tokens")
-        if isinstance(tokens, (int, float)):
-            token_sum += int(tokens)
+        split = ev.get("token_split") if isinstance(ev.get("token_split"), dict) else None
 
         row = AgentTraceEvent(
             run_id=run.id,
@@ -595,6 +614,10 @@ async def ingest_transcript(
             preview=preview,
             blob_key=blob_key,
             tokens=int(tokens) if isinstance(tokens, (int, float)) else None,
+            input_tokens=int(split["input"]) if split else None,
+            output_tokens=int(split["output"]) if split else None,
+            cache_read_tokens=int(split["cache_read"]) if split else None,
+            cache_creation_tokens=int(split["cache_creation"]) if split else None,
             is_error=bool(ev.get("is_error")),
             turn_index=ev.get("turn_index"),
         )
@@ -616,20 +639,20 @@ async def ingest_transcript(
         if parent_row is not None and parent_row.id != row.id:
             row.parent_event_id = parent_row.id
 
-    # Bump the run's token rollup from summed event tokens when available, and derive its
-    # USD cost from the model_prices table (nhi.8 — approximate, blended rate).
-    if token_sum > 0:
-        run.total_tokens = token_sum
-        run.total_cost = cost_service.compute_total_cost(db, run.model, token_sum)
+    # Backfill the run's model from the transcript when the hook never supplied one
+    # (SessionStart often omits it) — so Model shows in the inspector + analytics. Set
+    # before the rollups so cost resolves against the right model's prices.
+    if not run.model:
+        tmodel = next((ev.get("model") for ev in reversed(parsed) if ev.get("model")), None)
+        if tmodel:
+            run.model = tmodel
 
-    # Turns-per-run rollup (atlas #234): highest 0-based turn_index + 1 over the
-    # reconciled timeline. Denormalized onto the run so analytics can AVG turns
-    # without re-scanning events.
-    max_turn = max(
-        (r.turn_index for r in inserted if r.turn_index is not None), default=None
-    )
-    if max_turn is not None:
-        run.turn_count = max_turn + 1
+    # Recompute ALL denormalized run rollups from the freshly-reconciled events — token
+    # split + total_tokens/total_cost (+ cost_is_exact), error/tool/subagent counts,
+    # turns-per-run, and spec staleness (atlas #262). One aggregate query, idempotent.
+    # Flush first so the aggregate sees the just-inserted rows' columns.
+    db.flush()
+    run_lifecycle.apply_event_rollups(db, run)
 
     db.commit()
 
@@ -644,6 +667,35 @@ async def ingest_transcript(
     }
 
 
+def _require_run_access(db: Session, run: AgentRun, current_user: User) -> None:
+    """Tenant guard for by-id run reads. The caller may read a run only if it's their own
+    OR it's attributable to a repo they can access (via the denormalized repository_id,
+    else its bound issue). Without this, run detail / events / blobs — which can carry tool
+    output, file contents and prompts — were readable cross-tenant by a guessed run id.
+    Mirrors the /runs/{id}/churn guard."""
+    if run.agent_user_id is not None and run.agent_user_id == current_user.id:
+        return
+    from .fleet import _accessible_repo_ids
+    accessible = _accessible_repo_ids(db, current_user)
+    repo_id = run.repository_id
+    if repo_id is None:
+        issue_id = run.issue_id
+        if issue_id is None:
+            link = (
+                db.query(RunBead)
+                .filter(RunBead.run_id == run.id, RunBead.issue_id.isnot(None))
+                .order_by(RunBead.claimed_at.desc())
+                .first()
+            )
+            issue_id = link.issue_id if link else None
+        if issue_id is not None:
+            row = db.query(Issue.repository_id).filter(Issue.id == issue_id).first()
+            repo_id = row[0] if row else None
+    if repo_id is None or repo_id not in accessible:
+        # 404, not 403 — don't confirm the run's existence to an unauthorized caller.
+        raise HTTPException(status_code=404, detail="Run not found")
+
+
 @router.get("/{run_id}")
 async def get_run(
     run_id: str,
@@ -654,6 +706,7 @@ async def get_run(
     run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
     if not run:
         raise HTTPException(status_code=404, detail="Run not found")
+    _require_run_access(db, run, current_user)
     return _run_summary(db, run)
 
 
@@ -708,6 +761,7 @@ async def stream_run(
     run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
     if not run:
         raise HTTPException(status_code=404, detail="Run not found")
+    _require_run_access(db, run, current_user)
     # Don't hold the DB session open for the life of the stream.
     db.close()
 
@@ -769,6 +823,7 @@ async def get_run_events(
     run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
     if not run:
         raise HTTPException(status_code=404, detail="Run not found")
+    _require_run_access(db, run, current_user)
     q = db.query(AgentTraceEvent).filter(AgentTraceEvent.run_id == run_id)
     if message_subtype:
         q = q.filter(AgentTraceEvent.message_subtype == message_subtype)
@@ -785,6 +840,10 @@ async def get_event_blob(
 ):
     """Lazy-load an event's full payload from object storage (Bash stdout, file
     contents, etc.). The inline preview is on the event itself."""
+    run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+    _require_run_access(db, run, current_user)
     event = db.query(AgentTraceEvent).filter(
         AgentTraceEvent.id == event_id,
         AgentTraceEvent.run_id == run_id,
@@ -807,6 +866,8 @@ async def list_runs(
     status: Optional[str] = Query(None),
     owner: Optional[str] = Query(None),
     repo: Optional[str] = Query(None),
+    epic_number: Optional[int] = Query(None),
+    document_id: Optional[str] = Query(None),
     limit: int = Query(50, le=200),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
@@ -835,14 +896,72 @@ async def list_runs(
     if status:
         q = q.filter(AgentRun.status == status)
 
-    # Scope: runs attributable to a repo the caller can access (via the run's bound
-    # issue), PLUS the caller's own not-yet-linked runs (so orphans aren't hidden).
+    # Spec-wise scope (atlas #302): narrow to an EPIC's subtree — the epic + all descendant issues,
+    # matched via a run's primary issue OR a RunBead link. This is the "runs for this spec/build"
+    # view (spec-writer/planner/preview runs link to the epic; code builds link to its stories).
+    # Requires a resolved, accessible repo (tenant isolation preserved — issues are repo-scoped).
+    if epic_number is not None:
+        if not target_repo_ids:
+            return {"runs": [], "total": 0}
+        epic = (db.query(Issue)
+                .filter(Issue.repository_id.in_(target_repo_ids), Issue.number == epic_number)
+                .first())
+        if epic is None:
+            return {"runs": [], "total": 0}
+        issue_ids = _epic_subtree_issue_ids(db, epic.id)
+        bead_run_ids = db.query(RunBead.run_id).filter(RunBead.issue_id.in_(issue_ids))
+        q = q.filter(or_(AgentRun.issue_id.in_(issue_ids), AgentRun.id.in_(bead_run_ids)))
+        runs = q.order_by(AgentRun.started_at.desc()).limit(limit).all()
+        return {"runs": [_run_summary(db, r) for r in runs], "total": len(runs)}
+
+    # Whole-lifecycle spec scope (atlas #302): a spec's runs = runs tagged with the doc
+    # (engine_input.document_id — the drafting/planning runs, which exist BEFORE any epic) UNION the
+    # runs on the doc's linked issues' subtrees (the epic + its stories' code builds, once
+    # /plan/create has run). Covers the pre-epic authoring window the epic-only filter misses.
+    if document_id is not None:
+        from ..models.document import Document
+        from ..models.reference import issue_document_table
+        if not target_repo_ids:
+            return {"runs": [], "total": 0}
+        doc = (db.query(Document)
+               .filter(Document.id == document_id, Document.repository_id.in_(target_repo_ids))
+               .first())
+        if doc is None:
+            return {"runs": [], "total": 0}
+        conds = [AgentRun.engine_input["document_id"].astext == str(doc.id)]
+        linked = [row[0] for row in db.query(issue_document_table.c.issue_id)
+                  .filter(issue_document_table.c.document_id == doc.id).all()]
+        issue_ids: set = set()
+        for iid in linked:
+            issue_ids.update(_epic_subtree_issue_ids(db, iid))
+        if issue_ids:
+            ids = list(issue_ids)
+            bead_run_ids = db.query(RunBead.run_id).filter(RunBead.issue_id.in_(ids))
+            conds.append(AgentRun.issue_id.in_(ids))
+            conds.append(AgentRun.id.in_(bead_run_ids))
+        q = q.filter(or_(*conds))
+        runs = q.order_by(AgentRun.started_at.desc()).limit(limit).all()
+        return {"runs": [_run_summary(db, r) for r in runs], "total": len(runs)}
+
+    # Scope. A run belongs to a repo via its denormalized ``repository_id`` (stamped at
+    # autobind even without a claimed issue) OR via a bound issue in that repo. When the
+    # caller narrows to a specific repo (owner/repo given), show ONLY that repo's runs —
+    # NOT the caller's other-project runs. The caller's globally-unattributed orphans
+    # (no repo AND no issue) surface only in the UNfiltered list, never on a specific
+    # project's page (they aren't that project's runs). Previously the orphan clause keyed
+    # on issue_id alone, so every unlinked-but-repo-attributed run leaked onto every
+    # project's Runs tab.
     scope_conds = []
     if target_repo_ids:
         scoped_issue_ids = db.query(Issue.id).filter(Issue.repository_id.in_(target_repo_ids))
+        scope_conds.append(AgentRun.repository_id.in_(target_repo_ids))
         scope_conds.append(AgentRun.issue_id.in_(scoped_issue_ids))
-    scope_conds.append(and_(AgentRun.issue_id.is_(None),
-                            AgentRun.agent_user_id == current_user.id))
+    if not (owner and repo):
+        scope_conds.append(and_(AgentRun.repository_id.is_(None),
+                                AgentRun.issue_id.is_(None),
+                                AgentRun.agent_user_id == current_user.id))
+    if not scope_conds:
+        return {"runs": [], "total": 0}
     q = q.filter(or_(*scope_conds))
 
     runs = q.order_by(AgentRun.started_at.desc()).limit(limit).all()

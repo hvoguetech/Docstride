@@ -1,10 +1,11 @@
 'use client';
 
 import Link from 'next/link';
+import { useState } from 'react';
 import { useApiQuery } from '@/lib/api-query';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { IssueTypeBadge } from '@/components/issue-type-badge';
-import { CheckCircle2, ListTree } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ChevronRight, ListTree } from 'lucide-react';
 
 interface LinkedIssue {
   number: number;
@@ -34,6 +35,9 @@ export function SpecLinkedIssuesPanel({
     ['docs', 'linked-issues', owner, repo, docId],
     `/repos/${owner}/${repo}/documents/${docId}/issues`,
   );
+  // Expanded by default so linked epics/issues are visible without any extra click;
+  // the header toggles collapse to reclaim vertical space above the editor.
+  const [open, setOpen] = useState(true);
   const issues = data ?? [];
   if (issues.length === 0) return null;
 
@@ -53,16 +57,28 @@ export function SpecLinkedIssuesPanel({
   return (
     <Card>
       <CardHeader className="pb-3">
-        <CardTitle className="flex items-center gap-1.5 text-sm font-semibold">
-          <ListTree className="h-4 w-4 text-muted-foreground" />
-          Linked issues ({issues.length})
-        </CardTitle>
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+          className="flex w-full items-center gap-1.5 text-left"
+        >
+          {open ? (
+            <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
+          ) : (
+            <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+          )}
+          <ListTree className="h-4 w-4 shrink-0 text-muted-foreground" />
+          <CardTitle className="text-sm font-semibold">Linked issues ({issues.length})</CardTitle>
+        </button>
       </CardHeader>
-      <CardContent className="space-y-0.5">
-        {roots.map((n) => (
-          <IssueNode key={n.number} node={n} owner={owner} repo={repo} depth={0} />
-        ))}
-      </CardContent>
+      {open && (
+        <CardContent className="space-y-0.5">
+          {roots.map((n) => (
+            <IssueNode key={n.number} node={n} owner={owner} repo={repo} depth={0} />
+          ))}
+        </CardContent>
+      )}
     </Card>
   );
 }

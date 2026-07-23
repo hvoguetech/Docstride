@@ -35,17 +35,22 @@ def embed(text: str) -> Optional[list[float]]:
         return None
 
 
-def complete(system: str, user: str, model: Optional[str] = None) -> Optional[str]:
-    """Generic single-shot completion → raw text, or None when disabled/failed.
-    Used by the triage Understand step (and dedup adjudication)."""
-    if not is_enabled():
+def complete(system: str, user: str, model: Optional[str] = None,
+             api_key: Optional[str] = None) -> Optional[str]:
+    """Generic single-shot completion → raw text, or None when no key/failed.
+
+    ``api_key`` is the per-(workspace,stage) key resolved by the caller (epic #356); it
+    falls back to the platform key only if the caller passes None. Callers gate enablement
+    via ai_stage_resolver.effective_creds, so this just needs a usable key."""
+    key = api_key or settings.OPENAI_API_KEY
+    if not key:
         return None
     try:
         import litellm
         resp = litellm.completion(
             model=model or settings.DEDUP_ADJUDICATION_MODEL,
             messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-            api_key=settings.OPENAI_API_KEY,
+            api_key=key,
             temperature=0,
         )
         return resp["choices"][0]["message"]["content"]
@@ -54,6 +59,7 @@ def complete(system: str, user: str, model: Optional[str] = None) -> Optional[st
         return None
 
 
-def adjudicate(system: str, user: str) -> Optional[str]:
+def adjudicate(system: str, user: str, model: Optional[str] = None,
+               api_key: Optional[str] = None) -> Optional[str]:
     """Dedup adjudication completion (kept as a named seam for tests)."""
-    return complete(system, user)
+    return complete(system, user, model=model, api_key=api_key)

@@ -27,7 +27,7 @@ from ..models.ticket_analysis import (
     TicketAnalysis, TICKET_CATEGORIES, SEVERITIES, BLAST_RADII,
 )
 from .llm_router import complete
-from . import onyx
+from . import onyx, ai_stage_resolver
 from . import known_issue_agent
 
 logger = logging.getLogger(__name__)
@@ -61,9 +61,10 @@ def _coerce(value, allowed, default):
     return value if value in allowed else default
 
 
-def understand(subject: str, body: str) -> Optional[dict]:
+def understand(subject: str, body: str, *, api_key=None, model=None) -> Optional[dict]:
     """LLM extraction of intent + classification + impact signals. None if LLM off."""
-    raw = complete(_SYSTEM, _USER.format(subject=subject or "", body=body or ""))
+    raw = complete(_SYSTEM, _USER.format(subject=subject or "", body=body or ""),
+                   api_key=api_key, model=model)
     if raw is None:
         return None
     s = raw.strip()
@@ -140,7 +141,15 @@ def run_triage(db: Session, ticket_id) -> Optional[dict]:
     if ticket is None:
         return None
 
-    u = understand(ticket.subject or "", ticket.body_normalized or "")
+    # Resolve the triage-stage key for this ticket's workspace (via customer). No platform
+    # fallback once configured (epic #356); unavailable → minimal, human-routed analysis.
+    _tri_ws = None
+    if ticket.customer_id:
+        _c = db.query(SupportCustomer).filter(SupportCustomer.id == ticket.customer_id).first()
+        _tri_ws = _c.workspace_id if _c else None
+    _tri = ai_stage_resolver.effective_creds(db, _tri_ws, "triage")
+    u = (understand(ticket.subject or "", ticket.body_normalized or "",
+                    api_key=_tri.api_key, model=_tri.model) if _tri.available else None)
     if u is None:  # LLM disabled/unavailable → minimal, human-routed analysis
         u = {"intent_summary": None, "category": "other", "severity": "unknown",
              "affected_functionality": None, "blast_radius": "unknown",

@@ -89,6 +89,37 @@ class Settings(BaseSettings):
     ANTHROPIC_API_KEY: Optional[str] = None
     SPEC_EXTRACTION_MODEL: str = "claude-opus-4-8"  # plan default; sonnet for cost at scale
     SPEC_EXTRACTION_ENABLED: bool = True            # master switch (independent of key presence)
+    # Per-stage AI config rollout (epic #356). While True, an UNCONFIGURED stage
+    # (no owner/admin key) falls back to the platform env key so nothing goes dark before
+    # per-stage configs are seeded. Flip to False to enforce the cost policy (unconfigured =
+    # off). Hard-disabled stages are OFF regardless of this flag.
+    AI_STAGE_PLATFORM_FALLBACK: bool = True
+    # Reflection memory (atlas #259): on a task-bearing run's close, spawn a `reflect` run that
+    # distills reusable lessons from its trace. Opt-in — it spends tokens + spawns a run per task.
+    REFLECTION_ENABLED: bool = False
+    # LangGraph runtime (atlas #259 M5): use the Postgres checkpointer so a paused (waiting) graph
+    # resumes on any worker. Off = in-process MemorySaver (correct only within one process).
+    LANGGRAPH_POSTGRES_CHECKPOINTER: bool = False
+    # E2B orchestrator bridge (atlas #259 M5): dispatch `claude -p` runs + capture their decisions.
+    # ORCHESTRATOR_URL empty → dispatch is disabled (no-op). *_SECRET are the shared secrets:
+    # INTERNAL for API→orchestrator (its INTERNAL_API_SECRET); INGEST for orchestrator→API posts.
+    ORCHESTRATOR_URL: Optional[str] = None
+    ORCHESTRATOR_INTERNAL_SECRET: Optional[str] = None
+    ORCHESTRATOR_INGEST_SECRET: Optional[str] = None
+    # Interactive full-stack preview route (atlas #259): Neon branch-per-spec (durable data) + the
+    # standalone `freestyle-svc` (its SDK is Node) which the API reaches over the private network.
+    # FREESTYLE_API_KEY lives on freestyle-svc, never here or in a VM. Freestyle is DECOUPLED from
+    # the E2B orchestrator — the preview route needs only FREESTYLE_SERVICE_URL (+ its shared secret)
+    # and Neon, not ORCHESTRATOR_URL. Unset → the preview route is disabled and only E2B is active.
+    FREESTYLE_SERVICE_URL: Optional[str] = None
+    FREESTYLE_SERVICE_SECRET: Optional[str] = None
+    # Attach-existing-repo builder mode (atlas #302). OFF by default — the whole connect/scan/provision
+    # entry is gated here so it's unreachable until explicitly enabled (instant kill switch); nothing
+    # in the spec workflow changes while it's off.
+    BUILDER_ATTACH_REPO_ENABLED: bool = False
+    NEON_API_KEY: Optional[str] = None
+    NEON_API_URL: str = "https://console.neon.tech/api/v2"
+    NEON_PROJECT_ID: Optional[str] = None        # parent project a per-spec branch is cut from
     # Advisory spec attribute scoring (docs/spec-attribute-scoring-plan.md). Shares the
     # extraction LLM boundary/key; this toggle turns scoring off independently. Advisory
     # only — scores never gate a transition.
@@ -153,6 +184,9 @@ class Settings(BaseSettings):
     # and telemetry events bump last_seen; the reaper flips timed-out running runs to stale.
     RUN_HEARTBEAT_TIMEOUT_SECS: int = 300        # 5 min with no ping/event ⇒ stale
     RUN_REAPER_INTERVAL_SECS: int = 60           # how often the celery-beat reaper sweeps
+    # How often the reconcile sweep resumes LangGraph runs whose coding delegation finished but
+    # whose completion callback was missed (atlas #259 M5).
+    GRAPH_RECONCILE_INTERVAL_SECS: int = 60
 
     # Dedup (LLM duplicate detection). No-ops without an embeddings key (fail-open).
     OPENAI_API_KEY: Optional[str] = None

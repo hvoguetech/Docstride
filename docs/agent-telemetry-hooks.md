@@ -4,6 +4,34 @@ This wires Claude Code's hooks to stream agent **runs** and **tool-call timeline
 into Postgres (large payloads offloaded to MinIO), correlated to the bead/issue an
 agent is working.
 
+## Quick install — `ros-cli` (recommended)
+
+Rather than wiring `.claude/` by hand, the [`ros-cli`](../packages/cli/README.md)
+installer sets up a machine in one command — the repo's centrally-managed **skills**
+(pulled live from the platform's skills API) **plus** these telemetry **hooks**:
+
+```bash
+# skills + hooks into ./.claude (prompts before installing hooks)
+npx ros-cli init marut/atlas --key gpc_…
+
+# hooks only, no prompt (CI / scripted onboarding)
+npx ros-cli init --hooks-only --yes
+
+# fully offline — skills baked into the package + the inert hooks, no network
+npx ros-cli init --offline
+```
+
+For hooks it does exactly what the manual **Activation** steps below automate: copies
+`.claude/hooks/telemetry.sh`, scaffolds `telemetry.env.example`, and idempotently merges
+the hook entries into `.claude/settings.json` (non-destructive — existing hooks are kept).
+It does **not** turn capture on: the wrapper stays inert until you set `CLAUDE_TRACE_URL`
+(step 2). Skills are inert markdown and install without a prompt; hooks are consent-gated.
+See [`packages/cli/README.md`](../packages/cli/README.md) for `--global`, `--dir`, and
+`ros bundle` (refresh the offline snapshot).
+
+The rest of this doc is the underlying reference — read it if you're wiring hooks by hand
+or want to know exactly what each hook captures.
+
 ## What's already in place
 
 - **Ingest API** — `POST /api/v1/telemetry/event` (`apps/api/app/api/telemetry.py`).
@@ -15,6 +43,9 @@ agent is working.
   the per-step event timeline.
 
 ## Activation (you do this deliberately)
+
+> Setting up a fresh machine? `npx ros-cli init --hooks-only` (see [Quick install](#quick-install--ros-cli-recommended))
+> performs steps 1 below for you. Step 2 (turning capture on) is always deliberate.
 
 ### 1. Hooks are already wired in `.claude/settings.json` ✅
 

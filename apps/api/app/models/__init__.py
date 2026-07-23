@@ -3,6 +3,7 @@
 from .user import User
 from .workspace import Workspace
 from .repository import Repository, RepositoryMember
+from .connected_repo import ConnectedRepo, SCAN_STATUSES, INDEX_STATUSES
 from .issue import Issue, Label, Milestone, Comment
 from .issue_dependency import IssueDependency
 from .issue_event import IssueEvent
@@ -14,7 +15,7 @@ from .note import Note, NOTE_SOURCES
 from .group import Group
 from .release import Release, ReleaseEvent
 from .project import Project, ProjectColumn, ProjectCard
-from .document import Folder, Document, DocumentRevision, DocumentLockLog, DocumentReview, DocumentComment, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, SpecSection, DocumentChunk, DocumentVerification
+from .document import Folder, Document, DocumentRevision, DocumentLockLog, DocumentReview, DocumentComment, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, SpecSection, DocumentChunk, DocumentVerification, SpecQuestion, SPEC_QUESTION_SOURCES, SPEC_QUESTION_STATUSES
 from .file import FileAsset, FileVersion
 from .artifact import Artifact, ARTIFACT_OWNER_TYPES, ARTIFACT_KINDS, ARTIFACT_STATES
 from .reference import (
@@ -27,6 +28,7 @@ from .reference import (
     group_document_table,
 )
 from .automation import AutomationRule, AutomationExecution
+from .proposal import Proposal, PROPOSAL_KINDS, PROPOSAL_STATUSES
 from .linked_pr import LinkedPullRequest
 from .linked_commit import LinkedCommit
 from .spec_quality_score import SpecQualityScore, SPEC_QUALITY_ATTRIBUTES
@@ -34,13 +36,17 @@ from .spec_structure import SpecStructureCheck, STRUCTURE_STATUSES
 from .prompt_template import PromptTemplate, PROMPT_SCOPES
 from .document_category import DocumentCategory, BUILTIN_CATEGORIES
 from .skill import Skill, render_skill_md
-from .workspace_llm import WorkspaceLLMConfig
+from .agent_definition import AgentDefinition, NODE_TYPES, AGENT_RUNTIMES, BUILTIN_AGENTS
+from .ai_stage import AIStageConfig, AIStageOverride
+from .invitation import Invitation, INVITATION_STATUSES
 from .tech_stack import TechStackProfile
 from .repository_github_link import RepositoryGitHubLink
+from .document_share import DocumentShare, SHARE_ROLES
 from .code_chunk import CodeChunk
 from .github_integration import WorkspaceGitHubConfig, WorkspaceGitHubInstall, WorkspaceGitHubOAuth
 from .gate import TransitionGate
 from .agent_trace import AgentRun, AgentTraceEvent, RunBead, AgentEventAnnotation, RUN_STATUSES, EVENT_TYPES
+from .migration import Migration, MIGRATION_STAGES, MIGRATION_STATUSES, MIGRATION_PHASES
 from .ci import (
     CIRun,
     TestCase,
@@ -92,6 +98,9 @@ __all__ = [
     "Workspace",
     "Repository",
     "RepositoryMember",
+    "ConnectedRepo",
+    "SCAN_STATUSES",
+    "INDEX_STATUSES",
     "Issue",
     "IssueDependency",
     "IssueEvent",
@@ -118,6 +127,7 @@ __all__ = [
     "SpecSection",
     "DocumentChunk",
     "DocumentVerification",
+    "SpecQuestion",
     "FileAsset",
     "FileVersion",
     "Artifact",
@@ -133,6 +143,9 @@ __all__ = [
     "group_document_table",
     "AutomationRule",
     "AutomationExecution",
+    "Proposal",
+    "PROPOSAL_KINDS",
+    "PROPOSAL_STATUSES",
     "LinkedPullRequest",
     "LinkedCommit",
     "SpecQualityScore",
@@ -145,7 +158,12 @@ __all__ = [
     "BUILTIN_CATEGORIES",
     "Skill",
     "render_skill_md",
-    "WorkspaceLLMConfig",
+    "AgentDefinition",
+    "NODE_TYPES",
+    "AGENT_RUNTIMES",
+    "BUILTIN_AGENTS",
+    "Invitation",
+    "INVITATION_STATUSES",
     "TechStackProfile",
     "RepositoryGitHubLink",
     "CodeChunk",
@@ -159,6 +177,10 @@ __all__ = [
     "AgentEventAnnotation",
     "RUN_STATUSES",
     "EVENT_TYPES",
+    "Migration",
+    "MIGRATION_STAGES",
+    "MIGRATION_STATUSES",
+    "MIGRATION_PHASES",
     "CIRun",
     "TestCase",
     "TestResult",

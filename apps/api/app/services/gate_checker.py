@@ -255,9 +255,16 @@ class GateChecker:
     # ── Spec Gate & Lock (F13) conditions ──
 
     def _linked_docs(self, issue: Issue, db: Session) -> list:
-        return db.query(Document).join(issue_document_table).filter(
-            issue_document_table.c.issue_id == issue.id
-        ).all()
+        # atlas #355: when the issue has a designated PRIMARY spec, that document alone drives
+        # the gate (its ACs / readiness / lock). Secondary references don't gate. When no primary
+        # is set (the default for existing issues), fall back to every linked doc — unchanged.
+        base = db.query(Document).join(
+            issue_document_table, issue_document_table.c.document_id == Document.id
+        ).filter(issue_document_table.c.issue_id == issue.id)
+        primary = base.filter(issue_document_table.c.is_primary.is_(True)).all()
+        if primary:
+            return primary
+        return base.all()
 
     def _check_has_acceptance_criteria(self, issue: Issue, db: Session) -> dict:
         """Every section of the issue's linked spec(s) must have >=1 acceptance
@@ -293,11 +300,24 @@ class GateChecker:
         return {"passed": True, "message": ""}
 
     def _spec_sections(self, issue: Issue, db: Session) -> list:
-        """All SpecSection rows belonging to the issue's linked spec documents."""
+        """SpecSection rows the issue's acceptance criteria live under.
+
+        Scoping: if any section is linked DIRECTLY to this issue (``linked_issue_id`` —
+        e.g. a plan-created story's section, atlas #312), the issue is verified by ITS OWN
+        acceptance criteria only, not the whole spec's. Otherwise (a spec/epic issue with no
+        per-issue section) fall back to every section of the linked spec doc(s) — so an epic
+        still gates on all its stories' ACs and ordinary spec issues are unchanged.
+        """
         docs = self._linked_docs(issue, db)
         if not docs:
             return []
         doc_ids = [d.id for d in docs]
+        own = db.query(SpecSection).filter(
+            SpecSection.document_id.in_(doc_ids),
+            SpecSection.linked_issue_id == issue.id,
+        ).all()
+        if own:
+            return own
         return db.query(SpecSection).filter(
             SpecSection.document_id.in_(doc_ids)
         ).all()

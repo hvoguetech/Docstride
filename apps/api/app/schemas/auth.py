@@ -25,6 +25,7 @@ class UserResponse(BaseModel):
     username: str
     email: str
     avatar_url: Optional[str] = None
+    is_superadmin: bool = False
     created_at: datetime
     updated_at: datetime
 

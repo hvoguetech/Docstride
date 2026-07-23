@@ -11,7 +11,6 @@ never raises into the request that triggered it.
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 from typing import Optional
@@ -22,7 +21,8 @@ from ..models.document import Document, DocumentRevision
 from ..models.repository import Repository
 from ..models.spec_quality_score import SpecQualityScore, SPEC_QUALITY_ATTRIBUTES
 from . import prompt_registry
-from . import workspace_llm
+from . import structured_output
+from . import ai_stage_resolver
 from .llm import call_llm, is_enabled as _llm_enabled
 
 logger = logging.getLogger(__name__)
@@ -73,21 +73,11 @@ def _normalize(text: str) -> str:
 
 
 def _parse_json(raw: str) -> Optional[dict]:
-    """Tolerant JSON extraction — strips code fences / surrounding prose."""
-    if not raw:
-        return None
-    s = raw.strip()
-    if s.startswith("```"):
-        s = re.sub(r"^```[a-zA-Z]*\n?", "", s)
-        s = re.sub(r"\n?```$", "", s).strip()
-    start, end = s.find("{"), s.rfind("}")
-    if start == -1 or end == -1 or end < start:
-        return None
-    try:
-        return json.loads(s[start:end + 1])
-    except json.JSONDecodeError:
+    """Tolerant JSON extraction — delegates to the shared parser, keeps the local warning."""
+    obj = structured_output.extract_json(raw)
+    if obj is None and raw:
         logger.warning("spec scoring: model returned unparseable JSON")
-        return None
+    return obj
 
 
 def _clamp_score(value) -> Optional[int]:
@@ -200,7 +190,7 @@ def score_document(db, document: Document, model: Optional[str] = None) -> dict:
     )
     # Resolve the workspace's Anthropic key (BYO → env fallback). Self-gates here so both
     # the background trigger and the on-demand endpoint share one enablement check.
-    creds = workspace_llm.resolve_for_repository(db, repository)
+    creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_scoring")
     if not (settings.SPEC_SCORING_ENABLED and creds.api_key):
         return {"scored": 0, "reason": "scoring disabled or no Anthropic key"}
     resolved = prompt_registry.resolve(db, PROMPT_KEY, repository)

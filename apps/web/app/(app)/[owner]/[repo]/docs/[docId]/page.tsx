@@ -10,11 +10,16 @@ import { queryKeys } from '@/lib/query-keys';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { Button } from '@/components/ui/button';
 import { DocumentEditor } from './document-editor';
+import { SpecQuestionsPanel } from './spec-questions-panel';
+import { SpecLinkedIssuesPanel } from './spec-linked-issues-panel';
 import { DocsSidebar } from '../docs-sidebar';
 import { TransferOwnerDialog } from './transfer-owner-dialog';
+import { ShareDialog } from './share-dialog';
+import { PlanDialog } from './plan-dialog';
 import { SpecAgentPane } from './spec-agent-pane';
 import { SpecReferences } from './spec-references';
-import { Loader2, FileText, PanelLeftClose, PanelLeftOpen, Sparkles, Rocket, Target } from 'lucide-react';
+import { Loader2, FileText, PanelLeftClose, PanelLeftOpen, Sparkles, Rocket, Target, MoreHorizontal, UserCog } from 'lucide-react';
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu';
 
 interface ApiRevision {
   id: string;
@@ -106,6 +111,8 @@ export default function DocumentPage() {
   const router = useRouter();
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [agentOpen, setAgentOpen] = useState(true);
+  const [transferOpen, setTransferOpen] = useState(false);  // Transfer owner, opened from the More menu
+  const [planOpen, setPlanOpen] = useState(false);          // Spec Planner dialog, opened from the More menu
   const [creatingRelease, setCreatingRelease] = useState(false);
   const [releaseError, setReleaseError] = useState<string | null>(null);
   const queryClient = useQueryClient();
@@ -153,7 +160,7 @@ export default function DocumentPage() {
   };
 
   // TanStack Query so readiness-gate mutations can invalidate and refresh this doc.
-  const { data: apiDoc, isLoading: loading } = useApiQuery<ApiDocument>(
+  const { data: apiDoc, isLoading: loading, refetch: refetchDoc } = useApiQuery<ApiDocument>(
     queryKeys.docs.detail(owner, repo, docId),
     `/repos/${owner}/${repo}/documents/${docId}`,
   );
@@ -200,22 +207,33 @@ export default function DocumentPage() {
           {/* Row 2: page actions — a dedicated row so they never crowd the breadcrumb */}
           {document && (
             <div className="flex flex-wrap items-center gap-2 px-4 pb-2 pl-12">
-              <Button asChild variant="ghost" size="sm" className="h-8 shrink-0" title="Requirements coverage (spec → test → merged)">
-                <Link href={`/${owner}/${repo}/docs/${docId}/requirements-coverage`}>
-                  <Target className="h-4 w-4 mr-1.5" /> Coverage
-                </Link>
-              </Button>
               <SpecReferences owner={owner} repo={repo} docId={docId} />
-              <Button
-                variant="ghost" size="sm" className="h-8 shrink-0"
-                onClick={createReleaseFromSpec}
-                disabled={creatingRelease}
-                title={releaseError || 'Create a release from this spec (attaches its section-linked issues)'}
-              >
-                {creatingRelease ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <Rocket className="h-4 w-4 mr-1.5" />}
-                Release from spec
-              </Button>
-              <TransferOwnerDialog owner={owner} repo={repo} docId={docId} />
+              <ShareDialog owner={owner} repo={repo} docId={docId} />
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="ghost" size="sm" className="h-8 shrink-0" title="More actions">
+                    <MoreHorizontal className="h-4 w-4 mr-1.5" /> More
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start">
+                  <DropdownMenuItem onClick={() => setPlanOpen(true)}>
+                    <Sparkles className="h-4 w-4 mr-2" /> Plan issues…
+                  </DropdownMenuItem>
+                  <DropdownMenuItem asChild>
+                    <Link href={`/${owner}/${repo}/docs/${docId}/requirements-coverage`}>
+                      <Target className="h-4 w-4 mr-2" /> Coverage
+                    </Link>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={createReleaseFromSpec} disabled={creatingRelease} title={releaseError || 'Create a release from this spec (attaches its section-linked issues)'}>
+                    {creatingRelease ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Rocket className="h-4 w-4 mr-2" />} Release from spec
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setTransferOpen(true)}>
+                    <UserCog className="h-4 w-4 mr-2" /> Transfer owner
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <TransferOwnerDialog owner={owner} repo={repo} docId={docId} open={transferOpen} onOpenChange={setTransferOpen} showTrigger={false} />
+              <PlanDialog owner={owner} repo={repo} docId={docId} open={planOpen} onOpenChange={setPlanOpen} onLocked={() => refetchDoc()} />
               <div className="flex-1" />
               <Button
                 variant={agentOpen ? 'secondary' : 'ghost'} size="sm" className="h-8 shrink-0"
@@ -251,14 +269,22 @@ export default function DocumentPage() {
           )}
 
           {!loading && document && (
-            <DocumentEditor
-              key={document.currentRevision.id}
-              document={document}
-              owner={owner}
-              repo={repo}
-              user={currentUser || null}
-              fullWidth
-            />
+            <>
+              {/* Linked epics/issues + clarifying questions surface here (each self-hides when
+                  empty) so they're visible without opening the on-demand Document Info panel. */}
+              <div className="px-4 pt-3 space-y-3 empty:hidden">
+                <SpecLinkedIssuesPanel owner={owner} repo={repo} docId={docId} />
+                <SpecQuestionsPanel owner={owner} repo={repo} docId={docId} />
+              </div>
+              <DocumentEditor
+                key={document.currentRevision.id}
+                document={document}
+                owner={owner}
+                repo={repo}
+                user={currentUser || null}
+                fullWidth
+              />
+            </>
           )}
         </div>
       </div>

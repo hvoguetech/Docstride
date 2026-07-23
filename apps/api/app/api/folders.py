@@ -18,6 +18,9 @@ from ..models.user import User
 from ..models.repository import Repository
 from ..models.document import Document, Folder
 from ..models.file import FileAsset, FileVersion
+from ..models.document_share import DocumentShare, SHARE_ROLES
+from ..rbac.enforcer import get_user_roles
+from ..services import activity_log
 from ..services.event_bus import event_bus
 from ..services.object_store import blob_store, make_key
 from ..schemas.document import (
@@ -601,3 +604,102 @@ async def delete_folder(
 
     db.delete(folder)
     db.commit()
+
+
+# ── Per-folder sharing (viewer / editor grants) — atlas #259 ─────────────────
+# A folder share cascades (recursively) to every doc under it. Managed by the repo owner
+# or a workspace owner/admin (folders have no author).
+
+class FolderShareRequest(BaseModel):
+    username: str
+    role: str = "viewer"  # viewer | editor
+
+
+def _can_manage_folder_shares(repository: Repository, owner: str, current_user: User, db: Session) -> bool:
+    if repository.owner_id == current_user.id:
+        return True
+    roles = get_user_roles(current_user.username, owner) or []
+    return any(r in ("owner", "admin") for r in roles)
+
+
+def _folder_or_404(owner: str, repo: str, folder_id: str, db: Session, current_user: User):
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    folder = db.query(Folder).filter(
+        Folder.id == folder_id, Folder.repository_id == repository.id).first()
+    if not folder:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Folder not found")
+    return repository, folder
+
+
+def _fshare_row(db: Session, share: DocumentShare) -> dict:
+    grantee = db.query(User).filter(User.id == share.user_id).first()
+    return {"id": str(share.id), "user_id": str(share.user_id),
+            "username": grantee.username if grantee else None, "role": share.role,
+            "created_at": str(share.created_at)}
+
+
+@router.get("/{folder_id}/shares")
+async def list_folder_shares(
+    owner: str, repo: str, folder_id: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """List a folder's share grants (its docs inherit them recursively)."""
+    repository, folder = _folder_or_404(owner, repo, folder_id, db, current_user)
+    if not _can_manage_folder_shares(repository, owner, current_user, db):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the repo owner or a workspace owner/admin can view folder shares")
+    return [_fshare_row(db, s) for s in
+            db.query(DocumentShare).filter(DocumentShare.folder_id == folder_id).all()]
+
+
+@router.post("/{folder_id}/shares", status_code=status.HTTP_201_CREATED)
+async def add_folder_share(
+    owner: str, repo: str, folder_id: str, data: FolderShareRequest,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Share a folder with a teammate; its docs (recursively) inherit the grant. Idempotent
+    per (folder, user)."""
+    if data.role not in SHARE_ROLES:
+        raise HTTPException(status_code=422, detail=f"role must be one of {SHARE_ROLES}")
+    repository, folder = _folder_or_404(owner, repo, folder_id, db, current_user)
+    if not _can_manage_folder_shares(repository, owner, current_user, db):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the repo owner or a workspace owner/admin can share a folder")
+    target = db.query(User).filter(User.username == data.username).first()
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target user not found")
+    existing = db.query(DocumentShare).filter(
+        DocumentShare.folder_id == folder_id, DocumentShare.user_id == target.id).first()
+    if existing:
+        existing.role = data.role
+        share = existing
+    else:
+        share = DocumentShare(folder_id=folder_id, user_id=target.id, role=data.role,
+                              granted_by=current_user.id)
+        db.add(share)
+    db.commit()
+    db.refresh(share)
+    activity_log.record_event(
+        db, "folder_shared", repository_id=repository.id,
+        actor=current_user.username, actor_id=current_user.id,
+        new_value=f"{target.username}:{data.role}", comment=folder.name)
+    return _fshare_row(db, share)
+
+
+@router.delete("/{folder_id}/shares/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def remove_folder_share(
+    owner: str, repo: str, folder_id: str, user_id: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Revoke a folder share (removes inherited access to its docs immediately)."""
+    repository, folder = _folder_or_404(owner, repo, folder_id, db, current_user)
+    if not _can_manage_folder_shares(repository, owner, current_user, db):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the repo owner or a workspace owner/admin can revoke folder shares")
+    db.query(DocumentShare).filter(
+        DocumentShare.folder_id == folder_id, DocumentShare.user_id == user_id).delete()
+    db.commit()
+    activity_log.record_event(
+        db, "folder_unshared", repository_id=repository.id,
+        actor=current_user.username, actor_id=current_user.id,
+        new_value=str(user_id), comment=folder.name)

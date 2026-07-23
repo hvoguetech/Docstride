@@ -1,0 +1,159 @@
+"""Spec Studio — dashboard generate/upload endpoints + the SpecWriterEngine (atlas #259).
+
+Endpoint tests spy the dispatch (execute_agent_run.delay) so the request path is exercised
+without running a worker/model; the launched run is asserted on the persisted AgentRun. The
+engine test patches the LLM boundary so drafting is deterministic/offline.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from app.models.agent_trace import AgentRun
+from app.models.document import Document, DocumentRevision
+
+
+@pytest.fixture()
+def spy_dispatch(monkeypatch):
+    """Spy execute_agent_run.delay so launched runs are recorded, not executed."""
+    from app.tasks import agent_tasks
+    calls = []
+    monkeypatch.setattr(agent_tasks.execute_agent_run, "delay", lambda *a, **k: calls.append((a, k)))
+    return calls
+
+
+# ── endpoints ──────────────────────────────────────────────────────────────────
+
+def test_generate_launches_spec_writer_run(client, db, owner, repo, spy_dispatch):
+    r = client.post("/api/v1/studio/specs/generate",
+                    json={"owner": owner.username, "repo": repo.name,
+                          "prompt": "A Slack alert when a run fails"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["stream_url"] == f"/api/v1/runs/{body['run_id']}/stream"
+    assert body["spec_url"] == f"/{owner.username}/{repo.name}/docs/{body['document_id']}"
+
+    run = db.query(AgentRun).filter(AgentRun.id == body["run_id"]).first()
+    assert run.runtime == "spec_writer" and run.agent_name == "spec-writer"
+    assert run.repository_id == repo.id
+    assert run.engine_input["prompt"] == "A Slack alert when a run fails"
+    assert run.engine_input["document_id"] == body["document_id"]
+
+    # A (currently empty) spec doc was created to host the draft.
+    doc = db.query(Document).filter(Document.id == body["document_id"]).first()
+    assert doc is not None and doc.repository_id == repo.id
+
+    assert spy_dispatch == [((body["run_id"],), {})]   # thin dispatch = run_id only
+
+
+def test_upload_launches_spec_planner_run(client, db, owner, repo, spy_dispatch):
+    r = client.post(
+        "/api/v1/studio/specs/upload",
+        data={"owner": owner.username, "repo": repo.name},
+        files={"file": ("idea.md", b"# Alerting\n\nPost alerts to Slack.", "text/markdown")},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    run = db.query(AgentRun).filter(AgentRun.id == body["run_id"]).first()
+    assert run.runtime == "spec_planner" and run.agent_name == "spec-planner"
+    assert run.engine_input["document_id"] == body["document_id"]
+
+    # The uploaded content became the spec doc's content.
+    doc = db.query(Document).filter(Document.id == body["document_id"]).first()
+    rev = db.query(DocumentRevision).filter(DocumentRevision.id == doc.current_revision_id).first()
+    assert "Post alerts to Slack" in (rev.content_text or "")
+    assert spy_dispatch == [((body["run_id"],), {})]
+
+
+def test_generate_unknown_repo_404(client, owner, spy_dispatch):
+    r = client.post("/api/v1/studio/specs/generate",
+                    json={"owner": owner.username, "repo": "no-such-repo", "prompt": "x"})
+    assert r.status_code == 404
+    assert not spy_dispatch
+
+
+def test_refine_with_instruction_skips_question_gate(client, db, owner, repo, make_spec_doc, spy_dispatch):
+    """Freeform refine: a free-text instruction refines the spec with no clarifying questions, and
+    the prompt carries the ID-preservation directive."""
+    doc = make_spec_doc()
+    r = client.post(
+        f"/api/v1/repos/{owner.username}/{repo.name}/documents/{doc.id}/refine",
+        json={"instruction": "Add rate limiting to FR-1"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    run = db.query(AgentRun).filter(AgentRun.id == body["run_id"]).first()
+    assert run.runtime == "spec_writer" and run.engine_input.get("mode") == "refine"
+    assert "Add rate limiting to FR-1" in run.engine_input["prompt"]
+    assert "PRESERVE every existing stable identifier" in run.engine_input["prompt"]
+    assert spy_dispatch == [((body["run_id"],), {})]
+
+
+def test_refine_without_instruction_or_questions_400(client, db, owner, repo, make_spec_doc, spy_dispatch):
+    """No instruction and no answered questions → refine is refused (nothing to fold in)."""
+    doc = make_spec_doc()
+    r = client.post(f"/api/v1/repos/{owner.username}/{repo.name}/documents/{doc.id}/refine", json={})
+    assert r.status_code == 400
+    assert not spy_dispatch
+
+
+# ── SpecWriterEngine ─────────────────────────────────────────────────────────────
+
+class _Creds:
+    api_key = "test-key"
+    model = "claude-test"
+
+
+def test_spec_writer_drafts_and_writes_revision(db, owner, make_spec_doc, monkeypatch):
+    from app.services import chunking, run_engine, run_stream, spec_writer
+    from app.services import llm as llm_mod
+
+    doc = make_spec_doc()
+    monkeypatch.setattr("app.services.ai_stage_resolver.effective_creds_for_repository",
+                        lambda _db, repository, stage: _Creds())
+    monkeypatch.setattr(chunking, "reindex_document", lambda _db, d: None)
+
+    frames = []
+    monkeypatch.setattr(run_stream, "publish", lambda run_id, payload, **k: frames.append(payload))
+
+    def fake_stream(system, user, *, model=None, api_key=None, on_delta=None, **kw):
+        assert "Slack" in user                      # the prompt is fed to the writer
+        on_delta("thinking", "outline… ")
+        on_delta("text", "# Slack alerts\n")
+        on_delta("text", "Post to a channel.")
+        return "# Slack alerts\nPost to a channel."
+    monkeypatch.setattr(llm_mod, "stream_llm", fake_stream)
+
+    run = AgentRun(status="running", runtime="spec_writer", repository_id=doc.repository_id,
+                   agent_user_id=owner.id,
+                   engine_input={"document_id": str(doc.id), "prompt": "A Slack alert idea"})
+    db.add(run); db.flush()
+
+    outcome = run_engine.resolve_engine("spec_writer").execute(db, run)
+    assert outcome.status == "completed"
+
+    db.refresh(doc)
+    rev = db.query(DocumentRevision).filter(DocumentRevision.id == doc.current_revision_id).first()
+    assert rev.content_text == "# Slack alerts\nPost to a channel."
+    assert rev.content_json.get("format") == "markdown"
+    kinds = [f.get("type") for f in frames]
+    assert "thinking_delta" in kinds and "text_delta" in kinds
+
+
+def test_spec_writer_without_document_fails_soft(db):
+    from app.services import run_engine
+    run = AgentRun(status="running", runtime="spec_writer", engine_input={"prompt": "x"})
+    db.add(run); db.flush()
+    outcome = run_engine.resolve_engine("spec_writer").execute(db, run)
+    assert outcome.status == "failed" and "document_id" in outcome.outcome
+
+
+def test_spec_writer_without_key_fails_soft(db, make_spec_doc, monkeypatch):
+    from app.services import run_engine
+    doc = make_spec_doc()
+    monkeypatch.setattr("app.services.ai_stage_resolver.effective_creds_for_repository",
+                        lambda _db, repository, stage: type("C", (), {"api_key": None, "model": None})())
+    run = AgentRun(status="running", runtime="spec_writer", repository_id=doc.repository_id,
+                   engine_input={"document_id": str(doc.id), "prompt": "idea"})
+    db.add(run); db.flush()
+    outcome = run_engine.resolve_engine("spec_writer").execute(db, run)
+    assert outcome.status == "failed" and "isn't configured" in outcome.outcome

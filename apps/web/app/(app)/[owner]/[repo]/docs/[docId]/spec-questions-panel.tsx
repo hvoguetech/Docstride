@@ -1,0 +1,303 @@
+'use client';
+
+/**
+ * Clarifying-questions panel (atlas #263) — the answer + refine end of the spec loop.
+ *
+ * Lists the questions the drafting/planning agents raised (persisted SpecQuestion rows), lets a
+ * human answer each, and offers "Refine spec" — a streamed spec_writer run that rewrites the doc
+ * incorporating the answers (new revision). Reuses the run-stream transport + Reasoning panel so
+ * the refine's thinking shows live; on completion it reloads the questions and the document.
+ */
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { apiFetch } from '@/lib/use-api';
+import { cn } from '@/lib/utils';
+import { queryKeys } from '@/lib/query-keys';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Textarea } from '@/components/ui/textarea';
+import { HelpCircle, Loader2, Sparkles, Check } from 'lucide-react';
+import { toast } from 'sonner';
+import { subscribeRunStream } from '@/lib/run-stream';
+import { Reasoning } from '@/components/ai/reasoning';
+
+interface Question {
+  id: string;
+  question: string;
+  answer: string | null;
+  status: string;
+  source: string;
+  options: string[];
+  multi: boolean;
+  answered_at: string | null;
+}
+
+export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo: string; docId: string }) {
+  const base = `/repos/${owner}/${repo}/documents/${docId}`;
+  const qc = useQueryClient();
+  const [questions, setQuestions] = useState<Question[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [savingId, setSavingId] = useState<string | null>(null);
+  const [refining, setRefining] = useState(false);
+  const [thinking, setThinking] = useState('');
+  const abortRef = useRef<AbortController | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await apiFetch<{ questions: Question[] }>(`${base}/questions`);
+      setQuestions(res.questions || []);
+    } catch (e) {
+      console.error('Failed to load clarifying questions', e);
+    } finally {
+      setLoading(false);
+    }
+  }, [base]);
+
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => () => abortRef.current?.abort(), []);
+
+  const saveAnswer = async (q: Question, answer: string) => {
+    setSavingId(q.id);
+    try {
+      const updated = await apiFetch<Question>(`${base}/questions/${q.id}/answer`, {
+        method: 'POST', body: JSON.stringify({ answer }),
+      });
+      setQuestions((prev) => prev.map((x) => (x.id === q.id ? updated : x)));
+    } catch (e: any) {
+      toast.error(e?.message || 'Failed to save answer');
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  // Toggle a question as not-applicable (dismissed) <-> open, so N/A ones don't block Refine.
+  const dismiss = async (q: Question) => {
+    setSavingId(q.id);
+    try {
+      const updated = await apiFetch<Question>(`${base}/questions/${q.id}/dismiss`, { method: 'POST' });
+      setQuestions((prev) => prev.map((x) => (x.id === q.id ? updated : x)));
+    } catch (e: any) {
+      toast.error(e?.message || 'Failed to update question');
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const answeredCount = questions.filter((q) => q.status === 'answered').length;
+  const openCount = questions.filter((q) => q.status === 'open').length;
+  // Refine unlocks only when EVERY question is resolved (answered or dismissed) and at least one
+  // is answered so there's something to fold in — enforced server-side too.
+  const canRefine = questions.length > 0 && openCount === 0 && answeredCount >= 1;
+
+  const refine = async () => {
+    if (refining) return;
+    setRefining(true); setThinking('');
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+    let buf = '';
+    try {
+      const { run_id } = await apiFetch<{ run_id: string }>(`${base}/refine`, { method: 'POST' });
+      const live = subscribeRunStream(run_id, {
+        signal: ac.signal,
+        onFrame: (f) => {
+          if (f.type === 'thinking_delta') { buf += f.text ?? ''; setThinking(buf); return; }
+          if (f.type === 'run_completed' || f.type === 'reconciled') { ac.abort(); }
+        },
+      }).catch(() => { /* poll drives completion */ });
+      // Finalize from run status whether or not live frames arrived (same robustness as Studio).
+      const poll = (async () => {
+        for (let i = 0; i < 90; i++) {
+          await new Promise((r) => setTimeout(r, 2000));
+          if (ac.signal.aborted) return;
+          try {
+            const run = await apiFetch<{ status: string }>(`/runs/${run_id}`);
+            const s = (run.status || '').toLowerCase();
+            if (s === 'completed' || s === 'failed' || s === 'aborted') { ac.abort(); return; }
+          } catch { /* keep polling */ }
+        }
+        ac.abort();
+      })();
+      await Promise.race([live, poll]);
+      toast.success('Spec refined from your answers — reloading.');
+      await load();
+      // Reload the document so the editor shows the new, refined revision.
+      qc.invalidateQueries({ queryKey: queryKeys.docs.detail(owner, repo, docId) });
+    } catch (e: any) {
+      toast.error(e?.message || 'Refine failed');
+    } finally {
+      ac.abort();
+      setRefining(false);
+    }
+  };
+
+  // Nothing to show until the agents have raised questions.
+  if (!loading && questions.length === 0) return null;
+
+  return (
+    <Card>
+      <CardHeader className="pb-3">
+        <div className="flex items-center justify-between">
+          <CardTitle className="flex items-center gap-1.5 text-sm font-semibold">
+            <HelpCircle className="h-4 w-4 text-amber-500" /> Clarifying questions
+            {questions.length > 0 && (
+              <span className="text-xs font-normal text-muted-foreground">
+                {answeredCount}/{questions.length} answered
+                {openCount > 0 && ` · ${openCount} to resolve`}
+              </span>
+            )}
+          </CardTitle>
+          <Button
+            variant="outline" size="sm" className="h-7 gap-1 text-xs"
+            onClick={refine} disabled={refining || !canRefine}
+            title={canRefine
+              ? 'Rewrite the spec incorporating your answers'
+              : `Resolve all clarifying questions to enable Refine (${openCount} open)`}
+          >
+            {refining ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />} Refine spec
+          </Button>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {loading && (
+          <div className="flex justify-center py-4"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>
+        )}
+        {refining && <Reasoning text={thinking} active={refining} />}
+        {questions.map((q) => (
+          <QuestionItem
+            key={q.id}
+            q={q}
+            saving={savingId === q.id}
+            onSave={(answer) => saveAnswer(q, answer)}
+            onDismiss={() => dismiss(q)}
+          />
+        ))}
+      </CardContent>
+    </Card>
+  );
+}
+
+const MULTI_SEP = ' | ';
+
+// One question as MCQ (Claude-Code style): clickable options + an "Other…" free-text escape.
+// Single-select saves on click; multi-select and free text save explicitly. Falls back to a plain
+// textarea when the drafting agent supplied no options.
+function QuestionItem({
+  q, saving, onSave, onDismiss,
+}: {
+  q: Question;
+  saving: boolean;
+  onSave: (answer: string) => void;
+  onDismiss: () => void;
+}) {
+  const options = q.options || [];
+  const hasOptions = options.length > 0;
+  const answered = q.status === 'answered';
+  const dismissed = q.status === 'dismissed';
+  const answerIsCustom = !!q.answer && hasOptions && !q.multi && !options.includes(q.answer);
+
+  const [sel, setSel] = useState<string[]>(() => {
+    if (!q.answer) return [];
+    return q.multi ? q.answer.split('|').map((s) => s.trim()).filter(Boolean) : [q.answer];
+  });
+  const [other, setOther] = useState(!hasOptions || answerIsCustom);
+  const [otherText, setOtherText] = useState(!hasOptions || answerIsCustom ? (q.answer ?? '') : '');
+
+  const chosen = (opt: string) => sel.includes(opt);
+  const pickSingle = (opt: string) => { setSel([opt]); onSave(opt); };
+  const toggleMulti = (opt: string) =>
+    setSel((prev) => (prev.includes(opt) ? prev.filter((x) => x !== opt) : [...prev, opt]));
+
+  if (dismissed) {
+    return (
+      <div className="flex items-center justify-between rounded-md border border-dashed px-2 py-2 text-xs text-muted-foreground">
+        <span className="min-w-0 flex-1 truncate line-through" title={q.question}>{q.question}</span>
+        <Button size="sm" variant="ghost" className="h-7 shrink-0 text-xs" onClick={onDismiss} disabled={saving}>
+          Un-dismiss
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-1.5 rounded-md border px-2 py-2">
+      <div className="flex items-start gap-1.5">
+        {answered
+          ? <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-500" />
+          : <HelpCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />}
+        <span className="text-xs font-medium">
+          {q.question}
+          {q.multi && <span className="ml-1 text-[10px] font-normal text-muted-foreground">(select all)</span>}
+        </span>
+      </div>
+
+      {hasOptions && !other && (
+        <div className="flex flex-wrap gap-1.5">
+          {options.map((opt) => (
+            <button
+              key={opt}
+              type="button"
+              disabled={saving}
+              onClick={() => (q.multi ? toggleMulti(opt) : pickSingle(opt))}
+              className={cn(
+                'rounded-full border px-2.5 py-1 text-xs transition-colors disabled:opacity-50',
+                chosen(opt) ? 'border-primary bg-primary/10 text-primary' : 'hover:bg-muted',
+              )}
+            >
+              {q.multi && chosen(opt) && '✓ '}{opt}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => setOther(true)}
+            className="rounded-full border px-2.5 py-1 text-xs text-muted-foreground hover:bg-muted"
+          >
+            Other…
+          </button>
+        </div>
+      )}
+
+      {other && (
+        <Textarea
+          value={otherText}
+          onChange={(e) => setOtherText(e.target.value)}
+          placeholder="Type an answer…"
+          rows={2}
+          className="text-xs"
+        />
+      )}
+
+      <div className="flex items-center justify-between">
+        <span className="text-[10px] uppercase tracking-wide text-muted-foreground/70">
+          {q.source.replace('spec_', '')}
+        </span>
+        <div className="flex items-center gap-1">
+          <Button
+            size="sm" variant="ghost"
+            className="h-7 text-xs text-muted-foreground"
+            onClick={onDismiss} disabled={saving}
+            title="Not applicable — resolve without an answer"
+          >
+            N/A
+          </Button>
+          {hasOptions && other && (
+            <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setOther(false)}>
+              Back to options
+            </Button>
+          )}
+          {(q.multi || other) && (
+            <Button
+              size="sm" variant="ghost" className="h-7 text-xs"
+              onClick={() => onSave(other ? otherText.trim() : sel.join(MULTI_SEP))}
+              disabled={saving}
+            >
+              {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Save'}
+            </Button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

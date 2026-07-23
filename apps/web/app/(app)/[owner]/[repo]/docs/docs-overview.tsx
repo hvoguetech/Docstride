@@ -97,7 +97,7 @@ export function DocsOverview({ owner, repo }: { owner: string; repo: string }) {
     const cfg = rcfg(s.readiness);
     return (
       <Link href={docHref(s.id)} className="flex items-center gap-2 px-3 py-2 hover:bg-muted/50 transition-colors">
-        <FileText className="h-4 w-4 text-blue-400 shrink-0" />
+        <FileText className="h-4 w-4 text-primary shrink-0" />
         {s.is_locked && <Lock className="h-3 w-3 text-amber-500 shrink-0" />}
         <span className="flex-1 text-sm truncate">{s.title}</span>
         {badge}

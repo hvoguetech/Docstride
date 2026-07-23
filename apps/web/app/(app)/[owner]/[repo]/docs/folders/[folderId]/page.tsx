@@ -437,7 +437,7 @@ export default function FolderPage() {
                 href={`/${owner}/${repo}/docs/folders/${child.id}`}
                 className="flex items-center gap-3 p-3 border rounded-lg hover:bg-muted/50 transition-colors"
               >
-                <Folder className="h-5 w-5 text-blue-500 flex-shrink-0" />
+                <Folder className="h-5 w-5 text-primary flex-shrink-0" />
                 <div className="min-w-0">
                   <p className="font-medium truncate">{child.name}</p>
                 </div>

@@ -63,7 +63,7 @@ export function LoginForm() {
         // Return the user to where the auth guard intercepted them, if it's a safe
         // internal path; otherwise land on the app root.
         const next = searchParams.get('next');
-        const dest = next && next.startsWith('/') && !next.startsWith('//') ? next : '/dashboard';
+        const dest = next && next.startsWith('/') && !next.startsWith('//') ? next : '/builder';
         router.push(dest);
         router.refresh();
       } catch (err) {
@@ -83,7 +83,7 @@ export function LoginForm() {
             type="email"
             autoComplete="email"
             required
-            className="mt-1 border-white/15 bg-white/5 text-white placeholder:text-white/40 focus-visible:ring-indigo-400"
+            className="mt-1 border-white/15 bg-white/5 text-white placeholder:text-white/40 focus-visible:ring-ring"
             placeholder="Enter your email"
           />
         </div>
@@ -95,7 +95,7 @@ export function LoginForm() {
             type="password"
             autoComplete="current-password"
             required
-            className="mt-1 border-white/15 bg-white/5 text-white placeholder:text-white/40 focus-visible:ring-indigo-400"
+            className="mt-1 border-white/15 bg-white/5 text-white placeholder:text-white/40 focus-visible:ring-ring"
             placeholder="Enter your password"
           />
         </div>
@@ -110,7 +110,7 @@ export function LoginForm() {
       <div>
         <Button
           type="submit"
-          className="w-full bg-white font-semibold text-slate-900 hover:bg-indigo-50"
+          className="w-full bg-white font-semibold text-slate-900 hover:bg-accent"
           disabled={isPending}
         >
           {isPending ? 'Signing in...' : 'Sign in'}

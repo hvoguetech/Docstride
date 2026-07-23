@@ -18,12 +18,13 @@ from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository
 from ..models.issue import Issue, Label, Milestone, Comment
+from ..models.issue_dependency import IssueDependency
 from ..models.issue_carryover import IssueCarryover
 from ..models.group import Group
 from ..models.release import Release
-from ..models.document import Document
-from ..models.reference import issue_document_table
-from ..schemas.document import DocumentResponse
+from ..models.document import Document, Folder
+from ..models.reference import issue_document_table, issue_folder_table
+from ..schemas.document import DocumentResponse, IssueLinkedDocument, PrimarySpecResult
 from ..services.event_bus import event_bus
 from ..services.automation_engine import engine
 from ..services.notifications import notify_assignment
@@ -85,6 +86,29 @@ def get_repository_or_404(owner: str, repo: str, db: Session, current_user: User
 
 # Issues endpoints
 
+def _attach_parent_refs(db: Session, responses: List[IssueResponse]) -> List[IssueResponse]:
+    """Populate each response's ``parent`` (IssueRef) via ONE batch query over 'parent' edges,
+    so the Issues list can render an epic→children tree without an N+1 per row. Leaves ``parent``
+    as ``None`` for top-level issues (and never overwrites an already-set parent)."""
+    id_to_resp = {r.id: r for r in responses}
+    if not id_to_resp:
+        return responses
+    rows = (
+        db.query(IssueDependency.issue_id, Issue)
+        .join(Issue, Issue.id == IssueDependency.depends_on_issue_id)
+        .filter(
+            IssueDependency.issue_id.in_(list(id_to_resp.keys())),
+            IssueDependency.type == "parent",
+        )
+        .all()
+    )
+    for child_id, parent in rows:
+        r = id_to_resp.get(child_id)
+        if r is not None and r.parent is None:
+            r.parent = IssueRef.from_orm(parent)
+    return responses
+
+
 @router.get("", response_model=IssueListResponse)
 async def list_issues(
     owner: str,
@@ -134,7 +158,7 @@ async def list_issues(
         # Slice before serialising so only the page's relationships load.
         page = ready_issues[skip: skip + limit]
         return IssueListResponse(
-            issues=[IssueResponse.from_orm(issue) for issue in page],
+            issues=_attach_parent_refs(db, [IssueResponse.from_orm(issue) for issue in page]),
             total=total,
             skip=skip,
             limit=limit,
@@ -207,7 +231,7 @@ async def list_issues(
     issues = query.offset(skip).limit(limit).all()
 
     return IssueListResponse(
-        issues=[IssueResponse.from_orm(issue) for issue in issues],
+        issues=_attach_parent_refs(db, [IssueResponse.from_orm(issue) for issue in issues]),
         total=total,
         skip=skip,
         limit=limit
@@ -241,6 +265,7 @@ async def create_issue(
     assignee_ids = issue_dict.pop('assignee_ids', [])
     group_ids = issue_dict.pop('group_ids', [])
     attachment_ids = issue_dict.pop('attachment_ids', [])
+    folder_ids = issue_dict.pop('folder_ids', [])
 
     issue = Issue(
         **issue_dict,
@@ -276,6 +301,18 @@ async def create_issue(
             Group.repository_id == repository.id
         ).all()
         issue.groups = groups
+
+    # Attach whole folders (atlas #255) — validate each belongs to this repo, then link
+    # via issue_folders. Docs resolve recursively/live (see link_folder_to_issue).
+    if folder_ids:
+        valid_folder_ids = [
+            f.id for f in db.query(Folder.id).filter(
+                Folder.id.in_(folder_ids),
+                Folder.repository_id == repository.id,
+            ).all()
+        ]
+        for fid in valid_folder_ids:
+            db.execute(issue_folder_table.insert().values(issue_id=issue.id, folder_id=fid))
 
     # Audit trail: record the creation (durable issue_events history).
     activity_log.record_event(
@@ -1341,24 +1378,11 @@ async def create_comment(
 # ── Issue-Document links ────────────────────────────────────────────────────
 
 
-@router.post("/{number}/documents/{document_id}", response_model=DocumentResponse)
-async def link_document_to_issue(
-    owner: str,
-    repo: str,
-    number: int,
-    document_id: str,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    """Link a document to an issue (idempotent — re-linking returns 200, not an error)."""
-    # _get_issue_or_404 -> get_repository_or_404 already enforces ensure_repo_access.
-    repository, issue = _get_issue_or_404(owner, repo, number, db, current_user)
-
-    document = db.query(Document).filter(Document.id == document_id).first()
-    if not document:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
-
-    existing = db.execute(
+def _designate_primary_spec(db: Session, issue, document) -> None:
+    """Make ``document`` the issue's PRIMARY spec (atlas #355): ensure the link exists, clear
+    is_primary on the issue's other links (one-primary-per-issue), set it here, and stamp
+    linked_revision_id = the doc's current revision (staleness anchor). Caller commits."""
+    exists = db.execute(
         issue_document_table.select().where(
             and_(
                 issue_document_table.c.issue_id == issue.id,
@@ -1366,35 +1390,188 @@ async def link_document_to_issue(
             )
         )
     ).first()
-    if not existing:
-        db.execute(
-            issue_document_table.insert().values(
-                issue_id=issue.id,
-                document_id=document.id,
+    # Clear any other primary first (partial-unique index allows only one primary per issue).
+    db.execute(
+        issue_document_table.update()
+        .where(
+            and_(
+                issue_document_table.c.issue_id == issue.id,
+                issue_document_table.c.document_id != document.id,
             )
         )
-        db.commit()
+        .values(is_primary=False)
+    )
+    values = {"is_primary": True, "linked_revision_id": document.current_revision_id}
+    if exists:
+        db.execute(
+            issue_document_table.update()
+            .where(
+                and_(
+                    issue_document_table.c.issue_id == issue.id,
+                    issue_document_table.c.document_id == document.id,
+                )
+            )
+            .values(**values)
+        )
+    else:
+        db.execute(
+            issue_document_table.insert().values(
+                issue_id=issue.id, document_id=document.id, **values
+            )
+        )
 
-    return DocumentResponse.model_validate(document)
+
+def _spec_ac_summary(db: Session, issue, document) -> tuple:
+    """(total, met, not_met) acceptance criteria for ``document`` as the issue's spec — mirrors
+    the gate's scoping: the issue's own linked sections if any, else all of the doc's sections."""
+    from ..models.document import AcceptanceCriterion, ACStatus, SpecSection
+
+    own = db.query(SpecSection.id).filter(
+        SpecSection.document_id == document.id,
+        SpecSection.linked_issue_id == issue.id,
+    ).all()
+    if own:
+        section_ids = [s.id for s in own]
+    else:
+        section_ids = [
+            s.id for s in db.query(SpecSection.id).filter(SpecSection.document_id == document.id).all()
+        ]
+    if not section_ids:
+        return (0, 0, 0)
+    acs = db.query(AcceptanceCriterion.status).filter(
+        AcceptanceCriterion.section_id.in_(section_ids)
+    ).all()
+    total = len(acs)
+    met = sum(1 for (st,) in acs if st in (ACStatus.met, ACStatus.waived))
+    return (total, met, total - met)
 
 
-@router.get("/{number}/documents", response_model=List[DocumentResponse])
+def _link_view(db: Session, issue, document, row) -> IssueLinkedDocument:
+    """Build the governance link view for one linked doc from its join row."""
+    view = IssueLinkedDocument.model_validate(document)
+    view.is_primary = bool(row.is_primary)
+    # Staleness: primary doc revised since it was linked as primary (link-level anchor).
+    view.spec_is_stale = bool(
+        row.is_primary
+        and row.linked_revision_id is not None
+        and document.current_revision_id is not None
+        and document.current_revision_id != row.linked_revision_id
+    )
+    return view
+
+
+@router.post("/{number}/documents/{document_id}", response_model=IssueLinkedDocument)
+async def link_document_to_issue(
+    owner: str,
+    repo: str,
+    number: int,
+    document_id: str,
+    primary: bool = False,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Link a document to an issue (idempotent — re-linking returns 200, not an error).
+
+    Pass ``primary=true`` to designate it the issue's PRIMARY spec — the one that drives the
+    AC close-gate (atlas #355). Otherwise it's a secondary reference.
+    """
+    # _get_issue_or_404 -> get_repository_or_404 already enforces ensure_repo_access.
+    repository, issue = _get_issue_or_404(owner, repo, number, db, current_user)
+
+    document = db.query(Document).filter(Document.id == document_id).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+    if primary:
+        _designate_primary_spec(db, issue, document)
+    else:
+        existing = db.execute(
+            issue_document_table.select().where(
+                and_(
+                    issue_document_table.c.issue_id == issue.id,
+                    issue_document_table.c.document_id == document.id,
+                )
+            )
+        ).first()
+        if not existing:
+            db.execute(
+                issue_document_table.insert().values(
+                    issue_id=issue.id,
+                    document_id=document.id,
+                )
+            )
+    db.commit()
+
+    row = db.execute(
+        issue_document_table.select().where(
+            and_(
+                issue_document_table.c.issue_id == issue.id,
+                issue_document_table.c.document_id == document.id,
+            )
+        )
+    ).first()
+    return _link_view(db, issue, document, row)
+
+
+@router.put("/{number}/documents/{document_id}/primary", response_model=PrimarySpecResult)
+async def set_primary_spec(
+    owner: str,
+    repo: str,
+    number: int,
+    document_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Designate a document as the issue's PRIMARY spec — the one whose acceptance criteria
+    drive the close-gate (atlas #355). Links it if not already linked, clears any other primary,
+    stamps the current revision for staleness, and returns the re-evaluated AC snapshot."""
+    repository, issue = _get_issue_or_404(owner, repo, number, db, current_user)
+    document = db.query(Document).filter(Document.id == document_id).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+    _designate_primary_spec(db, issue, document)
+    db.commit()
+    db.refresh(document)
+
+    total, met, not_met = _spec_ac_summary(db, issue, document)
+    return PrimarySpecResult(
+        issue_number=number,
+        document_id=document.id,
+        is_primary=True,
+        spec_is_stale=False,  # just stamped to the current revision
+        linked_revision_id=document.current_revision_id,
+        current_revision_id=document.current_revision_id,
+        readiness=getattr(document, "readiness", "draft"),
+        is_locked=bool(getattr(document, "is_locked", False)),
+        acceptance_total=total,
+        acceptance_met=met,
+        acceptance_not_met=not_met,
+    )
+
+
+@router.get("/{number}/documents", response_model=List[IssueLinkedDocument])
 async def list_issue_documents(
     owner: str,
     repo: str,
     number: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """List documents linked to an issue."""
+    """List documents linked to an issue, with link-lifecycle governance (atlas #355): each
+    carries is_primary and, for the primary, spec_is_stale. Primary first."""
     repository, issue = _get_issue_or_404(owner, repo, number, db, current_user)
-    docs = (
-        db.query(Document)
-        .join(issue_document_table)
-        .filter(issue_document_table.c.issue_id == issue.id)
-        .all()
-    )
-    return [DocumentResponse.model_validate(d) for d in docs]
+    rows = db.execute(
+        issue_document_table.select().where(issue_document_table.c.issue_id == issue.id)
+    ).all()
+    by_id = {}
+    if rows:
+        doc_ids = [r.document_id for r in rows]
+        docs = db.query(Document).filter(Document.id.in_(doc_ids)).all()
+        by_id = {d.id: d for d in docs}
+    views = [_link_view(db, issue, by_id[r.document_id], r) for r in rows if r.document_id in by_id]
+    views.sort(key=lambda v: (not v.is_primary, v.title or ""))  # primary first
+    return views
 
 
 @router.delete("/{number}/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -1404,9 +1581,10 @@ async def unlink_document_from_issue(
     number: int,
     document_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Unlink a document from an issue."""
+    """Unlink a document from an issue (idempotent). Removing the primary simply leaves the
+    issue with no primary spec (the gate then falls back to any remaining linked docs)."""
     # _get_issue_or_404 -> get_repository_or_404 already enforces ensure_repo_access.
     repository, issue = _get_issue_or_404(owner, repo, number, db, current_user)
 
@@ -1415,6 +1593,123 @@ async def unlink_document_from_issue(
             and_(
                 issue_document_table.c.issue_id == issue.id,
                 issue_document_table.c.document_id == document_id,
+            )
+        )
+    )
+    db.commit()
+
+
+# ── Folder attachments (atlas #255): attach a whole folder; docs resolve recursively ──
+
+def _folder_and_descendants(db: Session, repository_id, root: "Folder") -> set:
+    """All folder ids under ``root`` (inclusive), recursively, within the repo."""
+    folders = db.query(Folder).filter(Folder.repository_id == repository_id).all()
+    children: dict = {}
+    for f in folders:
+        children.setdefault(f.parent_id, []).append(f.id)
+    seen: set = set()
+    stack = [root.id]
+    while stack:
+        fid = stack.pop()
+        if fid in seen:
+            continue
+        seen.add(fid)
+        stack.extend(children.get(fid, []))
+    return seen
+
+
+def _docs_under_folder(db: Session, repository_id, root: "Folder") -> list:
+    ids = _folder_and_descendants(db, repository_id, root)
+    return (
+        db.query(Document)
+        .filter(Document.repository_id == repository_id, Document.folder_id.in_(ids))
+        .order_by(Document.title)
+        .all()
+    )
+
+
+def _folder_payload(db: Session, repository_id, folder: "Folder") -> dict:
+    docs = _docs_under_folder(db, repository_id, folder)
+    return {
+        "id": str(folder.id),
+        "name": folder.name,
+        "path": folder.path,
+        "document_count": len(docs),
+        "documents": [DocumentResponse.model_validate(d).model_dump(mode="json") for d in docs],
+    }
+
+
+@router.post("/{number}/folders/{folder_id}")
+async def link_folder_to_issue(
+    owner: str,
+    repo: str,
+    number: int,
+    folder_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Attach a folder to an issue (idempotent). Its documents — including all nested
+    sub-folders — resolve live, so docs added to the folder later show up automatically."""
+    repository, issue = _get_issue_or_404(owner, repo, number, db, current_user)
+    folder = db.query(Folder).filter(
+        Folder.id == folder_id, Folder.repository_id == repository.id
+    ).first()
+    if not folder:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Folder not found")
+
+    existing = db.execute(
+        issue_folder_table.select().where(
+            and_(
+                issue_folder_table.c.issue_id == issue.id,
+                issue_folder_table.c.folder_id == folder.id,
+            )
+        )
+    ).first()
+    if not existing:
+        db.execute(issue_folder_table.insert().values(issue_id=issue.id, folder_id=folder.id))
+        db.commit()
+
+    return _folder_payload(db, repository.id, folder)
+
+
+@router.get("/{number}/folders")
+async def list_issue_folders(
+    owner: str,
+    repo: str,
+    number: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List folders attached to an issue, each with its recursively-resolved documents."""
+    repository, issue = _get_issue_or_404(owner, repo, number, db, current_user)
+    rows = db.execute(
+        issue_folder_table.select().where(issue_folder_table.c.issue_id == issue.id)
+    ).fetchall()
+    fids = [r.folder_id for r in rows]
+    if not fids:
+        return []
+    folders = db.query(Folder).filter(
+        Folder.id.in_(fids), Folder.repository_id == repository.id
+    ).order_by(Folder.path).all()
+    return [_folder_payload(db, repository.id, f) for f in folders]
+
+
+@router.delete("/{number}/folders/{folder_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def unlink_folder_from_issue(
+    owner: str,
+    repo: str,
+    number: int,
+    folder_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Detach a folder from an issue (its docs are no longer resolved for this issue)."""
+    repository, issue = _get_issue_or_404(owner, repo, number, db, current_user)
+    db.execute(
+        issue_folder_table.delete().where(
+            and_(
+                issue_folder_table.c.issue_id == issue.id,
+                issue_folder_table.c.folder_id == folder_id,
             )
         )
     )

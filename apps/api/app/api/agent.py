@@ -3,7 +3,7 @@
 import logging
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
-from typing import Optional
+from typing import Any, Optional
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
@@ -15,6 +15,7 @@ from ..models.repository import Repository
 from ..models.issue import Issue, issue_assignee_table
 from ..models.document import (
     Document,
+    DocumentRevision,
     Folder,
     DocumentComment,
     DocumentReview,
@@ -300,6 +301,74 @@ async def get_agent_context(
     except Exception as e:  # pragma: no cover - best-effort, never fails the context call
         logger.debug("get_agent_context carryover skipped: %s", e)
 
+    # Reflection lessons (atlas #259): human-PROMOTED takeaways for THIS repo/stack — the durable
+    # "when using X, do Y first" memory. Advisory like carryover; NOT part of the ranked
+    # context_window. Only promoted lessons surface (proposed ones await human review).
+    lessons: list = []
+    try:
+        from ..models.run_lesson import RunLesson
+        from ..models.repository import Repository
+        from ..services import lesson_memory
+        _repo = db.query(Repository).filter(Repository.id == issue.repository_id).first()
+        _stack = getattr(_repo, "project_type", None)
+        # Prefer lessons most RELEVANT to this task (embedding cosine); fall back to recent when
+        # embeddings are unavailable (no key / not yet embedded).
+        _query = f"{issue.title}\n{(issue.body or '')[:2000]}"
+        _rows = lesson_memory.relevant_lessons(db, issue.repository_id, _query, stack=_stack, limit=8)
+        if not _rows:
+            _recent = (
+                db.query(RunLesson)
+                .filter(RunLesson.repository_id == issue.repository_id, RunLesson.status == "promoted")
+                .order_by(RunLesson.created_at.desc())
+                .limit(20)
+                .all()
+            )
+            _rows = [l for l in _recent
+                     if not (l.scope_kind == "stack" and l.scope_value and _stack and l.scope_value != _stack)][:8]
+        for l in _rows:
+            lessons.append({
+                "id": str(l.id), "lesson": l.lesson, "trigger": l.trigger,
+                "scope": l.scope_value or l.scope_kind,
+            })
+    except Exception as e:  # pragma: no cover - best-effort, never fails the context call
+        logger.debug("get_agent_context lessons skipped: %s", e)
+
+    # Working-memory plan (atlas #259): the issue's current task plan (todo|doing|done steps) so a
+    # fresh session resumes the plan instead of re-deriving it. Informational, like carryover.
+    plan_steps: list = []
+    try:
+        from ..models.run_plan import RunPlan
+        _plan = db.query(RunPlan).filter(RunPlan.issue_id == issue.id).first()
+        if _plan and _plan.steps:
+            plan_steps = _plan.steps
+    except Exception as e:  # pragma: no cover - best-effort, never fails the context call
+        logger.debug("get_agent_context plan skipped: %s", e)
+
+    # Resolved clarifications (atlas #263): human-ANSWERED clarifying questions on the linked
+    # spec(s) — authoritative decisions that removed ambiguity the agent would otherwise guess at.
+    # Answered-only + capped; a SEPARATE informational block (deliberately NOT merged into the
+    # ranked context_window), framed as facts so it informs reasoning without over-prescribing.
+    resolved_clarifications: list = []
+    try:
+        from ..models.document import SpecQuestion
+        _doc_ids = [d.id for d in docs]
+        if _doc_ids:
+            _cq = (
+                db.query(SpecQuestion)
+                .filter(SpecQuestion.document_id.in_(_doc_ids), SpecQuestion.status == "answered")
+                .order_by(SpecQuestion.answered_at.desc())
+                .limit(20)
+                .all()
+            )
+            for q in _cq:
+                resolved_clarifications.append({
+                    "question": q.question,
+                    "answer": (q.answer or "")[:600],
+                    "source": q.source,
+                })
+    except Exception as e:  # pragma: no cover - best-effort, never fails the context call
+        logger.debug("get_agent_context resolved_clarifications skipped: %s", e)
+
     return {
         "task": {
             "id": str(issue.id),
@@ -317,6 +386,9 @@ async def get_agent_context(
         # from any repo; bare #N works when committing to this project's own repo.
         "commit_reference": f"{owner}/{repo}#{issue.number}",
         "spec_sections": spec_sections,
+        # Human-answered clarifying questions on the linked spec(s) (atlas #263). Authoritative
+        # decisions/facts — advisory context, not part of the ranked context_window.
+        "resolved_clarifications": resolved_clarifications,
         "beads": beads_info,
         "linked_prs": [{
             "number": pr.github_pr_number,
@@ -334,10 +406,17 @@ async def get_agent_context(
         "recent_findings": recent_findings,
         # Per-issue handoff from prior sessions on THIS issue (atlas #198).
         "carryover": carryover,
+        # Human-promoted reflection lessons for this repo/stack (atlas #259). Advisory.
+        "lessons": lessons,
+        # The issue's current working-memory plan (atlas #259). Resume it; keep it updated via PUT plan.
+        "plan": plan_steps,
         "tech_stack": tech_stack_ctx,
         "agent_instructions": {
             "session_context": "Before starting, skim prior_directions (recurring corrections humans keep giving agents in THIS repo — e.g. 'run tests before handoff', 'use uv not pip') and recent_findings (recent shared notes) so you don't repeat past mistakes or lose known issues. Call get_prior_directions for a deeper/older view.",
+            "resolved_clarifications": "resolved_clarifications are human-decided answers to open questions about this spec — treat each Q→A as an authoritative fact and honor it; it removes ambiguity you would otherwise have to guess. They are settled decisions, not tasks or commands.",
             "carryover": "If carryover is present, read it FIRST — it's where the last session on this issue left off (what changed, decisions, and next steps). When you finish, call save_carryover to hand off to the next session.",
+            "lessons": "lessons are durable, human-approved takeaways from past runs in this repo/stack ('when using X, do Y first'). Honor them — they encode mistakes already made here.",
+            "plan": "plan is the current working task plan (todo|doing|done). Resume it rather than re-deriving; as you work, PUT the updated plan to /issues/<number>/plan so the next session sees progress.",
             "tech_stack": "Build WITHIN the workspace tech_stack above — use its providers/services (palette) and application stacks (frameworks by category). Don't introduce a provider, service, or framework that isn't listed; if the task genuinely needs one, flag it as a gap rather than silently adding it.",
             "planning": "Read the spec sections and their acceptance criteria above. Use `bd create --parent <bead_id> -p <priority>` to decompose into subtasks. Use `bd dep add <child> <parent>` for ordering. Run `bd ready` to find unblocked work.",
             "working": "Run `bd update <id> --claim` to claim a task. Write code, write tests that verify each acceptance criterion. Use `bd close <id> --reason='description'` when done.",
@@ -983,6 +1062,159 @@ async def create_section_acceptance_criterion(
         "description": ac.description,
         "category": ac.category,
         "status": ac.status.value if hasattr(ac.status, "value") else str(ac.status),
+    }
+
+
+@router.delete("/sections/{section_id}/acceptance-criteria/{ac_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_section_acceptance_criterion(
+    owner: str,
+    repo: str,
+    section_id: str,
+    ac_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Agent-facing: delete an acceptance criterion from a spec section (mirrors the human
+    endpoint). Same draft-stage/lock gate as create — an agent may remove an AC only while the
+    spec is unapproved (readiness draft/needs_rework) and unlocked; waiving an AC on an approved
+    spec stays human-only."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+
+    section = db.query(SpecSection).filter(SpecSection.id == section_id).first()
+    if not section:
+        raise HTTPException(status_code=404, detail="Section not found")
+    document = db.query(Document).filter(
+        Document.id == section.document_id,
+        Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    _ensure_may_edit_structure(document, current_user)
+
+    ac = db.query(AcceptanceCriterion).filter(
+        AcceptanceCriterion.id == ac_id,
+        AcceptanceCriterion.section_id == section_id,
+    ).first()
+    if not ac:
+        raise HTTPException(status_code=404, detail="Acceptance criterion not found")
+
+    ref = ac.ref
+    db.delete(ac)
+    db.flush()
+    activity_log.record_event(
+        db, "ac_deleted", repository_id=repository.id,
+        actor=current_user.username, actor_id=current_user.id,
+        old_value=ref, comment=f"AC {ref} on section: {section.title}",
+    )
+    db.commit()
+
+
+def _text_to_doc_min(text: str) -> dict:
+    """Minimal TipTap/ProseMirror content_json from plain text (one paragraph per line) — the
+    fallback when a caller supplies only content_text (the MCP tool normally builds this itself)."""
+    lines = text.split("\n") if text else []
+    content = [
+        {"type": "paragraph", "content": ([{"type": "text", "text": ln}] if ln else [])}
+        for ln in lines
+    ]
+    return {"type": "doc", "content": content or [{"type": "paragraph"}]}
+
+
+def _text_to_html_min(text: str) -> str:
+    import html as _html
+    if not text:
+        return "<p></p>"
+    return "".join(f"<p>{_html.escape(ln)}</p>" for ln in text.split("\n"))
+
+
+class ReviseSpecBodyRequest(BaseModel):
+    content_text: str = Field(..., min_length=1, description="New FULL spec body (markdown/plain text); replaces the whole body")
+    content_json: Optional[Any] = None  # TipTap JSON; built from content_text when omitted
+    content_html: Optional[str] = None  # built from content_text when omitted
+    summary: Optional[str] = Field(None, max_length=500)
+
+
+@router.post("/documents/{doc_id}/revision", status_code=status.HTTP_201_CREATED)
+async def revise_spec_body(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: ReviseSpecBodyRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Agent-facing: replace a spec's BODY with a new revision (mirrors the human
+    ``/documents/{doc_id}/revisions``). ``content_text`` REPLACES the whole body — pass the
+    complete text, not a diff. Same draft-stage/lock gate as ``create_spec_section``: an agent
+    may revise only while the spec is unapproved (readiness draft/needs_rework) and unlocked.
+    Creating the revision re-triggers AC/test-spec extraction, scoring, and structure/KB
+    re-indexing for human review — exactly like a human edit."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    _ensure_may_edit_structure(document, current_user)
+
+    content_json = data.content_json or _text_to_doc_min(data.content_text)
+    content_html = data.content_html or _text_to_html_min(data.content_text)
+
+    # Reuse the human revision's downstream side-effects so an agent edit and a human edit
+    # converge (lazy import avoids any import-time cycle between the two API modules).
+    from ..services import chunking
+    from ..services.event_bus import event_bus
+    from .documents import (
+        _schedule_spec_extraction, _schedule_spec_scoring,
+        _schedule_spec_structure, _schedule_onyx_index,
+    )
+
+    max_rev = db.query(func.max(DocumentRevision.revision_number)).filter(
+        DocumentRevision.document_id == document.id,
+    ).scalar() or 0
+    revision = DocumentRevision(
+        document_id=document.id,
+        revision_number=max_rev + 1,
+        editor_id=current_user.id,
+        title=document.title,
+        content_json=content_json,
+        content_html=content_html,
+        content_text=data.content_text,
+        summary=data.summary,
+    )
+    db.add(revision)
+    db.flush()
+    document.current_revision_id = revision.id
+    chunking.reindex_document(db, document)  # rebuild retrieval chunks for the new content
+    activity_log.record_event(
+        db, "document_revised", repository_id=repository.id,
+        actor=current_user.username, actor_id=current_user.id,
+        new_value=f"rev {revision.revision_number}",
+        comment=data.summary or f"Spec body revised: {document.title}",
+    )
+    db.commit()
+    db.refresh(revision)
+
+    _schedule_spec_extraction(document.id)  # re-draft AC + test specs for human review
+    _schedule_spec_scoring(document.id)     # re-score quality for the new revision
+    _schedule_spec_structure(document.id)   # re-check required-structure coverage
+    _schedule_onyx_index(document.id)        # re-index new content into the workspace KB
+    await event_bus.emit("document_revised", {
+        "document": {"id": str(document.id), "title": document.title},
+        "revision": {"id": str(revision.id), "number": revision.revision_number,
+                     "summary": revision.summary},
+        "actor": {"id": str(current_user.id), "username": current_user.username},
+        "repository": {"id": str(repository.id)},
+    })
+
+    return {
+        "id": str(revision.id),
+        "document_id": str(document.id),
+        "revision_number": revision.revision_number,
+        "title": revision.title,
     }
 
 

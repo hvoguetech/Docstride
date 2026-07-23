@@ -33,5 +33,11 @@ celery.conf.update(
             "task": "runs.reap_stale",
             "schedule": float(settings.RUN_REAPER_INTERVAL_SECS),
         },
+        # Backstop for the LangGraph human/coding-in-the-loop: resume graph runs whose delegated
+        # coding run finished but whose completion callback was missed (atlas #259 M5).
+        "reconcile-waiting-graphs": {
+            "task": "runs.reconcile_waiting_graphs",
+            "schedule": float(settings.GRAPH_RECONCILE_INTERVAL_SECS),
+        },
     },
 )

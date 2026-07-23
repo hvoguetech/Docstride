@@ -1,0 +1,5 @@
+#!/bin/sh
+# Strip the "Co-Authored-By: Claude ..." trailer from commit messages (user preference,
+# 2026-07-08). Installed in .beads/hooks because core.hooksPath points here, not .git/hooks.
+# $1 is the path to the commit message file. -i.bak keeps this portable across BSD/GNU sed.
+sed -i.bak '/^Co-Authored-By: Claude/d' "$1" && rm -f "$1.bak"

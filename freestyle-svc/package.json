@@ -1,0 +1,27 @@
+{
+  "name": "freestyle-svc",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Minimal standalone Freestyle preview service (atlas #259). Provisions a Freestyle VM that clones a repo, runs its dev server, and serves it on a preview domain. Decoupled from the E2B orchestrator — needs only FREESTYLE_API_KEY + a shared secret.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/server.js",
+    "dev": "tsx watch src/server.ts"
+  },
+  "dependencies": {
+    "@freestyle-sh/with-java": "^0.2.11",
+    "@freestyle-sh/with-nodejs": "^0.2.12",
+    "@freestyle-sh/with-python": "^0.2.11",
+    "fastify": "^5.2.0",
+    "freestyle": "^0.1.63"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}

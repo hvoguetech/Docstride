@@ -162,3 +162,31 @@ def accessible_repo_ids_for_user(db: Session, user) -> set:
         except Exception:  # pragma: no cover - RBAC lookup is best-effort
             pass
     return ids
+
+
+def listable_repo_ids_for_user(db: Session, user) -> set:
+    """Repo ids the user should SEE in the projects list across all workspaces — ROLE-AWARE, so
+    the list never shows a project they'd be 403'd from opening (mirrors ensure_repo_access):
+
+      * repos they own (anywhere) + explicit per-project grants (repository_members), plus
+      * every repo in a workspace where they own it or hold a FULL-ACCESS role (owner/admin/agent).
+
+    Confined roles (user/customer) do NOT get the whole workspace — only owned + assigned. This is
+    what /repos should filter on; the owner-OR-member-only filter it used before hid projects from
+    workspace admins/agents who own no repo and have no explicit grant."""
+    ids = {rid for (rid,) in db.query(Repository.id).filter(Repository.owner_id == user.id).all()}
+    ids.update(
+        rm.repository_id
+        for rm in db.query(RepositoryMember.repository_id).filter(RepositoryMember.user_id == user.id).all()
+    )
+    for ws in db.query(Workspace).all():
+        try:
+            roles = get_user_roles(user.username, ws.slug) or []
+        except Exception:  # pragma: no cover - RBAC lookup is best-effort
+            roles = []
+        if ws.owner_id == user.id or _has_full_access(roles):
+            ids.update(
+                rid for (rid,) in
+                db.query(Repository.id).filter(Repository.workspace_id == ws.id).all()
+            )
+    return ids

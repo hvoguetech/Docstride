@@ -170,10 +170,10 @@ export default function GroupsPage() {
               <Card>
                 <CardContent className="p-6">
                   <div className="flex items-center space-x-2">
-                    <CheckCircle2 className="h-4 w-4 text-blue-500" />
+                    <CheckCircle2 className="h-4 w-4 text-primary" />
                     <span className="text-sm font-medium">Progress</span>
                   </div>
-                  <div className="text-2xl font-bold mt-2 text-blue-600">
+                  <div className="text-2xl font-bold mt-2 text-primary">
                     {stats.issues > 0 ? Math.round((stats.closed / stats.issues) * 100) : 0}%
                   </div>
                   <p className="text-xs text-muted-foreground mt-1">

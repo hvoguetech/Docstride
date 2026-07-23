@@ -62,11 +62,13 @@ def test_stacks_stored_and_catalog_exposed(client, support_ws, owner):
 def test_extract_from_repo(client, support_ws, owner, monkeypatch):
     """Extract-from-code: manifests fetched via the App → LLM → providers + stacks."""
     client.set_user(owner)
-    from app.services import workspace_llm, github_install
+    from app.services import github_install, ai_stage_resolver
     from app.services.connectors import github_api
     from app.services import llm as llm_mod
-    monkeypatch.setattr(workspace_llm, "resolve_for_workspace",
-                        lambda db, wid: workspace_llm.AnthropicCreds(api_key="k", model="m", source="workspace"))
+    from app.services.ai_stage_resolver import StageResolution
+    monkeypatch.setattr(ai_stage_resolver, "effective_creds",
+                        lambda db, wid, stage: StageResolution(stage=stage, available=True, source="admin",
+                                                               provider="anthropic", model="m", api_key="k"))
     monkeypatch.setattr(github_install, "workspace_token", lambda db, wid: ("ghs_tok", "app"))
     monkeypatch.setattr(github_api, "get_file_content",
                         lambda token, o, r, path, **k: '{"dependencies":{"next":"14"}}' if path == "package.json" else None)
@@ -82,9 +84,11 @@ def test_extract_from_repo(client, support_ws, owner, monkeypatch):
 def test_extract_returns_empty_without_github(client, support_ws, owner, monkeypatch):
     """No App connection → empty proposal (fail-open), not an error."""
     client.set_user(owner)
-    from app.services import workspace_llm, github_install
-    monkeypatch.setattr(workspace_llm, "resolve_for_workspace",
-                        lambda db, wid: workspace_llm.AnthropicCreds(api_key="k", model="m", source="workspace"))
+    from app.services import github_install, ai_stage_resolver
+    from app.services.ai_stage_resolver import StageResolution
+    monkeypatch.setattr(ai_stage_resolver, "effective_creds",
+                        lambda db, wid, stage: StageResolution(stage=stage, available=True, source="admin",
+                                                               provider="anthropic", model="m", api_key="k"))
     monkeypatch.setattr(github_install, "workspace_token", lambda db, wid: None)
     r = client.post(f"{_ws_url(support_ws.slug)}/extract", json={"owner": "acme", "repo": "web"})
     assert r.status_code == 200
@@ -108,10 +112,12 @@ def test_propose_seeds_fragment_from_description(client, support_ws, owner, monk
     canned = ('{"providers": {"railway": {"services": ["Postgres", "Redis"]}}, '
               '"capabilities": {"cache": ["railway:Redis"]}}')
     from app.services import llm as llm_mod
-    from app.services import workspace_llm
+    from app.services import ai_stage_resolver
+    from app.services.ai_stage_resolver import StageResolution
     # Enable creds + stub the LLM call (imported inside propose_fragment from app.services.llm).
-    monkeypatch.setattr(workspace_llm, "resolve_for_workspace",
-                        lambda db, wid: workspace_llm.AnthropicCreds(api_key="k", model="m", source="workspace"))
+    monkeypatch.setattr(ai_stage_resolver, "effective_creds",
+                        lambda db, wid, stage: StageResolution(stage=stage, available=True, source="admin",
+                                                               provider="anthropic", model="m", api_key="k"))
     monkeypatch.setattr(llm_mod, "call_llm", lambda system, user, model=None, api_key=None: canned)
     r = client.post(f"{_ws_url(support_ws.slug)}/propose", json={"description": "We run on Railway with Postgres and Redis."})
     assert r.status_code == 200, r.text

@@ -205,7 +205,7 @@ export default function BoardPage() {
           <Kanban className="h-10 w-10 mx-auto mb-3 text-muted-foreground/40" />
           <p className="font-medium">No board yet</p>
           <p className="text-sm text-muted-foreground mt-1">
-            This repository doesn&apos;t have a board yet.
+            This project doesn&apos;t have a board yet.
           </p>
           <Button variant="outline" size="sm" className="mt-4" asChild>
             <Link href="/repositories">Go to Projects</Link>

@@ -154,6 +154,26 @@ def _extract_tokens(usage: Any) -> int | None:
     return total if seen else None
 
 
+def _extract_token_split(usage: Any) -> dict | None:
+    """Per-type token counts from an assistant ``usage`` block (input/output/cache),
+    preserved so a run's cache-hit ratio and exact cost can be computed. None when the
+    block carries no recognized counts."""
+    if not isinstance(usage, dict):
+        return None
+
+    def _int(k: str) -> int:
+        v = usage.get(k)
+        return int(v) if isinstance(v, (int, float)) else 0
+
+    split = {
+        "input": _int("input_tokens"),
+        "output": _int("output_tokens"),
+        "cache_creation": _int("cache_creation_input_tokens"),
+        "cache_read": _int("cache_read_input_tokens"),
+    }
+    return split if any(split.values()) else None
+
+
 def _base_event(line: dict, role: str, etype: str) -> dict:
     """Build the common envelope shared by every event from a line."""
     ev: dict[str, Any] = {
@@ -184,6 +204,7 @@ def _parse_assistant(line: dict) -> list[dict]:
 
     model = msg.get("model")
     tokens = _extract_tokens(msg.get("usage"))
+    token_split = _extract_token_split(msg.get("usage"))
     events: list[dict] = []
 
     for block in content:
@@ -225,6 +246,10 @@ def _parse_assistant(line: dict) -> list[dict]:
     # inflating AgentRun.total_tokens (runs.ingest_transcript sums event tokens).
     if tokens is not None and events:
         events[0]["tokens"] = tokens
+    # Attribute the per-type split to the same single event as the summed tokens, so a
+    # run-level sum over events reconstructs the true per-type totals (not multiply-counted).
+    if token_split is not None and events:
+        events[0]["token_split"] = token_split
 
     return events
 

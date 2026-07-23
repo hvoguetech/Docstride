@@ -8,6 +8,7 @@ import { apiFetch, getToken } from '@/lib/use-api';
 import { useCurrentUser } from '@/lib/use-current-user';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { FolderShareDialog } from './folder-share-dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -21,7 +22,7 @@ import {
 import {
   ChevronRight, ChevronDown, Folder, FolderOpen, FileText, File, Image, FileCode,
   FolderPlus, FilePlus, Upload, MoreHorizontal, Edit, Trash2, Loader2, Rocket, X,
-  Eye, Download,
+  Eye, Download, Share2,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -54,6 +55,7 @@ interface TreeActions {
   newSubfolder: (parentId: string) => void;
   renameFolder: (id: string, current: string) => void;
   deleteFolder: (id: string, name: string) => void;
+  shareFolder: (id: string, name: string) => void;
   renameDoc: (id: string, current: string) => void;
   deleteDoc: (id: string, name: string) => void;
   renameFile: (id: string, current: string) => void;
@@ -131,8 +133,8 @@ function FolderNodeComponent({
           ) : <span className="w-3.5" />}
         </button>
 
-        {isExpanded ? <FolderOpen className="h-4 w-4 text-blue-500 shrink-0" />
-                    : <Folder className="h-4 w-4 text-blue-500 shrink-0" />}
+        {isExpanded ? <FolderOpen className="h-4 w-4 text-primary shrink-0" />
+                    : <Folder className="h-4 w-4 text-primary shrink-0" />}
 
         <Link
           href={`/${owner}/${repo}/docs?folder=${folder.id}`}
@@ -170,6 +172,9 @@ function FolderNodeComponent({
             <DropdownMenuSeparator />
             <DropdownMenuItem onClick={() => a.renameFolder(folder.id, folder.name)}>
               <Edit className="h-4 w-4 mr-2" /> Rename
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => a.shareFolder(folder.id, folder.name)}>
+              <Share2 className="h-4 w-4 mr-2" /> Share
             </DropdownMenuItem>
             <DropdownMenuItem className="text-red-600" onClick={() => a.deleteFolder(folder.id, folder.name)}>
               <Trash2 className="h-4 w-4 mr-2" /> Delete
@@ -222,7 +227,7 @@ function DocRow({ doc, owner, repo, level, activeDocId }: {
       ) : (
         <span className="w-5 shrink-0" />
       )}
-      <FileText className="h-4 w-4 text-blue-400 shrink-0" />
+      <FileText className="h-4 w-4 text-primary shrink-0" />
       {a.selectMode ? (
         <button type="button" onClick={() => a.toggleDoc(doc.id)} className="flex-1 text-sm truncate text-left">
           {doc.title}
@@ -427,6 +432,7 @@ export function DocumentsTreeView({
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState<string | null>(null);
   const [moveTarget, setMoveTarget] = useState<MoveTarget | null>(null);
+  const [sharingFolder, setSharingFolder] = useState<{ id: string; name: string } | null>(null);
   const [viewFile, setViewFile] = useState<FileItem | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const uploadFolderRef = useRef<string | null>(null);
@@ -442,6 +448,9 @@ export function DocumentsTreeView({
   const { user } = useCurrentUser();
   const isOwner = !!user && user.username === owner;
   const [backfilling, setBackfilling] = useState(false);
+  // Import / Import all CTAs hidden per product request. Flip to true to re-enable
+  // (import machinery + handlers below are left intact).
+  const SHOW_IMPORT_CTAS = false;
 
   const toggleDoc = (id: string) => setSelectedDocs((prev) => {
     const next = new Set(prev);
@@ -532,6 +541,7 @@ export function DocumentsTreeView({
       if (!window.confirm(`Delete folder "${name}" and its contents? This cannot be undone.`)) return;
       run(id, async () => { await apiFetch(`${base}/folders/${id}`, { method: 'DELETE' }); }, 'Folder deleted');
     },
+    shareFolder: (id, name) => setSharingFolder({ id, name }),
     renameDoc: (id, current) => {
       const title = window.prompt('Rename document:', current)?.trim();
       if (!title || title === current) return;
@@ -667,20 +677,32 @@ export function DocumentsTreeView({
       <input ref={fileInputRef} type="file" multiple className="hidden" onChange={handleUpload} />
       <input ref={importInputRef} type="file" accept=".md,.markdown,.txt,.html,.htm,.pdf,.docx" className="hidden" onChange={handleImportSpec} />
       <FileViewerDialog file={viewFile} owner={owner} repo={repo} onClose={() => setViewFile(null)} />
+      <FolderShareDialog
+        owner={owner}
+        repo={repo}
+        folderId={sharingFolder?.id ?? null}
+        folderName={sharingFolder?.name}
+        open={sharingFolder !== null}
+        onOpenChange={(o) => { if (!o) setSharingFolder(null); }}
+      />
 
       <div className="space-y-2">
         <div className="flex items-center justify-between px-1">
           <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Explorer</span>
           <div className="flex items-center space-x-0.5">
-            <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs"
-                    onClick={() => importInputRef.current?.click()}
-                    title="Import a .md / .html / .pdf / .docx file as a spec document">Import</Button>
-            {isOwner && (
-              <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs"
-                      onClick={handleBackfill} disabled={backfilling}
-                      title="Import ALL existing uploaded files in this repo as spec documents (workspace owner only)">
-                {backfilling ? '…' : 'Import all'}
-              </Button>
+            {SHOW_IMPORT_CTAS && (
+              <>
+                <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs"
+                        onClick={() => importInputRef.current?.click()}
+                        title="Import a .md / .html / .pdf / .docx file as a spec document">Import</Button>
+                {isOwner && (
+                  <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs"
+                          onClick={handleBackfill} disabled={backfilling}
+                          title="Import ALL existing uploaded files in this repo as spec documents (workspace owner only)">
+                    {backfilling ? '…' : 'Import all'}
+                  </Button>
+                )}
+              </>
             )}
             <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs" onClick={expandAll}>Expand</Button>
             <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs" onClick={collapseAll}>Collapse</Button>
@@ -717,7 +739,7 @@ export function DocumentsTreeView({
               !activeFolderId && !activeDocId ? 'bg-accent text-accent-foreground' : 'hover:bg-muted/50'
             }`}
           >
-            <Folder className="h-4 w-4 text-blue-500" />
+            <Folder className="h-4 w-4 text-primary" />
             <span>Root</span>
           </Link>
 
@@ -778,7 +800,7 @@ export function DocumentsTreeView({
               disabled={moveTarget?.folderId === null}
               onClick={() => doMove(null)}
             >
-              <Folder className="h-4 w-4 mr-2 inline text-blue-500" /> Root
+              <Folder className="h-4 w-4 mr-2 inline text-primary" /> Root
             </button>
             {folderOptions.map((f) => (
               <button
@@ -787,7 +809,7 @@ export function DocumentsTreeView({
                 disabled={moveTarget?.folderId === f.id}
                 onClick={() => doMove(f.id)}
               >
-                <Folder className="h-4 w-4 mr-2 inline text-blue-500" />
+                <Folder className="h-4 w-4 mr-2 inline text-primary" />
                 <span style={{ paddingLeft: `${f.depth * 12}px` }}>{f.name}</span>
               </button>
             ))}

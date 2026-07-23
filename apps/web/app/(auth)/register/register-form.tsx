@@ -8,7 +8,7 @@ import { Label } from '@/components/ui/label';
 import { registerAction } from '@/lib/server-actions/auth';
 
 const inputClass =
-  'mt-1 border-white/15 bg-white/5 text-white placeholder:text-white/40 focus-visible:ring-indigo-400';
+  'mt-1 border-white/15 bg-white/5 text-white placeholder:text-white/40 focus-visible:ring-ring';
 
 export function RegisterForm() {
   const [error, setError] = useState<string>('');
@@ -30,7 +30,7 @@ export function RegisterForm() {
       const result = await registerAction(formData);
 
       if (result.success) {
-        router.push('/dashboard');
+        router.push('/builder');
         router.refresh();
       } else {
         setError(result.error || 'Registration failed');
@@ -107,7 +107,7 @@ export function RegisterForm() {
       <div>
         <Button
           type="submit"
-          className="w-full bg-white font-semibold text-slate-900 hover:bg-indigo-50"
+          className="w-full bg-white font-semibold text-slate-900 hover:bg-accent"
           disabled={isPending}
         >
           {isPending ? 'Creating account...' : 'Create account'}

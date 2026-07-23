@@ -460,6 +460,19 @@ def create_acceptance_criterion(section_id: str, description: str, category: str
 
 
 @mcp.tool()
+def delete_acceptance_criterion(section_id: str, ac_id: str,
+                                owner: str = "", repo: str = "") -> Any:
+    """Delete an acceptance criterion from a spec section. Use to remove a wrong or redundant
+    criterion while authoring/refining a spec. `ac_id` is the AC's id (from get_document, which
+    returns each section's ACs, or from create_acceptance_criterion). Same draft-stage/lock gate
+    as create_acceptance_criterion — allowed only while the spec is unapproved (readiness
+    draft/needs_rework) and unlocked (403/409 otherwise). To instead mark an AC met/waived rather
+    than remove it, use update_acceptance_criterion; waiving on an approved spec stays human-only."""
+    o, r = _repo(owner, repo)
+    return _request("DELETE", f"/repos/{o}/{r}/agent/sections/{section_id}/acceptance-criteria/{ac_id}")
+
+
+@mcp.tool()
 def link_pull_request(issue_number: int, pr_number: int, pr_url: str, title: str,
                       state: str = "open", author: str = "", branch: str = "",
                       owner: str = "", repo: str = "") -> Any:
@@ -924,6 +937,30 @@ def create_document(
 
 
 @mcp.tool()
+def update_document(doc_id: str, content: str, summary: str = "",
+                    owner: str = "", repo: str = "") -> Any:
+    """Replace a spec/document's BODY with new content (creates a new revision).
+
+    `content` is the FULL new body as plain text/markdown — it REPLACES the whole body, so pass
+    the complete text, not a diff (read the current body first with get_document, edit it, send it
+    back whole). `summary` optionally notes what changed. Returns the created revision.
+
+    Agent access is gated the same way as create_spec_section / create_acceptance_criterion: an
+    agent may revise only while the spec is unapproved (readiness draft/needs_rework) and unlocked
+    — a human owns approval (403 if approved, 409 if locked). Saving the revision re-triggers
+    acceptance-criteria / test-spec extraction and scoring for human review, so edit the body and
+    the derived ACs/tests re-draft automatically. To change AC status use update_acceptance_criterion;
+    to add/remove ACs use create_/delete_acceptance_criterion."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/agent/documents/{doc_id}/revision", json={
+        "content_text": content,
+        "content_json": _text_to_doc(content),
+        "content_html": _text_to_html(content),
+        "summary": summary or None,
+    })
+
+
+@mcp.tool()
 def list_folders(owner: str = "", repo: str = "") -> Any:
     """List the repo's document folders (id, name, parent_id, path). Use to see the folder
     structure before filing a spec with create_document(folder_id=...) or moving one with
@@ -975,6 +1012,53 @@ def list_document_references(doc_id: str, owner: str = "", repo: str = "") -> An
     """List the documents this document references (outgoing edges) — each a {id, title, ...}."""
     o, r = _repo(owner, repo)
     return _request("GET", f"/repos/{o}/{r}/documents/{doc_id}/references")
+
+
+@mcp.tool()
+def link_document_to_issue(issue_number: int, doc_id: str, primary: bool = False,
+                           owner: str = "", repo: str = "") -> Any:
+    """Link a spec/document to an EXISTING issue (idempotent). This is how you SET or RE-POINT an
+    issue's spec after it was created — `create_task`'s `spec_id` only applies at creation, so use
+    this to bind a spec authored later, or to move an issue onto a revised/superseding spec.
+
+    Two kinds of link (atlas #355): pass `primary=True` to make it the issue's PRIMARY spec — the
+    ONE document whose acceptance criteria drive the close-gate (setting a new primary clears the
+    old one and stamps the current revision for staleness). Omit it (default) for a SECONDARY
+    reference, which is linked for context but does not gate. Organizational/execution action
+    (agent-allowed); a human still approves the spec and closes the work. Returns the linked
+    document with its is_primary / spec_is_stale flags."""
+    o, r = _repo(owner, repo)
+    suffix = "?primary=true" if primary else ""
+    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/documents/{doc_id}{suffix}")
+
+
+@mcp.tool()
+def set_primary_spec(issue_number: int, doc_id: str, owner: str = "", repo: str = "") -> Any:
+    """Designate a document as the issue's PRIMARY spec (atlas #355) — the one whose acceptance
+    criteria drive the close-gate. Links it if needed, clears any other primary, and stamps the
+    current revision as the staleness anchor. Returns the re-evaluated AC snapshot
+    (acceptance_total / met / not_met) plus spec_is_stale, readiness, and is_locked, so you can see
+    the gate impact immediately. Agent-allowed; a human still approves the spec and closes."""
+    o, r = _repo(owner, repo)
+    return _request("PUT", f"/repos/{o}/{r}/issues/{issue_number}/documents/{doc_id}/primary")
+
+
+@mcp.tool()
+def unlink_document_from_issue(issue_number: int, doc_id: str, owner: str = "", repo: str = "") -> Any:
+    """Unlink a spec/document from an issue (idempotent). Removes the issue↔spec link so the issue
+    no longer gates on that document's acceptance criteria. Removing the primary leaves the issue
+    with no primary spec (the gate then falls back to any remaining linked docs)."""
+    o, r = _repo(owner, repo)
+    return _request("DELETE", f"/repos/{o}/{r}/issues/{issue_number}/documents/{doc_id}")
+
+
+@mcp.tool()
+def list_issue_documents(issue_number: int, owner: str = "", repo: str = "") -> Any:
+    """List the documents/specs linked to an issue — each a {id, title, is_primary, spec_is_stale,
+    ...}, primary first. `is_primary` marks the spec that drives the close-gate; `spec_is_stale` is
+    true when that primary has been revised since it was made primary (atlas #355)."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/documents")
 
 
 @mcp.tool()

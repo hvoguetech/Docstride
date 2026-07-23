@@ -62,6 +62,54 @@ def _serialize_history(rows) -> list[PromptTemplateResponse]:
     return [PromptTemplateResponse.model_validate(r) for r in rows]
 
 
+# Human-facing metadata for the editable prompt keys (the registry stores only prompt text).
+KEY_META = {
+    "spec.scoring": {
+        "label": "Spec quality scoring",
+        "description": "LLM scoring of a spec's quality attributes (0–100). Advisory — feeds the "
+                       "Spec Advisor; does not block gates.",
+    },
+    "spec.agent": {
+        "label": "Spec assistant",
+        "description": "The AI assistant that drafts and refines specs in the document chat.",
+    },
+    "spec.structure": {
+        "label": "Spec structure extraction",
+        "description": "Extracts the required structure (sections + acceptance criteria) from a "
+                       "spec body.",
+    },
+    "spec.extraction": {
+        "label": "Spec extraction (verification plan)",
+        "description": "Drafts acceptance criteria + test-case specs from a spec on ingest, each "
+                       "with a verbatim source span.",
+    },
+    "spec.writer": {
+        "label": "Spec writer (draft from an idea)",
+        "description": "Drafts a full spec from a short idea. Editable rubric (voice/quality) only — "
+                       "the stable ID + acceptance-criteria format is locked in code so structuring "
+                       "keeps working.",
+    },
+}
+
+
+# ── list editable keys (both scopes reuse the same registry) ───────────────────
+
+@prompts_repo_router.get("", response_model=list[dict])
+async def list_repo_prompts(
+    owner: str, repo: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The editable prompt keys (label + description) this project can override."""
+    _repo_or_404(owner, repo, db, current_user)
+    return [
+        {"key": k,
+         "label": KEY_META.get(k, {}).get("label", k),
+         "description": KEY_META.get(k, {}).get("description", "")}
+        for k in prompt_registry.DEFAULTS
+    ]
+
+
 # ── repository (project) scope ────────────────────────────────────────────────
 
 @prompts_repo_router.get("/{key}", response_model=EffectivePrompt)

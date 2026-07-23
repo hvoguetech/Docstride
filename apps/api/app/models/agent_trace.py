@@ -102,6 +102,15 @@ class AgentRun(Base):
     git_commit = Column(String(64), nullable=True)
     cwd = Column(String(1024), nullable=True)
 
+    # Runtime dispatch (Agents control plane, atlas #259). ``runtime`` names the RunEngine
+    # adapter that executes this run (coding_agent | spec_agent | langgraph — see
+    # services/run_engine); NULL on legacy/hook-captured runs. ``engine_input`` is the
+    # engine-specific kickoff payload persisted at launch so the worker can rehydrate the
+    # whole run from ``run_id`` alone (Inngest-clean: thin task payload = run_id only). No
+    # secrets belong here — creds resolve at execution time from the workspace, not the row.
+    runtime = Column(String(20), nullable=True)
+    engine_input = Column(JSONB, nullable=True)
+
     # Staleness/churn anchor: the DocumentRevision the run's linked spec was at when this
     # run claimed/bound its bead. Staleness = this != Document.current_revision_id; churn =
     # diff two runs' revisions' content_text. (Replaced the former Dolt-HEAD dolt_snapshot,

@@ -11,6 +11,7 @@ import secrets
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from typing import List, Optional
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ..core.database import get_db
@@ -36,7 +37,10 @@ DEFAULT_ROLE = "user"
 
 
 class AddMemberRequest(BaseModel):
-    username: str
+    # Identify the existing user to add by EITHER username or email. `username` also accepts an
+    # email typed into it (the UI has one "username or email" box), so old callers keep working.
+    username: Optional[str] = None
+    email: Optional[str] = None
     role: str = DEFAULT_ROLE
 
 
@@ -93,6 +97,22 @@ async def list_members(
     return [_enrich(slug, m["username"], m["role"], db) for m in get_workspace_members(slug)]
 
 
+def _resolve_member_user(db: Session, *, username: Optional[str], email: Optional[str]):
+    """Find the existing user to add — by email (case-insensitive exact) or username. A value
+    typed into the username box that looks like an email is treated as an email, so the single
+    'username or email' field resolves either way. Returns (User|None, the identifier we searched)."""
+    ident_email = (email or "").strip()
+    uname = (username or "").strip()
+    if not ident_email and "@" in uname:   # email typed into the username box
+        ident_email, uname = uname, ""
+    if ident_email:
+        user = db.query(User).filter(func.lower(User.email) == ident_email.lower()).first()
+        return user, ident_email
+    if uname:
+        return db.query(User).filter(User.username == uname).first(), uname
+    return None, ""
+
+
 @router.post("", response_model=MemberResponse)
 async def add_member(
     slug: str,
@@ -100,21 +120,30 @@ async def add_member(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Add a member to a workspace with a team role (owner/admin only)."""
+    """Add an existing user to a workspace with a team role (owner/admin only). The user may be
+    identified by username OR email — inviting someone who has no account yet is a separate flow."""
     ws = get_workspace_or_404(slug, db)
     _require_member_admin(ws, current_user)
     _validate_role(data.role)
 
-    user = db.query(User).filter(User.username == data.username).first()
-    if not user:
-        raise HTTPException(404, f"User '{data.username}' not found")
+    if not (data.username or data.email):
+        raise HTTPException(400, "Provide a username or email")
 
+    user, ident = _resolve_member_user(db, username=data.username, email=data.email)
+    if not user:
+        raise HTTPException(
+            404,
+            f"No account found for '{ident}'. They must already have an account to be added — "
+            "double-check the email/username.",
+        )
+
+    uname = user.username  # resolve to the canonical username for role assignment
     # A member holds at most one team role — clear any existing ones first so
     # re-adding doesn't stack roles.
-    for old_role in get_user_roles(data.username, slug):
-        remove_role(data.username, old_role, slug)
-    assign_role(data.username, data.role, slug)
-    return _enrich(slug, data.username, data.role, db)
+    for old_role in get_user_roles(uname, slug):
+        remove_role(uname, old_role, slug)
+    assign_role(uname, data.role, slug)
+    return _enrich(slug, uname, data.role, db)
 
 
 @router.patch("/{username}", response_model=MemberResponse)

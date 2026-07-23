@@ -9,7 +9,6 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ReadinessControls } from './readiness-controls';
 import { AcceptanceCriteriaPanel } from './acceptance-criteria-panel';
 import { SpecAdvisorPanel } from './spec-advisor-panel';
-import { SpecLinkedIssuesPanel } from './spec-linked-issues-panel';
 import { SpecQualityPanel } from './spec-quality-panel';
 import { SpecStructurePanel } from './spec-structure-panel';
 import { Button } from '@/components/ui/button';
@@ -136,6 +135,8 @@ interface DocComment {
   author_username: string;
   resolved: boolean;
   revision_number?: number | null;
+  line_start?: number | null;
+  line_end?: number | null;
   created_at: string;
 }
 
@@ -405,6 +406,20 @@ function SpecSectionsPanel({
     });
   };
 
+  // Jump to a section from the index: expand it, then scroll it into view.
+  const scrollToSection = (id: string) => {
+    setExpandedSections((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+    requestAnimationFrame(() => {
+      window.document
+        .getElementById(`spec-section-${id}`)
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  };
+
   const handleAddSection = async () => {
     if (!newTitle.trim()) return;
     setIsAddingSection(true);
@@ -549,6 +564,42 @@ function SpecSectionsPanel({
         </div>
       )}
 
+      {/* Index — clickable jump-to-section list (rendered live from sections, so it never goes stale) */}
+      {sections.length > 1 && (
+        <div className="rounded-lg border bg-muted/30 px-4 py-3">
+          <div className="flex items-center gap-2 mb-2">
+            <List className="h-4 w-4 text-muted-foreground" />
+            <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Index
+            </span>
+          </div>
+          <ol className="space-y-1">
+            {sections.map((section, index) => (
+              <li key={section.id}>
+                <button
+                  type="button"
+                  onClick={() => scrollToSection(section.id)}
+                  className="group flex w-full items-center gap-2 text-left text-sm"
+                >
+                  <span
+                    className="h-5 w-5 rounded-full flex items-center justify-center shrink-0 text-[10px] font-bold text-white"
+                    style={{
+                      backgroundColor:
+                        SECTION_STATUS_CONFIG[section.status]?.color || '#94A3B8',
+                    }}
+                  >
+                    {index + 1}
+                  </span>
+                  <span className="truncate group-hover:text-primary group-hover:underline">
+                    {section.title}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+
       {/* Sections list */}
       {sections.length === 0 && (
         <p className="text-sm text-muted-foreground italic py-4">
@@ -561,7 +612,7 @@ function SpecSectionsPanel({
         const isExpanded = expandedSections.has(section.id);
 
         return (
-          <Card key={section.id}>
+          <Card key={section.id} id={`spec-section-${section.id}`} className="scroll-mt-20">
             <CardContent className="pt-4 pb-3">
               {/* Section header */}
               <div
@@ -899,6 +950,15 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
   const [showLockDialog, setShowLockDialog] = useState(false);
   const [showUnlockDialog, setShowUnlockDialog] = useState(false);
 
+  // Keep the lock UI in sync with server truth when the document prop refetches (e.g. running the
+  // planner hard-locks the spec from the Plan dialog). The editor's key is the revision id, which
+  // does not change on lock, so it never remounts — this mirrors the fresh lock state into state.
+  useEffect(() => {
+    setIsLocked(document.isLocked ?? false);
+    setLockedByUsername(document.lockedByUsername ?? null);
+    setLockReason(document.lockReason ?? null);
+  }, [document.isLocked, document.lockedByUsername, document.lockReason]);
+
   // Resolve [[Title]] wiki-links rendered by renderMarkdown as <a data-spec-link="Title">: look
   // each title up in the repo's documents and set the anchor's href (or leave it plain if there's
   // no such spec). Runs after each render so freshly-rendered preview/read-only bodies get linked.
@@ -984,6 +1044,13 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
   const [isSubmittingReview, setIsSubmittingReview] = useState(false);
   const [commentBody, setCommentBody] = useState('');
   const [lineReview, setLineReview] = useState(false);  // GitHub-style line-comment view (#254)
+  // Open the inline (GitHub-style) line-review automatically when this spec already has
+  // line-anchored review comments, so they render AT their lines instead of only in the list
+  // below. Fires once when such comments load; the user can still toggle back to the rendered view.
+  const hasLineComments = docComments.some((c) => c.line_start != null);
+  useEffect(() => {
+    if (hasLineComments) setLineReview(true);
+  }, [hasLineComments]);
   const [commentSectionRef, setCommentSectionRef] = useState('');
   const [isAddingComment, setIsAddingComment] = useState(false);
 
@@ -1475,37 +1542,13 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
                   <DropdownMenuItem onClick={() => setShowAddCommentDialog(true)}>
                     <MessageSquare className="h-4 w-4 mr-2" /> Add comment
                   </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={() => setShowReviewPanel((v) => !v)}>
+                    {showReviewPanel ? <ChevronUp className="h-4 w-4 mr-2" /> : <ChevronDown className="h-4 w-4 mr-2" />}
+                    {showReviewPanel ? 'Hide reviews' : `Show reviews${reviews.length > 0 ? ` (${reviews.length})` : ''}`}
+                  </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
-              <Button
-                variant={showReviewPanel ? 'default' : 'outline'}
-                size="sm"
-                onClick={() => setShowReviewPanel(!showReviewPanel)}
-              >
-                {showReviewPanel ? (
-                  <ChevronUp className="h-4 w-4 mr-1.5" />
-                ) : (
-                  <ChevronDown className="h-4 w-4 mr-1.5" />
-                )}
-                Reviews{reviews.length > 0 ? ` (${reviews.length})` : ''}
-              </Button>
-              <Button
-                variant={showSectionsPanel ? 'default' : 'outline'}
-                size="sm"
-                onClick={() => setShowSectionsPanel(!showSectionsPanel)}
-              >
-                <Layers className="h-4 w-4 mr-1.5" />
-                Sections{specSections.length > 0 ? ` (${specSections.length})` : ''}
-              </Button>
-              <Button
-                variant={showInfo ? 'default' : 'outline'}
-                size="sm"
-                onClick={() => setShowInfo((v) => !v)}
-                title="Document info, quality & structure"
-              >
-                <Info className="h-4 w-4 mr-1.5" />
-                Info
-              </Button>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button variant="ghost" size="sm" className="h-9 w-9 p-0">
@@ -1513,6 +1556,13 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
+                  <DropdownMenuItem onClick={() => setShowSectionsPanel((v) => !v)}>
+                    <Layers className="h-4 w-4 mr-2" /> Sections{specSections.length > 0 ? ` (${specSections.length})` : ''}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setShowInfo((v) => !v)}>
+                    <Info className="h-4 w-4 mr-2" /> Info
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
                   <DropdownMenuItem onClick={() => setShowHistory(true)}>
                     <History className="h-4 w-4 mr-2" /> Version history
                   </DropdownMenuItem>
@@ -1946,7 +1996,6 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
         {showInfo && (
         <aside className="w-80 shrink-0 space-y-4">
           <SpecAdvisorPanel owner={owner} repo={repo} docId={document.id} />
-          <SpecLinkedIssuesPanel owner={owner} repo={repo} docId={document.id} />
           <SpecQualityPanel owner={owner} repo={repo} docId={document.id} />
           <SpecStructurePanel owner={owner} repo={repo} docId={document.id} />
           {/* Document metadata */}
@@ -1992,7 +2041,7 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
                   <div className="flex items-center justify-between">
                     <span className="text-muted-foreground">Folder</span>
                     <span className="flex items-center space-x-1">
-                      <Folder className="h-3.5 w-3.5 text-blue-500" />
+                      <Folder className="h-3.5 w-3.5 text-primary" />
                       <span>{document.folderName}</span>
                     </span>
                   </div>

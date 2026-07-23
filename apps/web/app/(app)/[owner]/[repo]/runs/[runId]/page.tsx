@@ -4,7 +4,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
-import { apiFetch, API_URL, getToken } from '@/lib/use-api';
+import { apiFetch } from '@/lib/use-api';
+import { Virtuoso } from 'react-virtuoso';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -28,6 +29,9 @@ import { ChurnBadge } from '@/components/runs/churn-badge';
 import type { EventNode, Run, RunEvent, RunEventsResponse } from '../types';
 import { buildEventTree } from '../types';
 import { EventStep } from '../event-step';
+import { subscribeRunStream } from '@/lib/run-stream';
+import { Reasoning } from '@/components/ai/reasoning';
+import { Response } from '@/components/ai/response';
 import { ReplayPlayer, type ReplayState } from '../replay-player';
 import {
   RunStatusBadge,
@@ -36,13 +40,9 @@ import {
   issueNumbers,
 } from '../run-helpers';
 
-// A live SSE frame is either a control message (run_completed / reconciled /
-// connected) or a timeline-row event dict tagged source:'live'. Control frames
-// carry a `type` that isn't a real event type and no numeric `seq`.
-type LiveFrame = (RunEvent & { source?: string }) & {
-  type?: string | null;
-};
-
+// Live SSE control-frame types: a connection ack, and the two that mean "the canonical
+// timeline changed — refetch /events". Everything else is a timeline-row event dict
+// (tagged source:'live') or a token delta (thinking_delta / text_delta).
 const LIVE_CONTROL_TYPES = new Set(['connected', 'run_completed', 'reconciled']);
 
 // Small pulsing "LIVE" badge shown while an SSE stream is attached to a running run.
@@ -105,6 +105,21 @@ export default function RunDetailPage() {
   const refetchEventsRef = useRef(eventsQuery.refetch);
   refetchEventsRef.current = eventsQuery.refetch;
 
+  // The in-progress turn's token deltas (thinking / answer) for a streaming engine
+  // (spec_planner / spec_writer). Accumulated in a ref and flushed once per frame so a
+  // fast stream doesn't re-render per token; cleared when the persisted rows land on
+  // run_completed. (Coding-agent runs emit no deltas → this stays empty and hidden.)
+  const [liveDelta, setLiveDelta] = useState({ thinking: '', answer: '' });
+  const deltaBufRef = useRef({ thinking: '', answer: '' });
+  const rafRef = useRef<number | null>(null);
+  const flushDelta = () => {
+    if (rafRef.current != null) return;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
+      setLiveDelta({ ...deltaBufRef.current });
+    });
+  };
+
   useEffect(() => {
     // Only stream while the run is live. Completed/failed runs are static and
     // read from the canonical /events query.
@@ -113,64 +128,65 @@ export default function RunDetailPage() {
       return;
     }
 
-    const token = getToken();
-    // EventSource can't set an Authorization header — the backend stream
-    // endpoint accepts the JWT as a ?token= query param for this reason.
-    const url = new URL(`${API_URL}/api/v1/runs/${runId}/stream`);
-    if (token) url.searchParams.set('token', token);
+    const ac = new AbortController();
+    deltaBufRef.current = { thinking: '', answer: '' };
+    setLiveDelta({ thinking: '', answer: '' });
 
-    let closed = false;
-    const es = new EventSource(url.toString());
-
-    es.onopen = () => {
-      if (!closed) setStreaming(true);
-    };
-
-    es.onmessage = (msg) => {
-      if (closed) return;
-      let frame: LiveFrame;
-      try {
-        frame = JSON.parse(msg.data);
-      } catch {
-        return; // ignore malformed / keepalive frames
-      }
-      const frameType = frame.type;
-
+    const onFrame = (frame: import('@/lib/run-stream').RunFrame) => {
+      const t = frame.type;
       // Control frames: the run finished or the transcript backfill rewrote the
       // canonical timeline. Refetch /events (the authoritative, deduped set),
-      // drop optimistic live rows, and stop streaming.
-      if (frameType && LIVE_CONTROL_TYPES.has(frameType)) {
-        if (frameType === 'connected') {
+      // drop optimistic live rows + deltas, and stop.
+      if (t && LIVE_CONTROL_TYPES.has(t)) {
+        if (t === 'connected') {
           setStreaming(true);
           return;
         }
-        // reconciled | run_completed
         void refetchEventsRef.current();
         setLiveEvents(new Map());
+        deltaBufRef.current = { thinking: '', answer: '' };
+        setLiveDelta({ thinking: '', answer: '' });
         setStreaming(false);
-        closed = true;
-        es.close();
+        ac.abort();
         return;
       }
-
-      // Otherwise it's a live timeline row. De-dupe by id.
-      if (frame.id == null) return;
+      // Token deltas from a streaming engine → the live in-progress-turn panel.
+      if (t === 'thinking_delta') { deltaBufRef.current.thinking += frame.text ?? ''; flushDelta(); return; }
+      if (t === 'text_delta') { deltaBufRef.current.answer += frame.text ?? ''; flushDelta(); return; }
+      // Otherwise it's a persisted timeline row. De-dupe by id.
+      const id = frame.id;
+      if (id == null) return;
+      const row: RunEvent = { ...frame, id, seq: frame.seq ?? 0 };
       setLiveEvents((prev) => {
         const next = new Map(prev);
-        next.set(frame.id, frame as RunEvent);
+        next.set(id, row);
         return next;
       });
     };
 
-    es.onerror = () => {
-      // EventSource auto-reconnects on transient errors; only reflect the
-      // not-currently-connected state in the indicator.
-      if (!closed) setStreaming(false);
-    };
+    // Lossless reconnect: `fetch`-based SSE has no auto-reconnect, so on a transient
+    // drop we consolidate (refetch /events to backfill any missed rows) and re-subscribe
+    // until the run completes (which aborts the loop) or the effect tears down.
+    setStreaming(true);
+    (async () => {
+      while (!ac.signal.aborted) {
+        try {
+          await subscribeRunStream(runId, { signal: ac.signal, onFrame });
+        } catch (e) {
+          if ((e as { name?: string })?.name === 'AbortError' || ac.signal.aborted) break;
+        }
+        if (ac.signal.aborted) break;
+        setStreaming(false);
+        await new Promise((r) => setTimeout(r, 1500));
+        if (ac.signal.aborted) break;
+        try { await refetchEventsRef.current(); } catch { /* keep retrying */ }
+        setStreaming(true);
+      }
+    })();
 
     return () => {
-      closed = true;
-      es.close();
+      ac.abort();
+      if (rafRef.current != null) { cancelAnimationFrame(rafRef.current); rafRef.current = null; }
       setStreaming(false);
     };
   }, [isRunning, runId]);
@@ -181,7 +197,10 @@ export default function RunDetailPage() {
     if (!isRunning && liveEvents.size > 0) {
       setLiveEvents(new Map());
     }
-  }, [isRunning, liveEvents.size]);
+    if (!isRunning && (liveDelta.thinking || liveDelta.answer)) {
+      setLiveDelta({ thinking: '', answer: '' });
+    }
+  }, [isRunning, liveEvents.size, liveDelta.thinking, liveDelta.answer]);
 
   const canonicalEvents = eventsQuery.data?.events ?? [];
 
@@ -451,25 +470,41 @@ export default function RunDetailPage() {
               No events recorded for this run.
             </div>
           ) : (
-            <div className="space-y-1.5">
-              {tree.map((node) => {
-                const [min, max] = replayOn ? subtreeSeqRange(node) : [0, 0];
-                // Highlight the step whose subtree straddles the cursor; dim steps
-                // whose entire subtree is still ahead of the cursor.
-                const highlighted =
-                  replayOn && min <= cursorSeq && cursorSeq <= max;
-                const dimmed = replayOn && min > cursorSeq;
-                return (
-                  <EventStep
-                    key={node.id}
-                    runId={runId}
-                    node={node}
-                    highlighted={highlighted}
-                    dimmed={dimmed}
-                  />
-                );
-              })}
-            </div>
+            <>
+              {/* Virtualized so a long run (thousands of steps) stays smooth; useWindowScroll
+                  keeps the natural page scroll (the app shell is window-scrolled, not an inner
+                  overflow container). followOutput live-tails while the run is streaming. */}
+              <Virtuoso
+                useWindowScroll
+                data={tree}
+                computeItemKey={(_, node) => node.id}
+                followOutput={isRunning ? 'smooth' : false}
+                itemContent={(_, node) => {
+                  const [min, max] = replayOn ? subtreeSeqRange(node) : [0, 0];
+                  // Highlight the step whose subtree straddles the cursor; dim steps
+                  // whose entire subtree is still ahead of the cursor.
+                  const highlighted = replayOn && min <= cursorSeq && cursorSeq <= max;
+                  const dimmed = replayOn && min > cursorSeq;
+                  return (
+                    <div className="pb-1.5">
+                      <EventStep runId={runId} node={node} highlighted={highlighted} dimmed={dimmed} />
+                    </div>
+                  );
+                }}
+              />
+              {/* The in-progress turn for a streaming engine (spec_planner / spec_writer):
+                  reasoning + answer as tokens arrive, superseded by the persisted rows on
+                  run_completed. Empty (hidden) for coding-agent runs, which emit no deltas. */}
+              {(liveDelta.thinking || liveDelta.answer) && (
+                <div className="mt-2 space-y-2 rounded-md border border-dashed p-2">
+                  <div className="text-[10px] uppercase tracking-wide text-muted-foreground">Live</div>
+                  <Reasoning text={liveDelta.thinking} active={streaming} />
+                  {liveDelta.answer && (
+                    <Response className="text-[12px] leading-relaxed">{liveDelta.answer}</Response>
+                  )}
+                </div>
+              )}
+            </>
           )}
         </CardContent>
       </Card>

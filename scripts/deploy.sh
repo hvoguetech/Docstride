@@ -8,9 +8,11 @@
 #      `rootDirectory` in Railway → its build falls back to Railpack on the repo root →
 #      "No start command detected" → deploy FAILS, and the service stays broken for
 #      every future deploy until rootDirectory is restored (see docs at bottom).
-#   3. `web` is special: it must upload ONLY apps/web (`--path-as-root`). A repo-root
-#      upload builds web with Railpack and fails. api/mcp/worker build via Dockerfile
-#      from the repo root (their service `rootDirectory` points Railway at apps/<svc>).
+#   3. api/mcp/worker/web ALL build via their own apps/<svc>/Dockerfile from a repo-root
+#      upload — their service `rootDirectory` (/apps/<svc>) points Railway at the right dir.
+#      (web used to be Railpack-special with `--path-as-root`; it now has its own Dockerfile,
+#      so it deploys like the rest — do NOT re-add --path-as-root for web, it breaks the
+#      build. Only freestyle-svc, which has no rootDirectory, still uploads --path-as-root.)
 #   4. Failed builds are SILENT — Railway keeps the last-good deploy and the status
 #      surface can still read SUCCESS. So we VERIFY every build via
 #      `railway deployment list` (the only trustworthy status).
@@ -25,7 +27,7 @@
 
 set -uo pipefail
 PROJECT_ID="14f5d98c-5a24-4fd0-aa12-214359362ffd"
-ENVIRONMENT="production"
+ENVIRONMENT="${ENVIRONMENT:-production}"   # override: ENVIRONMENT=qa scripts/deploy.sh api
 REF="${REF:-HEAD}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ALL_SERVICES=(api mcp worker web)
@@ -36,9 +38,15 @@ trap cleanup EXIT
 
 up_args() {   # `railway up` args, run from INSIDE the worktree
   case "$1" in
-    web)            echo "apps/web --path-as-root --service web" ;;
-    api|mcp|worker) echo "--service $1" ;;
-    *)              echo "__ERR__" ;;
+    # freestyle-svc has no rootDirectory set (source {}) — upload ONLY its own dir as root.
+    freestyle-svc)      echo "freestyle-svc --path-as-root --service freestyle-svc" ;;
+    # web now ships its OWN apps/web/Dockerfile + railway.json (builder=DOCKERFILE) and a pinned
+    # rootDirectory=/apps/web — so it builds from a repo-root upload exactly like api/mcp/worker
+    # (Railway descends into /apps/web and builds the Dockerfile there). A --path-as-root upload
+    # would make Railway look for apps/web INSIDE the already-scoped snapshot → "lstat apps: no
+    # such file" build failure. Do NOT re-add --path-as-root for web.
+    api|mcp|worker|web) echo "--service $1" ;;
+    *)                  echo "__ERR__" ;;
   esac
 }
 
@@ -46,7 +54,7 @@ verify() {    # <svc> <deployId> → 0 iff SUCCESS
   local svc="$1" dep="$2" i status
   for i in $(seq 1 60); do          # up to ~10 min
     sleep 10
-    status="$(railway deployment list --service "$svc" 2>/dev/null | grep "$dep" \
+    status="$(railway deployment list --service "$svc" --environment "$ENVIRONMENT" 2>/dev/null | grep "$dep" \
               | grep -oE 'SUCCESS|FAILED|CRASHED|REMOVED|BUILDING|DEPLOYING|INITIALIZING|QUEUED' | head -1)"
     case "$status" in
       SUCCESS)                echo "✅ $svc: $dep SUCCESS"; return 0 ;;

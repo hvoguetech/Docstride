@@ -1,0 +1,202 @@
+"""SpecWriterEngine — draft a brand-new spec from a free-text prompt, streamed (atlas #259).
+
+Realizes the dashboard "generate a spec" intent. Given an idea, it streams the model's reasoning
++ the drafted spec into the run's SSE timeline (via ``llm.stream_llm``) and writes the result as
+the target document's content. Unlike ``SpecAgentEngine`` (propose-only edits to an existing
+spec), this fills the *initial* content of a freshly-created empty doc — drafting, which the
+accountability model lets an agent do; a human still reviews/edits and gates everything
+downstream (readiness, ACs, planning).
+
+Registered on the RunEngine port under the ``spec_writer`` runtime (matches the ``spec_writer``
+built-in agent). It lives in its own module and self-registers via ``run_engine.register`` so it
+does not have to be edited into ``run_engine.py``; both the API process (through the spec_studio
+router import) and the Celery worker (through ``tasks.agent_tasks``) import it, so the engine is
+registered wherever a run resolves.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from sqlalchemy.orm import Session
+
+from ..models.agent_trace import AgentRun
+from . import run_engine
+
+logger = logging.getLogger(__name__)
+
+# Inline preview cap for the persisted thinking / draft rows (mirrors coding_agent_runner).
+_PREVIEW_MAX = 2000
+
+# The LOCKED structural contract, always appended to the (editable) rubric in code. It pins the
+# format that downstream code depends on — the stable ID conventions (G-N/NG-N/FR-N/NFR-N/AC-N),
+# the `**AC-1** (verifies FR-1): …` line shape the spec_extraction/spec_body_parse structuring reads
+# (atlas #366), and the Open-questions format spec_questions parses — so a workspace/repo rubric
+# override can tune the voice without breaking structuring or open-question capture.
+_STRUCTURAL_TAIL = (
+    "Structure the document, in order: a title (H1), a one-paragraph Summary, Goals / Non-goals, a "
+    "Requirements section, and Acceptance Criteria. In every tracked section give each item a "
+    "STABLE, consistent identifier — one item per line as `**<ID>**: <text>`, never plain unlabeled "
+    "bullets — so items are easy to track and cross-reference: Goals G-1, G-2, …; Non-goals "
+    "NG-1, NG-2, …; functional requirements FR-1, FR-2, …; non-functional requirements "
+    "NFR-1, NFR-2, …; and acceptance criteria AC-1, AC-2, … where each AC names the requirement it "
+    "verifies, e.g. `**AC-1** (verifies FR-1): Given … When … Then …`. In the 'Open questions' "
+    "section, write ONE question per bullet, and — since the reader answers by clicking — append "
+    "2–4 suggested answers in square brackets, pipe-separated, e.g. "
+    "`- Platform: web app, desktop, or API? [web app | desktop | API]`; phrase the question "
+    "'select all that apply' when several answers can apply, and omit the brackets only when a "
+    "question is genuinely open-ended (free text). Output ONLY the Markdown spec — no preamble, no "
+    "code fence around the whole document."
+)
+
+# Registry key for the editable rubric (overridable per repo/workspace in the Prompts UI, with
+# append-only version history). The resolved rubric is composed with the locked tail below.
+PROMPT_KEY = "spec.writer"
+
+
+def _compose_system(rubric: str) -> str:
+    """Editable rubric + the locked structural contract → the full system prompt."""
+    return f"{(rubric or '').strip()}\n\n{_STRUCTURAL_TAIL}"
+
+
+class SpecWriterEngine(run_engine.RunEngine):
+    runtime = "spec_writer"
+
+    def execute(self, db: Session, run: AgentRun) -> run_engine.RunOutcome:
+        from sqlalchemy import func
+
+        from ..models.document import Document, DocumentRevision
+        from ..models.repository import Repository
+        from . import (chunking, prompt_registry, run_lifecycle, run_stream, spec_questions,
+                       ai_stage_resolver)
+        from .coding_agent_runner import RunEventWriter
+        from .llm import stream_llm
+
+        params = run.engine_input or {}
+        doc_id = params.get("document_id")
+        prompt = (params.get("prompt") or "").strip()
+        document = db.query(Document).filter(Document.id == doc_id).first() if doc_id else None
+        if document is None:
+            return run_engine.RunOutcome(status="failed",
+                                         outcome="spec_writer run has no resolvable document_id")
+        if not prompt:
+            return run_engine.RunOutcome(status="failed", outcome="spec_writer run has no prompt")
+
+        repository = db.query(Repository).filter(Repository.id == document.repository_id).first()
+        creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_writer")
+
+        try:
+            repo_id = run_lifecycle.repo_id_for_run(db, run)
+        except Exception:
+            repo_id = None
+        writer = RunEventWriter(db, run, repo_id=repo_id)
+        writer.record_kickoff(prompt)
+
+        if not creds.api_key:
+            msg = ("The spec writer isn't configured for this workspace yet — set an Anthropic "
+                   "API key in workspace settings to enable it.")
+            writer.write(type="message", role="assistant", preview=msg)
+            return run_engine.RunOutcome(status="failed", outcome=msg)
+
+        # Live token stream: reasoning + answer deltas as ephemeral frames the run inspector
+        # renders as the writer works (not persisted per-token — the durable timeline gets one
+        # thinking row + the drafted-spec row below, which survive the /events refetch).
+        thinking_buf: list[str] = []
+        text_buf: list[str] = []
+
+        def on_delta(kind: str, text: str) -> None:
+            (thinking_buf if kind == "thinking" else text_buf).append(text)
+            try:
+                run_stream.publish(
+                    str(run.id),
+                    {"type": f"{kind}_delta", "run_id": str(run.id), "text": text},
+                    repo_id=repo_id,
+                )
+            except Exception:  # streaming is best-effort; the persisted rows are the record
+                pass
+
+        # Resolve the editable drafting rubric (repo → workspace → platform → code default) and
+        # compose it with the locked structural contract. Overrides are versioned per scope with
+        # append-only history (see prompt_registry / the Prompts UI).
+        writer_prompt = prompt_registry.resolve(db, PROMPT_KEY, repository)
+        system = _compose_system(writer_prompt.system)
+        user = (
+            "Write a complete product specification in Markdown for this idea:\n\n"
+            f"\"\"\"\n{prompt}\n\"\"\"\n"
+        )
+        if writer_prompt.preamble:
+            user = f"{writer_prompt.preamble}\n\n{user}"
+        draft = stream_llm(system, user, model=params.get("model") or run.model or creds.model,
+                           api_key=creds.api_key, on_delta=on_delta)
+
+        thinking = "".join(thinking_buf).strip()
+        if thinking:
+            writer.write(type="thinking", role="assistant", preview=thinking[:_PREVIEW_MAX])
+
+        draft = (draft or "".join(text_buf)).strip()
+        if not draft:
+            return run_engine.RunOutcome(status="failed",
+                                         outcome="the spec writer returned no content")
+
+        # Extract the draft's "Open questions" into answerable SpecQuestion rows, and strip that
+        # section out of the persisted body so the questions live in the clickable panel — not
+        # duplicated as prose in the spec (atlas #263). Parse once; strip only when we found some.
+        questions = spec_questions.parse_open_questions(draft)
+        body = spec_questions.strip_open_questions(draft) if questions else draft
+
+        # Persist the body as the doc's content (new revision) — filling the initially-empty doc.
+        max_rev = (db.query(func.max(DocumentRevision.revision_number))
+                   .filter(DocumentRevision.document_id == document.id).scalar() or 0)
+        revision = DocumentRevision(
+            document_id=document.id, revision_number=max_rev + 1,
+            # Launches always carry the initiating user; fall back to the doc author defensively
+            # (editor_id is NOT NULL).
+            editor_id=run.agent_user_id or document.author_id, title=document.title,
+            content_json={"type": "doc", "format": "markdown", "source": body},
+            content_html="", content_text=body, summary="Drafted by the spec writer",
+        )
+        db.add(revision)
+        db.flush()
+        document.current_revision_id = revision.id
+        try:
+            chunking.reindex_document(db, document)  # rebuild retrieval chunks for the new content
+        except Exception:  # pragma: no cover - reindex is best-effort
+            logger.debug("reindex after spec draft skipped", exc_info=True)
+
+        # Structure the freshly-drafted body into SpecSection + draft AcceptanceCriterion rows so a
+        # generated spec lands DECOMPOSED (feeds the readiness/AC gate + the doc Index) instead of as
+        # one blob. spec_writer writes the revision directly and runs on the worker, so it bypasses the
+        # documents-endpoint extraction hook (and its asyncio scheduler) — we structure inline on our
+        # own session. Prefer the span-verified LLM extraction (we already hold a key); fall back to the
+        # deterministic body parser. Best-effort: a failure here must never fail the draft. All emitted
+        # ACs are drafts (not_met) and readiness is untouched — accountability holds.
+        try:
+            from . import prompt_registry, spec_body_parse, spec_extraction
+            resolved = prompt_registry.resolve(db, spec_extraction.PROMPT_KEY, repository)
+            parsed = spec_extraction.extract_from_text(
+                document.title, body, model=creds.model, api_key=creds.api_key,
+                system=resolved.system, preamble=resolved.preamble,
+            )
+            if not (parsed and parsed.get("sections")):
+                parsed = spec_body_parse.parse_body_to_structure(document.title, body)
+            if parsed and parsed.get("sections"):
+                summary = spec_extraction.persist_extraction(db, document, parsed)
+                logger.info("spec_writer structured %s: %s", document.id, summary)
+        except Exception:  # pragma: no cover - structuring is best-effort
+            logger.debug("spec section extraction after draft skipped", exc_info=True)
+
+        new_qs = 0
+        try:
+            new_qs = spec_questions.capture(db, document, questions, "spec_writer")
+        except Exception:  # pragma: no cover - capture is best-effort
+            logger.debug("open-question capture skipped", exc_info=True)
+
+        writer.write(type="message", role="assistant", preview=body[:_PREVIEW_MAX])
+        return run_engine.RunOutcome(
+            status="completed",
+            outcome=f"Drafted “{document.title}” ({len(draft)} chars).",
+            detail={"document_id": str(document.id), "open_questions": new_qs},
+        )
+
+
+register = run_engine.register(SpecWriterEngine())

@@ -1,0 +1,59 @@
+"""AgentDispatcher port — how a launched run gets handed to a worker (atlas #259, M1).
+
+Kept deliberately thin and Inngest-clean: the dispatcher's whole job is "run ``run_id`` has been
+opened + its engine_input persisted; go execute it." The payload is the ``run_id`` and nothing
+else — all state rehydrates from the DB in ``execute_agent_run`` (see tasks/agent_tasks). That
+constraint is what makes swapping the queue driver (Celery → Inngest → …) a change *here* only,
+never a rewrite of the run logic.
+
+``CeleryDispatcher`` is the driver today (enqueues onto the existing Celery/Redis queue).
+``InlineDispatcher`` runs the entrypoint synchronously — for tests and for a no-broker context.
+``get_dispatcher()`` is the single seam the app calls; today it returns the Celery driver.
+"""
+
+from __future__ import annotations
+
+import logging
+from abc import ABC, abstractmethod
+
+logger = logging.getLogger(__name__)
+
+
+class AgentDispatcher(ABC):
+    """Hands an already-opened run (by id) to a worker for execution."""
+
+    @abstractmethod
+    def dispatch(self, run_id: str) -> None:
+        raise NotImplementedError
+
+
+class CeleryDispatcher(AgentDispatcher):
+    """Enqueue the engine-agnostic entrypoint onto Celery. Thin payload = run_id only."""
+
+    def dispatch(self, run_id: str) -> None:
+        # Imported here to avoid a circular import at module load
+        # (agent_tasks → run_engine → services; dispatcher is imported by API layers).
+        from ..tasks.agent_tasks import execute_agent_run
+        execute_agent_run.delay(run_id)
+
+
+class InlineDispatcher(AgentDispatcher):
+    """Run the entrypoint in-process, synchronously (tests / no-broker environments)."""
+
+    def dispatch(self, run_id: str) -> None:
+        from ..tasks.agent_tasks import execute_agent_run
+        execute_agent_run.run(run_id)
+
+
+_CELERY = CeleryDispatcher()
+_INLINE = InlineDispatcher()
+
+
+def get_dispatcher() -> AgentDispatcher:
+    """The active dispatch driver. Celery today; the swap point for Inngest et al. tomorrow."""
+    return _CELERY
+
+
+def inline_dispatcher() -> AgentDispatcher:
+    """The synchronous driver, for callers that must run the entrypoint without a worker."""
+    return _INLINE

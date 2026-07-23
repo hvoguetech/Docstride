@@ -31,6 +31,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import type { EventNode } from './types';
+import { Response } from '@/components/ai/response';
 
 /** Props every renderer body receives. */
 export interface RendererBodyProps {
@@ -320,9 +321,8 @@ function MessageBody({ node, blob, blobLoading }: RendererBodyProps) {
       >
         {role}
       </span>
-      <p className="whitespace-pre-wrap break-words text-[12px] leading-relaxed text-foreground">
-        {text}
-      </p>
+      {/* Render agent prose as markdown (Streamdown) — code fences, lists, tables. */}
+      <Response className="text-[12px] leading-relaxed text-foreground">{text}</Response>
     </div>
   );
 }

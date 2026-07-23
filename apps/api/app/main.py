@@ -125,10 +125,19 @@ from .api.notes import router as notes_router
 from .api.gates import router as gates_router
 from .api.agent import router as agent_router
 from .api.members import router as members_router
+from .api.invitations import router as invitations_router
 from .api.prompts import prompts_repo_router, prompts_ws_router
 from .api.document_categories import categories_repo_router, categories_ws_router
 from .api.skills import skills_repo_router, skills_ws_router
-from .api.workspace_llm import router as workspace_llm_router
+from .api.agents import agents_ws_router, agents_repo_router
+from .api.spec_studio import router as spec_studio_router
+from .api.migration import router as migration_router
+from .api.preview import router as preview_router
+from .api.builder import router as builder_router
+from .api.reflection import router as reflection_router
+from .api.plans import router as plans_router
+from .api.agent_bridge import router as agent_bridge_router
+from .api.ai_stages import admin_router as ai_stage_admin_router, owner_router as ai_stage_owner_router
 from .api.tech_stack import workspace_router as tech_stack_ws_router, repo_router as tech_stack_repo_router
 from .api.code_index import router as code_index_router
 from .api.beads_api import router as beads_router
@@ -136,6 +145,7 @@ from .api.reviews import router as reviews_router
 from .api.context import router as context_router
 from .api.runs import router as runs_router
 from .api.run_analysis import router as run_analysis_router
+from .api.proposals import router as proposals_router
 from .api.activity import router as activity_router
 from .api.telemetry import router as telemetry_router
 from .api.rework import router as rework_router
@@ -159,6 +169,7 @@ app.include_router(inbox_router, prefix=f"{settings.API_V1_STR}/me/mentions", ta
 app.include_router(attachments_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}", tags=["attachments"])
 app.include_router(reviews_router, prefix=f"{settings.API_V1_STR}/reviews", tags=["reviews"])
 app.include_router(members_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/members", tags=["members"])
+app.include_router(invitations_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/invitations", tags=["invitations"])
 app.include_router(workspace_scoped_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}", tags=["workspace"])
 
 # Repository-scoped routes
@@ -182,7 +193,16 @@ app.include_router(categories_repo_router, prefix=f"{settings.API_V1_STR}/repos/
 app.include_router(categories_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/document-categories", tags=["document-categories"])
 app.include_router(skills_repo_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/skills", tags=["skills"])
 app.include_router(skills_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/skills", tags=["skills"])
-app.include_router(workspace_llm_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/llm", tags=["workspace-llm"])
+app.include_router(agents_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/agents", tags=["agents"])
+app.include_router(agents_repo_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/agents", tags=["agents"])
+app.include_router(spec_studio_router, prefix=f"{settings.API_V1_STR}/studio", tags=["spec-studio"])
+app.include_router(migration_router, prefix=f"{settings.API_V1_STR}/migration", tags=["migration"])
+app.include_router(preview_router, prefix=f"{settings.API_V1_STR}/studio/preview", tags=["preview"])
+app.include_router(builder_router, prefix=f"{settings.API_V1_STR}/builder", tags=["builder"])
+app.include_router(reflection_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/lessons", tags=["reflection"])
+app.include_router(plans_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues/{{number}}/plan", tags=["plans"])
+app.include_router(ai_stage_admin_router, prefix=f"{settings.API_V1_STR}/admin/ai-stages", tags=["ai-stages-admin"])
+app.include_router(ai_stage_owner_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/ai-stages", tags=["ai-stages-owner"])
 app.include_router(tech_stack_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/tech-stack", tags=["tech-stack"])
 app.include_router(tech_stack_repo_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/tech-stack", tags=["tech-stack"])
 app.include_router(code_index_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/code-index", tags=["code-index"])
@@ -198,6 +218,8 @@ app.include_router(rework_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}
 # runs_router's GET /runs/{run_id} (which would otherwise capture "diff" as a run id).
 app.include_router(run_analysis_router, prefix=f"{settings.API_V1_STR}/runs", tags=["runs"])
 app.include_router(runs_router, prefix=f"{settings.API_V1_STR}/runs", tags=["runs"])
+app.include_router(agent_bridge_router, prefix=f"{settings.API_V1_STR}/runs", tags=["agent-bridge"])
+app.include_router(proposals_router, prefix=f"{settings.API_V1_STR}/proposals", tags=["proposals"])
 app.include_router(telemetry_router, prefix=f"{settings.API_V1_STR}/telemetry", tags=["telemetry"])
 app.include_router(fleet_router, prefix=f"{settings.API_V1_STR}/fleet", tags=["fleet"])
 app.include_router(activity_router, prefix=f"{settings.API_V1_STR}/activity", tags=["activity"])

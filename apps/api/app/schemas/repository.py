@@ -5,9 +5,17 @@ from typing import Optional, List
 from pydantic import BaseModel, Field, field_validator
 import uuid
 
-from ..models.repository import RepositoryVisibility
+from ..models.repository import RepositoryVisibility, PROJECT_TYPES
 from ..models.ci import CI_STAGES, CI_GATE_MODES
 from .auth import UserResponse
+
+
+def _validate_project_type(value: Optional[str]) -> Optional[str]:
+    if value in (None, ""):
+        return None
+    if value not in PROJECT_TYPES:
+        raise ValueError(f"invalid project_type {value!r}; allowed: {list(PROJECT_TYPES)}")
+    return value
 
 
 def _validate_ci_stages(value: Optional[List[str]]) -> Optional[List[str]]:
@@ -36,6 +44,10 @@ class RepositoryCreate(BaseModel):
     github_owner: Optional[str] = Field(None, max_length=100)
     github_repo: Optional[str] = Field(None, max_length=100)
     github_url: Optional[str] = Field(None, max_length=500)
+    # Language/framework stack — drives code-gen scaffolding from a prebuilt template.
+    project_type: Optional[str] = Field(None, max_length=40)
+
+    _v_ptype = field_validator("project_type")(_validate_project_type)
 
 
 class RepositoryUpdate(BaseModel):
@@ -48,6 +60,7 @@ class RepositoryUpdate(BaseModel):
     github_owner: Optional[str] = Field(None, max_length=100)
     github_repo: Optional[str] = Field(None, max_length=100)
     github_url: Optional[str] = Field(None, max_length=500)
+    project_type: Optional[str] = Field(None, max_length=40)
     # CI/CD quality-gate config (c6g.2). ci_ingest_secret is intentionally NOT
     # settable here — it is provisioned via the dedicated CI ingest endpoints.
     required_ci_stages: Optional[List[str]] = None
@@ -55,6 +68,7 @@ class RepositoryUpdate(BaseModel):
 
     _v_stages = field_validator("required_ci_stages")(_validate_ci_stages)
     _v_mode = field_validator("ci_gate_mode")(_validate_gate_mode)
+    _v_ptype = field_validator("project_type")(_validate_project_type)
 
 
 class RepositoryResponse(BaseModel):
@@ -69,6 +83,7 @@ class RepositoryResponse(BaseModel):
     github_repo: Optional[str] = None
     github_url: Optional[str] = None
     github_default_branch: Optional[str] = None
+    project_type: Optional[str] = None
     required_ci_stages: Optional[List[str]] = None
     ci_gate_mode: Optional[str] = None
     created_at: datetime

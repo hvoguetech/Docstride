@@ -1,0 +1,51 @@
+"""Schemas for per-stage AI config — admin (cross-workspace) + owner (self) write/read."""
+
+from __future__ import annotations
+
+from typing import Optional, List
+
+from pydantic import BaseModel
+
+
+class StageConfigUpdate(BaseModel):
+    """Admin sets a (workspace, stage) config. None keeps current; empty key clears it."""
+    provider: Optional[str] = None
+    model: Optional[str] = None
+    api_key: Optional[str] = None
+    disabled: Optional[bool] = None
+
+
+class StageOverrideUpdate(BaseModel):
+    """Owner overrides a stage for their workspace. None keeps current; empty key clears it."""
+    provider: Optional[str] = None
+    model: Optional[str] = None
+    api_key: Optional[str] = None
+
+
+class AdminStageStatus(BaseModel):
+    """Admin-tier view of one stage for a workspace (keys masked)."""
+    stage: str
+    label: str
+    kind: str
+    provider: Optional[str] = None
+    model: Optional[str] = None
+    has_key: bool = False
+    disabled: bool = False
+
+
+class EffectiveStageStatus(BaseModel):
+    """Owner-tier view — the effective resolution for one stage (keys masked)."""
+    stage: str
+    label: str
+    kind: str
+    available: bool
+    source: str                       # owner | admin | disabled | none
+    provider: Optional[str] = None
+    model: Optional[str] = None
+    has_owner_override: bool = False
+    admin_disabled: bool = False
+    reason: Optional[str] = None
+
+
+class StageStatusList(BaseModel):
+    stages: List[dict]

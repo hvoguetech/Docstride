@@ -101,7 +101,7 @@ export function SpecAgentPane({
   return (
     <div className="flex flex-col h-full">
       <div className="flex items-center gap-2 px-3 py-2 border-b shrink-0">
-        <Sparkles className="h-4 w-4 text-violet-500" />
+        <Sparkles className="h-4 w-4 text-primary" />
         <span className="text-sm font-medium">Spec Agent</span>
         <span className="text-[10px] text-muted-foreground ml-auto">proposes edits · you apply</span>
       </div>
@@ -123,8 +123,8 @@ export function SpecAgentPane({
         {sending && <div className="flex items-center gap-1 text-xs text-muted-foreground"><Loader2 className="h-3 w-3 animate-spin" /> thinking…</div>}
 
         {proposal != null && (
-          <div className="rounded-lg border border-violet-300 dark:border-violet-800">
-            <div className="flex items-center justify-between px-2 py-1.5 border-b bg-violet-50/50 dark:bg-violet-950/30">
+          <div className="rounded-lg border border-primary/30">
+            <div className="flex items-center justify-between px-2 py-1.5 border-b bg-primary/10 dark:bg-primary/15">
               <span className="text-xs font-medium">Proposed changes</span>
               <div className="flex items-center gap-1">
                 <Button size="sm" className="h-6 text-[11px]" disabled={applying || isLocked} onClick={apply}>

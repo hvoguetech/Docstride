@@ -25,8 +25,9 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from ..core.config import settings
-from ..models.support import SupportTicket
+from ..models.support import SupportTicket, SupportCustomer
 from .llm_router import embed, adjudicate
+from . import ai_stage_resolver
 
 logger = logging.getLogger(__name__)
 
@@ -104,11 +105,11 @@ def _parse_verdict(raw: str) -> tuple[Optional[str], float]:
     return (str(mid) if mid else None), conf
 
 
-def _adjudicate(ticket: SupportTicket, candidates: list[tuple[SupportTicket, float]]):
+def _adjudicate(ticket: SupportTicket, candidates: list[tuple[SupportTicket, float]], *, api_key=None):
     lines = [f"NEW: {ticket.subject or ''} — {ticket.body_normalized or ''}", "", "CANDIDATES:"]
     for c, sim in candidates:
         lines.append(f"- id={c.id} (sim={sim:.2f}): {c.subject or ''} — {(c.body_normalized or '')[:400]}")
-    raw = adjudicate(_SYSTEM, "\n".join(lines))
+    raw = adjudicate(_SYSTEM, "\n".join(lines), api_key=api_key)
     if raw is None:
         return None, 0.0
     return _parse_verdict(raw)
@@ -129,8 +130,16 @@ def run_dedup(db: Session, ticket_id) -> dict:
     candidates = find_candidates(db, ticket)
     decision, matched_id, confidence = "new", None, 0.0
 
-    if candidates and candidates[0][1] >= settings.DEDUP_SIMILARITY_FLOOR:
-        match_id, confidence = _adjudicate(ticket, candidates)
+    # Adjudication key for this ticket's workspace (dedup stage supplies the OpenAI key; the
+    # adjudication model stays the platform default). No platform fallback once configured.
+    _ded_ws = None
+    if ticket.customer_id:
+        _c = db.query(SupportCustomer).filter(SupportCustomer.id == ticket.customer_id).first()
+        _ded_ws = _c.workspace_id if _c else None
+    _ded = ai_stage_resolver.effective_creds(db, _ded_ws, "dedup")
+
+    if candidates and candidates[0][1] >= settings.DEDUP_SIMILARITY_FLOOR and _ded.available:
+        match_id, confidence = _adjudicate(ticket, candidates, api_key=_ded.api_key)
         matched = next((c for c, _ in candidates if str(c.id) == str(match_id)), None) if match_id else None
         if matched is not None:
             if confidence >= settings.DEDUP_CONFIDENCE_HIGH:

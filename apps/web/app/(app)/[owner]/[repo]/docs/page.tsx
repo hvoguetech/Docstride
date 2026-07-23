@@ -103,7 +103,7 @@ function CategoryBadge({ name, isTemplate }: { name?: string | null; isTemplate?
   return (
     <>
       {name && (
-        <Badge variant="outline" className="text-[10px] px-1.5 shrink-0 bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950 dark:text-sky-300">
+        <Badge variant="outline" className="text-[10px] px-1.5 shrink-0 bg-primary/10 text-primary border-primary/30 dark:bg-primary/15">
           {name}
         </Badge>
       )}
@@ -132,15 +132,28 @@ interface DocumentsResponse {
 
 // --- Helpers ---
 
-function mapApiFolder(f: ApiFolder): FolderData {
-  return {
-    id: f.id,
-    name: f.name,
-    path: f.path || f.name,
-    parentId: f.parent_id || null,
-    documentCount: f.document_count || 0,
-    children: (f.children || []).map(mapApiFolder),
-  };
+// The /folders API returns a FLAT list (each item carries parent_id); nest it into a tree by
+// parent so subfolders render under their parent instead of all collapsing to root. (Previously
+// this mapped 1:1 and read a non-existent f.children, so every folder became a root node.)
+function buildFolderTree(apiFolders: ApiFolder[]): FolderData[] {
+  const nodes = new Map<string, FolderData>();
+  for (const f of apiFolders) {
+    nodes.set(f.id, {
+      id: f.id,
+      name: f.name,
+      path: f.path || f.name,
+      parentId: f.parent_id || null,
+      documentCount: f.document_count || 0,
+      children: [],
+    });
+  }
+  const roots: FolderData[] = [];
+  for (const node of nodes.values()) {
+    const parent = node.parentId ? nodes.get(node.parentId) : undefined;
+    if (parent) parent.children.push(node);
+    else roots.push(node); // no parent, or parent missing → top level
+  }
+  return roots;
 }
 
 function mapApiDocument(d: ApiDocument): any {
@@ -380,7 +393,7 @@ export default function DocsPage() {
   // Render only real API data (empty arrays when none) — never fall back to mock,
   // which previously linked to non-existent ids (e.g. /docs/doc-5).
   const documentsData = {
-    folders: (foldersResponse && Array.isArray(foldersResponse)) ? foldersResponse.map(mapApiFolder) : [],
+    folders: (foldersResponse && Array.isArray(foldersResponse)) ? buildFolderTree(foldersResponse) : [],
     documents: (docsResponse && docsResponse.documents) ? docsResponse.documents.map(mapApiDocument) : [],
     files: (filesResponse && Array.isArray(filesResponse)) ? filesResponse.map((f: any) => ({
       id: f.id,

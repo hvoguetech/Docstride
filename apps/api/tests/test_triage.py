@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from app.core.config import settings
 from app.models.support import SupportCustomer, SupportTicket
 from app.models.ticket_analysis import TicketAnalysis
 from app.services import triage
@@ -11,10 +12,12 @@ from app.services import known_issue_agent
 
 
 @pytest.fixture(autouse=True)
-def _disable_known_issue_agent(monkeypatch):
-    """These tests exercise the deterministic pipeline + fallback, not the agent.
-    The dev env has OPENAI_API_KEY set, so disable the agent to avoid real calls."""
+def _triage_env(monkeypatch):
+    """Exercise the deterministic pipeline + fallback, not the agent. A platform OPENAI key
+    makes the 'triage' stage resolvable (transition fallback), and the known-issue agent is
+    disabled to avoid real calls."""
     monkeypatch.setattr(known_issue_agent, "is_enabled", lambda: False)
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "test-openai", raising=False)
 
 
 # --- pure functions ---
@@ -66,7 +69,7 @@ def ticket(db, support_ws):
 
 
 def test_run_triage_persists_analysis(db, ticket, monkeypatch):
-    monkeypatch.setattr(triage, "complete", lambda s, u: _LLM)
+    monkeypatch.setattr(triage, "complete", lambda s, u, **k: _LLM)
     res = triage.run_triage(db, ticket.id)
     assert res["category"] == "bug"
     a = db.query(TicketAnalysis).filter(TicketAnalysis.ticket_id == ticket.id).first()
@@ -79,7 +82,7 @@ def test_run_triage_persists_analysis(db, ticket, monkeypatch):
 
 
 def test_run_triage_fail_open_without_llm(db, ticket, monkeypatch):
-    monkeypatch.setattr(triage, "complete", lambda s, u: None)   # LLM disabled
+    monkeypatch.setattr(triage, "complete", lambda s, u, **k: None)   # LLM disabled
     triage.run_triage(db, ticket.id)
     a = db.query(TicketAnalysis).filter(TicketAnalysis.ticket_id == ticket.id).first()
     assert a.category == "other"
@@ -93,14 +96,14 @@ def test_run_triage_reuses_dedup_known_issue(db, support_ws, ticket, monkeypatch
     db.flush()
     ticket.dedup_matched_ticket_id = other.id
     db.flush()
-    monkeypatch.setattr(triage, "complete", lambda s, u: _LLM)
+    monkeypatch.setattr(triage, "complete", lambda s, u, **k: _LLM)
     triage.run_triage(db, ticket.id)
     a = db.query(TicketAnalysis).filter(TicketAnalysis.ticket_id == ticket.id).first()
     assert str(a.known_issue_ticket_id) == str(other.id)
 
 
 def test_analysis_endpoint(client, db, support_ws, ticket, monkeypatch):
-    monkeypatch.setattr(triage, "complete", lambda s, u: _LLM)
+    monkeypatch.setattr(triage, "complete", lambda s, u, **k: _LLM)
     triage.run_triage(db, ticket.id)
     resp = client.get(f"/api/v1/workspaces/{support_ws.slug}/support/tickets/{ticket.id}/analysis")
     assert resp.status_code == 200, resp.text
@@ -109,7 +112,7 @@ def test_analysis_endpoint(client, db, support_ws, ticket, monkeypatch):
 
 
 def test_ticket_list_embeds_triage_summary(client, db, support_ws, ticket, monkeypatch):
-    monkeypatch.setattr(triage, "complete", lambda s, u: _LLM)
+    monkeypatch.setattr(triage, "complete", lambda s, u, **k: _LLM)
     triage.run_triage(db, ticket.id)
     resp = client.get(f"/api/v1/workspaces/{support_ws.slug}/support/tickets?customer_id={ticket.customer_id}")
     assert resp.status_code == 200, resp.text

@@ -1,0 +1,15 @@
+{
+  "owner": "marut",
+  "repo": "atlas",
+  "skills": [
+    "ros-accountability",
+    "ros-agent-loop",
+    "ros-assembling-context",
+    "ros-creating-and-managing-work",
+    "ros-finding-code",
+    "ros-linking-prs-and-commits",
+    "ros-releases",
+    "ros-run-lifecycle",
+    "ros-specs-and-acceptance-criteria"
+  ]
+}

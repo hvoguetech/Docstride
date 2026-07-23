@@ -41,4 +41,10 @@ export const queryKeys = {
     comments: (owner: string, repo: string, docId: string) =>
       ['docs', owner, repo, 'doc', docId, 'comments'] as const,
   },
+  migrations: {
+    all: (owner: string, repo: string) => ['migrations', owner, repo] as const,
+    list: (owner: string, repo: string) => ['migrations', owner, repo, 'list'] as const,
+    detail: (owner: string, repo: string, migrationId: string) =>
+      ['migrations', owner, repo, 'detail', migrationId] as const,
+  },
 } as const;
