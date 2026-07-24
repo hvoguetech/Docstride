@@ -60,3 +60,33 @@ def test_spec_writer_auto_repairs_missing_template_sections(db, owner, make_spec
     db.refresh(doc)
     rev = db.query(DocumentRevision).filter(DocumentRevision.id == doc.current_revision_id).first()
     assert "## Risks" in rev.content_text  # persisted body is the repaired, conforming one
+
+
+def test_structure_lint_endpoint_reports_missing_sections(client, db, owner, repo, make_spec_doc, monkeypatch):
+    """The readiness-badge endpoint lints the CURRENT revision against the type's template."""
+    from app.services import document_template
+
+    doc = make_spec_doc()
+    rev = db.query(DocumentRevision).filter(DocumentRevision.id == doc.current_revision_id).first()
+    rev.content_text = "# Spec\n\n## Goals\nG."   # has Goals, missing Risks
+    db.flush()
+    monkeypatch.setattr(document_template, "resolve_sections",
+                        lambda _db, slug, r: ("t", [{"title": "Goals"}, {"title": "Risks"}]))
+
+    r = client.get(f"/api/v1/repos/{owner.username}/{repo.name}/documents/{doc.id}/structure-lint")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["checked"] is True
+    assert body["conforms"] is False
+    assert body["missing"] == ["Risks"]
+
+
+def test_structure_lint_endpoint_unchecked_without_template(client, db, owner, repo, make_spec_doc, monkeypatch):
+    """No structure template for the type → nothing to conform to → checked=false (badge hides)."""
+    from app.services import document_template
+
+    doc = make_spec_doc()
+    monkeypatch.setattr(document_template, "resolve_sections", lambda _db, slug, r: ("generic", []))
+    r = client.get(f"/api/v1/repos/{owner.username}/{repo.name}/documents/{doc.id}/structure-lint")
+    assert r.status_code == 200, r.text
+    assert r.json()["checked"] is False

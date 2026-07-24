@@ -9,7 +9,7 @@ import Link from 'next/link';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { apiFetch } from '@/lib/use-api';
-import { FileText, Loader2, ExternalLink } from 'lucide-react';
+import { FileText, Loader2, ExternalLink, ShieldCheck, AlertTriangle } from 'lucide-react';
 
 interface Doc {
   id: string;
@@ -17,6 +17,14 @@ interface Doc {
   readiness?: string;
   content_text?: string;
   current_revision?: { content_text?: string } | null;
+}
+
+// Structure conformance vs the document type's template (atlas #372) — the readiness badge.
+interface Lint {
+  checked: boolean;
+  conforms: boolean;
+  missing: string[];
+  template_slug?: string | null;
 }
 
 const MD_CLASS =
@@ -34,6 +42,7 @@ const MD_CLASS =
 export function BuilderSpec({ owner, repo, docId }: { owner: string; repo: string; docId?: string }) {
   const [doc, setDoc] = useState<Doc | null>(null);
   const [loading, setLoading] = useState(false);
+  const [lint, setLint] = useState<Lint | null>(null);
 
   useEffect(() => {
     if (!docId) { setDoc(null); return; }
@@ -43,6 +52,16 @@ export function BuilderSpec({ owner, repo, docId }: { owner: string; repo: strin
       .then((d) => { if (!cancelled) setDoc(d); })
       .catch(() => { if (!cancelled) setDoc(null); })
       .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [owner, repo, docId]);
+
+  // Structure conformance — computed on read, so it reflects live edits (not just the draft).
+  useEffect(() => {
+    if (!docId) { setLint(null); return; }
+    let cancelled = false;
+    apiFetch<Lint>(`/repos/${owner}/${repo}/documents/${docId}/structure-lint`)
+      .then((l) => { if (!cancelled) setLint(l); })
+      .catch(() => { if (!cancelled) setLint(null); });
     return () => { cancelled = true; };
   }, [owner, repo, docId]);
 
@@ -57,6 +76,23 @@ export function BuilderSpec({ owner, repo, docId }: { owner: string; repo: strin
       <div className="flex items-center gap-2 border-b pb-2">
         <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
         <span className="min-w-0 flex-1 truncate font-medium">{doc.title || 'Untitled'}</span>
+        {lint?.checked && (
+          lint.conforms ? (
+            <span
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
+              title="Conforms to this document type's structure template"
+            >
+              <ShieldCheck className="h-3 w-3" /> Structure
+            </span>
+          ) : (
+            <span
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
+              title={`Missing: ${lint.missing.join(', ')}`}
+            >
+              <AlertTriangle className="h-3 w-3" /> {lint.missing.length} missing
+            </span>
+          )
+        )}
         {doc.readiness && (
           <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase text-muted-foreground">{doc.readiness}</span>
         )}
@@ -64,6 +100,16 @@ export function BuilderSpec({ owner, repo, docId }: { owner: string; repo: strin
           <ExternalLink className="mr-0.5 inline h-3 w-3" />Open
         </Link>
       </div>
+
+      {lint?.checked && !lint.conforms && (
+        <div className="flex items-start gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span>
+            Missing {lint.missing.length === 1 ? 'section' : 'sections'} for this document type:{' '}
+            <span className="font-medium">{lint.missing.join(', ')}</span>
+          </span>
+        </div>
+      )}
       {body ? (
         <div className={MD_CLASS}>
           <ReactMarkdown remarkPlugins={[remarkGfm]}>{body}</ReactMarkdown>

@@ -383,6 +383,41 @@ async def document_coverage_gaps(
     }
 
 
+@router.get("/{doc_id}/structure-lint")
+async def document_structure_lint(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Structure conformance of a spec against its document type's template (atlas #372) — powers the
+    "Structure ✓ / missing …" readiness badge. Computed ON READ from the current revision, so it
+    reflects live human edits, not just what the writer produced. ``checked=false`` when the type has
+    no structure template (nothing to conform to)."""
+    from ..services import document_template
+    from ..services.spec_writer import _missing_sections, _section_title
+
+    repository, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
+    slug = getattr(getattr(document, "category", None), "slug", None)
+    slug_used, sections = document_template.resolve_sections(db, slug, repository)
+    if not sections:
+        return {"checked": False, "template_slug": slug_used, "required": [],
+                "missing": [], "conforms": True}
+
+    rev = (db.query(DocumentRevision)
+           .filter(DocumentRevision.id == document.current_revision_id).first())
+    content = (rev.content_text if rev else "") or ""
+    missing = [_section_title(s) for s in _missing_sections(content, sections)]
+    return {
+        "checked": True,
+        "template_slug": slug_used,
+        "required": [_section_title(s) for s in sections],
+        "missing": missing,
+        "conforms": not missing,
+    }
+
+
 @router.get("/{doc_id}/requirements-coverage")
 async def requirements_coverage_map(
     owner: str,
