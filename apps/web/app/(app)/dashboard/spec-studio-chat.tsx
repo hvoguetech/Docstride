@@ -45,8 +45,10 @@ export function SpecStudioChat({
   repos: initialRepos,
   onSpecCreated,
   activeRepo,
+  activeDocId,
+  activeSpecTitle,
+  onClearActiveSpec,
   onAttachRepo,
-  onSpecSelected,
   layout = 'card',
   children,
 }: {
@@ -54,11 +56,16 @@ export function SpecStudioChat({
   // Fired when a generate/upload run finishes and a spec doc exists — lets a host (the Builder)
   // surface the doc's captured clarifying questions as separate answerable cards.
   onSpecCreated?: (info: { owner: string; repo: string; docId: string }) => void;
-  // Builder host context: when set, the project is chosen upstream (left rail), so we drop the
-  // redundant project picker and show a SPEC picker instead; the GitHub attach CTA lives here too.
+  // Builder host context: when set, the project is chosen upstream, so we drop the redundant
+  // project picker; the GitHub attach CTA lives here too.
   activeRepo?: string;
+  // The active spec is chosen in the Builder's TOP-BAR switcher (not here). We reflect it as an
+  // @-reference chip in the composer and key refine/build/intent-routing off it; the title and a
+  // clear-callback (chip ✕ → "New spec") come with it.
+  activeDocId?: string;
+  activeSpecTitle?: string;
+  onClearActiveSpec?: () => void;
   onAttachRepo?: (text: string) => void;
-  onSpecSelected?: (docId: string) => void;
   // 'card'  → the dashboard widget (bordered Card, everything stacked).
   // 'panel' → the Builder middle pane: a full-height chat column whose transcript (empty-state,
   //           streamed run, and `children` such as the clarifying-questions panel) scrolls above
@@ -78,20 +85,9 @@ export function SpecStudioChat({
   // Builder controls the project via the left rail → keep target in sync.
   useEffect(() => { if (activeRepo) setTarget(activeRepo); }, [activeRepo]);
 
-  // Specs of the active project — the composer's picker in Builder context.
-  const [specs, setSpecs] = useState<{ id: string; title: string }[]>([]);
-  const [pickedSpec, setPickedSpec] = useState('');
-  useEffect(() => {
-    if (!activeRepo) { setSpecs([]); return; }
-    const [o, ...rest] = activeRepo.split('/');
-    const r = rest.join('/');
-    let cancelled = false;
-    apiFetch<{ id: string; title: string }[]>(`/repos/${o}/${r}/documents/specs-overview`)
-      .then((res) => { if (!cancelled) setSpecs(Array.isArray(res) ? res : []); })
-      .catch(() => { if (!cancelled) setSpecs([]); });
-    setPickedSpec('');
-    return () => { cancelled = true; };
-  }, [activeRepo]);
+  // The active spec is chosen in the Builder's top-bar switcher and passed in as activeDocId;
+  // refine / build / intent-routing all key off it.
+  const pickedSpec = activeDocId || '';
 
   const [prompt, setPrompt] = useState('');
   // "Kind of spec" = the target project's document category. Drives which structure template the
@@ -340,21 +336,9 @@ export function SpecStudioChat({
   const specSelected = Boolean(activeRepo && pickedSpec);
 
   // ── Reusable pieces (shared by the card + panel layouts) ───────────────────
-  // Target: Builder shows a Spec picker (project is chosen in the left rail); the dashboard
-  // shows the Project picker.
-  const pickerRow = activeRepo ? (
-    <div className="flex items-center gap-2 flex-wrap">
-      <span className="text-sm text-muted-foreground">Spec</span>
-      <select
-        value={pickedSpec}
-        onChange={(e) => { const id = e.target.value; setPickedSpec(id); if (id) onSpecSelected?.(id); }}
-        className="h-8 max-w-[280px] rounded-md border bg-background px-2 text-sm"
-      >
-        <option value="">New spec…</option>
-        {specs.map((s) => <option key={s.id} value={s.id}>{s.title || 'Untitled'}</option>)}
-      </select>
-    </div>
-  ) : (
+  // Builder picks the active spec in the top-bar switcher (no in-chat picker); the dashboard still
+  // shows a Project picker.
+  const pickerRow = activeRepo ? null : (
     <div className="flex items-center gap-2 flex-wrap">
       <span className="text-sm text-muted-foreground">Project</span>
       {creating ? (
@@ -465,7 +449,21 @@ export function SpecStudioChat({
 
   const composer = (
     <>
-      {refsEnabled && refs.length > 0 && (
+      {specSelected ? (
+        // The spec picked in the top-bar switcher, reflected as an @-reference chip. ✕ = "New spec".
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="inline-flex items-center gap-1 rounded-full border border-[hsl(var(--copper-border))] bg-[hsl(var(--copper-soft))]/60 px-2 py-0.5 text-xs text-[hsl(var(--copper))]">
+            <FileText className="h-3 w-3" />
+            <span className="max-w-[220px] truncate">@{activeSpecTitle || 'spec'}</span>
+            {onClearActiveSpec && (
+              <button type="button" onClick={onClearActiveSpec} className="opacity-70 hover:opacity-100" aria-label="Clear spec (start a new one)">
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </span>
+          <span className="text-[11px] text-muted-foreground">in context — your message refines this spec, or start a new one</span>
+        </div>
+      ) : refs.length > 0 ? (
         <div className="flex flex-wrap items-center gap-1.5">
           {refs.map((r) => (
             <span key={r.id} className="inline-flex items-center gap-1 rounded-full border bg-muted/50 px-2 py-0.5 text-xs">
@@ -477,7 +475,7 @@ export function SpecStudioChat({
             </span>
           ))}
         </div>
-      )}
+      ) : null}
       <div className="relative">
         <Textarea
           ref={textareaRef}

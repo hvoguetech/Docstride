@@ -283,8 +283,10 @@ export default function BuilderPage() {
             repos={repos}
             onSpecCreated={onSpecCreated}
             activeRepo={owner && repo ? activeRepo : undefined}
+            activeDocId={activeDocId || undefined}
+            activeSpecTitle={activeSpecRow?.title || undefined}
+            onClearActiveSpec={() => setActiveDoc(null)}
             onAttachRepo={(text) => { setAttachGithub(text.trim()); setActiveTab('attach'); }}
-            onSpecSelected={(docId) => { if (owner && repo) { setActiveDoc({ owner, repo, docId }); setActiveTab('plan'); } }}
           >
             {/* Open clarifying questions as answerable cards (answer → Refine). Live dialogue lives
                 here in the conversation; the resolved record is the right-pane Decisions tab. */}
