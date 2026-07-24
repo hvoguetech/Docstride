@@ -617,7 +617,9 @@ async def delete_folder(
 # or a workspace owner/admin (folders have no author).
 
 class FolderShareRequest(BaseModel):
-    username: str
+    username: Optional[str] = None
+    team_id: Optional[str] = None
+    public: bool = False
     role: str = "viewer"  # viewer | editor
 
 
@@ -641,7 +643,27 @@ def _fshare_row(db: Session, share: DocumentShare) -> dict:
     grantee = db.query(User).filter(User.id == share.user_id).first()
     return {"id": str(share.id), "user_id": str(share.user_id),
             "username": grantee.username if grantee else None, "role": share.role,
-            "created_at": str(share.created_at)}
+            "created_at": str(share.created_at), "kind": "user"}
+
+
+def _fga_extra_folder_share_rows(db: Session, folder_id: str) -> list:
+    """Team + workspace-public grants on a folder — FGA-only (no DB row). Empty when off."""
+    from ..rbac import fga
+    from ..models.team import Team
+
+    rows = []
+    for g in fga.list_object_grants(fga.folder(folder_id)):
+        u = g["user"]
+        if g["role"] == "workspace" or u == "user:*":
+            rows.append({"id": "public", "user_id": "public", "username": "Anyone in the workspace",
+                         "role": "viewer", "created_at": None, "kind": "public"})
+        elif u.startswith("group:") and u.endswith("#member"):
+            tid = u[len("group:"):-len("#member")]
+            team = db.query(Team).filter(Team.id == tid).first()
+            rows.append({"id": f"team:{tid}", "user_id": f"team:{tid}",
+                         "username": f"Team: {team.name}" if team else f"Team {tid}",
+                         "role": g["role"], "created_at": None, "kind": "team"})
+    return rows
 
 
 @router.get("/{folder_id}/shares")
@@ -655,7 +677,8 @@ async def list_folder_shares(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Only the repo owner or a workspace owner/admin can view folder shares")
     return [_fshare_row(db, s) for s in
-            db.query(DocumentShare).filter(DocumentShare.folder_id == folder_id).all()]
+            db.query(DocumentShare).filter(DocumentShare.folder_id == folder_id).all()] \
+        + _fga_extra_folder_share_rows(db, folder_id)
 
 
 @router.post("/{folder_id}/shares", status_code=status.HTTP_201_CREATED)
@@ -671,6 +694,44 @@ async def add_folder_share(
     if not _can_manage_folder_shares(repository, owner, current_user, db):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Only the repo owner or a workspace owner/admin can share a folder")
+
+    # Public / team grants live ONLY in FGA (no DB row) — require the service enabled.
+    if data.public or data.team_id:
+        from ..rbac import fga
+        from ..models.team import Team
+        from ..models.workspace import Workspace
+        if not fga.enabled():
+            raise HTTPException(status_code=400, detail="Public and team sharing require FGA enabled")
+        if not repository.workspace_id:
+            raise HTTPException(status_code=400, detail="This project is not in a workspace")
+        if data.public:
+            if data.role != "viewer":
+                raise HTTPException(status_code=422, detail="Public sharing is viewer-only")
+            wsp = db.query(Workspace).filter(Workspace.id == repository.workspace_id).first()
+            try:
+                fga.share_folder_workspace(folder_id, wsp.slug)
+            except Exception:
+                raise HTTPException(status_code=502, detail="Failed to write the share")
+            row = {"id": "public", "user_id": "public", "username": "Anyone in the workspace",
+                   "role": "viewer", "created_at": None, "kind": "public"}
+        else:
+            team = db.query(Team).filter(
+                Team.id == data.team_id, Team.workspace_id == repository.workspace_id).first()
+            if not team:
+                raise HTTPException(status_code=404, detail="Team not found in this workspace")
+            try:
+                fga.unshare_folder(folder_id, "editor" if data.role == "viewer" else "viewer", group=str(team.id))
+                fga.share_folder(folder_id, data.role, group=str(team.id))
+            except Exception:
+                raise HTTPException(status_code=502, detail="Failed to write the share")
+            row = {"id": f"team:{team.id}", "user_id": f"team:{team.id}", "username": f"Team: {team.name}",
+                   "role": data.role, "created_at": None, "kind": "team"}
+        activity_log.record_event(
+            db, "folder_shared", repository_id=repository.id,
+            actor=current_user.username, actor_id=current_user.id,
+            new_value=str(row["username"]), comment=folder.name)
+        return row
+
     target = db.query(User).filter(User.username == data.username).first()
     if target is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target user not found")
@@ -710,6 +771,28 @@ async def remove_folder_share(
     if not _can_manage_folder_shares(repository, owner, current_user, db):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Only the repo owner or a workspace owner/admin can revoke folder shares")
+
+    # FGA-only grants (public / team) — no DB row.
+    if user_id == "public" or user_id.startswith("team:"):
+        from ..rbac import fga
+        from ..models.workspace import Workspace
+        try:
+            if user_id == "public":
+                wsp = db.query(Workspace).filter(Workspace.id == repository.workspace_id).first() if repository.workspace_id else None
+                if wsp:
+                    fga.unshare_folder_workspace(folder_id, wsp.slug)
+            else:
+                tid = user_id[len("team:"):]
+                for r in ("viewer", "editor"):
+                    fga.unshare_folder(folder_id, r, group=tid)
+        except Exception:
+            pass
+        activity_log.record_event(
+            db, "folder_unshared", repository_id=repository.id,
+            actor=current_user.username, actor_id=current_user.id,
+            new_value=user_id, comment=folder.name)
+        return
+
     row = db.query(DocumentShare).filter(
         DocumentShare.folder_id == folder_id, DocumentShare.user_id == user_id).first()
     revoked_role = row.role if row else None
