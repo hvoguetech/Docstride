@@ -150,6 +150,98 @@ async def generate_spec(
     )
 
 
+# ── workspace-level specs (no project) — atlas #401 Phase 2 ─────────────────────
+
+class GenerateWorkspaceSpecRequest(BaseModel):
+    prompt: str
+    title: str | None = None
+    category: str | None = None
+
+
+def _create_workspace_spec_doc(db: Session, workspace, title: str, category_slug: str,
+                               current_user: User) -> Document:
+    """A spec Document born at WORKSPACE scope (repository_id NULL). ``create_document`` can't do
+    this (it force-sets repository_id), so build the doc + its first empty revision directly."""
+    from ..models.document import DocumentRevision
+    from ..services import document_categories
+    try:
+        cat = document_categories.resolve(db, workspace.id, category=category_slug)
+    except ValueError:
+        raise HTTPException(status_code=422, detail=f"Unknown document category '{category_slug}'")
+    if cat is None:
+        raise HTTPException(status_code=422, detail="A document category is required")
+    doc = Document(
+        repository_id=None, workspace_id=workspace.id, folder_id=None,
+        title=title, author_id=current_user.id, category_id=cat.id,
+        context_type=cat.default_context_type, readiness="draft",
+    )
+    db.add(doc)
+    db.flush()
+    rev = DocumentRevision(
+        document_id=doc.id, revision_number=1, editor_id=current_user.id, title=title,
+        content_json={"type": "doc", "content": []}, content_html="<p></p>", content_text="",
+        summary="Drafting from a prompt…",
+    )
+    db.add(rev)
+    db.flush()
+    doc.current_revision_id = rev.id
+    db.flush()
+    return doc
+
+
+def _launch_workspace(db: Session, *, workspace, document: Document, current_user: User,
+                      engine_input: dict) -> dict:
+    """Launch a spec_writer run for a workspace-level (repo-less) spec."""
+    from ..models.agent_trace import AgentRun
+    from ..services import agent_dispatcher
+
+    run = AgentRun(
+        agent_user_id=current_user.id, agent_name="spec-writer",
+        model=settings.SPEC_EXTRACTION_MODEL, repository_id=None,
+        workspace_id=workspace.id, issue_id=None, runtime="spec_writer",
+        engine_input=engine_input, status="running",
+    )
+    db.add(run)
+    db.commit()
+    db.refresh(run)
+    agent_dispatcher.get_dispatcher().dispatch(str(run.id))
+    return {
+        "run_id": str(run.id),
+        "status": run.status,
+        "stream_url": f"/api/v1/runs/{run.id}/stream",
+        "document_id": str(document.id),
+        "spec_url": None,   # no workspace-level doc-view route yet (frontend follow-up)
+    }
+
+
+@router.post("/workspaces/{slug}/specs/generate")
+async def generate_workspace_spec(
+    slug: str,
+    body: GenerateWorkspaceSpecRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Prompt → a WORKSPACE-LEVEL spec doc (no project) + a streamed spec_writer run (atlas #401
+    Phase 2). Born repo-less (repository_id NULL, workspace_id set); creds resolve at the workspace."""
+    from ..models.workspace import Workspace
+    from ..rbac.enforcer import get_user_roles
+
+    ws = db.query(Workspace).filter(Workspace.slug == slug).first()
+    if ws is None:
+        raise HTTPException(status_code=404, detail="Workspace not found")
+    if ws.owner_id != current_user.id and not get_user_roles(current_user.username, ws.slug):
+        raise HTTPException(status_code=403, detail="Not a member of this workspace")
+    if not (body.prompt or "").strip():
+        raise HTTPException(status_code=400, detail="prompt is required")
+    document = _create_workspace_spec_doc(
+        db, ws, body.title or _derive_title(body.prompt), body.category or "product-spec", current_user)
+    return _launch_workspace(
+        db, workspace=ws, document=document, current_user=current_user,
+        engine_input={"document_id": str(document.id), "prompt": body.prompt,
+                      "reference_document_ids": [], "model": settings.SPEC_EXTRACTION_MODEL},
+    )
+
+
 class IntentRequest(BaseModel):
     owner: str
     repo: str

@@ -128,7 +128,14 @@ class SpecWriterEngine(run_engine.RunEngine):
             return run_engine.RunOutcome(status="failed", outcome="spec_writer run has no prompt")
 
         repository = db.query(Repository).filter(Repository.id == document.repository_id).first()
-        creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_writer")
+        # Creds: repo-scoped when the doc belongs to a project; else resolve by the doc's WORKSPACE
+        # so a workspace-level spec (no project — atlas #401 Phase 2) still uses the workspace
+        # owner/admin key. The repo path is unchanged.
+        if repository is not None:
+            creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_writer")
+        else:
+            creds = ai_stage_resolver.effective_creds(
+                db, document.workspace_id or run.workspace_id, "spec_writer")
 
         try:
             repo_id = run_lifecycle.repo_id_for_run(db, run)

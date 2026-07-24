@@ -114,6 +114,31 @@ def test_generate_links_and_passes_reference_docs(client, db, owner, repo, make_
     assert link is not None  # the new spec references the attached doc
 
 
+def test_generate_workspace_spec_is_repo_less(client, db, support_ws, spy_dispatch):
+    """Phase 2 (atlas #401): a workspace-level spec is born with NO project — repository_id NULL,
+    workspace_id set — and its spec_writer run is likewise repo-less + workspace-scoped."""
+    r = client.post(f"/api/v1/studio/workspaces/{support_ws.slug}/specs/generate",
+                    json={"prompt": "A cross-project standards doc", "title": "Standards"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+
+    doc = db.query(Document).filter(Document.id == body["document_id"]).first()
+    assert doc is not None and doc.repository_id is None
+    assert str(doc.workspace_id) == str(support_ws.id)
+    assert getattr(doc.category, "slug", None) == "product-spec"   # category still resolved
+
+    run = db.query(AgentRun).filter(AgentRun.id == body["run_id"]).first()
+    assert run.runtime == "spec_writer" and run.repository_id is None
+    assert str(run.workspace_id) == str(support_ws.id)
+    assert spy_dispatch == [((body["run_id"],), {})]
+
+
+def test_generate_workspace_spec_unknown_workspace_404(client, spy_dispatch):
+    r = client.post("/api/v1/studio/workspaces/no-such-ws/specs/generate", json={"prompt": "x"})
+    assert r.status_code == 404
+    assert not spy_dispatch
+
+
 def test_intent_no_active_spec_is_generate(client, owner, repo):
     """No spec open → nothing to refine, so a message drafts a new spec (no LLM needed)."""
     r = client.post("/api/v1/studio/intent",
