@@ -94,13 +94,9 @@ const navigation: NavItem[] = [
     icon: BookOpen,
     description: 'Product documentation (user guide)',
     external: true
-  },
-  {
-    title: 'Settings',
-    href: '/settings',
-    icon: Settings,
-    description: 'Workspace settings — storage, integrations, keys'
   }
+  // 'Settings' moved into the workspace nav — settings are workspace-scoped (storage,
+  // integrations, keys), so they live under Workspace › Settings.
 ];
 
 // Project-specific navigation (shown when inside a project)
@@ -312,6 +308,11 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
       title: 'Support',
       href: `/workspaces/${slug}/support`,
       icon: LifeBuoy,
+    },
+    {
+      title: 'Settings',
+      href: `/workspaces/${slug}/settings`,
+      icon: Settings,
     },
   ];
 }
