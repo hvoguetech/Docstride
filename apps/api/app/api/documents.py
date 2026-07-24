@@ -392,29 +392,22 @@ async def document_structure_lint(
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Structure conformance of a spec against its document type's template (atlas #372) — powers the
-    "Structure ✓ / missing …" readiness badge. Computed ON READ from the current revision, so it
-    reflects live human edits, not just what the writer produced. ``checked=false`` when the type has
-    no structure template (nothing to conform to)."""
-    from ..services import document_template
-    from ..services.spec_writer import _missing_sections, _section_title
+    "Structure ✓ / N issues" readiness badge. Computed ON READ from the current revision, so it
+    reflects live human edits. Uses the UNIFIED conformance engine (atlas #408): the same
+    presence + content-rule pass the structure report uses, so the badge and the docs panel always
+    agree, and it now covers subsections + content rules (not just top-level presence).
+    ``checked=false`` when the type has no template."""
+    from ..services import doc_rules
 
-    repository, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
-    slug = getattr(getattr(document, "category", None), "slug", None)
-    slug_used, sections = document_template.resolve_sections(db, slug, repository)
-    if not sections:
-        return {"checked": False, "template_slug": slug_used, "required": [],
-                "missing": [], "conforms": True}
-
-    rev = (db.query(DocumentRevision)
-           .filter(DocumentRevision.id == document.current_revision_id).first())
-    content = (rev.content_text if rev else "") or ""
-    missing = [_section_title(s) for s in _missing_sections(content, sections)]
+    _repository, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
+    conf = doc_rules.conformance_for_document(db, document)
     return {
-        "checked": True,
-        "template_slug": slug_used,
-        "required": [_section_title(s) for s in sections],
-        "missing": missing,
-        "conforms": not missing,
+        "checked": conf["checked"],
+        "template_slug": conf["template_slug"],
+        "conforms": conf["conforms"],
+        "missing": [m["title"] for m in conf["missing"]],
+        "rule_violations": conf["rule_violations"],
+        "issues": conf["issues"],
     }
 
 
@@ -1023,10 +1016,15 @@ def _build_structure_report(db: Session, document: Document) -> dict:
     if slug_used == "ears-prd":
         from ..services import ears
         report["ears"] = ears.findings_for_document(db, document)
-    # Per-node structure rules (atlas #407) — deterministic content checks (non_empty, min_items,
-    # must_contain, measurable) from the type's nested template. Advisory.
+    # Unified structure conformance (atlas #408) — one engine (doc_rules.conformance) drives BOTH
+    # this report and the #372 Builder /structure-lint badge, so presence + content rules agree.
     from ..services import doc_rules
-    report["rules"] = doc_rules.findings_for_document(db, document)
+    conf = doc_rules.conformance_for_document(db, document)
+    report["rules"] = {"violations": len(conf["rule_violations"]), "findings": conf["rule_violations"]}
+    report["conformance"] = {
+        "checked": conf["checked"], "conforms": conf["conforms"],
+        "missing": [m["title"] for m in conf["missing"]], "issues": conf["issues"],
+    }
     return report
 
 

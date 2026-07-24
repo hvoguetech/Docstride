@@ -24,6 +24,10 @@ interface Lint {
   checked: boolean;
   conforms: boolean;
   missing: string[];
+  // Unified conformance (atlas #408): combined human-readable issues = missing sections + content-rule
+  // violations. Falls back to `missing` for older responses.
+  issues?: string[];
+  rule_violations?: { path: string; title: string; rule: string; message: string }[];
   template_slug?: string | null;
 }
 
@@ -87,9 +91,10 @@ export function BuilderSpec({ owner, repo, docId }: { owner: string; repo: strin
           ) : (
             <span
               className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
-              title={`Missing: ${lint.missing.join(', ')}`}
+              title={(lint.issues?.length ? lint.issues : lint.missing).join(', ')}
             >
-              <AlertTriangle className="h-3 w-3" /> {lint.missing.length} missing
+              <AlertTriangle className="h-3 w-3" /> {(lint.issues?.length ?? lint.missing.length)}{' '}
+              {(lint.issues?.length ?? lint.missing.length) === 1 ? 'issue' : 'issues'}
             </span>
           )
         )}
@@ -105,8 +110,8 @@ export function BuilderSpec({ owner, repo, docId }: { owner: string; repo: strin
         <div className="flex items-start gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span>
-            Missing {lint.missing.length === 1 ? 'section' : 'sections'} for this document type:{' '}
-            <span className="font-medium">{lint.missing.join(', ')}</span>
+            Structure issues for this document type:{' '}
+            <span className="font-medium">{(lint.issues?.length ? lint.issues : lint.missing).join('; ')}</span>
           </span>
         </div>
       )}

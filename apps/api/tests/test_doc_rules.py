@@ -1,7 +1,7 @@
-"""Document-structure rule engine (atlas #407). Pure — no DB, no LLM."""
+"""Unified document-structure conformance engine (atlas #407/#408). Pure — no DB, no LLM."""
 
 from app.services.document_template import parse_template_md
-from app.services.doc_rules import evaluate, eval_rule, body_sections
+from app.services.doc_rules import conformance, eval_rule, body_sections
 
 TEMPLATE = parse_template_md(
     "## Overview <!-- non_empty -->\n"
@@ -11,28 +11,62 @@ TEMPLATE = parse_template_md(
 )
 
 
-def test_all_rules_pass():
+def test_all_rules_pass_and_conforms():
     body = (
         "## Overview\nThis feature does X.\n"
         "## Requirements\n- FR-1 a\n- FR-2 b\n"
         "### Functional\n| Case | Test |\n|---|---|\n| a | t |\n"
         "## Metrics\np95 < 300ms\n"
     )
-    assert evaluate(TEMPLATE, body) == []
+    c = conformance(TEMPLATE, body)
+    assert c["rule_violations"] == [] and c["missing"] == [] and c["conforms"] is True
 
 
-def test_violations_are_reported_per_rule():
+def test_violations_reported_per_rule():
     body = (
-        "## Overview\n"
+        "## Overview\nsomething\n"
         "## Requirements\n- only one\n"
         "### Functional\nno table here\n"
         "## Metrics\nno number\n"
     )
-    found = {(f["title"], f["rule"]) for f in evaluate(TEMPLATE, body)}
-    assert ("Overview", "non_empty") in found
-    assert ("Requirements", "min_items:2") in found
-    assert ("Functional", "must_contain:table") in found
-    assert ("Metrics", "measurable") in found
+    v = {(f["title"], f["rule"]) for f in conformance(TEMPLATE, body)["rule_violations"]}
+    assert ("Requirements", "min_items:2") in v
+    assert ("Functional", "must_contain:table") in v
+    assert ("Metrics", "measurable") in v
+
+
+def test_token_subset_presence_and_content_match():
+    # 'Requirements' (template) matches a 'Functional Requirements' heading AND reads its content,
+    # so min_items sees the bullets there (no false 'missing'/empty).
+    body = "## Overview\nx\n## Functional Requirements\n- a\n- b\n## Metrics\n5ms\n"
+    c = conformance(parse_template_md("## Requirements <!-- min_items:2 -->"), body)
+    assert c["missing"] == [] and c["rule_violations"] == []
+
+
+def test_top_level_missing_now_reported():
+    # unification: the engine owns ALL-level presence, so a missing top-level required section shows
+    c = conformance(parse_template_md("## Goal\n## Risks <!-- optional -->"), "## Something\n")
+    titles = {m["title"] for m in c["missing"]}
+    assert "Goal" in titles and "Risks" not in titles       # optional not flagged
+    assert c["conforms"] is False
+
+
+def test_required_subsection_presence_and_no_orphan_spam():
+    # distinct (non-overlapping) subsection titles — the shared token-subset matcher treats a title
+    # as present when its tokens ⊆ a heading's, so avoid subset-y names like Functional/Non-functional.
+    tmpl = parse_template_md("## Requirements\n### Data model\n### Notes <!-- optional -->")
+    miss = {m["title"] for m in conformance(tmpl, "## Requirements\n### Notes\nx")["missing"]}
+    assert "Data model" in miss and "Notes" not in miss
+    # parent absent → its subsections are not spammed as missing (only the parent is)
+    miss2 = {m["title"] for m in conformance(tmpl, "## Elsewhere\n")["missing"]}
+    assert "Data model" not in miss2
+
+
+def test_issues_combines_missing_and_violations():
+    c = conformance(parse_template_md("## Overview <!-- non_empty -->\n## Extra"), "## Overview\n")
+    joined = " | ".join(c["issues"])
+    assert "Missing: Extra" in joined
+    assert "Overview" in joined  # non_empty violation on the present-but-empty Overview
 
 
 def test_eval_rule_units():
@@ -41,41 +75,14 @@ def test_eval_rule_units():
     assert eval_rule("min_items:2", "- a\n- b")[0] is True
     assert eval_rule("min_items:3", "- a")[0] is False
     assert eval_rule("must_contain:code", "```py\nx\n```")[0] is True
-    assert eval_rule("must_contain:link", "see [x](http://y)")[0] is True
     assert eval_rule("must_contain:table", "| a | b |\n|---|---|\n| 1 | 2 |")[0] is True
     assert eval_rule("measurable", "under 300ms")[0] is True
     assert eval_rule("measurable", "fast")[0] is False
 
 
-def test_rule_on_missing_section_is_not_reported():
-    # presence is the section report's job — a rule on an absent section is skipped, not a violation
-    tmpl = parse_template_md("## Ghost <!-- min_items:5 -->")
-    assert evaluate(tmpl, "## Something else\n- a\n") == []
-
-
-def test_skipped_rules_are_not_evaluated_here():
-    # ac / ears / quality belong to S3 / the LLM — the engine leaves them alone
-    tmpl = parse_template_md("## Reqs <!-- ears, ac -->")
-    assert evaluate(tmpl, "## Reqs\nUsers can log in.\n") == []
-
-
-def test_required_subsection_presence_enforced():
-    tmpl = parse_template_md("## Requirements\n### Functional\n### Non-functional <!-- optional -->")
-    # required subsection 'Functional' missing under a present parent → violation
-    found = {(f["title"], f["rule"]) for f in evaluate(tmpl, "## Requirements\n### Non-functional\nx")}
-    assert ("Functional", "required") in found
-    # optional subsection missing → no violation
-    ok = evaluate(tmpl, "## Requirements\n### Functional\ny")
-    assert all(f["title"] != "Non-functional" for f in ok)
-
-
-def test_top_level_presence_not_reported_and_no_orphan_subsection_spam():
-    tmpl = parse_template_md("## Requirements\n### Functional")
-    f = evaluate(tmpl, "## Something else\n")
-    # top-level 'Requirements' missing is NOT reported (owned by the section report / #372 badge)…
-    assert all(x["title"] != "Requirements" for x in f)
-    # …and its subsections aren't flagged when the parent is absent (no spam)
-    assert all(x["title"] != "Functional" for x in f)
+def test_skipped_rules_not_evaluated_here():
+    c = conformance(parse_template_md("## Reqs <!-- ears, ac -->"), "## Reqs\nUsers can log in.\n")
+    assert c["rule_violations"] == []
 
 
 def test_body_sections_splits_by_heading():

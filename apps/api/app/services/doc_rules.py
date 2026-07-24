@@ -88,43 +88,62 @@ def eval_rule(rule: str, content: str) -> tuple[bool, str]:
     return True, ""  # unknown → no-op
 
 
-def evaluate(template_nodes: list[dict], body_md: str) -> list[dict]:
-    """Walk the template tree; for each PRESENT section evaluate its content rules against the body.
-    Returns violation findings ``[{path, title, rule, message}]`` (empty = all rules pass). Pure.
+def conformance(template_nodes: list[dict], body_md: str) -> dict:
+    """One structure-conformance pass over the nested template + body (pure). Returns
+    ``{missing, rule_violations, conforms, issues}``:
+    - ``missing`` — required sections (ALL levels; a subsection only when its parent is present) whose
+      title isn't matched by any body heading;
+    - ``rule_violations`` — content-rule failures (non_empty / min_items / must_contain / measurable)
+      on present sections.
+    ``conforms`` = no missing and no violations; ``issues`` = combined human-readable list (badges).
+    THE single source of truth both structure surfaces consume. Presence + content lookup use the
+    SAME token-subset match (`spec_writer._norm_tokens`) as the #372 badge — so 'Requirements'
+    matches a 'Functional Requirements' heading and reads that heading's content."""
+    from .spec_writer import _norm_tokens
 
-    Presence: TOP-LEVEL section presence is the section report's job (and the #372 Builder badge), so
-    it's not re-reported here. SUBSECTION (``###``) presence IS owned by this engine — a required
-    subsection missing under a PRESENT parent is a violation (atlas #405 coordination: subsections
-    aren't covered by the top-level presence checkers). Content rules apply to any present node."""
-    body = body_sections(body_md)
-    findings: list[dict] = []
+    # (heading tokens, content) per body heading — one match drives both presence and content.
+    sec_items = [(_norm_tokens(title), content) for title, content in body_sections(body_md).items()]
 
-    def walk(nodes: list[dict], path: list[str], depth: int, parent_present: bool) -> None:
+    def match(title: str):
+        want = _norm_tokens(title)
+        if not want:
+            return None
+        for toks, content in sec_items:
+            if want <= toks:
+                return content
+        return None
+
+    missing: list[dict] = []
+    violations: list[dict] = []
+
+    def walk(nodes: list[dict], path: list[str], parent_present: bool) -> None:
         for n in nodes:
             title = n.get("title", "")
-            nt = _norm(title)
             p = path + [title]
-            present = nt in body
-            if depth >= 1 and parent_present and n.get("required", True) and not present:
-                findings.append({"path": " › ".join(p), "title": title, "rule": "required",
-                                 "message": "Required subsection is missing"})
-            elif present:
-                content = body.get(nt, "")
+            content = match(title)
+            is_present = content is not None
+            if n.get("required", True) and not is_present and parent_present:
+                missing.append({"path": " › ".join(p), "title": title})
+            elif is_present:
                 for r in (n.get("rules") or []):
                     if r in _SKIP:
                         continue
-                    ok, msg = eval_rule(r, content)
+                    ok, msg = eval_rule(r, content or "")
                     if not ok:
-                        findings.append({"path": " › ".join(p), "title": title, "rule": r, "message": msg})
-            walk(n.get("children") or [], p, depth + 1, present)
+                        violations.append({"path": " › ".join(p), "title": title, "rule": r, "message": msg})
+            walk(n.get("children") or [], p, is_present)
 
-    walk(template_nodes or [], [], 0, True)
-    return findings
+    walk(template_nodes or [], [], True)
+    issues = ([f"Missing: {m['title']}" for m in missing]
+              + [f"{v['title']} — {v['message']}" for v in violations])
+    return {"missing": missing, "rule_violations": violations,
+            "conforms": not missing and not violations, "issues": issues}
 
 
-def findings_for_document(db, document) -> dict:
-    """Resolve the document's type structure and evaluate its content rules on the current body.
-    ``{violations, findings}``. Deterministic (no LLM)."""
+def conformance_for_document(db, document) -> dict:
+    """Resolve a document's type structure + evaluate conformance on its current body. Adds
+    ``checked`` (false when the type has no template) + ``template_slug``. Deterministic (no LLM).
+    Consumed by both the structure report and the #372 Builder ``/structure-lint`` badge."""
     from ..models.document import DocumentRevision
     from . import document_template
 
@@ -135,7 +154,10 @@ def findings_for_document(db, document) -> dict:
     )
     body = rev.content_text if rev else ""
     slug = document.category.slug if getattr(document, "category", None) else None
-    _used, tree = document_template.resolve_sections(
-        db, slug, repository=getattr(document, "repository", None))
-    findings = evaluate(tree, body or "")
-    return {"violations": len(findings), "findings": findings}
+    # Positional repository arg (matches the real signature AND the #372 tests' monkeypatch).
+    slug_used, tree = document_template.resolve_sections(
+        db, slug, getattr(document, "repository", None))
+    if not tree:
+        return {"checked": False, "template_slug": slug_used, "conforms": True,
+                "missing": [], "rule_violations": [], "issues": []}
+    return {"checked": True, "template_slug": slug_used, **conformance(tree, body or "")}
