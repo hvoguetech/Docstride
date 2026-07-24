@@ -210,7 +210,7 @@ def _launch_workspace(db: Session, *, workspace, document: Document, current_use
         "status": run.status,
         "stream_url": f"/api/v1/runs/{run.id}/stream",
         "document_id": str(document.id),
-        "spec_url": None,   # no workspace-level doc-view route yet (frontend follow-up)
+        "spec_url": f"/workspaces/{workspace.slug}/docs/{document.id}",  # read-only workspace doc-view (#401 Phase 2b)
     }
 
 

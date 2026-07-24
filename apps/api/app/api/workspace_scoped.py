@@ -20,7 +20,9 @@ from ..schemas.document import (
     DocumentCreate,
     DocumentResponse,
     DocumentListResponse,
+    DocumentDetailResponse,
     DocumentRevisionResponse,
+    DocumentRevisionSummaryResponse,
 )
 from ..schemas.project import (
     ProjectCreate,
@@ -652,3 +654,41 @@ async def workspace_specs(
             "updated_at": d.updated_at.isoformat() if d.updated_at else None,
         })
     return out
+
+
+@router.get("/documents/{doc_id}", response_model=DocumentDetailResponse)
+async def workspace_document(
+    slug: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Read a workspace-level (repo-less) document with its current revision + revision history —
+    the workspace-scoped mirror of the repo docs GET, so specs born intent-first in the Builder
+    are openable without a project (atlas #401 Phase 2b). Access is workspace membership; the
+    document must belong to this workspace and have no repository."""
+    ws = get_workspace_or_404(slug, db, current_user)
+    document = (
+        db.query(Document)
+        .filter(Document.id == doc_id,
+                Document.workspace_id == ws.id,
+                Document.repository_id.is_(None))
+        .first()
+    )
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+    resp = DocumentDetailResponse.model_validate(document)
+    if document.current_revision_id:
+        revision = db.query(DocumentRevision).filter(
+            DocumentRevision.id == document.current_revision_id,
+        ).first()
+        if revision:
+            resp.current_revision = DocumentRevisionResponse.model_validate(revision)
+    resp.revisions = [
+        DocumentRevisionSummaryResponse.model_validate(r)
+        for r in db.query(DocumentRevision).filter(
+            DocumentRevision.document_id == document.id,
+        ).order_by(DocumentRevision.revision_number.desc()).all()
+    ]
+    return resp
