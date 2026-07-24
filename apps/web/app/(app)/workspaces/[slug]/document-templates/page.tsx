@@ -96,6 +96,11 @@ export default function DocumentTemplatesPage() {
   }
   const activeWf = wfFull.find((w) => w.slug === wfData?.active);
   const activeCats = new Set<string>(Object.values(activeWf?.templates || {}));
+  // Filter the list to the active methodology's template set (so switching changes what shows);
+  // "Show all" reveals every document type for editing.
+  const [showAll, setShowAll] = useState(false);
+  const filtering = !showAll && activeCats.size > 0;
+  const shown = filtering ? templates.filter((t) => activeCats.has(t.category_slug)) : templates;
 
   const [draft, setDraft] = useState<Draft>({ open: false, t: null, body: '' });
   const [saving, setSaving] = useState(false);
@@ -166,9 +171,15 @@ export default function DocumentTemplatesPage() {
             ))}
           </select>
           <span className="text-xs text-muted-foreground">
-            Drives the issue lifecycle rail and the default document type. Highlighted cards below
-            are this methodology&rsquo;s template set.
+            Drives the issue lifecycle rail and the default document type.
           </span>
+          <button
+            type="button"
+            onClick={() => setShowAll((v) => !v)}
+            className="ml-auto rounded border px-2 py-1 text-xs hover:bg-muted"
+          >
+            {showAll ? `Show only ${wfData.name} templates` : 'Show all document types'}
+          </button>
         </div>
       )}
 
@@ -178,7 +189,13 @@ export default function DocumentTemplatesPage() {
         </div>
       ) : (
         <div className="space-y-3">
-          {templates.map((t) => (
+          {filtering && (
+            <p className="text-xs text-muted-foreground">
+              Showing the <span className="font-medium">{wfData?.name}</span> template set
+              ({shown.length} of {templates.length} document types).
+            </p>
+          )}
+          {shown.map((t) => (
             <Card key={t.category_slug} className={activeCats.has(t.category_slug) ? 'ring-1 ring-primary' : ''}>
               <CardHeader className="pb-3">
                 <div className="flex items-start justify-between gap-3">
