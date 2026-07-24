@@ -35,6 +35,24 @@ class StageResolution:
     reason: Optional[str] = None     # human-readable when not available
 
 
+def _slot(db: Session, model_cls, workspace_id, stage: str, provider: str):
+    """Config row for a stage: an exact (workspace, stage) row wins as an advanced
+    escape hatch, otherwise the per-(workspace, provider) slot the stage inherits from.
+    Config is normally set per provider — the slot rows carry stage == provider key."""
+    exact = (
+        db.query(model_cls)
+        .filter(model_cls.workspace_id == workspace_id, model_cls.stage == stage)
+        .first()
+    )
+    if exact is not None:
+        return exact
+    return (
+        db.query(model_cls)
+        .filter(model_cls.workspace_id == workspace_id, model_cls.stage == provider)
+        .first()
+    )
+
+
 def resolve_stage(db: Session, workspace_id, stage: str) -> StageResolution:
     st = ai_stages.get_stage(stage)  # raises ValueError on unknown stage
 
@@ -42,22 +60,15 @@ def resolve_stage(db: Session, workspace_id, stage: str) -> StageResolution:
         return StageResolution(stage=stage, available=False, source="none",
                                reason="no workspace context")
 
-    admin = (
-        db.query(AIStageConfig)
-        .filter(AIStageConfig.workspace_id == workspace_id, AIStageConfig.stage == stage)
-        .first()
-    )
+    provider = st.default_provider
+    admin = _slot(db, AIStageConfig, workspace_id, stage, provider)
     # 1. Hard-disable — a cost cap the owner cannot bypass.
     if admin is not None and admin.disabled:
         return StageResolution(stage=stage, available=False, source="disabled",
                                reason="disabled by platform admin")
 
     # 2. Owner override.
-    override = (
-        db.query(AIStageOverride)
-        .filter(AIStageOverride.workspace_id == workspace_id, AIStageOverride.stage == stage)
-        .first()
-    )
+    override = _slot(db, AIStageOverride, workspace_id, stage, provider)
     if override is not None and override.api_key_enc:
         return StageResolution(
             stage=stage, available=True, source="owner",
