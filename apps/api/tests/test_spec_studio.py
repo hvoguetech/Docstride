@@ -166,6 +166,45 @@ def test_workspace_document_404_for_unknown_doc(client, support_ws):
     assert r.status_code == 404
 
 
+def test_route_workspace_spec_binds_to_project(client, db, support_ws, owner, spy_dispatch):
+    """Phase 3 (atlas #401): routing a repo-less workspace spec to a project in the SAME workspace
+    sets repository_id — the spec leaves the workspace's unassigned list and joins the project."""
+    from app.models.repository import Repository, RepositoryVisibility
+    proj = Repository(owner_id=owner.id, name="home-proj",
+                      visibility=RepositoryVisibility.PRIVATE, workspace_id=support_ws.id)
+    db.add(proj)
+    db.flush()
+
+    gen = client.post(f"/api/v1/studio/workspaces/{support_ws.slug}/specs/generate",
+                      json={"prompt": "A roadmap", "title": "Roadmap"})
+    doc_id = gen.json()["document_id"]
+
+    r = client.post(f"/api/v1/workspaces/{support_ws.slug}/documents/{doc_id}/route",
+                    json={"owner": owner.username, "repo": "home-proj"})
+    assert r.status_code == 200, r.text
+    assert r.json()["spec_url"] == f"/{owner.username}/home-proj/docs/{doc_id}"
+
+    doc = db.query(Document).filter(Document.id == doc_id).first()
+    assert str(doc.repository_id) == str(proj.id)   # bound to the project
+    # ...and it's no longer an unassigned workspace spec.
+    lst = client.get(f"/api/v1/workspaces/{support_ws.slug}/specs").json()
+    assert all(row["id"] != doc_id for row in lst)
+
+
+def test_route_rejects_project_in_another_workspace(client, db, support_ws, owner, repo, spy_dispatch):
+    """The target project must live in the same workspace — a foreign project is a 400, and the
+    doc stays repo-less."""
+    gen = client.post(f"/api/v1/studio/workspaces/{support_ws.slug}/specs/generate",
+                      json={"prompt": "x", "title": "Roadmap"})
+    doc_id = gen.json()["document_id"]
+    # `repo` fixture has no workspace_id → not in support_ws.
+    r = client.post(f"/api/v1/workspaces/{support_ws.slug}/documents/{doc_id}/route",
+                    json={"owner": owner.username, "repo": repo.name})
+    assert r.status_code == 400, r.text
+    doc = db.query(Document).filter(Document.id == doc_id).first()
+    assert doc.repository_id is None
+
+
 def test_intent_no_active_spec_is_generate(client, owner, repo):
     """No spec open → nothing to refine, so a message drafts a new spec (no LLM needed)."""
     r = client.post("/api/v1/studio/intent",

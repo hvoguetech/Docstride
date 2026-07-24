@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import func, or_
 
 from ..core.database import get_db
-from ..core.access import accessible_repo_ids
+from ..core.access import accessible_repo_ids, ensure_repo_access
 from ..middleware.auth import get_current_user
 from ..models.user import User
 from ..models.workspace import Workspace
@@ -692,3 +692,56 @@ async def workspace_document(
         ).order_by(DocumentRevision.revision_number.desc()).all()
     ]
     return resp
+
+
+class RouteDocumentRequest(BaseModel):
+    owner: str
+    repo: str
+
+
+@router.post("/documents/{doc_id}/route")
+async def route_workspace_document(
+    slug: str,
+    doc_id: str,
+    body: RouteDocumentRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Late-bind a repo-less workspace spec to a home PROJECT (atlas #401 Phase 3).
+
+    Sets ``repository_id`` so the spec leaves the workspace's unassigned list and joins that
+    project's Spec Board + docs surface, and becomes decomposable there (the existing repo
+    decomposition machinery then forms the issue↔doc links). The doc must currently be repo-less
+    and in this workspace; the target project must live in the SAME workspace and be accessible
+    to the caller. Returns the repo-scoped spec URL to navigate to the full editor."""
+    ws = get_workspace_or_404(slug, db, current_user)
+    document = (
+        db.query(Document)
+        .filter(Document.id == doc_id,
+                Document.workspace_id == ws.id,
+                Document.repository_id.is_(None))
+        .first()
+    )
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+    repository = (
+        db.query(Repository).join(User, Repository.owner_id == User.id)
+        .filter(User.username == body.owner, Repository.name == body.repo).first()
+    )
+    if repository is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+    if str(repository.workspace_id) != str(ws.id):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="Project is not in this workspace")
+    ensure_repo_access(repository, current_user, db)  # 403 unless the caller may access the project
+
+    document.repository_id = repository.id
+    db.commit()
+    db.refresh(document)
+    return {
+        "document_id": str(document.id),
+        "owner": body.owner,
+        "repo": body.repo,
+        "spec_url": f"/{body.owner}/{body.repo}/docs/{document.id}",
+    }

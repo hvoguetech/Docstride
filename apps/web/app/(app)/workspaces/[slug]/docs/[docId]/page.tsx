@@ -1,21 +1,23 @@
 'use client';
 
 /**
- * Workspace doc-view — a read-only reader for repo-less, workspace-level specs (atlas #401 Phase 2b).
+ * Workspace doc-view — a read-only reader for repo-less, workspace-level specs (atlas #401 Phase 2b),
+ * with an "attach to a project" action that late-binds the spec to a home project (Phase 3).
  *
  * Specs born intent-first in the Builder live at the workspace scope (workspace_id set, no
  * repository). The full repo docs editor is repo-keyed end to end, so this is a deliberately
  * minimal reader: it fetches GET /workspaces/{slug}/documents/{docId} and renders the current
- * revision's HTML. Editing/refine/build still require a home project (Phase 3 late-binds one).
+ * revision's HTML. Attaching a project (POST .../route) sets repository_id so the spec joins that
+ * project's Spec Board + docs surface and becomes editable/decomposable in the full editor.
  */
 
 import { useEffect, useState } from 'react';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { ArrowLeft, ScrollText, Loader2, Lock } from 'lucide-react';
+import { ArrowLeft, ScrollText, Loader2, Lock, FolderInput } from 'lucide-react';
 
 interface Revision {
   id: string;
@@ -34,6 +36,12 @@ interface WorkspaceDoc {
   current_revision?: Revision | null;
 }
 
+interface Project {
+  id: string;
+  name: string;
+  owner?: string | null;
+}
+
 const READINESS_LABEL: Record<string, string> = {
   agent_ready: 'Approved',
   in_review: 'In review',
@@ -42,10 +50,17 @@ const READINESS_LABEL: Record<string, string> = {
 
 export default function WorkspaceDocPage() {
   const params = useParams<{ slug: string; docId: string }>();
+  const router = useRouter();
   const { slug, docId } = params;
   const [doc, setDoc] = useState<WorkspaceDoc | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  // "Attach to a project" (Phase 3): projects in this workspace + the pick/bind state.
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [target, setTarget] = useState('');       // "owner/name"
+  const [binding, setBinding] = useState(false);
+  const [bindError, setBindError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!slug || !docId) return;
@@ -57,6 +72,37 @@ export default function WorkspaceDocPage() {
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [slug, docId]);
+
+  // Workspace projects → the attach picker (owner + name feed the route call).
+  useEffect(() => {
+    if (!slug) return;
+    let cancelled = false;
+    apiFetch<{ repositories?: Project[] }>(`/workspaces/${slug}/dashboard`)
+      .then((d) => {
+        if (cancelled) return;
+        const list = Array.isArray(d?.repositories) ? d.repositories : [];
+        setProjects(list);
+        setTarget((cur) => cur || (list[0] ? `${list[0].owner}/${list[0].name}` : ''));
+      })
+      .catch(() => { if (!cancelled) setProjects([]); });
+    return () => { cancelled = true; };
+  }, [slug]);
+
+  async function attach() {
+    const [owner, repo] = target.split('/');
+    if (!owner || !repo) { setBindError('Pick a project'); return; }
+    setBinding(true); setBindError(null);
+    try {
+      const res = await apiFetch<{ spec_url?: string }>(
+        `/workspaces/${slug}/documents/${docId}/route`,
+        { method: 'POST', body: JSON.stringify({ owner, repo }) });
+      // Bound → open the spec in the full repo docs editor.
+      router.push(res.spec_url || `/${owner}/${repo}/docs/${docId}`);
+    } catch (e: any) {
+      setBindError(e?.message || 'Could not attach to that project');
+      setBinding(false);
+    }
+  }
 
   const html = doc?.current_revision?.content_html?.trim();
   const readiness = doc?.readiness ? (READINESS_LABEL[doc.readiness] ?? doc.readiness) : null;
@@ -99,10 +145,39 @@ export default function WorkspaceDocPage() {
               This spec has no content yet. It’s still being drafted — check back once the run completes.
             </p>
           )}
-          <p className="mt-8 border-t pt-4 text-xs text-muted-foreground">
-            This is a workspace-level spec with no project attached. Editing, refining, and building
-            happen once it’s bound to a project.
-          </p>
+
+          {/* Attach to a project (Phase 3) — late-binds the spec so it joins a project's board + docs. */}
+          <div className="mt-8 rounded-lg border bg-muted/30 p-4">
+            <div className="flex items-center gap-2 text-sm font-medium">
+              <FolderInput className="h-4 w-4 text-muted-foreground" /> Attach to a project
+            </div>
+            <p className="mt-1 text-xs text-muted-foreground">
+              This spec has no project yet. Attach it to a project to edit, refine, and break it into
+              work — it then appears on that project’s Spec Board.
+            </p>
+            {projects.length === 0 ? (
+              <p className="mt-3 text-xs text-muted-foreground">No projects in this workspace yet.</p>
+            ) : (
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <select
+                  value={target}
+                  onChange={(e) => setTarget(e.target.value)}
+                  disabled={binding}
+                  className="h-9 rounded-md border bg-background px-2 text-sm"
+                >
+                  {projects.map((p) => {
+                    const key = `${p.owner}/${p.name}`;
+                    return <option key={p.id} value={key}>{key}</option>;
+                  })}
+                </select>
+                <Button size="sm" onClick={attach} disabled={binding} className="gap-1.5">
+                  {binding && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  Attach + open editor
+                </Button>
+              </div>
+            )}
+            {bindError && <p className="mt-2 text-xs text-destructive">{bindError}</p>}
+          </div>
         </>
       ) : null}
     </div>
