@@ -51,7 +51,6 @@ import {
   FilePlus,
   FolderPlus,
   Upload,
-  FileUp,
   Search,
   ChevronDown,
 } from 'lucide-react';
@@ -261,8 +260,6 @@ export default function DocsPage() {
   const [creatingDoc, setCreatingDoc] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
-  const docFileInputRef = useRef<HTMLInputElement>(null);
-  const [importingDoc, setImportingDoc] = useState(false);
   const [showNewFolder, setShowNewFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [creatingFolder, setCreatingFolder] = useState(false);
@@ -305,19 +302,39 @@ export default function DocsPage() {
   const [newDocIsTemplate, setNewDocIsTemplate] = useState(false);
   // The active workflow's primary spec category (from WorkflowPicker) — the New Document default.
   const [activeSpecCat, setActiveSpecCat] = useState<string | undefined>(undefined);
+  // Optional file uploaded from within the New Document dialog (becomes the doc's content).
+  const [newDocUpload, setNewDocUpload] = useState<{ name: string; content: string } | null>(null);
+  const newDocFileRef = useRef<HTMLInputElement>(null);
 
   const openNewDoc = () => {
     setNewDocTitle('Untitled Document');
     setNewDocCategory(activeSpecCat || 'none');
     setNewDocIsTemplate(false);
+    setNewDocUpload(null);
     setShowNewDoc(true);
+  };
+  const readNewDocFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    try {
+      const content = await f.text();
+      setNewDocUpload({ name: f.name, content });
+      const base = f.name.replace(/\.(md|markdown|mdx|txt)$/i, '');
+      if (!newDocTitle.trim() || newDocTitle === 'Untitled Document') {
+        setNewDocTitle(base || 'Untitled Document');
+      }
+    } catch {
+      toast.error('Could not read that file');
+    }
   };
   const submitNewDoc = async () => {
     setShowNewDoc(false);
     const cat = newDocCategory === 'none' ? undefined : newDocCategory;
     const title = newDocTitle.trim() || 'Untitled Document';
     let content = '';
-    if (cat) {
+    if (newDocUpload) {
+      content = newDocUpload.content;  // an uploaded .md/.txt file becomes the document content
+    } else if (cat) {
       // Scaffold the body from the document type's structure template (atlas #372).
       try {
         const tpls = await apiFetch<{ key: string; content: string }[]>(
@@ -388,39 +405,6 @@ export default function DocsPage() {
     }
   };
 
-  // Upload a .md/.txt spec as a governed DOCUMENT (not a binary attachment): read the text and
-  // create a Document, defaulting to the active methodology's spec type so it becomes a structured
-  // spec (sections + draft ACs via the extraction pipeline). Atlas #401.
-  const handleDocFilesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const selected = e.target.files;
-    if (!selected || selected.length === 0) return;
-    setImportingDoc(true);
-    let firstId: string | null = null;
-    const n = selected.length;
-    try {
-      for (const file of Array.from(selected)) {
-        const text = await file.text();
-        const title = file.name.replace(/\.(md|markdown|mdx|txt)$/i, '') || 'Untitled Document';
-        const result = await apiFetch<any>(`/repos/${owner}/${repo}/documents`, {
-          method: 'POST',
-          body: JSON.stringify({ title, content_text: text, category: activeSpecCat || null }),
-        });
-        if (!firstId) firstId = result.id;
-      }
-      toast.success(`Imported ${n} document${n > 1 ? 's' : ''} as spec${n > 1 ? 's' : ''}`);
-      if (n === 1 && firstId) {
-        router.push(`/${owner}/${repo}/docs/${firstId}`);
-      } else {
-        queryClient.invalidateQueries({ queryKey: queryKeys.docs.list(owner, repo) });
-      }
-    } catch (err: any) {
-      console.error('Failed to import document(s):', err);
-      toast.error(err?.message || 'Failed to import document(s). Please try again.');
-    } finally {
-      setImportingDoc(false);
-      if (docFileInputRef.current) docFileInputRef.current.value = '';
-    }
-  };
 
   const handleCreateFolder = async () => {
     const name = newFolderName.trim();
@@ -526,30 +510,12 @@ export default function DocsPage() {
               New Folder
             </Button>
             <WorkflowPicker owner={owner} repo={repo} onActive={setActiveSpecCat} />
-            <input
-              ref={docFileInputRef}
-              type="file"
-              multiple
-              accept=".md,.markdown,.mdx,.txt,text/markdown,text/plain"
-              className="hidden"
-              onChange={handleDocFilesSelected}
-            />
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => docFileInputRef.current?.click()}
-              disabled={importingDoc}
-              title="Import a .md/.txt spec as a structured document (becomes a real spec, not an attachment)"
-            >
-              <FileUp className="h-4 w-4 mr-2" />
-              {importingDoc ? 'Importing...' : 'Upload document'}
-            </Button>
             <Button
               variant="outline"
               size="sm"
               onClick={() => fileInputRef.current?.click()}
               disabled={uploading}
-              title="Attach a binary file (image, PDF, …) — stored as an attachment, not a document"
+              title="Attach a binary file (image, PDF, …) — stored as an attachment. To bring in a spec, use New Document → Upload a file."
             >
               <Upload className="h-4 w-4 mr-2" />
               {uploading ? 'Uploading...' : 'Upload file'}
@@ -695,7 +661,8 @@ export default function DocsPage() {
             <DialogHeader>
               <DialogTitle>New Document</DialogTitle>
               <DialogDescription>
-                Give it a title and (optionally) a category, then start editing.
+                Pick a document type (defaults to your active methodology), then start from its
+                structure or upload a .md/.txt file as the content.
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-4 py-2">
@@ -709,13 +676,13 @@ export default function DocsPage() {
                 />
               </div>
               <div className="space-y-1.5">
-                <Label>Category</Label>
+                <Label>Document type</Label>
                 <Select value={newDocCategory} onValueChange={setNewDocCategory}>
                   <SelectTrigger>
-                    <SelectValue placeholder="No category" />
+                    <SelectValue placeholder="No type" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="none">No category</SelectItem>
+                    <SelectItem value="none">No type</SelectItem>
                     {categories.map((c) => (
                       <SelectItem key={c.id} value={c.slug}>
                         {c.name}
@@ -723,6 +690,33 @@ export default function DocsPage() {
                     ))}
                   </SelectContent>
                 </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Upload a file (optional)</Label>
+                <input
+                  ref={newDocFileRef}
+                  type="file"
+                  accept=".md,.markdown,.mdx,.txt,text/markdown,text/plain"
+                  onChange={readNewDocFile}
+                  className="block w-full text-xs file:mr-2 file:rounded file:border file:bg-muted file:px-2 file:py-1 file:text-xs"
+                />
+                {newDocUpload ? (
+                  <p className="text-[11px] text-muted-foreground">
+                    Using <span className="font-medium">{newDocUpload.name}</span> as the content.
+                    <button
+                      type="button"
+                      className="ml-1 underline"
+                      onClick={() => { setNewDocUpload(null); if (newDocFileRef.current) newDocFileRef.current.value = ''; }}
+                    >
+                      clear
+                    </button>
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-muted-foreground">
+                    Leave empty to start from the type&rsquo;s structure; a .md/.txt file becomes this
+                    document&rsquo;s content (structured into sections + draft acceptance criteria).
+                  </p>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 <Checkbox
