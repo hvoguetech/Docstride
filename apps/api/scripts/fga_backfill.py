@@ -109,7 +109,15 @@ def collect(db) -> list[fga.Tuple]:
         if target:
             tuples.append(fga.Tuple(fga.user_ref(uname), rel, target))
 
-    return tuples
+    # Dedup — the same edge can be emitted by two sources (e.g. workspace owner from the
+    # workspaces table AND from the casbin 'owner' role grant). OpenFGA rejects duplicate
+    # tuples within one write batch, so collapse them here (Tuple is a frozen dataclass).
+    seen, deduped = set(), []
+    for t in tuples:
+        if t not in seen:
+            seen.add(t)
+            deduped.append(t)
+    return deduped
 
 
 def apply(tuples: list[fga.Tuple]) -> None:
