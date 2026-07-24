@@ -44,6 +44,8 @@ type Launch = LaunchResponse & { owner: string; repo: string };
 export function SpecStudioChat({
   repos: initialRepos,
   onSpecCreated,
+  onWorkspaceSpecCreated,
+  workspaceSlug,
   activeRepo,
   activeDocId,
   activeSpecTitle,
@@ -56,6 +58,11 @@ export function SpecStudioChat({
   // Fired when a generate/upload run finishes and a spec doc exists — lets a host (the Builder)
   // surface the doc's captured clarifying questions as separate answerable cards.
   onSpecCreated?: (info: { owner: string; repo: string; docId: string }) => void;
+  // Fired when a project-less generate drafts a WORKSPACE-level spec (atlas #401 Phase 2b): there
+  // is no owner/repo, only the workspace + the new doc. Host routes to the workspace doc-view.
+  onWorkspaceSpecCreated?: (info: { slug: string; docId: string; specUrl?: string | null }) => void;
+  // The Builder's active workspace — enables the repo-less "draft without a project" path.
+  workspaceSlug?: string;
   // Builder host context: when set, the project is chosen upstream, so we drop the redundant
   // project picker; the GitHub attach CTA lives here too.
   activeRepo?: string;
@@ -80,10 +87,18 @@ export function SpecStudioChat({
   const usable = repos.filter((r) => r.owner?.username);
   const [target, setTarget] = useState<string>(''); // "owner/name"
   useEffect(() => {
-    if (!activeRepo && !target && usable.length) setTarget(`${usable[0].owner!.username}/${usable[0].name}`);
-  }, [usable, target, activeRepo]);
-  // Builder controls the project via the left rail → keep target in sync.
-  useEffect(() => { if (activeRepo) setTarget(activeRepo); }, [activeRepo]);
+    // Auto-pick a project ONLY in the standalone dashboard card. In the Builder panel the host
+    // owns the project (incl. the deliberate "no project → workspace spec" mode), so we never
+    // second-guess it with a default — else the repo-less draft path would be unreachable.
+    if (layout !== 'panel' && !activeRepo && !target && usable.length) {
+      setTarget(`${usable[0].owner!.username}/${usable[0].name}`);
+    }
+  }, [usable, target, activeRepo, layout]);
+  // Builder controls the project via the top-bar switcher → mirror it, and clear on "no project".
+  useEffect(() => {
+    if (activeRepo) setTarget(activeRepo);
+    else if (layout === 'panel') setTarget('');
+  }, [activeRepo, layout]);
 
   // The active spec is chosen in the Builder's top-bar switcher and passed in as activeDocId;
   // refine / build / intent-routing all key off it.
@@ -284,6 +299,24 @@ export function SpecStudioChat({
   async function run(mode: 'generate' | 'upload' | 'refine' | 'build', file?: File) {
     if (busy) return;
     const { owner, repo } = splitTarget();
+    // Repo-less path (#401 Phase 2b): no project attached, but a workspace is active → draft a
+    // WORKSPACE-level spec. It streams server-side; we hand the new doc to the host to open in the
+    // read-only workspace doc-view (the repo-keyed panes don't apply until a project is bound).
+    if (mode === 'generate' && (!owner || !repo) && workspaceSlug) {
+      if (!prompt.trim()) { setError('Describe the spec you want'); return; }
+      setBusy(true); setError(null); setLaunch(null);
+      try {
+        const res = await apiFetch<{ document_id: string; spec_url?: string | null }>(
+          `/studio/workspaces/${encodeURIComponent(workspaceSlug)}/specs/generate`,
+          { method: 'POST', body: JSON.stringify({ prompt, category }) });
+        onWorkspaceSpecCreated?.({ slug: workspaceSlug, docId: res.document_id, specUrl: res.spec_url });
+      } catch (e: any) {
+        setError(e?.message || 'Something went wrong');
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     if (!owner || !repo) { setError('Pick or create a project first'); return; }
     if (mode === 'generate' && !prompt.trim()) { setError('Describe the spec you want'); return; }
     if (mode === 'refine') {
@@ -340,9 +373,19 @@ export function SpecStudioChat({
   const specSelected = Boolean(activeRepo && pickedSpec);
 
   // ── Reusable pieces (shared by the card + panel layouts) ───────────────────
+  // Deliberate "no project" mode (Builder chose it + a workspace exists): the draft lands at the
+  // workspace scope, so show that state instead of a project picker (#401 Phase 2b).
+  const noProjectMode = layout === 'panel' && !activeRepo && Boolean(workspaceSlug);
   // Builder picks the active spec in the top-bar switcher (no in-chat picker); the dashboard still
   // shows a Project picker.
-  const pickerRow = activeRepo ? null : (
+  const pickerRow = activeRepo ? null : noProjectMode ? (
+    <div className="flex items-center gap-2 text-sm text-muted-foreground">
+      <span className="inline-flex items-center gap-1.5 rounded-md bg-muted px-2 py-1 text-xs">
+        <FileText className="h-3 w-3" /> Workspace spec — no project
+      </span>
+      <span className="text-xs">Drafts to the workspace; attach a project later to build.</span>
+    </div>
+  ) : (
     <div className="flex items-center gap-2 flex-wrap">
       <span className="text-sm text-muted-foreground">Project</span>
       {creating ? (

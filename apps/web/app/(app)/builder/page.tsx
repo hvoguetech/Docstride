@@ -15,6 +15,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { apiFetch } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
 import { SpecStudioChat } from '../dashboard/spec-studio-chat';
@@ -87,8 +88,11 @@ const MORE_TABS = [
 ] as const;
 
 export default function BuilderPage() {
+  const router = useRouter();
   const [repos, setRepos] = useState<Repo[]>([]);
   const [activeRepo, setActiveRepo] = useState<string>(''); // "owner/name"
+  // The active workspace (drives the repo-less "draft without a project" path — #401 Phase 2b).
+  const [workspaceSlug, setWorkspaceSlug] = useState<string>('');
   // The Builder's single "active spec" — set by a completed generate/upload OR by picking a spec
   // in the Plan tab. The middle questions, the Plan tab, and the Decisions tab all track it.
   const [activeDoc, setActiveDoc] = useState<{ owner: string; repo: string; docId: string } | null>(null);
@@ -111,6 +115,31 @@ export default function BuilderPage() {
     setActiveRepo(`${info.owner}/${info.repo}`);
     loadSpecs(); // pick up the freshly-created spec in the switcher
   };
+
+  // A project-less generate drafts a WORKSPACE-level spec — open it in the read-only workspace
+  // doc-view (the repo-keyed panes don't apply until a project is bound). Runs server-side, so
+  // navigating away is safe (#401 Phase 2b).
+  const onWorkspaceSpecCreated = (info: { slug: string; docId: string; specUrl?: string | null }) => {
+    router.push(info.specUrl || `/workspaces/${info.slug}/docs/${info.docId}`);
+  };
+
+  // Resolve the active workspace (the one Settings persisted, else the first) so the chat can
+  // offer the repo-less draft path.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const list = await apiFetch<{ slug: string }[]>('/workspaces');
+        const arr = Array.isArray(list) ? list : [];
+        if (cancelled || !arr.length) return;
+        const saved = typeof window !== 'undefined' ? localStorage.getItem('settings.workspaceSlug') : null;
+        setWorkspaceSlug(arr.find((w) => w.slug === saved)?.slug ?? arr[0].slug);
+      } catch {
+        /* no workspace resolved → repo-less path simply stays unavailable */
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -249,6 +278,14 @@ export default function BuilderPage() {
                   <DropdownMenuItem onClick={() => { setActiveDoc(null); setSpecSearch(''); }} className="gap-2">
                     <Plus className="h-4 w-4" /> New spec
                   </DropdownMenuItem>
+                  {workspaceSlug && (
+                    <DropdownMenuItem
+                      onClick={() => { setActiveDoc(null); setActiveRepo(''); setSpecSearch(''); }}
+                      className="gap-2"
+                    >
+                      <Sparkles className="h-4 w-4" /> New spec — no project
+                    </DropdownMenuItem>
+                  )}
                   <DropdownMenuItem asChild className="gap-2 text-muted-foreground">
                     <Link href="/projects"><FolderOpen className="h-4 w-4" /> All projects</Link>
                   </DropdownMenuItem>
@@ -282,6 +319,8 @@ export default function BuilderPage() {
             layout="panel"
             repos={repos}
             onSpecCreated={onSpecCreated}
+            onWorkspaceSpecCreated={onWorkspaceSpecCreated}
+            workspaceSlug={workspaceSlug || undefined}
             activeRepo={owner && repo ? activeRepo : undefined}
             activeDocId={activeDocId || undefined}
             activeSpecTitle={activeSpecRow?.title || undefined}
