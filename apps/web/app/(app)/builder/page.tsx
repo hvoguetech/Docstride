@@ -13,7 +13,7 @@
  * copper/terracotta accent (see globals.css) — scoped so the rest of the app stays neutral.
  */
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { apiFetch } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
@@ -28,11 +28,12 @@ import { AttachRepo } from '@/components/builder/attach-repo';
 import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import {
-  DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator,
+  DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem,
+  DropdownMenuLabel, DropdownMenuSeparator,
 } from '@/components/ui/dropdown-menu';
 import {
   Sparkles, Plus, LayoutGrid, PenTool, ClipboardCheck, Monitor, Activity, ArrowRight,
-  ScrollText, Github, FolderOpen, ChevronDown, ExternalLink, Network, FileText,
+  ScrollText, Github, FolderOpen, Search, ChevronDown, ExternalLink, Network, FileText,
 } from 'lucide-react';
 
 interface Repo {
@@ -44,11 +45,22 @@ interface Repo {
 interface ReposResponse {
   repositories: Repo[];
 }
-interface SpecOverview {
+// A spec row for the cross-project switcher (GET /builder/specs). Each carries its project
+// (owner/repo) — so selecting a spec binds both the active doc and its project — plus its
+// editorial category, so the switcher can group by category.
+interface BuilderSpecRow {
   id: string;
   title: string;
   readiness: string; // draft | in_review | agent_ready
+  owner: string;
+  repo: string;
+  category: { slug: string; name: string } | null;
+  updated_at: string | null;
 }
+
+const READINESS_LABEL: Record<string, string> = {
+  draft: 'Draft', in_review: 'In review', agent_ready: 'Approved',
+};
 
 type Tone = 'neutral' | 'copper' | 'amber' | 'green';
 
@@ -83,13 +95,21 @@ export default function BuilderPage() {
   // Right-pane tab focus + the chat-side "attach a repo" front door.
   const [activeTab, setActiveTab] = useState('plan');
   const [attachGithub, setAttachGithub] = useState('');
-  // Specs of the active project — powers the top-bar spec chip + status pill.
-  const [specs, setSpecs] = useState<SpecOverview[]>([]);
+  // Every spec across the user's projects — powers the category-grouped spec switcher.
+  const [allSpecs, setAllSpecs] = useState<BuilderSpecRow[]>([]);
+  const [specSearch, setSpecSearch] = useState('');
+
+  const loadSpecs = useCallback(() => {
+    apiFetch<{ specs: BuilderSpecRow[] }>('/builder/specs')
+      .then((r) => setAllSpecs(Array.isArray(r?.specs) ? r.specs : []))
+      .catch(() => { /* switcher just shows New spec / All projects */ });
+  }, []);
 
   // A finished generation focuses its project + spec so every pane lines up on it.
   const onSpecCreated = (info: { owner: string; repo: string; docId: string }) => {
     setActiveDoc(info);
     setActiveRepo(`${info.owner}/${info.repo}`);
+    loadSpecs(); // pick up the freshly-created spec in the switcher
   };
 
   useEffect(() => {
@@ -112,6 +132,8 @@ export default function BuilderPage() {
     };
   }, []);
 
+  useEffect(() => { loadSpecs(); }, [loadSpecs]);
+
   const usable = repos.filter((r) => r.owner?.username);
   const [owner, repo] = activeRepo.split('/');
   const repoBase = owner && repo ? `/${owner}/${repo}` : null;
@@ -119,24 +141,37 @@ export default function BuilderPage() {
   const activeDocId =
     activeDoc && activeDoc.owner === owner && activeDoc.repo === repo ? activeDoc.docId : '';
 
-  // Pull the active project's specs so the top bar can name + status the active spec.
-  useEffect(() => {
-    if (!owner || !repo) { setSpecs([]); return; }
-    let cancelled = false;
-    apiFetch<SpecOverview[]>(`/repos/${owner}/${repo}/documents/specs-overview`)
-      .then((rows) => { if (!cancelled) setSpecs(Array.isArray(rows) ? rows : []); })
-      .catch(() => { if (!cancelled) setSpecs([]); });
-    return () => { cancelled = true; };
-  }, [owner, repo]);
-
-  const activeSpec = specs.find((s) => s.id === activeDocId) || null;
+  // The active spec's row (from the cross-project list) → names + statuses the top bar.
+  const activeSpecRow = allSpecs.find((s) => s.id === activeDocId) || null;
   const status: { label: string; tone: Tone } = !activeDocId
-    ? { label: 'New project', tone: 'neutral' }
-    : activeSpec?.readiness === 'agent_ready'
+    ? { label: 'New spec', tone: 'neutral' }
+    : activeSpecRow?.readiness === 'agent_ready'
       ? { label: 'Approved', tone: 'green' }
-      : activeSpec?.readiness === 'in_review'
+      : activeSpecRow?.readiness === 'in_review'
         ? { label: 'In review', tone: 'amber' }
-        : { label: activeSpec ? 'Draft' : 'Active spec', tone: 'copper' };
+        : { label: activeSpecRow ? 'Draft' : 'Active spec', tone: 'copper' };
+
+  // Pick a spec anywhere → bind both the active doc and its project.
+  const pickSpec = (s: BuilderSpecRow) => {
+    setActiveDoc({ owner: s.owner, repo: s.repo, docId: s.id });
+    setActiveRepo(`${s.owner}/${s.repo}`);
+  };
+
+  // Search + group the specs by category (first-seen order; list is already newest-first).
+  const specQuery = specSearch.trim().toLowerCase();
+  const visibleSpecs = specQuery
+    ? allSpecs.filter((s) =>
+        s.title.toLowerCase().includes(specQuery) ||
+        `${s.owner}/${s.repo}`.toLowerCase().includes(specQuery) ||
+        (s.category?.name.toLowerCase().includes(specQuery) ?? false))
+    : allSpecs;
+  const specGroups: { name: string; items: BuilderSpecRow[] }[] = [];
+  const groupIndex = new Map<string, number>();
+  for (const s of visibleSpecs) {
+    const k = s.category?.name || 'Uncategorized';
+    if (!groupIndex.has(k)) { groupIndex.set(k, specGroups.length); specGroups.push({ name: k, items: [] }); }
+    specGroups[groupIndex.get(k)!].items.push(s);
+  }
 
   const moreActive = MORE_TABS.find((t) => t.v === activeTab) || null;
 
@@ -153,45 +188,74 @@ export default function BuilderPage() {
           </span>
         </div>
 
-        {/* Project switcher */}
-        {usable.length > 0 && (
+        {/* Spec switcher — pick a spec (grouped by category) to work on; a spec implies its project.
+            Replaces the old project dropdown (project management lives at /projects). */}
+        {(usable.length > 0 || allSpecs.length > 0) && (
           <>
             <span className="text-muted-foreground/40">/</span>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <button className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-sm font-medium hover:bg-accent hover:text-accent-foreground">
-                  {repo || 'Select project'}
-                  <ChevronDown className="h-3.5 w-3.5 opacity-60" />
+                <button className="inline-flex max-w-[280px] items-center gap-1.5 rounded-lg px-2 py-1 text-sm font-medium hover:bg-accent hover:text-accent-foreground">
+                  <ScrollText className="h-3.5 w-3.5 shrink-0 opacity-60" />
+                  <span className="truncate">{activeSpecRow?.title || 'Select spec'}</span>
+                  {activeSpecRow && (
+                    <span className="hidden shrink-0 text-xs font-normal text-muted-foreground md:inline">
+                      · {activeSpecRow.owner}/{activeSpecRow.repo}
+                    </span>
+                  )}
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-60" />
                 </button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="max-h-72 overflow-y-auto">
-                {usable.map((r) => {
-                  const key = `${r.owner!.username}/${r.name}`;
-                  return (
-                    <DropdownMenuItem key={key} onClick={() => setActiveRepo(key)} className="gap-2">
-                      <span className={cn('h-1.5 w-1.5 rounded-full', activeRepo === key ? 'bg-[hsl(var(--copper))]' : 'bg-transparent')} />
-                      {key}
-                    </DropdownMenuItem>
-                  );
-                })}
-                <DropdownMenuSeparator />
-                <DropdownMenuItem asChild className="gap-2 text-muted-foreground">
-                  <Link href="/projects"><FolderOpen className="h-4 w-4" /> All projects</Link>
-                </DropdownMenuItem>
-                <DropdownMenuItem asChild className="gap-2 text-muted-foreground">
-                  <Link href="/repositories/new"><Plus className="h-4 w-4" /> New project</Link>
-                </DropdownMenuItem>
+              <DropdownMenuContent align="start" className="max-h-[70vh] w-80 overflow-y-auto p-0">
+                <div className="sticky top-0 z-10 border-b bg-popover p-2">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                    <input
+                      value={specSearch}
+                      onChange={(e) => setSpecSearch(e.target.value)}
+                      onKeyDown={(e) => e.stopPropagation()} // don't let the menu's typeahead eat keystrokes
+                      placeholder="Search specs"
+                      className="h-8 w-full rounded-md border bg-background pl-7 pr-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    />
+                  </div>
+                </div>
+                <div className="p-1">
+                  {specGroups.length === 0 ? (
+                    <div className="px-2 py-6 text-center text-xs text-muted-foreground">
+                      {allSpecs.length === 0
+                        ? 'No specs yet — describe an idea below to draft one.'
+                        : 'No specs match your search.'}
+                    </div>
+                  ) : specGroups.map((g) => (
+                    <div key={g.name}>
+                      <DropdownMenuLabel className="px-2 pt-2 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                        {g.name}
+                      </DropdownMenuLabel>
+                      {g.items.map((s) => (
+                        <DropdownMenuItem key={s.id} onClick={() => pickSpec(s)} className="flex-col items-start gap-0.5">
+                          <div className="flex w-full items-center gap-1.5">
+                            <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', s.id === activeDocId ? 'bg-[hsl(var(--copper))]' : 'bg-transparent')} />
+                            <span className="min-w-0 flex-1 truncate text-sm">{s.title || 'Untitled spec'}</span>
+                            <span className="shrink-0 text-[10px] uppercase text-muted-foreground">{READINESS_LABEL[s.readiness] || s.readiness}</span>
+                          </div>
+                          <span className="pl-3 text-[11px] text-muted-foreground">{s.owner}/{s.repo}</span>
+                        </DropdownMenuItem>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+                <DropdownMenuSeparator className="my-0" />
+                <div className="p-1">
+                  <DropdownMenuItem onClick={() => { setActiveDoc(null); setSpecSearch(''); }} className="gap-2">
+                    <Plus className="h-4 w-4" /> New spec
+                  </DropdownMenuItem>
+                  <DropdownMenuItem asChild className="gap-2 text-muted-foreground">
+                    <Link href="/projects"><FolderOpen className="h-4 w-4" /> All projects</Link>
+                  </DropdownMenuItem>
+                </div>
               </DropdownMenuContent>
             </DropdownMenu>
           </>
-        )}
-
-        {/* Active spec chip */}
-        {activeSpec && (
-          <span className="hidden max-w-[240px] items-center gap-1.5 truncate rounded-md bg-muted px-2 py-1 text-xs text-muted-foreground sm:inline-flex">
-            <ScrollText className="h-3 w-3 shrink-0" />
-            <span className="truncate">{activeSpec.title || 'Untitled spec'}</span>
-          </span>
         )}
 
         {/* Status + Open spec */}
