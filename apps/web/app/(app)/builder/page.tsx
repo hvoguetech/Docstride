@@ -21,6 +21,7 @@ import { BuilderResume } from './builder-resume';
 import { BuilderDecisions } from './builder-decisions';
 import { BuilderRuns } from './builder-runs';
 import { BuilderContext } from './builder-context';
+import { BuilderSpec } from './builder-spec';
 import { SpecQuestionsPanel } from '../[owner]/[repo]/docs/[docId]/spec-questions-panel';
 import { AttachRepo } from '@/components/builder/attach-repo';
 import { ProjectActionsMenu } from '@/components/members/project-actions-menu';
@@ -31,7 +32,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import {
   Sparkles, Plus, LayoutGrid, PenTool, ClipboardCheck, Monitor, Activity, ArrowRight,
-  ScrollText, Github, Search, ChevronDown, ExternalLink, Network,
+  ScrollText, Github, Search, ChevronDown, ExternalLink, Network, FileText,
 } from 'lucide-react';
 
 interface Repo {
@@ -60,6 +61,7 @@ const TONE_CLS: Record<Tone, string> = {
 
 // Primary tabs (always visible) + the secondary set tucked under a "More" menu.
 const PRIMARY_TABS = [
+  { v: 'spec', label: 'Spec', icon: FileText },
   { v: 'plan', label: 'Plan', icon: LayoutGrid },
   { v: 'context', label: 'Context', icon: Network },
   { v: 'runs', label: 'Runs', icon: Activity },
@@ -346,6 +348,14 @@ export default function BuilderPage() {
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto p-4">
+              <TabsContent value="spec" className="mt-0">
+                {owner && repo ? (
+                  <BuilderSpec owner={owner} repo={repo} docId={activeDocId || undefined} />
+                ) : (
+                  <EmptyState icon={FileText} title="Spec" blurb="Generate or pick a spec to read it here." />
+                )}
+              </TabsContent>
+
               <TabsContent value="plan" className="mt-0">
                 {owner && repo ? (
                   <BuilderResume
