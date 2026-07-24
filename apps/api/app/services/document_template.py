@@ -17,9 +17,8 @@ from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
 
-_HEADING = re.compile(r"^\s{0,3}#{2,6}\s+(.+?)\s*#*\s*$")
-_OPTIONAL = re.compile(r"<!--\s*optional\s*-->", re.IGNORECASE)
-_REQUIRED = re.compile(r"<!--\s*required\s*-->", re.IGNORECASE)
+_HEADING = re.compile(r"^\s{0,3}(#{2,6})\s+(.+?)\s*#*\s*$")   # group1 = hashes (level), group2 = title(+annotations)
+_COMMENT = re.compile(r"<!--(.*?)-->", re.DOTALL)
 
 
 def _slug(title: str) -> str:
@@ -27,31 +26,64 @@ def _slug(title: str) -> str:
     return s or "section"
 
 
+def _parse_rules(text: str) -> tuple[list[str], bool, bool]:
+    """Extract rule tokens from any ``<!-- required, ears, min_items:3 -->`` comments in ``text``.
+    Returns ``(rules, optional, required)`` — ``optional``/``required`` are pulled out (they set the
+    presence flag); the rest (ears, ac, min_items:N, must_contain:table, …) stay in ``rules`` for the
+    linter to interpret (parsed here, enforced in the rule engine, atlas #405)."""
+    toks: list[str] = []
+    for m in _COMMENT.finditer(text or ""):
+        for part in re.split(r"[,\s]+", m.group(1).strip()):
+            part = part.strip().lower()
+            if part:
+                toks.append(part)
+    optional = "optional" in toks
+    required = "required" in toks
+    rules = [t for t in toks if t not in ("optional", "required")]
+    return rules, optional, required
+
+
 def parse_template_md(body_md: str) -> list[dict]:
-    """Parse a markdown template body into ordered sections. Each ``##``..``######`` heading is a
-    section; a ``<!-- optional -->`` marker (in the heading or its body) makes it optional (default
-    required); the first prose line under a heading becomes its ``hint`` (author guidance)."""
-    sections: list[dict] = []
+    """Parse a markdown template body into a NESTED section tree (atlas #406).
+
+    Each ``##``..``######`` heading is a node; heading LEVEL nests it (``###`` under the nearest
+    ``##``, etc.) via ``children``. A ``<!-- optional -->`` marker makes a node optional (default
+    required); other rule tokens in ``<!-- ... -->`` (ears, ac, min_items:N, must_contain:X, …) are
+    collected into ``rules`` (parsed now, enforced by the rule engine later). The first prose line
+    under a heading becomes its ``hint``. Top-level ``##`` nodes remain the root list, so flat
+    consumers are unaffected (nesting/rules are additive)."""
+    root: list[dict] = []
+    stack: list[tuple[int, dict]] = []  # (level, node)
     cur: Optional[dict] = None
     for line in (body_md or "").splitlines():
         m = _HEADING.match(line)
         if m:
-            raw = m.group(1)
-            optional = bool(_OPTIONAL.search(raw))
-            title = re.sub(r"<!--.*?-->", "", raw).strip()
-            cur = {"key": _slug(title), "title": title, "hint": "", "required": not optional}
-            sections.append(cur)
+            level = len(m.group(1))
+            raw = m.group(2)
+            rules, optional, required = _parse_rules(raw)
+            title = _COMMENT.sub("", raw).strip()
+            node = {
+                "key": _slug(title), "title": title, "hint": "",
+                "required": False if (optional and not required) else True,
+                "rules": rules, "level": level, "children": [],
+            }
+            while stack and stack[-1][0] >= level:
+                stack.pop()
+            (stack[-1][1]["children"] if stack else root).append(node)
+            stack.append((level, node))
+            cur = node
         elif cur is not None:
-            if _OPTIONAL.search(line):
+            body_rules, optional, required = _parse_rules(line)
+            if body_rules:
+                cur["rules"] = list(dict.fromkeys(cur["rules"] + body_rules))
+            if optional:
                 cur["required"] = False
-                continue
-            if _REQUIRED.search(line):
+            if required:
                 cur["required"] = True
-                continue
-            t = line.strip()
+            t = _COMMENT.sub("", line).strip()
             if t and not cur["hint"]:
                 cur["hint"] = t
-    return sections
+    return root
 
 
 def _s(key: str, title: str, hint: str, required: bool = True) -> dict:

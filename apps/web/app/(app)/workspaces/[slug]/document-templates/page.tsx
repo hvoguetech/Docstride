@@ -25,6 +25,9 @@ interface Section {
   title: string;
   hint?: string;
   required?: boolean;
+  rules?: string[];
+  children?: Section[];
+  level?: number;
 }
 
 interface TemplateStructure {
@@ -66,9 +69,40 @@ interface WorkflowInfo {
 // from the default sections so the author edits real structure rather than a blank box.
 function starterMarkdown(t: TemplateStructure): string {
   if (t.body_md?.trim()) return t.body_md;
-  return t.sections
-    .map((s) => `## ${s.title}${s.required === false ? ' <!-- optional -->' : ''}\n${s.hint || ''}`.trimEnd())
-    .join('\n\n');
+  const render = (nodes: Section[], level = 2): string =>
+    nodes
+      .map((s) => {
+        const ann = [s.required === false ? 'optional' : null, ...(s.rules || [])].filter(Boolean);
+        const head = `${'#'.repeat(level)} ${s.title}${ann.length ? ` <!-- ${ann.join(', ')} -->` : ''}`;
+        const body = s.hint ? `\n${s.hint}` : '';
+        const kids = s.children && s.children.length ? '\n\n' + render(s.children, level + 1) : '';
+        return `${head}${body}${kids}`;
+      })
+      .join('\n\n');
+  return render(t.sections);
+}
+
+// Render a (possibly nested) section tree with indentation + per-node rule badges (atlas #406).
+function SectionTree({ nodes, depth = 0 }: { nodes: Section[]; depth?: number }) {
+  return (
+    <div className="space-y-1">
+      {nodes.map((s) => (
+        <div key={s.key} style={{ marginLeft: depth ? depth * 14 : 0 }}>
+          <span className="inline-flex flex-wrap items-center gap-1">
+            <Badge variant={s.required === false ? 'outline' : 'secondary'} title={s.hint || ''}>
+              {s.title}{s.required === false ? ' · optional' : ''}
+            </Badge>
+            {(s.rules || []).map((r) => (
+              <Badge key={r} variant="outline" className="text-[9px] border-primary/30 text-primary">
+                {r}
+              </Badge>
+            ))}
+          </span>
+          {s.children && s.children.length > 0 && <SectionTree nodes={s.children} depth={depth + 1} />}
+        </div>
+      ))}
+    </div>
+  );
 }
 
 type Draft = { open: boolean; t: TemplateStructure | null; body: string };
@@ -204,8 +238,9 @@ export default function DocumentTemplatesPage() {
           <p className="text-sm text-muted-foreground mt-1">
             Each type = a name, a retrieval bucket, and a required structure (what the structure
             linter checks). Types you create here appear in New Document. Built-ins use the platform
-            default until you customize them. One <code>##</code> heading per section; add{' '}
-            <code>&lt;!-- optional --&gt;</code> for a non-required section.
+            default until you customize them. <code>##</code> = section, <code>###</code> = subsection;
+            annotate a heading with <code>&lt;!-- optional, ears, ac, min_items:2 --&gt;</code> to set
+            per-section rules (enforced by the linter).
           </p>
         </div>
         <Button onClick={() => setShowNew(true)} className="shrink-0">
@@ -307,21 +342,11 @@ export default function DocumentTemplatesPage() {
                 </div>
               </CardHeader>
               <CardContent>
-                <div className="flex flex-wrap gap-1.5">
-                  {t.sections.map((s) => (
-                    <Badge
-                      key={s.key}
-                      variant={s.required === false ? 'outline' : 'secondary'}
-                      title={s.hint || ''}
-                    >
-                      {s.title}
-                      {s.required === false ? ' · optional' : ''}
-                    </Badge>
-                  ))}
-                  {t.sections.length === 0 && (
-                    <span className="text-xs text-muted-foreground">No sections defined.</span>
-                  )}
-                </div>
+                {t.sections.length === 0 ? (
+                  <span className="text-xs text-muted-foreground">No sections defined.</span>
+                ) : (
+                  <SectionTree nodes={t.sections} />
+                )}
               </CardContent>
             </Card>
           ))}
@@ -370,7 +395,7 @@ export default function DocumentTemplatesPage() {
                 rows={10}
                 value={nt.body}
                 onChange={(e) => setNt({ ...nt, body: e.target.value })}
-                placeholder={'## Goal\nWhat this achieves.\n\n## Acceptance criteria\nPass/fail conditions.'}
+                placeholder={'## Goal\nWhat this achieves.\n\n## Requirements <!-- required -->\n### Functional <!-- ac, min_items:2 -->\nThe behaviors.\n\n## Acceptance criteria <!-- ac -->\nPass/fail conditions.'}
                 className="w-full rounded-md border bg-background p-2 font-mono text-xs"
               />
             </div>
@@ -390,8 +415,9 @@ export default function DocumentTemplatesPage() {
           <DialogHeader>
             <DialogTitle>Edit structure — {draft.t?.name}</DialogTitle>
             <DialogDescription>
-              One <code>##</code> heading per section. Add <code>&lt;!-- optional --&gt;</code> to a
-              heading to make it non-required; the first line under a heading is author guidance.
+              <code>##</code> = section, <code>###</code>/<code>####</code> = subsections. Annotate a
+              heading with <code>&lt;!-- optional, ears, ac, min_items:2, must_contain:table --&gt;</code>
+              to set per-section rules; the first line under a heading is author guidance.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-1.5 py-2">
