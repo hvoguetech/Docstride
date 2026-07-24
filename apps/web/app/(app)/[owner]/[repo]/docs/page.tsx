@@ -52,7 +52,6 @@ import {
   FolderPlus,
   Upload,
   Search,
-  ChevronDown,
 } from 'lucide-react';
 import Link from 'next/link';
 import { toast } from 'sonner';
@@ -264,12 +263,6 @@ export default function DocsPage() {
   const [newFolderName, setNewFolderName] = useState('');
   const [creatingFolder, setCreatingFolder] = useState(false);
 
-  // Built-in spec templates offered in the New Document dropdown.
-  const { data: specTemplates } = useApiQuery<{ key: string; name: string; description: string; content: string }[]>(
-    ['spec-templates', owner, repo],
-    `/repos/${owner}/${repo}/documents/templates`,
-  );
-
   const createDocWithContent = async (
     title: string,
     content: string,
@@ -347,15 +340,6 @@ export default function DocsPage() {
       }
     }
     createDocWithContent(title, content, { category: cat, isTemplate: newDocIsTemplate });
-  };
-
-  // Template dropdown keeps creating from a skeleton; carry the chosen category if one is set.
-  const handleCreateFromTemplate = (tmpl: { name: string; content: string }) => {
-    const title = 'Untitled Document';
-    createDocWithContent(title, (tmpl.content || '').replace(/\{title\}/g, title), {
-      category: newDocCategory === 'none' ? undefined : newDocCategory,
-      isTemplate: newDocIsTemplate,
-    });
   };
 
   // Fetch documents and folders from API (TanStack Query is the single data layer).
@@ -520,36 +504,10 @@ export default function DocsPage() {
               <Upload className="h-4 w-4 mr-2" />
               {uploading ? 'Uploading...' : 'Upload file'}
             </Button>
-            <div className="flex items-center">
-              <Button size="sm" className="rounded-r-none" onClick={openNewDoc} disabled={creatingDoc}>
-                <FilePlus className="h-4 w-4 mr-2" />
-                {creatingDoc ? 'Creating...' : 'New Document'}
-              </Button>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button size="sm" className="rounded-l-none border-l border-primary-foreground/20 px-1.5"
-                          disabled={creatingDoc} aria-label="Choose a template">
-                    <ChevronDown className="h-4 w-4" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-64">
-                  {(specTemplates || []).map((t) => (
-                    <DropdownMenuItem key={t.key} onClick={() => (
-                      t.key === 'blank' ? openNewDoc() : handleCreateFromTemplate(t)
-                    )}>
-                      <FileText className="h-4 w-4 mr-2 mt-0.5 shrink-0" />
-                      <div className="flex flex-col">
-                        <span className="text-sm">{t.name}</span>
-                        <span className="text-[11px] text-muted-foreground">{t.description}</span>
-                      </div>
-                    </DropdownMenuItem>
-                  ))}
-                  {(!specTemplates || specTemplates.length === 0) && (
-                    <DropdownMenuItem disabled>No templates</DropdownMenuItem>
-                  )}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
+            <Button size="sm" onClick={openNewDoc} disabled={creatingDoc}>
+              <FilePlus className="h-4 w-4 mr-2" />
+              {creatingDoc ? 'Creating...' : 'New Document'}
+            </Button>
           </div>
         </div>
 
