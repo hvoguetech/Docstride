@@ -59,6 +59,25 @@ def test_skipped_rules_are_not_evaluated_here():
     assert evaluate(tmpl, "## Reqs\nUsers can log in.\n") == []
 
 
+def test_required_subsection_presence_enforced():
+    tmpl = parse_template_md("## Requirements\n### Functional\n### Non-functional <!-- optional -->")
+    # required subsection 'Functional' missing under a present parent → violation
+    found = {(f["title"], f["rule"]) for f in evaluate(tmpl, "## Requirements\n### Non-functional\nx")}
+    assert ("Functional", "required") in found
+    # optional subsection missing → no violation
+    ok = evaluate(tmpl, "## Requirements\n### Functional\ny")
+    assert all(f["title"] != "Non-functional" for f in ok)
+
+
+def test_top_level_presence_not_reported_and_no_orphan_subsection_spam():
+    tmpl = parse_template_md("## Requirements\n### Functional")
+    f = evaluate(tmpl, "## Something else\n")
+    # top-level 'Requirements' missing is NOT reported (owned by the section report / #372 badge)…
+    assert all(x["title"] != "Requirements" for x in f)
+    # …and its subsections aren't flagged when the parent is absent (no spam)
+    assert all(x["title"] != "Functional" for x in f)
+
+
 def test_body_sections_splits_by_heading():
     b = body_sections("## A\nalpha\n### B\nbeta\n## C\ngamma")
     assert b["a"] == "alpha" and b["b"] == "beta" and b["c"] == "gamma"

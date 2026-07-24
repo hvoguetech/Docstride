@@ -90,16 +90,25 @@ def eval_rule(rule: str, content: str) -> tuple[bool, str]:
 
 def evaluate(template_nodes: list[dict], body_md: str) -> list[dict]:
     """Walk the template tree; for each PRESENT section evaluate its content rules against the body.
-    Returns violation findings ``[{path, title, rule, message}]`` (empty = all rules pass). Pure."""
+    Returns violation findings ``[{path, title, rule, message}]`` (empty = all rules pass). Pure.
+
+    Presence: TOP-LEVEL section presence is the section report's job (and the #372 Builder badge), so
+    it's not re-reported here. SUBSECTION (``###``) presence IS owned by this engine — a required
+    subsection missing under a PRESENT parent is a violation (atlas #405 coordination: subsections
+    aren't covered by the top-level presence checkers). Content rules apply to any present node."""
     body = body_sections(body_md)
     findings: list[dict] = []
 
-    def walk(nodes: list[dict], path: list[str]) -> None:
+    def walk(nodes: list[dict], path: list[str], depth: int, parent_present: bool) -> None:
         for n in nodes:
             title = n.get("title", "")
             nt = _norm(title)
             p = path + [title]
-            if nt in body:  # presence is the section report's job; rules apply to present sections
+            present = nt in body
+            if depth >= 1 and parent_present and n.get("required", True) and not present:
+                findings.append({"path": " › ".join(p), "title": title, "rule": "required",
+                                 "message": "Required subsection is missing"})
+            elif present:
                 content = body.get(nt, "")
                 for r in (n.get("rules") or []):
                     if r in _SKIP:
@@ -107,9 +116,9 @@ def evaluate(template_nodes: list[dict], body_md: str) -> list[dict]:
                     ok, msg = eval_rule(r, content)
                     if not ok:
                         findings.append({"path": " › ".join(p), "title": title, "rule": r, "message": msg})
-            walk(n.get("children") or [], p)
+            walk(n.get("children") or [], p, depth + 1, present)
 
-    walk(template_nodes or [], [])
+    walk(template_nodes or [], [], 0, True)
     return findings
 
 
