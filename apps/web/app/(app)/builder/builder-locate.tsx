@@ -23,6 +23,17 @@ interface LocateResult {
   code: { path: string; symbol: string | null; language: string | null; snippet: string }[];
 }
 
+interface TraceResult {
+  ref: string; kind: string; note: string | null;
+  issues: {
+    number: number; title: string; state: string;
+    specs: { id: string; title: string; sections: { title: string; acs: { ref: string | null; description: string }[] }[] }[];
+    prs: { number: number; url: string | null }[];
+    commits: { sha: string; url: string | null }[];
+  }[];
+  code: { path: string; symbol: string | null; snippet: string }[];
+}
+
 function Lane({ title, icon: Icon, children }: { title: string; icon: ComponentType<{ className?: string }>; children: ReactNode }) {
   return (
     <div>
@@ -38,6 +49,9 @@ export function BuilderLocate({ owner, repo }: { owner: string; repo: string }) 
   const [q, setQ] = useState('');
   const [busy, setBusy] = useState(false);
   const [res, setRes] = useState<LocateResult | null>(null);
+  const [trace, setTrace] = useState('');
+  const [tracing, setTracing] = useState(false);
+  const [traceRes, setTraceRes] = useState<TraceResult | null>(null);
 
   async function run() {
     if (q.trim().length < 2 || busy) return;
@@ -50,9 +64,21 @@ export function BuilderLocate({ owner, repo }: { owner: string; repo: string }) 
     } finally { setBusy(false); }
   }
 
+  async function doTrace() {
+    if (!trace.trim() || tracing) return;
+    setTracing(true); setTraceRes(null);
+    try {
+      const r = await apiFetch<TraceResult>(`/repos/${owner}/${repo}/reverse-lookup?ref=${encodeURIComponent(trace.trim())}`);
+      setTraceRes(r);
+    } catch {
+      setTraceRes({ ref: trace, kind: 'unknown', note: 'Lookup failed', issues: [], code: [] });
+    } finally { setTracing(false); }
+  }
+
   const empty = res && !res.specs.length && !res.issues.length && !res.code.length;
 
   return (
+   <div className="space-y-3">
     <div className="space-y-3 rounded-lg border p-3">
       <div className="flex items-center gap-2">
         <Search className="h-4 w-4 shrink-0 text-muted-foreground" />
@@ -134,5 +160,54 @@ export function BuilderLocate({ owner, repo }: { owner: string; repo: string }) 
         </div>
       ))}
     </div>
+
+    {/* Reverse lookup — a PR#/commit/file → its owning issue + spec section + ACs */}
+    <div className="space-y-3 rounded-lg border p-3">
+      <div className="flex items-center gap-2">
+        <GitCommit className="h-4 w-4 shrink-0 text-muted-foreground" />
+        <Input
+          value={trace}
+          onChange={(e) => setTrace(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter') doTrace(); }}
+          placeholder="Trace a PR # / commit / file → its spec & issue…"
+          className="h-9"
+          disabled={tracing}
+        />
+        <Button size="sm" variant="outline" onClick={doTrace} disabled={tracing || !trace.trim()}>
+          {tracing ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Trace'}
+        </Button>
+      </div>
+      {traceRes && (
+        <div className="space-y-2 text-sm">
+          {traceRes.note && <div className="text-xs text-muted-foreground">{traceRes.note}</div>}
+          {traceRes.issues.map((i) => (
+            <div key={i.number} className="rounded-md border px-2.5 py-1.5">
+              <Link href={`/${owner}/${repo}/issues/${i.number}`} className="flex items-center gap-2 hover:underline">
+                <CircleDot className="h-3.5 w-3.5 shrink-0" />
+                <span className="font-medium">#{i.number}</span>
+                <span className="min-w-0 flex-1 truncate">{i.title}</span>
+                <span className="shrink-0 text-[10px] uppercase text-muted-foreground">{i.state}</span>
+              </Link>
+              {i.specs.map((sp) => (
+                <div key={sp.id} className="mt-1 pl-5 text-xs">
+                  <Link href={`/${owner}/${repo}/docs/${sp.id}`} className="text-muted-foreground hover:underline">
+                    <FileText className="mr-0.5 inline h-3 w-3" />{sp.title}
+                  </Link>
+                  {sp.sections.map((s, si) => (
+                    <div key={si} className="pl-4 text-muted-foreground">
+                      › {s.title}{s.acs.length ? ` — ${s.acs.map((a) => a.ref || 'AC').join(', ')}` : ''}
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          ))}
+          {traceRes.code.map((c, idx) => (
+            <div key={`${c.path}-${idx}`} className="truncate font-mono text-xs text-muted-foreground">{c.path}</div>
+          ))}
+        </div>
+      )}
+    </div>
+   </div>
   );
 }
