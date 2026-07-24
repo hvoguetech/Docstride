@@ -235,8 +235,13 @@ export default function BuilderPage() {
               />
             </div>
           </div>
-          <div className="px-3 pb-1 pt-3 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-            Projects
+          <div className="px-3 pb-1 pt-3">
+            <div className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+              Projects <span className="font-normal normal-case">· optional</span>
+            </div>
+            <p className="mt-0.5 text-[10px] leading-tight text-muted-foreground/80">
+              Attach a codebase for a code-grounded spec — not required. Start from an idea in the chat.
+            </p>
           </div>
           <div className="flex-1 space-y-0.5 overflow-y-auto px-2 pb-3">
             {filtered.map((r) => {
@@ -352,8 +357,8 @@ export default function BuilderPage() {
                 ) : (
                   <EmptyState
                     icon={LayoutGrid}
-                    title="No project selected"
-                    blurb="Select a project on the left to resume one of its specs — see its plan, approval state, and build it. Or generate a new spec in the chat."
+                    title="Start from an idea"
+                    blurb="Describe what you want to build in the chat to draft a spec — no project needed. Attach or pick a project on the left for a code-grounded spec, or to resume one of its specs."
                   />
                 )}
               </TabsContent>
@@ -362,7 +367,7 @@ export default function BuilderPage() {
                 {owner && repo ? (
                   <BuilderContext owner={owner} repo={repo} docId={activeDocId || undefined} />
                 ) : (
-                  <EmptyState icon={Network} title="Context" blurb="Select a project and spec to see related docs, issues, a graph, and a grounded Ask." />
+                  <EmptyState icon={Network} title="Context" blurb="Once a spec is active — draft one in the chat, or pick a project's spec — its related docs, issues, graph, and a grounded Ask appear here." />
                 )}
               </TabsContent>
 
@@ -390,7 +395,7 @@ export default function BuilderPage() {
                   <EmptyState
                     icon={Github}
                     title="Attach a repo"
-                    blurb="Select a project on the left, then attach an existing GitHub repo — pick an installed one or paste a URL — to scan it, preview it live, and open a PR."
+                    blurb="Attaching a codebase is optional — it grounds a spec in real code. Pick or create a project on the left, then attach an existing GitHub repo (installed or by URL) to scan it, preview it live, and open a PR."
                   />
                 )}
               </TabsContent>
