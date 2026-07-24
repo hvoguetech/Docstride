@@ -988,6 +988,10 @@ def _build_structure_report(db: Session, document: Document) -> dict:
     if slug_used == "ears-prd":
         from ..services import ears
         report["ears"] = ears.findings_for_document(db, document)
+    # Per-node structure rules (atlas #407) — deterministic content checks (non_empty, min_items,
+    # must_contain, measurable) from the type's nested template. Advisory.
+    from ..services import doc_rules
+    report["rules"] = doc_rules.findings_for_document(db, document)
     return report
 
 

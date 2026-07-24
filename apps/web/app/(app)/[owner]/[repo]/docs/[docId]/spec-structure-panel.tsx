@@ -30,6 +30,7 @@ interface StructureReport {
   analyzed: boolean;
   elements: StructureElement[];
   ears?: { checked: number; violations: number; findings: EarsFinding[] };
+  rules?: { violations: number; findings: { path: string; title: string; rule: string; message: string }[] };
 }
 
 function StatusIcon({ status }: { status: StructureElement['status'] }) {
@@ -143,6 +144,28 @@ export function SpecStructurePanel({ owner, repo, docId }: { owner: string; repo
                 {!f.ok && f.message && (
                   <p className="pl-5 text-[10px] text-muted-foreground">{f.message}</p>
                 )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {report?.rules && report.rules.findings.length > 0 && (
+        <div className="space-y-1.5 border-t border-border pt-2">
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] font-medium">Structure rules</span>
+            <Badge variant="outline" className="text-[10px]" style={{ borderColor: '#F59E0B', color: '#F59E0B' }}>
+              {report.rules.violations} to fix
+            </Badge>
+          </div>
+          <ul className="space-y-1">
+            {report.rules.findings.map((f, i) => (
+              <li key={i} className="flex items-start gap-1.5">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
+                <span className="text-[11px] text-muted-foreground">
+                  <span className="font-medium text-foreground">{f.path}</span> — {f.message}
+                  <code className="ml-1 text-[10px]">({f.rule})</code>
+                </span>
               </li>
             ))}
           </ul>
