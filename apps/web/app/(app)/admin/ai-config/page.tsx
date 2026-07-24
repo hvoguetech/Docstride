@@ -20,9 +20,10 @@ import { Sliders, Loader2, Ban, KeyRound, ShieldAlert } from 'lucide-react';
 import { toast } from 'sonner';
 
 interface Ws { id: string; name: string; slug: string }
+interface StageBrief { stage: string; label: string; kind: string; model: string | null }
 interface ProviderStatus {
   provider: string; label: string; kinds: string[]; stage_count: number;
-  has_key: boolean; disabled: boolean;
+  stages: StageBrief[]; has_key: boolean; disabled: boolean;
 }
 
 interface Draft { api_key: string; disabled: boolean }
@@ -132,13 +133,24 @@ export default function AdminAIConfigPage() {
                     <span className="font-medium">{p.label}</span>
                     {p.kinds.map((k) => <Badge key={k} variant="secondary" className="text-[10px]">{k}</Badge>)}
                     {p.disabled && <Badge variant="outline" className="gap-1 border-red-400 text-[10px] text-red-600"><Ban className="h-3 w-3" /> disabled</Badge>}
-                  </div>
-                  <div className="mt-0.5 text-xs text-muted-foreground">
-                    {p.stage_count} stage{p.stage_count === 1 ? '' : 's'} ·{' '}
                     {p.has_key
-                      ? <span className="text-emerald-600"><KeyRound className="mr-0.5 inline h-3 w-3" />key set</span>
-                      : <span>no key</span>}
+                      ? <span className="text-xs text-emerald-600"><KeyRound className="mr-0.5 inline h-3 w-3" />key set</span>
+                      : <span className="text-xs text-muted-foreground">no key</span>}
                   </div>
+                  <details className="mt-1 text-xs text-muted-foreground">
+                    <summary className="cursor-pointer select-none hover:text-foreground">
+                      {p.stage_count} stage{p.stage_count === 1 ? '' : 's'} on this provider
+                    </summary>
+                    <ul className="mt-1 space-y-1 pl-4">
+                      {p.stages.map((s) => (
+                        <li key={s.stage} className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-foreground/80">{s.label}</span>
+                          <Badge variant="secondary" className="text-[9px]">{s.kind}</Badge>
+                          <span className="text-[10px]">{s.model || 'default model'}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
                 </div>
                 <Button size="sm" variant="outline" onClick={() => openEdit(p)}>Edit</Button>
               </CardContent>

@@ -15,8 +15,9 @@ import {
 import { Sparkles, Loader2, Ban, KeyRound, AlertTriangle } from 'lucide-react';
 import { toast } from 'sonner';
 
+interface StageBrief { stage: string; label: string; kind: string; model: string | null }
 interface EffProvider {
-  provider: string; label: string; kinds: string[]; stage_count: number;
+  provider: string; label: string; kinds: string[]; stage_count: number; stages: StageBrief[];
   available: boolean; source: string;            // owner | admin | disabled | none
   has_owner_override: boolean; admin_disabled: boolean; reason: string | null;
 }
@@ -110,10 +111,21 @@ export default function WorkspaceAISettingsPage() {
                       {b.label}
                     </Badge>
                   </div>
-                  <div className="mt-0.5 text-xs text-muted-foreground">
-                    {p.stage_count} stage{p.stage_count === 1 ? '' : 's'}
-                    {!p.available && p.reason ? ` · ${p.reason}` : ''}
-                  </div>
+                  <details className="mt-1 text-xs text-muted-foreground">
+                    <summary className="cursor-pointer select-none hover:text-foreground">
+                      {p.stage_count} stage{p.stage_count === 1 ? '' : 's'}
+                      {!p.available && p.reason ? ` · ${p.reason}` : ''}
+                    </summary>
+                    <ul className="mt-1 space-y-1 pl-4">
+                      {p.stages.map((s) => (
+                        <li key={s.stage} className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-foreground/80">{s.label}</span>
+                          <Badge variant="secondary" className="text-[9px]">{s.kind}</Badge>
+                          <span className="text-[10px]">{s.model || 'default model'}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
                 </div>
                 <Button size="sm" variant="outline" disabled={p.admin_disabled} onClick={() => openEdit(p)}
                         title={p.admin_disabled ? 'Disabled by the platform admin' : undefined}>

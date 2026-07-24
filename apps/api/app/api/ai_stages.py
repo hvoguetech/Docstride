@@ -75,11 +75,13 @@ def _validate_or_422(provider: str, key: str) -> None:
 
 def _provider_meta(provider: str) -> dict:
     p = ai_stages.get_provider(provider)
+    briefs = ai_stages.stage_briefs_for_provider(provider)
     return {
         "provider": provider,
         "label": p.label,
         "kinds": list(ai_stages.kinds_for_provider(provider)),
-        "stage_count": len(ai_stages.stages_for_provider(provider)),
+        "stage_count": len(briefs),
+        "stages": briefs,
     }
 
 

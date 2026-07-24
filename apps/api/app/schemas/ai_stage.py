@@ -64,12 +64,21 @@ class ProviderOverrideUpdate(BaseModel):
     api_key: Optional[str] = None
 
 
+class StageBrief(BaseModel):
+    """Read-only view of one stage a provider slot covers."""
+    stage: str
+    label: str
+    kind: str
+    model: Optional[str] = None
+
+
 class AdminProviderStatus(BaseModel):
     """Admin-tier view of one provider slot for a workspace (key masked)."""
     provider: str
     label: str
     kinds: List[str]
     stage_count: int
+    stages: List[StageBrief] = []
     has_key: bool = False
     disabled: bool = False
 
@@ -80,6 +89,7 @@ class EffectiveProviderStatus(BaseModel):
     label: str
     kinds: List[str]
     stage_count: int
+    stages: List[StageBrief] = []
     available: bool
     source: str                       # owner | admin | disabled | none
     has_owner_override: bool = False

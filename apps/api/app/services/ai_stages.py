@@ -130,3 +130,13 @@ def kinds_for_provider(provider: str) -> tuple[str, ...]:
         if kind not in seen:
             seen.append(kind)
     return tuple(seen)
+
+
+def stage_briefs_for_provider(provider: str) -> list[dict]:
+    """Read-only breakdown of the stages a provider slot covers — so the config surface
+    stays per-provider while the UI can still show which activities/models it drives."""
+    out: list[dict] = []
+    for k in stages_for_provider(provider):
+        s = AI_STAGES[k]
+        out.append({"stage": k, "label": s.label, "kind": s.kind, "model": s.default_model or None})
+    return out
