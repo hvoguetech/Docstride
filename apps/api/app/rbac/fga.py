@@ -207,7 +207,8 @@ def list_object_grants(object_ref: str) -> list:
         from openfga_sdk import ReadRequestTupleKey
 
         client = get_client()
-        for rel, role in (("shared_viewer", "viewer"), ("shared_editor", "editor")):
+        for rel, role in (("shared_viewer", "viewer"), ("shared_editor", "editor"),
+                          ("shared_workspace", "workspace")):
             resp = client.read(ReadRequestTupleKey(relation=rel, object=object_ref))
             for t in (getattr(resp, "tuples", None) or []):
                 out.append({"user": t.key.user, "role": role})
@@ -356,6 +357,23 @@ def share_folder(folder_id, role: str, *, username=None, group=None, public=Fals
 def unshare_folder(folder_id, role: str, *, username=None, group=None, public=False, mirror=False) -> None:
     write(deletes=[Tuple(_share_grantee(username, group, public), f"shared_{role}", folder(folder_id))],
           mirror=mirror, desc=f"unshare folder {folder_id} {role}")
+
+
+def share_document_workspace(doc_id, slug: str) -> None:
+    """Workspace-scoped public: everyone in <slug> can view this doc (never cross-tenant)."""
+    write(writes=[Tuple(ws(slug), "shared_workspace", doc(doc_id))])
+
+
+def unshare_document_workspace(doc_id, slug: str) -> None:
+    write(deletes=[Tuple(ws(slug), "shared_workspace", doc(doc_id))])
+
+
+def share_folder_workspace(folder_id, slug: str) -> None:
+    write(writes=[Tuple(ws(slug), "shared_workspace", folder(folder_id))])
+
+
+def unshare_folder_workspace(folder_id, slug: str) -> None:
+    write(deletes=[Tuple(ws(slug), "shared_workspace", folder(folder_id))])
 
 
 def seed_workspace_human(slug: str) -> None:

@@ -3245,9 +3245,9 @@ def _fga_extra_share_rows(db: Session, doc_id: str) -> list:
     rows = []
     for g in fga.list_object_grants(fga.doc(doc_id)):
         u = g["user"]
-        if u == "user:*":
+        if g["role"] == "workspace" or u == "user:*":   # workspace-scoped public (user:* = legacy)
             rows.append({"id": "public", "user_id": "public", "username": "Anyone in the workspace",
-                         "role": g["role"], "granted_by": None, "created_at": None, "kind": "public"})
+                         "role": "viewer", "granted_by": None, "created_at": None, "kind": "public"})
         elif u.startswith("group:") and u.endswith("#member"):
             tid = u[len("group:"):-len("#member")]
             team = db.query(Team).filter(Team.id == tid).first()
@@ -3326,8 +3326,17 @@ async def add_document_share(
         if data.public:
             if data.role != "viewer":
                 raise HTTPException(status_code=422, detail="Public sharing is viewer-only")
-            _fga_set_share(doc_id, "viewer", public=True)
-            label, row = "public:viewer", {
+            if not repository.workspace_id:
+                raise HTTPException(status_code=400,
+                                    detail="This document's project is not in a workspace; public sharing is unavailable")
+            wsp = db.query(Workspace).filter(Workspace.id == repository.workspace_id).first()
+            if not wsp:
+                raise HTTPException(status_code=400, detail="Workspace not found")
+            try:  # workspace-scoped: everyone in THIS workspace (not cross-tenant)
+                fga.share_document_workspace(doc_id, wsp.slug)
+            except Exception:
+                raise HTTPException(status_code=502, detail="Failed to write the share to the authorization service")
+            label, row = f"workspace:{wsp.slug}:viewer", {
                 "id": "public", "user_id": "public", "username": "Anyone in the workspace",
                 "role": "viewer", "granted_by": None, "created_at": None, "kind": "public",
             }
@@ -3401,12 +3410,18 @@ async def remove_document_share(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Only the repo owner, a workspace owner/admin, or the doc author can revoke shares")
 
-    # FGA-only grants (public / team) — no DB row; drop both role tuples for the grantee.
+    # FGA-only grants (public / team) — no DB row; drop the tuple(s) for the grantee.
     if user_id == "public" or user_id.startswith("team:"):
-        for r in ("viewer", "editor"):
-            if user_id == "public":
-                _fga_unset_share(doc_id, r, public=True)
-            else:
+        from ..rbac import fga
+        if user_id == "public":
+            wsp = db.query(Workspace).filter(Workspace.id == repository.workspace_id).first() if repository.workspace_id else None
+            if wsp:
+                try:
+                    fga.unshare_document_workspace(doc_id, wsp.slug)
+                except Exception:
+                    pass
+        else:
+            for r in ("viewer", "editor"):
                 _fga_unset_share(doc_id, r, group=user_id[len("team:"):])
         activity_log.record_event(
             db, "document_unshared", repository_id=repository.id,

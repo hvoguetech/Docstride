@@ -191,8 +191,8 @@ def _managed(t: fga.Tuple) -> bool:
     """True if this tuple is a DB-mirror category that reconcile may PRUNE when it's not in
     the DB-desired set. FGA-only categories are protected: the humanness seed, agent#owner,
     and public (user:*) / team (group:*) share grants (those have no DB row)."""
-    if t.relation == "human":
-        return False
+    if t.relation in ("human", "shared_workspace"):
+        return False                                  # FGA-only: seed + workspace-public
     if t.object.startswith("agent:"):
         return False
     if t.relation in ("shared_viewer", "shared_editor"):

@@ -31,7 +31,7 @@ tuples:
   # additive shares
   - { user: "user:frank", relation: shared_viewer, object: "folder:F1" }    # cascades to D1
   - { user: "user:erin",  relation: shared_editor, object: "document:D1" }
-  - { user: "user:*",     relation: shared_viewer, object: "document:D2" }  # public doc
+  - { user: "workspace:acme", relation: shared_workspace, object: "document:D2" }  # workspace-scoped public
 
   # agent principal owned by (created by) carol — its authority ceiling
   - { user: "user:carol", relation: owner, object: "agent:carolbot" }
@@ -84,12 +84,16 @@ tests:
         context: { actor_type: human }
         assertions: { viewer: true, editor: true, can_release: true }
 
-  - name: public share grants anonymous read
+  - name: workspace-scoped public — members see it, non-members do NOT (no cross-tenant)
     check:
-      - user: "user:nobody"
+      - user: "user:carol"        # member of acme
         object: "document:D2"
         context: { actor_type: human }
         assertions: { viewer: true }
+      - user: "user:nobody"       # no role in acme
+        object: "document:D2"
+        context: { actor_type: human }
+        assertions: { viewer: false }
 
   - name: agent#owner records the creating user (ceiling resolved by check_as_agent)
     check:
@@ -100,10 +104,10 @@ tests:
         object: "agent:carolbot"
         assertions: { owner: false }
 
-  - name: reverse index — which documents can frank view (D1 via cascade + D2 public)
+  - name: reverse index — frank sees D1 (folder cascade) only; not D2 (not an acme member)
     list_objects:
       - user: "user:frank"
         type: document
         context: { actor_type: human }
         assertions:
-          viewer: ["document:D1", "document:D2"]
+          viewer: ["document:D1"]

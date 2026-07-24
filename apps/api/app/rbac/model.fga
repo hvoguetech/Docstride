@@ -38,6 +38,9 @@ type workspace
 
     define can_admin:   owner or admin
     define full_access: owner or admin or agent
+    # Anyone with ANY role in the workspace — the target for workspace-scoped "public" shares
+    # (a doc/folder shared to everyone in THIS workspace, never cross-tenant).
+    define member_any:  owner or admin or agent or member
 
     # Humanness gate — seed one tuple per workspace: workspace:<slug>#human@user:* (actor_is_human).
     define human: [user:* with actor_is_human]
@@ -59,10 +62,11 @@ type folder
     define parent:     [folder]            # null parent → root folder
 
     # document_shares with folder_id — cascade DOWN the subtree via `from parent`.
-    define shared_viewer: [user, user:*, group#member]
-    define shared_editor: [user, group#member]
+    define shared_viewer:    [user, group#member]
+    define shared_editor:    [user, group#member]
+    define shared_workspace: [workspace]   # "everyone in this workspace" (workspace-scoped public)
 
-    define viewer: shared_viewer or shared_editor or viewer from parent or reader from repository
+    define viewer: shared_viewer or shared_editor or member_any from shared_workspace or viewer from parent or reader from repository
     define editor: shared_editor or editor from parent or manager from repository
     define human:  human from parent or human from repository
 
@@ -73,11 +77,12 @@ type document
     define author:     [user]
 
     # document_shares with document_id.
-    define shared_viewer: [user, user:*, group#member]
-    define shared_editor: [user, group#member]
+    define shared_viewer:    [user, group#member]
+    define shared_editor:    [user, group#member]
+    define shared_workspace: [workspace]   # "everyone in this workspace" (workspace-scoped public)
 
     # READ — additive union.
-    define viewer: author or shared_viewer or shared_editor or viewer from folder or reader from repository
+    define viewer: author or shared_viewer or shared_editor or member_any from shared_workspace or viewer from folder or reader from repository
 
     # EDIT = content + submit-for-review (never release).
     define editor: author or shared_editor or editor from folder or manager from repository
