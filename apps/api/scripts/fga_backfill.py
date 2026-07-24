@@ -126,22 +126,37 @@ def apply(tuples: list[fga.Tuple]) -> None:
     from openfga_sdk.client.models import ClientTuple, ClientWriteRequest
 
     client = fga.get_client()
-    written = failed = 0
+    written = present = failed = 0
+
+    def _ct(t: fga.Tuple):
+        kw = dict(user=t.user, relation=t.relation, object=t.object)
+        if t.condition:
+            kw["condition"] = RelationshipCondition(name=t.condition)
+        return ClientTuple(**kw)
+
+    def _is_dup(exc) -> bool:
+        s = str(exc).lower()
+        return "duplicate" in s or "already" in s
+
     for i in range(0, len(tuples), CHUNK):
         chunk = tuples[i : i + CHUNK]
-        writes = []
-        for t in chunk:
-            kw = dict(user=t.user, relation=t.relation, object=t.object)
-            if t.condition:
-                kw["condition"] = RelationshipCondition(name=t.condition)
-            writes.append(ClientTuple(**kw))
         try:
-            client.write(ClientWriteRequest(writes=writes))
-            written += len(writes)
-        except Exception as exc:  # already-exists or partial — log and keep going
-            failed += len(writes)
-            print(f"  chunk {i // CHUNK} write issue ({len(writes)} tuples): {exc}")
-    print(f"done: {written} written, {failed} skipped/failed")
+            client.write(ClientWriteRequest(writes=[_ct(t) for t in chunk]))
+            written += len(chunk)
+        except Exception:
+            # Chunk failed (usually a tuple already present, which is transactional-fatal).
+            # Retry per-tuple so re-runs are idempotent AND new tuples still land.
+            for t in chunk:
+                try:
+                    client.write(ClientWriteRequest(writes=[_ct(t)]))
+                    written += 1
+                except Exception as exc:
+                    if _is_dup(exc):
+                        present += 1
+                    else:
+                        failed += 1
+                        print(f"  failed: {t.user} {t.relation} {t.object}: {exc}")
+    print(f"done: {written} written, {present} already-present, {failed} failed")
 
 
 def main() -> None:

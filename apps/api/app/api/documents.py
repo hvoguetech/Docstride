@@ -833,8 +833,9 @@ def _resolve_doc_for_read(owner: str, repo: str, doc_id: str, db: Session, curre
         DocumentReview.document_id == doc_id, DocumentReview.reviewer_id == current_user.id,
     ).first():
         return repository, document
-    # share grantee (viewer or editor)?
-    if doc_access.share_role(db, document, current_user) is not None:
+    # share grantee (viewer/editor) — via FGA when enabled, so per-user, team and public
+    # grants (and inherited folder shares) all resolve; DB share table otherwise.
+    if doc_access.effective_role(db, repository, document, current_user) is not None:
         return repository, document
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
@@ -3159,8 +3160,11 @@ async def resume_spec_editing(
 # ── Per-document sharing (viewer / editor grants) — atlas #259 ───────────────
 
 class DocumentShareRequest(BaseModel):
-    """Grant a teammate access to a document."""
-    username: str
+    """Grant access to a document. Provide exactly one grantee: username, team_id, or public.
+    team/public grants are FGA-only (require the authorization service enabled)."""
+    username: Optional[str] = None
+    team_id: Optional[str] = None
+    public: bool = False
     role: str = "viewer"  # viewer | editor
 
 
@@ -3188,7 +3192,49 @@ def _share_row(db: Session, share: DocumentShare) -> dict:
         "role": share.role,
         "granted_by": granter.username if granter else None,
         "created_at": str(share.created_at),
+        "kind": "user",
     }
+
+
+def _fga_extra_share_rows(db: Session, doc_id: str) -> list:
+    """Public + team grants for a doc — FGA-only (no DB row), rendered as share rows so the
+    dialog can show/revoke them. Empty when FGA is off. Per-user grants are skipped here
+    (they come from the DB table)."""
+    from ..rbac import fga
+    from ..models.team import Team
+
+    rows = []
+    for g in fga.list_object_grants(fga.doc(doc_id)):
+        u = g["user"]
+        if u == "user:*":
+            rows.append({"id": "public", "user_id": "public", "username": "Anyone in the workspace",
+                         "role": g["role"], "granted_by": None, "created_at": None, "kind": "public"})
+        elif u.startswith("group:") and u.endswith("#member"):
+            tid = u[len("group:"):-len("#member")]
+            team = db.query(Team).filter(Team.id == tid).first()
+            rows.append({"id": f"team:{tid}", "user_id": f"team:{tid}",
+                         "username": f"Team: {team.name}" if team else f"Team {tid}",
+                         "role": g["role"], "granted_by": None, "created_at": None, "kind": "team"})
+    return rows
+
+
+def _fga_set_share(doc_id, role, *, public=False, group=None) -> None:
+    """Write an FGA-only share grant (public/team); tolerate an already-existing tuple."""
+    from ..rbac import fga
+    try:
+        fga.share_document(doc_id, role, public=public, group=group)
+    except Exception as e:  # noqa: BLE001
+        if "duplicate" not in str(e).lower() and "already" not in str(e).lower():
+            raise HTTPException(status_code=502, detail="Failed to write the share to the authorization service")
+
+
+def _fga_unset_share(doc_id, role, *, public=False, group=None) -> None:
+    """Best-effort delete of an FGA-only share tuple (may not exist)."""
+    from ..rbac import fga
+    try:
+        fga.unshare_document(doc_id, role, public=public, group=group)
+    except Exception:
+        pass
 
 
 @router.get("/{doc_id}/shares")
@@ -3207,7 +3253,7 @@ async def list_document_shares(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Only the repo owner, a workspace owner/admin, or the doc author can view shares")
     shares = db.query(DocumentShare).filter(DocumentShare.document_id == doc_id).all()
-    return [_share_row(db, s) for s in shares]
+    return [_share_row(db, s) for s in shares] + _fga_extra_share_rows(db, doc_id)
 
 
 @router.post("/{doc_id}/shares", status_code=status.HTTP_201_CREATED)
@@ -3230,6 +3276,43 @@ async def add_document_share(
     if not _can_manage_doc_shares(repository, document, current_user, db):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Only the repo owner, a workspace owner/admin, or the doc author can share")
+
+    # Public / team grants live ONLY in FGA (no DB row) — require the service enabled.
+    if data.public or data.team_id:
+        from ..rbac import fga
+        from ..models.team import Team
+        if not fga.enabled():
+            raise HTTPException(status_code=400,
+                                detail="Public and team sharing require the authorization service (FGA) to be enabled")
+        if data.public:
+            if data.role != "viewer":
+                raise HTTPException(status_code=422, detail="Public sharing is viewer-only")
+            _fga_set_share(doc_id, "viewer", public=True)
+            label, row = "public:viewer", {
+                "id": "public", "user_id": "public", "username": "Anyone in the workspace",
+                "role": "viewer", "granted_by": None, "created_at": None, "kind": "public",
+            }
+        else:
+            if not repository.workspace_id:
+                raise HTTPException(status_code=400,
+                                    detail="This document's project is not in a workspace; team sharing is unavailable")
+            team = db.query(Team).filter(
+                Team.id == data.team_id, Team.workspace_id == repository.workspace_id).first()
+            if not team:
+                raise HTTPException(status_code=404, detail="Team not found in this workspace")
+            _fga_unset_share(doc_id, "editor" if data.role == "viewer" else "viewer", group=str(team.id))
+            _fga_set_share(doc_id, data.role, group=str(team.id))
+            label, row = f"team:{team.name}:{data.role}", {
+                "id": f"team:{team.id}", "user_id": f"team:{team.id}", "username": f"Team: {team.name}",
+                "role": data.role, "granted_by": None, "created_at": None, "kind": "team",
+            }
+        activity_log.record_event(
+            db, "document_shared", repository_id=repository.id,
+            actor=current_user.username, actor_id=current_user.id,
+            new_value=label, comment=document.title,
+        )
+        return row
+
     target = _resolve_user(db, data.username)
     if target is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target user not found")
@@ -3278,6 +3361,21 @@ async def remove_document_share(
     if not _can_manage_doc_shares(repository, document, current_user, db):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Only the repo owner, a workspace owner/admin, or the doc author can revoke shares")
+
+    # FGA-only grants (public / team) — no DB row; drop both role tuples for the grantee.
+    if user_id == "public" or user_id.startswith("team:"):
+        for r in ("viewer", "editor"):
+            if user_id == "public":
+                _fga_unset_share(doc_id, r, public=True)
+            else:
+                _fga_unset_share(doc_id, r, group=user_id[len("team:"):])
+        activity_log.record_event(
+            db, "document_unshared", repository_id=repository.id,
+            actor=current_user.username, actor_id=current_user.id,
+            new_value=user_id, comment=document.title,
+        )
+        return
+
     row = db.query(DocumentShare).filter(
         DocumentShare.document_id == doc_id, DocumentShare.user_id == user_id).first()
     revoked_role = row.role if row else None

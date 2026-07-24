@@ -195,6 +195,27 @@ def _resolve_agent_owner(agent_username: str) -> Optional[str]:
     return None
 
 
+def list_object_grants(object_ref: str) -> list:
+    """Read the shared_viewer/shared_editor grants on an object (document:/folder:). Returns
+    [{"user": <subject>, "role": "viewer"|"editor"}] — subjects like ``user:*`` (public),
+    ``group:<id>#member`` (team), or ``user:<name>``. Best-effort; [] when off / on error.
+    Used to surface FGA-only grants (public/team) that have no DB share row."""
+    if not enabled():
+        return []
+    out = []
+    try:
+        from openfga_sdk.client.models import ClientReadRequest
+
+        client = get_client()
+        for rel, role in (("shared_viewer", "viewer"), ("shared_editor", "editor")):
+            resp = client.read(ClientReadRequest(relation=rel, object=object_ref))
+            for t in (getattr(resp, "tuples", None) or []):
+                out.append({"user": t.key.user, "role": role})
+    except Exception:
+        logger.warning("FGA list_object_grants failed for %s", object_ref, exc_info=True)
+    return out
+
+
 def check_as_agent(
     agent_username: str, relation: str, object: str, *, owner_username: Optional[str] = None
 ) -> bool:

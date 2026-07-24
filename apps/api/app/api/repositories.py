@@ -139,6 +139,30 @@ async def get_repository(
     return RepositoryResponse.from_orm(repository)
 
 
+@router.get("/{owner}/{repo}/teams")
+async def list_repo_workspace_teams(
+    owner: str,
+    repo: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Teams in this repo's workspace — used by the share dialog to offer team grantees.
+    Empty when the repo isn't in a workspace."""
+    from ..models.team import Team
+
+    repository = (
+        db.query(Repository).join(User, Repository.owner_id == User.id)
+        .filter(User.username == owner, Repository.name == repo).first()
+    )
+    if not repository:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository not found")
+    ensure_repo_access(repository, current_user, db)
+    if not repository.workspace_id:
+        return []
+    teams = db.query(Team).filter(Team.workspace_id == repository.workspace_id).order_by(Team.name).all()
+    return [{"id": str(t.id), "name": t.name} for t in teams]
+
+
 @router.get("/{owner}/{repo}/members")
 async def list_repository_members(
     owner: str,
