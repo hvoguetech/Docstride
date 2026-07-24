@@ -117,7 +117,7 @@ export default function WorkspaceAISettingsPage() {
                       {!p.available && p.reason ? ` · ${p.reason}` : ''}
                     </summary>
                     <ul className="mt-1 space-y-1 pl-4">
-                      {p.stages.map((s) => (
+                      {(p.stages ?? []).map((s) => (
                         <li key={s.stage} className="flex flex-wrap items-center gap-1.5">
                           <span className="text-foreground/80">{s.label}</span>
                           <Badge variant="secondary" className="text-[9px]">{s.kind}</Badge>

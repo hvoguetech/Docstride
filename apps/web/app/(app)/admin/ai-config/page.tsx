@@ -142,7 +142,7 @@ export default function AdminAIConfigPage() {
                       {p.stage_count} stage{p.stage_count === 1 ? '' : 's'} on this provider
                     </summary>
                     <ul className="mt-1 space-y-1 pl-4">
-                      {p.stages.map((s) => (
+                      {(p.stages ?? []).map((s) => (
                         <li key={s.stage} className="flex flex-wrap items-center gap-1.5">
                           <span className="text-foreground/80">{s.label}</span>
                           <Badge variant="secondary" className="text-[9px]">{s.kind}</Badge>
