@@ -153,6 +153,18 @@ def test_workspace_specs_lists_the_repo_less_spec(client, db, support_ws, spy_di
     assert row is not None, "the workspace spec should be listed"
     assert row["title"] == "Standards" and row["category_slug"] == "product-spec"
 
+    # ...and it is openable via the workspace-scoped document GET (Phase 2b).
+    d = client.get(f"/api/v1/workspaces/{support_ws.slug}/documents/{doc_id}")
+    assert d.status_code == 200, d.text
+    body = d.json()
+    assert body["id"] == doc_id and body["title"] == "Standards"
+
+
+def test_workspace_document_404_for_unknown_doc(client, support_ws):
+    import uuid
+    r = client.get(f"/api/v1/workspaces/{support_ws.slug}/documents/{uuid.uuid4()}")
+    assert r.status_code == 404
+
 
 def test_intent_no_active_spec_is_generate(client, owner, repo):
     """No spec open → nothing to refine, so a message drafts a new spec (no LLM needed)."""
@@ -216,6 +228,22 @@ def test_refine_without_instruction_or_questions_400(client, db, owner, repo, ma
     r = client.post(f"/api/v1/repos/{owner.username}/{repo.name}/documents/{doc.id}/refine", json={})
     assert r.status_code == 400
     assert not spy_dispatch
+
+
+def test_refine_scopes_and_passes_reference_docs(client, db, owner, repo, make_spec_doc, spy_dispatch):
+    """Refine threads same-project reference docs to the writer (authoritative context) and drops any
+    id that isn't a document in THIS project (no cross-repo content)."""
+    import uuid
+    doc = make_spec_doc()
+    ref = make_spec_doc()
+    foreign = str(uuid.uuid4())  # not a doc in this repo → must be filtered out
+    r = client.post(
+        f"/api/v1/repos/{owner.username}/{repo.name}/documents/{doc.id}/refine",
+        json={"instruction": "Fold in the referenced doc",
+              "reference_document_ids": [str(ref.id), foreign]})
+    assert r.status_code == 200, r.text
+    run = db.query(AgentRun).filter(AgentRun.id == r.json()["run_id"]).first()
+    assert run.engine_input["reference_document_ids"] == [str(ref.id)]  # foreign id scoped out
 
 
 # ── SpecWriterEngine ─────────────────────────────────────────────────────────────

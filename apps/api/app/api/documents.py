@@ -3465,6 +3465,9 @@ class RefineRequest(BaseModel):
     # Optional free-text change ("add rate-limiting to FR-2"). Without it, refine folds in the
     # answered clarifying questions (the guided loop).
     instruction: Optional[str] = None
+    # Extra reference documents (same project) whose content is fed to the refiner as authoritative
+    # context — the "attach additional reference" affordance in the Builder composer.
+    reference_document_ids: Optional[list[str]] = None
 
 
 @router.post("/{doc_id}/refine")
@@ -3514,13 +3517,24 @@ async def refine_spec(
                  "reference consistent. This keeps requirements trackable across revisions.")
     parts.append(f"Current spec:\n\"\"\"\n{content}\n\"\"\"")
     prompt = "\n\n".join(parts)
+
+    # Scope any attached reference docs to THIS project, then hand them to the writer engine, which
+    # prepends their content as authoritative context (the same path generate uses).
+    ref_ids: list[str] = []
+    if body and body.reference_document_ids:
+        valid = {str(r[0]) for r in db.query(Document.id).filter(
+            Document.id.in_(body.reference_document_ids),
+            Document.repository_id == repository.id).all()}
+        ref_ids = [str(rid) for rid in body.reference_document_ids if str(rid) in valid]
+
     run = AgentRun(
         agent_user_id=current_user.id, agent_name="spec-writer",
         model=settings.SPEC_EXTRACTION_MODEL,
         repository_id=repository.id, workspace_id=repository.workspace_id,
         runtime="spec_writer",
         engine_input={"document_id": str(document.id), "prompt": prompt,
-                      "model": settings.SPEC_EXTRACTION_MODEL, "mode": "refine"},
+                      "model": settings.SPEC_EXTRACTION_MODEL, "mode": "refine",
+                      "reference_document_ids": ref_ids},
         status="running",
     )
     db.add(run); db.commit(); db.refresh(run)

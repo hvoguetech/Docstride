@@ -130,6 +130,9 @@ export function SpecStudioChat({
     return () => { cancelled = true; };
   }, [target]);
 
+  // Attached references are context-specific — clear them when the project or active spec changes.
+  useEffect(() => { setRefs([]); }, [activeDocId, target]);
+
   const [busy, setBusy] = useState(false);
   const [routing, setRouting] = useState(false);   // classifying intent for the unified Send
   const [askIntent, setAskIntent] = useState(false); // classifier was unsure → ask refine vs new
@@ -297,10 +300,11 @@ export function SpecStudioChat({
           body: JSON.stringify({ owner, repo, prompt, category, reference_document_ids: refs.map((r) => r.id) }),
         });
       } else if (mode === 'refine') {
-        // Freeform refine: fold the typed change into the selected spec (preserves stable IDs).
+        // Freeform refine: fold the typed change into the selected spec (preserves stable IDs);
+        // any attached references are fed to the refiner as authoritative context.
         const rr = await apiFetch<{ run_id: string; stream_url: string }>(
           `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/refine`,
-          { method: 'POST', body: JSON.stringify({ instruction: prompt }) });
+          { method: 'POST', body: JSON.stringify({ instruction: prompt, reference_document_ids: refs.map((r) => r.id) }) });
         res = { run_id: rr.run_id, status: 'running', stream_url: rr.stream_url,
                 document_id: pickedSpec, spec_url: `/${owner}/${repo}/docs/${pickedSpec}` };
       } else if (mode === 'build') {
@@ -383,10 +387,11 @@ export function SpecStudioChat({
     </div>
   );
 
-  // Reference-doc autocomplete: only in generate mode (references seed a NEW draft).
-  const refsEnabled = !specSelected;
+  // Reference-doc autocomplete: available whenever a project is active — references seed a NEW draft
+  // OR add authoritative context to a refine. The active spec itself is excluded (already in play).
+  const refsEnabled = Boolean(target);
   const mentionMatches = mention.open && refsEnabled
-    ? docs.filter((d) => !refs.some((r) => r.id === d.id) &&
+    ? docs.filter((d) => d.id !== pickedSpec && !refs.some((r) => r.id === d.id) &&
         (!mention.query || d.title.toLowerCase().includes(mention.query.toLowerCase()))).slice(0, 8)
     : [];
   const addRef = (doc: { id: string; title: string }) =>
@@ -449,22 +454,21 @@ export function SpecStudioChat({
 
   const composer = (
     <>
-      {specSelected ? (
-        // The spec picked in the top-bar switcher, reflected as an @-reference chip. ✕ = "New spec".
+      {(specSelected || refs.length > 0) && (
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="inline-flex items-center gap-1 rounded-full border border-[hsl(var(--copper-border))] bg-[hsl(var(--copper-soft))]/60 px-2 py-0.5 text-xs text-[hsl(var(--copper))]">
-            <FileText className="h-3 w-3" />
-            <span className="max-w-[220px] truncate">@{activeSpecTitle || 'spec'}</span>
-            {onClearActiveSpec && (
-              <button type="button" onClick={onClearActiveSpec} className="opacity-70 hover:opacity-100" aria-label="Clear spec (start a new one)">
-                <X className="h-3 w-3" />
-              </button>
-            )}
-          </span>
-          <span className="text-[11px] text-muted-foreground">in context — your message refines this spec, or start a new one</span>
-        </div>
-      ) : refs.length > 0 ? (
-        <div className="flex flex-wrap items-center gap-1.5">
+          {/* The spec picked in the top-bar switcher, reflected as an @-reference chip. ✕ = "New spec". */}
+          {specSelected && (
+            <span className="inline-flex items-center gap-1 rounded-full border border-[hsl(var(--copper-border))] bg-[hsl(var(--copper-soft))]/60 px-2 py-0.5 text-xs text-[hsl(var(--copper))]">
+              <FileText className="h-3 w-3" />
+              <span className="max-w-[220px] truncate">@{activeSpecTitle || 'spec'}</span>
+              {onClearActiveSpec && (
+                <button type="button" onClick={onClearActiveSpec} className="opacity-70 hover:opacity-100" aria-label="Clear spec (start a new one)">
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </span>
+          )}
+          {/* Additional attached references — seed a new draft, or add context to the refine. */}
           {refs.map((r) => (
             <span key={r.id} className="inline-flex items-center gap-1 rounded-full border bg-muted/50 px-2 py-0.5 text-xs">
               <FileText className="h-3 w-3 text-muted-foreground" />
@@ -474,15 +478,18 @@ export function SpecStudioChat({
               </button>
             </span>
           ))}
+          {specSelected && (
+            <span className="text-[11px] text-muted-foreground">refines this spec — type @ or use + to add references</span>
+          )}
         </div>
-      ) : null}
+      )}
       <div className="relative">
         <Textarea
           ref={textareaRef}
           value={prompt}
           onChange={onPromptChange}
           placeholder={specSelected
-            ? 'Describe a change or addition to this spec (extends it), or a new spec to draft — then Send…'
+            ? 'Describe a change or addition to this spec (type @ to add a reference), or a new spec — then Send…'
             : 'e.g. A Slack integration that posts an alert to a channel when a run fails…  (type @ to reference a doc)'}
           rows={3}
           disabled={busy}
