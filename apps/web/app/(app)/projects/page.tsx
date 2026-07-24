@@ -1,76 +1,137 @@
 'use client';
 
 /**
- * "Projects" top-nav landing / resolver. Projects is the product's name for repositories.
- * Clicking Projects should drop you straight into a project's work (its Issues), not a list:
- *   - if any project exists → redirect to the last-viewed one's Issues (or the first), and
- *   - if none exist → show a "No projects" empty state with a New Project CTA.
- * Individual boards still live at /projects/{id} (+ /gantt); the full list is at /repositories.
+ * All Projects — the hub for every project (repository) and its management. This is the single
+ * home for project actions: browse/search, create, and per-project actions (invite members,
+ * manage team, dashboard, issues, settings) via each card's ⋮ menu. The Builder stays
+ * intent-first and only *switches* the active project; it no longer lists or manages them.
+ * Individual boards live at /{owner}/{repo}; the create flow is /repositories/new.
  */
 
-import { useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import { useMemo, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useApi } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
-import { LAST_PROJECT_KEY } from '@/components/navigation/project-switcher';
-import { FolderOpen, Plus, Loader2, Sparkles } from 'lucide-react';
+import { Input } from '@/components/ui/input';
+import { Badge } from '@/components/ui/badge';
+import { ProjectActionsMenu } from '@/components/members/project-actions-menu';
+import { Plus, Search, FolderOpen, Lock, Globe, Loader2, Sparkles } from 'lucide-react';
 
 interface Repo {
+  id: string;
   name: string;
+  description?: string | null;
+  visibility?: string;
+  workspace_id?: string | null;
   owner?: { username: string } | null;
 }
 
-export default function ProjectsResolver() {
+export default function AllProjectsPage() {
   const router = useRouter();
+  const [search, setSearch] = useState('');
   const { data, loading, error } = useApi<{ repositories: Repo[] }>('/repos');
+  // Workspace slugs power the ⋮ "Invite member" / "Manage members" actions (best-effort).
+  const { data: wsData } = useApi<{ workspaces: { id: string; slug: string }[] }>('/workspaces');
+  const slugById = useMemo(
+    () => new Map((wsData?.workspaces ?? []).map((w) => [w.id, w.slug])),
+    [wsData],
+  );
+
   const repos = (data?.repositories ?? []).filter((r) => r.owner?.username);
-  const hasProjects = repos.length > 0;
+  const q = search.trim().toLowerCase();
+  const filtered = q
+    ? repos.filter((r) => r.name.toLowerCase().includes(q) || r.description?.toLowerCase().includes(q))
+    : repos;
 
-  useEffect(() => {
-    if (loading || !hasProjects) return;
-    // Prefer the last-viewed project (set by the Issues switcher) if it still exists.
-    let target = repos[0];
-    try {
-      const last = window.localStorage.getItem(LAST_PROJECT_KEY);
-      if (last) {
-        const [lo, lr] = last.split('/');
-        const found = repos.find((r) => r.owner!.username === lo && r.name === lr);
-        if (found) target = found;
-      }
-    } catch { /* ignore */ }
-    router.replace(`/${target.owner!.username}/${target.name}/issues`);
-  }, [loading, hasProjects, repos, router]);
-
-  // While loading, or once we know there are projects (about to redirect), show a spinner.
-  if (loading || hasProjects) {
-    return (
-      <div className="flex h-[60vh] items-center justify-center text-muted-foreground">
-        <Loader2 className="mr-2 h-5 w-5 animate-spin" /> Opening your project…
-      </div>
-    );
-  }
-
-  // No projects (or the list failed to load) → empty state + CTA.
   return (
-    <div className="container mx-auto flex min-h-[60vh] max-w-lg flex-col items-center justify-center px-4 text-center">
-      <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10 text-primary">
-        <FolderOpen className="h-7 w-7" />
-      </div>
-      <h1 className="text-xl font-semibold">No projects yet</h1>
-      <p className="mt-1 text-sm text-muted-foreground">
-        {error
-          ? 'Could not load your projects. Create one to get started, or try again shortly.'
-          : 'Create your first project to start tracking issues, specs, and builds.'}
-      </p>
-      <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+    <div className="container mx-auto max-w-5xl space-y-6 px-4 py-8">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">All Projects</h1>
+          <p className="text-sm text-muted-foreground">Browse, create, and manage every project and its team.</p>
+        </div>
         <Button asChild>
           <Link href="/repositories/new"><Plus className="mr-1.5 h-4 w-4" /> New project</Link>
         </Button>
-        <Button asChild variant="outline">
-          <Link href="/builder"><Sparkles className="mr-1.5 h-4 w-4" /> Start from a spec</Link>
-        </Button>
       </div>
+
+      <div className="relative max-w-sm">
+        <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+        <Input
+          placeholder="Search projects…"
+          className="pl-9"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+      </div>
+
+      {loading && (
+        <div className="flex justify-center py-16"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>
+      )}
+
+      {error && !loading && (
+        <div className="rounded-md border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">
+          Couldn’t load your projects. Try again shortly.
+        </div>
+      )}
+
+      {!loading && !error && (
+        filtered.length > 0 ? (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {filtered.map((r) => {
+              const key = `${r.owner!.username}/${r.name}`;
+              return (
+                <div
+                  key={r.id}
+                  onClick={() => router.push(`/${r.owner!.username}/${r.name}`)}
+                  className="group flex cursor-pointer items-start gap-3 rounded-xl border bg-card p-4 transition-shadow hover:shadow-md"
+                >
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-sm font-semibold text-primary">
+                    {r.name.charAt(0).toUpperCase()}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate font-semibold group-hover:text-primary">{key}</span>
+                      {r.visibility && (
+                        <Badge variant={r.visibility === 'public' ? 'default' : 'secondary'} className="shrink-0">
+                          {r.visibility === 'public'
+                            ? <><Globe className="mr-1 h-3 w-3" />Public</>
+                            : <><Lock className="mr-1 h-3 w-3" />Private</>}
+                        </Badge>
+                      )}
+                    </div>
+                    {r.description && <p className="mt-0.5 truncate text-sm text-muted-foreground">{r.description}</p>}
+                  </div>
+                  <ProjectActionsMenu
+                    owner={r.owner!.username}
+                    repo={r.name}
+                    repoId={r.id}
+                    workspaceSlug={r.workspace_id ? slugById.get(r.workspace_id) : undefined}
+                    className="opacity-60 hover:opacity-100 data-[state=open]:opacity-100"
+                  />
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed py-16 text-center">
+            <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/10 text-primary">
+              <FolderOpen className="h-6 w-6" />
+            </div>
+            <h3 className="text-base font-semibold">{q ? 'No matching projects' : 'No projects yet'}</h3>
+            <p className="mt-1 max-w-xs text-sm text-muted-foreground">
+              {q ? `Nothing matches “${search}”.` : 'Create your first project, or start from an idea in the Builder.'}
+            </p>
+            {!q && (
+              <div className="mt-4 flex flex-wrap justify-center gap-2">
+                <Button asChild><Link href="/repositories/new"><Plus className="mr-1.5 h-4 w-4" /> New project</Link></Button>
+                <Button asChild variant="outline"><Link href="/builder"><Sparkles className="mr-1.5 h-4 w-4" /> Start from a spec</Link></Button>
+              </div>
+            )}
+          </div>
+        )
+      )}
     </div>
   );
 }

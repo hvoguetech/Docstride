@@ -56,13 +56,13 @@ const navigation: NavItem[] = [
     title: 'Builder',
     href: '/builder',
     icon: Sparkles,
-    description: 'Chat → spec, plan, and preview in one workspace; project actions live on each row'
+    description: 'Chat → spec, plan, and preview in one workspace'
   },
   {
-    title: 'Projects',
+    title: 'All Projects',
     href: '/projects',
     icon: FolderOpen,
-    description: 'Jump into a project’s issues (switch projects from the Issues header)'
+    description: 'Browse, create, and manage every project and its team'
   },
   {
     title: 'Reviews',
