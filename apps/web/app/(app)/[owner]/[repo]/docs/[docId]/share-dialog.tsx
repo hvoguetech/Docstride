@@ -59,6 +59,21 @@ export function ShareDialog({ owner, repo, docId }: { owner: string; repo: strin
     }
   };
 
+  // Change an existing grant's role in place. The share POST is idempotent per
+  // (doc, user) — re-granting the same user updates their role.
+  const changeRole = async (uname: string, newRole: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await apiFetch(base, { method: 'POST', body: JSON.stringify({ username: uname, role: newRole }) });
+      await refresh();
+    } catch (e: any) {
+      setError(e?.message || 'Failed to update role');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <Dialog open={open} onOpenChange={(o) => { setOpen(o); if (!o) { setError(null); setUsername(''); } }}>
       <DialogTrigger asChild>
@@ -111,7 +126,17 @@ export function ShareDialog({ owner, repo, docId }: { owner: string; repo: strin
               shares.map((s) => (
                 <div key={s.id} className="flex items-center gap-2 rounded border px-2 py-1.5 text-sm">
                   <span className="min-w-0 flex-1 truncate">{s.username}</span>
-                  <span className="rounded bg-muted px-1.5 py-0.5 text-xs capitalize">{s.role}</span>
+                  <select
+                    value={s.role}
+                    onChange={(e) => changeRole(s.username, e.target.value)}
+                    disabled={busy}
+                    className="h-7 rounded-md border bg-background px-1.5 text-xs disabled:opacity-50"
+                    aria-label={`Access role for ${s.username}`}
+                    title="Change access role"
+                  >
+                    <option value="viewer">Viewer</option>
+                    <option value="editor">Editor</option>
+                  </select>
                   <button
                     type="button"
                     onClick={() => revoke(s.user_id)}
