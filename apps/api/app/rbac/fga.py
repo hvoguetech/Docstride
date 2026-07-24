@@ -183,9 +183,9 @@ def _resolve_agent_owner(agent_username: str) -> Optional[str]:
     """Username of the agent's creating user (its authority ceiling), read from the
     agent#owner tuple. None if unknown/unresolvable."""
     try:
-        from openfga_sdk.client.models import ClientReadRequest
+        from openfga_sdk import ReadRequestTupleKey
 
-        resp = get_client().read(ClientReadRequest(relation="owner", object=agent(agent_username)))
+        resp = get_client().read(ReadRequestTupleKey(relation="owner", object=agent(agent_username)))
         for t in (getattr(resp, "tuples", None) or []):
             u = t.key.user
             if u and u.startswith("user:"):
@@ -204,11 +204,11 @@ def list_object_grants(object_ref: str) -> list:
         return []
     out = []
     try:
-        from openfga_sdk.client.models import ClientReadRequest
+        from openfga_sdk import ReadRequestTupleKey
 
         client = get_client()
         for rel, role in (("shared_viewer", "viewer"), ("shared_editor", "editor")):
-            resp = client.read(ClientReadRequest(relation=rel, object=object_ref))
+            resp = client.read(ReadRequestTupleKey(relation=rel, object=object_ref))
             for t in (getattr(resp, "tuples", None) or []):
                 out.append({"user": t.key.user, "role": role})
     except Exception:
@@ -234,9 +234,16 @@ def check_as_agent(
 
 # ── Writes ───────────────────────────────────────────────────────────────────
 
-def write(writes: Iterable[Tuple] = (), deletes: Iterable[Tuple] = ()) -> None:
+def write(writes: Iterable[Tuple] = (), deletes: Iterable[Tuple] = (), *,
+          mirror: bool = False, desc: str = "") -> None:
     """Apply tuple writes/deletes. No-op when FGA is disabled so mutation call sites
-    can dual-write unconditionally. Deletes ignore the condition field."""
+    can dual-write unconditionally. Deletes ignore the condition field.
+
+    ``mirror=True`` marks this as a best-effort MIRROR of a DB write (Casbin/DB is the
+    source of truth). On failure it LOGS A WARNING and swallows — so the primary DB
+    operation isn't broken, but the resulting drift is VISIBLE (never silent). Drift is
+    then self-healed by ``scripts/fga_backfill.py --prune``. Without mirror, failures
+    raise (for FGA-only primary writes like public/team shares, which have no DB backing)."""
     if not enabled():
         return
     writes, deletes = list(writes), list(deletes)
@@ -256,26 +263,42 @@ def write(writes: Iterable[Tuple] = (), deletes: Iterable[Tuple] = ()) -> None:
         writes=[_to_client(t, True) for t in writes] or None,
         deletes=[_to_client(t, False) for t in deletes] or None,
     )
-    get_client().write(body)
+    try:
+        get_client().write(body)
+    except Exception:
+        if not mirror:
+            raise
+        logger.warning(
+            "FGA mirror write FAILED (%s) — DB/FGA drift, run fga_backfill.py --prune. "
+            "writes=%s deletes=%s",
+            desc or "?",
+            [(t.user, t.relation, t.object) for t in writes],
+            [(t.user, t.relation, t.object) for t in deletes],
+            exc_info=True,
+        )
 
 
 # ── High-level dual-write helpers (call from the matching mutation endpoints) ──
 # These build the right tuples so route handlers never hand-craft FGA keys.
 
 def grant_workspace_role(username: str, role: str, slug: str) -> None:
-    write(writes=[Tuple(user_ref(username), role, ws(slug))])
+    write(writes=[Tuple(user_ref(username), role, ws(slug))],
+          mirror=True, desc=f"grant {role} {username}@{slug}")
 
 
 def revoke_workspace_role(username: str, role: str, slug: str) -> None:
-    write(deletes=[Tuple(user_ref(username), role, ws(slug))])
+    write(deletes=[Tuple(user_ref(username), role, ws(slug))],
+          mirror=True, desc=f"revoke {role} {username}@{slug}")
 
 
 def grant_repo_member(username: str, repo_id) -> None:
-    write(writes=[Tuple(user_ref(username), "confined_member", repo(repo_id))])
+    write(writes=[Tuple(user_ref(username), "confined_member", repo(repo_id))],
+          mirror=True, desc=f"grant repo-member {username}@{repo_id}")
 
 
 def revoke_repo_member(username: str, repo_id) -> None:
-    write(deletes=[Tuple(user_ref(username), "confined_member", repo(repo_id))])
+    write(deletes=[Tuple(user_ref(username), "confined_member", repo(repo_id))],
+          mirror=True, desc=f"revoke repo-member {username}@{repo_id}")
 
 
 def set_repo_placement(repo_id, owner_username: str, slug: Optional[str] = None) -> None:
@@ -283,14 +306,14 @@ def set_repo_placement(repo_id, owner_username: str, slug: Optional[str] = None)
     writes = [Tuple(user_ref(owner_username), "owner", repo(repo_id))]
     if slug:
         writes.append(Tuple(ws(slug), "workspace", repo(repo_id)))
-    write(writes=writes)
+    write(writes=writes, mirror=True, desc=f"repo placement {repo_id}")
 
 
 def set_folder_placement(folder_id, repo_id, parent_id=None) -> None:
     writes = [Tuple(repo(repo_id), "repository", folder(folder_id))]
     if parent_id is not None:
         writes.append(Tuple(folder(parent_id), "parent", folder(folder_id)))
-    write(writes=writes)
+    write(writes=writes, mirror=True, desc=f"folder placement {folder_id}")
 
 
 def set_document_placement(doc_id, author_username: str, folder_id=None, repo_id=None) -> None:
@@ -299,7 +322,7 @@ def set_document_placement(doc_id, author_username: str, folder_id=None, repo_id
         writes.append(Tuple(folder(folder_id), "folder", doc(doc_id)))
     elif repo_id is not None:
         writes.append(Tuple(repo(repo_id), "repository", doc(doc_id)))
-    write(writes=writes)
+    write(writes=writes, mirror=True, desc=f"doc placement {doc_id}")
 
 
 def _share_grantee(username: Optional[str] = None, group: Optional[str] = None, public: bool = False) -> str:
@@ -312,37 +335,47 @@ def _share_grantee(username: Optional[str] = None, group: Optional[str] = None, 
     raise ValueError("share grantee requires username, group, or public=True")
 
 
-def share_document(doc_id, role: str, *, username=None, group=None, public=False) -> None:
-    """role ∈ {viewer, editor}. public/group only valid for viewer per the model."""
-    write(writes=[Tuple(_share_grantee(username, group, public), f"shared_{role}", doc(doc_id))])
+def share_document(doc_id, role: str, *, username=None, group=None, public=False, mirror=False) -> None:
+    """role ∈ {viewer, editor}. public/group only valid for viewer per the model.
+    mirror=True for the per-user dual-write (DB-backed → log on failure); default raises
+    (public/team grants are FGA-only, so callers surface the error)."""
+    write(writes=[Tuple(_share_grantee(username, group, public), f"shared_{role}", doc(doc_id))],
+          mirror=mirror, desc=f"share doc {doc_id} {role}")
 
 
-def unshare_document(doc_id, role: str, *, username=None, group=None, public=False) -> None:
-    write(deletes=[Tuple(_share_grantee(username, group, public), f"shared_{role}", doc(doc_id))])
+def unshare_document(doc_id, role: str, *, username=None, group=None, public=False, mirror=False) -> None:
+    write(deletes=[Tuple(_share_grantee(username, group, public), f"shared_{role}", doc(doc_id))],
+          mirror=mirror, desc=f"unshare doc {doc_id} {role}")
 
 
-def share_folder(folder_id, role: str, *, username=None, group=None, public=False) -> None:
-    write(writes=[Tuple(_share_grantee(username, group, public), f"shared_{role}", folder(folder_id))])
+def share_folder(folder_id, role: str, *, username=None, group=None, public=False, mirror=False) -> None:
+    write(writes=[Tuple(_share_grantee(username, group, public), f"shared_{role}", folder(folder_id))],
+          mirror=mirror, desc=f"share folder {folder_id} {role}")
 
 
-def unshare_folder(folder_id, role: str, *, username=None, group=None, public=False) -> None:
-    write(deletes=[Tuple(_share_grantee(username, group, public), f"shared_{role}", folder(folder_id))])
+def unshare_folder(folder_id, role: str, *, username=None, group=None, public=False, mirror=False) -> None:
+    write(deletes=[Tuple(_share_grantee(username, group, public), f"shared_{role}", folder(folder_id))],
+          mirror=mirror, desc=f"unshare folder {folder_id} {role}")
 
 
 def seed_workspace_human(slug: str) -> None:
     """Write the humanness-gate wildcard tuple for a workspace (idempotent to intent)."""
-    write(writes=[Tuple(PUBLIC, "human", ws(slug), condition=_HUMAN_CONDITION)])
+    write(writes=[Tuple(PUBLIC, "human", ws(slug), condition=_HUMAN_CONDITION)],
+          mirror=True, desc=f"seed human {slug}")
 
 
 def set_agent_owner(agent_username: str, owner_username: str) -> None:
     """Record the agent→creator edge — the authority-ceiling link used by check_as_agent."""
-    write(writes=[Tuple(user_ref(owner_username), "owner", agent(agent_username))])
+    write(writes=[Tuple(user_ref(owner_username), "owner", agent(agent_username))],
+          mirror=True, desc=f"agent owner {agent_username}")
 
 
 def grant_group_member(team_id, username: str) -> None:
     """Add a user to a team/group: group:<team_id>#member@user:<username>."""
-    write(writes=[Tuple(user_ref(username), "member", group_ref(team_id))])
+    write(writes=[Tuple(user_ref(username), "member", group_ref(team_id))],
+          mirror=True, desc=f"grant team-member {username}@{team_id}")
 
 
 def revoke_group_member(team_id, username: str) -> None:
-    write(deletes=[Tuple(user_ref(username), "member", group_ref(team_id))])
+    write(deletes=[Tuple(user_ref(username), "member", group_ref(team_id))],
+          mirror=True, desc=f"revoke team-member {username}@{team_id}")

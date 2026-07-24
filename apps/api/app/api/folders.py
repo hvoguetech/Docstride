@@ -689,8 +689,8 @@ async def add_folder_share(
     try:  # mirror the folder share into FGA (no-op while off)
         from ..rbac import fga
         if old_role and old_role != data.role:
-            fga.unshare_folder(folder_id, old_role, username=target.username)
-        fga.share_folder(folder_id, data.role, username=target.username)
+            fga.unshare_folder(folder_id, old_role, username=target.username, mirror=True)
+        fga.share_folder(folder_id, data.role, username=target.username, mirror=True)
     except Exception:
         pass
     activity_log.record_event(
@@ -721,7 +721,7 @@ async def remove_folder_share(
             from ..rbac import fga
             u = db.query(User).filter(User.id == user_id).first()
             if u:
-                fga.unshare_folder(folder_id, revoked_role, username=u.username)
+                fga.unshare_folder(folder_id, revoked_role, username=u.username, mirror=True)
         except Exception:
             pass
     activity_log.record_event(

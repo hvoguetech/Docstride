@@ -109,6 +109,12 @@ def collect(db) -> list[fga.Tuple]:
         if target:
             tuples.append(fga.Tuple(fga.user_ref(uname), rel, target))
 
+    # team_members → group:<team_id>#member@user:<username> (workspace member groups, #404)
+    for tid, uid in db.execute(text("SELECT team_id, user_id FROM team_members")):
+        uname = users.get(str(uid))
+        if uname:
+            tuples.append(fga.Tuple(fga.user_ref(uname), "member", fga.group_ref(tid)))
+
     # Dedup — the same edge can be emitted by two sources (e.g. workspace owner from the
     # workspaces table AND from the casbin 'owner' role grant). OpenFGA rejects duplicate
     # tuples within one write batch, so collapse them here (Tuple is a frozen dataclass).
@@ -159,13 +165,87 @@ def apply(tuples: list[fga.Tuple]) -> None:
     print(f"done: {written} written, {present} already-present, {failed} failed")
 
 
+def read_current() -> set:
+    """Read every tuple currently in the FGA store (paginated) as a set of fga.Tuple."""
+    from openfga_sdk import ReadRequestTupleKey
+
+    client = fga.get_client()
+    out: set = set()
+    token = None
+    for _ in range(10000):  # safety bound on pages
+        opts = {"page_size": 100}
+        if token:
+            opts["continuation_token"] = token
+        resp = client.read(ReadRequestTupleKey(), options=opts)
+        for t in (getattr(resp, "tuples", None) or []):
+            k = t.key
+            cond = getattr(getattr(k, "condition", None), "name", None)
+            out.add(fga.Tuple(k.user, k.relation, k.object, cond))
+        token = getattr(resp, "continuation_token", None)
+        if not token:
+            break
+    return out
+
+
+def _managed(t: fga.Tuple) -> bool:
+    """True if this tuple is a DB-mirror category that reconcile may PRUNE when it's not in
+    the DB-desired set. FGA-only categories are protected: the humanness seed, agent#owner,
+    and public (user:*) / team (group:*) share grants (those have no DB row)."""
+    if t.relation == "human":
+        return False
+    if t.object.startswith("agent:"):
+        return False
+    if t.relation in ("shared_viewer", "shared_editor"):
+        return t.user.startswith("user:") and t.user != "user:*"
+    return True
+
+
+def reconcile(db, do_apply: bool) -> None:
+    """Converge the FGA store to the DB: add missing tuples, and PRUNE managed tuples that no
+    longer have DB backing (the drift self-heal — e.g. a revoke whose mirror write failed)."""
+    desired = set(collect(db))
+    current = read_current()
+    adds = [t for t in desired if t not in current]
+    prunes = [t for t in current if _managed(t) and t not in desired]
+    protected = len([t for t in current if not _managed(t)])
+    print(f"desired={len(desired)} current={len(current)} → add {len(adds)}, prune {len(prunes)} "
+          f"(protected FGA-only: {protected})")
+    for t in prunes[:20]:
+        print(f"  PRUNE {t.user} {t.relation} {t.object}")
+    if not do_apply:
+        print("\n--dry-run: nothing changed")
+        return
+    if adds:
+        apply(adds)
+    if prunes:
+        from openfga_sdk.client.models import ClientTuple, ClientWriteRequest
+        client = fga.get_client()
+        deleted = failed = 0
+        for t in prunes:
+            try:
+                client.write(ClientWriteRequest(deletes=[ClientTuple(user=t.user, relation=t.relation, object=t.object)]))
+                deleted += 1
+            except Exception as exc:
+                failed += 1
+                print(f"  prune failed: {t.user} {t.relation} {t.object}: {exc}")
+        print(f"pruned: {deleted} deleted, {failed} failed")
+
+
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Backfill OpenFGA tuples from DB state")
-    ap.add_argument("--dry-run", action="store_true", help="print counts, write nothing")
+    ap = argparse.ArgumentParser(description="Backfill / reconcile OpenFGA tuples from DB state")
+    ap.add_argument("--dry-run", action="store_true", help="print only, change nothing")
+    ap.add_argument("--prune", action="store_true",
+                    help="RECONCILE: add missing AND delete stale DB-mirror tuples (self-heal drift)")
     args = ap.parse_args()
+
+    if not fga.settings.FGA_STORE_ID:
+        sys.exit("error: FGA_STORE_ID not set — run scripts/fga_bootstrap.py and export it first")
 
     db = SessionLocal()
     try:
+        if args.prune:
+            reconcile(db, do_apply=not args.dry_run)
+            return
         tuples = collect(db)
     finally:
         db.close()
@@ -180,8 +260,6 @@ def main() -> None:
     if args.dry_run:
         print("\n--dry-run: nothing written")
         return
-    if not fga.settings.FGA_STORE_ID:
-        sys.exit("error: FGA_STORE_ID not set — run scripts/fga_bootstrap.py and export it first")
     apply(tuples)
 
 
