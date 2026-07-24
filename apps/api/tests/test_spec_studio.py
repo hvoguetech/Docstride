@@ -139,6 +139,21 @@ def test_generate_workspace_spec_unknown_workspace_404(client, spy_dispatch):
     assert not spy_dispatch
 
 
+def test_workspace_specs_lists_the_repo_less_spec(client, db, support_ws, spy_dispatch):
+    """A workspace-level spec born via generate appears in GET /workspaces/{slug}/specs (Phase 2)."""
+    gen = client.post(f"/api/v1/studio/workspaces/{support_ws.slug}/specs/generate",
+                      json={"prompt": "A cross-project standards doc", "title": "Standards"})
+    assert gen.status_code == 200, gen.text
+    doc_id = gen.json()["document_id"]
+
+    r = client.get(f"/api/v1/workspaces/{support_ws.slug}/specs")
+    assert r.status_code == 200, r.text
+    rows = r.json()
+    row = next((x for x in rows if x["id"] == doc_id), None)
+    assert row is not None, "the workspace spec should be listed"
+    assert row["title"] == "Standards" and row["category_slug"] == "product-spec"
+
+
 def test_intent_no_active_spec_is_generate(client, owner, repo):
     """No spec open → nothing to refine, so a message drafts a new spec (no LLM needed)."""
     r = client.post("/api/v1/studio/intent",

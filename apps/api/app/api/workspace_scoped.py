@@ -588,3 +588,67 @@ async def workspace_dashboard(
             for r in repos
         ],
     }
+
+
+@router.get("/specs")
+async def workspace_specs(
+    slug: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Workspace-level (repo-less) specs — one row per active workspace document with no project,
+    mirroring the repo specs-overview shape (readiness, AC coverage, quality, lock, updated_at).
+    These are the 'unassigned' specs born intent-first in the Builder (atlas #401 Phase 2)."""
+    from ..models.document import SpecSection, AcceptanceCriterion, ACStatus, ContextStatus
+    from ..models.spec_quality_score import SpecQualityScore
+
+    ws = get_workspace_or_404(slug, db, current_user)
+    docs = (
+        db.query(Document)
+        .filter(Document.workspace_id == ws.id,
+                Document.repository_id.is_(None),
+                Document.context_status == ContextStatus.active)
+        .order_by(Document.updated_at.desc())
+        .all()
+    )
+    if not docs:
+        return []
+    doc_ids = [d.id for d in docs]
+
+    ac_total: dict = {}
+    ac_met: dict = {}
+    for did, st in (
+        db.query(SpecSection.document_id, AcceptanceCriterion.status)
+        .join(AcceptanceCriterion, AcceptanceCriterion.section_id == SpecSection.id)
+        .filter(SpecSection.document_id.in_(doc_ids)).all()
+    ):
+        ac_total[did] = ac_total.get(did, 0) + 1
+        if st in (ACStatus.met, ACStatus.waived):
+            ac_met[did] = ac_met.get(did, 0) + 1
+
+    cur_rev = {d.id: d.current_revision_id for d in docs}
+    q_sum: dict = {}
+    q_cnt: dict = {}
+    for did, rid, score in (
+        db.query(SpecQualityScore.document_id, SpecQualityScore.revision_id, SpecQualityScore.score)
+        .filter(SpecQualityScore.document_id.in_(doc_ids)).all()
+    ):
+        if rid == cur_rev.get(did):
+            q_sum[did] = q_sum.get(did, 0) + score
+            q_cnt[did] = q_cnt.get(did, 0) + 1
+
+    out = []
+    for d in docs:
+        cnt = q_cnt.get(d.id, 0)
+        out.append({
+            "id": str(d.id),
+            "title": d.title,
+            "readiness": d.readiness.value if hasattr(d.readiness, "value") else d.readiness,
+            "category_slug": getattr(d.category, "slug", None),
+            "is_locked": bool(d.is_locked),
+            "ac_met": ac_met.get(d.id, 0),
+            "ac_total": ac_total.get(d.id, 0),
+            "quality_aggregate": round(q_sum[d.id] / cnt) if cnt else None,
+            "updated_at": d.updated_at.isoformat() if d.updated_at else None,
+        })
+    return out
