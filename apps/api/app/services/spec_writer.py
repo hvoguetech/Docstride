@@ -17,6 +17,7 @@ registered wherever a run resolves.
 from __future__ import annotations
 
 import logging
+import re
 
 from sqlalchemy.orm import Session
 
@@ -76,6 +77,56 @@ def _compose_system(rubric: str, sections=None) -> str:
     """Editable rubric (voice) + the per-type structure clause + the LOCKED structural contract
     (ID conventions, open-question format, output rules) → the full system prompt."""
     return f"{(rubric or '').strip()}\n\n{_structure_clause(sections)}\n\n{_STRUCTURAL_TAIL}"
+
+
+# ── Structure linter + auto-repair (atlas #372) ──────────────────────────────────
+# Template-driven generation steers the writer to the document type's sections, but nothing forces
+# the draft to actually contain them. The linter checks the produced Markdown against the required
+# sections; auto-repair re-prompts the writer to add any that are missing before we persist — so a
+# generated doc conforms to its type instead of merely being asked to.
+
+_STOP = {"and", "or", "the", "a", "an", "of", "to", "for", "in"}
+
+
+def _section_title(s) -> str:
+    return (s.get("title") if isinstance(s, dict) else getattr(s, "title", "")) or ""
+
+
+def _norm_tokens(s: str) -> set:
+    return {t for t in re.sub(r"[^a-z0-9]+", " ", (s or "").lower()).split() if t and t not in _STOP}
+
+
+def _missing_sections(draft: str, sections) -> list:
+    """Template sections not covered by any heading in the draft. A section counts as present when
+    its significant title tokens are a subset of some heading's tokens — so 'Requirements' matches a
+    'Functional Requirements' heading, and 'Goals / Non-goals' matches a 'Non-goals' heading."""
+    if not sections:
+        return []
+    heads = [_norm_tokens(m.group(1)) for m in re.finditer(r"(?m)^#{1,6}\s+(.+?)\s*$", draft or "")]
+    missing = []
+    for s in sections:
+        want = _norm_tokens(_section_title(s))
+        if not want:
+            continue
+        if not any(want <= h for h in heads):
+            missing.append(s)
+    return missing
+
+
+def _repair_structure(draft: str, missing, system: str, *, model, api_key) -> str:
+    """Re-prompt the writer to ADD the missing sections, preserving everything else + all stable IDs.
+    Reuses the same (structure-aware) system prompt so the output contract still holds."""
+    from .llm import call_llm
+    names = ", ".join(_section_title(m) for m in missing)
+    user = (
+        f"The Markdown document below is MISSING these required sections for its document type: {names}. "
+        "Return the COMPLETE document with those section(s) added in a sensible position, PRESERVING "
+        "all existing content, headings, wording, and every stable identifier (G-N, NG-N, FR-N, "
+        "NFR-N, AC-N) EXACTLY — add only what's missing. If a section genuinely doesn't apply, still "
+        "include it with a brief 'None'. Output ONLY the Markdown document.\n\n"
+        f"Current document:\n\"\"\"\n{draft}\n\"\"\""
+    )
+    return call_llm(system, user, model=model, api_key=api_key) or ""
 
 
 def _reference_context(db, ref_ids, *, per_doc: int = 4000, max_docs: int = 6) -> str:
@@ -196,6 +247,25 @@ class SpecWriterEngine(run_engine.RunEngine):
         if not draft:
             return run_engine.RunOutcome(status="failed",
                                          outcome="the spec writer returned no content")
+
+        # Structure linter + auto-repair (atlas #372): if the draft dropped any section this document
+        # type's template requires, re-prompt the writer to add them (preserving everything else)
+        # before we persist — so a generated doc conforms to its type. Best-effort: on any failure,
+        # or if the repair doesn't actually reduce the gap / comes back degenerate, keep the draft.
+        missing = _missing_sections(draft, _tmpl_sections)
+        if missing:
+            names = ", ".join(_section_title(m) for m in missing)
+            writer.write(type="thinking", role="assistant",
+                         preview=f"Structure check — adding missing section(s): {names}")
+            try:
+                repaired = _repair_structure(
+                    draft, missing, system,
+                    model=params.get("model") or run.model or creds.model, api_key=creds.api_key)
+                if (repaired and len(repaired) >= 0.6 * len(draft)
+                        and len(_missing_sections(repaired, _tmpl_sections)) < len(missing)):
+                    draft = repaired.strip()
+            except Exception:  # pragma: no cover - repair is best-effort
+                logger.debug("structure auto-repair skipped", exc_info=True)
 
         # Extract the draft's "Open questions" into answerable SpecQuestion rows, and strip that
         # section out of the persisted body so the questions live in the clickable panel — not
