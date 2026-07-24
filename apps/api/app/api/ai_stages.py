@@ -1,18 +1,21 @@
 """Per-provider AI config API — the backend for the admin + owner dashboards (epic #356).
 
-Config is set per PROVIDER (anthropic / openai / onyx), not per stage: a workspace
-configures each provider's key once, and every AI stage on that provider inherits it.
-The per-stage *model* still comes from the stage's registry default (so OpenAI chat vs
-embedding stay distinct). Precedence + resolution live in services/ai_stage_resolver.py.
+Config is set per PROVIDER (anthropic / openai / onyx): a workspace configures each
+provider's key once, and every AI stage on that provider inherits it. The per-stage
+**model** defaults to the stage's registry default, but a platform admin can pin a
+different model per stage (the "advanced" per-stage control) — the KEY still comes from
+the provider slot, so pinning a model never needs a key. Resolution lives in
+services/ai_stage_resolver.py.
 
 Two routers:
-  * ``admin_router``  — platform **superadmin**, cross-workspace (by workspace_id). Sets the
-    key for a provider, or hard-disables it for a workspace.
+  * ``admin_router``  — platform **superadmin**, cross-workspace (by workspace_id). Sets a
+    provider key / disables a provider, and pins per-stage models / disables a stage.
   * ``owner_router``  — workspace **owner**, their workspace (by slug). Sets/clears a
     per-provider override key; reads the effective resolution.
 
-Provider slots are stored in the existing ai_stage_config / ai_stage_override tables with
-``stage`` == the provider key. Keys are Fernet-encrypted, validated on save, never returned.
+Provider slots and per-stage rows both live in ai_stage_config / ai_stage_override: a slot
+row carries ``stage == provider key``; a per-stage row carries ``stage == stage key``.
+Keys are Fernet-encrypted, validated on save, never returned.
 """
 
 from __future__ import annotations
@@ -27,7 +30,8 @@ from ..models.user import User
 from ..models.workspace import Workspace
 from ..models.ai_stage import AIStageConfig, AIStageOverride
 from ..schemas.ai_stage import (
-    ProviderConfigUpdate, ProviderOverrideUpdate, AdminProviderStatus, EffectiveProviderStatus,
+    ProviderConfigUpdate, ProviderOverrideUpdate, StageModelUpdate,
+    AdminProviderStatus, EffectiveProviderStatus, StageBrief,
 )
 from ..services import ai_stages
 from ..services.ai_stage_resolver import resolve_stage
@@ -66,6 +70,12 @@ def _provider_or_404(provider: str):
     return ai_stages.get_provider(provider)
 
 
+def _stage_or_404(stage: str):
+    if not ai_stages.is_stage(stage):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Unknown AI stage {stage!r}")
+    return ai_stages.get_stage(stage)
+
+
 def _validate_or_422(provider: str, key: str) -> None:
     try:
         validate_provider_key(provider, key)
@@ -73,9 +83,28 @@ def _validate_or_422(provider: str, key: str) -> None:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
 
 
-def _provider_meta(provider: str) -> dict:
+def _rows(db: Session, ws_id) -> tuple[dict, dict]:
+    admin = {r.stage: r for r in db.query(AIStageConfig).filter(AIStageConfig.workspace_id == ws_id).all()}
+    owner = {r.stage: r for r in db.query(AIStageOverride).filter(AIStageOverride.workspace_id == ws_id).all()}
+    return admin, owner
+
+
+def _provider_meta(db: Session, ws_id, provider: str) -> dict:
+    """Provider label/kinds + the per-stage breakdown with EFFECTIVE (resolved) models."""
     p = ai_stages.get_provider(provider)
-    briefs = ai_stages.stage_briefs_for_provider(provider)
+    admin, owner = _rows(db, ws_id)
+    briefs: list[StageBrief] = []
+    for k in ai_stages.stages_for_provider(provider):
+        st = ai_stages.get_stage(k)
+        a_stage, a_slot = admin.get(k), admin.get(provider)
+        o_stage, o_slot = owner.get(k), owner.get(provider)
+        model = next((r.model for r in (o_stage, o_slot, a_stage, a_slot) if r and r.model),
+                     st.default_model or None)
+        briefs.append(StageBrief(
+            stage=k, label=st.label, kind=st.kind, model=model,
+            overridden=bool((a_stage and a_stage.model) or (o_stage and o_stage.model)),
+            disabled=bool(a_stage and a_stage.disabled),
+        ))
     return {
         "provider": provider,
         "label": p.label,
@@ -101,14 +130,14 @@ async def admin_list_providers(workspace_id: str, db: Session = Depends(get_db),
                                current_user: User = Depends(get_current_user)):
     _require_superadmin(current_user)
     ws = _workspace_or_404(db, workspace_id)
-    rows = {c.stage: c for c in db.query(AIStageConfig).filter(AIStageConfig.workspace_id == ws.id).all()}
+    admin, _ = _rows(db, ws.id)
     out = []
     for provider in ai_stages.PROVIDER_KEYS:
-        c = rows.get(provider)
+        slot = admin.get(provider)
         out.append(AdminProviderStatus(
-            **_provider_meta(provider),
-            has_key=bool(c and c.api_key_enc),
-            disabled=bool(c and c.disabled),
+            **_provider_meta(db, ws.id, provider),
+            has_key=bool(slot and slot.api_key_enc),
+            disabled=bool(slot and slot.disabled),
         ))
     return out
 
@@ -136,7 +165,7 @@ async def admin_set_provider(workspace_id: str, provider: str, data: ProviderCon
     if data.disabled is not None:
         cfg.disabled = data.disabled
     db.commit()
-    return AdminProviderStatus(**_provider_meta(provider),
+    return AdminProviderStatus(**_provider_meta(db, ws.id, provider),
                                has_key=bool(cfg.api_key_enc), disabled=bool(cfg.disabled))
 
 
@@ -153,11 +182,55 @@ async def admin_clear_provider(workspace_id: str, provider: str, db: Session = D
     return
 
 
+@admin_router.put("/workspaces/{workspace_id}/stages/{stage}", response_model=AdminProviderStatus)
+async def admin_set_stage_model(workspace_id: str, stage: str, data: StageModelUpdate,
+                                db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Pin a per-stage model and/or hard-disable just this stage. No key — the provider slot
+    supplies it. Returns the refreshed provider view the stage belongs to."""
+    _require_superadmin(current_user)
+    ws = _workspace_or_404(db, workspace_id)
+    st = _stage_or_404(stage)
+    cfg = (db.query(AIStageConfig)
+           .filter(AIStageConfig.workspace_id == ws.id, AIStageConfig.stage == stage).first())
+    if cfg is None:
+        cfg = AIStageConfig(workspace_id=ws.id, stage=stage, provider=st.default_provider,
+                            created_by_id=current_user.id)
+        db.add(cfg)
+    if data.model is not None:
+        cfg.model = data.model.strip() or None
+    if data.disabled is not None:
+        cfg.disabled = data.disabled
+    db.commit()
+    slot = (db.query(AIStageConfig)
+            .filter(AIStageConfig.workspace_id == ws.id, AIStageConfig.stage == st.default_provider).first())
+    return AdminProviderStatus(**_provider_meta(db, ws.id, st.default_provider),
+                               has_key=bool(slot and slot.api_key_enc),
+                               disabled=bool(slot and slot.disabled))
+
+
+@admin_router.delete("/workspaces/{workspace_id}/stages/{stage}", status_code=status.HTTP_204_NO_CONTENT)
+async def admin_clear_stage_model(workspace_id: str, stage: str, db: Session = Depends(get_db),
+                                  current_user: User = Depends(get_current_user)):
+    """Reset a stage to its provider default. If the stage row also holds a key (e.g. the
+    onyx slot doubles as its stage), keep the key and just clear the model/disable."""
+    _require_superadmin(current_user)
+    ws = _workspace_or_404(db, workspace_id)
+    _stage_or_404(stage)
+    cfg = (db.query(AIStageConfig)
+           .filter(AIStageConfig.workspace_id == ws.id, AIStageConfig.stage == stage).first())
+    if cfg is not None:
+        if cfg.api_key_enc:
+            cfg.model = None; cfg.disabled = False; db.commit()
+        else:
+            db.delete(cfg); db.commit()
+    return
+
+
 # ── owner (workspace owner, self) ────────────────────────────────────────────────
 
 def _effective_provider(db: Session, ws_id, provider: str) -> EffectiveProviderStatus:
     """Resolve a representative stage of the provider — every stage on the provider
-    shares its slot, so the resolution (source/available) is uniform for the slot."""
+    shares its slot key, so the source/availability is uniform for the slot."""
     stages = ai_stages.stages_for_provider(provider)
     rep = stages[0] if stages else provider
     res = resolve_stage(db, ws_id, rep)
@@ -166,7 +239,7 @@ def _effective_provider(db: Session, ws_id, provider: str) -> EffectiveProviderS
     admin = (db.query(AIStageConfig)
              .filter(AIStageConfig.workspace_id == ws_id, AIStageConfig.stage == provider).first())
     return EffectiveProviderStatus(
-        **_provider_meta(provider),
+        **_provider_meta(db, ws_id, provider),
         available=res.available, source=res.source,
         has_owner_override=bool(override and override.api_key_enc),
         admin_disabled=bool(admin and admin.disabled),

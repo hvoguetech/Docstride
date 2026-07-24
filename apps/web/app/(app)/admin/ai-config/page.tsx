@@ -20,7 +20,10 @@ import { Sliders, Loader2, Ban, KeyRound, ShieldAlert } from 'lucide-react';
 import { toast } from 'sonner';
 
 interface Ws { id: string; name: string; slug: string }
-interface StageBrief { stage: string; label: string; kind: string; model: string | null }
+interface StageBrief {
+  stage: string; label: string; kind: string; model: string | null;
+  overridden: boolean; disabled: boolean;
+}
 interface ProviderStatus {
   provider: string; label: string; kinds: string[]; stage_count: number;
   stages: StageBrief[]; has_key: boolean; disabled: boolean;
@@ -29,6 +32,8 @@ interface ProviderStatus {
 interface Draft { api_key: string; disabled: boolean }
 const EMPTY: Draft = { api_key: '', disabled: false };
 
+interface StageDraft { model: string; disabled: boolean }
+
 export default function AdminAIConfigPage() {
   const { user, loading: userLoading } = useCurrentUser();
   const qc = useQueryClient();
@@ -36,6 +41,8 @@ export default function AdminAIConfigPage() {
   const [wsId, setWsId] = useState('');
   const [editing, setEditing] = useState<ProviderStatus | null>(null);
   const [draft, setDraft] = useState<Draft>(EMPTY);
+  const [stageEdit, setStageEdit] = useState<StageBrief | null>(null);
+  const [stageDraft, setStageDraft] = useState<StageDraft>({ model: '', disabled: false });
 
   const { data: workspaces } = useQuery<Ws[]>({
     queryKey: ['admin-ai-workspaces'],
@@ -68,9 +75,30 @@ export default function AdminAIConfigPage() {
     onError: (e: any) => toast.error(e.message || 'Clear failed'),
   });
 
+  const saveStage = useMutation({
+    mutationFn: (vars: { stage: string; body: Partial<StageDraft> }) =>
+      apiFetch(`/admin/ai-stages/workspaces/${wsId}/stages/${vars.stage}`, {
+        method: 'PUT', body: JSON.stringify(vars.body),
+      }),
+    onSuccess: () => { toast.success('Stage updated'); setStageEdit(null); invalidate(); },
+    onError: (e: any) => toast.error(e.message || 'Update failed'),
+  });
+
+  const resetStage = useMutation({
+    mutationFn: (stage: string) =>
+      apiFetch(`/admin/ai-stages/workspaces/${wsId}/stages/${stage}`, { method: 'DELETE' }),
+    onSuccess: () => { toast.success('Reset to provider default'); setStageEdit(null); invalidate(); },
+    onError: (e: any) => toast.error(e.message || 'Reset failed'),
+  });
+
   function openEdit(p: ProviderStatus) {
     setEditing(p);
     setDraft({ api_key: '', disabled: p.disabled });
+  }
+
+  function openStageEdit(s: StageBrief) {
+    setStageEdit(s);
+    setStageDraft({ model: s.overridden ? (s.model || '') : '', disabled: s.disabled });
   }
 
   // Blank key = keep existing; disabled always sent.
@@ -147,6 +175,10 @@ export default function AdminAIConfigPage() {
                           <span className="text-foreground/80">{s.label}</span>
                           <Badge variant="secondary" className="text-[9px]">{s.kind}</Badge>
                           <span className="text-[10px]">{s.model || 'default model'}</span>
+                          {s.overridden && <Badge variant="outline" className="border-blue-400 text-[9px] text-blue-600">custom</Badge>}
+                          {s.disabled && <Badge variant="outline" className="gap-0.5 border-red-400 text-[9px] text-red-600"><Ban className="h-2.5 w-2.5" />off</Badge>}
+                          <button type="button" onClick={() => openStageEdit(s)}
+                                  className="ml-auto text-[10px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">edit</button>
                         </li>
                       ))}
                     </ul>
@@ -182,6 +214,39 @@ export default function AdminAIConfigPage() {
               <Button disabled={save.isPending}
                       onClick={() => editing && save.mutate({ provider: editing.provider, body: editBody() })}>
                 {save.isPending && <Loader2 className="mr-1 h-4 w-4 animate-spin" />} Save
+              </Button>
+            </div>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Per-stage model override dialog */}
+      <Dialog open={!!stageEdit} onOpenChange={(o) => !o && setStageEdit(null)}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>{stageEdit?.label}</DialogTitle></DialogHeader>
+          <div className="space-y-3 py-1">
+            <p className="text-xs text-muted-foreground">
+              Pin the model this stage uses — the provider&apos;s key still applies, so no key needed here.
+              Blank = the provider default.
+            </p>
+            <div className="space-y-1">
+              <Label className="text-xs">Model</Label>
+              <Input value={stageDraft.model} onChange={(e) => setStageDraft({ ...stageDraft, model: e.target.value })}
+                     placeholder="e.g. claude-haiku-4-5 (blank = provider default)" />
+            </div>
+            <label className="flex items-center gap-2 text-sm">
+              <Checkbox checked={stageDraft.disabled} onCheckedChange={(v) => setStageDraft({ ...stageDraft, disabled: !!v })} />
+              Turn this stage off for this workspace
+            </label>
+          </div>
+          <DialogFooter className="justify-between sm:justify-between">
+            <Button variant="ghost" className="text-muted-foreground" disabled={resetStage.isPending}
+                    onClick={() => stageEdit && resetStage.mutate(stageEdit.stage)}>Reset to default</Button>
+            <div className="flex gap-2">
+              <Button variant="ghost" onClick={() => setStageEdit(null)}>Cancel</Button>
+              <Button disabled={saveStage.isPending}
+                      onClick={() => stageEdit && saveStage.mutate({ stage: stageEdit.stage, body: { model: stageDraft.model, disabled: stageDraft.disabled } })}>
+                {saveStage.isPending && <Loader2 className="mr-1 h-4 w-4 animate-spin" />} Save
               </Button>
             </div>
           </DialogFooter>

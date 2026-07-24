@@ -15,7 +15,10 @@ import {
 import { Sparkles, Loader2, Ban, KeyRound, AlertTriangle } from 'lucide-react';
 import { toast } from 'sonner';
 
-interface StageBrief { stage: string; label: string; kind: string; model: string | null }
+interface StageBrief {
+  stage: string; label: string; kind: string; model: string | null;
+  overridden: boolean; disabled: boolean;
+}
 interface EffProvider {
   provider: string; label: string; kinds: string[]; stage_count: number; stages: StageBrief[];
   available: boolean; source: string;            // owner | admin | disabled | none
@@ -122,6 +125,8 @@ export default function WorkspaceAISettingsPage() {
                           <span className="text-foreground/80">{s.label}</span>
                           <Badge variant="secondary" className="text-[9px]">{s.kind}</Badge>
                           <span className="text-[10px]">{s.model || 'default model'}</span>
+                          {s.overridden && <Badge variant="outline" className="border-blue-400 text-[9px] text-blue-600">custom</Badge>}
+                          {s.disabled && <Badge variant="outline" className="gap-0.5 border-red-400 text-[9px] text-red-600"><Ban className="h-2.5 w-2.5" />off</Badge>}
                         </li>
                       ))}
                     </ul>

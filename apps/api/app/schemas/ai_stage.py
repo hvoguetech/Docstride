@@ -65,11 +65,20 @@ class ProviderOverrideUpdate(BaseModel):
 
 
 class StageBrief(BaseModel):
-    """Read-only view of one stage a provider slot covers."""
+    """View of one stage a provider slot covers — `model` is the effective (resolved) model."""
     stage: str
     label: str
     kind: str
     model: Optional[str] = None
+    overridden: bool = False          # true when an admin pinned a per-stage model
+    disabled: bool = False            # true when this stage is hard-disabled (stage-specific)
+
+
+class StageModelUpdate(BaseModel):
+    """Admin per-stage override: pin a model and/or hard-disable just this stage.
+    The key still comes from the provider slot — no key here."""
+    model: Optional[str] = None
+    disabled: Optional[bool] = None
 
 
 class AdminProviderStatus(BaseModel):

@@ -66,7 +66,36 @@ def test_admin_list_providers_returns_all(client, db, owner, support_ws):
     _make_super(db, owner)
     rows = client.get(_admin_base(support_ws)).json()
     assert {r["provider"] for r in rows} == {"anthropic", "openai", "onyx"}
-    assert all("stage_count" in r and "kinds" in r for r in rows)
+    assert all("stage_count" in r and "kinds" in r and "stages" in r for r in rows)
+
+
+# ── admin per-stage model override ────────────────────────────────────────────────
+
+def _stage_url(ws, stage):
+    return f"/api/v1/admin/ai-stages/workspaces/{ws.id}/stages/{stage}"
+
+
+def test_admin_pin_stage_model(client, db, owner, support_ws):
+    _make_super(db, owner)
+    client.put(f"{_admin_base(support_ws)}/{PROVIDER}", json={"api_key": "sk-admin"})  # provider key
+    resp = client.put(_stage_url(support_ws, "spec_scoring"), json={"model": "claude-haiku-4-5"})
+    assert resp.status_code == 200, resp.text
+    sc = {s["stage"]: s for s in resp.json()["stages"]}["spec_scoring"]
+    assert sc["model"] == "claude-haiku-4-5" and sc["overridden"] is True
+
+
+def test_admin_reset_stage_model(client, db, owner, support_ws):
+    _make_super(db, owner)
+    client.put(_stage_url(support_ws, "spec_scoring"), json={"model": "claude-haiku-4-5"})
+    assert client.delete(_stage_url(support_ws, "spec_scoring")).status_code == 204
+    anth = {p["provider"]: p for p in client.get(_admin_base(support_ws)).json()}["anthropic"]
+    sc = {s["stage"]: s for s in anth["stages"]}["spec_scoring"]
+    assert sc["overridden"] is False
+
+
+def test_admin_stage_model_unknown_stage_404(client, db, owner, support_ws):
+    _make_super(db, owner)
+    assert client.put(_stage_url(support_ws, "not_a_stage"), json={"model": "x"}).status_code == 404
 
 
 # ── owner overrides ───────────────────────────────────────────────────────────────

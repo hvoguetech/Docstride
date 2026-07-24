@@ -35,22 +35,28 @@ class StageResolution:
     reason: Optional[str] = None     # human-readable when not available
 
 
-def _slot(db: Session, model_cls, workspace_id, stage: str, provider: str):
-    """Config row for a stage: an exact (workspace, stage) row wins as an advanced
-    escape hatch, otherwise the per-(workspace, provider) slot the stage inherits from.
-    Config is normally set per provider — the slot rows carry stage == provider key."""
-    exact = (
-        db.query(model_cls)
-        .filter(model_cls.workspace_id == workspace_id, model_cls.stage == stage)
-        .first()
-    )
-    if exact is not None:
-        return exact
+def _row(db: Session, model_cls, workspace_id, key: str):
+    """Fetch the (workspace, key) config row, where key is either a stage or a provider."""
     return (
         db.query(model_cls)
-        .filter(model_cls.workspace_id == workspace_id, model_cls.stage == provider)
+        .filter(model_cls.workspace_id == workspace_id, model_cls.stage == key)
         .first()
     )
+
+
+def _first_model(*rows, default):
+    """Model precedence: the most-specific/highest-tier row that pins a model wins."""
+    for r in rows:
+        if r is not None and r.model:
+            return r.model
+    return default or None
+
+
+def _first_key_row(*rows):
+    for r in rows:
+        if r is not None and r.api_key_enc:
+            return r
+    return None
 
 
 def resolve_stage(db: Session, workspace_id, stage: str) -> StageResolution:
@@ -61,34 +67,53 @@ def resolve_stage(db: Session, workspace_id, stage: str) -> StageResolution:
                                reason="no workspace context")
 
     provider = st.default_provider
-    admin = _slot(db, AIStageConfig, workspace_id, stage, provider)
-    # 1. Hard-disable — a cost cap the owner cannot bypass.
-    if admin is not None and admin.disabled:
+    # KEY is per-PROVIDER (the slot); MODEL can be pinned per-STAGE (the escape hatch that the
+    # per-stage editor writes). A per-stage row need not carry a key — the key still comes from
+    # the provider slot, so overriding a model never requires re-entering a key.
+    admin_stage = _row(db, AIStageConfig, workspace_id, stage)
+    admin_slot = _row(db, AIStageConfig, workspace_id, provider)
+    owner_stage = _row(db, AIStageOverride, workspace_id, stage)
+    owner_slot = _row(db, AIStageOverride, workspace_id, provider)
+
+    # 1. Hard-disable (stage-specific or provider-wide) — a cost cap the owner cannot bypass.
+    if (admin_stage is not None and admin_stage.disabled) or (admin_slot is not None and admin_slot.disabled):
         return StageResolution(stage=stage, available=False, source="disabled",
                                reason="disabled by platform admin")
 
-    # 2. Owner override.
-    override = _slot(db, AIStageOverride, workspace_id, stage, provider)
-    if override is not None and override.api_key_enc:
-        return StageResolution(
-            stage=stage, available=True, source="owner",
-            provider=override.provider or st.default_provider,
-            model=override.model or st.default_model or None,
-            api_key=decrypt_secret(override.api_key_enc),
-        )
+    model = _first_model(owner_stage, owner_slot, admin_stage, admin_slot, default=st.default_model)
 
-    # 3. Admin config.
-    if admin is not None and admin.api_key_enc:
-        return StageResolution(
-            stage=stage, available=True, source="admin",
-            provider=admin.provider or st.default_provider,
-            model=admin.model or st.default_model or None,
-            api_key=decrypt_secret(admin.api_key_enc),
-        )
+    # 2. Owner key (per-stage beats per-provider).
+    okrow = _first_key_row(owner_stage, owner_slot)
+    if okrow is not None:
+        return StageResolution(stage=stage, available=True, source="owner",
+                               provider=okrow.provider or st.default_provider,
+                               model=model, api_key=decrypt_secret(okrow.api_key_enc))
+
+    # 3. Admin key.
+    akrow = _first_key_row(admin_stage, admin_slot)
+    if akrow is not None:
+        return StageResolution(stage=stage, available=True, source="admin",
+                               provider=akrow.provider or st.default_provider,
+                               model=model, api_key=decrypt_secret(akrow.api_key_enc))
 
     # 4. Unconfigured — no platform-env fallback.
     return StageResolution(stage=stage, available=False, source="none",
                            reason="no key configured for this stage (owner must set one)")
+
+
+def effective_model(db: Session, workspace_id, stage: str) -> Optional[str]:
+    """The model a stage resolves to (per-stage pin → provider-slot → registry default) —
+    independent of availability, for the read-only stage breakdown in the dashboards."""
+    st = ai_stages.get_stage(stage)
+    if workspace_id is None:
+        return st.default_model or None
+    return _first_model(
+        _row(db, AIStageOverride, workspace_id, stage),
+        _row(db, AIStageOverride, workspace_id, st.default_provider),
+        _row(db, AIStageConfig, workspace_id, stage),
+        _row(db, AIStageConfig, workspace_id, st.default_provider),
+        default=st.default_model,
+    )
 
 
 def resolve_stage_for_repository(db: Session, repository: Optional[Repository], stage: str) -> StageResolution:
