@@ -129,21 +129,20 @@ export function SpecStudioChat({
     return () => { cancelled = true; };
   }, [target]);
 
-  // Reference documents (@ mention / + picker): existing docs whose content seeds + links the draft.
-  const [docs, setDocs] = useState<{ id: string; title: string }[]>([]);
-  const [refs, setRefs] = useState<{ id: string; title: string }[]>([]);
+  // Reference documents (@ mention / + picker): ANY doc the user can access, across projects — not
+  // just the active project's — so each carries its project (owner/repo) for disambiguation.
+  const [docs, setDocs] = useState<{ id: string; title: string; owner: string; repo: string }[]>([]);
+  const [refs, setRefs] = useState<{ id: string; title: string; owner?: string; repo?: string }[]>([]);
   const [mention, setMention] = useState<{ open: boolean; query: string; start: number }>({ open: false, query: '', start: -1 });
   const [mentionIdx, setMentionIdx] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
-    const [o, r] = target.split('/');
-    if (!o || !r) { setDocs([]); return; }
     let cancelled = false;
-    apiFetch<{ documents: { id: string; title: string }[] }>(`/repos/${o}/${r}/documents?limit=200`)
-      .then((d) => { if (!cancelled) setDocs((d?.documents ?? []).map((x) => ({ id: x.id, title: x.title }))); })
+    apiFetch<{ documents: { id: string; title: string; owner: string; repo: string }[] }>('/builder/documents')
+      .then((d) => { if (!cancelled) setDocs(Array.isArray(d?.documents) ? d.documents : []); })
       .catch(() => { if (!cancelled) setDocs([]); });
     return () => { cancelled = true; };
-  }, [target]);
+  }, []);
 
   // Attached references are context-specific — clear them when the project or active spec changes.
   useEffect(() => { setRefs([]); }, [activeDocId, target]);
@@ -435,9 +434,11 @@ export function SpecStudioChat({
   const refsEnabled = Boolean(target);
   const mentionMatches = mention.open && refsEnabled
     ? docs.filter((d) => d.id !== pickedSpec && !refs.some((r) => r.id === d.id) &&
-        (!mention.query || d.title.toLowerCase().includes(mention.query.toLowerCase()))).slice(0, 8)
+        (!mention.query ||
+          d.title.toLowerCase().includes(mention.query.toLowerCase()) ||
+          `${d.owner}/${d.repo}`.toLowerCase().includes(mention.query.toLowerCase()))).slice(0, 8)
     : [];
-  const addRef = (doc: { id: string; title: string }) =>
+  const addRef = (doc: { id: string; title: string; owner?: string; repo?: string }) =>
     setRefs((prev) => (prev.some((r) => r.id === doc.id) ? prev : [...prev, doc]));
   const removeRef = (id: string) => setRefs((prev) => prev.filter((r) => r.id !== id));
   const closeMention = () => setMention({ open: false, query: '', start: -1 });
@@ -453,7 +454,7 @@ export function SpecStudioChat({
     else if (mention.open) closeMention();
   }
 
-  function pickDoc(doc: { id: string; title: string }) {
+  function pickDoc(doc: { id: string; title: string; owner?: string; repo?: string }) {
     addRef(doc);
     if (mention.start >= 0) {   // came from an @-token in the text → strip it back out
       const pos = textareaRef.current?.selectionStart ?? prompt.length;
@@ -551,7 +552,8 @@ export function SpecStudioChat({
                 className={`flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm ${i === mentionIdx ? 'bg-muted' : 'hover:bg-muted'}`}
               >
                 <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                <span className="truncate">{d.title || 'Untitled'}</span>
+                <span className="min-w-0 flex-1 truncate">{d.title || 'Untitled'}</span>
+                <span className="shrink-0 truncate text-[11px] text-muted-foreground">{d.owner}/{d.repo}</span>
               </button>
             ))}
           </div>

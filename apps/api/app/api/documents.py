@@ -3518,13 +3518,16 @@ async def refine_spec(
     parts.append(f"Current spec:\n\"\"\"\n{content}\n\"\"\"")
     prompt = "\n\n".join(parts)
 
-    # Scope any attached reference docs to THIS project, then hand them to the writer engine, which
-    # prepends their content as authoritative context (the same path generate uses).
+    # Validate attached reference docs against everything the user can access (any project, not just
+    # this one), then hand them to the writer engine, which prepends their content as authoritative
+    # context (the same path generate uses).
     ref_ids: list[str] = []
     if body and body.reference_document_ids:
+        from ..core.access import listable_repo_ids_for_user
+        allowed = listable_repo_ids_for_user(db, current_user)
         valid = {str(r[0]) for r in db.query(Document.id).filter(
             Document.id.in_(body.reference_document_ids),
-            Document.repository_id == repository.id).all()}
+            Document.repository_id.in_(allowed) if allowed else False).all()}
         ref_ids = [str(rid) for rid in body.reference_document_ids if str(rid) in valid]
 
     run = AgentRun(

@@ -353,3 +353,34 @@ async def builder_specs(
             "updated_at": d.updated_at.isoformat() if d.updated_at else None,
         })
     return {"specs": specs}
+
+
+@router.get("/documents")
+async def builder_documents(
+    limit: int = Query(500, ge=1, le=2000),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Every document the user can access, across projects — the reference-doc (@ / +) picker in the
+    Builder composer. You can reference any doc you can see, not just the active project's, so each
+    row carries its project (owner/repo) for disambiguation. Plain read data (ungated)."""
+    visible_ids = listable_repo_ids_for_user(db, current_user)
+    if not visible_ids:
+        return {"documents": []}
+
+    rows = (
+        db.query(Document.id, Document.title, Repository.name, User.username)
+        .join(Repository, Repository.id == Document.repository_id)
+        .join(User, User.id == Repository.owner_id)
+        .filter(
+            Document.repository_id.in_(visible_ids),
+            Document.context_status == ContextStatus.active,
+        )
+        .order_by(Document.updated_at.desc())
+        .limit(limit)
+        .all()
+    )
+    return {"documents": [
+        {"id": str(i), "title": t or "Untitled", "owner": o, "repo": rn}
+        for i, t, rn, o in rows
+    ]}

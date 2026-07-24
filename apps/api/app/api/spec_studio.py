@@ -58,29 +58,37 @@ class BuildRequest(BaseModel):
     mode: str | None = None
 
 
-def _link_reference_docs(db: Session, repository, document, ref_ids) -> list[str]:
-    """Link ``document`` → each referenced doc (same repo) in the document_references backlink
-    graph, idempotently. Returns the valid referenced ids (to hand spec_writer as context)."""
+def _link_reference_docs(db: Session, repository, document, ref_ids, *, allowed_repo_ids=None) -> list[str]:
+    """Validate the referenced docs the user may attach, wire the SAME-repo ones into the
+    document_references backlink graph (idempotently), and return every valid (accessible) id to hand
+    spec_writer as context. When ``allowed_repo_ids`` is given, a reference may live in ANY repo the
+    user can access (not just this one) — cross-project refs are context-only (no cross-repo graph
+    edges); without it, refs are confined to this repo."""
     if not ref_ids:
         return []
     from ..models.reference import document_reference_table
     valid: list[str] = []
     for rid in ref_ids:
-        ref = db.query(Document).filter(
-            Document.id == rid, Document.repository_id == repository.id,
-        ).first()
+        ref = db.query(Document).filter(Document.id == rid).first()
         if ref is None or str(ref.id) == str(document.id):
             continue
-        exists = db.execute(
-            document_reference_table.select().where(
-                (document_reference_table.c.document_id == document.id)
-                & (document_reference_table.c.referenced_document_id == ref.id)
-            )
-        ).first()
-        if not exists:
-            db.execute(document_reference_table.insert().values(
-                document_id=document.id, referenced_document_id=ref.id))
+        # Access check: same repo, or any repo the caller is allowed to reference.
+        if allowed_repo_ids is not None:
+            if ref.repository_id not in allowed_repo_ids:
+                continue
+        elif ref.repository_id != repository.id:
+            continue
         valid.append(str(ref.id))
+        if ref.repository_id == repository.id:  # only wire the intra-repo backlink graph
+            exists = db.execute(
+                document_reference_table.select().where(
+                    (document_reference_table.c.document_id == document.id)
+                    & (document_reference_table.c.referenced_document_id == ref.id)
+                )
+            ).first()
+            if not exists:
+                db.execute(document_reference_table.insert().values(
+                    document_id=document.id, referenced_document_id=ref.id))
     if valid:
         db.commit()
     return valid
@@ -140,7 +148,9 @@ async def generate_spec(
         db, current_user,
     )
     document = db.query(Document).filter(Document.id == doc.id).first()
-    ref_ids = _link_reference_docs(db, repository, document, body.reference_document_ids)
+    from ..core.access import listable_repo_ids_for_user
+    ref_ids = _link_reference_docs(db, repository, document, body.reference_document_ids,
+                                   allowed_repo_ids=listable_repo_ids_for_user(db, current_user))
     return _launch(
         db, repository=repository, document=document, current_user=current_user,
         owner=body.owner, repo=body.repo, runtime="spec_writer", agent_name="spec-writer",
