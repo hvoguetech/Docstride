@@ -82,6 +82,72 @@ function starterMarkdown(t: TemplateStructure): string {
   return render(t.sections);
 }
 
+// Client-side mirror of the server's parse_template_md (services/document_template.py) so the
+// editor shows a LIVE structure preview as you type. The server re-parses on save (authoritative);
+// this is only a visual aid, so exact parity with the backend keeps the preview honest.
+function parseTemplateMd(md: string): Section[] {
+  const HEADING = /^\s{0,3}(#{2,6})\s+(.+?)\s*#*\s*$/;
+  const slugify = (t: string) =>
+    (t || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'section';
+  const stripComments = (s: string) => s.replace(/<!--[\s\S]*?-->/g, '');
+  const parseRules = (text: string) => {
+    const toks: string[] = [];
+    for (const m of text.matchAll(/<!--([\s\S]*?)-->/g)) {
+      for (const part of m[1].trim().split(/[,\s]+/)) {
+        const p = part.trim().toLowerCase();
+        if (p) toks.push(p);
+      }
+    }
+    return {
+      optional: toks.includes('optional'),
+      required: toks.includes('required'),
+      rules: toks.filter((t) => t !== 'optional' && t !== 'required'),
+    };
+  };
+
+  const root: Section[] = [];
+  const stack: { level: number; node: Section }[] = [];
+  let cur: Section | null = null;
+  for (const line of (md || '').split('\n')) {
+    const hm = line.match(HEADING);
+    if (hm) {
+      const level = hm[1].length;
+      const { rules, optional, required } = parseRules(hm[2]);
+      const title = stripComments(hm[2]).trim();
+      const node: Section = {
+        key: slugify(title), title, hint: '',
+        required: !(optional && !required), rules, level, children: [],
+      };
+      while (stack.length && stack[stack.length - 1].level >= level) stack.pop();
+      (stack.length ? stack[stack.length - 1].node.children! : root).push(node);
+      stack.push({ level, node });
+      cur = node;
+    } else if (cur) {
+      const { rules, optional, required } = parseRules(line);
+      if (rules.length) cur.rules = Array.from(new Set([...(cur.rules || []), ...rules]));
+      if (optional) cur.required = false;
+      if (required) cur.required = true;
+      const t = stripComments(line).trim();
+      if (t && !cur.hint) cur.hint = t;
+    }
+  }
+  return root;
+}
+
+// A bordered, scrollable structure-preview panel (shared by both editors).
+function StructurePreview({ md, empty }: { md: string; empty: string }) {
+  const parsed = parseTemplateMd(md);
+  return (
+    <div className="max-h-[26rem] overflow-y-auto rounded-md border bg-muted/20 p-3">
+      {parsed.length ? (
+        <SectionTree nodes={parsed} />
+      ) : (
+        <p className="text-xs text-muted-foreground">{empty}</p>
+      )}
+    </div>
+  );
+}
+
 // Render a (possibly nested) section tree with indentation + per-node rule badges (atlas #406).
 function SectionTree({ nodes, depth = 0 }: { nodes: Section[]; depth?: number }) {
   return (
@@ -354,7 +420,7 @@ export default function DocumentTemplatesPage() {
       )}
 
       <Dialog open={showNew} onOpenChange={(o) => !o && setShowNew(false)}>
-        <DialogContent className="max-w-2xl">
+        <DialogContent className="max-w-3xl">
           <DialogHeader>
             <DialogTitle>New Document Type</DialogTitle>
             <DialogDescription>
@@ -390,14 +456,17 @@ export default function DocumentTemplatesPage() {
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="nt-body">Structure (markdown, optional)</Label>
-              <textarea
-                id="nt-body"
-                rows={10}
-                value={nt.body}
-                onChange={(e) => setNt({ ...nt, body: e.target.value })}
-                placeholder={'## Goal\nWhat this achieves.\n\n## Requirements <!-- required -->\n### Functional <!-- ac, min_items:2 -->\nThe behaviors.\n\n## Acceptance criteria <!-- ac -->\nPass/fail conditions.'}
-                className="w-full rounded-md border bg-background p-2 font-mono text-xs"
-              />
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                <textarea
+                  id="nt-body"
+                  rows={12}
+                  value={nt.body}
+                  onChange={(e) => setNt({ ...nt, body: e.target.value })}
+                  placeholder={'## Goal\nWhat this achieves.\n\n## Requirements <!-- required -->\n### Functional <!-- ac, min_items:2 -->\nThe behaviors.\n\n## Acceptance criteria <!-- ac -->\nPass/fail conditions.'}
+                  className="w-full rounded-md border bg-background p-2 font-mono text-xs"
+                />
+                <StructurePreview md={nt.body} empty="Optional — add ## headings to define a structure." />
+              </div>
             </div>
           </div>
           <DialogFooter>
@@ -411,7 +480,7 @@ export default function DocumentTemplatesPage() {
       </Dialog>
 
       <Dialog open={draft.open} onOpenChange={(o) => !o && close()}>
-        <DialogContent className="max-w-2xl">
+        <DialogContent className="max-w-4xl">
           <DialogHeader>
             <DialogTitle>Edit structure — {draft.t?.name}</DialogTitle>
             <DialogDescription>
@@ -420,15 +489,21 @@ export default function DocumentTemplatesPage() {
               to set per-section rules; the first line under a heading is author guidance.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-1.5 py-2">
-            <Label htmlFor="tpl-body">Template (markdown)</Label>
-            <textarea
-              id="tpl-body"
-              rows={16}
-              className="w-full rounded-md border bg-background p-2 font-mono text-xs"
-              value={draft.body}
-              onChange={(e) => setDraft({ ...draft, body: e.target.value })}
-            />
+          <div className="grid grid-cols-1 gap-4 py-2 md:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="tpl-body">Template (markdown)</Label>
+              <textarea
+                id="tpl-body"
+                rows={18}
+                className="w-full rounded-md border bg-background p-2 font-mono text-xs"
+                value={draft.body}
+                onChange={(e) => setDraft({ ...draft, body: e.target.value })}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>Structure preview</Label>
+              <StructurePreview md={draft.body} empty="Add ## headings to define sections." />
+            </div>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={close} disabled={saving}>
