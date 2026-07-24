@@ -46,6 +46,11 @@ def group_member(name: str) -> str:
     return f"group:{name}#member"
 
 
+def group_ref(team_id) -> str:
+    """The group OBJECT key (group:<team_id>) — the target of a member tuple."""
+    return f"group:{team_id}"
+
+
 def ws(slug: str) -> str:
     return f"workspace:{slug}"
 
@@ -311,3 +316,12 @@ def seed_workspace_human(slug: str) -> None:
 def set_agent_owner(agent_username: str, owner_username: str) -> None:
     """Record the agent→creator edge — the authority-ceiling link used by check_as_agent."""
     write(writes=[Tuple(user_ref(owner_username), "owner", agent(agent_username))])
+
+
+def grant_group_member(team_id, username: str) -> None:
+    """Add a user to a team/group: group:<team_id>#member@user:<username>."""
+    write(writes=[Tuple(user_ref(username), "member", group_ref(team_id))])
+
+
+def revoke_group_member(team_id, username: str) -> None:
+    write(deletes=[Tuple(user_ref(username), "member", group_ref(team_id))])

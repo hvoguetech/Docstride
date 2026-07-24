@@ -46,6 +46,7 @@ from .invitation import Invitation, INVITATION_STATUSES
 from .tech_stack import TechStackProfile
 from .repository_github_link import RepositoryGitHubLink
 from .document_share import DocumentShare, SHARE_ROLES
+from .team import Team, TeamMember
 from .code_chunk import CodeChunk
 from .github_integration import WorkspaceGitHubConfig, WorkspaceGitHubInstall, WorkspaceGitHubOAuth
 from .gate import TransitionGate
@@ -175,6 +176,8 @@ __all__ = [
     "WorkspaceGitHubInstall",
     "WorkspaceGitHubOAuth",
     "TransitionGate",
+    "Team",
+    "TeamMember",
     "AgentRun",
     "AgentTraceEvent",
     "RunBead",
