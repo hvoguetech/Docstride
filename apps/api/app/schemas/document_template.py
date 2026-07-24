@@ -23,12 +23,26 @@ class DocumentTemplateResponse(BaseModel):
 
 
 class ResolvedStructureResponse(BaseModel):
-    """The effective structure for a category (workspace override → platform → code default),
-    with whether the workspace has overridden it."""
+    """A document TYPE: its category metadata (name, retrieval bucket) + effective structure
+    (workspace override → platform → code default). One concept — category + template unified."""
 
     category_slug: str
     name: str = ""
+    description: str = ""
+    context_type: str = "durable_knowledge"   # the retrieval bucket the category carries
+    is_builtin: bool = False
+    category_id: str | None = None             # set for workspace (custom) categories → editable/deletable
     body_md: str = ""
     sections: list[dict] = Field(default_factory=list)
     is_override: bool = False
     scope_used: str = "code"
+
+
+class CreateDocumentTypeRequest(BaseModel):
+    """Create a document TYPE in one shot — the category (name + retrieval bucket) and, optionally,
+    its structure template. Path A: no separate category-creation step."""
+
+    name: str
+    default_context_type: str = "durable_knowledge"
+    description: str | None = None
+    body_md: str = ""

@@ -15,7 +15,6 @@ import {
   LayoutGrid,
   Target,
   FileText,
-  Tags,
   Calendar,
   Settings,
   Zap,
@@ -285,12 +284,7 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
       icon: ShieldCheck,
     },
     {
-      title: 'Doc Categories',
-      href: `/workspaces/${slug}/document-categories`,
-      icon: Tags,
-    },
-    {
-      title: 'Doc Templates',
+      title: 'Document Types',
       href: `/workspaces/${slug}/document-templates`,
       icon: FileText,
     },

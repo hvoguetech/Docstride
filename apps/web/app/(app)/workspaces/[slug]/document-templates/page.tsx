@@ -17,7 +17,7 @@ import {
   DialogDescription,
   DialogFooter,
 } from '@/components/ui/dialog';
-import { FileStack, Pencil, RotateCcw, Loader2 } from 'lucide-react';
+import { FileStack, Pencil, RotateCcw, Loader2, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 
 interface Section {
@@ -30,11 +30,25 @@ interface Section {
 interface TemplateStructure {
   category_slug: string;
   name: string;
+  description?: string;
+  context_type?: string;
+  is_builtin?: boolean;
+  category_id?: string | null;
   body_md: string;
   sections: Section[];
   is_override: boolean;
   scope_used: string;
 }
+
+const CONTEXT_TYPES = [
+  { v: 'durable_knowledge', l: 'Durable knowledge — specs, design, reference' },
+  { v: 'decision', l: 'Decision record — append-only' },
+  { v: 'working_state', l: 'Working state — tasks, notes' },
+  { v: 'transcript', l: 'Transcript' },
+];
+const CTYPE_LABEL: Record<string, string> = {
+  durable_knowledge: 'durable knowledge', decision: 'decision', working_state: 'working state', transcript: 'transcript',
+};
 
 interface WorkflowFull {
   slug: string;
@@ -107,6 +121,43 @@ export default function DocumentTemplatesPage() {
   const [resetting, setResetting] = useState<string | null>(null);
   const refresh = () => qc.invalidateQueries({ queryKey });
 
+  // New Document Type (Path A: create the category + structure in one step).
+  const [showNew, setShowNew] = useState(false);
+  const [nt, setNt] = useState({ name: '', context_type: 'durable_knowledge', body: '' });
+  const [creating, setCreating] = useState(false);
+  const createType = async () => {
+    if (!nt.name.trim()) return;
+    setCreating(true);
+    try {
+      await apiFetch(`/workspaces/${slug}/document-templates`, {
+        method: 'POST',
+        body: JSON.stringify({ name: nt.name.trim(), default_context_type: nt.context_type, body_md: nt.body }),
+      });
+      toast.success(`Created document type “${nt.name.trim()}”`);
+      setShowNew(false);
+      setNt({ name: '', context_type: 'durable_knowledge', body: '' });
+      refresh();
+    } catch (e: any) {
+      toast.error(e?.message || 'Failed to create document type');
+    } finally {
+      setCreating(false);
+    }
+  };
+  const deleteType = async (t: TemplateStructure) => {
+    if (!t.category_id) return;
+    if (!confirm(`Delete document type "${t.name}"? Existing documents keep their content.`)) return;
+    try {
+      if (t.is_override) {
+        await apiFetch(`/workspaces/${slug}/document-templates/${t.category_slug}`, { method: 'DELETE' }).catch(() => {});
+      }
+      await apiFetch(`/workspaces/${slug}/document-categories/${t.category_id}`, { method: 'DELETE' });
+      toast.success(`Deleted “${t.name}”`);
+      refresh();
+    } catch (e: any) {
+      toast.error(e?.message || 'Failed to delete document type');
+    }
+  };
+
   const openEdit = (t: TemplateStructure) => setDraft({ open: true, t, body: starterMarkdown(t) });
   const close = () => setDraft({ open: false, t: null, body: '' });
 
@@ -144,17 +195,22 @@ export default function DocumentTemplatesPage() {
 
   return (
     <div className="container mx-auto px-4 py-6 space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold flex items-center gap-2">
-          <FileStack className="h-6 w-6" />
-          Document Templates
-        </h1>
-        <p className="text-sm text-muted-foreground mt-1">
-          The required structure for each document type — what the structure linter checks against.
-          Edit a type&rsquo;s sections as markdown (one <code>##</code> heading per section; add{' '}
-          <code>&lt;!-- optional --&gt;</code> to a heading for a non-required section). Types you
-          haven&rsquo;t edited use the platform default.
-        </p>
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold flex items-center gap-2">
+            <FileStack className="h-6 w-6" />
+            Document Types
+          </h1>
+          <p className="text-sm text-muted-foreground mt-1">
+            Each type = a name, a retrieval bucket, and a required structure (what the structure
+            linter checks). Types you create here appear in New Document. Built-ins use the platform
+            default until you customize them. One <code>##</code> heading per section; add{' '}
+            <code>&lt;!-- optional --&gt;</code> for a non-required section.
+          </p>
+        </div>
+        <Button onClick={() => setShowNew(true)} className="shrink-0">
+          <Plus className="h-4 w-4 mr-1" /> New Document Type
+        </Button>
       </div>
 
       {wfData && (
@@ -207,16 +263,30 @@ export default function DocumentTemplatesPage() {
                         {wn}
                       </Badge>
                     ))}
+                    {t.context_type && (
+                      <Badge variant="secondary" className="text-[10px]" title="Retrieval bucket (context type)">
+                        {CTYPE_LABEL[t.context_type] || t.context_type}
+                      </Badge>
+                    )}
                     {t.is_override ? (
                       <Badge variant="secondary" className="text-[10px]">Customized</Badge>
                     ) : (
                       <Badge variant="outline" className="text-[10px]">Default</Badge>
+                    )}
+                    {!t.is_builtin && t.category_id && (
+                      <Badge variant="outline" className="text-[10px]">Custom</Badge>
                     )}
                   </CardTitle>
                   <div className="flex items-center gap-1 shrink-0">
                     <Button variant="ghost" size="sm" onClick={() => openEdit(t)}>
                       <Pencil className="h-4 w-4 mr-1" /> Edit
                     </Button>
+                    {!t.is_builtin && t.category_id && (
+                      <Button variant="ghost" size="sm" onClick={() => deleteType(t)}
+                              className="text-destructive hover:text-destructive">
+                        <Trash2 className="h-4 w-4 mr-1" /> Delete
+                      </Button>
+                    )}
                     {t.is_override && (
                       <Button
                         variant="ghost"
@@ -257,6 +327,63 @@ export default function DocumentTemplatesPage() {
           ))}
         </div>
       )}
+
+      <Dialog open={showNew} onOpenChange={(o) => !o && setShowNew(false)}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>New Document Type</DialogTitle>
+            <DialogDescription>
+              A type is created in one step — a name, a retrieval bucket, and (optionally) its
+              structure. It becomes available in New Document immediately.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="nt-name">Name</Label>
+              <input
+                id="nt-name"
+                value={nt.name}
+                onChange={(e) => setNt({ ...nt, name: e.target.value })}
+                placeholder="e.g. Security Review"
+                className="w-full rounded-md border bg-background px-2 py-1.5 text-sm"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="nt-bucket">Retrieval bucket</Label>
+              <select
+                id="nt-bucket"
+                value={nt.context_type}
+                onChange={(e) => setNt({ ...nt, context_type: e.target.value })}
+                className="w-full rounded-md border bg-background px-2 py-1.5 text-sm"
+              >
+                {CONTEXT_TYPES.map((c) => <option key={c.v} value={c.v}>{c.l}</option>)}
+              </select>
+              <p className="text-[11px] text-muted-foreground">
+                How documents of this type rank in the agent context supply chain. Default is fine
+                for most specs/reference.
+              </p>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="nt-body">Structure (markdown, optional)</Label>
+              <textarea
+                id="nt-body"
+                rows={10}
+                value={nt.body}
+                onChange={(e) => setNt({ ...nt, body: e.target.value })}
+                placeholder={'## Goal\nWhat this achieves.\n\n## Acceptance criteria\nPass/fail conditions.'}
+                className="w-full rounded-md border bg-background p-2 font-mono text-xs"
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowNew(false)} disabled={creating}>Cancel</Button>
+            <Button onClick={createType} disabled={creating || !nt.name.trim()}>
+              {creating ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : null}
+              Create type
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={draft.open} onOpenChange={(o) => !o && close()}>
         <DialogContent className="max-w-2xl">
