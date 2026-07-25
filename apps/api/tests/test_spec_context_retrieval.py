@@ -25,16 +25,24 @@ def test_retrieved_context_composes_docs_code_issues(db, repo, make_issue, monke
         lambda db, *, query, repository_id=None, workspace_id=None, limit=10: [
             {"path": "app/api/rate_limit.py", "symbol": "limit", "snippet": "def limit(): ..."}])
 
-    block, note = spec_writer._retrieved_context(db, repo, "rate limiting middleware per token")
+    block, counts = spec_writer._retrieved_context(db, repo, "rate limiting middleware per token")
     assert "Requests are rate limited per token." in block   # similar spec/doc
     assert "app/api/rate_limit.py" in block                   # relevant code
     assert "Rate limiting middleware" in block                # related issue
-    assert note
+    assert counts == {"specs": 1, "code": 1, "issues": 1}     # structured grounding counts
 
 
 def test_retrieved_context_repo_less_is_empty(db):
     from app.services import spec_writer
-    assert spec_writer._retrieved_context(db, None, "anything") == ("", "")
+    assert spec_writer._retrieved_context(db, None, "anything") == ("", {})
+
+
+def test_writer_contract_prefers_asking_over_guessing():
+    """The locked writer contract tells it to ask, not invent, when a required section lacks info."""
+    from app.services.spec_writer import _compose_system
+    sys = _compose_system("voice", [{"title": "Goals"}]).lower()
+    assert "do not invent facts" in sys
+    assert "prefer asking over assuming" in sys
 
 
 def test_generate_prepends_retrieved_context(db, owner, repo, make_spec_doc, monkeypatch):
@@ -48,7 +56,7 @@ def test_generate_prepends_retrieved_context(db, owner, repo, make_spec_doc, mon
     monkeypatch.setattr(chunking, "reindex_document", lambda _db, d: None)
     monkeypatch.setattr(run_stream, "publish", lambda *a, **k: None)
     monkeypatch.setattr(spec_writer, "_retrieved_context",
-                        lambda _db, repository, query, **k: ("<<GROUNDING rate limiting>>", "1 doc"))
+                        lambda _db, repository, query, **k: ("<<GROUNDING rate limiting>>", {"specs": 1}))
     captured = {}
 
     def fake_stream(system, user, *, model=None, api_key=None, on_delta=None, **kw):

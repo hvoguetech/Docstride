@@ -45,8 +45,11 @@ _STRUCTURAL_TAIL = (
     "2–4 suggested answers in square brackets, pipe-separated, e.g. "
     "`- Platform: web app, desktop, or API? [web app | desktop | API]`; phrase the question "
     "'select all that apply' when several answers can apply, and omit the brackets only when a "
-    "question is genuinely open-ended (free text). Output ONLY the Markdown spec — no preamble, no "
-    "code fence around the whole document."
+    "question is genuinely open-ended (free text). Do NOT invent facts to fill a section: when the "
+    "idea doesn't give what a REQUIRED section needs (scope, a requirement, an acceptance criterion), "
+    "keep that section minimal instead of guessing and raise a SPECIFIC clarifying question for the "
+    "missing decision in 'Open questions' — prefer asking over assuming. Output ONLY the Markdown "
+    "spec — no preamble, no code fence around the whole document."
 )
 
 # Registry key for the editable rubric (overridable per repo/workspace in the Prompts UI, with
@@ -167,18 +170,19 @@ def _reference_context(db, ref_ids, *, per_doc: int = 4000, max_docs: int = 6) -
 
 
 def _retrieved_context(db, repository, query: str, *, doc_budget: int = 3000, code_limit: int = 6,
-                       issue_limit: int = 5) -> tuple[str, str]:
+                       issue_limit: int = 5) -> tuple[str, dict]:
     """Auto-assemble a BOUNDED slice of the project's context relevant to the prompt — the single
     biggest spec-quality lever (context supply chain). Composes three retrievers, each independently
     guarded so retrieval never breaks drafting:
       • similar specs & decisions — budgeted, ranked docs (``context_assembly.assemble``)
       • relevant existing code    — hybrid FTS + pgvector (``code_index.search``)
       • related issues            — lightweight term match on title/body
-    Returns ``(context_block, summary_note)``; ``('', '')`` when there's nothing (or no project)."""
+    Returns ``(context_block, grounding_counts)`` where counts = {specs, code, issues}; ``('', {})``
+    when there's nothing (or no project)."""
     if repository is None:
-        return "", ""
+        return "", {}
     parts: list[str] = []
-    counts: list[str] = []
+    grounding = {"specs": 0, "code": 0, "issues": 0}
 
     # 1. Similar specs & decisions (repo + workspace-scoped docs, ranked + budgeted).
     try:
@@ -193,7 +197,7 @@ def _retrieved_context(db, repository, query: str, *, doc_budget: int = 3000, co
                 f"{(' › ' + it['heading']) if it.get('heading') else ''}\n{it['content']}"
                 for it in docs[:8])
             parts.append("Related specs & decisions in this project:\n" + block)
-            counts.append(f"{len(docs)} spec/doc excerpt(s)")
+            grounding["specs"] = len(docs)
     except Exception:  # pragma: no cover - retrieval is best-effort
         logger.debug("context retrieval: docs failed", exc_info=True)
 
@@ -207,7 +211,7 @@ def _retrieved_context(db, repository, query: str, *, doc_budget: int = 3000, co
                 f"`{c['path']}`{(' · ' + c['symbol']) if c.get('symbol') else ''}\n{(c.get('snippet') or '')[:600]}"
                 for c in code)
             parts.append("Relevant existing code (align the spec with it; don't restate it):\n" + block)
-            counts.append(f"{len(code)} code ref(s)")
+            grounding["code"] = len(code)
     except Exception:  # pragma: no cover
         logger.debug("context retrieval: code failed", exc_info=True)
 
@@ -229,16 +233,16 @@ def _retrieved_context(db, repository, query: str, *, doc_budget: int = 3000, co
                     f"- #{i.number} {i.title} [{i.state.value if hasattr(i.state, 'value') else i.state}]"
                     for i in issues)
                 parts.append("Related issues (existing work — align with it, don't duplicate):\n" + block)
-                counts.append(f"{len(issues)} issue(s)")
+                grounding["issues"] = len(issues)
     except Exception:  # pragma: no cover
         logger.debug("context retrieval: issues failed", exc_info=True)
 
     if not parts:
-        return "", ""
+        return "", {}
     header = ("Project context retrieved for grounding — treat as authoritative background. Align with "
               "it, reuse its terminology and prior decisions, and do NOT contradict or duplicate it; "
               "reference relevant items rather than restating them:\n\n")
-    return header + "\n\n---\n\n".join(parts), ", ".join(counts)
+    return header + "\n\n---\n\n".join(parts), grounding
 
 
 class SpecWriterEngine(run_engine.RunEngine):
@@ -325,12 +329,14 @@ class SpecWriterEngine(run_engine.RunEngine):
         # Auto-retrieve relevant PROJECT context (similar specs, code, related issues) and prepend it
         # as grounding — the biggest spec-quality lever. Generate only (refine already carries the full
         # current spec); best-effort so retrieval never breaks drafting.
+        grounding: dict = {}
         if params.get("mode") != "refine":
-            _ctx, _ctx_note = _retrieved_context(db, repository, prompt)
+            _ctx, grounding = _retrieved_context(db, repository, prompt)
             if _ctx:
                 user = f"{_ctx}\n\n{user}"
+                _note = " · ".join(f"{v} {k}" for k, v in grounding.items() if v) or "none"
                 writer.write(type="thinking", role="assistant",
-                             preview=f"Gathered project context for grounding: {_ctx_note}.")
+                             preview=f"Gathered project context for grounding: {_note}.")
         draft = stream_llm(system, user, model=params.get("model") or run.model or creds.model,
                            api_key=creds.api_key, on_delta=on_delta)
 
@@ -419,7 +425,7 @@ class SpecWriterEngine(run_engine.RunEngine):
         return run_engine.RunOutcome(
             status="completed",
             outcome=f"Drafted “{document.title}” ({len(draft)} chars).",
-            detail={"document_id": str(document.id), "open_questions": new_qs},
+            detail={"document_id": str(document.id), "open_questions": new_qs, "grounding": grounding},
         )
 
 
