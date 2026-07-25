@@ -115,6 +115,16 @@ def collect(db) -> list[fga.Tuple]:
         if uname:
             tuples.append(fga.Tuple(fga.user_ref(uname), "member", fga.group_ref(tid)))
 
+    # workspace-level homes (docs decoupling #421): document/folder → workspace edge.
+    for did, wsid in db.execute(text("SELECT id, workspace_id FROM documents WHERE workspace_id IS NOT NULL")):
+        slug = ws_slug.get(str(wsid))
+        if slug:
+            tuples.append(fga.Tuple(fga.ws(slug), "workspace", fga.doc(did)))
+    for fid, wsid in db.execute(text("SELECT id, workspace_id FROM folders WHERE workspace_id IS NOT NULL")):
+        slug = ws_slug.get(str(wsid))
+        if slug:
+            tuples.append(fga.Tuple(fga.ws(slug), "workspace", fga.folder(fid)))
+
     # Dedup — the same edge can be emitted by two sources (e.g. workspace owner from the
     # workspaces table AND from the casbin 'owner' role grant). OpenFGA rejects duplicate
     # tuples within one write batch, so collapse them here (Tuple is a frozen dataclass).
@@ -191,8 +201,8 @@ def _managed(t: fga.Tuple) -> bool:
     """True if this tuple is a DB-mirror category that reconcile may PRUNE when it's not in
     the DB-desired set. FGA-only categories are protected: the humanness seed, agent#owner,
     and public (user:*) / team (group:*) share grants (those have no DB row)."""
-    if t.relation in ("human", "shared_workspace"):
-        return False                                  # FGA-only: seed + workspace-public
+    if t.relation in ("human", "shared_workspace", "docs_viewer", "docs_editor"):
+        return False    # FGA-only (no DB source yet): seed, workspace-public, doc-space grants
     if t.object.startswith("agent:"):
         return False
     if t.relation in ("shared_viewer", "shared_editor"):
