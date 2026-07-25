@@ -22,7 +22,10 @@ class FolderUpdate(BaseModel):
 class FolderResponse(BaseModel):
     """Schema for folder response."""
     id: uuid.UUID
-    repository_id: uuid.UUID
+    # repository_id is nullable now that folders can live directly under a workspace,
+    # independent of any project (docs decoupling, atlas #421/#423).
+    repository_id: Optional[uuid.UUID] = None
+    workspace_id: Optional[uuid.UUID] = None
     parent_id: Optional[uuid.UUID] = None
     name: str
     path: Optional[str] = None
