@@ -89,6 +89,13 @@ class Settings(BaseSettings):
     ANTHROPIC_API_KEY: Optional[str] = None
     SPEC_EXTRACTION_MODEL: str = "claude-opus-4-8"  # plan default; sonnet for cost at scale
     SPEC_EXTRACTION_ENABLED: bool = True            # master switch (independent of key presence)
+    # Staged spec-generation pipeline (atlas #425). OFF → SpecWriterEngine.execute() runs its inline
+    # legacy body. ON → it delegates to the data-driven spec_pipeline (same stages, reorderable per
+    # workflow). Behavior-identical when on with the default pipeline; a no-op kill switch when off.
+    SPEC_PIPELINE_ENABLED: bool = False
+    # Pre-draft "ask-first" gate (atlas #401): before a full draft, judge whether the idea + retrieved
+    # context is enough; if not, surface blocking clarifying questions + a skeleton instead of guessing.
+    SPEC_ASK_FIRST_ENABLED: bool = True
     # Per-stage AI config rollout (epic #356). While True, an UNCONFIGURED stage
     # (no owner/admin key) falls back to the platform env key so nothing goes dark before
     # per-stage configs are seeded. Flip to False to enforce the cost policy (unconfigured =

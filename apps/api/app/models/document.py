@@ -3,7 +3,7 @@
 import enum
 
 from sqlalchemy import Column, String, DateTime, Text, ForeignKey, Integer, JSON, Boolean, Float, UniqueConstraint, Enum
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import UUID, JSONB
 from .ltree_type import LTREE
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
@@ -279,6 +279,9 @@ class Document(Base):
         nullable=True,
         index=True,
     )
+    # What project context the writer grounded the last generation on (atlas #401): {specs, code,
+    # issues} counts — powers the "Grounded on N specs · M code · K issues" chip.
+    grounding = Column(JSONB, nullable=True)
     # Orthogonal to category: this doc is a reusable template/skeleton, not real content.
     is_template = Column(
         Boolean,

@@ -10,7 +10,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
-import { FileText, Loader2, ExternalLink, ShieldCheck, AlertTriangle, Wand2, X } from 'lucide-react';
+import { FileText, Loader2, ExternalLink, ShieldCheck, AlertTriangle, Wand2, X, Boxes } from 'lucide-react';
 
 interface Doc {
   id: string;
@@ -18,6 +18,8 @@ interface Doc {
   readiness?: string;
   content_text?: string;
   current_revision?: { content_text?: string } | null;
+  // What project context the writer grounded the last generation on (atlas #401).
+  grounding?: { specs?: number; code?: number; issues?: number } | null;
 }
 
 // Structure conformance vs the document type's template (atlas #372) — the readiness badge.
@@ -149,6 +151,20 @@ export function BuilderSpec({ owner, repo, docId }: { owner: string; repo: strin
           <ExternalLink className="mr-0.5 inline h-3 w-3" />Open
         </Link>
       </div>
+
+      {doc.grounding && (doc.grounding.specs || doc.grounding.code || doc.grounding.issues) ? (
+        <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground" title="Project context the writer grounded this draft on">
+          <Boxes className="h-3 w-3 shrink-0" />
+          <span>
+            Grounded on{' '}
+            {[
+              doc.grounding.specs ? `${doc.grounding.specs} spec${doc.grounding.specs === 1 ? '' : 's'}` : null,
+              doc.grounding.code ? `${doc.grounding.code} code` : null,
+              doc.grounding.issues ? `${doc.grounding.issues} issue${doc.grounding.issues === 1 ? '' : 's'}` : null,
+            ].filter(Boolean).join(' · ')}
+          </span>
+        </div>
+      ) : null}
 
       {refineOpen && sections.length > 0 && (
         <div className="space-y-2 rounded-md border border-[hsl(var(--copper-border))] bg-[hsl(var(--copper-soft))]/30 p-3">

@@ -167,6 +167,8 @@ class DocumentResponse(BaseModel):
     category_slug: Optional[str] = None
     category_name: Optional[str] = None
     is_template: bool = False
+    # What project context the writer grounded the last generation on (atlas #401): {specs, code, issues}.
+    grounding: Optional[dict] = None
     created_at: datetime
     updated_at: datetime
 

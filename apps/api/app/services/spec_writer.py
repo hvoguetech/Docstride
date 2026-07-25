@@ -245,10 +245,74 @@ def _retrieved_context(db, repository, query: str, *, doc_budget: int = 3000, co
     return header + "\n\n---\n\n".join(parts), grounding
 
 
+# ── Pre-draft "ask-first" gate (atlas #401) ──────────────────────────────────────
+# Before committing to a full draft, judge whether the idea + retrieved context is enough. If not,
+# produce a SKELETON (idea as Summary + required section stubs + the blocking questions) instead of
+# guessing a full spec — the human answers, and the existing answer→refine loop fills it in.
+
+
+def _sufficiency_check(prompt: str, context_block: str, sections, *, model, api_key) -> dict:
+    """Is the idea + retrieved context enough to draft a solid spec of this type, or are there
+    BLOCKING unknowns that would force inventing core requirements/scope/AC? Returns
+    ``{"sufficient": bool, "questions": [str]}``. Best-effort → sufficient=True on any failure (a
+    classifier hiccup must never block drafting)."""
+    from .llm import call_llm
+    required = ", ".join(_section_title(s) for s in (sections or []) if _section_required(s)) or "the core sections"
+    ctx = f"Retrieved project context:\n{context_block}\n\n" if context_block else ""
+    user = (
+        f"Idea:\n\"\"\"\n{prompt}\n\"\"\"\n\n{ctx}"
+        f"A solid spec of this type needs: {required}.\n\n"
+        "Is there ENOUGH here to draft a solid first version, or are there BLOCKING unknowns that "
+        "would force inventing core requirements, scope, or acceptance criteria? Output JSON ONLY: "
+        '{"sufficient": true} if you can draft well, otherwise '
+        '{"sufficient": false, "questions": ["q1", ...]} with 2–5 SPECIFIC blocking questions '
+        "(phrase each for a click-to-answer reader; add 2–4 suggested answers in square brackets, "
+        "pipe-separated, where sensible)."
+    )
+    try:
+        import json
+        raw = call_llm("You are a precise spec-triage assistant. Output ONLY JSON.",
+                       user, model=model, api_key=api_key) or ""
+        m = re.search(r"\{.*\}", raw, re.DOTALL)
+        data = json.loads(m.group(0)) if m else {}
+        if data.get("sufficient") is False:
+            qs = [q.strip() for q in (data.get("questions") or []) if isinstance(q, str) and q.strip()]
+            return {"sufficient": not qs, "questions": qs[:6]}  # insufficient but no questions → draft anyway
+        return {"sufficient": True, "questions": []}
+    except Exception:  # pragma: no cover - never block drafting on a classifier failure
+        logger.debug("sufficiency check failed; proceeding to draft", exc_info=True)
+        return {"sufficient": True, "questions": []}
+
+
+def _skeleton(title: str, prompt: str, sections, questions) -> str:
+    """A minimal draft for the ask-first path: the idea as Summary, each REQUIRED section as a stub
+    awaiting input, and the blocking clarifying questions (captured by the normal Open-questions path;
+    answering them drives a refine that fills the stubs in)."""
+    out = [f"# {title}", "", "## Summary", (prompt or "").strip()[:600], ""]
+    seen = {"summary", "open questions"}
+    for s in (sections or []):
+        t = _section_title(s)
+        if not t or t.lower() in seen:
+            continue
+        seen.add(t.lower())
+        out += [f"## {t}", "_To be drafted once the open questions below are answered._", ""]
+    out.append("## Open questions")
+    out += [f"- {q}" for q in (questions or [])]
+    return "\n".join(out)
+
+
 class SpecWriterEngine(run_engine.RunEngine):
     runtime = "spec_writer"
 
     def execute(self, db: Session, run: AgentRun) -> run_engine.RunOutcome:
+        # Staged-pipeline path (atlas #425): when enabled, delegate to the data-driven spec pipeline
+        # (same stages, reorderable/configurable per workflow). Default OFF → the inline legacy body
+        # below runs byte-for-byte as before, so this is a no-op until a scope opts in.
+        from ..core.config import settings
+        if getattr(settings, "SPEC_PIPELINE_ENABLED", False):
+            from .spec_pipeline.driver import run_pipeline
+            return run_pipeline(db, run)
+
         from sqlalchemy import func
 
         from ..models.document import Document, DocumentRevision
@@ -330,6 +394,7 @@ class SpecWriterEngine(run_engine.RunEngine):
         # as grounding — the biggest spec-quality lever. Generate only (refine already carries the full
         # current spec); best-effort so retrieval never breaks drafting.
         grounding: dict = {}
+        _ctx = ""
         if params.get("mode") != "refine":
             _ctx, grounding = _retrieved_context(db, repository, prompt)
             if _ctx:
@@ -337,8 +402,21 @@ class SpecWriterEngine(run_engine.RunEngine):
                 _note = " · ".join(f"{v} {k}" for k, v in grounding.items() if v) or "none"
                 writer.write(type="thinking", role="assistant",
                              preview=f"Gathered project context for grounding: {_note}.")
-        draft = stream_llm(system, user, model=params.get("model") or run.model or creds.model,
-                           api_key=creds.api_key, on_delta=on_delta)
+                document.grounding = grounding  # persisted for the "Grounded on …" chip
+
+        # Pre-draft ask-first gate: if the idea is too thin to draft well, surface blocking clarifying
+        # questions + a skeleton instead of guessing a full spec. Flag-gated; best-effort.
+        _model = params.get("model") or run.model or creds.model
+        draft = None
+        if params.get("mode") != "refine" and getattr(settings, "SPEC_ASK_FIRST_ENABLED", True):
+            suff = _sufficiency_check(prompt, _ctx, _tmpl_sections, model=_model, api_key=creds.api_key)
+            if not suff["sufficient"]:
+                draft = _skeleton(document.title, prompt, _tmpl_sections, suff["questions"])
+                writer.write(type="thinking", role="assistant",
+                             preview="Not enough detail to draft confidently — asking first: "
+                                     + "; ".join(q[:80] for q in suff["questions"][:3]))
+        if draft is None:
+            draft = stream_llm(system, user, model=_model, api_key=creds.api_key, on_delta=on_delta)
 
         thinking = "".join(thinking_buf).strip()
         if thinking:
