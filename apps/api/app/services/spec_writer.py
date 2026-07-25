@@ -92,19 +92,30 @@ def _section_title(s) -> str:
     return (s.get("title") if isinstance(s, dict) else getattr(s, "title", "")) or ""
 
 
+def _section_required(s) -> bool:
+    """Whether a template section GATES presence. Optional sections (``required: false`` in the
+    template — e.g. a product-spec's Risks/Rollout) are never 'missing'; absence is fine. Defaults to
+    required when the flag is absent."""
+    v = s.get("required", True) if isinstance(s, dict) else getattr(s, "required", True)
+    return True if v is None else bool(v)
+
+
 def _norm_tokens(s: str) -> set:
     return {t for t in re.sub(r"[^a-z0-9]+", " ", (s or "").lower()).split() if t and t not in _STOP}
 
 
 def _missing_sections(draft: str, sections) -> list:
-    """Template sections not covered by any heading in the draft. A section counts as present when
-    its significant title tokens are a subset of some heading's tokens — so 'Requirements' matches a
-    'Functional Requirements' heading, and 'Goals / Non-goals' matches a 'Non-goals' heading."""
+    """REQUIRED template sections not covered by any heading in the draft. Optional sections don't
+    gate. A section counts as present when its significant title tokens are a subset of some heading's
+    tokens — so 'Requirements' matches a 'Functional Requirements' heading, and 'Goals / Non-goals'
+    matches a 'Non-goals' heading."""
     if not sections:
         return []
     heads = [_norm_tokens(m.group(1)) for m in re.finditer(r"(?m)^#{1,6}\s+(.+?)\s*$", draft or "")]
     missing = []
     for s in sections:
+        if not _section_required(s):
+            continue  # optional sections are never 'missing'
         want = _norm_tokens(_section_title(s))
         if not want:
             continue
