@@ -19,6 +19,7 @@ import {
 } from '@/components/ui/dialog';
 import { FileStack, Pencil, RotateCcw, Loader2, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
+import { StructureFormEditor } from './structure-form-editor';
 
 interface Section {
   key: string;
@@ -218,6 +219,7 @@ export default function DocumentTemplatesPage() {
 
   const [draft, setDraft] = useState<Draft>({ open: false, t: null, body: '' });
   const [saving, setSaving] = useState(false);
+  const [editMode, setEditMode] = useState<'form' | 'markdown'>('form');
   const [resetting, setResetting] = useState<string | null>(null);
   const refresh = () => qc.invalidateQueries({ queryKey });
 
@@ -258,7 +260,7 @@ export default function DocumentTemplatesPage() {
     }
   };
 
-  const openEdit = (t: TemplateStructure) => setDraft({ open: true, t, body: starterMarkdown(t) });
+  const openEdit = (t: TemplateStructure) => { setEditMode('form'); setDraft({ open: true, t, body: starterMarkdown(t) }); };
   const close = () => setDraft({ open: false, t: null, body: '' });
 
   const save = async () => {
@@ -489,20 +491,39 @@ export default function DocumentTemplatesPage() {
               to set per-section rules; the first line under a heading is author guidance.
             </DialogDescription>
           </DialogHeader>
+          <div className="flex items-center gap-1">
+            <Button size="sm" variant={editMode === 'form' ? 'secondary' : 'ghost'}
+                    onClick={() => setEditMode('form')}>Form</Button>
+            <Button size="sm" variant={editMode === 'markdown' ? 'secondary' : 'ghost'}
+                    onClick={() => setEditMode('markdown')}>Markdown</Button>
+          </div>
           <div className="grid grid-cols-1 gap-4 py-2 md:grid-cols-2">
             <div className="space-y-1.5">
-              <Label htmlFor="tpl-body">Template (markdown)</Label>
-              <textarea
-                id="tpl-body"
-                rows={18}
-                className="w-full rounded-md border bg-background p-2 font-mono text-xs"
-                value={draft.body}
-                onChange={(e) => setDraft({ ...draft, body: e.target.value })}
-              />
+              {editMode === 'form' ? (
+                <>
+                  <Label>Sections &amp; rules</Label>
+                  <StructureFormEditor
+                    key={`${draft.t?.category_slug}-form`}
+                    value={draft.body}
+                    onChange={(md) => setDraft((d) => ({ ...d, body: md }))}
+                  />
+                </>
+              ) : (
+                <>
+                  <Label htmlFor="tpl-body">Template (markdown)</Label>
+                  <textarea
+                    id="tpl-body"
+                    rows={18}
+                    className="w-full rounded-md border bg-background p-2 font-mono text-xs"
+                    value={draft.body}
+                    onChange={(e) => setDraft({ ...draft, body: e.target.value })}
+                  />
+                </>
+              )}
             </div>
             <div className="space-y-1.5">
               <Label>Structure preview</Label>
-              <StructurePreview md={draft.body} empty="Add ## headings to define sections." />
+              <StructurePreview md={draft.body} empty="Add sections to define the structure." />
             </div>
           </div>
           <DialogFooter>
