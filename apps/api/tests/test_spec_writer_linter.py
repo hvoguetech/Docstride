@@ -20,6 +20,20 @@ def test_missing_sections_detects_gaps_with_fuzzy_heading_match():
     assert missing == ["Risks"]  # Goals exact; Requirements ⊆ 'Functional Requirements'; Risks absent
 
 
+def test_missing_sections_ignores_optional():
+    """Optional template sections (required=False) never count as missing — only required ones gate."""
+    from app.services.spec_writer import _missing_sections
+
+    draft = "# Spec\n\n## Goals\nx"
+    secs = [
+        {"title": "Goals", "required": True},
+        {"title": "Requirements", "required": True},  # required + absent → flagged
+        {"title": "Risks", "required": False},         # optional + absent → NOT flagged
+    ]
+    missing = [m["title"] for m in _missing_sections(draft, secs)]
+    assert missing == ["Requirements"]
+
+
 def test_spec_writer_auto_repairs_missing_template_sections(db, owner, make_spec_doc, monkeypatch):
     """A draft missing a required template section is auto-repaired: the writer is re-prompted and the
     PERSISTED body is the repaired (conforming) one — not the incomplete first draft."""
