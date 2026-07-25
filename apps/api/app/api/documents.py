@@ -63,7 +63,7 @@ from ..services import spec_scoring
 from ..schemas.spec_quality_score import SpecQualityScoreResponse, SpecQualityReport
 from ..schemas.spec_advisor import SpecAdvisorReport
 from ..rbac.enforcer import get_user_roles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 router = APIRouter()
 
@@ -3692,6 +3692,118 @@ async def refine_spec(
     agent_dispatcher.get_dispatcher().dispatch(str(run.id))
     return {"run_id": str(run.id), "status": run.status,
             "stream_url": f"/api/v1/runs/{run.id}/stream"}
+
+
+class SectionRefineRequest(BaseModel):
+    section_title: str = Field(..., min_length=1, description="Heading text of the section to refine")
+    instruction: str = Field(..., min_length=1, description="What to change in that section")
+
+
+def _locate_section(content: str, title: str):
+    """(start_line, end_line, level, heading_text) of the FIRST heading matching ``title``, or None.
+    The block runs from the heading up to — but not including — the next heading of the same-or-higher
+    level, so a section owns its subsections."""
+    import re
+    heading = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+
+    def norm(t: str) -> str:
+        return re.sub(r"[^a-z0-9]+", " ", (t or "").lower()).strip()
+
+    lines = content.split("\n")
+    want = norm(title)
+    heads = []  # (line_index, level, text)
+    for i, ln in enumerate(lines):
+        m = heading.match(ln)
+        if m:
+            heads.append((i, len(m.group(1)), m.group(2).strip()))
+    for pos, (idx, level, text) in enumerate(heads):
+        if norm(text) == want:
+            end = len(lines)
+            for j in range(pos + 1, len(heads)):
+                if heads[j][1] <= level:
+                    end = heads[j][0]
+                    break
+            return idx, end, level, text
+    return None
+
+
+@router.post("/{doc_id}/sections/refine")
+async def refine_section(
+    owner: str, repo: str, doc_id: str,
+    body: SectionRefineRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Section-scoped refine (atlas #401): rewrite exactly ONE section with AI and splice it back,
+    leaving every other section byte-for-byte identical (the whole-doc refine can't promise that).
+    Synchronous — returns the updated body. Persists a new revision + re-chunk + re-extract / score /
+    structure / KB-index, exactly like any other spec edit."""
+    import re
+    from ..services import ai_stage_resolver
+    from ..services.llm import call_llm
+
+    repository, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
+    rev = db.query(DocumentRevision).filter(DocumentRevision.id == document.current_revision_id).first()
+    content = (rev.content_text if rev else "") or ""
+    loc = _locate_section(content, body.section_title)
+    if loc is None:
+        raise HTTPException(status_code=404, detail=f"Section '{body.section_title}' not found in the spec")
+    start, end, _level, heading = loc
+
+    creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_writer")
+    if not creds or not getattr(creds, "api_key", None):
+        raise HTTPException(status_code=400,
+                            detail="The spec writer isn't configured for this workspace yet.")
+
+    lines = content.split("\n")
+    block = "\n".join(lines[start:end]).strip("\n")
+    system = (
+        "You are editing ONE section of a product specification. Rewrite ONLY the section you are "
+        "given, applying the instruction. Keep its Markdown heading (same level and title unless the "
+        "instruction changes the title). PRESERVE every existing stable identifier (G-N, NG-N, FR-N, "
+        "NFR-N, AC-N) EXACTLY and keep each acceptance criterion's '(verifies FR-N)' reference. Output "
+        "ONLY the rewritten section's Markdown, starting with its heading — no other sections, no "
+        "preamble, no surrounding code fence."
+    )
+    user = (f"Document: {document.title}\n\nInstruction: {body.instruction}\n\n"
+            f"Section to rewrite:\n\"\"\"\n{block}\n\"\"\"")
+    new_block = (call_llm(system, user, model=creds.model, api_key=creds.api_key) or "").strip()
+    if not new_block:
+        raise HTTPException(status_code=502, detail="The writer returned no content for that section.")
+    # Strip an accidental ```-fence wrapper if the model added one.
+    if new_block.startswith("```"):
+        new_block = re.sub(r"^```[a-zA-Z0-9]*\n?", "", new_block)
+        new_block = re.sub(r"\n?```\s*$", "", new_block).strip()
+
+    new_content = "\n".join(lines[:start] + new_block.split("\n") + lines[end:])
+
+    max_rev = db.query(func.max(DocumentRevision.revision_number)).filter(
+        DocumentRevision.document_id == document.id).scalar() or 0
+    revision = DocumentRevision(
+        document_id=document.id, revision_number=max_rev + 1,
+        editor_id=current_user.id, title=document.title,
+        content_json={"type": "doc", "format": "markdown", "source": new_content},
+        content_html="", content_text=new_content,
+        summary=f"Refined section: {heading}",
+    )
+    db.add(revision)
+    db.flush()
+    document.current_revision_id = revision.id
+    chunking.reindex_document(db, document)  # rebuild retrieval chunks for the new content
+    db.commit()
+    db.refresh(revision)
+
+    _schedule_spec_extraction(document.id)  # re-draft AC + test specs for human review
+    _schedule_spec_scoring(document.id)     # re-score quality for the new revision
+    _schedule_spec_structure(document.id)   # re-check required-structure coverage (the badge)
+    _schedule_onyx_index(document.id)        # re-index new content into the workspace KB
+
+    return {
+        "document_id": str(document.id),
+        "revision_number": revision.revision_number,
+        "section": heading,
+        "content_text": new_content,
+    }
 
 
 # ── Spec Planner: confirm a reviewed plan -> create the epic + user-story issues ──

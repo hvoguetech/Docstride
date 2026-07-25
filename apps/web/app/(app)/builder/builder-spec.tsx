@@ -9,7 +9,8 @@ import Link from 'next/link';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { apiFetch } from '@/lib/use-api';
-import { FileText, Loader2, ExternalLink, ShieldCheck, AlertTriangle } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { FileText, Loader2, ExternalLink, ShieldCheck, AlertTriangle, Wand2, X } from 'lucide-react';
 
 interface Doc {
   id: string;
@@ -47,6 +48,12 @@ export function BuilderSpec({ owner, repo, docId }: { owner: string; repo: strin
   const [doc, setDoc] = useState<Doc | null>(null);
   const [loading, setLoading] = useState(false);
   const [lint, setLint] = useState<Lint | null>(null);
+  // Section-scoped refine (atlas #401) — rewrite ONE section, splice back, rest untouched.
+  const [refineOpen, setRefineOpen] = useState(false);
+  const [refineSection, setRefineSection] = useState('');
+  const [refineInstruction, setRefineInstruction] = useState('');
+  const [refining, setRefining] = useState(false);
+  const [refineError, setRefineError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!docId) { setDoc(null); return; }
@@ -75,6 +82,34 @@ export function BuilderSpec({ owner, repo, docId }: { owner: string; repo: strin
 
   const body = (doc.content_text || doc.current_revision?.content_text || '').trim();
 
+  // Section headings (## and deeper) the user can target for a scoped refine.
+  const sections: string[] = [];
+  for (const line of body.split('\n')) {
+    const m = line.match(/^(#{2,6})\s+(.+?)\s*#*\s*$/);
+    if (m) sections.push(m[2].trim());
+  }
+
+  async function runRefine() {
+    const section = refineSection || sections[0];
+    if (!docId || !section || !refineInstruction.trim() || refining) return;
+    setRefining(true); setRefineError(null);
+    try {
+      const res = await apiFetch<{ content_text: string }>(
+        `/repos/${owner}/${repo}/documents/${docId}/sections/refine`,
+        { method: 'POST', body: JSON.stringify({ section_title: section, instruction: refineInstruction.trim() }) },
+      );
+      setDoc((d) => (d ? { ...d, content_text: res.content_text } : d));
+      setRefineInstruction(''); setRefineOpen(false);
+      // The refine may have changed which required sections are present — refresh the badge.
+      apiFetch<Lint>(`/repos/${owner}/${repo}/documents/${docId}/structure-lint`)
+        .then((l) => setLint(l)).catch(() => {});
+    } catch (e: any) {
+      setRefineError(e?.message || 'Refine failed');
+    } finally {
+      setRefining(false);
+    }
+  }
+
   return (
     <div className="space-y-3">
       <div className="flex items-center gap-2 border-b pb-2">
@@ -101,10 +136,62 @@ export function BuilderSpec({ owner, repo, docId }: { owner: string; repo: strin
         {doc.readiness && (
           <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase text-muted-foreground">{doc.readiness}</span>
         )}
+        {body && sections.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setRefineOpen((o) => !o)}
+            className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-[hsl(var(--copper))] hover:bg-[hsl(var(--copper-soft))]"
+          >
+            <Wand2 className="h-3.5 w-3.5" /> Refine
+          </button>
+        )}
         <Link href={`/${owner}/${repo}/docs/${doc.id}`} className="shrink-0 text-xs text-primary hover:underline">
           <ExternalLink className="mr-0.5 inline h-3 w-3" />Open
         </Link>
       </div>
+
+      {refineOpen && sections.length > 0 && (
+        <div className="space-y-2 rounded-md border border-[hsl(var(--copper-border))] bg-[hsl(var(--copper-soft))]/30 p-3">
+          <div className="flex items-center gap-2">
+            <Wand2 className="h-4 w-4 text-[hsl(var(--copper))]" />
+            <span className="text-sm font-medium">Refine a section</span>
+            <button
+              type="button"
+              onClick={() => setRefineOpen(false)}
+              className="ml-auto text-muted-foreground hover:text-foreground"
+              aria-label="Close"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <select
+            value={refineSection || sections[0] || ''}
+            onChange={(e) => setRefineSection(e.target.value)}
+            disabled={refining}
+            className="h-8 w-full rounded-md border bg-background px-2 text-sm"
+          >
+            {sections.map((s, i) => (
+              <option key={`${s}-${i}`} value={s}>{s}</option>
+            ))}
+          </select>
+          <textarea
+            value={refineInstruction}
+            onChange={(e) => setRefineInstruction(e.target.value)}
+            rows={3}
+            disabled={refining}
+            placeholder="What should change in this section? (e.g. add a rate-limit requirement)"
+            className="w-full rounded-md border bg-background p-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          />
+          {refineError && <p className="text-xs text-destructive">{refineError}</p>}
+          <div className="flex items-center gap-2">
+            <Button size="sm" onClick={runRefine} disabled={refining || !refineInstruction.trim()}>
+              {refining ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Wand2 className="mr-1 h-4 w-4" />}
+              Refine section
+            </Button>
+            <span className="text-[11px] text-muted-foreground">Rewrites only this section — the rest stays untouched.</span>
+          </div>
+        </div>
+      )}
 
       {lint?.checked && !lint.conforms && (
         <div className="flex items-start gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
