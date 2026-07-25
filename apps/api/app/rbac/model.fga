@@ -42,6 +42,12 @@ type workspace
     # (a doc/folder shared to everyone in THIS workspace, never cross-tenant).
     define member_any:  owner or admin or agent or member
 
+    # Workspace DOC-SPACE grants (atlas #421/#422): grant a user/team view/edit across ALL
+    # docs & folders in this workspace. Docs are grant-based, NOT visible-to-all — but
+    # owner/admin/agent (full_access) see everything for management; can_admin can edit.
+    define docs_editor: [user, group#member] or can_admin
+    define docs_viewer: [user, group#member] or full_access or docs_editor
+
     # Humanness gate — seed one tuple per workspace: workspace:<slug>#human@user:* (actor_is_human).
     define human: [user:* with actor_is_human]
 
@@ -58,7 +64,8 @@ type repository                            # the product's "project"
 
 type folder
   relations
-    define repository: [repository]
+    define repository: [repository]        # legacy: repo-bound folder (kept during transition)
+    define workspace:  [workspace]         # workspace-level folder (project-independent, #421)
     define parent:     [folder]            # null parent → root folder
 
     # document_shares with folder_id — cascade DOWN the subtree via `from parent`.
@@ -66,14 +73,15 @@ type folder
     define shared_editor:    [user, group#member]
     define shared_workspace: [workspace]   # "everyone in this workspace" (workspace-scoped public)
 
-    define viewer: shared_viewer or shared_editor or member_any from shared_workspace or viewer from parent or reader from repository
-    define editor: shared_editor or editor from parent or manager from repository
+    define viewer: shared_viewer or shared_editor or member_any from shared_workspace or docs_viewer from workspace or viewer from parent or reader from repository
+    define editor: shared_editor or docs_editor from workspace or editor from parent or manager from repository
     define human:  human from parent or human from repository
 
 type document
   relations
     define folder:     [folder]
-    define repository: [repository]        # set when the doc sits at repo root (folder null)
+    define repository: [repository]        # legacy: repo-bound doc (kept during transition)
+    define workspace:  [workspace]         # workspace-level doc (project-independent, #421)
     define author:     [user]
 
     # document_shares with document_id.
@@ -82,10 +90,10 @@ type document
     define shared_workspace: [workspace]   # "everyone in this workspace" (workspace-scoped public)
 
     # READ — additive union.
-    define viewer: author or shared_viewer or shared_editor or member_any from shared_workspace or viewer from folder or reader from repository
+    define viewer: author or shared_viewer or shared_editor or member_any from shared_workspace or docs_viewer from workspace or viewer from folder or reader from repository
 
     # EDIT = content + submit-for-review (never release).
-    define editor: author or shared_editor or editor from folder or manager from repository
+    define editor: author or shared_editor or docs_editor from workspace or editor from folder or manager from repository
 
     define human: human from folder or human from repository
 

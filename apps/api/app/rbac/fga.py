@@ -376,6 +376,27 @@ def unshare_folder_workspace(folder_id, slug: str) -> None:
     write(deletes=[Tuple(ws(slug), "shared_workspace", folder(folder_id))])
 
 
+def grant_workspace_docs(slug: str, relation: str, *, username=None, team_id=None) -> None:
+    """Workspace doc-space grant (atlas #421). relation = 'docs_viewer' | 'docs_editor';
+    grantee is a user OR a team → access across ALL docs/folders in the workspace."""
+    subject = group_member(str(team_id)) if team_id else user_ref(username)
+    write(writes=[Tuple(subject, relation, ws(slug))], mirror=True, desc=f"grant {relation} {slug}")
+
+
+def revoke_workspace_docs(slug: str, relation: str, *, username=None, team_id=None) -> None:
+    subject = group_member(str(team_id)) if team_id else user_ref(username)
+    write(deletes=[Tuple(subject, relation, ws(slug))], mirror=True, desc=f"revoke {relation} {slug}")
+
+
+def set_document_workspace(doc_id, slug: str) -> None:
+    """Home a document in a workspace (project-independent). document:<id>#workspace@workspace:<slug>."""
+    write(writes=[Tuple(ws(slug), "workspace", doc(doc_id))], mirror=True, desc=f"doc workspace {doc_id}")
+
+
+def set_folder_workspace(folder_id, slug: str) -> None:
+    write(writes=[Tuple(ws(slug), "workspace", folder(folder_id))], mirror=True, desc=f"folder workspace {folder_id}")
+
+
 def seed_workspace_human(slug: str) -> None:
     """Write the humanness-gate wildcard tuple for a workspace (idempotent to intent)."""
     write(writes=[Tuple(PUBLIC, "human", ws(slug), condition=_HUMAN_CONDITION)],

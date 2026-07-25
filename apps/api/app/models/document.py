@@ -72,10 +72,19 @@ class Folder(Base):
         default=uuid.uuid4,
         index=True
     )
+    # Legacy repo binding — nullable now that folders can live directly under a workspace
+    # (docs decoupling, atlas #421/#422). Kept during the transition.
     repository_id = Column(
         UUID(as_uuid=True),
         ForeignKey("repositories.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
+        index=True
+    )
+    # Workspace-level folder home (project-independent). Set for new/migrated folders.
+    workspace_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=True,
         index=True
     )
     parent_id = Column(
