@@ -339,13 +339,8 @@ async def sync_sections_to_beads(
     if not sections:
         return {"synced": 0, "message": "No sections found"}
 
-    max_number = (
-        db.query(Issue.number)
-        .filter(Issue.repository_id == repository.id)
-        .order_by(Issue.number.desc())
-        .first()
-    )
-    next_number = (max_number[0] if max_number else 0) + 1
+    from ..services.issue_numbering import allocate_issue_number
+    next_number = allocate_issue_number(db, repository.id)
 
     from ..models.reference import issue_document_table
 
@@ -660,13 +655,8 @@ async def create_bead(
     Postgres. A parent_bead_id records an inert 'parent' edge (mirrors decompose).
     An X-API-Key request is recorded as agent-created (created_via='agent')."""
     repository = _get_repository_or_404(owner, repo, db, current_user)
-    max_number = (
-        db.query(Issue.number)
-        .filter(Issue.repository_id == repository.id)
-        .order_by(Issue.number.desc())
-        .first()
-    )
-    next_number = (max_number[0] if max_number else 0) + 1
+    from ..services.issue_numbering import allocate_issue_number
+    next_number = allocate_issue_number(db, repository.id)
 
     issue = Issue(
         repository_id=repository.id,
@@ -942,13 +932,8 @@ async def decompose_bead(
         raise HTTPException(404, f"Issue {bead_id} not found")
 
     # Next issue number for this repo (same pattern as the sync mirror).
-    max_number = (
-        db.query(Issue.number)
-        .filter(Issue.repository_id == repository.id)
-        .order_by(Issue.number.desc())
-        .first()
-    )
-    next_number = (max_number[0] if max_number else 0) + 1
+    from ..services.issue_numbering import allocate_issue_number
+    next_number = allocate_issue_number(db, repository.id)
 
     created = []
     prev_issue = None

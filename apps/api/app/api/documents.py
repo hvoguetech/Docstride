@@ -2634,11 +2634,9 @@ async def generate_issues_from_spec(
     if not sections:
         return {"issues_created": 0, "created": 0, "issues": [], "message": "No unlinked sections found"}
 
-    # Get next issue number
-    max_num = db.query(Issue.number).filter(
-        Issue.repository_id == repository.id,
-    ).order_by(Issue.number.desc()).first()
-    next_number = (max_num[0] if max_num else 0) + 1
+    # Next issue number — atomically allocated per repo (serialized advisory lock, atlas #420).
+    from ..services.issue_numbering import allocate_issue_number
+    next_number = allocate_issue_number(db, repository.id)
 
     created = []
     for i, section in enumerate(sections):
@@ -3808,9 +3806,10 @@ async def create_from_plan(
     if not body.stories and not (body.create_epic and body.epic):
         raise HTTPException(status_code=422, detail="Nothing to create")
 
-    max_num = db.query(Issue.number).filter(
-        Issue.repository_id == repository.id).order_by(Issue.number.desc()).first()
-    n = (max_num[0] if max_num else 0)
+    # Acquire the per-repo allocation lock + base number once; the advisory lock is held for the
+    # whole transaction, so the in-loop increments below are collision-free (atlas #420).
+    from ..services.issue_numbering import allocate_issue_number
+    n = allocate_issue_number(db, repository.id) - 1
 
     def _new_issue(title: str, bodytext: str, itype: str, priority: str) -> Issue:
         nonlocal n

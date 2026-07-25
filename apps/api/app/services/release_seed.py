@@ -44,14 +44,9 @@ def _seed_body(db: Session, document: Document) -> str:
 
 
 def _next_issue_number(db: Session, repository_id) -> int:
-    """The next per-repo issue number (max + 1), mirroring the issues create endpoint."""
-    row = (
-        db.query(Issue.number)
-        .filter(Issue.repository_id == repository_id)
-        .order_by(Issue.number.desc())
-        .first()
-    )
-    return (row[0] if row else 0) + 1
+    """The next per-repo issue number, atomically allocated (atlas #420)."""
+    from .issue_numbering import allocate_issue_number
+    return allocate_issue_number(db, repository_id)
 
 
 def _existing_spec_issue(db: Session, release: Release, document: Document) -> Optional[Issue]:

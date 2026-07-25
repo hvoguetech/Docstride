@@ -251,13 +251,9 @@ async def create_issue(
     API-key request is recorded as agent-created (created_via='agent')."""
     repository = get_repository_or_404(owner, repo, db, current_user)
 
-    # Get next issue number for this repository
-    max_number = db.query(Issue.number)\
-        .filter(Issue.repository_id == repository.id)\
-        .order_by(Issue.number.desc())\
-        .first()
-
-    next_number = (max_number[0] if max_number else 0) + 1
+    # Next issue number — atomically allocated per repo (serialized advisory lock, atlas #420).
+    from ..services.issue_numbering import allocate_issue_number
+    next_number = allocate_issue_number(db, repository.id)
 
     # Create issue
     issue_dict = issue_data.dict()
