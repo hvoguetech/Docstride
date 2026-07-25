@@ -220,6 +220,7 @@ export default function DocumentTemplatesPage() {
   const [draft, setDraft] = useState<Draft>({ open: false, t: null, body: '' });
   const [saving, setSaving] = useState(false);
   const [editMode, setEditMode] = useState<'form' | 'markdown'>('form');
+  const [newMode, setNewMode] = useState<'form' | 'markdown'>('form');
   const [resetting, setResetting] = useState<string | null>(null);
   const refresh = () => qc.invalidateQueries({ queryKey });
 
@@ -311,7 +312,7 @@ export default function DocumentTemplatesPage() {
             per-section rules (enforced by the linter).
           </p>
         </div>
-        <Button onClick={() => setShowNew(true)} className="shrink-0">
+        <Button onClick={() => { setNewMode('form'); setShowNew(true); }} className="shrink-0">
           <Plus className="h-4 w-4 mr-1" /> New Document Type
         </Button>
       </div>
@@ -457,17 +458,33 @@ export default function DocumentTemplatesPage() {
               </p>
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="nt-body">Structure (markdown, optional)</Label>
+              <div className="flex items-center justify-between">
+                <Label>Structure (optional)</Label>
+                <div className="flex items-center gap-1">
+                  <Button type="button" size="sm" variant={newMode === 'form' ? 'secondary' : 'ghost'}
+                          onClick={() => setNewMode('form')}>Form</Button>
+                  <Button type="button" size="sm" variant={newMode === 'markdown' ? 'secondary' : 'ghost'}
+                          onClick={() => setNewMode('markdown')}>Markdown</Button>
+                </div>
+              </div>
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                <textarea
-                  id="nt-body"
-                  rows={12}
-                  value={nt.body}
-                  onChange={(e) => setNt({ ...nt, body: e.target.value })}
-                  placeholder={'## Goal\nWhat this achieves.\n\n## Requirements <!-- required -->\n### Functional <!-- ac, min_items:2 -->\nThe behaviors.\n\n## Acceptance criteria <!-- ac -->\nPass/fail conditions.'}
-                  className="w-full rounded-md border bg-background p-2 font-mono text-xs"
-                />
-                <StructurePreview md={nt.body} empty="Optional — add ## headings to define a structure." />
+                {newMode === 'form' ? (
+                  <StructureFormEditor
+                    key={`new-form-${showNew}`}
+                    value={nt.body}
+                    onChange={(md) => setNt((p) => ({ ...p, body: md }))}
+                  />
+                ) : (
+                  <textarea
+                    id="nt-body"
+                    rows={12}
+                    value={nt.body}
+                    onChange={(e) => setNt({ ...nt, body: e.target.value })}
+                    placeholder={'## Goal\nWhat this achieves.\n\n## Requirements <!-- required -->\n### Functional <!-- ac, min_items:2 -->\nThe behaviors.'}
+                    className="w-full rounded-md border bg-background p-2 font-mono text-xs"
+                  />
+                )}
+                <StructurePreview md={nt.body} empty="Optional — add sections to define a structure." />
               </div>
             </div>
           </div>
