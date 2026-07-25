@@ -166,6 +166,81 @@ def _reference_context(db, ref_ids, *, per_doc: int = 4000, max_docs: int = 6) -
     )
 
 
+def _retrieved_context(db, repository, query: str, *, doc_budget: int = 3000, code_limit: int = 6,
+                       issue_limit: int = 5) -> tuple[str, str]:
+    """Auto-assemble a BOUNDED slice of the project's context relevant to the prompt — the single
+    biggest spec-quality lever (context supply chain). Composes three retrievers, each independently
+    guarded so retrieval never breaks drafting:
+      • similar specs & decisions — budgeted, ranked docs (``context_assembly.assemble``)
+      • relevant existing code    — hybrid FTS + pgvector (``code_index.search``)
+      • related issues            — lightweight term match on title/body
+    Returns ``(context_block, summary_note)``; ``('', '')`` when there's nothing (or no project)."""
+    if repository is None:
+        return "", ""
+    parts: list[str] = []
+    counts: list[str] = []
+
+    # 1. Similar specs & decisions (repo + workspace-scoped docs, ranked + budgeted).
+    try:
+        from . import context_assembly
+        asm = context_assembly.assemble(
+            db, repository.id, workspace_id=getattr(repository, "workspace_id", None),
+            query=query, budget_tokens=doc_budget)
+        docs = [it for it in (asm.get("items") or []) if it.get("content") and it.get("source_document_id")]
+        if docs:
+            block = "\n\n".join(
+                f"### {it.get('document_title') or 'Untitled'}"
+                f"{(' › ' + it['heading']) if it.get('heading') else ''}\n{it['content']}"
+                for it in docs[:8])
+            parts.append("Related specs & decisions in this project:\n" + block)
+            counts.append(f"{len(docs)} spec/doc excerpt(s)")
+    except Exception:  # pragma: no cover - retrieval is best-effort
+        logger.debug("context retrieval: docs failed", exc_info=True)
+
+    # 2. Relevant existing code (hybrid search; never raises, but guard anyway).
+    try:
+        from . import code_index
+        code = [c for c in code_index.search(db, query=query, repository_id=repository.id, limit=code_limit)
+                if c.get("path")]
+        if code:
+            block = "\n\n".join(
+                f"`{c['path']}`{(' · ' + c['symbol']) if c.get('symbol') else ''}\n{(c.get('snippet') or '')[:600]}"
+                for c in code)
+            parts.append("Relevant existing code (align the spec with it; don't restate it):\n" + block)
+            counts.append(f"{len(code)} code ref(s)")
+    except Exception:  # pragma: no cover
+        logger.debug("context retrieval: code failed", exc_info=True)
+
+    # 3. Related issues (existing work — term match on title/body).
+    try:
+        from sqlalchemy import or_
+        from ..models.issue import Issue
+        terms = [t for t in re.findall(r"[A-Za-z0-9]+", query or "") if len(t) > 3][:8]
+        if terms:
+            clauses = []
+            for t in terms:
+                pat = f"%{t}%"
+                clauses += [Issue.title.ilike(pat), Issue.body.ilike(pat)]
+            issues = (db.query(Issue)
+                      .filter(Issue.repository_id == repository.id, or_(*clauses))
+                      .order_by(Issue.updated_at.desc()).limit(issue_limit).all())
+            if issues:
+                block = "\n".join(
+                    f"- #{i.number} {i.title} [{i.state.value if hasattr(i.state, 'value') else i.state}]"
+                    for i in issues)
+                parts.append("Related issues (existing work — align with it, don't duplicate):\n" + block)
+                counts.append(f"{len(issues)} issue(s)")
+    except Exception:  # pragma: no cover
+        logger.debug("context retrieval: issues failed", exc_info=True)
+
+    if not parts:
+        return "", ""
+    header = ("Project context retrieved for grounding — treat as authoritative background. Align with "
+              "it, reuse its terminology and prior decisions, and do NOT contradict or duplicate it; "
+              "reference relevant items rather than restating them:\n\n")
+    return header + "\n\n---\n\n".join(parts), ", ".join(counts)
+
+
 class SpecWriterEngine(run_engine.RunEngine):
     runtime = "spec_writer"
 
@@ -247,6 +322,15 @@ class SpecWriterEngine(run_engine.RunEngine):
         _refs = _reference_context(db, params.get("reference_document_ids"))
         if _refs:
             user = f"{_refs}\n\n{user}"
+        # Auto-retrieve relevant PROJECT context (similar specs, code, related issues) and prepend it
+        # as grounding — the biggest spec-quality lever. Generate only (refine already carries the full
+        # current spec); best-effort so retrieval never breaks drafting.
+        if params.get("mode") != "refine":
+            _ctx, _ctx_note = _retrieved_context(db, repository, prompt)
+            if _ctx:
+                user = f"{_ctx}\n\n{user}"
+                writer.write(type="thinking", role="assistant",
+                             preview=f"Gathered project context for grounding: {_ctx_note}.")
         draft = stream_llm(system, user, model=params.get("model") or run.model or creds.model,
                            api_key=creds.api_key, on_delta=on_delta)
 
