@@ -49,6 +49,17 @@ from .document_share import DocumentShare, SHARE_ROLES
 from .team import Team, TeamMember
 from .code_chunk import CodeChunk
 from .github_integration import WorkspaceGitHubConfig, WorkspaceGitHubInstall, WorkspaceGitHubOAuth
+from .sync_integration import (
+    WorkspaceLinearConnection,
+    IssueSyncLink,
+    ProjectSyncMapping,
+    SYNC_PROVIDERS,
+    SYNC_ENTITY_TYPES,
+    SYNC_ORIGINS,
+    SYNC_DIRECTIONS,
+    MAPPING_DIRECTIONS,
+    AUTO_CLOSE_POLICIES,
+)
 from .gate import TransitionGate
 from .agent_trace import AgentRun, AgentTraceEvent, RunBead, AgentEventAnnotation, RUN_STATUSES, EVENT_TYPES
 from .migration import Migration, MIGRATION_STAGES, MIGRATION_STATUSES, MIGRATION_PHASES
@@ -175,6 +186,15 @@ __all__ = [
     "WorkspaceGitHubConfig",
     "WorkspaceGitHubInstall",
     "WorkspaceGitHubOAuth",
+    "WorkspaceLinearConnection",
+    "IssueSyncLink",
+    "ProjectSyncMapping",
+    "SYNC_PROVIDERS",
+    "SYNC_ENTITY_TYPES",
+    "SYNC_ORIGINS",
+    "SYNC_DIRECTIONS",
+    "MAPPING_DIRECTIONS",
+    "AUTO_CLOSE_POLICIES",
     "TransitionGate",
     "Team",
     "TeamMember",

@@ -732,7 +732,13 @@ async def add_folder_share(
             new_value=str(row["username"]), comment=folder.name)
         return row
 
-    target = db.query(User).filter(User.username == data.username).first()
+    # Resolve by email (contains @) or username — the dialog invites by 'username or email'.
+    _ident = (data.username or "").strip()
+    if "@" in _ident:
+        from sqlalchemy import func as _func
+        target = db.query(User).filter(_func.lower(User.email) == _ident.lower()).first()
+    else:
+        target = db.query(User).filter(User.username == _ident).first()
     if target is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target user not found")
     existing = db.query(DocumentShare).filter(

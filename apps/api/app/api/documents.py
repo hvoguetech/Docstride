@@ -1510,11 +1510,15 @@ async def set_document_scope(
 
 
 def _resolve_user(db: Session, ident: str):
-    """Resolve a user by id (UUID) or username. Returns the User or None."""
+    """Resolve a user by id (UUID), EMAIL (contains @), or username. Returns the User or None.
+    The share dialogs invite by 'username or email', so email must resolve too."""
     ident = (ident or "").strip()
     if not ident:
         return None
     import uuid as _uuid
+    from sqlalchemy import func
+    if "@" in ident:
+        return db.query(User).filter(func.lower(User.email) == ident.lower()).first()
     try:
         return db.query(User).filter(User.id == _uuid.UUID(ident)).first()
     except (ValueError, AttributeError):
