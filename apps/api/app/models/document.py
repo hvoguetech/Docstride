@@ -595,6 +595,21 @@ class SpecSection(Base):
         String(500),
         nullable=True
     )
+    # Nesting (atlas #410): a subsection points at its parent section; level = heading depth
+    # (2 = ##, 3 = ###, …). Top-level sections have parent_id NULL, level 2. Additive — existing
+    # rows default to top-level, so flat consumers are unaffected.
+    parent_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("spec_sections.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    level = Column(
+        Integer,
+        nullable=False,
+        server_default="2",
+        default=2,
+    )
     created_at = Column(
         DateTime(timezone=True),
         server_default=func.now()

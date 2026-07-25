@@ -132,6 +132,49 @@ def parse_body_to_structure(title: str, content: str) -> dict:
     return {"sections": sections}
 
 
+def parse_body_to_tree(title: str, content: str) -> dict:
+    """Nested variant of :func:`parse_body_to_structure` (atlas #410) — heading LEVEL nests
+    subsections under their parent via ``children``; each node carries ``level`` + detected
+    ``acceptance_criteria``. Emits every heading node; ``persist_extraction`` prunes empty ones via
+    lazy creation, so only AC-bearing sections (and the parents they hang under) become rows."""
+    root: list[dict] = []
+    stack: list[tuple[int, dict]] = []
+    cur: Optional[dict] = None
+    in_ac_section = False
+    for raw in (content or "").splitlines():
+        heading = _HEADING.match(raw)
+        if heading:
+            level = len(heading.group(1))
+            t = heading.group(2).strip()
+            node = {"title": t[:500], "level": level,
+                    "acceptance_criteria": [], "test_case_specs": [], "children": []}
+            while stack and stack[-1][0] >= level:
+                stack.pop()
+            (stack[-1][1]["children"] if stack else root).append(node)
+            stack.append((level, node))
+            cur = node
+            in_ac_section = bool(_AC_HEADING.search(t))
+            continue
+        if cur is None:
+            continue
+        desc: Optional[str] = None
+        ac_match = _AC_LINE.match(raw)
+        if ac_match:
+            desc = ac_match.group(1).strip()
+        elif in_ac_section:
+            bullet = _BULLET.match(raw)
+            if bullet:
+                desc = _strip_ac_prefix(bullet.group(1).strip())
+        if desc:
+            cur["acceptance_criteria"].append({
+                "source_span": raw.strip(),
+                "description": desc[:2000],
+                "category": _infer_category(desc),
+                "verification_method": None,
+            })
+    return {"sections": root}
+
+
 def structure_from_body(db: Session, document: Document) -> dict:
     """Parse the document's current-revision body → sections + draft ACs and persist via
     ``persist_extraction`` on the CALLER's session (does NOT commit — the caller's
@@ -144,7 +187,8 @@ def structure_from_body(db: Session, document: Document) -> dict:
     content = revision.content_text if revision else None
     if not content:
         return {"acs_created": 0, "specs_created": 0, "dropped": 0, "skipped": "no content"}
-    parsed = parse_body_to_structure(document.title, content)
+    # Nested (atlas #410) — persist subsections as first-class rows so each can carry its own ACs.
+    parsed = parse_body_to_tree(document.title, content)
     return persist_extraction(db, document, parsed)
 
 

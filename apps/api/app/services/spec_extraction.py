@@ -148,7 +148,8 @@ def extract_from_text(
     return _parse_json(raw)
 
 
-def _find_or_create_section(db, document: Document, title: str, existing: dict, span: str) -> SpecSection:
+def _find_or_create_section(db, document: Document, title: str, existing: dict, span: str,
+                            parent_id=None, level: int = 2) -> SpecSection:
     key = (title or "").strip().lower()
     if key in existing:
         return existing[key]
@@ -158,6 +159,8 @@ def _find_or_create_section(db, document: Document, title: str, existing: dict, 
         content=(span or title or "Auto-extracted section"),
         position=len(existing),
         assigned_agent="spec-extraction-agent",
+        parent_id=parent_id,   # atlas #410 — nested subsection linkage
+        level=level,
     )
     db.add(section)
     db.flush()
@@ -201,72 +204,84 @@ def persist_extraction(db, document: Document, parsed: dict) -> dict:
         )
     }
 
-    acs_created = 0
-    specs_created = 0
-    dropped = 0
+    counts = {"acs": 0, "specs": 0, "dropped": 0}
 
-    for sec in parsed.get("sections", []) or []:
-        sec_title = sec.get("title") or ""
-        section = None  # created lazily once a verified item needs it
+    # Recursive walk (atlas #410): a section is created LAZILY only when it has a verified item —
+    # and creating a subsection lazily creates its parent chain (parent_ensure), so a parent that
+    # only holds subsections is created too, while purely-empty branches create nothing. For FLAT
+    # input (no ``children`` key) this is byte-for-byte the previous behavior.
+    def _walk(nodes, parent_ensure, level):
+        for sec in nodes:
+            sec_title = sec.get("title") or ""
 
-        # Map AC description -> created AC (for linking test specs in this section).
-        ac_by_desc: dict[str, AcceptanceCriterion] = {}
+            def ensure(span="", _sec_title=sec_title, _parent_ensure=parent_ensure, _level=level,
+                       _holder={}):
+                if "s" not in _holder:
+                    parent = _parent_ensure() if _parent_ensure else None
+                    _holder["s"] = _find_or_create_section(
+                        db, document, _sec_title, existing_sections, span,
+                        parent_id=(parent.id if parent else None), level=_level)
+                return _holder["s"]
 
-        for ac in sec.get("acceptance_criteria", []) or []:
-            span = ac.get("source_span", "")
-            desc = (ac.get("description") or "").strip()
-            if not desc or not _span_verified(span, normalized_doc):
-                dropped += 1
-                continue
-            # Dedupe per-DOCUMENT by normalized description (atlas #378) BEFORE creating the
-            # section, so a section whose ACs are all duplicates isn't created either.
-            norm = _normalize(desc)
-            dup = existing_ac_by_norm.get(norm)
-            if dup is not None:
-                ac_by_desc[desc.lower()] = dup
-                continue
-            if section is None:
-                section = _find_or_create_section(db, document, sec_title, existing_sections, span)
-            new_ac = AcceptanceCriterion(
-                section_id=section.id,
-                ref=next_ac_ref(db, document.id),
-                description=desc,
-                category=_coerce_ac_category(ac.get("category", "functional")),
-                status=ACStatus.not_met,  # agent never marks met
-                verification_method=_valid_verification_method(ac.get("verification_method")),
-                position=len(ac_by_desc),
-            )
-            db.add(new_ac)
-            db.flush()
-            ac_by_desc[desc.lower()] = new_ac
-            existing_ac_by_norm[norm] = new_ac
-            acs_created += 1
+            ac_by_desc: dict[str, AcceptanceCriterion] = {}
+            for ac in sec.get("acceptance_criteria", []) or []:
+                span = ac.get("source_span", "")
+                desc = (ac.get("description") or "").strip()
+                if not desc or not _span_verified(span, normalized_doc):
+                    counts["dropped"] += 1
+                    continue
+                norm = _normalize(desc)
+                dup = existing_ac_by_norm.get(norm)
+                if dup is not None:
+                    ac_by_desc[desc.lower()] = dup
+                    continue
+                section = ensure(span)
+                new_ac = AcceptanceCriterion(
+                    section_id=section.id,
+                    ref=next_ac_ref(db, document.id),
+                    description=desc,
+                    category=_coerce_ac_category(ac.get("category", "functional")),
+                    status=ACStatus.not_met,  # agent never marks met
+                    verification_method=_valid_verification_method(ac.get("verification_method")),
+                    position=len(ac_by_desc),
+                )
+                db.add(new_ac)
+                db.flush()
+                ac_by_desc[desc.lower()] = new_ac
+                existing_ac_by_norm[norm] = new_ac
+                counts["acs"] += 1
 
-        for spec in sec.get("test_case_specs", []) or []:
-            span = spec.get("source_span", "")
-            spec_title = (spec.get("title") or "").strip()
-            if not spec_title or not _span_verified(span, normalized_doc):
-                dropped += 1
-                continue
-            if spec_title.lower() in existing_spec_titles:
-                continue
-            if section is None:
-                section = _find_or_create_section(db, document, sec_title, existing_sections, span)
-            linked_ac = ac_by_desc.get((spec.get("verifies") or "").strip().lower())
-            db.add(TestCaseSpec(
-                document_id=document.id,
-                section_id=section.id,
-                repository_id=document.repository_id,
-                title=spec_title[:500],
-                steps=spec.get("steps"),
-                category=_coerce_spec_category(spec.get("category", "functional")),
-                source_span=span,
-                acceptance_criterion_id=linked_ac.id if linked_ac else None,
-                status="proposed",          # human confirms/rejects
-                authored_by_type="agent",
-            ))
-            existing_spec_titles.add(spec_title.lower())
-            specs_created += 1
+            for spec in sec.get("test_case_specs", []) or []:
+                span = spec.get("source_span", "")
+                spec_title = (spec.get("title") or "").strip()
+                if not spec_title or not _span_verified(span, normalized_doc):
+                    counts["dropped"] += 1
+                    continue
+                if spec_title.lower() in existing_spec_titles:
+                    continue
+                section = ensure(span)
+                linked_ac = ac_by_desc.get((spec.get("verifies") or "").strip().lower())
+                db.add(TestCaseSpec(
+                    document_id=document.id,
+                    section_id=section.id,
+                    repository_id=document.repository_id,
+                    title=spec_title[:500],
+                    steps=spec.get("steps"),
+                    category=_coerce_spec_category(spec.get("category", "functional")),
+                    source_span=span,
+                    acceptance_criterion_id=linked_ac.id if linked_ac else None,
+                    status="proposed",          # human confirms/rejects
+                    authored_by_type="agent",
+                ))
+                existing_spec_titles.add(spec_title.lower())
+                counts["specs"] += 1
+
+            children = sec.get("children") or []
+            if children:
+                _walk(children, ensure, level + 1)
+
+    _walk(parsed.get("sections", []) or [], None, 2)
+    acs_created, specs_created, dropped = counts["acs"], counts["specs"], counts["dropped"]
 
     return {"acs_created": acs_created, "specs_created": specs_created, "dropped": dropped}
 
