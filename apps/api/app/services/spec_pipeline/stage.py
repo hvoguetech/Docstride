@@ -1,0 +1,47 @@
+"""SpecStage port + registry (atlas #425) — a finer-grained sibling of ``run_engine.RunEngine``.
+
+Each stage performs one step of spec generation over a shared :class:`SpecContext`. Stages
+self-register under a string ``key``; the driver resolves a pipeline's ordered keys to instances.
+Mirrors ``run_engine.register`` / ``resolve`` (idempotent, last-registration-wins) so adding a
+stage is "write a class + register it", never editing a dispatch table.
+"""
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+
+from app.services.spec_pipeline.context import SpecContext, StageResult
+
+_REGISTRY: dict[str, "SpecStage"] = {}
+
+
+class SpecStage(ABC):
+    """Executes one step over the pipeline's :class:`SpecContext`. Reads config from
+    ``ctx.stage_config``. Returns a :class:`StageResult`; may raise (the driver's caller fails the
+    run on an unhandled exception, same as the legacy path)."""
+
+    key: str = ""
+
+    @abstractmethod
+    def run(self, db, ctx: SpecContext) -> StageResult:
+        raise NotImplementedError
+
+
+def register(stage: "SpecStage") -> "SpecStage":
+    """Register ``stage`` under its ``key`` (idempotent; last registration wins)."""
+    if not getattr(stage, "key", ""):
+        raise ValueError("SpecStage must declare a non-empty key")
+    _REGISTRY[stage.key] = stage
+    return stage
+
+
+def resolve(key: str) -> "SpecStage":
+    """The stage registered under ``key``; raises for an unknown key so a bad pipeline fails loudly."""
+    stage = _REGISTRY.get(key)
+    if stage is None:
+        raise ValueError(f"no SpecStage registered for key {key!r}")
+    return stage
+
+
+def available() -> list[str]:
+    """Registered stage keys (sorted) — the catalog a pipeline editor draws from (#427)."""
+    return sorted(_REGISTRY)
