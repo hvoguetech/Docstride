@@ -40,6 +40,11 @@ interface DocumentsTreeViewProps {
   folders: FolderNode[]; documents: DocumentItem[]; files: FileItem[];
   owner: string; repo: string;
   activeFolderId?: string | null; activeDocId?: string | null;
+  // Reuse outside the repo docs surface (atlas #437): `linkBase` overrides the doc/folder href base
+  // (default `/{owner}/{repo}/docs`); `readOnly` makes it a navigation-only tree (hides every
+  // mutating action + the release/footer/upload controls) so it works against scopes — e.g. the
+  // workspace Documents view — that don't have the repo-only endpoints. Defaults preserve behavior.
+  linkBase?: string; readOnly?: boolean;
 }
 
 type MoveTarget = { kind: 'document' | 'file'; id: string; name: string; folderId: string | null };
@@ -48,6 +53,7 @@ type MoveTarget = { kind: 'document' | 'file'; id: string; name: string; folderI
 
 interface TreeActions {
   owner: string; repo: string;
+  linkBase: string; readOnly: boolean;
   busy: string | null;
   openFolder: (id: string) => void;
   newDoc: (folderId: string) => void;
@@ -136,13 +142,23 @@ function FolderNodeComponent({
         {isExpanded ? <FolderOpen className="h-4 w-4 text-primary shrink-0" />
                     : <Folder className="h-4 w-4 text-primary shrink-0" />}
 
-        <Link
-          href={`/${owner}/${repo}/docs?folder=${folder.id}`}
-          className="flex-1 text-sm font-medium truncate hover:underline"
-          onClick={() => { if (!isExpanded) onToggle(folder.id); }}
-        >
-          {folder.name}
-        </Link>
+        {a.readOnly ? (
+          <button
+            type="button"
+            className="flex-1 text-sm font-medium truncate text-left"
+            onClick={() => onToggle(folder.id)}
+          >
+            {folder.name}
+          </button>
+        ) : (
+          <Link
+            href={`${a.linkBase}?folder=${folder.id}`}
+            className="flex-1 text-sm font-medium truncate hover:underline"
+            onClick={() => { if (!isExpanded) onToggle(folder.id); }}
+          >
+            {folder.name}
+          </Link>
+        )}
 
         {folder.documentCount > 0 && (
           <Badge variant="secondary" className="h-5 px-1.5 text-[10px] font-normal shrink-0">
@@ -150,6 +166,7 @@ function FolderNodeComponent({
           </Badge>
         )}
 
+        {!a.readOnly && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="sm" className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0">
@@ -181,6 +198,7 @@ function FolderNodeComponent({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+        )}
       </div>
 
       {isExpanded && (
@@ -233,10 +251,11 @@ function DocRow({ doc, owner, repo, level, activeDocId }: {
           {doc.title}
         </button>
       ) : (
-        <Link href={`/${owner}/${repo}/docs/${doc.id}`} className="flex-1 text-sm truncate hover:underline">
+        <Link href={`${a.linkBase}/${doc.id}`} className="flex-1 text-sm truncate hover:underline">
           {doc.title}
         </Link>
       )}
+      {!a.readOnly && (
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button variant="ghost" size="sm" className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0">
@@ -256,6 +275,7 @@ function DocRow({ doc, owner, repo, level, activeDocId }: {
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      )}
     </div>
   );
 }
@@ -278,6 +298,7 @@ function FileRow({ file, level }: { file: FileItem; level: number }) {
         {file.name}
       </button>
       <Badge variant="outline" className="text-[9px] px-1 py-0 shrink-0 text-muted-foreground border-muted-foreground/30" title="Uploaded attachment (not a spec)">File</Badge>
+      {!a.readOnly && (
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button variant="ghost" size="sm" className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0">
@@ -304,6 +325,7 @@ function FileRow({ file, level }: { file: FileItem; level: number }) {
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      )}
     </div>
   );
 }
@@ -426,7 +448,9 @@ export function FileViewerDialog({ file, owner, repo, onClose }: {
 
 export function DocumentsTreeView({
   folders, documents, files, owner, repo, activeFolderId, activeDocId,
+  linkBase, readOnly = false,
 }: DocumentsTreeViewProps) {
+  const docsBase = linkBase ?? `/${owner}/${repo}/docs`;
   const router = useRouter();
   const queryClient = useQueryClient();
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set());
@@ -521,6 +545,7 @@ export function DocumentsTreeView({
 
   const actions: TreeActions = {
     owner, repo, busy,
+    linkBase: docsBase, readOnly,
     selectMode, selectedDocs, toggleDoc,
     openFolder: (id) => router.push(`/${owner}/${repo}/docs?folder=${id}`),
     newDoc: (folderId) => router.push(folderId ? `/${owner}/${repo}/docs?folder=${folderId}&new=document` : `/${owner}/${repo}/docs?new=document`),
@@ -710,7 +735,7 @@ export function DocumentsTreeView({
         </div>
 
         {/* Multi-select → New release from specs */}
-        {selectMode ? (
+        {!readOnly && (selectMode ? (
           <div className="flex items-center gap-1 px-1 py-1 rounded-md bg-muted/50">
             <Button size="sm" className="h-6 px-2 text-xs flex-1"
                     disabled={selectedDocs.size === 0 || creatingRelease}
@@ -727,14 +752,14 @@ export function DocumentsTreeView({
                   onClick={() => setSelectMode(true)}>
             <Rocket className="h-3.5 w-3.5 mr-2" /> New release from specs
           </Button>
-        )}
+        ))}
 
         <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
           {selectMode ? 'Select specs to include' : 'Documents'}
         </div>
         <div className="space-y-0.5">
           <Link
-            href={`/${owner}/${repo}/docs`}
+            href={docsBase}
             className={`flex items-center space-x-1 py-1 px-1 rounded-md text-sm font-medium transition-colors ${
               !activeFolderId && !activeDocId ? 'bg-accent text-accent-foreground' : 'hover:bg-muted/50'
             }`}
@@ -771,6 +796,7 @@ export function DocumentsTreeView({
           </div>
         )}
 
+        {!readOnly && (
         <div className="space-y-1 pt-3 border-t">
           <Button variant="ghost" size="sm" className="w-full justify-start h-7 text-xs text-muted-foreground"
                   onClick={() => actions.newDoc('')}>
@@ -785,6 +811,7 @@ export function DocumentsTreeView({
             <Upload className="h-3.5 w-3.5 mr-2" /> Upload File
           </Button>
         </div>
+        )}
       </div>
 
       {/* Move dialog — folder picker */}

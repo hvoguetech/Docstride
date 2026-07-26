@@ -18,6 +18,7 @@ import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { ArrowLeft, ScrollText, Loader2, Lock, FolderInput } from 'lucide-react';
+import { WorkspaceDocsSidebar } from '../workspace-docs-sidebar';
 
 interface Revision {
   id: string;
@@ -111,7 +112,11 @@ export default function WorkspaceDocPage() {
   const readiness = doc?.readiness ? (READINESS_LABEL[doc.readiness] ?? doc.readiness) : null;
 
   return (
-    <div className="mx-auto max-w-3xl px-4 py-6">
+    <div className="flex gap-6 px-4 py-6">
+      <aside className="w-64 shrink-0 border-r pr-4">
+        <WorkspaceDocsSidebar slug={slug} activeDocId={docId} />
+      </aside>
+      <div className="min-w-0 flex-1 max-w-3xl">
       <div className="mb-4 flex items-center gap-2">
         <Button asChild size="sm" variant="ghost" className="gap-1.5 -ml-2">
           <Link href="/builder"><ArrowLeft className="h-4 w-4" /> Builder</Link>
@@ -186,6 +191,7 @@ export default function WorkspaceDocPage() {
           )}
         </>
       ) : null}
+      </div>
     </div>
   );
 }
