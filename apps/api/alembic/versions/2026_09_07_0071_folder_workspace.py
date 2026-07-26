@@ -3,8 +3,11 @@
 Docs decoupling P1: a folder can live directly under a workspace (project-independent). Also
 backfills workspace_id on folders + documents from their repo's workspace. Additive, idempotent.
 
-Revision ID: 0068
-Revises: 0067
+Renumbered 0068→0071 to chain on top of the mainline head (0070 document_grounding) — the
+original 0068 revision id collided with 0068 spec_section_nesting on the mainline/prod lineage.
+
+Revision ID: 0071
+Revises: 0070
 """
 
 from alembic import op
@@ -12,8 +15,8 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 
-revision = "0068"
-down_revision = "0067"
+revision = "0071"
+down_revision = "0070"
 branch_labels = None
 depends_on = None
 
