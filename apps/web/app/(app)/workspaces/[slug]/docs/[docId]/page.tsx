@@ -33,6 +33,9 @@ interface WorkspaceDoc {
   readiness?: string | null;
   is_locked?: boolean;
   updated_at?: string | null;
+  // Set when the doc is already homed in a project — the "attach to a project" flow only
+  // applies to repo-less specs, so it's hidden otherwise (atlas #437).
+  repository_id?: string | null;
   current_revision?: Revision | null;
 }
 
@@ -146,7 +149,9 @@ export default function WorkspaceDocPage() {
             </p>
           )}
 
-          {/* Attach to a project (Phase 3) — late-binds the spec so it joins a project's board + docs. */}
+          {/* Attach to a project (Phase 3) — late-binds a REPO-LESS spec so it joins a project's
+              board + docs. Hidden once the doc already has a project home (atlas #437). */}
+          {!doc.repository_id && (
           <div className="mt-8 rounded-lg border bg-muted/30 p-4">
             <div className="flex items-center gap-2 text-sm font-medium">
               <FolderInput className="h-4 w-4 text-muted-foreground" /> Attach to a project
@@ -178,6 +183,7 @@ export default function WorkspaceDocPage() {
             )}
             {bindError && <p className="mt-2 text-xs text-destructive">{bindError}</p>}
           </div>
+          )}
         </>
       ) : null}
     </div>

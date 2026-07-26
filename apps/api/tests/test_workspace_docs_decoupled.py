@@ -9,7 +9,7 @@ by the model tests (app/rbac/model.test.fga.yaml) and validated on qa/prod after
 
 import uuid
 
-from app.models.document import Document, Folder
+from app.models.document import Document, DocumentRevision, Folder
 
 
 def _docs(slug):
@@ -179,3 +179,47 @@ def test_project_linked_documents_are_derived_from_issues(
     assert str(linked.id) in ids
     assert str(via_section.id) in ids
     assert str(unlinked.id) not in ids
+
+
+# ── Reader opens ANY workspace doc, incl. repo-bound (atlas #437 — hub click 404 fix) ──
+
+
+def _make_ws_doc(db, workspace, owner, *, repository_id=None):
+    doc = Document(
+        title="Repo-bound WS doc",
+        workspace_id=workspace.id,
+        repository_id=repository_id,
+        author_id=owner.id,
+    )
+    db.add(doc); db.flush()
+    rev = DocumentRevision(
+        document_id=doc.id, revision_number=1, editor_id=owner.id, title=doc.title,
+        content_json={"type": "doc", "content": []}, content_html="<p>body</p>", content_text="body",
+    )
+    db.add(rev); db.flush()
+    doc.current_revision_id = rev.id
+    db.flush()
+    return doc
+
+
+def test_reader_opens_repo_bound_workspace_document(client, support_ws, repo, owner, db):
+    # A doc homed in the workspace but still bound to a project (the case the hub surfaces but the
+    # old repo-less-only reader 404'd). Manager (owner) opens it → 200 with content + repository_id.
+    doc = _make_ws_doc(db, support_ws, owner, repository_id=repo.id)
+    r = client.get(f"{_docs(support_ws.slug)}/{doc.id}")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["id"] == str(doc.id)
+    assert body["repository_id"] == str(repo.id)
+    assert body["current_revision"]["content_html"] == "<p>body</p>"
+
+
+def test_reader_opens_repoless_workspace_document(client, support_ws, owner, db):
+    doc = _make_ws_doc(db, support_ws, owner, repository_id=None)
+    r = client.get(f"{_docs(support_ws.slug)}/{doc.id}")
+    assert r.status_code == 200, r.text
+    assert r.json()["repository_id"] is None
+
+
+def test_reader_404_for_doc_not_in_workspace(client, support_ws):
+    assert client.get(f"{_docs(support_ws.slug)}/{uuid.uuid4()}").status_code == 404
