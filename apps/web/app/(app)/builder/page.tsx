@@ -17,6 +17,7 @@ import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { apiFetch } from '@/lib/use-api';
+import { useCurrentUser } from '@/lib/use-current-user';
 import { cn } from '@/lib/utils';
 import { SpecStudioChat } from '../dashboard/spec-studio-chat';
 import { BuilderResume } from './builder-resume';
@@ -93,6 +94,8 @@ export default function BuilderPage() {
   const [activeRepo, setActiveRepo] = useState<string>(''); // "owner/name"
   // The active workspace (drives the repo-less "draft without a project" path — #401 Phase 2b).
   const [workspaceSlug, setWorkspaceSlug] = useState<string>('');
+  const [workspaces, setWorkspaces] = useState<{ slug: string; name?: string; owner_id?: string }[]>([]);
+  const { user } = useCurrentUser();
   // The Builder's single "active spec" — set by a completed generate/upload OR by picking a spec
   // in the Plan tab. The middle questions, the Plan tab, and the Decisions tab all track it.
   const [activeDoc, setActiveDoc] = useState<{ owner: string; repo: string; docId: string } | null>(null);
@@ -131,17 +134,22 @@ export default function BuilderPage() {
     let cancelled = false;
     (async () => {
       try {
-        const res = await apiFetch<{ workspaces: { slug: string }[] }>('/workspaces');
+        const res = await apiFetch<{ workspaces: { slug: string; name?: string; owner_id?: string }[] }>('/workspaces');
         const arr = Array.isArray(res?.workspaces) ? res.workspaces : [];
         if (cancelled || !arr.length) return;
+        setWorkspaces(arr);
         const saved = typeof window !== 'undefined' ? localStorage.getItem('settings.workspaceSlug') : null;
-        setWorkspaceSlug(arr.find((w) => w.slug === saved)?.slug ?? arr[0].slug);
+        // Prefer the remembered workspace, else the one the user OWNS (its AI key lives there), else the
+        // first. /workspaces also returns auto-joined domain workspaces (member, not owner) which usually
+        // have no Anthropic key — picking those newest-first is what caused "spec writer isn't configured".
+        const owned = user?.id ? arr.find((w) => w.owner_id === user.id) : undefined;
+        setWorkspaceSlug(arr.find((w) => w.slug === saved)?.slug ?? owned?.slug ?? arr[0].slug);
       } catch {
         /* no workspace resolved → repo-less path simply stays unavailable */
       }
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [user?.id]);
 
   useEffect(() => {
     let cancelled = false;
@@ -314,6 +322,21 @@ export default function BuilderPage() {
 
         {/* Status + Open spec */}
         <div className="ml-auto flex items-center gap-2">
+          {workspaces.length > 1 && (
+            <select
+              value={workspaceSlug}
+              onChange={(e) => {
+                const s = e.target.value;
+                if (typeof window !== 'undefined') localStorage.setItem('settings.workspaceSlug', s);
+                setWorkspaceSlug(s);
+              }}
+              title="Workspace for project-less specs (its AI key is used)"
+              className="h-8 rounded-md border bg-background px-2 text-xs"
+              aria-label="Workspace"
+            >
+              {workspaces.map((w) => <option key={w.slug} value={w.slug}>{w.name || w.slug}</option>)}
+            </select>
+          )}
           <span className={cn('inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium', TONE_CLS[status.tone])}>
             <span className="h-1.5 w-1.5 rounded-full bg-current opacity-70" />
             {status.label}
