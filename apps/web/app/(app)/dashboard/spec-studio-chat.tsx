@@ -63,6 +63,14 @@ function lineDiff(a: string, b: string): { t: 'ctx' | 'add' | 'del'; s: string }
 
 interface PendingRefine { proposed: string; current: string; owner: string; repo: string; docId: string }
 
+// Chat slash-commands — a keyboard-navigable menu appears while typing "/".
+const COMMANDS = [
+  { cmd: '/ask', args: '<question>', hint: 'answer from the spec + its decision trail (read-only)',
+    usage: 'Usage: /ask <question> — e.g. /ask what did we decide about auth?' },
+  { cmd: '/refine', args: '<section> — <change>', hint: 'rewrite just that section',
+    usage: 'Usage: /refine <section> — <change> — e.g. /refine Goals — tighten to one outcome' },
+];
+
 export function SpecStudioChat({
   repos: initialRepos,
   onSpecCreated,
@@ -160,6 +168,7 @@ export function SpecStudioChat({
   const [refs, setRefs] = useState<{ id: string; title: string; owner?: string; repo?: string }[]>([]);
   const [mention, setMention] = useState<{ open: boolean; query: string; start: number }>({ open: false, query: '', start: -1 });
   const [mentionIdx, setMentionIdx] = useState(0);
+  const [cmdIdx, setCmdIdx] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     let cancelled = false;
@@ -524,10 +533,20 @@ export function SpecStudioChat({
   const removeRef = (id: string) => setRefs((prev) => prev.filter((r) => r.id !== id));
   const closeMention = () => setMention({ open: false, query: '', start: -1 });
 
+  // Command menu: open while typing a BARE command (no space/args yet) — "/", "/a", "/refine".
+  const cmdMatch = !mention.open ? prompt.match(/^\/(\w*)$/) : null;
+  const cmdMatches = cmdMatch ? COMMANDS.filter((c) => c.cmd.startsWith(`/${cmdMatch[1]}`)) : [];
+  const cmdSel = Math.min(cmdIdx, Math.max(0, cmdMatches.length - 1));
+  const pickCmd = (c: typeof COMMANDS[number]) => {
+    setPrompt(`${c.cmd} `);   // insert the command; the user types the argument next
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  };
+
   function onPromptChange(e: React.ChangeEvent<HTMLTextAreaElement>) {
     const val = e.target.value;
     setPrompt(val);
     if (askIntent) setAskIntent(false);   // editing the message invalidates the pending choice
+    if (/^\/\w*$/.test(val)) setCmdIdx(0); // typing a command filter → reset the highlight to the top
     if (!refsEnabled) return;
     const pos = e.target.selectionStart ?? val.length;
     const m = val.slice(0, pos).match(/(?:^|\s)@([\w .\-]{0,40})$/);
@@ -552,6 +571,12 @@ export function SpecStudioChat({
       if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) { e.preventDefault(); pickDoc(mentionMatches[Math.min(mentionIdx, mentionMatches.length - 1)]); return; }
       if (e.key === 'Escape') { e.preventDefault(); closeMention(); return; }
     }
+    if (cmdMatches.length) {
+      if (e.key === 'ArrowDown') { e.preventDefault(); setCmdIdx((i) => Math.min(i + 1, cmdMatches.length - 1)); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); setCmdIdx((i) => Math.max(i - 1, 0)); return; }
+      if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) { e.preventDefault(); pickCmd(cmdMatches[cmdSel]); return; }
+      if (e.key === 'Escape') { e.preventDefault(); setPrompt(''); return; }
+    }
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); handleSend(); }
   }
 
@@ -564,9 +589,9 @@ export function SpecStudioChat({
     const { owner, repo } = splitTarget();
 
     // Slash-commands (chat-native). /ask = read-only Q&A; /refine = section-scoped edit.
-    if (text.startsWith('/ask')) {
+    if (text === '/ask' || text.startsWith('/ask ')) {
       const q = text.slice(4).trim();
-      if (!q) { setError('Usage: /ask <question>'); return; }
+      if (!q) { setError(COMMANDS[0].usage); return; }
       if (!pickedSpec || !owner || !repo) { setError('Open a spec first, then /ask about it'); return; }
       setAsking(true); setError(null);
       try {
@@ -579,10 +604,10 @@ export function SpecStudioChat({
       finally { setAsking(false); }
       return;
     }
-    if (text.startsWith('/refine')) {
+    if (text === '/refine' || text.startsWith('/refine ')) {
       if (!pickedSpec || !owner || !repo) { setError('Open a spec first, then /refine a section'); return; }
       const m = text.slice(7).trim().match(/^(.+?)\s*(?:—|:)\s*([\s\S]+)$/);
-      if (!m) { setError('Usage: /refine <section> — <change>'); return; }
+      if (!m) { setError(COMMANDS[1].usage); return; }
       const section = m[1].trim(), change = m[2].trim();
       setAsking(true); setError(null);
       try {
@@ -594,6 +619,10 @@ export function SpecStudioChat({
         onSpecEdited?.();  // let the host refresh the Spec tab
       } catch (e: any) { setError(e?.message || `Couldn't refine “${section}” — check the section name`); }
       finally { setAsking(false); }
+      return;
+    }
+    if (text.startsWith('/')) {
+      setError('Unknown command. Type / to see available commands (/ask, /refine).');
       return;
     }
 
@@ -675,11 +704,21 @@ export function SpecStudioChat({
             ))}
           </div>
         )}
-        {prompt.startsWith('/') && !mention.open && (
+        {cmdMatches.length > 0 && (
           <div className="absolute left-0 right-0 bottom-full z-40 mb-1 max-h-48 overflow-y-auto rounded-md border bg-popover p-1 text-xs shadow-lg">
-            <div className="px-2 py-1 text-[11px] uppercase tracking-wide text-muted-foreground">Commands</div>
-            <div className="px-2 py-0.5"><code className="text-primary">/ask</code> &lt;question&gt; — answer from the spec + its decision trail (read-only)</div>
-            <div className="px-2 py-0.5"><code className="text-primary">/refine</code> &lt;section&gt; — &lt;change&gt; — rewrite just that section</div>
+            <div className="px-2 py-1 text-[11px] uppercase tracking-wide text-muted-foreground">Commands · ↑↓ Enter</div>
+            {cmdMatches.map((c, i) => (
+              <button
+                key={c.cmd}
+                type="button"
+                // onMouseDown (not onClick) so it fires before the textarea's onBlur.
+                onMouseDown={(e) => { e.preventDefault(); pickCmd(c); }}
+                className={`flex w-full flex-col items-start gap-0.5 rounded-sm px-2 py-1.5 text-left ${i === cmdSel ? 'bg-muted' : 'hover:bg-muted'}`}
+              >
+                <span><code className="text-primary">{c.cmd}</code> <span className="text-muted-foreground">{c.args}</span></span>
+                <span className="text-[11px] text-muted-foreground">{c.hint}</span>
+              </button>
+            ))}
           </div>
         )}
       </div>
