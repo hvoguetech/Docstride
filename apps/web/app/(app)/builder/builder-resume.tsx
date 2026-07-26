@@ -175,27 +175,10 @@ export function BuilderResume({
 
   return (
     <div className="space-y-4 text-sm">
-      {/* Spec picker (within the active project) */}
-      <div>
-        <label className="mb-1 block text-xs font-medium text-muted-foreground">Resume a spec</label>
-        <select
-          value={docId}
-          onChange={(e) => onSelectSpec(e.target.value)}
-          disabled={specsLoading}
-          className="w-full rounded-md border bg-background px-2.5 py-2 text-sm"
-        >
-          <option value="">{specsLoading ? 'Loading specs…' : specs.length ? 'Select a spec…' : 'No specs in this project yet'}</option>
-          {specs.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.title} — {READINESS_META[s.readiness]?.label ?? s.readiness}
-            </option>
-          ))}
-        </select>
-      </div>
-
       {!docId && (
         <p className="rounded-lg border border-dashed p-6 text-xs text-muted-foreground">
-          Pick a spec to see its plan and approval state, then build it. Or generate a new one in the chat.
+          Select a spec from the switcher at the top (or generate one in the chat) to see its plan and
+          approval state, then build it.
         </p>
       )}
 

@@ -200,6 +200,7 @@ export default function BuilderPage() {
   const pickSpec = (s: BuilderSpecRow) => {
     setActiveDoc({ owner: s.owner, repo: s.repo, docId: s.id });
     setActiveRepo(`${s.owner}/${s.repo}`);
+    setActiveTab('spec');  // selecting a spec → show the spec first
   };
 
   // Search + group the specs by category (first-seen order; list is already newest-first).
