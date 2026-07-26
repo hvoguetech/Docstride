@@ -734,20 +734,28 @@ async def workspace_document(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Read a workspace-level (repo-less) document with its current revision + revision history —
-    the workspace-scoped mirror of the repo docs GET, so specs born intent-first in the Builder
-    are openable without a project (atlas #401 Phase 2b). Access is workspace membership; the
-    document must belong to this workspace and have no repository."""
-    ws = get_workspace_or_404(slug, db, current_user)
+    """Read any workspace document the caller may see, with its current revision + revision history.
+    Serves EVERY doc homed in this workspace — repo-bound OR repo-less — so the Documents hub can
+    open anything it lists (atlas #437); the earlier repo-less-only filter 404'd repo-bound docs
+    the hub surfaced. Access is grant-based, consistent with the documents list: owner/admin see
+    all; others need an FGA grant (doc-space grant, per-doc/folder share, workspace-public, or
+    authorship); FGA off → workspace membership."""
+    workspace, is_member, is_manager = _ws_access(slug, db, current_user)
     document = (
         db.query(Document)
-        .filter(Document.id == doc_id,
-                Document.workspace_id == ws.id,
-                Document.repository_id.is_(None))
+        .filter(Document.id == doc_id, Document.workspace_id == workspace.id)
         .first()
     )
     if not document:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+    if not is_manager:
+        from ..rbac import fga
+        if fga.enabled():
+            if not fga.check(fga.user_ref(current_user.username), "viewer", fga.doc(document.id)):
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+        elif not is_member:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
     resp = DocumentDetailResponse.model_validate(document)
     if document.current_revision_id:
