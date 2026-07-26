@@ -32,7 +32,7 @@ WORKFLOWS: dict[str, dict] = {
             _p("reflect", "Reflect", "reflect"),
         ],
         "templates": {"spec": "gstack-plan", "design": "design-doc"},
-        "spec_pipeline": "atlas-default",  # #428 re-points to interleaved-verified
+        "spec_pipeline": "interleaved-verified",  # FR+AC interleave + global AC critic (#428)
         "skill": "gstack-ros-adapter",
     },
     "spec-kit": {

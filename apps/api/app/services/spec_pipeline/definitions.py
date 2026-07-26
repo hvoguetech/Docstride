@@ -12,12 +12,14 @@ from __future__ import annotations
 
 from typing import Iterator, Optional
 
-# The legacy order, extracted 1:1 from SpecWriterEngine.execute() (spec_writer.py).
+# The legacy order, extracted 1:1 from SpecWriterEngine.execute() (spec_writer.py). ``ask_first``
+# reflects the #401 pre-draft gate now in the legacy body, so atlas-default stays behavior-identical.
 ATLAS_DEFAULT_STAGES = [
     "resolve_inputs",
     "resolve_rubric",
     "resolve_template",
     "compose_prompt",
+    "ask_first",
     "generate",
     "lint_repair",
     "extract_questions",
@@ -26,11 +28,33 @@ ATLAS_DEFAULT_STAGES = [
     "finalize",
 ]
 
+# Interleaved + verified (#428): FR+AC interleaved in the draft, nested per-subsection AC rows, and a
+# global AC-coverage/EARS critic (with repair) after structuring. Same base stages as atlas-default.
+INTERLEAVED_VERIFIED_STAGES = [
+    "resolve_inputs",
+    "resolve_rubric",
+    "resolve_template",
+    {"key": "compose_prompt", "config": {"interleave_acs": True}},
+    "ask_first",
+    "generate",
+    "lint_repair",
+    "extract_questions",
+    "persist",
+    {"key": "structure", "config": {"nested": True}},
+    {"key": "ac_critic", "config": {"repair": True, "nested": True}},
+    "finalize",
+]
+
 SPEC_PIPELINES: dict[str, dict] = {
     "atlas-default": {
         "slug": "atlas-default",
         "name": "Atlas (default)",
         "stages": list(ATLAS_DEFAULT_STAGES),
+    },
+    "interleaved-verified": {
+        "slug": "interleaved-verified",
+        "name": "Interleaved + verified",
+        "stages": list(INTERLEAVED_VERIFIED_STAGES),
     },
 }
 

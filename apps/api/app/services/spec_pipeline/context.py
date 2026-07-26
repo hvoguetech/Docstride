@@ -67,6 +67,7 @@ class SpecContext:
     system: str = ""
     user: str = ""
     grounding: dict = field(default_factory=dict)
+    retrieved_context: str = ""   # the retrieved grounding block, consumed by the ask_first stage (#428)
 
     # produced artifacts
     draft: str = ""

@@ -132,10 +132,10 @@ def test_builtins_declare_spec_pipeline():
         assert get_pipeline(wf["spec_pipeline"])["slug"]  # resolves (real or guarded fallback)
 
 
-def test_resolve_active_pipeline_default_is_atlas_default():
-    # No db → platform-default workflow (gstack) → its spec_pipeline (atlas-default today).
-    from app.services.workflows import resolve_active_pipeline
-    assert resolve_active_pipeline()["slug"] == "atlas-default"
+def test_resolve_active_pipeline_follows_default_workflow():
+    # No db → platform-default workflow → its spec_pipeline (gstack → interleaved-verified since #428).
+    from app.services.workflows import resolve_active_pipeline, WORKFLOWS, DEFAULT_WORKFLOW
+    assert resolve_active_pipeline()["slug"] == WORKFLOWS[DEFAULT_WORKFLOW]["spec_pipeline"]
 
 
 def test_resolve_active_pipeline_reads_workflow_key(monkeypatch):
@@ -170,3 +170,70 @@ def test_driver_passes_per_stage_config_to_context():
     }
     driver.run_pipeline(None, object(), pipeline_slug="_cfg")
     assert seen["config"] == {"interleave_acs": True}
+
+
+# ── P4: interleaved-verified pipeline + ask_first / ac_critic stages (atlas #428) ─
+
+def test_ask_first_and_ac_critic_registered():
+    have = set(stage.available())
+    assert "ask_first" in have and "ac_critic" in have
+
+
+def test_atlas_default_includes_ask_first_for_legacy_parity():
+    # #401 added the ask-first gate to the legacy body, so atlas-default must carry it too.
+    assert "ask_first" in ATLAS_DEFAULT_STAGES
+    i = ATLAS_DEFAULT_STAGES.index
+    assert i("compose_prompt") < i("ask_first") < i("generate")
+
+
+def test_ac_coverage_flags_uncovered_requirements():
+    from app.services.spec_pipeline.stages import _ac_coverage
+    body = (
+        "## Requirements\n"
+        "**FR-1**: the user can log in\n"
+        "**FR-2**: the session persists\n"
+        "**AC-1** (verifies FR-1): Given a user When they log in Then a session starts\n"
+    )
+    cov = _ac_coverage(body)
+    assert cov["frs"] == ["FR-1", "FR-2"]
+    assert cov["covered"] == ["FR-1"]
+    assert cov["uncovered"] == ["FR-2"]
+
+
+def test_ac_coverage_empty_body():
+    from app.services.spec_pipeline.stages import _ac_coverage
+    assert _ac_coverage("no requirements here")["uncovered"] == []
+
+
+def test_interleaved_verified_pipeline_shape():
+    d = get_pipeline("interleaved-verified")
+    entries = dict(iter_stages(d))
+    assert entries["compose_prompt"] == {"interleave_acs": True}
+    assert entries["structure"] == {"nested": True}
+    assert entries["ac_critic"].get("repair") is True
+    keys = [k for k, _ in iter_stages(d)]
+    assert "ask_first" in keys and "ac_critic" in keys
+
+
+def test_gstack_uses_interleaved_verified(monkeypatch):
+    from app.services import workflows
+    assert workflows.WORKFLOWS["gstack"]["spec_pipeline"] == "interleaved-verified"
+    monkeypatch.setattr(workflows, "resolve_active_workflow",
+                        lambda *a, **k: workflows.WORKFLOWS["gstack"])
+    assert workflows.resolve_active_pipeline()["slug"] == "interleaved-verified"
+
+
+def test_generate_skips_streaming_when_skeleton_present(monkeypatch):
+    # ask_first may set ctx.draft to a skeleton; generate must NOT stream again.
+    import app.services.llm as llm_mod
+    from app.services.spec_pipeline.context import SpecContext
+
+    def _boom(*a, **k):
+        raise AssertionError("stream_llm must not be called when a skeleton draft exists")
+
+    monkeypatch.setattr(llm_mod, "stream_llm", _boom)
+    ctx = SpecContext(run=object())
+    ctx.draft = "# Skeleton\n## Summary\nidea\n## Open questions\n- q?"
+    res = stage.resolve("generate").run(None, ctx)
+    assert res.status == "ok"
+    assert ctx.draft.startswith("# Skeleton")  # unchanged — no streaming happened

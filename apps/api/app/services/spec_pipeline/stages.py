@@ -12,6 +12,7 @@ are reused here, so there is a single source of truth for the generation logic.
 from __future__ import annotations
 
 import logging
+import re
 
 from app.services.spec_pipeline.context import SpecContext, StageResult
 from app.services.spec_pipeline.stage import SpecStage, register
@@ -114,11 +115,24 @@ class ComposePromptStage(SpecStage):
         if ctx.params.get("mode") != "refine":
             _ctx, grounding = _retrieved_context(db, ctx.repository, ctx.prompt)
             ctx.grounding = grounding
+            ctx.retrieved_context = _ctx or ""   # kept for the ask_first stage (#428)
             if _ctx:
                 user = f"{_ctx}\n\n{user}"
                 _note = " · ".join(f"{v} {k}" for k, v in grounding.items() if v) or "none"
                 ctx.events.write(type="thinking", role="assistant",
                                  preview=f"Gathered project context for grounding: {_note}.")
+                try:
+                    ctx.document.grounding = grounding  # "Grounded on …" chip (#401 parity)
+                except Exception:  # pragma: no cover - column absent pre-migration
+                    pass
+        # Interleave mode (#428): steer the writer to place each AC immediately after the FR it
+        # verifies (same subsection), not in a separate section. Config from the pipeline entry.
+        if ctx.stage_config.get("interleave_acs"):
+            ctx.system += (
+                "\n\nIMPORTANT — INTERLEAVE acceptance criteria: write each functional requirement "
+                "and then, IMMEDIATELY BELOW IT, its acceptance criteria — do NOT collect them in a "
+                "separate Acceptance Criteria section. Keep the exact "
+                "`**AC-N** (verifies FR-M): Given … When … Then …` form.")
         ctx.user = user
         return StageResult()
 
@@ -146,14 +160,16 @@ class GenerateStage(SpecStage):
             except Exception:  # streaming is best-effort; the persisted rows are the record
                 pass
 
-        draft = stream_llm(ctx.system, ctx.user, model=ctx.model(),
-                           api_key=ctx.creds.api_key, on_delta=on_delta)
+        # ask_first (#428) may have already produced a skeleton draft; only stream a full draft when
+        # none exists yet (mirrors the legacy `if draft is None: draft = stream_llm(...)`).
+        if not ctx.draft:
+            draft = stream_llm(ctx.system, ctx.user, model=ctx.model(),
+                               api_key=ctx.creds.api_key, on_delta=on_delta)
+            thinking = "".join(ctx.thinking_buf).strip()
+            if thinking:
+                ctx.events.write(type="thinking", role="assistant", preview=thinking[:_PREVIEW_MAX])
+            ctx.draft = (draft or "".join(ctx.text_buf)).strip()
 
-        thinking = "".join(ctx.thinking_buf).strip()
-        if thinking:
-            ctx.events.write(type="thinking", role="assistant", preview=thinking[:_PREVIEW_MAX])
-
-        ctx.draft = (draft or "".join(ctx.text_buf)).strip()
         if not ctx.draft:
             return StageResult(status="fail", outcome="the spec writer returned no content")
         return StageResult()
@@ -231,13 +247,18 @@ class StructureStage(SpecStage):
     def run(self, db, ctx: SpecContext) -> StageResult:
         try:
             from app.services import prompt_registry, spec_body_parse, spec_extraction
-            resolved = prompt_registry.resolve(db, spec_extraction.PROMPT_KEY, ctx.repository)
-            parsed = spec_extraction.extract_from_text(
-                ctx.document.title, ctx.body, model=ctx.creds.model, api_key=ctx.creds.api_key,
-                system=resolved.system, preamble=resolved.preamble,
-            )
-            if not (parsed and parsed.get("sections")):
-                parsed = spec_body_parse.parse_body_to_structure(ctx.document.title, ctx.body)
+            if ctx.stage_config.get("nested"):
+                # Nested (#428/#410): deterministic tree parse so each FR's ACs persist as
+                # per-subsection rows (parent_id/level). Skips the flat LLM extract.
+                parsed = spec_body_parse.parse_body_to_tree(ctx.document.title, ctx.body)
+            else:
+                resolved = prompt_registry.resolve(db, spec_extraction.PROMPT_KEY, ctx.repository)
+                parsed = spec_extraction.extract_from_text(
+                    ctx.document.title, ctx.body, model=ctx.creds.model, api_key=ctx.creds.api_key,
+                    system=resolved.system, preamble=resolved.preamble,
+                )
+                if not (parsed and parsed.get("sections")):
+                    parsed = spec_body_parse.parse_body_to_structure(ctx.document.title, ctx.body)
             if parsed and parsed.get("sections"):
                 ctx.structure_summary = spec_extraction.persist_extraction(db, ctx.document, parsed)
                 logger.info("spec_writer structured %s: %s", ctx.document.id, ctx.structure_summary)
@@ -270,10 +291,111 @@ class FinalizeStage(SpecStage):
         return StageResult(detail=ctx.detail)
 
 
+class AskFirstStage(SpecStage):
+    """Pre-draft ask-first gate (#401 behavior, staged in #428). If the idea + retrieved context is
+    too thin to draft confidently, produce a SKELETON (idea + section stubs + blocking questions)
+    into ``ctx.draft`` instead of guessing — the generate stage then skips streaming. Gated to
+    generate-mode + ``SPEC_ASK_FIRST_ENABLED`` (and an optional stage ``enabled`` config). Reuses
+    ``spec_writer._sufficiency_check`` / ``_skeleton`` so there is a single implementation.
+
+    In ``atlas-default`` this keeps parity with the current legacy ``execute()`` body; best-effort
+    throughout — a classifier hiccup falls through to a normal full draft."""
+    key = "ask_first"
+
+    def run(self, db, ctx: SpecContext) -> StageResult:
+        from app.core.config import settings
+        from app.services.spec_writer import _skeleton, _sufficiency_check
+        if ctx.params.get("mode") == "refine" or not ctx.stage_config.get("enabled", True) \
+                or not getattr(settings, "SPEC_ASK_FIRST_ENABLED", True):
+            return StageResult(status="skip")
+        try:
+            suff = _sufficiency_check(ctx.prompt, ctx.retrieved_context, ctx.template_sections,
+                                      model=ctx.model(), api_key=ctx.creds.api_key)
+        except Exception:  # pragma: no cover - a classifier hiccup must never block drafting
+            logger.debug("ask_first sufficiency check skipped", exc_info=True)
+            return StageResult(status="skip")
+        if not suff.get("sufficient", True):
+            questions = suff.get("questions") or []
+            ctx.draft = _skeleton(ctx.document.title, ctx.prompt, ctx.template_sections, questions)
+            ctx.events.write(type="thinking", role="assistant",
+                             preview="Not enough detail to draft confidently — asking first: "
+                                     + "; ".join(q[:80] for q in questions[:3]))
+        return StageResult()
+
+
+# Acceptance-criteria coverage — a functional requirement is "covered" when some AC names it.
+_FR_DEF = re.compile(r"\*\*(FR-\d+)\*\*", re.IGNORECASE)
+_FR_VERIFIES = re.compile(r"verifies\s+(FR-\d+)", re.IGNORECASE)
+
+
+def _ac_coverage(body_md: str) -> dict:
+    """Which functional requirements in the body have ≥1 acceptance criterion naming them. Returns
+    ``{frs, covered, uncovered}`` (order-preserving). Pure — no DB/LLM."""
+    frs = list(dict.fromkeys(m.upper() for m in _FR_DEF.findall(body_md or "")))
+    covered = {m.upper() for m in _FR_VERIFIES.findall(body_md or "")}
+    return {"frs": frs, "covered": sorted(covered), "uncovered": [fr for fr in frs if fr not in covered]}
+
+
+class AcCriticStage(SpecStage):
+    """Global acceptance-criteria pass (#428): after structuring, check that every functional
+    requirement has an AC and that requirements read measurably (EARS). Records findings on the run;
+    when ``config.repair`` is set, re-prompts ONCE to write ACs for the uncovered requirements and
+    re-structures (idempotent). Fully best-effort — never fails the draft."""
+    key = "ac_critic"
+
+    def run(self, db, ctx: SpecContext) -> StageResult:
+        try:
+            from app.services import ears
+            cov = _ac_coverage(ctx.body)
+            try:
+                ears_find = ears.findings_for_document(db, ctx.document)
+            except Exception:  # pragma: no cover
+                ears_find = {"violations": 0}
+            findings = {"uncovered_frs": cov["uncovered"],
+                        "ears_violations": int(ears_find.get("violations", 0) or 0)}
+            ctx.detail["ac_critic"] = findings
+            if cov["uncovered"]:
+                ctx.events.write(
+                    type="thinking", role="assistant",
+                    preview=(f"AC critic: {len(cov['uncovered'])} requirement(s) without an "
+                             f"acceptance criterion: {', '.join(cov['uncovered'][:5])}"))
+                if ctx.stage_config.get("repair"):
+                    self._repair(db, ctx, cov["uncovered"])
+            return StageResult(detail={"ac_critic": findings})
+        except Exception:  # pragma: no cover - the critic must never fail the draft
+            logger.debug("ac_critic skipped", exc_info=True)
+            return StageResult()
+
+    def _repair(self, db, ctx: SpecContext, uncovered: list) -> None:
+        from app.services import spec_body_parse, spec_extraction
+        from app.services.llm import call_llm
+        user = (
+            "The specification below has requirements with NO acceptance criterion. Write ONE testable "
+            f"acceptance criterion for each of: {', '.join(uncovered)}. Use EXACTLY the form "
+            "`**AC-N** (verifies FR-M): Given … When … Then …`, continuing the existing AC numbering. "
+            "Output ONLY the new AC lines, one per line — no prose, no headings.\n\n"
+            f"Specification:\n\"\"\"\n{ctx.body}\n\"\"\""
+        )
+        new_acs = (call_llm("You write precise, testable Given/When/Then acceptance criteria.",
+                            user, model=ctx.model(), api_key=ctx.creds.api_key) or "").strip()
+        if not new_acs:
+            return
+        ctx.body = f"{ctx.body.rstrip()}\n\n{new_acs}\n"
+        if ctx.revision is not None:      # keep the persisted revision in sync
+            ctx.revision.content_text = ctx.body
+            ctx.revision.content_json = {"type": "doc", "format": "markdown", "source": ctx.body}
+            db.flush()
+        parsed = (spec_body_parse.parse_body_to_tree(ctx.document.title, ctx.body)
+                  if ctx.stage_config.get("nested")
+                  else spec_body_parse.parse_body_to_structure(ctx.document.title, ctx.body))
+        if parsed and parsed.get("sections"):
+            spec_extraction.persist_extraction(db, ctx.document, parsed)  # idempotent — adds new ACs
+
+
 # Self-register the built-ins (import-time; cheap — no heavy deps at module scope).
 for _stage in (
     ResolveInputsStage(), ResolveRubricStage(), ResolveTemplateStage(), ComposePromptStage(),
-    GenerateStage(), LintRepairStage(), ExtractQuestionsStage(), PersistStage(),
-    StructureStage(), FinalizeStage(),
+    AskFirstStage(), GenerateStage(), LintRepairStage(), ExtractQuestionsStage(), PersistStage(),
+    StructureStage(), AcCriticStage(), FinalizeStage(),
 ):
     register(_stage)
