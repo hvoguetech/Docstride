@@ -38,7 +38,9 @@ function buildTree(flat: WsFolder[], docs: WsDoc[]): FolderNode[] {
   return roots;
 }
 
-export function WorkspaceDocsSidebar({ slug, activeDocId }: { slug: string; activeDocId?: string | null }) {
+export function WorkspaceDocsSidebar({ slug, activeDocId, onSelectDoc }: {
+  slug: string; activeDocId?: string | null; onSelectDoc?: (id: string) => void;
+}) {
   const { data: docsResp, isLoading: ld } = useApiQuery<{ documents: WsDoc[] }>(
     ['ws-docs', slug], `/workspaces/${slug}/documents`);
   const { data: folders, isLoading: lf } = useApiQuery<WsFolder[]>(
@@ -68,6 +70,7 @@ export function WorkspaceDocsSidebar({ slug, activeDocId }: { slug: string; acti
       linkBase={`/workspaces/${slug}/docs`}
       readOnly
       activeDocId={activeDocId}
+      onSelectDoc={onSelectDoc}
     />
   );
 }

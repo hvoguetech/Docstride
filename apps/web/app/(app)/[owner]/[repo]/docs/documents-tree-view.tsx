@@ -45,6 +45,9 @@ interface DocumentsTreeViewProps {
   // mutating action + the release/footer/upload controls) so it works against scopes — e.g. the
   // workspace Documents view — that don't have the repo-only endpoints. Defaults preserve behavior.
   linkBase?: string; readOnly?: boolean;
+  // Master-detail without navigation (atlas #445): when provided, clicking a document calls this
+  // instead of routing to `linkBase/{id}` — the caller shows the doc in a right pane, URL unchanged.
+  onSelectDoc?: (id: string) => void;
 }
 
 type MoveTarget = { kind: 'document' | 'file'; id: string; name: string; folderId: string | null };
@@ -54,6 +57,7 @@ type MoveTarget = { kind: 'document' | 'file'; id: string; name: string; folderI
 interface TreeActions {
   owner: string; repo: string;
   linkBase: string; readOnly: boolean;
+  onSelectDoc?: (id: string) => void;
   busy: string | null;
   openFolder: (id: string) => void;
   newDoc: (folderId: string) => void;
@@ -248,6 +252,10 @@ function DocRow({ doc, owner, repo, level, activeDocId }: {
       <FileText className="h-4 w-4 text-primary shrink-0" />
       {a.selectMode ? (
         <button type="button" onClick={() => a.toggleDoc(doc.id)} className="flex-1 text-sm truncate text-left">
+          {doc.title}
+        </button>
+      ) : a.onSelectDoc ? (
+        <button type="button" onClick={() => a.onSelectDoc!(doc.id)} className="flex-1 text-sm truncate text-left hover:underline">
           {doc.title}
         </button>
       ) : (
@@ -448,7 +456,7 @@ export function FileViewerDialog({ file, owner, repo, onClose }: {
 
 export function DocumentsTreeView({
   folders, documents, files, owner, repo, activeFolderId, activeDocId,
-  linkBase, readOnly = false,
+  linkBase, readOnly = false, onSelectDoc,
 }: DocumentsTreeViewProps) {
   const docsBase = linkBase ?? `/${owner}/${repo}/docs`;
   const router = useRouter();
@@ -545,7 +553,7 @@ export function DocumentsTreeView({
 
   const actions: TreeActions = {
     owner, repo, busy,
-    linkBase: docsBase, readOnly,
+    linkBase: docsBase, readOnly, onSelectDoc,
     selectMode, selectedDocs, toggleDoc,
     openFolder: (id) => router.push(`/${owner}/${repo}/docs?folder=${id}`),
     newDoc: (folderId) => router.push(folderId ? `/${owner}/${repo}/docs?folder=${folderId}&new=document` : `/${owner}/${repo}/docs?new=document`),
