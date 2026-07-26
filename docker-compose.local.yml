@@ -1,0 +1,86 @@
+# ros — single-machine, single-user LOCAL edition (epic #429, atlas #430).
+#
+#   cp .env.local.example .env.local      # then put your Anthropic key in it
+#   docker compose -f docker-compose.local.yml up --build
+#
+# No Redis, no MinIO, no OpenFGA, no cloud services: agent runs dispatch in-process
+# (EDITION=local), blobs live on a local volume, code execution runs in-process, and
+# auth is a single seeded user. Postgres (with pgvector + ltree) is bundled so the DB /
+# search / embedding code path is identical to production.
+services:
+  postgres:
+    image: pgvector/pgvector:pg16        # Postgres 16 + pgvector; ltree ships in contrib
+    container_name: ros-local-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ros
+      POSTGRES_USER: ros
+      POSTGRES_PASSWORD: ros
+    volumes:
+      - ros_local_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ros"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks: [ros-local]
+
+  api:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+    container_name: ros-local-api
+    restart: unless-stopped
+    env_file: [.env.local]               # your ANTHROPIC_API_KEY (+ optional seed overrides)
+    environment:
+      EDITION: local                     # → in-process dispatch (no Redis / worker)
+      DATABASE_URL: postgresql://ros:ros@postgres:5432/ros
+      STORAGE_DRIVER: local
+      LOCAL_STORAGE_PATH: /data/uploads
+      RUN_STREAM_FANOUT: memory
+      RBAC_FGA_ENABLED: "false"
+      CODING_AGENT_ALLOW_EXEC: "true"     # in-process coding agent may read/write/run in its workspace
+      CODING_AGENT_WORKSPACE_ROOT: /workspaces
+      BACKEND_CORS_ORIGINS: http://localhost:3000
+      # Stable dev secrets so tokens validate across restarts. CHANGE for any shared host.
+      SECRET_KEY: local-dev-secret-change-me
+      JWT_SECRET: local-dev-jwt-change-me
+      JWT_REFRESH_SECRET: local-dev-jwt-refresh-change-me
+    # Migrate → seed the single local user+workspace → serve. provision.py hard-exits 0,
+    # seed_local.py is idempotent, then uvicorn takes over.
+    command: >
+      sh -c "python provision.py &&
+             python seed_local.py &&
+             uvicorn app.main:app --host 0.0.0.0 --port 4000"
+    ports: ["4000:4000"]
+    volumes:
+      - ros_local_blobs:/data/uploads
+      - ros_local_ws:/workspaces
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [ros-local]
+
+  web:
+    build:
+      context: ./apps/web
+      dockerfile: Dockerfile
+    container_name: ros-local-web
+    restart: unless-stopped
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:4000
+    ports: ["3000:3000"]
+    depends_on: [api]
+    networks: [ros-local]
+
+# The MCP server (apps/mcp) is an OPTIONAL client — it needs a GPM_API_KEY minted for the
+# seeded user, so it is left out of the default up. See docs/self-host.md to enable it.
+
+volumes:
+  ros_local_pg:
+  ros_local_blobs:
+  ros_local_ws:
+
+networks:
+  ros-local:
+    driver: bridge

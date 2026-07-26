@@ -255,6 +255,22 @@ class Settings(BaseSettings):
     DEBUG: bool = True
     LOG_LEVEL: str = "INFO"
 
+    # ── Edition / deployment profile (open-core, atlas #429 / #430) ───────────────
+    # "cloud" (default) = the managed, multi-user SaaS build: Celery/Redis dispatch and
+    # the cloud integrations. "local" = the single-machine, single-user OSS build —
+    # agent runs dispatch IN-PROCESS (no Redis and no separate Celery worker). The other
+    # local defaults (STORAGE_DRIVER=local, RBAC_FGA_ENABLED=false, RUN_STREAM_FANOUT=memory,
+    # LangGraph MemorySaver, no orchestrator/freestyle/neon) are already the field defaults
+    # above, so the local profile simply leaves them unset — no behaviour change for cloud.
+    EDITION: str = "cloud"                 # "cloud" | "local"
+    # Force a dispatch driver. "auto" (default) = inline when EDITION=local, else celery.
+    RUN_DISPATCHER: str = "auto"           # "auto" | "celery" | "inline"
+
+    @property
+    def is_local_edition(self) -> bool:
+        """True for the single-machine, single-user OSS build (EDITION=local)."""
+        return (self.EDITION or "").strip().lower() == "local"
+
     class Config:
         env_file = _ENV_FILES
         case_sensitive = True

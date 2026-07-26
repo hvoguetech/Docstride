@@ -50,8 +50,19 @@ _INLINE = InlineDispatcher()
 
 
 def get_dispatcher() -> AgentDispatcher:
-    """The active dispatch driver. Celery today; the swap point for Inngest et al. tomorrow."""
-    return _CELERY
+    """The active dispatch driver — the single swap point (Inngest et al. tomorrow).
+
+    Celery in the cloud edition; **inline** in the single-machine local edition
+    (EDITION=local) so launched runs execute in-process with no Redis and no separate
+    worker (atlas #430). An explicit RUN_DISPATCHER ('celery' | 'inline') forces a driver
+    regardless of edition."""
+    from ..core.config import settings
+    choice = (getattr(settings, "RUN_DISPATCHER", "auto") or "auto").strip().lower()
+    if choice == "inline":
+        return _INLINE
+    if choice == "celery":
+        return _CELERY
+    return _INLINE if settings.is_local_edition else _CELERY
 
 
 def inline_dispatcher() -> AgentDispatcher:
