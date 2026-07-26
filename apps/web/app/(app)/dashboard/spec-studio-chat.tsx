@@ -583,7 +583,7 @@ export function SpecStudioChat({
           onBlur={() => requestAnimationFrame(closeMention)}
         />
         {mention.open && mentionMatches.length > 0 && (
-          <div className="absolute left-0 right-0 top-full z-50 mt-1 max-h-56 overflow-y-auto rounded-md border bg-popover p-1 shadow-lg">
+          <div className="absolute left-0 right-0 bottom-full z-50 mb-1 max-h-56 overflow-y-auto rounded-md border bg-popover p-1 shadow-lg">
             <div className="px-2 py-1 text-[11px] uppercase tracking-wide text-muted-foreground">Reference a document</div>
             {mentionMatches.map((d, i) => (
               <button
@@ -601,7 +601,7 @@ export function SpecStudioChat({
           </div>
         )}
         {prompt.startsWith('/') && !mention.open && (
-          <div className="absolute left-0 right-0 top-full z-40 mt-1 rounded-md border bg-popover p-1 text-xs shadow-lg">
+          <div className="absolute left-0 right-0 bottom-full z-40 mb-1 max-h-48 overflow-y-auto rounded-md border bg-popover p-1 text-xs shadow-lg">
             <div className="px-2 py-1 text-[11px] uppercase tracking-wide text-muted-foreground">Commands</div>
             <div className="px-2 py-0.5"><code className="text-primary">/ask</code> &lt;question&gt; — answer from the spec + its decision trail (read-only)</div>
             <div className="px-2 py-0.5"><code className="text-primary">/refine</code> &lt;section&gt; — &lt;change&gt; — rewrite just that section</div>
