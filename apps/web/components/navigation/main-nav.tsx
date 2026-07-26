@@ -65,6 +65,12 @@ const navigation: NavItem[] = [
     description: 'Browse, create, and manage every project and its team'
   },
   {
+    title: 'Documents',
+    href: '/documents',
+    icon: FileText,
+    description: 'Workspace knowledge — docs & folders, independent of projects'
+  },
+  {
     title: 'Reviews',
     href: '/reviews',
     icon: MessageSquare,

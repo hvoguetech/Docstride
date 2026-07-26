@@ -129,8 +129,8 @@ export default function BuilderPage() {
     let cancelled = false;
     (async () => {
       try {
-        const list = await apiFetch<{ slug: string }[]>('/workspaces');
-        const arr = Array.isArray(list) ? list : [];
+        const res = await apiFetch<{ workspaces: { slug: string }[] }>('/workspaces');
+        const arr = Array.isArray(res?.workspaces) ? res.workspaces : [];
         if (cancelled || !arr.length) return;
         const saved = typeof window !== 'undefined' ? localStorage.getItem('settings.workspaceSlug') : null;
         setWorkspaceSlug(arr.find((w) => w.slug === saved)?.slug ?? arr[0].slug);
@@ -149,8 +149,13 @@ export default function BuilderPage() {
         const list = Array.isArray(res?.repositories) ? res.repositories : [];
         if (!cancelled) {
           setRepos(list);
+          // Deep-link from the Documents hub (/builder?new=workspace) opens a fresh
+          // WORKSPACE-level (repo-less) spec draft — so don't auto-bind the first project.
+          const wantsWorkspaceNew =
+            typeof window !== 'undefined' &&
+            new URLSearchParams(window.location.search).get('new') === 'workspace';
           const first = list.find((r) => r.owner?.username);
-          if (first) setActiveRepo(`${first.owner!.username}/${first.name}`);
+          if (first && !wantsWorkspaceNew) setActiveRepo(`${first.owner!.username}/${first.name}`);
         }
       } catch {
         /* the switcher simply stays empty */
