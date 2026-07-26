@@ -32,6 +32,7 @@ WORKFLOWS: dict[str, dict] = {
             _p("reflect", "Reflect", "reflect"),
         ],
         "templates": {"spec": "gstack-plan", "design": "design-doc"},
+        "spec_pipeline": "atlas-default",  # #428 re-points to interleaved-verified
         "skill": "gstack-ros-adapter",
     },
     "spec-kit": {
@@ -45,6 +46,7 @@ WORKFLOWS: dict[str, dict] = {
             _p("ship", "Ship", "shipped"),
         ],
         "templates": {"spec": "spec-kit-spec", "plan": "spec-kit-plan", "tasks": "spec-kit-tasks"},
+        "spec_pipeline": "atlas-default",  # #428 re-points to speckit-split
         "skill": None,
     },
     "kiro": {
@@ -57,6 +59,7 @@ WORKFLOWS: dict[str, dict] = {
             _p("ship", "Ship", "shipped"),
         ],
         "templates": {"spec": "ears-prd", "design": "design-doc"},
+        "spec_pipeline": "atlas-default",
         "skill": None,
     },
     "atlas-native": {
@@ -70,6 +73,7 @@ WORKFLOWS: dict[str, dict] = {
             _p("reflect", "Reflect", "reflect"),
         ],
         "templates": {"spec": "product-spec", "design": "design-doc", "backend": "backend-dev"},
+        "spec_pipeline": "atlas-default",
         "skill": None,
     },
 }
@@ -126,6 +130,21 @@ def resolve_active_workflow(db=None, repository=None, workspace=None) -> dict:
     """The ACTIVE workflow dict for a scope (repo → workspace → platform default gstack)."""
     slug, _ = resolve_active_slug(db, repository=repository, workspace=workspace)
     return get_workflow(slug)
+
+
+def resolve_active_pipeline(db=None, repository=None, workspace=None) -> dict:
+    """The active SPEC PIPELINE for a scope — the ``spec_pipeline`` of the active workflow
+    (repo → workspace → platform default), guarded-fallback to ``atlas-default`` for an unknown or
+    empty slug.
+
+    The pipeline is a PROPERTY OF THE WORKFLOW (decided in #424), so this reuses the very same
+    repo→workspace→platform ``WorkflowSetting`` chain as ``resolve_active_workflow`` — no separate
+    setting or migration. Built-ins all point at ``atlas-default`` today; #428 introduces the
+    alternative pipelines (interleaved-verified / speckit-split) and re-points gstack / spec-kit.
+    """
+    from .spec_pipeline.definitions import get_pipeline
+    wf = resolve_active_workflow(db, repository=repository, workspace=workspace)
+    return get_pipeline(wf.get("spec_pipeline"))
 
 
 def set_active_workflow(db, slug: str, *, repository=None, workspace=None,

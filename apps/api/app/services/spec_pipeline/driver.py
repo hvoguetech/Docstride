@@ -21,12 +21,11 @@ logger = logging.getLogger(__name__)
 
 
 def run_pipeline(db, run, *, pipeline_slug: Optional[str] = None) -> RunOutcome:
-    """Run the ``pipeline_slug`` pipeline (default ``atlas-default``) for ``run``.
-
-    ``pipeline_slug`` is explicit for now; #426 wires it to the active workflow's ``spec_pipeline``.
-    """
+    """Run a spec pipeline for ``run``. An explicit ``pipeline_slug`` wins; otherwise the pipeline is
+    resolved from the run's ACTIVE WORKFLOW (repo → workspace → platform), since the pipeline is a
+    property of the workflow (atlas #426)."""
     ctx = SpecContext(run=run)
-    definition = get_pipeline(pipeline_slug)
+    definition = get_pipeline(pipeline_slug) if pipeline_slug is not None else _active_definition(db, run)
     for key, config in iter_stages(definition):
         stage = resolve(key)
         ctx.stage_config = config
@@ -41,3 +40,24 @@ def run_pipeline(db, run, *, pipeline_slug: Optional[str] = None) -> RunOutcome:
             logger.debug("spec pipeline %s: halted at stage %s", definition.get("slug"), key)
             break
     return RunOutcome(status="completed", outcome=ctx.outcome, detail=ctx.detail)
+
+
+def _active_definition(db, run) -> dict:
+    """The pipeline bound to the run's active workflow (repo → workspace → platform → atlas-default).
+    Resolves the run's Repository (or Workspace, for a project-less spec) and reads its active
+    workflow's ``spec_pipeline``. Guarded: any failure falls back to the default pipeline so
+    drafting never breaks on a resolution hiccup."""
+    try:
+        from app.models.repository import Repository
+        from app.models.workspace import Workspace
+        from app.services.workflows import resolve_active_pipeline
+        repo = None
+        if getattr(run, "repository_id", None):
+            repo = db.query(Repository).filter(Repository.id == run.repository_id).first()
+        ws = None
+        if repo is None and getattr(run, "workspace_id", None):
+            ws = db.query(Workspace).filter(Workspace.id == run.workspace_id).first()
+        return resolve_active_pipeline(db, repository=repo, workspace=ws)
+    except Exception:  # pragma: no cover - resolution must never break drafting
+        logger.debug("active-pipeline resolution failed; using default", exc_info=True)
+        return get_pipeline(None)

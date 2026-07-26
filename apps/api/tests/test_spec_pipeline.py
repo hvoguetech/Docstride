@@ -120,3 +120,53 @@ def test_driver_skip_continues():
 def test_resolve_unknown_stage_raises():
     with pytest.raises(ValueError):
         stage.resolve("no_such_stage_xyz")
+
+
+# ── P2: pipeline is a property of the active workflow (atlas #426) ────────────────
+
+def test_builtins_declare_spec_pipeline():
+    from app.services.workflows import WORKFLOWS
+    from app.services.spec_pipeline.definitions import get_pipeline
+    for slug, wf in WORKFLOWS.items():
+        assert "spec_pipeline" in wf, f"workflow {slug!r} missing spec_pipeline"
+        assert get_pipeline(wf["spec_pipeline"])["slug"]  # resolves (real or guarded fallback)
+
+
+def test_resolve_active_pipeline_default_is_atlas_default():
+    # No db → platform-default workflow (gstack) → its spec_pipeline (atlas-default today).
+    from app.services.workflows import resolve_active_pipeline
+    assert resolve_active_pipeline()["slug"] == "atlas-default"
+
+
+def test_resolve_active_pipeline_reads_workflow_key(monkeypatch):
+    from app.services import workflows
+    definitions.SPEC_PIPELINES["_wf_test"] = {"slug": "_wf_test", "name": "t", "stages": ["finalize"]}
+    monkeypatch.setattr(workflows, "resolve_active_workflow",
+                        lambda *a, **k: {"slug": "_tmp", "spec_pipeline": "_wf_test"})
+    assert workflows.resolve_active_pipeline()["slug"] == "_wf_test"
+
+
+def test_resolve_active_pipeline_unknown_slug_falls_back(monkeypatch):
+    from app.services import workflows
+    monkeypatch.setattr(workflows, "resolve_active_workflow",
+                        lambda *a, **k: {"slug": "x", "spec_pipeline": "does-not-exist"})
+    assert workflows.resolve_active_pipeline()["slug"] == "atlas-default"
+
+
+def test_driver_passes_per_stage_config_to_context():
+    seen = {}
+
+    class Recorder(stage.SpecStage):
+        key = "cfg_recorder"
+
+        def run(self, db, ctx):
+            seen["config"] = dict(ctx.stage_config)
+            return StageResult()
+
+    stage.register(Recorder())
+    definitions.SPEC_PIPELINES["_cfg"] = {
+        "slug": "_cfg", "name": "c",
+        "stages": [{"key": "cfg_recorder", "config": {"interleave_acs": True}}],
+    }
+    driver.run_pipeline(None, object(), pipeline_slug="_cfg")
+    assert seen["config"] == {"interleave_acs": True}
