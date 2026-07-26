@@ -89,3 +89,58 @@ def describe_pipeline(definition: dict) -> dict:
 def all_pipelines() -> list[dict]:
     """Every built-in pipeline, described — the list a pipeline picker/editor renders (atlas #427)."""
     return [describe_pipeline(p) for p in SPEC_PIPELINES.values()]
+
+
+def stages_from_graph(graph: dict) -> list[dict]:
+    """Ordered ``[{key, config}]`` from a React Flow ``{nodes, edges}`` graph (atlas #436).
+
+    Nodes carry ``data.stageKey`` (+ optional ``data.config``); edges define order. Walks the linear
+    chain from the node(s) with no incoming edge, following one out-edge per node, then appends any
+    disconnected nodes in insertion order. Nodes whose ``stageKey`` isn't a registered stage are
+    dropped, so a malformed graph degrades gracefully rather than crashing a run."""
+    from app.services.spec_pipeline.stage import available
+    nodes = {n["id"]: n for n in (graph or {}).get("nodes", []) or []
+             if isinstance(n, dict) and n.get("id")}
+    edges = [(e.get("source"), e.get("target")) for e in (graph or {}).get("edges", []) or []
+             if isinstance(e, dict) and e.get("source") and e.get("target")]
+    known = set(available())
+    incoming = {t for _, t in edges}
+    nxt: dict = {}
+    for s, t in edges:
+        nxt.setdefault(s, t)  # linear: first out-edge wins
+    starts = [nid for nid in nodes if nid not in incoming] or list(nodes)
+    ordered, seen = [], set()
+    for start in starts:
+        cur = start
+        while cur in nodes and cur not in seen:
+            seen.add(cur)
+            ordered.append(cur)
+            cur = nxt.get(cur)
+    for nid in nodes:  # disconnected leftovers, in insertion order
+        if nid not in seen:
+            ordered.append(nid)
+    out = []
+    for nid in ordered:
+        data = nodes[nid].get("data") or {}
+        key = data.get("stageKey") or data.get("key")
+        if key in known:
+            out.append({"key": key, "config": data.get("config") or {}})
+    return out
+
+
+def graph_from_builtin(slug: str) -> dict:
+    """A React Flow ``{nodes, edges}`` graph laid out as a linear chain of a built-in pipeline's
+    stages — the starting point when a workspace clones a built-in to edit (atlas #436)."""
+    definition = get_pipeline(slug)
+    nodes, edges, prev = [], [], None
+    for i, (key, config) in enumerate(iter_stages(definition)):
+        nid = f"n{i}"
+        nodes.append({
+            "id": nid, "type": "stage",
+            "position": {"x": 80 + (i % 4) * 220, "y": 80 + (i // 4) * 140},
+            "data": {"stageKey": key, "config": config},
+        })
+        if prev is not None:
+            edges.append({"id": f"e{i}", "source": prev, "target": nid})
+        prev = nid
+    return {"nodes": nodes, "edges": edges}

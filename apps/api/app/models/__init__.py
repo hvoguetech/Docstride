@@ -39,6 +39,7 @@ from .skill import Skill, render_skill_md
 from .agent_definition import AgentDefinition, NODE_TYPES, AGENT_RUNTIMES, BUILTIN_AGENTS
 from .agent_role import AgentRole, BUILTIN_ROLES, CUSTOM_ROLE_KEY
 from .agent_pipeline import AgentPipeline
+from .spec_pipeline_graph import SpecPipelineGraph
 from .document_template import DocumentTemplate, TEMPLATE_SCOPES
 from .ai_stage import AIStageConfig, AIStageOverride
 from .workflow_setting import WorkflowSetting, WORKFLOW_SETTING_SCOPES

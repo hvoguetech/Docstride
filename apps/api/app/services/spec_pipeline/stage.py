@@ -43,7 +43,10 @@ def resolve(key: str) -> "SpecStage":
 
 
 def available() -> list[str]:
-    """Registered stage keys (sorted) — the catalog a pipeline editor draws from (#427)."""
+    """Registered stage keys (sorted). Imports the stages module first so the registry is populated
+    regardless of caller — the driver imports it, but resolvers / API handlers (catalog, graph →
+    stages) can run in a process where it hasn't been imported yet."""
+    from app.services.spec_pipeline import stages as _stages  # noqa: F401 — ensure registered
     return sorted(_REGISTRY)
 
 

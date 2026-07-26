@@ -257,3 +257,62 @@ def test_all_pipelines_expands_stage_entries():
     assert iv["compose_prompt"] == {"interleave_acs": True} and iv["structure"] == {"nested": True}
     ad = {s["key"]: s["config"] for s in pipes["atlas-default"]["stages"]}
     assert ad["generate"] == {}  # bare-string entries expand to empty config
+
+
+# ── P5: custom pipeline graphs — React Flow {nodes,edges} ↔ stages (atlas #436) ──
+
+def test_graph_from_builtin_roundtrips_to_stages():
+    from app.services.spec_pipeline.definitions import (
+        graph_from_builtin, stages_from_graph, get_pipeline, iter_stages)
+    g = graph_from_builtin("interleaved-verified")
+    assert len(g["nodes"]) == len(g["edges"]) + 1  # linear chain
+    roundtrip = [(s["key"], s["config"]) for s in stages_from_graph(g)]
+    original = list(iter_stages(get_pipeline("interleaved-verified")))
+    assert roundtrip == original  # order + per-stage config preserved
+
+
+def test_stages_from_graph_orders_by_edges_and_drops_unknown():
+    from app.services.spec_pipeline.definitions import stages_from_graph
+    graph = {
+        "nodes": [
+            {"id": "b", "data": {"stageKey": "generate"}},
+            {"id": "a", "data": {"stageKey": "resolve_inputs"}},
+            {"id": "x", "data": {"stageKey": "not_a_stage"}},  # unknown → dropped
+        ],
+        "edges": [{"source": "a", "target": "b"}],
+    }
+    assert [s["key"] for s in stages_from_graph(graph)] == ["resolve_inputs", "generate"]
+
+
+def test_stages_from_graph_empty():
+    from app.services.spec_pipeline.definitions import stages_from_graph
+    assert stages_from_graph({}) == []
+    assert stages_from_graph({"nodes": [], "edges": []}) == []
+
+
+def test_resolve_active_pipeline_prefers_active_custom_graph():
+    from app.services import workflows
+    from app.services.spec_pipeline.definitions import graph_from_builtin
+
+    class _Row:
+        id = "cid"
+        name = "My custom"
+        graph = graph_from_builtin("atlas-default")
+
+    class _Q:
+        def filter(self, *a, **k):
+            return self
+
+        def first(self):
+            return _Row()
+
+    class _DB:
+        def query(self, *a, **k):
+            return _Q()
+
+    class _WS:
+        id = "ws1"
+
+    out = workflows.resolve_active_pipeline(_DB(), workspace=_WS())
+    assert out["slug"].startswith("custom:") and out["name"] == "My custom"
+    assert [s["key"] for s in out["stages"]]  # ordered stages from the graph

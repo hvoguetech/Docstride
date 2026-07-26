@@ -142,7 +142,25 @@ def resolve_active_pipeline(db=None, repository=None, workspace=None) -> dict:
     setting or migration. Built-ins all point at ``atlas-default`` today; #428 introduces the
     alternative pipelines (interleaved-verified / speckit-split) and re-points gstack / spec-kit.
     """
-    from .spec_pipeline.definitions import get_pipeline
+    from .spec_pipeline.definitions import get_pipeline, stages_from_graph
+    # A workspace's ACTIVE custom pipeline graph (#436) overrides the workflow's built-in.
+    if db is not None:
+        ws_id = getattr(workspace, "id", None) or getattr(repository, "workspace_id", None)
+        if ws_id is not None:
+            try:
+                from ..models.spec_pipeline_graph import SpecPipelineGraph
+                row = (db.query(SpecPipelineGraph)
+                       .filter(SpecPipelineGraph.workspace_id == ws_id,
+                               SpecPipelineGraph.is_active.is_(True)).first())
+                if row is not None:
+                    stages = stages_from_graph(row.graph or {})
+                    if stages:
+                        return {"slug": f"custom:{row.id}", "name": row.name, "stages": stages}
+            except Exception:  # table absent (pre-migration) / lookup failed → fall back to built-in
+                try:
+                    db.rollback()
+                except Exception:
+                    pass
     wf = resolve_active_workflow(db, repository=repository, workspace=workspace)
     return get_pipeline(wf.get("spec_pipeline"))
 
