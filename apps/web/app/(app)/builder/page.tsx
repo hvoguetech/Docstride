@@ -149,13 +149,22 @@ export default function BuilderPage() {
         const list = Array.isArray(res?.repositories) ? res.repositories : [];
         if (!cancelled) {
           setRepos(list);
-          // Deep-link from the Documents hub (/builder?new=workspace) opens a fresh
-          // WORKSPACE-level (repo-less) spec draft — so don't auto-bind the first project.
-          const wantsWorkspaceNew =
-            typeof window !== 'undefined' &&
-            new URLSearchParams(window.location.search).get('new') === 'workspace';
-          const first = list.find((r) => r.owner?.username);
-          if (first && !wantsWorkspaceNew) setActiveRepo(`${first.owner!.username}/${first.name}`);
+          const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+          // Deep-link from a spec ("Open in Builder", /builder?owner=&repo=&doc=) → bind that spec so
+          // you can keep refining it (Spec tab + chat Send). Takes precedence over the first-project default.
+          const linkOwner = params?.get('owner');
+          const linkRepo = params?.get('repo');
+          const linkDoc = params?.get('doc');
+          // /builder?new=workspace opens a fresh WORKSPACE-level (repo-less) draft — don't auto-bind a project.
+          const wantsWorkspaceNew = params?.get('new') === 'workspace';
+          if (linkOwner && linkRepo && linkDoc) {
+            setActiveRepo(`${linkOwner}/${linkRepo}`);
+            setActiveDoc({ owner: linkOwner, repo: linkRepo, docId: linkDoc });
+            setActiveTab('spec');
+          } else {
+            const first = list.find((r) => r.owner?.username);
+            if (first && !wantsWorkspaceNew) setActiveRepo(`${first.owner!.username}/${first.name}`);
+          }
         }
       } catch {
         /* the switcher simply stays empty */

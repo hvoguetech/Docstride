@@ -18,7 +18,7 @@ import { ShareDialog } from './share-dialog';
 import { PlanDialog } from './plan-dialog';
 import { SpecAgentPane } from './spec-agent-pane';
 import { SpecReferences } from './spec-references';
-import { Loader2, FileText, PanelLeftClose, PanelLeftOpen, Sparkles, Rocket, Target, MoreHorizontal, UserCog } from 'lucide-react';
+import { Loader2, FileText, PanelLeftClose, PanelLeftOpen, Sparkles, Rocket, Target, MoreHorizontal, UserCog, Wand2 } from 'lucide-react';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu';
 
 interface ApiRevision {
@@ -235,6 +235,11 @@ export default function DocumentPage() {
               <TransferOwnerDialog owner={owner} repo={repo} docId={docId} open={transferOpen} onOpenChange={setTransferOpen} showTrigger={false} />
               <PlanDialog owner={owner} repo={repo} docId={docId} open={planOpen} onOpenChange={setPlanOpen} onLocked={() => refetchDoc()} />
               <div className="flex-1" />
+              <Button asChild variant="ghost" size="sm" className="h-8 shrink-0" title="Refine this spec in the Builder">
+                <Link href={`/builder?owner=${owner}&repo=${repo}&doc=${docId}`}>
+                  <Wand2 className="h-4 w-4 mr-1.5" /> Open in Builder
+                </Link>
+              </Button>
               <Button
                 variant={agentOpen ? 'secondary' : 'ghost'} size="sm" className="h-8 shrink-0"
                 onClick={() => setAgentOpen((v) => !v)}
