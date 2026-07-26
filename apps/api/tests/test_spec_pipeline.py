@@ -237,3 +237,23 @@ def test_generate_skips_streaming_when_skeleton_present(monkeypatch):
     res = stage.resolve("generate").run(None, ctx)
     assert res.status == "ok"
     assert ctx.draft.startswith("# Skeleton")  # unchanged — no streaming happened
+
+
+# ── P3: /spec-pipelines API surface — catalog + described pipelines (atlas #427) ──
+
+def test_stage_catalog_covers_all_registered():
+    from app.services.spec_pipeline.stage import catalog, available
+    cat = catalog()
+    assert {c["key"] for c in cat} == set(available())
+    for c in cat:
+        assert c["label"] and "description" in c
+
+
+def test_all_pipelines_expands_stage_entries():
+    from app.services.spec_pipeline.definitions import all_pipelines
+    pipes = {p["slug"]: p for p in all_pipelines()}
+    assert "atlas-default" in pipes and "interleaved-verified" in pipes
+    iv = {s["key"]: s["config"] for s in pipes["interleaved-verified"]["stages"]}
+    assert iv["compose_prompt"] == {"interleave_acs": True} and iv["structure"] == {"nested": True}
+    ad = {s["key"]: s["config"] for s in pipes["atlas-default"]["stages"]}
+    assert ad["generate"] == {}  # bare-string entries expand to empty config

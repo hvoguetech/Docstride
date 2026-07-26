@@ -45,3 +45,18 @@ def resolve(key: str) -> "SpecStage":
 def available() -> list[str]:
     """Registered stage keys (sorted) — the catalog a pipeline editor draws from (#427)."""
     return sorted(_REGISTRY)
+
+
+def catalog() -> list[dict]:
+    """``[{key, label, description}]`` for every registered stage — the palette a pipeline editor
+    (atlas #427) draws from. ``description`` is the first line of the stage class docstring."""
+    from app.services.spec_pipeline import stages as _stages  # noqa: F401 — ensure stages registered
+    out = []
+    for key in sorted(_REGISTRY):
+        doc = (_REGISTRY[key].__class__.__doc__ or "").strip()
+        out.append({
+            "key": key,
+            "label": key.replace("_", " ").title(),
+            "description": doc.split("\n", 1)[0].strip() if doc else "",
+        })
+    return out

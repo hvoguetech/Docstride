@@ -75,3 +75,17 @@ def iter_stages(definition: dict) -> Iterator[tuple[str, dict]]:
             yield entry, {}
         elif isinstance(entry, dict) and entry.get("key"):
             yield entry["key"], (entry.get("config") or {})
+
+
+def describe_pipeline(definition: dict) -> dict:
+    """A pipeline for the API/UI (atlas #427): slug, name, and stages expanded to ``[{key, config}]``."""
+    return {
+        "slug": definition.get("slug"),
+        "name": definition.get("name"),
+        "stages": [{"key": k, "config": cfg} for k, cfg in iter_stages(definition)],
+    }
+
+
+def all_pipelines() -> list[dict]:
+    """Every built-in pipeline, described — the list a pipeline picker/editor renders (atlas #427)."""
+    return [describe_pipeline(p) for p in SPEC_PIPELINES.values()]
