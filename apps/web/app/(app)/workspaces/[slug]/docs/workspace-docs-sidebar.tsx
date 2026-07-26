@@ -8,9 +8,10 @@
  * like the project Specs tab without the repo-only actions.
  */
 
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useApiQuery } from '@/lib/api-query';
 import { DocumentsTreeView } from '@/app/(app)/[owner]/[repo]/docs/documents-tree-view';
+import { WorkspaceShareDialog, type ShareTarget } from '@/app/(app)/documents/share-dialog';
 import { Loader2 } from 'lucide-react';
 
 interface WsFolder { id: string; name: string; parent_id: string | null; path?: string | null }
@@ -38,9 +39,10 @@ function buildTree(flat: WsFolder[], docs: WsDoc[]): FolderNode[] {
   return roots;
 }
 
-export function WorkspaceDocsSidebar({ slug, activeDocId, onSelectDoc }: {
-  slug: string; activeDocId?: string | null; onSelectDoc?: (id: string) => void;
+export function WorkspaceDocsSidebar({ slug, activeDocId, onSelectDoc, canManage = false }: {
+  slug: string; activeDocId?: string | null; onSelectDoc?: (id: string) => void; canManage?: boolean;
 }) {
+  const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null);
   const { data: docsResp, isLoading: ld } = useApiQuery<{ documents: WsDoc[] }>(
     ['ws-docs', slug], `/workspaces/${slug}/documents`);
   const { data: folders, isLoading: lf } = useApiQuery<WsFolder[]>(
@@ -61,16 +63,21 @@ export function WorkspaceDocsSidebar({ slug, activeDocId, onSelectDoc }: {
   }
 
   return (
-    <DocumentsTreeView
-      folders={tree}
-      documents={documents}
-      files={[]}
-      owner={slug}
-      repo={slug}
-      linkBase={`/workspaces/${slug}/docs`}
-      readOnly
-      activeDocId={activeDocId}
-      onSelectDoc={onSelectDoc}
-    />
+    <>
+      <DocumentsTreeView
+        folders={tree}
+        documents={documents}
+        files={[]}
+        owner={slug}
+        repo={slug}
+        linkBase={`/workspaces/${slug}/docs`}
+        readOnly
+        activeDocId={activeDocId}
+        onSelectDoc={onSelectDoc}
+        onShareDoc={canManage ? (id, title) => setShareTarget({ kind: 'document', id, title }) : undefined}
+        onShareFolder={canManage ? (id, name) => setShareTarget({ kind: 'folder', id, title: name }) : undefined}
+      />
+      <WorkspaceShareDialog slug={slug} target={shareTarget} onClose={() => setShareTarget(null)} />
+    </>
   );
 }

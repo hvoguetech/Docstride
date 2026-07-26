@@ -48,6 +48,12 @@ interface DocumentsTreeViewProps {
   // Master-detail without navigation (atlas #445): when provided, clicking a document calls this
   // instead of routing to `linkBase/{id}` — the caller shows the doc in a right pane, URL unchanged.
   onSelectDoc?: (id: string) => void;
+  // Per-row Share affordances (atlas #437): when provided, a Share button appears on each doc /
+  // folder row (even in readOnly nav mode) and calls back — so a scope that manages its OWN sharing
+  // (the workspace Documents hub) can open its own dialog against workspace endpoints. Repo docs
+  // pass neither, so their tree is unchanged.
+  onShareDoc?: (id: string, title: string) => void;
+  onShareFolder?: (id: string, name: string) => void;
 }
 
 type MoveTarget = { kind: 'document' | 'file'; id: string; name: string; folderId: string | null };
@@ -58,6 +64,8 @@ interface TreeActions {
   owner: string; repo: string;
   linkBase: string; readOnly: boolean;
   onSelectDoc?: (id: string) => void;
+  onShareDoc?: (id: string, title: string) => void;
+  onShareFolder?: (id: string, name: string) => void;
   busy: string | null;
   openFolder: (id: string) => void;
   newDoc: (folderId: string) => void;
@@ -170,6 +178,17 @@ function FolderNodeComponent({
           </Badge>
         )}
 
+        {a.onShareFolder && (
+          <Button
+            variant="ghost" size="sm"
+            className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0"
+            title="Share folder"
+            onClick={(e) => { e.stopPropagation(); a.onShareFolder!(folder.id, folder.name); }}
+          >
+            <Share2 className="h-3.5 w-3.5" />
+          </Button>
+        )}
+
         {!a.readOnly && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -262,6 +281,16 @@ function DocRow({ doc, owner, repo, level, activeDocId }: {
         <Link href={`${a.linkBase}/${doc.id}`} className="flex-1 text-sm truncate hover:underline">
           {doc.title}
         </Link>
+      )}
+      {a.onShareDoc && (
+        <Button
+          variant="ghost" size="sm"
+          className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0"
+          title="Share document"
+          onClick={(e) => { e.stopPropagation(); a.onShareDoc!(doc.id, doc.title); }}
+        >
+          <Share2 className="h-3.5 w-3.5" />
+        </Button>
       )}
       {!a.readOnly && (
       <DropdownMenu>
@@ -456,7 +485,7 @@ export function FileViewerDialog({ file, owner, repo, onClose }: {
 
 export function DocumentsTreeView({
   folders, documents, files, owner, repo, activeFolderId, activeDocId,
-  linkBase, readOnly = false, onSelectDoc,
+  linkBase, readOnly = false, onSelectDoc, onShareDoc, onShareFolder,
 }: DocumentsTreeViewProps) {
   const docsBase = linkBase ?? `/${owner}/${repo}/docs`;
   const router = useRouter();
@@ -553,7 +582,7 @@ export function DocumentsTreeView({
 
   const actions: TreeActions = {
     owner, repo, busy,
-    linkBase: docsBase, readOnly, onSelectDoc,
+    linkBase: docsBase, readOnly, onSelectDoc, onShareDoc, onShareFolder,
     selectMode, selectedDocs, toggleDoc,
     openFolder: (id) => router.push(`/${owner}/${repo}/docs?folder=${id}`),
     newDoc: (folderId) => router.push(folderId ? `/${owner}/${repo}/docs?folder=${folderId}&new=document` : `/${owner}/${repo}/docs?new=document`),

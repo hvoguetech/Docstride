@@ -98,7 +98,7 @@ export function WorkspaceDocsExplorer({ slug, initialDocId = null }: {
 
       <div className="flex min-h-0 flex-1 gap-6 px-4 py-4">
         <aside className="w-64 shrink-0 overflow-y-auto border-r pr-4">
-          <WorkspaceDocsSidebar slug={slug} activeDocId={selectedId} onSelectDoc={setSelectedId} />
+          <WorkspaceDocsSidebar slug={slug} activeDocId={selectedId} onSelectDoc={setSelectedId} canManage={isManager} />
         </aside>
         <div className="min-w-0 flex-1 overflow-y-auto">
           {selectedId ? (

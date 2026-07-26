@@ -223,3 +223,56 @@ def test_reader_opens_repoless_workspace_document(client, support_ws, owner, db)
 
 def test_reader_404_for_doc_not_in_workspace(client, support_ws):
     assert client.get(f"{_docs(support_ws.slug)}/{uuid.uuid4()}").status_code == 404
+
+
+# ── Per-doc / per-folder sharing at the workspace scope (atlas #437) ──────────
+
+
+def test_ws_document_share_lifecycle_as_manager(client, support_ws, owner, db, make_user):
+    doc = _make_ws_doc(db, support_ws, owner, repository_id=None)
+    target = make_user(username="ws_share_t")
+    base = f"{_docs(support_ws.slug)}/{doc.id}/shares"
+    assert client.post(base, json={"username": target.username, "role": "viewer"}).status_code == 201
+    rows = client.get(base).json()
+    assert any(r["username"] == target.username and r["role"] == "viewer" for r in rows)
+    assert client.post(base, json={"username": target.username, "role": "editor"}).status_code == 201  # upgrade
+    assert client.delete(f"{base}/{target.id}").status_code == 204
+    assert not any(r.get("username") == target.username for r in client.get(base).json())
+
+
+def test_ws_folder_share_as_manager(client, support_ws, owner, db, make_user):
+    f = Folder(workspace_id=support_ws.id, name="ShareF", path="ShareF")
+    db.add(f); db.flush()
+    target = make_user(username="ws_fshare_t")
+    base = f"{_folders(support_ws.slug)}/{f.id}/shares"
+    assert client.post(base, json={"username": target.username, "role": "editor"}).status_code == 201
+    assert any(r["username"] == target.username for r in client.get(base).json())
+
+
+def test_ws_document_share_author_can_manage(client, support_ws, owner, db, make_user):
+    author = make_user(username="ws_author")  # not a workspace member/manager
+    doc = _make_ws_doc(db, support_ws, author, repository_id=None)
+    client.set_user(author)
+    assert client.get(f"{_docs(support_ws.slug)}/{doc.id}/shares").status_code == 200
+
+
+def test_ws_document_share_forbidden_for_outsider(client, support_ws, owner, db, make_user):
+    doc = _make_ws_doc(db, support_ws, owner, repository_id=None)
+    client.set_user(make_user(username="ws_outsider"))
+    base = f"{_docs(support_ws.slug)}/{doc.id}/shares"
+    assert client.get(base).status_code == 403
+    assert client.post(base, json={"username": "x", "role": "viewer"}).status_code == 403
+
+
+def test_ws_folder_share_requires_manager(client, support_ws, owner, db, make_user):
+    f = Folder(workspace_id=support_ws.id, name="ShareF2", path="ShareF2")
+    db.add(f); db.flush()
+    client.set_user(make_user(username="ws_nonmgr"))
+    assert client.get(f"{_folders(support_ws.slug)}/{f.id}/shares").status_code == 403
+
+
+def test_ws_share_team_and_public_require_fga(client, support_ws, owner, db):
+    doc = _make_ws_doc(db, support_ws, owner, repository_id=None)
+    base = f"{_docs(support_ws.slug)}/{doc.id}/shares"
+    assert client.post(base, json={"team_id": str(uuid.uuid4()), "role": "viewer"}).status_code == 400
+    assert client.post(base, json={"public": True, "role": "viewer"}).status_code == 400
