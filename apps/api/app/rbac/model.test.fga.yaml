@@ -36,6 +36,11 @@ tuples:
   # agent principal owned by (created by) carol — its authority ceiling
   - { user: "user:carol", relation: owner, object: "agent:carolbot" }
 
+  # workspace-level doc (project-independent, #421/#422) + workspace doc-space grants
+  - { user: "workspace:acme", relation: workspace,   object: "document:WSDOC" }
+  - { user: "user:heidi",     relation: docs_viewer, object: "workspace:acme" }
+  - { user: "user:ivan",      relation: docs_editor, object: "workspace:acme" }
+
 tests:
   - name: folder-share cascades down to a doc in a subfolder
     check:
@@ -103,6 +108,33 @@ tests:
       - user: "user:dave"
         object: "agent:carolbot"
         assertions: { owner: false }
+
+  - name: workspace doc-space grants — grant-based access to a project-independent doc (#421)
+    check:
+      - user: "user:heidi"       # granted docs_viewer on the workspace
+        object: "document:WSDOC"
+        context: { actor_type: human }
+        assertions: { viewer: true, editor: false }
+      - user: "user:ivan"        # granted docs_editor
+        object: "document:WSDOC"
+        context: { actor_type: human }
+        assertions: { viewer: true, editor: true }
+      - user: "user:alice"       # workspace admin → full_access → sees all docs (management)
+        object: "document:WSDOC"
+        context: { actor_type: human }
+        assertions: { viewer: true }
+      - user: "user:carol"       # plain member, no doc grant → NOT visible (grant-based, hard cutover)
+        object: "document:WSDOC"
+        context: { actor_type: human }
+        assertions: { viewer: false }
+      - user: "user:nobody"      # no role at all
+        object: "document:WSDOC"
+        context: { actor_type: human }
+        assertions: { viewer: false }
+      - user: "user:heidi"       # doc-space grant does NOT leak into repo-bound docs
+        object: "document:D1"
+        context: { actor_type: human }
+        assertions: { viewer: false }
 
   - name: reverse index — frank sees D1 (folder cascade) only; not D2 (not an acme member)
     list_objects:

@@ -347,6 +347,51 @@ async def specs_overview(
     return out
 
 
+@router.get("/linked", response_model=DocumentListResponse)
+async def list_project_linked_documents(
+    owner: str,
+    repo: str,
+    include_archived: bool = Query(False, description="Include superseded/deprecated documents"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Docs DERIVED for this project via its issues (docs decoupling #421/#423): every document
+    linked to an issue in this repo — through the issue↔document link OR a spec section's
+    linked_issue_id. This is the project 'Docs tab' as a filtered view once documents are
+    workspace-level and no longer repo-owned. Additive — the default repo docs list (GET "") is
+    unchanged until the phase-4 cutover. Defined before /{doc_id} so 'linked' isn't read as an id."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    issue_ids = [i for (i,) in db.query(Issue.id).filter(Issue.repository_id == repository.id).all()]
+    if not issue_ids:
+        return DocumentListResponse(documents=[], total=0)
+
+    doc_ids: set = set()
+    for row in db.execute(
+        issue_document_table.select()
+        .with_only_columns(issue_document_table.c.document_id)
+        .where(issue_document_table.c.issue_id.in_(issue_ids))
+    ).all():
+        doc_ids.add(row[0])
+    for (did,) in (
+        db.query(SpecSection.document_id)
+        .filter(SpecSection.linked_issue_id.in_(issue_ids))
+        .distinct()
+        .all()
+    ):
+        doc_ids.add(did)
+    if not doc_ids:
+        return DocumentListResponse(documents=[], total=0)
+
+    query = db.query(Document).filter(Document.id.in_(doc_ids))
+    if not include_archived:
+        query = query.filter(Document.context_status == ContextStatus.active)
+    docs = query.order_by(Document.updated_at.desc()).all()
+    return DocumentListResponse(
+        documents=[DocumentResponse.model_validate(d) for d in docs],
+        total=len(docs),
+    )
+
+
 @router.get("/{doc_id}/coverage-gaps")
 async def document_coverage_gaps(
     owner: str,

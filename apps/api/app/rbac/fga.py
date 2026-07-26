@@ -217,6 +217,27 @@ def list_object_grants(object_ref: str) -> list:
     return out
 
 
+def list_workspace_doc_grants(slug: str) -> list:
+    """Read the explicit docs_viewer/docs_editor doc-space grants on a workspace (atlas #421).
+    Returns [{"user": <subject>, "role": "viewer"|"editor"}] — subjects like ``user:<name>`` or
+    ``group:<id>#member`` (team). Computed grants (owner/admin via full_access) are NOT stored as
+    tuples, so this lists only the grants an admin explicitly made. [] when off / on error."""
+    if not enabled():
+        return []
+    out = []
+    try:
+        from openfga_sdk import ReadRequestTupleKey
+
+        client = get_client()
+        for rel, role in (("docs_viewer", "viewer"), ("docs_editor", "editor")):
+            resp = client.read(ReadRequestTupleKey(relation=rel, object=ws(slug)))
+            for t in (getattr(resp, "tuples", None) or []):
+                out.append({"user": t.key.user, "role": role})
+    except Exception:
+        logger.warning("FGA list_workspace_doc_grants failed for %s", slug, exc_info=True)
+    return out
+
+
 def check_as_agent(
     agent_username: str, relation: str, object: str, *, owner_username: Optional[str] = None
 ) -> bool:
@@ -374,6 +395,32 @@ def share_folder_workspace(folder_id, slug: str) -> None:
 
 def unshare_folder_workspace(folder_id, slug: str) -> None:
     write(deletes=[Tuple(ws(slug), "shared_workspace", folder(folder_id))])
+
+
+def grant_workspace_docs(slug: str, relation: str, *, username=None, team_id=None) -> None:
+    """Workspace doc-space grant (atlas #421). relation = 'docs_viewer' | 'docs_editor';
+    grantee is a user OR a team → access across ALL docs/folders in the workspace."""
+    subject = group_member(str(team_id)) if team_id else user_ref(username)
+    write(writes=[Tuple(subject, relation, ws(slug))], mirror=True, desc=f"grant {relation} {slug}")
+
+
+def revoke_workspace_docs(slug: str, relation: str, *, username=None, team_id=None) -> None:
+    subject = group_member(str(team_id)) if team_id else user_ref(username)
+    write(deletes=[Tuple(subject, relation, ws(slug))], mirror=True, desc=f"revoke {relation} {slug}")
+
+
+def set_document_workspace(doc_id, slug: str) -> None:
+    """Home a document in a workspace (project-independent). document:<id>#workspace@workspace:<slug>."""
+    write(writes=[Tuple(ws(slug), "workspace", doc(doc_id))], mirror=True, desc=f"doc workspace {doc_id}")
+
+
+def set_folder_workspace(folder_id, slug: str, parent_id=None) -> None:
+    """Home a folder in a workspace (project-independent). Also writes the parent edge when
+    the folder is nested, so a workspace-level folder tree cascades shares like a repo tree."""
+    writes = [Tuple(ws(slug), "workspace", folder(folder_id))]
+    if parent_id is not None:
+        writes.append(Tuple(folder(parent_id), "parent", folder(folder_id)))
+    write(writes=writes, mirror=True, desc=f"folder workspace {folder_id}")
 
 
 def seed_workspace_human(slug: str) -> None:
