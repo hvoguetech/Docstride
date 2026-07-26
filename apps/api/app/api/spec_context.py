@@ -146,6 +146,54 @@ class AskRequest(BaseModel):
     question: str
 
 
+def _decision_trail(db: Session, doc: Document) -> tuple[list, list]:
+    """The AI's build-time DECISION TRAIL for /ask (atlas #401), so it can answer 'why/what did we
+    decide' — not just what the spec says. Returns (blocks, citations):
+      • Decisions   — answered clarifying questions (the choices made).
+      • Grounding   — what the last draft was built on ({specs, code, issues}).
+      • Reasoning   — the thinking from this doc's recent spec_writer runs.
+    Every source is guarded; a failure just drops that block."""
+    from ..models.agent_trace import AgentRun, AgentTraceEvent
+    blocks, cites = [], []
+
+    try:
+        from ..services import spec_questions
+        qa = spec_questions.answered_pairs(db, doc.id)
+        if qa:
+            blocks.append("### Decisions (answered clarifying questions)\n"
+                          + "\n".join(f"- Q: {a['question']}\n  A: {a['answer']}" for a in qa))
+            cites.append("Decisions")
+    except Exception:
+        pass
+
+    g = getattr(doc, "grounding", None)
+    if isinstance(g, dict) and any(g.values()):
+        blocks.append("### Grounding (context the draft was built on)\n"
+                      + ", ".join(f"{v} {k}" for k, v in g.items() if v))
+        cites.append("Grounding")
+
+    try:
+        runs = (db.query(AgentRun)
+                .filter(AgentRun.runtime == "spec_writer",
+                        AgentRun.engine_input["document_id"].astext == str(doc.id))
+                .order_by(AgentRun.started_at.desc().nullslast()).limit(3).all())
+        reasoning = []
+        for r in runs:
+            evs = (db.query(AgentTraceEvent)
+                   .filter(AgentTraceEvent.run_id == r.id, AgentTraceEvent.type == "thinking").all())
+            think = " ".join((e.preview or "") for e in evs).strip()
+            if think:
+                reasoning.append(f"- {(r.outcome or 'draft')[:80]}: {think[:800]}")
+        if reasoning:
+            blocks.append("### Writer reasoning (why the draft turned out this way)\n"
+                          + "\n".join(reasoning))
+            cites.append("Writer reasoning")
+    except Exception:
+        pass
+
+    return blocks, cites
+
+
 @router.post("/documents/{doc_id}/ask")
 async def spec_ask(
     owner: str, repo: str, doc_id: str,
@@ -153,7 +201,8 @@ async def spec_ask(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Grounded Q&A: answer using ONLY the spec + its referenced docs, cited by title."""
+    """Grounded Q&A: answer using ONLY the spec + its referenced docs + the AI's build-time decision
+    trail (clarifying Q&A, grounding, writer reasoning), cited by title. Read-only — never modifies."""
     repository = _repo_or_404(owner, repo, db, current_user)
     doc = _doc_or_404(db, repository, doc_id)
     question = (body.question or "").strip()
@@ -174,9 +223,15 @@ async def spec_ask(
             continue
         blocks.append(f"### {title}\n{text[:4000]}")
         citations.append(title)
+
+    # Widen grounding to the AI's decision trail so /ask can answer "why/what did we decide".
+    trail_blocks, trail_cites = _decision_trail(db, doc)
+    blocks += trail_blocks
+    citations += trail_cites
+
     if not blocks:
-        return {"answer": "There's no content in this spec or its references yet to answer from.",
-                "citations": []}
+        return {"answer": "There's no content in this spec, its references, or its decision trail yet "
+                          "to answer from.", "citations": []}
 
     from ..services import ai_stage_resolver
     from ..services.llm import call_llm
@@ -186,10 +241,11 @@ async def spec_ask(
                           "workspace settings to enable grounded answers.", "citations": []}
 
     system = (
-        "You answer questions about a product spec using ONLY the provided documents. Be concise, "
-        "cite the document titles you used inline like (Title), and if the answer isn't in the "
-        "documents, say so plainly — do not invent."
+        "You answer questions about a product spec AND how it was built, using ONLY the provided "
+        "material — the spec, its references, and its decision trail (answered clarifying questions, "
+        "what it was grounded on, and the writer's reasoning). Be concise, cite the sources you used "
+        "inline like (Title), and if the answer isn't in the material, say so plainly — do not invent."
     )
-    user = f"Documents:\n\n{chr(10).join(blocks)}\n\n---\nQuestion: {question}"
+    user = f"Material:\n\n{chr(10).join(blocks)}\n\n---\nQuestion: {question}"
     answer = (call_llm(system, user, model=creds.model, api_key=creds.api_key) or "").strip()
     return {"answer": answer or "Couldn't produce an answer right now — try again.", "citations": citations}

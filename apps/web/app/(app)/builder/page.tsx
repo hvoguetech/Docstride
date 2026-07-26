@@ -101,6 +101,8 @@ export default function BuilderPage() {
   const [attachGithub, setAttachGithub] = useState('');
   // Every spec across the user's projects — powers the category-grouped spec switcher.
   const [allSpecs, setAllSpecs] = useState<BuilderSpecRow[]>([]);
+  // Bumped when a chat slash-command (/refine) edits the active spec → refetch the Spec tab.
+  const [specRefreshTick, setSpecRefreshTick] = useState(0);
   const [specSearch, setSpecSearch] = useState('');
 
   const loadSpecs = useCallback(() => {
@@ -339,6 +341,7 @@ export default function BuilderPage() {
             activeDocId={activeDocId || undefined}
             activeSpecTitle={activeSpecRow?.title || undefined}
             onClearActiveSpec={() => setActiveDoc(null)}
+            onSpecEdited={() => setSpecRefreshTick((t) => t + 1)}
             onAttachRepo={(text) => { setAttachGithub(text.trim()); setActiveTab('attach'); }}
           >
             {/* Open clarifying questions as answerable cards (answer → Refine). Live dialogue lives
@@ -386,7 +389,7 @@ export default function BuilderPage() {
             <div className="min-h-0 flex-1 overflow-y-auto p-4">
               <TabsContent value="spec" className="mt-0">
                 {owner && repo ? (
-                  <BuilderSpec owner={owner} repo={repo} docId={activeDocId || undefined} />
+                  <BuilderSpec owner={owner} repo={repo} docId={activeDocId || undefined} refreshTick={specRefreshTick} />
                 ) : (
                   <EmptyState icon={FileText} title="Spec" blurb="Generate or pick a spec to read it here." />
                 )}

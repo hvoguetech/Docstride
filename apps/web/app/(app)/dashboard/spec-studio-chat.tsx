@@ -50,6 +50,7 @@ export function SpecStudioChat({
   activeDocId,
   activeSpecTitle,
   onClearActiveSpec,
+  onSpecEdited,
   onAttachRepo,
   layout = 'card',
   children,
@@ -72,6 +73,8 @@ export function SpecStudioChat({
   activeDocId?: string;
   activeSpecTitle?: string;
   onClearActiveSpec?: () => void;
+  // Fired after a chat slash-command edits the spec (e.g. /refine) so the host can refresh the Spec tab.
+  onSpecEdited?: () => void;
   onAttachRepo?: (text: string) => void;
   // 'card'  → the dashboard widget (bordered Card, everything stacked).
   // 'panel' → the Builder middle pane: a full-height chat column whose transcript (empty-state,
@@ -150,6 +153,9 @@ export function SpecStudioChat({
   const [busy, setBusy] = useState(false);
   const [routing, setRouting] = useState(false);   // classifying intent for the unified Send
   const [askIntent, setAskIntent] = useState(false); // classifier was unsure → ask refine vs new
+  // Chat slash-commands: /ask answers (read-only Q&A over the spec + its decision trail) accumulate here.
+  const [askAnswers, setAskAnswers] = useState<{ q: string; a: string; citations: string[] }[]>([]);
+  const [asking, setAsking] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Inline "create new project" — name + optional stack (drives code-gen scaffolding).
@@ -477,9 +483,45 @@ export function SpecStudioChat({
   // Unified "Send": no active spec → draft a new one; active spec → let the LLM judge whether the
   // message refines THAT spec or describes a new one, then dispatch to the matching flow.
   async function handleSend() {
-    if (busy || routing) return;
-    if (!prompt.trim()) { setError('Type a message'); return; }
+    if (busy || routing || asking) return;
+    const text = prompt.trim();
+    if (!text) { setError('Type a message'); return; }
     const { owner, repo } = splitTarget();
+
+    // Slash-commands (chat-native). /ask = read-only Q&A; /refine = section-scoped edit.
+    if (text.startsWith('/ask')) {
+      const q = text.slice(4).trim();
+      if (!q) { setError('Usage: /ask <question>'); return; }
+      if (!pickedSpec || !owner || !repo) { setError('Open a spec first, then /ask about it'); return; }
+      setAsking(true); setError(null);
+      try {
+        const res = await apiFetch<{ answer: string; citations: string[] }>(
+          `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/ask`,
+          { method: 'POST', body: JSON.stringify({ question: q }) });
+        setAskAnswers((prev) => [...prev, { q, a: res.answer, citations: res.citations || [] }]);
+        setPrompt('');
+      } catch (e: any) { setError(e?.message || 'Ask failed'); }
+      finally { setAsking(false); }
+      return;
+    }
+    if (text.startsWith('/refine')) {
+      if (!pickedSpec || !owner || !repo) { setError('Open a spec first, then /refine a section'); return; }
+      const m = text.slice(7).trim().match(/^(.+?)\s*(?:—|:)\s*([\s\S]+)$/);
+      if (!m) { setError('Usage: /refine <section> — <change>'); return; }
+      const section = m[1].trim(), change = m[2].trim();
+      setAsking(true); setError(null);
+      try {
+        await apiFetch(
+          `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/sections/refine`,
+          { method: 'POST', body: JSON.stringify({ section_title: section, instruction: change }) });
+        setAskAnswers((prev) => [...prev, { q: `/refine ${section}`, a: `✓ Refined the “${section}” section — only that section changed.`, citations: [] }]);
+        setPrompt('');
+        onSpecEdited?.();  // let the host refresh the Spec tab
+      } catch (e: any) { setError(e?.message || `Couldn't refine “${section}” — check the section name`); }
+      finally { setAsking(false); }
+      return;
+    }
+
     if (!owner || !repo) { setError('Pick or create a project first'); return; }
     setAskIntent(false);
     if (!specSelected) { run('generate'); return; }
@@ -556,6 +598,13 @@ export function SpecStudioChat({
                 <span className="shrink-0 truncate text-[11px] text-muted-foreground">{d.owner}/{d.repo}</span>
               </button>
             ))}
+          </div>
+        )}
+        {prompt.startsWith('/') && !mention.open && (
+          <div className="absolute left-0 right-0 top-full z-40 mt-1 rounded-md border bg-popover p-1 text-xs shadow-lg">
+            <div className="px-2 py-1 text-[11px] uppercase tracking-wide text-muted-foreground">Commands</div>
+            <div className="px-2 py-0.5"><code className="text-primary">/ask</code> &lt;question&gt; — answer from the spec + its decision trail (read-only)</div>
+            <div className="px-2 py-0.5"><code className="text-primary">/refine</code> &lt;section&gt; — &lt;change&gt; — rewrite just that section</div>
           </div>
         )}
       </div>
@@ -647,6 +696,32 @@ export function SpecStudioChat({
 
   const errorNode = error ? <p className="text-sm text-destructive">{error}</p> : null;
 
+  // Read-only /ask results (grounded on the spec + its decision trail) — accumulate in the transcript.
+  const askNode = (askAnswers.length > 0 || asking) ? (
+    <div className="space-y-2">
+      {askAnswers.map((it, i) => (
+        <div key={i} className="rounded-lg border bg-muted/20 p-3 text-sm">
+          <div className="mb-1 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+            <Sparkles className="h-3.5 w-3.5" /> {it.q}
+          </div>
+          <div className="whitespace-pre-wrap">{it.a}</div>
+          {it.citations.length > 0 && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+              Sources: {it.citations.map((c) => (
+                <span key={c} className="rounded border bg-background px-1.5 py-0.5">{c}</span>
+              ))}
+            </div>
+          )}
+        </div>
+      ))}
+      {asking && (
+        <div className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin" /> Answering…
+        </div>
+      )}
+    </div>
+  ) : null;
+
   const liveRunNode = launch ? (
     <div className="rounded-xl border bg-muted/30 p-3 space-y-2">
       <div className="flex items-center gap-2 text-sm">
@@ -691,6 +766,7 @@ export function SpecStudioChat({
               </p>
             </div>
           )}
+          {askNode}
           {liveRunNode}
           {children}
         </div>
@@ -718,6 +794,7 @@ export function SpecStudioChat({
         {pickerRow}
         {composer}
         {errorNode}
+        {askNode}
         {liveRunNode}
       </CardContent>
     </Card>

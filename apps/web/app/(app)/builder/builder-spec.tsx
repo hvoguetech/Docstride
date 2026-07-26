@@ -46,7 +46,7 @@ const MD_CLASS =
   '[&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_blockquote]:text-muted-foreground ' +
   '[&_table]:my-2 [&_table]:w-full [&_th]:border [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_td]:border [&_td]:px-2 [&_td]:py-1';
 
-export function BuilderSpec({ owner, repo, docId }: { owner: string; repo: string; docId?: string }) {
+export function BuilderSpec({ owner, repo, docId, refreshTick }: { owner: string; repo: string; docId?: string; refreshTick?: number }) {
   const [doc, setDoc] = useState<Doc | null>(null);
   const [loading, setLoading] = useState(false);
   const [lint, setLint] = useState<Lint | null>(null);
@@ -66,7 +66,7 @@ export function BuilderSpec({ owner, repo, docId }: { owner: string; repo: strin
       .catch(() => { if (!cancelled) setDoc(null); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [owner, repo, docId]);
+  }, [owner, repo, docId, refreshTick]);
 
   // Structure conformance — computed on read, so it reflects live edits (not just the draft).
   useEffect(() => {
@@ -76,7 +76,7 @@ export function BuilderSpec({ owner, repo, docId }: { owner: string; repo: strin
       .then((l) => { if (!cancelled) setLint(l); })
       .catch(() => { if (!cancelled) setLint(null); });
     return () => { cancelled = true; };
-  }, [owner, repo, docId]);
+  }, [owner, repo, docId, refreshTick]);
 
   if (!docId) return <div className="text-sm text-muted-foreground">Generate or pick a spec to read it here.</div>;
   if (loading && !doc) return <div className="flex justify-center py-8"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>;
