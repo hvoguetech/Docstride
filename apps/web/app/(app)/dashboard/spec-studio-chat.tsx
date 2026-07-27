@@ -20,7 +20,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Sparkles, Upload, Loader2, FileText, Activity, Plus, Github, X, Send, Check } from 'lucide-react';
+import { Sparkles, Upload, Loader2, FileText, Activity, Plus, Github, X, Send, Check, UserPlus } from 'lucide-react';
 import { subscribeRunStream } from '@/lib/run-stream';
 import { Reasoning } from '@/components/ai/reasoning';
 import { Response } from '@/components/ai/response';
@@ -168,6 +168,8 @@ export function SpecStudioChat({
   // just the active project's — so each carries its project (owner/repo) for disambiguation.
   const [docs, setDocs] = useState<{ id: string; title: string; owner: string; repo: string }[]>([]);
   const [refs, setRefs] = useState<{ id: string; title: string; owner?: string; repo?: string }[]>([]);
+  // Mentionable workspace members — powers the @-picker in /invite context (vs the doc picker).
+  const [members, setMembers] = useState<{ username: string; avatar_url?: string | null; user_type?: string }[]>([]);
   const [mention, setMention] = useState<{ open: boolean; query: string; start: number }>({ open: false, query: '', start: -1 });
   const [mentionIdx, setMentionIdx] = useState(0);
   const [cmdIdx, setCmdIdx] = useState(0);
@@ -181,6 +183,22 @@ export function SpecStudioChat({
       .catch(() => { if (!cancelled) setDocs([]); });
     return () => { cancelled = true; };
   }, []);
+
+  // Fetch mentionable workspace members while the @-picker is open in /invite context — prefix-searched
+  // server-side (repo's workspace members + owner) so /invite @ suggests people, not documents.
+  useEffect(() => {
+    if (!mention.open || !/^\/invite\b/.test(prompt)) { setMembers([]); return; }
+    const [o, ...rest] = (target || '').split('/');
+    const r = rest.join('/');
+    if (!o || !r) { setMembers([]); return; }
+    let cancelled = false;
+    apiFetch<{ users: { username: string; avatar_url?: string | null; user_type?: string }[] }>(
+      `/repos/${encodeURIComponent(o)}/${encodeURIComponent(r)}/mentions/suggest?q=${encodeURIComponent(mention.query)}`)
+      .then((d) => { if (!cancelled) setMembers(Array.isArray(d?.users) ? d.users : []); })
+      .catch(() => { if (!cancelled) setMembers([]); });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mention.open, mention.query, prompt, target]);
 
   // The active spec's section headings (## and deeper) — the known values that power /refine's
   // argument intellisense, so the section is *selected* from a list rather than delimiter-parsed.
@@ -599,16 +617,31 @@ export function SpecStudioChat({
   // Reference-doc autocomplete: available whenever a project is active — references seed a NEW draft
   // OR add authoritative context to a refine. The active spec itself is excluded (already in play).
   const refsEnabled = Boolean(target);
-  const mentionMatches = mention.open && refsEnabled
+  // @ is context-aware: inside an /invite command it picks a workspace MEMBER; otherwise a reference
+  // document. This is how we differentiate the two — same key, different known-value list.
+  const mentionIsMember = mention.open && /^\/invite\b/.test(prompt);
+  const mentionMatches = mention.open && refsEnabled && !mentionIsMember
     ? docs.filter((d) => d.id !== pickedSpec && !refs.some((r) => r.id === d.id) &&
         (!mention.query ||
           d.title.toLowerCase().includes(mention.query.toLowerCase()) ||
           `${d.owner}/${d.repo}`.toLowerCase().includes(mention.query.toLowerCase()))).slice(0, 8)
     : [];
+  const memberMatches = mentionIsMember ? members.slice(0, 8) : [];   // server already prefix-filtered by q
   const addRef = (doc: { id: string; title: string; owner?: string; repo?: string }) =>
     setRefs((prev) => (prev.some((r) => r.id === doc.id) ? prev : [...prev, doc]));
   const removeRef = (id: string) => setRefs((prev) => prev.filter((r) => r.id !== id));
   const closeMention = () => setMention({ open: false, query: '', start: -1 });
+  // Pick a member in /invite context: replace the @token with "@username " so Send parses it.
+  const pickMember = (username: string) => {
+    const pos = textareaRef.current?.selectionStart ?? prompt.length;
+    if (mention.start >= 0) {
+      setPrompt(prompt.slice(0, mention.start) + `@${username} ` + prompt.slice(pos));
+    } else {
+      setPrompt((p) => `${p}@${username} `);
+    }
+    closeMention();
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  };
 
   // Command menu: open while typing a BARE command (no space/args yet) — "/", "/a", "/refine".
   const cmdMatch = !mention.open ? prompt.match(/^\/(\w*)$/) : null;
@@ -665,10 +698,16 @@ export function SpecStudioChat({
   }
 
   function onComposerKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
-    if (mention.open && mentionMatches.length) {
-      if (e.key === 'ArrowDown') { e.preventDefault(); setMentionIdx((i) => Math.min(i + 1, mentionMatches.length - 1)); return; }
+    const activeMention = mentionIsMember ? memberMatches : mentionMatches;
+    if (mention.open && activeMention.length) {
+      if (e.key === 'ArrowDown') { e.preventDefault(); setMentionIdx((i) => Math.min(i + 1, activeMention.length - 1)); return; }
       if (e.key === 'ArrowUp') { e.preventDefault(); setMentionIdx((i) => Math.max(i - 1, 0)); return; }
-      if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) { e.preventDefault(); pickDoc(mentionMatches[Math.min(mentionIdx, mentionMatches.length - 1)]); return; }
+      if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        const idx = Math.min(mentionIdx, activeMention.length - 1);
+        if (mentionIsMember) pickMember(memberMatches[idx].username); else pickDoc(mentionMatches[idx]);
+        return;
+      }
       if (e.key === 'Escape') { e.preventDefault(); closeMention(); return; }
     }
     if (cmdMatches.length) {
@@ -850,6 +889,27 @@ export function SpecStudioChat({
                 <span className="shrink-0 truncate text-[11px] text-muted-foreground">{d.owner}/{d.repo}</span>
               </button>
             ))}
+          </div>
+        )}
+        {mention.open && mentionIsMember && (
+          <div className="absolute left-0 right-0 bottom-full z-50 mb-1 max-h-56 overflow-y-auto rounded-md border bg-popover p-1 shadow-lg">
+            <div className="px-2 py-1 text-[11px] uppercase tracking-wide text-muted-foreground">Invite a member · ↑↓ Enter</div>
+            {memberMatches.length > 0 ? memberMatches.map((u, i) => (
+              <button
+                key={u.username}
+                type="button"
+                onMouseDown={(e) => { e.preventDefault(); pickMember(u.username); }}
+                className={`flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm ${i === mentionIdx ? 'bg-muted' : 'hover:bg-muted'}`}
+              >
+                <UserPlus className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 flex-1 truncate">@{u.username}</span>
+                {u.user_type === 'agent' && <span className="shrink-0 text-[10px] uppercase text-muted-foreground">agent</span>}
+              </button>
+            )) : (
+              <div className="px-2 py-1.5 text-xs text-muted-foreground">
+                {mention.query ? `No member matching “${mention.query}”` : 'Type a name to find a workspace member'}
+              </div>
+            )}
           </div>
         )}
         {cmdMatches.length > 0 && (
