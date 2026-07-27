@@ -169,6 +169,8 @@ export function SpecStudioChat({
   const [mention, setMention] = useState<{ open: boolean; query: string; start: number }>({ open: false, query: '', start: -1 });
   const [mentionIdx, setMentionIdx] = useState(0);
   const [cmdIdx, setCmdIdx] = useState(0);
+  const [sectionIdx, setSectionIdx] = useState(0);
+  const [specSections, setSpecSections] = useState<string[]>([]);   // active spec's headings — power /refine intellisense
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     let cancelled = false;
@@ -177,6 +179,29 @@ export function SpecStudioChat({
       .catch(() => { if (!cancelled) setDocs([]); });
     return () => { cancelled = true; };
   }, []);
+
+  // The active spec's section headings (## and deeper) — the known values that power /refine's
+  // argument intellisense, so the section is *selected* from a list rather than delimiter-parsed.
+  useEffect(() => {
+    const [o, ...rest] = (target || '').split('/');
+    const r = rest.join('/');
+    if (!pickedSpec || !o || !r) { setSpecSections([]); return; }
+    let cancelled = false;
+    apiFetch<{ content_text?: string; current_revision?: { content_text?: string } }>(
+      `/repos/${o}/${r}/documents/${pickedSpec}`)
+      .then((d) => {
+        if (cancelled) return;
+        const body = d.content_text || d.current_revision?.content_text || '';
+        const heads: string[] = [];
+        for (const line of body.split('\n')) {
+          const m = line.match(/^#{2,6}\s+(.+?)\s*#*\s*$/);
+          if (m) heads.push(m[1].trim());
+        }
+        setSpecSections(heads);
+      })
+      .catch(() => { if (!cancelled) setSpecSections([]); });
+    return () => { cancelled = true; };
+  }, [pickedSpec, target]);
 
   // Attached references are context-specific — clear them when the project or active spec changes.
   useEffect(() => { setRefs([]); }, [activeDocId, target]);
@@ -542,11 +567,34 @@ export function SpecStudioChat({
     requestAnimationFrame(() => textareaRef.current?.focus());
   };
 
+  // /refine section intellisense (atlas #401): once "/refine " is typed, the SECTION argument is
+  // chosen from the spec's known headings — so we identify it by matching a known heading (no
+  // delimiter needed), and offer an autocomplete while it's still being typed.
+  const sectionsByLen = [...specSections].sort((a, b) => b.length - a.length);
+  const matchKnownSection = (arg: string): string | null => {
+    const q = arg.toLowerCase();
+    return sectionsByLen.find((s) => q === s.toLowerCase() || q.startsWith(`${s.toLowerCase()} `)) || null;
+  };
+  const refineArg = (!mention.open && /^\/refine\s+/.test(prompt)) ? prompt.replace(/^\/refine\s+/, '') : null;
+  // A section is "chosen" once its known title is followed by a space (i.e. the user moved on to the change).
+  const chosenSection = refineArg != null
+    ? (sectionsByLen.find((s) => refineArg.toLowerCase().startsWith(`${s.toLowerCase()} `)) || null)
+    : null;
+  const sectionSuggest = (refineArg != null && !chosenSection && specSections.length)
+    ? specSections.filter((s) => !refineArg.trim() || s.toLowerCase().includes(refineArg.trim().toLowerCase())).slice(0, 8)
+    : [];
+  const sectionSel = Math.min(sectionIdx, Math.max(0, sectionSuggest.length - 1));
+  const pickSection = (s: string) => {
+    setPrompt(`/refine ${s} `);   // section chosen → user types the change next
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  };
+
   function onPromptChange(e: React.ChangeEvent<HTMLTextAreaElement>) {
     const val = e.target.value;
     setPrompt(val);
     if (askIntent) setAskIntent(false);   // editing the message invalidates the pending choice
-    if (/^\/\w*$/.test(val)) setCmdIdx(0); // typing a command filter → reset the highlight to the top
+    if (/^\/\w*$/.test(val)) setCmdIdx(0);      // typing a command filter → reset the highlight
+    if (/^\/refine\s/.test(val)) setSectionIdx(0); // typing the section arg → reset the section highlight
     if (!refsEnabled) return;
     const pos = e.target.selectionStart ?? val.length;
     const m = val.slice(0, pos).match(/(?:^|\s)@([\w .\-]{0,40})$/);
@@ -577,6 +625,11 @@ export function SpecStudioChat({
       if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) { e.preventDefault(); pickCmd(cmdMatches[cmdSel]); return; }
       if (e.key === 'Escape') { e.preventDefault(); setPrompt(''); return; }
     }
+    if (sectionSuggest.length) {
+      if (e.key === 'ArrowDown') { e.preventDefault(); setSectionIdx((i) => Math.min(i + 1, sectionSuggest.length - 1)); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); setSectionIdx((i) => Math.max(i - 1, 0)); return; }
+      if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) { e.preventDefault(); pickSection(sectionSuggest[sectionSel]); return; }
+    }
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); handleSend(); }
   }
 
@@ -606,11 +659,18 @@ export function SpecStudioChat({
     }
     if (text === '/refine' || text.startsWith('/refine ')) {
       if (!pickedSpec || !owner || !repo) { setError('Open a spec first, then /refine a section'); return; }
-      // Separator: a colon (tight or spaced) OR a spaced dash/em-dash — spaced so a hyphenated
-      // section title like "Non-goals" isn't split at its own hyphen.
-      const m = text.slice(7).trim().match(/^(.+?)(?:\s*:\s*|\s+(?:—|--|-)\s+)([\s\S]+)$/);
-      if (!m) { setError(COMMANDS[1].usage); return; }
-      const section = m[1].trim(), change = m[2].trim();
+      const arg = text.slice(7).trim();
+      // Prefer matching a KNOWN section heading (chosen from the intellisense list) — no delimiter
+      // needed; the remainder is the change.
+      let section = matchKnownSection(arg);
+      let change = section ? arg.slice(section.length).trim() : '';
+      if (!section) {
+        // Fallback when sections aren't loaded / the section is unknown: split on a colon or a spaced
+        // dash/em-dash (spaced so a hyphenated title like "Non-goals" isn't split at its own hyphen).
+        const m = arg.match(/^(.+?)(?:\s*:\s*|\s+(?:—|--|-)\s+)([\s\S]+)$/);
+        if (m) { section = m[1].trim(); change = m[2].trim(); }
+      }
+      if (!section || !change) { setError(COMMANDS[1].usage); return; }
       setAsking(true); setError(null);
       try {
         await apiFetch(
@@ -719,6 +779,22 @@ export function SpecStudioChat({
               >
                 <span><code className="text-primary">{c.cmd}</code> <span className="text-muted-foreground">{c.args}</span></span>
                 <span className="text-[11px] text-muted-foreground">{c.hint}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        {sectionSuggest.length > 0 && (
+          <div className="absolute left-0 right-0 bottom-full z-40 mb-1 max-h-48 overflow-y-auto rounded-md border bg-popover p-1 text-xs shadow-lg">
+            <div className="px-2 py-1 text-[11px] uppercase tracking-wide text-muted-foreground">Section to refine · ↑↓ Enter, then type the change</div>
+            {sectionSuggest.map((s, i) => (
+              <button
+                key={s}
+                type="button"
+                onMouseDown={(e) => { e.preventDefault(); pickSection(s); }}
+                className={`flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left ${i === sectionSel ? 'bg-muted' : 'hover:bg-muted'}`}
+              >
+                <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                <span className="truncate">{s}</span>
               </button>
             ))}
           </div>
