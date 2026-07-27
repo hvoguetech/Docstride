@@ -44,7 +44,6 @@ import {
   Info,
   Eye,
   EyeOff,
-  Edit,
   MoreHorizontal,
   Clock,
   FileText,
@@ -1437,28 +1436,8 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
               <span className="text-foreground font-medium">{document.title}</span>
             </div>
             <div className="flex flex-wrap items-center justify-end gap-2">
-              {!isLocked && (
-                <Button
-                  variant={isEditing ? 'default' : 'outline'}
-                  size="sm"
-                  onClick={() => {
-                    setIsEditing(!isEditing);
-                    if (!isEditing) setShowPreview(false);
-                  }}
-                >
-                  {isEditing ? (
-                    <>
-                      <Eye className="h-4 w-4 mr-1.5" />
-                      Done Editing
-                    </>
-                  ) : (
-                    <>
-                      <Edit className="h-4 w-4 mr-1.5" />
-                      Edit
-                    </>
-                  )}
-                </Button>
-              )}
+              {/* Manual editing removed (atlas #447): specs are read-only here — refine via the
+                  Builder chat ("Open in Builder"), which shows a diff + Apply. Line comments stay. */}
               {/* Send to Agents — visible when locked and has sections */}
               {isLocked && specSections.length > 0 && !sentToAgents && (
                 <Button
