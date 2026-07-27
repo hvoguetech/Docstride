@@ -688,9 +688,17 @@ export function SpecStudioChat({
       return;
     }
 
+    if (!specSelected) {
+      // A fresh draft needs a project OR an active workspace — run('generate') routes a project-less
+      // draft to the workspace endpoint (#401 Phase 2b). Only block when there's neither.
+      if ((!owner || !repo) && !workspaceSlug) { setError('Pick or create a project first'); return; }
+      setAskIntent(false);
+      run('generate');
+      return;
+    }
+    // Routing/refining an existing spec needs the project it belongs to.
     if (!owner || !repo) { setError('Pick or create a project first'); return; }
     setAskIntent(false);
-    if (!specSelected) { run('generate'); return; }
     setRouting(true); setError(null);
     let intent = 'unsure';
     try {
