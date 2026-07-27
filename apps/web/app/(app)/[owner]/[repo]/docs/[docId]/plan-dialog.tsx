@@ -32,12 +32,16 @@ type Plan = {
 const acText = (ac: AC) => ac.text || `Given ${ac.given} · When ${ac.when} · Then ${ac.then}`;
 
 export function PlanDialog({
-  owner, repo, docId, open, onOpenChange, onLocked,
+  owner, repo, docId, open, onOpenChange, onLocked, onCreated,
 }: {
   owner: string; repo: string; docId: string; open: boolean; onOpenChange: (o: boolean) => void;
   // Called after the planner run locks the spec, so the parent can refetch the document and
   // reflect its now-locked state in the editor.
   onLocked?: () => void;
+  // Called after issues are created. When provided, the dialog does NOT navigate to the new epic
+  // (the default doc-page behavior) — the embedder (e.g. the Builder Plan tab) stays in place and
+  // refreshes its own plan view instead.
+  onCreated?: (result: { epic: { number: number } | null; issues: { number: number }[]; created: number }) => void;
 }) {
   const router = useRouter();
   const base = `/repos/${owner}/${repo}/documents/${docId}`;
@@ -185,6 +189,7 @@ export function PlanDialog({
         { method: 'POST', body: JSON.stringify({ epic: plan.epic, create_epic: makeEpic, stories }) },
       );
       onOpenChange(false);
+      if (onCreated) { onCreated(res); return; }  // embedded (Builder): stay + refresh, don't navigate
       const dest = res.epic?.number ?? res.issues[0]?.number;
       if (dest) router.push(`/${owner}/${repo}/issues/${dest}`);
     } catch (e: any) { setError(e?.message || 'Failed to create issues'); }

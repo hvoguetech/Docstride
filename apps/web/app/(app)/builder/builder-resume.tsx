@@ -16,8 +16,9 @@ import Link from 'next/link';
 import { apiFetch } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
+import { PlanDialog } from '@/app/(app)/[owner]/[repo]/docs/[docId]/plan-dialog';
 import {
-  Loader2, LayoutGrid, CheckCircle2, AlertTriangle, Hammer, ExternalLink, Lock,
+  Loader2, LayoutGrid, CheckCircle2, AlertTriangle, Hammer, Lock,
 } from 'lucide-react';
 
 interface SpecSummary {
@@ -76,20 +77,18 @@ export function BuilderResume({
   const [building, setBuilding] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [planOpen, setPlanOpen] = useState(false);  // in-Builder planner (reuses PlanDialog)
 
-  // Specs for the active project.
-  useEffect(() => {
-    let cancelled = false;
+  // Specs for the active project. specs-overview is the bare-array summary (id/title/readiness/
+  // ac_*); /documents itself returns a {documents,total} wrapper, which is NOT what we want here.
+  const loadSpecs = useCallback(() => {
     setSpecsLoading(true);
-    // specs-overview is the bare-array summary (id/title/readiness/ac_*); /documents itself
-    // returns a {documents,total} wrapper, which is NOT what we want here.
     apiFetch<SpecSummary[]>(`${base}/documents/specs-overview`)
-      .then((rows) => { if (!cancelled) setSpecs(Array.isArray(rows) ? rows : []); })
-      .catch(() => { if (!cancelled) setSpecs([]); })
-      .finally(() => { if (!cancelled) setSpecsLoading(false); });
-    return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [owner, repo]);
+      .then((rows) => setSpecs(Array.isArray(rows) ? rows : []))
+      .catch(() => setSpecs([]))
+      .finally(() => setSpecsLoading(false));
+  }, [base]);
+  useEffect(() => { loadSpecs(); }, [loadSpecs]);
 
   const loadIssues = useCallback((id: string) => {
     if (!id) { setIssues(null); return; }
@@ -205,8 +204,8 @@ export function BuilderResume({
                   ? 'This spec is approved but has no epic/stories. Run the planner to decompose it.'
                   : 'Decompose this spec into an epic + user stories with the planner.'}
               </p>
-              <Button asChild size="sm" variant="secondary">
-                <Link href={`/${owner}/${repo}/docs/${docId}`}>Open spec to run Plan <ExternalLink className="ml-1 h-3.5 w-3.5" /></Link>
+              <Button size="sm" variant="secondary" onClick={() => setPlanOpen(true)}>
+                <LayoutGrid className="mr-1 h-3.5 w-3.5" /> Run Plan
               </Button>
             </div>
           ) : (
@@ -221,6 +220,9 @@ export function BuilderResume({
                 <span>· {stories.length} stories</span>
                 {roll.inProgress > 0 && <span className="text-blue-600">· {roll.inProgress} in progress</span>}
                 {roll.done > 0 && <span className="text-emerald-600">· {roll.done} done</span>}
+                <Button size="sm" variant="ghost" className="ml-auto h-7 gap-1 px-2 text-xs" onClick={() => setPlanOpen(true)}>
+                  <LayoutGrid className="h-3.5 w-3.5" /> Re-plan
+                </Button>
               </div>
 
               {roll.inProgress > 0 && (
@@ -293,6 +295,21 @@ export function BuilderResume({
             </div>
           )}
         </div>
+      )}
+
+      {/* In-Builder planner — same dialog as the doc page, so the streamed reasoning + answerable
+          clarifying questions come along. Stays in the Builder on Create (onCreated) and refreshes
+          the plan/readiness in place instead of navigating to the new epic. */}
+      {docId && (
+        <PlanDialog
+          owner={owner}
+          repo={repo}
+          docId={docId}
+          open={planOpen}
+          onOpenChange={setPlanOpen}
+          onLocked={loadSpecs}
+          onCreated={() => { setPlanOpen(false); loadIssues(docId); loadSpecs(); }}
+        />
       )}
     </div>
   );
