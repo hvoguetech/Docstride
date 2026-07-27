@@ -3,8 +3,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { MemberCombobox } from './member-combobox';
 import {
   Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog';
@@ -87,12 +87,12 @@ export function WorkspaceShareDialog(
           <div className="flex items-end gap-2">
             <div className="flex-1 space-y-1">
               <Label htmlFor="ws-share-username">Person</Label>
-              <Input
+              <MemberCombobox
                 id="ws-share-username"
+                slug={slug}
                 value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !busy) addUser(); }}
-                placeholder="username or email"
+                onChange={setUsername}
+                onEnter={() => { if (!busy) addUser(); }}
               />
             </div>
             <select value={role} onChange={(e) => setRole(e.target.value)} className="h-9 rounded-md border bg-background px-2 text-sm" aria-label="Access role">

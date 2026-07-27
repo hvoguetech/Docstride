@@ -3,8 +3,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { MemberCombobox } from './member-combobox';
 import {
   Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger,
 } from '@/components/ui/dialog';
@@ -89,12 +89,12 @@ export function ManageAccessDialog({ slug, children }: { slug: string; children?
           <div className="flex items-end gap-2">
             <div className="flex-1 space-y-1">
               <Label htmlFor="grant-username">Person</Label>
-              <Input
+              <MemberCombobox
                 id="grant-username"
+                slug={slug}
                 value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !busy) addUser(); }}
-                placeholder="username or email"
+                onChange={setUsername}
+                onEnter={() => { if (!busy) addUser(); }}
               />
             </div>
             <select
