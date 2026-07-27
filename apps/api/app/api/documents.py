@@ -3665,6 +3665,10 @@ class RefineRequest(BaseModel):
     # Extra reference documents (same project) whose content is fed to the refiner as authoritative
     # context — the "attach additional reference" affordance in the Builder composer.
     reference_document_ids: Optional[list[str]] = None
+    # Propose-only (atlas #446): compute the revised spec SYNCHRONOUSLY and return it WITHOUT
+    # persisting, so the Builder can show a diff and apply on confirm (via POST .../revisions).
+    # Uses the same ID-preserving prompt as the run path, so conformance is unaffected.
+    preview: Optional[bool] = None
 
 
 @router.post("/{doc_id}/refine")
@@ -3726,6 +3730,36 @@ async def refine_spec(
             Document.id.in_(body.reference_document_ids),
             Document.repository_id.in_(allowed) if allowed else False).all()}
         ref_ids = [str(rid) for rid in body.reference_document_ids if str(rid) in valid]
+
+    # Propose-only preview (atlas #446): synchronously produce the revised spec WITHOUT persisting,
+    # so the Builder shows a diff + Apply gate (Apply = POST .../revisions). Same ID-preserving
+    # prompt as the run path → conformance/traceability unaffected.
+    if body and body.preview:
+        import re as _re
+        from ..services import ai_stage_resolver
+        from ..services.llm import call_llm
+        from ..services.spec_writer import _reference_context
+        creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_writer")
+        if not creds.api_key:
+            raise HTTPException(status_code=400, detail=(
+                "The spec writer isn't configured for this workspace yet — set an Anthropic API key "
+                "in workspace settings to enable it."))
+        system = (
+            "You revise an existing product specification. Apply the requested change and fold in any "
+            "answered clarifying questions, PRESERVING every stable identifier (G-N, NG-N, FR-N, NFR-N, "
+            "AC-N) exactly, keeping all sections and each acceptance criterion's '(verifies FR-N)' "
+            "reference. Output ONLY the revised Markdown spec — no preamble, no code fence.")
+        user = prompt
+        refs_block = _reference_context(db, ref_ids)
+        if refs_block:
+            user = f"{refs_block}\n\n{user}"
+        revised = (call_llm(system, user, model=creds.model, api_key=creds.api_key) or "").strip()
+        if revised.startswith("```"):
+            revised = _re.sub(r"^```[a-zA-Z]*\n?", "", revised)
+            revised = _re.sub(r"\n?```$", "", revised).strip()
+        if not revised:
+            raise HTTPException(status_code=502, detail="The refiner returned no content.")
+        return {"preview": True, "proposed_body": revised, "current_body": content}
 
     run = AgentRun(
         agent_user_id=current_user.id, agent_name="spec-writer",

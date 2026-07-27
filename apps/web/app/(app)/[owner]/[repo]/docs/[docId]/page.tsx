@@ -16,7 +16,6 @@ import { DocsSidebar } from '../docs-sidebar';
 import { TransferOwnerDialog } from './transfer-owner-dialog';
 import { ShareDialog } from './share-dialog';
 import { PlanDialog } from './plan-dialog';
-import { SpecAgentPane } from './spec-agent-pane';
 import { SpecReferences } from './spec-references';
 import { Loader2, FileText, PanelLeftClose, PanelLeftOpen, Sparkles, Rocket, Target, MoreHorizontal, UserCog, Wand2 } from 'lucide-react';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu';
@@ -110,7 +109,6 @@ export default function DocumentPage() {
   const docId = params.docId;
   const router = useRouter();
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [agentOpen, setAgentOpen] = useState(true);
   const [transferOpen, setTransferOpen] = useState(false);  // Transfer owner, opened from the More menu
   const [planOpen, setPlanOpen] = useState(false);          // Spec Planner dialog, opened from the More menu
   const [creatingRelease, setCreatingRelease] = useState(false);
@@ -136,17 +134,15 @@ export default function DocumentPage() {
     }
   };
   const [treeWidth, setTreeWidth] = useState(264);
-  const [agentWidth, setAgentWidth] = useState(400);
   const dragging = useRef(false);
-  const startDrag = (kind: 'tree' | 'agent') => (e: React.MouseEvent) => {
+  const startDrag = (kind: 'tree') => (e: React.MouseEvent) => {
     e.preventDefault();
     dragging.current = true;
     const startX = e.clientX;
-    const startTree = treeWidth, startAgent = agentWidth;
+    const startTree = treeWidth;
     const onMove = (ev: MouseEvent) => {
       const dx = ev.clientX - startX;
       if (kind === 'tree') setTreeWidth(Math.min(560, Math.max(180, startTree + dx)));
-      else setAgentWidth(Math.min(720, Math.max(300, startAgent - dx)));
     };
     const onUp = () => {
       dragging.current = false;
@@ -240,13 +236,6 @@ export default function DocumentPage() {
                   <Wand2 className="h-4 w-4 mr-1.5" /> Open in Builder
                 </Link>
               </Button>
-              <Button
-                variant={agentOpen ? 'secondary' : 'ghost'} size="sm" className="h-8 shrink-0"
-                onClick={() => setAgentOpen((v) => !v)}
-                title={agentOpen ? 'Hide Spec Agent' : 'Show Spec Agent'}
-              >
-                <Sparkles className="h-4 w-4 mr-1.5" /> Agent
-              </Button>
             </div>
           )}
         </div>
@@ -294,22 +283,6 @@ export default function DocumentPage() {
         </div>
       </div>
 
-      {/* Right: Spec Agent (collapsible) */}
-      {agentOpen && !loading && document && (
-        <div onMouseDown={startDrag('agent')} className="hidden lg:block w-1 shrink-0 cursor-col-resize bg-border hover:bg-primary/40 transition-colors" title="Drag to resize" />
-      )}
-      {agentOpen && !loading && document && (
-        <aside style={{ width: agentWidth }} className="hidden lg:flex flex-col shrink-0 border-l bg-background overflow-hidden">
-          <SpecAgentPane
-            owner={owner}
-            repo={repo}
-            docId={docId}
-            currentContent={document.currentRevision.contentText}
-            isLocked={!!document.isLocked}
-            onApplied={() => queryClient.invalidateQueries({ queryKey: queryKeys.docs.detail(owner, repo, docId) })}
-          />
-        </aside>
-      )}
     </div>
   );
 }

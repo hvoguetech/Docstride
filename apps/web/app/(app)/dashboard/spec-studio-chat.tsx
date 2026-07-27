@@ -19,7 +19,8 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
-import { Sparkles, Upload, Loader2, FileText, Activity, Plus, Github, X, Send } from 'lucide-react';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Sparkles, Upload, Loader2, FileText, Activity, Plus, Github, X, Send, Check } from 'lucide-react';
 import { subscribeRunStream } from '@/lib/run-stream';
 import { Reasoning } from '@/components/ai/reasoning';
 import { Response } from '@/components/ai/response';
@@ -40,6 +41,27 @@ interface LaunchResponse {
 }
 
 type Launch = LaunchResponse & { owner: string; repo: string };
+
+// Minimal LCS line diff for the refine proposal preview (atlas #446).
+function lineDiff(a: string, b: string): { t: 'ctx' | 'add' | 'del'; s: string }[] {
+  const al = a.split('\n'); const bl = b.split('\n');
+  const m = al.length; const n = bl.length;
+  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
+  for (let i = m - 1; i >= 0; i--) for (let j = n - 1; j >= 0; j--)
+    dp[i][j] = al[i] === bl[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  const out: { t: 'ctx' | 'add' | 'del'; s: string }[] = [];
+  let i = 0; let j = 0;
+  while (i < m && j < n) {
+    if (al[i] === bl[j]) { out.push({ t: 'ctx', s: al[i] }); i++; j++; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) { out.push({ t: 'del', s: al[i] }); i++; }
+    else { out.push({ t: 'add', s: bl[j] }); j++; }
+  }
+  while (i < m) { out.push({ t: 'del', s: al[i] }); i++; }
+  while (j < n) { out.push({ t: 'add', s: bl[j] }); j++; }
+  return out;
+}
+
+interface PendingRefine { proposed: string; current: string; owner: string; repo: string; docId: string }
 
 export function SpecStudioChat({
   repos: initialRepos,
@@ -168,6 +190,8 @@ export function SpecStudioChat({
   const [thinking, setThinking] = useState('');
   const [output, setOutput] = useState('');
   const [streaming, setStreaming] = useState(false);
+  const [pendingRefine, setPendingRefine] = useState<PendingRefine | null>(null);
+  const [applying, setApplying] = useState(false);
   const [done, setDone] = useState(false);
   // Transport + rAF-batched buffers: token deltas accumulate in a ref and flush to state once per
   // frame so a fast stream doesn't trigger a re-render storm.
@@ -327,6 +351,18 @@ export function SpecStudioChat({
     if (mode === 'refine') {
       if (!pickedSpec) { setError('Select a spec to refine'); return; }
       if (!prompt.trim()) { setError('Describe the change to make'); return; }
+      // Propose-only (atlas #446): preview the revised spec (ID-preserving), show a diff + Apply
+      // gate — no direct write. Apply persists via POST .../revisions (recomputes structure/conformance).
+      setBusy(true); setError(null);
+      try {
+        const pr = await apiFetch<{ proposed_body: string; current_body: string }>(
+          `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/refine`,
+          { method: 'POST', body: JSON.stringify({ instruction: prompt, reference_document_ids: refs.map((r) => r.id), preview: true }) });
+        setPendingRefine({ proposed: pr.proposed_body, current: pr.current_body, owner, repo, docId: pickedSpec });
+      } catch (e: any) {
+        setError(e?.message || 'Refine failed');
+      } finally { setBusy(false); }
+      return;
     }
     if (mode === 'build' && !pickedSpec) { setError('Select a spec to build'); return; }
     setBusy(true); setError(null); setLaunch(null);
@@ -337,14 +373,6 @@ export function SpecStudioChat({
           method: 'POST',
           body: JSON.stringify({ owner, repo, prompt, category, reference_document_ids: refs.map((r) => r.id) }),
         });
-      } else if (mode === 'refine') {
-        // Freeform refine: fold the typed change into the selected spec (preserves stable IDs);
-        // any attached references are fed to the refiner as authoritative context.
-        const rr = await apiFetch<{ run_id: string; stream_url: string }>(
-          `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/refine`,
-          { method: 'POST', body: JSON.stringify({ instruction: prompt, reference_document_ids: refs.map((r) => r.id) }) });
-        res = { run_id: rr.run_id, status: 'running', stream_url: rr.stream_url,
-                document_id: pickedSpec, spec_url: `/${owner}/${repo}/docs/${pickedSpec}` };
       } else if (mode === 'build') {
         // Build the selected spec — the execution router picks preview vs autonomous.
         const br = await apiFetch<{ run_id: string; stream_url: string; route?: string }>(
@@ -373,6 +401,53 @@ export function SpecStudioChat({
       setBusy(false);
     }
   }
+
+  // Apply a previewed refine as a new revision (atlas #446) — POST .../revisions recomputes
+  // structure/ACs/conformance; the host refreshes the Spec tab via onSpecEdited.
+  async function applyRefine() {
+    if (!pendingRefine) return;
+    setApplying(true);
+    try {
+      await apiFetch(
+        `/repos/${encodeURIComponent(pendingRefine.owner)}/${encodeURIComponent(pendingRefine.repo)}/documents/${pendingRefine.docId}/revisions`,
+        { method: 'POST', body: JSON.stringify({
+          content_json: { type: 'doc', format: 'markdown', source: pendingRefine.proposed },
+          content_html: '', content_text: pendingRefine.proposed, summary: 'Refined via Builder chat',
+        }) });
+      setPendingRefine(null); setPrompt('');
+      onSpecEdited?.();
+    } catch (e: any) {
+      setError(e?.message || 'Failed to apply the change');
+    } finally { setApplying(false); }
+  }
+
+  const refineDialog = (
+    <Dialog open={pendingRefine !== null} onOpenChange={(o) => { if (!o && !applying) setPendingRefine(null); }}>
+      <DialogContent className="max-w-3xl w-[92vw]">
+        <DialogHeader><DialogTitle>Review proposed changes</DialogTitle></DialogHeader>
+        <div className="max-h-[60vh] overflow-auto rounded-md border p-2 font-mono text-[11px] leading-relaxed">
+          {pendingRefine && lineDiff(pendingRefine.current, pendingRefine.proposed).map((d, idx) => (
+            <div
+              key={idx}
+              className={d.t === 'add'
+                ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                : d.t === 'del' ? 'bg-red-500/10 text-red-700 dark:text-red-300'
+                : 'text-muted-foreground'}
+            >
+              <span className="select-none pr-2 opacity-60">{d.t === 'add' ? '+' : d.t === 'del' ? '−' : ' '}</span>
+              {d.s || ' '}
+            </div>
+          ))}
+        </div>
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={() => setPendingRefine(null)} disabled={applying}>Discard</Button>
+          <Button onClick={applyRefine} disabled={applying} className="gap-1.5">
+            {applying ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />} Apply
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
 
   // Stage-aware: with a spec selected, the primary action is to build it (+ refine); otherwise draft.
   const specSelected = Boolean(activeRepo && pickedSpec);
@@ -769,6 +844,7 @@ export function SpecStudioChat({
           {askNode}
           {liveRunNode}
           {children}
+          {refineDialog}
         </div>
         <div className="shrink-0 space-y-2 border-t bg-background/80 p-3 backdrop-blur supports-[backdrop-filter]:bg-background/60">
           {pickerRow}
@@ -796,6 +872,7 @@ export function SpecStudioChat({
         {errorNode}
         {askNode}
         {liveRunNode}
+        {refineDialog}
       </CardContent>
     </Card>
   );
