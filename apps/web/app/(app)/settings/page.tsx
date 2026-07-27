@@ -212,6 +212,23 @@ export default function SettingsPage() {
     } catch { /* ignore */ }
   };
 
+  // Linear connect (2-way issue sync) — owner only. OAuth to the workspace's Linear org.
+  interface LinearCfg { configured: boolean; connected: boolean; org_name?: string | null; authorize_url?: string | null }
+  const [linearApp, setLinearApp] = useState<LinearCfg | null>(null);
+  const loadLinearApp = () => {
+    if (!workspace?.slug) return;
+    apiFetch<LinearCfg>(`/workspaces/${workspace.slug}/linear`).then(setLinearApp).catch(() => setLinearApp(null));
+  };
+  useEffect(loadLinearApp, [workspace?.slug]);
+
+  const disconnectLinear = async () => {
+    if (!workspace) return;
+    try {
+      await apiFetch(`/workspaces/${workspace.slug}/linear`, { method: 'DELETE' });
+      loadLinearApp();
+    } catch { /* ignore */ }
+  };
+
   // GitHub App install (tokenless) — owner only. The workspace installs OUR (or its own
   // configured) GitHub App; the backend mints installation tokens server-side.
   interface GitHubAppCfg { configured: boolean; connected: boolean; account_login?: string | null; account_type?: string | null; install_url?: string | null; oauth_configured?: boolean; oauth_connected?: boolean; oauth_login?: string | null; oauth_authorize_url?: string | null }
@@ -669,6 +686,33 @@ export default function SettingsPage() {
               <Button size="sm" disabled={!slackApp.authorize_url}
                 onClick={() => { if (slackApp.authorize_url) window.location.href = slackApp.authorize_url; }}>
                 Add to Slack
+              </Button>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Linear (2-way issue sync) — connect a Linear org; repo→team mapping lands in P2 */}
+      {linearApp && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2"><Link2 className="h-5 w-5" /> Linear</CardTitle>
+            <CardDescription>
+              Connect your Linear workspace to sync issues both ways — title, status, comments,
+              assignees, and labels. Closing stays human-gated: an inbound close is surfaced for
+              review, never auto-applied.
+              {linearApp.connected
+                ? ` Connected to ${linearApp.org_name || 'your Linear org'}.`
+                : (linearApp.configured ? ' Not connected yet.' : ' Linear app not configured on the server (set LINEAR_CLIENT_ID / LINEAR_CLIENT_SECRET).')}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex items-center gap-2">
+            {linearApp.connected ? (
+              <Button size="sm" variant="outline" onClick={disconnectLinear}>Disconnect Linear</Button>
+            ) : (
+              <Button size="sm" disabled={!linearApp.authorize_url}
+                onClick={() => { if (linearApp.authorize_url) window.location.href = linearApp.authorize_url; }}>
+                Connect Linear
               </Button>
             )}
           </CardContent>

@@ -165,6 +165,7 @@ from .api.github import (
     github_ws_router, github_repo_router, github_setup_router, github_webhook_router,
     github_oauth_router,
 )
+from .api.linear import linear_ws_router, linear_oauth_router
 
 # API routes
 app.include_router(auth_router, prefix=f"{settings.API_V1_STR}/auth", tags=["auth"])
@@ -259,6 +260,10 @@ app.include_router(github_repo_router, prefix=f"{settings.API_V1_STR}/repos/{{ow
 app.include_router(github_setup_router, prefix=f"{settings.API_V1_STR}/github", tags=["github"])
 app.include_router(github_oauth_router, prefix=f"{settings.API_V1_STR}/github", tags=["github"])
 app.include_router(github_webhook_router, prefix=f"{settings.API_V1_STR}/github", tags=["github"])
+# Linear (2-way sync): owner-authed per-workspace connect/discovery + global OAuth callback.
+# The inbound webhook receiver is added in P3 (atlas #416).
+app.include_router(linear_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/linear", tags=["linear"])
+app.include_router(linear_oauth_router, prefix=f"{settings.API_V1_STR}/linear", tags=["linear"])
 # Artifacts: release/issue asset endpoints under the repo prefix; public share links at root.
 app.include_router(artifacts_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}", tags=["artifacts"])
 app.include_router(artifacts_public_router, tags=["artifacts-public"])

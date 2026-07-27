@@ -170,6 +170,18 @@ class Settings(BaseSettings):
     GITHUB_OAUTH_REDIRECT_URI: Optional[str] = None    # e.g. https://<api>/api/v1/github/oauth/callback
     GITHUB_OAUTH_SCOPES: str = "repo,read:user"        # repo read/write + identify the user
 
+    # Linear OAuth app (platform-owned; installed per workspace for 2-way issue sync — epic
+    # #412 / P1 #414). The workspace owner authorizes; we store a per-workspace access token
+    # (encrypted) and read/write their Linear issues. The webhook secret verifies inbound
+    # event HMAC on /linear/webhooks (P3). Linear tokens are long-lived and (usually) carry no
+    # refresh token; expires_at is recorded when the token response includes expires_in.
+    LINEAR_CLIENT_ID: Optional[str] = None
+    LINEAR_CLIENT_SECRET: Optional[str] = None
+    LINEAR_WEBHOOK_SECRET: Optional[str] = None        # verifies Linear-Signature on /linear/webhooks
+    LINEAR_OAUTH_REDIRECT_URI: Optional[str] = None    # e.g. https://<api>/api/v1/linear/oauth/callback
+    LINEAR_OAUTH_SCOPES: str = "read,write"            # issue read/write for 2-way sync
+    LINEAR_API_BASE: str = "https://api.linear.app"
+
     # Async task queue (Celery + Redis). Railway provides Redis; tests run eager.
     REDIS_URL: str = "redis://localhost:6379/0"
     CELERY_BROKER_URL: Optional[str] = None      # falls back to REDIS_URL
