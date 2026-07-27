@@ -3,16 +3,21 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { apiFetch } from '@/lib/use-api';
+import { cn } from '@/lib/utils';
 import { subscribeRunStream } from '@/lib/run-stream';
 import { Reasoning } from '@/components/ai/reasoning';
 import { Button } from '@/components/ui/button';
-import { Loader2, Sparkles, HelpCircle, Lock } from 'lucide-react';
+import { Textarea } from '@/components/ui/textarea';
+import { Loader2, Sparkles, HelpCircle, Lock, Check } from 'lucide-react';
 
 // Spec Planner (SDLC refiner) — decompose a spec into an epic + INVEST user stories with BDD
 // acceptance criteria. propose→review→create, human-gated. The proposal is produced by a STREAMED
-// run (POST /plan/stream → SpecPlannerEngine via the RunEngine port): we watch the planner think
-// live, capture its normalized plan off the run's timeline, the human reviews/toggles + answers the
-// clarifying questions, then POST /plan/create makes the epic + issues. Nothing is created until Create.
+// run (POST /plan/stream → SpecPlannerEngine via the RunEngine port). Two things make it durable
+// (atlas #463): (1) the run is RESTORED on open (GET /plan/latest → hydrate off its timeline) so a
+// closed dialog / re-opened tab doesn't lose it and doesn't re-lock the spec with a fresh run; and
+// (2) clarifying questions are the PERSISTED SpecQuestion rows (GET/POST /questions), so answering
+// is recorded — answered ones drop off and the engine folds them into the next re-plan (it falls
+// back to stored answers when none are passed). Nothing is created until Create.
 //
 // This is the CHROME-LESS panel: no Dialog/header. PlanDialog wraps it as a modal (doc page); the
 // Builder Plan tab embeds it inline (atlas #458). The container supplies its own heading.
@@ -31,25 +36,25 @@ type Plan = {
 export type PlanCreateResult = {
   epic: { number: number } | null; issues: { number: number }[]; created: number;
 };
+interface Question {
+  id: string; question: string; answer: string | null; status: string;
+  source: string; options: string[]; multi: boolean; answered_at: string | null;
+}
 
 const acText = (ac: AC) => ac.text || `Given ${ac.given} · When ${ac.when} · Then ${ac.then}`;
+const isTerminal = (s: string) => s === 'completed' || s === 'failed' || s === 'aborted';
 
 export function PlanPanel({
   owner, repo, docId, active = true, onLocked, onCreated, onExit, onCancel,
 }: {
   owner: string; repo: string; docId: string;
-  // When this flips true the panel launches a fresh planner run; false tears the stream down.
+  // When this flips true the panel RESTORES the last planner run (or launches one if none exists);
+  // false tears the stream down.
   active?: boolean;
-  // Fired when the run locks the spec, so the embedder can refetch + reflect the locked state.
   onLocked?: () => void;
-  // Fired after issues are created. When provided, the panel does NOT navigate to the new epic
-  // (the standalone default) — the embedder refreshes its own view instead.
   onCreated?: (result: PlanCreateResult) => void;
-  // Dismiss the panel after a successful create (modal: close; Builder: collapse back to the plan).
-  onExit?: () => void;
-  // Optional explicit cancel affordance — renders a Cancel button (used inline where there is no
-  // dialog "X" to back out of a run in progress).
-  onCancel?: () => void;
+  onExit?: () => void;    // dismiss after a successful create (modal: close; Builder: collapse)
+  onCancel?: () => void;  // optional explicit cancel affordance (renders a Cancel button)
 }) {
   const router = useRouter();
   const base = `/repos/${owner}/${repo}/documents/${docId}`;
@@ -60,13 +65,12 @@ export function PlanPanel({
   const [error, setError] = useState<string | null>(null);
   const [include, setInclude] = useState<Record<number, boolean>>({});
   const [makeEpic, setMakeEpic] = useState(true);
-  // Revision the plan is pinned to (null until the run opens). Running the planner hard-locks
-  // the spec to this revision; editing requires unlocking, and re-planning re-pins + re-locks.
+  // Revision the plan is pinned to (null until a run opens). Running the planner hard-locks the
+  // spec to this revision; editing requires unlocking, and re-planning re-pins + re-locks.
   const [pinnedRev, setPinnedRev] = useState<number | null>(null);
-  // Inline answers to the planner's clarifying questions, keyed by question index. `selected` holds
-  // chosen MCQ options; `other` is free-text refinement alongside options; `text` is the answer for
-  // an option-less (free-text) question. Folded back into the planner via generate() on "Re-plan".
-  const [qstate, setQstate] = useState<Record<number, { selected: string[]; other: string; text: string }>>({});
+  // Persisted clarifying questions (SpecQuestion rows) — answering these is RECORDED server-side.
+  const [questions, setQuestions] = useState<Question[]>([]);
+  const [savingId, setSavingId] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const thinkRef = useRef('');
@@ -88,9 +92,15 @@ export function PlanPanel({
     setMakeEpic(!!p.epic?.title);
   };
 
-  // Pull the normalized plan (and reasoning) off the run's persisted timeline. This is what makes
-  // the panel show a result regardless of the live path — it works whenever the run executed,
-  // independent of RUN_STREAM_FANOUT / the eager "connected-then-silence" race. Returns status.
+  const loadQuestions = async () => {
+    try {
+      const res = await apiFetch<{ questions: Question[] }>(`${base}/questions`);
+      setQuestions(res.questions || []);
+    } catch { /* non-fatal — the plan still shows */ }
+  };
+
+  // Pull the normalized plan (and reasoning) off the run's persisted timeline — works whether or
+  // not the live stream delivered, and is how a completed run is RESTORED. Returns run status.
   const consolidatePlan = async (runId: string): Promise<string> => {
     let status = '';
     try {
@@ -114,30 +124,10 @@ export function PlanPanel({
     return status;
   };
 
-  const generate = async (answers: { question: string; answer: string }[] = []) => {
-    abortRef.current?.abort();
-    const ac = new AbortController();
-    abortRef.current = ac;
-    setError(null); setPlan(null); setThinking(''); thinkRef.current = '';
-    gotPlanRef.current = false; setInclude({}); setMakeEpic(true); setStreaming(true);
-    setPinnedRev(null); setQstate({});
-
-    let runId = '';
-    try {
-      const launch = await apiFetch<{ run_id: string; revision_number: number | null; locked: boolean }>(
-        `${base}/plan/stream`, { method: 'POST', body: JSON.stringify({ answers }) },
-      );
-      runId = launch.run_id;
-      setPinnedRev(launch.revision_number ?? null);
-      // The run has locked the spec — let the parent refetch so the editor shows it locked.
-      if (launch.locked) onLocked?.();
-    } catch (e: any) {
-      setStreaming(false);
-      setError(e?.message || 'Failed to start the planner');
-      return;
-    }
-
-    // (1) Live stream — thinking deltas + the normalized plan (assistant message frame, payload=plan).
+  // Watch a run (live stream + durable poll) until it yields the plan or reaches a terminal state.
+  // Used both for a freshly-launched run and to re-attach to an in-flight one on restore.
+  const watch = async (runId: string, ac: AbortController) => {
+    setStreaming(true);
     const live = subscribeRunStream(runId, {
       signal: ac.signal,
       onFrame: (f) => {
@@ -147,8 +137,6 @@ export function PlanPanel({
       },
     }).catch((e: any) => { if (e?.name !== 'AbortError') { /* the poll surfaces the plan */ } });
 
-    // (2) Durable poll — pulls the plan off the persisted timeline whether or not live delivered;
-    // stops as soon as we have the plan (the deliverable) or the run reaches a terminal state.
     const poll = (async () => {
       const t0 = Date.now();
       const DEADLINE_MS = 180_000;
@@ -156,7 +144,7 @@ export function PlanPanel({
         await new Promise((r) => setTimeout(r, 2000));
         if (ac.signal.aborted) return;
         const status = await consolidatePlan(runId);
-        if (gotPlanRef.current || status === 'completed' || status === 'failed' || status === 'aborted') { ac.abort(); return; }
+        if (gotPlanRef.current || isTerminal(status)) { ac.abort(); return; }
         if (Date.now() - t0 > DEADLINE_MS) { ac.abort(); return; }
       }
     })();
@@ -165,19 +153,74 @@ export function PlanPanel({
       await Promise.race([live, poll]);
       await consolidatePlan(runId); // final pass (covers the live run_completed path)
     } finally {
-      ac.abort(); // stop the dangling poll
+      ac.abort();
       if (rafRef.current != null) { cancelAnimationFrame(rafRef.current); rafRef.current = null; }
       setThinking(thinkRef.current);
       setStreaming(false);
       if (!gotPlanRef.current) {
         setError('The planner did not return a usable plan — the run may still be pending (is the worker running?).');
       }
+      await loadQuestions();
     }
   };
 
-  // Launch a fresh proposal when the panel activates; tear the stream down when it deactivates.
+  // Launch a FRESH planner run (locks + re-pins the spec). ``answers`` is optional — the engine
+  // also folds in the recorded SpecQuestion answers, so re-planning after answering needs nothing.
+  const generate = async (answers: { question: string; answer: string }[] = []) => {
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+    setError(null); setPlan(null); setThinking(''); thinkRef.current = '';
+    gotPlanRef.current = false; setInclude({}); setMakeEpic(true); setPinnedRev(null);
+
+    let runId = '';
+    try {
+      const launch = await apiFetch<{ run_id: string; revision_number: number | null; locked: boolean }>(
+        `${base}/plan/stream`, { method: 'POST', body: JSON.stringify({ answers }) },
+      );
+      runId = launch.run_id;
+      setPinnedRev(launch.revision_number ?? null);
+      if (launch.locked) onLocked?.();
+    } catch (e: any) {
+      setStreaming(false);
+      setError(e?.message || 'Failed to start the planner');
+      return;
+    }
+    await watch(runId, ac);
+  };
+
+  // Restore the last planner run instead of re-running (atlas #463): a completed run hydrates from
+  // its timeline; an in-flight one re-attaches to its stream; if the planner never ran here, launch.
+  const restore = async () => {
+    abortRef.current?.abort();
+    setError(null); setPlan(null); setThinking(''); thinkRef.current = ''; gotPlanRef.current = false;
+    loadQuestions();
+    let latest: { run_id: string | null; status: string | null; revision_number: number | null; locked: boolean };
+    try {
+      latest = await apiFetch(`${base}/plan/latest`);
+    } catch {
+      return generate();
+    }
+    if (!latest.run_id) return generate();  // never planned here → run now
+    setPinnedRev(latest.revision_number ?? null);
+    const st = (latest.status || '').toLowerCase();
+    if (st && !isTerminal(st)) {
+      // Re-attach to the in-flight run rather than starting a second one.
+      const ac = new AbortController();
+      abortRef.current = ac;
+      await watch(latest.run_id, ac);
+    } else {
+      await consolidatePlan(latest.run_id);
+      await loadQuestions();
+      if (!gotPlanRef.current) {
+        setError('The last plan run left no usable proposal — Re-generate to try again.');
+      }
+    }
+  };
+
+  // Restore/launch when the panel activates; tear the stream down when it deactivates.
   useEffect(() => {
-    if (active) generate();
+    if (active) restore();
     else { abortRef.current?.abort(); setPlan(null); setError(null); setThinking(''); thinkRef.current = ''; }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
@@ -185,6 +228,32 @@ export function PlanPanel({
     abortRef.current?.abort();
     if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
   }, []);
+
+  const saveAnswer = async (q: Question, answer: string) => {
+    setSavingId(q.id);
+    try {
+      const updated = await apiFetch<Question>(`${base}/questions/${q.id}/answer`, {
+        method: 'POST', body: JSON.stringify({ answer }),
+      });
+      setQuestions((prev) => prev.map((x) => (x.id === q.id ? updated : x)));
+    } catch (e: any) {
+      setError(e?.message || 'Failed to save answer');
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const dismiss = async (q: Question) => {
+    setSavingId(q.id);
+    try {
+      const updated = await apiFetch<Question>(`${base}/questions/${q.id}/dismiss`, { method: 'POST' });
+      setQuestions((prev) => prev.map((x) => (x.id === q.id ? updated : x)));
+    } catch (e: any) {
+      setError(e?.message || 'Failed to update question');
+    } finally {
+      setSavingId(null);
+    }
+  };
 
   const create = async () => {
     if (!plan) return;
@@ -204,21 +273,8 @@ export function PlanPanel({
     finally { setCreating(false); }
   };
 
-  // Fold the inline clarifying-question answers into the planner's {question, answer} shape,
-  // dropping any left blank. Called to re-plan with the human's guidance folded in.
-  const collectAnswers = (): { question: string; answer: string }[] =>
-    (plan?.clarifying_questions || [])
-      .map((q, i) => {
-        const question = typeof q === 'string' ? q : q.question;
-        const hasOpts = typeof q !== 'string' && (q.options || []).length > 0;
-        const st = qstate[i] || { selected: [], other: '', text: '' };
-        const answer = hasOpts
-          ? [...st.selected, st.other.trim()].filter(Boolean).join('; ')
-          : st.text.trim();
-        return { question, answer };
-      })
-      .filter((a) => a.answer);
-  const pendingAnswers = plan ? collectAnswers() : [];
+  const openQuestions = questions.filter((q) => q.status === 'open');
+  const answeredCount = questions.filter((q) => q.status === 'answered').length;
 
   return (
     <div className="space-y-3">
@@ -245,70 +301,45 @@ export function PlanPanel({
       {error && <p className="text-sm text-destructive">{error}</p>}
       {plan && !plan.enabled && <p className="text-sm text-muted-foreground">{plan.reason}</p>}
 
+      {/* Clarifying questions — the PERSISTED rows, so answers are recorded and answered ones don't
+          come back on the next re-plan (the engine folds recorded answers in). */}
+      {(openQuestions.length > 0 || answeredCount > 0) && (
+        <div className="rounded-md border bg-muted/30 p-3 text-sm">
+          <div className="mb-2 flex items-center gap-1.5 font-medium">
+            <HelpCircle className="h-4 w-4" /> Clarifying questions
+            <span className="text-xs font-normal text-muted-foreground">
+              {answeredCount} answered{openQuestions.length > 0 && ` · ${openQuestions.length} to answer`}
+            </span>
+          </div>
+          {openQuestions.length > 0 ? (
+            <div className="space-y-3">
+              {openQuestions.map((q) => (
+                <QuestionRow
+                  key={q.id}
+                  q={q}
+                  saving={savingId === q.id}
+                  onSave={(answer) => saveAnswer(q, answer)}
+                  onDismiss={() => dismiss(q)}
+                />
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-muted-foreground">All questions answered — re-plan to fold them in.</p>
+          )}
+          <div className="mt-3 flex items-center justify-between gap-2">
+            <span className="text-xs text-muted-foreground">
+              {answeredCount > 0 ? 'Answers are saved to the spec.' : 'Answer any that apply, then re-plan.'}
+            </span>
+            <Button size="sm" variant="outline" onClick={() => generate()} disabled={streaming || creating || answeredCount === 0}>
+              {streaming ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Sparkles className="mr-1.5 h-3.5 w-3.5" />}
+              Re-plan with answers
+            </Button>
+          </div>
+        </div>
+      )}
+
       {plan && plan.enabled && (
         <div className="space-y-4">
-          {plan.clarifying_questions.length > 0 && (
-            <div className="rounded-md border bg-muted/30 p-3 text-sm">
-              <div className="mb-2 flex items-center gap-1.5 font-medium">
-                <HelpCircle className="h-4 w-4" /> Clarifying questions (answering these improves the plan)
-              </div>
-              <div className="space-y-3">
-                {plan.clarifying_questions.map((q, i) => {
-                  const text = typeof q === 'string' ? q : q.question;
-                  const opts = typeof q === 'string' ? [] : (q.options || []);
-                  const multi = typeof q === 'string' ? false : !!q.multi;
-                  const st = qstate[i] || { selected: [], other: '', text: '' };
-                  const setSt = (patch: Partial<typeof st>) =>
-                    setQstate((v) => ({ ...v, [i]: { ...st, ...patch } }));
-                  return (
-                    <div key={i} className="space-y-1.5">
-                      <div className="text-foreground">{text}{multi && <span className="ml-1 text-xs text-muted-foreground">(choose any)</span>}</div>
-                      {opts.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5">
-                          {opts.map((opt) => {
-                            const activeOpt = st.selected.includes(opt);
-                            return (
-                              <button
-                                key={opt}
-                                type="button"
-                                onClick={() => setSt({
-                                  selected: multi
-                                    ? (activeOpt ? st.selected.filter((x) => x !== opt) : [...st.selected, opt])
-                                    : (activeOpt ? [] : [opt]),
-                                })}
-                                className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${activeOpt ? 'border-primary bg-primary/10 text-primary' : 'bg-background hover:bg-muted'}`}
-                              >
-                                {opt}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                      <input
-                        type="text"
-                        value={opts.length > 0 ? st.other : st.text}
-                        onChange={(e) => setSt(opts.length > 0 ? { other: e.target.value } : { text: e.target.value })}
-                        placeholder={opts.length > 0 ? 'Other / add detail…' : 'Type your answer…'}
-                        className="w-full rounded-md border bg-background px-2 py-1 text-xs"
-                      />
-                    </div>
-                  );
-                })}
-              </div>
-              <div className="mt-3 flex items-center justify-between gap-2">
-                <span className="text-xs text-muted-foreground">
-                  {pendingAnswers.length > 0
-                    ? `${pendingAnswers.length} answer${pendingAnswers.length > 1 ? 's' : ''} ready`
-                    : 'Answer any that apply, then re-plan.'}
-                </span>
-                <Button size="sm" variant="outline" onClick={() => generate(collectAnswers())} disabled={streaming || pendingAnswers.length === 0}>
-                  {streaming ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Sparkles className="mr-1.5 h-3.5 w-3.5" />}
-                  Re-plan with answers
-                </Button>
-              </div>
-            </div>
-          )}
-
           {plan.epic.title && (
             <label className="flex items-start gap-2 rounded-md border p-3">
               <input type="checkbox" checked={makeEpic} onChange={(e) => setMakeEpic(e.target.checked)} className="mt-1" />
@@ -344,7 +375,7 @@ export function PlanPanel({
               ))}
             </div>
           )}
-          {plan.stories.length === 0 && plan.clarifying_questions.length > 0 && (
+          {plan.stories.length === 0 && openQuestions.length > 0 && (
             <p className="text-sm text-muted-foreground">
               The spec is under-specified — answer the questions above and click “Re-plan with answers”.
             </p>
@@ -360,6 +391,101 @@ export function PlanPanel({
         <Button onClick={create} disabled={!plan?.enabled || creating || streaming}>
           {creating && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />} Create issues
         </Button>
+      </div>
+    </div>
+  );
+}
+
+const MULTI_SEP = ' | ';
+
+// One persisted clarifying question as MCQ (Claude-Code style): clickable options + an "Other…"
+// free-text escape. Single-select saves on click; multi-select and free text save explicitly.
+function QuestionRow({
+  q, saving, onSave, onDismiss,
+}: {
+  q: Question; saving: boolean; onSave: (answer: string) => void; onDismiss: () => void;
+}) {
+  const options = q.options || [];
+  const hasOptions = options.length > 0;
+  const [sel, setSel] = useState<string[]>(() => {
+    if (!q.answer) return [];
+    return q.multi ? q.answer.split('|').map((s) => s.trim()).filter(Boolean) : [q.answer];
+  });
+  const [other, setOther] = useState(!hasOptions);
+  const [otherText, setOtherText] = useState(!hasOptions ? (q.answer ?? '') : '');
+
+  const chosen = (opt: string) => sel.includes(opt);
+  const pickSingle = (opt: string) => { setSel([opt]); onSave(opt); };
+  const toggleMulti = (opt: string) =>
+    setSel((prev) => (prev.includes(opt) ? prev.filter((x) => x !== opt) : [...prev, opt]));
+
+  return (
+    <div className="space-y-1.5 rounded-md border bg-background px-2 py-2">
+      <div className="flex items-start gap-1.5">
+        <HelpCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
+        <span className="text-xs font-medium">
+          {q.question}
+          {q.multi && <span className="ml-1 text-[10px] font-normal text-muted-foreground">(select all)</span>}
+        </span>
+      </div>
+
+      {hasOptions && !other && (
+        <div className="flex flex-wrap gap-1.5">
+          {options.map((opt) => (
+            <button
+              key={opt}
+              type="button"
+              disabled={saving}
+              onClick={() => (q.multi ? toggleMulti(opt) : pickSingle(opt))}
+              className={cn(
+                'rounded-full border px-2.5 py-1 text-xs transition-colors disabled:opacity-50',
+                chosen(opt) ? 'border-primary bg-primary/10 text-primary' : 'hover:bg-muted',
+              )}
+            >
+              {q.multi && chosen(opt) && '✓ '}{opt}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => setOther(true)}
+            className="rounded-full border px-2.5 py-1 text-xs text-muted-foreground hover:bg-muted"
+          >
+            Other…
+          </button>
+        </div>
+      )}
+
+      {other && (
+        <Textarea
+          value={otherText}
+          onChange={(e) => setOtherText(e.target.value)}
+          placeholder="Type an answer…"
+          rows={2}
+          className="text-xs"
+        />
+      )}
+
+      <div className="flex items-center justify-end gap-1">
+        <Button
+          size="sm" variant="ghost" className="h-7 text-xs text-muted-foreground"
+          onClick={onDismiss} disabled={saving} title="Not applicable — resolve without an answer"
+        >
+          N/A
+        </Button>
+        {hasOptions && other && (
+          <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setOther(false)}>
+            Back to options
+          </Button>
+        )}
+        {(q.multi || other) && (
+          <Button
+            size="sm" variant="ghost" className="h-7 text-xs"
+            onClick={() => onSave(other ? otherText.trim() : sel.join(MULTI_SEP))}
+            disabled={saving}
+          >
+            {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <><Check className="mr-1 h-3.5 w-3.5" /> Save</>}
+          </Button>
+        )}
       </div>
     </div>
   );

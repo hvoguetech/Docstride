@@ -3584,6 +3584,33 @@ async def stream_spec_plan(
             "revision_number": pinned_rev.revision_number if pinned_rev else None}
 
 
+@router.get("/{doc_id}/plan/latest")
+async def latest_spec_plan(
+    owner: str, repo: str, doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The most recent spec_planner run for this doc, so the Plan UI can RESTORE the last proposal
+    instead of launching a fresh (spec-locking) run every time it opens (atlas #463). Returns the
+    run id — the caller hydrates the proposal from its timeline (GET /runs/{id}/events) exactly like
+    the live path — plus the pinned revision + lock state. ``run_id`` is null when the planner has
+    never run for this document."""
+    from ..models.agent_trace import AgentRun
+    _, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
+    run = (
+        db.query(AgentRun)
+        .filter(AgentRun.runtime == "spec_planner",
+                AgentRun.engine_input["document_id"].astext == str(document.id))
+        .order_by(AgentRun.started_at.desc())
+        .first()
+    )
+    if run is None:
+        return {"run_id": None, "status": None, "revision_number": None, "locked": document.is_locked}
+    ei = run.engine_input or {}
+    return {"run_id": str(run.id), "status": run.status,
+            "revision_number": ei.get("revision_number"), "locked": document.is_locked}
+
+
 # ── Clarifying / open questions: answer them, then refine the spec (atlas #263) ──
 
 def _question_dict(q: SpecQuestion) -> dict:
