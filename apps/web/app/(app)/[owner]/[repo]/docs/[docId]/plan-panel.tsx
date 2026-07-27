@@ -273,8 +273,10 @@ export function PlanPanel({
     finally { setCreating(false); }
   };
 
-  const openQuestions = questions.filter((q) => q.status === 'open');
+  const answerable = questions.filter((q) => q.status !== 'dismissed');  // open + answered — all editable
+  const dismissedQs = questions.filter((q) => q.status === 'dismissed');
   const answeredCount = questions.filter((q) => q.status === 'answered').length;
+  const openCount = questions.filter((q) => q.status === 'open').length;
 
   return (
     <div className="space-y-3">
@@ -303,32 +305,37 @@ export function PlanPanel({
 
       {/* Clarifying questions — the PERSISTED rows, so answers are recorded and answered ones don't
           come back on the next re-plan (the engine folds recorded answers in). */}
-      {(openQuestions.length > 0 || answeredCount > 0) && (
+      {questions.length > 0 && (
         <div className="rounded-md border bg-muted/30 p-3 text-sm">
           <div className="mb-2 flex items-center gap-1.5 font-medium">
             <HelpCircle className="h-4 w-4" /> Clarifying questions
             <span className="text-xs font-normal text-muted-foreground">
-              {answeredCount} answered{openQuestions.length > 0 && ` · ${openQuestions.length} to answer`}
+              {answeredCount}/{questions.length} answered{openCount > 0 && ` · ${openCount} to answer`}
             </span>
           </div>
-          {openQuestions.length > 0 ? (
-            <div className="space-y-3">
-              {openQuestions.map((q) => (
-                <QuestionRow
-                  key={q.id}
-                  q={q}
-                  saving={savingId === q.id}
-                  onSave={(answer) => saveAnswer(q, answer)}
-                  onDismiss={() => dismiss(q)}
-                />
-              ))}
-            </div>
-          ) : (
-            <p className="text-xs text-muted-foreground">All questions answered — re-plan to fold them in.</p>
-          )}
+          <div className="space-y-3">
+            {/* Every question stays here (open AND answered) so you can review + change answers. */}
+            {answerable.map((q) => (
+              <QuestionRow
+                key={q.id}
+                q={q}
+                saving={savingId === q.id}
+                onSave={(answer) => saveAnswer(q, answer)}
+                onDismiss={() => dismiss(q)}
+              />
+            ))}
+            {dismissedQs.map((q) => (
+              <div key={q.id} className="flex items-center justify-between rounded-md border border-dashed bg-background px-2 py-1.5 text-xs text-muted-foreground">
+                <span className="min-w-0 flex-1 truncate line-through" title={q.question}>{q.question}</span>
+                <Button size="sm" variant="ghost" className="h-6 shrink-0 text-xs" onClick={() => dismiss(q)} disabled={savingId === q.id}>
+                  Un-dismiss
+                </Button>
+              </div>
+            ))}
+          </div>
           <div className="mt-3 flex items-center justify-between gap-2">
             <span className="text-xs text-muted-foreground">
-              {answeredCount > 0 ? 'Answers are saved to the spec.' : 'Answer any that apply, then re-plan.'}
+              {answeredCount > 0 ? 'Answers auto-save. Re-plan to fold them in.' : 'Answer any that apply — they auto-save — then re-plan.'}
             </span>
             <Button size="sm" variant="outline" onClick={() => generate()} disabled={streaming || creating || answeredCount === 0}>
               {streaming ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Sparkles className="mr-1.5 h-3.5 w-3.5" />}
@@ -375,7 +382,7 @@ export function PlanPanel({
               ))}
             </div>
           )}
-          {plan.stories.length === 0 && openQuestions.length > 0 && (
+          {plan.stories.length === 0 && openCount > 0 && (
             <p className="text-sm text-muted-foreground">
               The spec is under-specified — answer the questions above and click “Re-plan with answers”.
             </p>
@@ -399,7 +406,9 @@ export function PlanPanel({
 const MULTI_SEP = ' | ';
 
 // One persisted clarifying question as MCQ (Claude-Code style): clickable options + an "Other…"
-// free-text escape. Single-select saves on click; multi-select and free text save explicitly.
+// free-text escape. AUTO-SAVES — single-select on click, multi-select on each toggle, free text on
+// blur — no per-question Save button. Answered questions stay editable: the saved choice is
+// pre-selected and changing it re-saves; clearing it (empty) reopens the question.
 function QuestionRow({
   q, saving, onSave, onDismiss,
 }: {
@@ -407,22 +416,36 @@ function QuestionRow({
 }) {
   const options = q.options || [];
   const hasOptions = options.length > 0;
+  const answered = q.status === 'answered';
+  // An answer that isn't one of the offered options (single-select) is a custom "Other" answer.
+  const answerIsCustom = !!q.answer && hasOptions && !q.multi && !options.includes(q.answer);
+
   const [sel, setSel] = useState<string[]>(() => {
     if (!q.answer) return [];
-    return q.multi ? q.answer.split('|').map((s) => s.trim()).filter(Boolean) : [q.answer];
+    if (q.multi) return q.answer.split('|').map((s) => s.trim()).filter(Boolean);
+    return options.includes(q.answer) ? [q.answer] : [];
   });
-  const [other, setOther] = useState(!hasOptions);
-  const [otherText, setOtherText] = useState(!hasOptions ? (q.answer ?? '') : '');
+  const [other, setOther] = useState(!hasOptions || answerIsCustom);
+  const [otherText, setOtherText] = useState(!hasOptions || answerIsCustom ? (q.answer ?? '') : '');
 
   const chosen = (opt: string) => sel.includes(opt);
-  const pickSingle = (opt: string) => { setSel([opt]); onSave(opt); };
-  const toggleMulti = (opt: string) =>
-    setSel((prev) => (prev.includes(opt) ? prev.filter((x) => x !== opt) : [...prev, opt]));
+  const pickSingle = (opt: string) => { setSel([opt]); onSave(opt); };          // auto-save
+  const toggleMulti = (opt: string) => {
+    const next = sel.includes(opt) ? sel.filter((x) => x !== opt) : [...sel, opt];
+    setSel(next);
+    onSave(next.join(MULTI_SEP));                                                // auto-save the new set
+  };
+  const saveOther = () => onSave(otherText.trim());                             // auto-save on blur
 
   return (
-    <div className="space-y-1.5 rounded-md border bg-background px-2 py-2">
+    <div className={cn(
+      'space-y-1.5 rounded-md border px-2 py-2',
+      answered ? 'border-emerald-300/60 bg-emerald-50/40 dark:border-emerald-900/40 dark:bg-emerald-950/20' : 'bg-background',
+    )}>
       <div className="flex items-start gap-1.5">
-        <HelpCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
+        {answered
+          ? <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-500" />
+          : <HelpCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />}
         <span className="text-xs font-medium">
           {q.question}
           {q.multi && <span className="ml-1 text-[10px] font-normal text-muted-foreground">(select all)</span>}
@@ -435,10 +458,9 @@ function QuestionRow({
             <button
               key={opt}
               type="button"
-              disabled={saving}
               onClick={() => (q.multi ? toggleMulti(opt) : pickSingle(opt))}
               className={cn(
-                'rounded-full border px-2.5 py-1 text-xs transition-colors disabled:opacity-50',
+                'rounded-full border px-2.5 py-1 text-xs transition-colors',
                 chosen(opt) ? 'border-primary bg-primary/10 text-primary' : 'hover:bg-muted',
               )}
             >
@@ -459,33 +481,30 @@ function QuestionRow({
         <Textarea
           value={otherText}
           onChange={(e) => setOtherText(e.target.value)}
+          onBlur={saveOther}
           placeholder="Type an answer…"
           rows={2}
           className="text-xs"
         />
       )}
 
-      <div className="flex items-center justify-end gap-1">
-        <Button
-          size="sm" variant="ghost" className="h-7 text-xs text-muted-foreground"
-          onClick={onDismiss} disabled={saving} title="Not applicable — resolve without an answer"
-        >
-          N/A
-        </Button>
-        {hasOptions && other && (
-          <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setOther(false)}>
-            Back to options
-          </Button>
-        )}
-        {(q.multi || other) && (
+      <div className="flex items-center justify-between">
+        <span className="text-[10px] uppercase tracking-wide text-muted-foreground/70">
+          {saving ? 'saving…' : answered ? 'saved' : ''}
+        </span>
+        <div className="flex items-center gap-1">
+          {hasOptions && other && (
+            <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setOther(false)}>
+              Back to options
+            </Button>
+          )}
           <Button
-            size="sm" variant="ghost" className="h-7 text-xs"
-            onClick={() => onSave(other ? otherText.trim() : sel.join(MULTI_SEP))}
-            disabled={saving}
+            size="sm" variant="ghost" className="h-7 text-xs text-muted-foreground"
+            onClick={onDismiss} disabled={saving} title="Not applicable — resolve without an answer"
           >
-            {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <><Check className="mr-1 h-3.5 w-3.5" /> Save</>}
+            N/A
           </Button>
-        )}
+        </div>
       </div>
     </div>
   );
