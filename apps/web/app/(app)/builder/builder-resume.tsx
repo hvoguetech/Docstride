@@ -16,9 +16,9 @@ import Link from 'next/link';
 import { apiFetch } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
-import { PlanDialog } from '@/app/(app)/[owner]/[repo]/docs/[docId]/plan-dialog';
+import { PlanPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/plan-panel';
 import {
-  Loader2, LayoutGrid, CheckCircle2, AlertTriangle, Hammer, Lock,
+  Loader2, LayoutGrid, CheckCircle2, AlertTriangle, Hammer, Lock, Sparkles,
 } from 'lucide-react';
 
 interface SpecSummary {
@@ -77,7 +77,7 @@ export function BuilderResume({
   const [building, setBuilding] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [planOpen, setPlanOpen] = useState(false);  // in-Builder planner (reuses PlanDialog)
+  const [planning, setPlanning] = useState(false);  // in-Builder planner (embeds PlanPanel inline)
 
   // Specs for the active project. specs-overview is the bare-array summary (id/title/readiness/
   // ac_*); /documents itself returns a {documents,total} wrapper, which is NOT what we want here.
@@ -194,7 +194,23 @@ export function BuilderResume({
             {spec?.is_locked && <Lock className="h-3.5 w-3.5 text-muted-foreground" aria-label="locked" />}
           </div>
 
-          {issuesLoading ? (
+          {planning ? (
+            <div className="rounded-lg border p-3">
+              <div className="mb-2 flex items-center gap-1.5 text-sm font-medium">
+                <Sparkles className="h-4 w-4 text-primary" /> Planning “{spec?.title || 'spec'}”
+              </div>
+              <PlanPanel
+                owner={owner}
+                repo={repo}
+                docId={docId}
+                active
+                onLocked={loadSpecs}
+                onCancel={() => setPlanning(false)}
+                onExit={() => setPlanning(false)}
+                onCreated={() => { loadIssues(docId); loadSpecs(); }}
+              />
+            </div>
+          ) : issuesLoading ? (
             <div className="flex items-center gap-2 text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Loading plan…</div>
           ) : !hasPlan ? (
             <div className="rounded-lg border border-dashed p-6">
@@ -204,7 +220,7 @@ export function BuilderResume({
                   ? 'This spec is approved but has no epic/stories. Run the planner to decompose it.'
                   : 'Decompose this spec into an epic + user stories with the planner.'}
               </p>
-              <Button size="sm" variant="secondary" onClick={() => setPlanOpen(true)}>
+              <Button size="sm" variant="secondary" onClick={() => setPlanning(true)}>
                 <LayoutGrid className="mr-1 h-3.5 w-3.5" /> Run Plan
               </Button>
             </div>
@@ -220,7 +236,7 @@ export function BuilderResume({
                 <span>· {stories.length} stories</span>
                 {roll.inProgress > 0 && <span className="text-blue-600">· {roll.inProgress} in progress</span>}
                 {roll.done > 0 && <span className="text-emerald-600">· {roll.done} done</span>}
-                <Button size="sm" variant="ghost" className="ml-auto h-7 gap-1 px-2 text-xs" onClick={() => setPlanOpen(true)}>
+                <Button size="sm" variant="ghost" className="ml-auto h-7 gap-1 px-2 text-xs" onClick={() => setPlanning(true)}>
                   <LayoutGrid className="h-3.5 w-3.5" /> Re-plan
                 </Button>
               </div>
@@ -295,21 +311,6 @@ export function BuilderResume({
             </div>
           )}
         </div>
-      )}
-
-      {/* In-Builder planner — same dialog as the doc page, so the streamed reasoning + answerable
-          clarifying questions come along. Stays in the Builder on Create (onCreated) and refreshes
-          the plan/readiness in place instead of navigating to the new epic. */}
-      {docId && (
-        <PlanDialog
-          owner={owner}
-          repo={repo}
-          docId={docId}
-          open={planOpen}
-          onOpenChange={setPlanOpen}
-          onLocked={loadSpecs}
-          onCreated={() => { setPlanOpen(false); loadIssues(docId); loadSpecs(); }}
-        />
       )}
     </div>
   );
