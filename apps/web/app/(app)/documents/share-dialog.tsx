@@ -104,8 +104,8 @@ export function WorkspaceShareDialog(
             </Button>
           </div>
 
-          {/* Team */}
-          {teams.length > 0 && (
+          {/* Team — or a hint to create one when the workspace has none yet (atlas #437). */}
+          {teams.length > 0 ? (
             <div className="flex items-end gap-2">
               <div className="flex-1 space-y-1">
                 <Label htmlFor="ws-share-team">Team</Label>
@@ -122,6 +122,13 @@ export function WorkspaceShareDialog(
                 <Users2 className="h-4 w-4" />
               </Button>
             </div>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              <Users2 className="mr-1 inline h-3.5 w-3.5" />
+              Want to share with a group?{' '}
+              <a href={`/workspaces/${slug}/team`} className="underline hover:text-foreground">Create a team</a>
+              {' '}in this workspace, then it’ll appear here.
+            </p>
           )}
 
           {/* Public */}

@@ -111,8 +111,8 @@ export function ManageAccessDialog({ slug, children }: { slug: string; children?
             </Button>
           </div>
 
-          {/* Add a team (only when the workspace has teams) */}
-          {teams.length > 0 && (
+          {/* Add a team — or a hint to create one when the workspace has none yet (atlas #437). */}
+          {teams.length > 0 ? (
             <div className="flex items-end gap-2">
               <div className="flex-1 space-y-1">
                 <Label htmlFor="grant-team">Team</Label>
@@ -139,6 +139,13 @@ export function ManageAccessDialog({ slug, children }: { slug: string; children?
                 <Users2 className="h-4 w-4" />
               </Button>
             </div>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              <Users2 className="mr-1 inline h-3.5 w-3.5" />
+              Want to grant a whole group?{' '}
+              <a href={`/workspaces/${slug}/team`} className="underline hover:text-foreground">Create a team</a>
+              {' '}in this workspace, then it’ll appear here.
+            </p>
           )}
 
           {error && <p className="text-sm text-destructive">{error}</p>}
