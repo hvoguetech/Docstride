@@ -17,17 +17,40 @@ import {
 import '@xyflow/react/dist/style.css';
 import { apiFetch } from '@/lib/use-api';
 import { useApiQuery } from '@/lib/api-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 } from '@/components/ui/dropdown-menu';
-import { ChevronLeft, Plus, Save, Loader2, Bot, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
+} from '@/components/ui/dialog';
+import { Label } from '@/components/ui/label';
+import {
+  ChevronLeft, Plus, Save, Loader2, Bot, AlertTriangle, CheckCircle2, Play, Pause, PlayCircle,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { validatePipeline } from '@/lib/pipeline-validate';
 
 interface Pipeline { id: string; name: string; description: string; graph: { nodes?: Node[]; edges?: Edge[] }; }
 interface Agent { key: string; display_name: string; role_key: string | null; enabled: boolean; runtime: string; }
+interface Repo { name: string; workspace_id?: string | null; owner?: { username: string } | null }
+interface SpecOverview { id: string; title: string; readiness: string }
+interface NodeState { node_id: string; agent_key: string | null; run_id: string | null; status: string }
+interface PipelineRun {
+  id: string; status: string; cursor: number; node_states: NodeState[];
+  gate_reason: string | null; document_id: string | null; created_at: string;
+}
+
+const selectCls = 'h-9 w-full rounded-md border bg-background px-2 text-sm';
+const RUN_TONE: Record<string, string> = {
+  completed: 'text-emerald-600 dark:text-emerald-400',
+  failed: 'text-destructive',
+  waiting: 'text-amber-600 dark:text-amber-400',
+  running: 'text-primary',
+  pending: 'text-muted-foreground',
+};
 
 function AgentNode({ data }: NodeProps) {
   const d = data as { label?: string; role?: string };
@@ -63,6 +86,7 @@ export default function PipelineBuilderPage() {
   const [name, setName] = useState('');
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [runOpen, setRunOpen] = useState(false);
 
   // Live validation (mirrors the server gate). Errors would block a run; warnings are advisory.
   const issues = useMemo(
@@ -148,8 +172,12 @@ export default function PipelineBuilderPage() {
               ))}
             </DropdownMenuContent>
           </DropdownMenu>
-          <Button onClick={save} disabled={saving} size="sm" className="gap-1.5">
+          <Button onClick={save} disabled={saving} size="sm" variant="outline" className="gap-1.5">
             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />} Save
+          </Button>
+          <Button onClick={() => setRunOpen(true)} disabled={errorCount > 0} size="sm" className="gap-1.5"
+                  title={errorCount > 0 ? 'Fix validation errors before running' : 'Run this pipeline against a spec'}>
+            <Play className="h-4 w-4" /> Run
           </Button>
         </div>
       </div>
@@ -204,6 +232,137 @@ export default function PipelineBuilderPage() {
         <p className="mt-1 text-[11px] text-muted-foreground">
           Drag agents onto the canvas, connect handles to set order/branches, then Save. Select a node/edge and press Backspace to remove it.
         </p>
+      </div>
+
+      <RunsPanel slug={slug} pipelineId={id} />
+      <RunDialog slug={slug} pipelineId={id} open={runOpen} onClose={() => setRunOpen(false)} />
+    </div>
+  );
+}
+
+// ─────────── Run a pipeline against a target spec (atlas #377) ───────────
+
+function RunDialog({ slug, pipelineId, open, onClose }: { slug: string; pipelineId: string; open: boolean; onClose: () => void }) {
+  const qc = useQueryClient();
+  const { data: wsResp } = useApiQuery<{ workspaces: { id: string; slug: string }[] }>(['workspaces'], '/workspaces');
+  const wsId = wsResp?.workspaces?.find((w) => w.slug === slug)?.id;
+  const { data: reposResp } = useApiQuery<{ repositories: Repo[] }>(['repos-all'], '/repos');
+  const repos = useMemo(
+    () => (reposResp?.repositories ?? []).filter((r) => r.owner?.username && (!wsId || r.workspace_id === wsId)),
+    [reposResp, wsId],
+  );
+  const [repo, setRepo] = useState('');
+  const [specs, setSpecs] = useState<SpecOverview[]>([]);
+  const [docId, setDocId] = useState('');
+  const [starting, setStarting] = useState(false);
+
+  useEffect(() => { if (open && repos[0]) setRepo(`${repos[0].owner!.username}/${repos[0].name}`); }, [open, repos]);
+  useEffect(() => {
+    if (!open || !repo) { setSpecs([]); return; }
+    const [o, n] = repo.split('/');
+    let cancelled = false;
+    apiFetch<SpecOverview[]>(`/repos/${o}/${n}/documents/specs-overview`)
+      .then((rows) => { if (!cancelled) { const list = Array.isArray(rows) ? rows : []; setSpecs(list); setDocId(list[0]?.id ?? ''); } })
+      .catch(() => { if (!cancelled) { setSpecs([]); setDocId(''); } });
+    return () => { cancelled = true; };
+  }, [open, repo]);
+
+  const start = async () => {
+    if (!docId) { toast.error('Pick a spec to run against'); return; }
+    setStarting(true);
+    try {
+      await apiFetch(`/workspaces/${slug}/agent-pipelines/${pipelineId}/run`, {
+        method: 'POST', body: JSON.stringify({ document_id: docId }),
+      });
+      toast.success('Pipeline run started');
+      qc.invalidateQueries({ queryKey: ['pipeline-runs', slug, pipelineId] });
+      onClose();
+    } catch (e: any) {
+      const d = e?.detail ?? e?.message;
+      toast.error(typeof d === 'object' ? (d.message || 'Failed to start') : (d || 'Failed to start'));
+    } finally { setStarting(false); }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2"><Play className="h-4 w-4" /> Run pipeline</DialogTitle>
+          <DialogDescription>
+            Run this pipeline against a spec. It executes each phase in order and pauses at the human
+            gates (e.g. planning waits until the spec is approved).
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-4 py-1">
+          <div className="space-y-1.5">
+            <Label className="text-xs font-medium">Project</Label>
+            {repos.length === 0 ? (
+              <p className="text-xs text-muted-foreground">No projects in this workspace.</p>
+            ) : (
+              <select className={selectCls} value={repo} onChange={(e) => setRepo(e.target.value)}>
+                {repos.map((r) => { const k = `${r.owner!.username}/${r.name}`; return <option key={k} value={k}>{r.name}</option>; })}
+              </select>
+            )}
+          </div>
+          <div className="space-y-1.5">
+            <Label className="text-xs font-medium">Spec</Label>
+            <select className={selectCls} value={docId} onChange={(e) => setDocId(e.target.value)} disabled={!specs.length}>
+              {specs.length === 0 ? <option value="">No specs in this project</option>
+                : specs.map((s) => <option key={s.id} value={s.id}>{s.title || 'Untitled'} — {s.readiness}</option>)}
+            </select>
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="ghost" onClick={onClose} disabled={starting}>Cancel</Button>
+          <Button onClick={start} disabled={starting || !docId} className="gap-1.5">
+            {starting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />} Start run
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function RunsPanel({ slug, pipelineId }: { slug: string; pipelineId: string }) {
+  const qc = useQueryClient();
+  // Poll while any run is active so status/node-state updates land live.
+  const { data } = useApiQuery<PipelineRun[]>(['pipeline-runs', slug, pipelineId],
+    `/workspaces/${slug}/agent-pipelines/${pipelineId}/runs`, { refetchInterval: 4000 });
+  const runs = data ?? [];
+  const [resuming, setResuming] = useState<string | null>(null);
+  if (runs.length === 0) return null;
+
+  const resume = async (r: PipelineRun) => {
+    setResuming(r.id);
+    try {
+      await apiFetch(`/workspaces/${slug}/agent-pipelines/${pipelineId}/runs/${r.id}/resume`, { method: 'POST' });
+      toast.success('Resumed');
+      qc.invalidateQueries({ queryKey: ['pipeline-runs', slug, pipelineId] });
+    } catch (e: any) { toast.error(e?.message || 'Failed to resume'); } finally { setResuming(null); }
+  };
+
+  return (
+    <div className="max-h-40 overflow-y-auto border-t px-4 py-2">
+      <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Runs</div>
+      <div className="space-y-1.5">
+        {runs.map((r) => {
+          const done = r.node_states.filter((n) => n.status === 'completed').length;
+          return (
+            <div key={r.id} className="flex items-center gap-2 text-xs">
+              <span className={`inline-flex items-center gap-1 font-medium ${RUN_TONE[r.status] || ''}`}>
+                {r.status === 'waiting' ? <Pause className="h-3 w-3" /> : r.status === 'running' ? <Loader2 className="h-3 w-3 animate-spin" /> : <CheckCircle2 className="h-3 w-3" />}
+                {r.status}
+              </span>
+              <span className="text-muted-foreground">{done}/{r.node_states.length || '?'} phases</span>
+              {r.gate_reason && <span className="truncate text-amber-600 dark:text-amber-400">· {r.gate_reason}</span>}
+              {r.status === 'waiting' && (
+                <Button size="sm" variant="ghost" className="ml-auto h-6 gap-1 px-2 text-[11px]" onClick={() => resume(r)} disabled={resuming === r.id}>
+                  {resuming === r.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <PlayCircle className="h-3 w-3" />} Resume
+                </Button>
+              )}
+            </div>
+          );
+        })}
       </div>
     </div>
   );
