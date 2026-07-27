@@ -67,8 +67,8 @@ interface PendingRefine { proposed: string; current: string; owner: string; repo
 const COMMANDS = [
   { cmd: '/ask', args: '<question>', hint: 'answer from the spec + its decision trail (read-only)',
     usage: 'Usage: /ask <question> — e.g. /ask what did we decide about auth?' },
-  { cmd: '/refine', args: '<section> — <change>', hint: 'rewrite just that section',
-    usage: 'Usage: /refine <section> — <change> — e.g. /refine Goals — tighten to one outcome' },
+  { cmd: '/refine', args: '<section> - <change>', hint: 'rewrite just that section',
+    usage: 'Usage: /refine <section> - <change>  ·  e.g. /refine Goals - add scalability requirements' },
 ];
 
 export function SpecStudioChat({
@@ -606,7 +606,9 @@ export function SpecStudioChat({
     }
     if (text === '/refine' || text.startsWith('/refine ')) {
       if (!pickedSpec || !owner || !repo) { setError('Open a spec first, then /refine a section'); return; }
-      const m = text.slice(7).trim().match(/^(.+?)\s*(?:—|:)\s*([\s\S]+)$/);
+      // Separator: a colon (tight or spaced) OR a spaced dash/em-dash — spaced so a hyphenated
+      // section title like "Non-goals" isn't split at its own hyphen.
+      const m = text.slice(7).trim().match(/^(.+?)(?:\s*:\s*|\s+(?:—|--|-)\s+)([\s\S]+)$/);
       if (!m) { setError(COMMANDS[1].usage); return; }
       const section = m[1].trim(), change = m[2].trim();
       setAsking(true); setError(null);
