@@ -51,6 +51,10 @@ export function PlanDialog({
   // Revision the plan is pinned to (null until the run opens). Running the planner hard-locks
   // the spec to this revision; editing requires unlocking, and re-planning re-pins + re-locks.
   const [pinnedRev, setPinnedRev] = useState<number | null>(null);
+  // Inline answers to the planner's clarifying questions, keyed by question index. `selected` holds
+  // chosen MCQ options; `other` is free-text refinement alongside options; `text` is the answer for
+  // an option-less (free-text) question. Folded back into the planner via generate() on "Re-plan".
+  const [qstate, setQstate] = useState<Record<number, { selected: string[]; other: string; text: string }>>({});
 
   const abortRef = useRef<AbortController | null>(null);
   const thinkRef = useRef('');
@@ -98,18 +102,18 @@ export function PlanDialog({
     return status;
   };
 
-  const generate = async () => {
+  const generate = async (answers: { question: string; answer: string }[] = []) => {
     abortRef.current?.abort();
     const ac = new AbortController();
     abortRef.current = ac;
     setError(null); setPlan(null); setThinking(''); thinkRef.current = '';
     gotPlanRef.current = false; setInclude({}); setMakeEpic(true); setStreaming(true);
-    setPinnedRev(null);
+    setPinnedRev(null); setQstate({});
 
     let runId = '';
     try {
       const launch = await apiFetch<{ run_id: string; revision_number: number | null; locked: boolean }>(
-        `${base}/plan/stream`, { method: 'POST', body: JSON.stringify({ answers: [] }) },
+        `${base}/plan/stream`, { method: 'POST', body: JSON.stringify({ answers }) },
       );
       runId = launch.run_id;
       setPinnedRev(launch.revision_number ?? null);
@@ -187,6 +191,22 @@ export function PlanDialog({
     finally { setCreating(false); }
   };
 
+  // Fold the inline clarifying-question answers into the planner's {question, answer} shape,
+  // dropping any left blank. Called to re-plan with the human's guidance folded in.
+  const collectAnswers = (): { question: string; answer: string }[] =>
+    (plan?.clarifying_questions || [])
+      .map((q, i) => {
+        const question = typeof q === 'string' ? q : q.question;
+        const hasOpts = typeof q !== 'string' && (q.options || []).length > 0;
+        const st = qstate[i] || { selected: [], other: '', text: '' };
+        const answer = hasOpts
+          ? [...st.selected, st.other.trim()].filter(Boolean).join('; ')
+          : st.text.trim();
+        return { question, answer };
+      })
+      .filter((a) => a.answer);
+  const pendingAnswers = plan ? collectAnswers() : [];
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
@@ -228,21 +248,63 @@ export function PlanDialog({
           <div className="space-y-4">
             {plan.clarifying_questions.length > 0 && (
               <div className="rounded-md border bg-muted/30 p-3 text-sm">
-                <div className="mb-1 flex items-center gap-1.5 font-medium">
+                <div className="mb-2 flex items-center gap-1.5 font-medium">
                   <HelpCircle className="h-4 w-4" /> Clarifying questions (answering these improves the plan)
                 </div>
-                <ul className="list-disc space-y-0.5 pl-5 text-muted-foreground">
+                <div className="space-y-3">
                   {plan.clarifying_questions.map((q, i) => {
                     const text = typeof q === 'string' ? q : q.question;
                     const opts = typeof q === 'string' ? [] : (q.options || []);
+                    const multi = typeof q === 'string' ? false : !!q.multi;
+                    const st = qstate[i] || { selected: [], other: '', text: '' };
+                    const setSt = (patch: Partial<typeof st>) =>
+                      setQstate((v) => ({ ...v, [i]: { ...st, ...patch } }));
                     return (
-                      <li key={i}>
-                        {text}
-                        {opts.length > 0 && <span className="opacity-70"> — {opts.join(' / ')}</span>}
-                      </li>
+                      <div key={i} className="space-y-1.5">
+                        <div className="text-foreground">{text}{multi && <span className="ml-1 text-xs text-muted-foreground">(choose any)</span>}</div>
+                        {opts.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {opts.map((opt) => {
+                              const active = st.selected.includes(opt);
+                              return (
+                                <button
+                                  key={opt}
+                                  type="button"
+                                  onClick={() => setSt({
+                                    selected: multi
+                                      ? (active ? st.selected.filter((x) => x !== opt) : [...st.selected, opt])
+                                      : (active ? [] : [opt]),
+                                  })}
+                                  className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${active ? 'border-primary bg-primary/10 text-primary' : 'bg-background hover:bg-muted'}`}
+                                >
+                                  {opt}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                        <input
+                          type="text"
+                          value={opts.length > 0 ? st.other : st.text}
+                          onChange={(e) => setSt(opts.length > 0 ? { other: e.target.value } : { text: e.target.value })}
+                          placeholder={opts.length > 0 ? 'Other / add detail…' : 'Type your answer…'}
+                          className="w-full rounded-md border bg-background px-2 py-1 text-xs"
+                        />
+                      </div>
                     );
                   })}
-                </ul>
+                </div>
+                <div className="mt-3 flex items-center justify-between gap-2">
+                  <span className="text-xs text-muted-foreground">
+                    {pendingAnswers.length > 0
+                      ? `${pendingAnswers.length} answer${pendingAnswers.length > 1 ? 's' : ''} ready`
+                      : 'Answer any that apply, then re-plan.'}
+                  </span>
+                  <Button size="sm" variant="outline" onClick={() => generate(collectAnswers())} disabled={streaming || pendingAnswers.length === 0}>
+                    {streaming ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Sparkles className="mr-1.5 h-3.5 w-3.5" />}
+                    Re-plan with answers
+                  </Button>
+                </div>
               </div>
             )}
 
@@ -283,14 +345,14 @@ export function PlanDialog({
             )}
             {plan.stories.length === 0 && plan.clarifying_questions.length > 0 && (
               <p className="text-sm text-muted-foreground">
-                The spec is under-specified — answer the questions above (in the spec) and re-generate.
+                The spec is under-specified — answer the questions above and click “Re-plan with answers”.
               </p>
             )}
           </div>
         )}
 
         <DialogFooter>
-          <Button variant="ghost" onClick={generate} disabled={streaming || creating}>Re-generate</Button>
+          <Button variant="ghost" onClick={() => generate()} disabled={streaming || creating}>Re-generate</Button>
           <Button onClick={create} disabled={!plan?.enabled || creating || streaming}>
             {creating && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />} Create issues
           </Button>
