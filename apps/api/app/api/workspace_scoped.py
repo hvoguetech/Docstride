@@ -759,6 +759,17 @@ async def workspace_document(
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
     resp = DocumentDetailResponse.model_validate(document)
+    # Resolve repo coordinates for repo-bound docs so the workspace Documents UI can reuse the
+    # repo-keyed doc actions (share/plan/coverage/release/readiness/comments/…) — atlas #449.
+    if document.repository_id:
+        repo_row = (
+            db.query(Repository.name, User.username)
+            .join(User, Repository.owner_id == User.id)
+            .filter(Repository.id == document.repository_id)
+            .first()
+        )
+        if repo_row:
+            resp.repo, resp.owner = repo_row[0], repo_row[1]
     if document.current_revision_id:
         revision = db.query(DocumentRevision).filter(
             DocumentRevision.id == document.current_revision_id,

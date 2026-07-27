@@ -226,6 +226,11 @@ class DocumentDetailResponse(DocumentResponse):
     # Real revision history (newest first), so the UI surfaces authored revisions
     # instead of mock data. Content is omitted here — fetch a specific revision for it.
     revisions: List[DocumentRevisionSummaryResponse] = []
+    # Repo coordinates for repo-bound docs (null for repo-less workspace specs). Lets workspace-scoped
+    # UIs reuse the repo-keyed doc actions (share/plan/coverage/release/readiness/comments/…) by
+    # calling /repos/{owner}/{repo}/documents/{id}/… without a second lookup (atlas #449).
+    owner: Optional[str] = None
+    repo: Optional[str] = None
 
 
 class DocumentListResponse(BaseModel):

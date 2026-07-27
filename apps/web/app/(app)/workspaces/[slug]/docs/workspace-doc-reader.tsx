@@ -16,11 +16,14 @@ import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Loader2, Lock, FolderInput, PenLine } from 'lucide-react';
+import { RepoDocSurface } from '@/app/(app)/[owner]/[repo]/docs/[docId]/repo-doc-surface';
 
 interface Revision { id: string; content_html?: string; content_text?: string }
 interface WorkspaceDoc {
   id: string; title: string; readiness?: string | null; is_locked?: boolean;
-  repository_id?: string | null; current_revision?: Revision | null;
+  // owner/repo are set for repo-bound docs (null for repo-less specs) — atlas #449.
+  repository_id?: string | null; owner?: string | null; repo?: string | null;
+  current_revision?: Revision | null;
 }
 interface Project { id: string; name: string; owner?: string | null }
 
@@ -90,7 +93,19 @@ export function WorkspaceDocReader({ slug, docId }: { slug: string; docId: strin
   }
   if (!doc) return null;
 
-  // Spec-writer / workspace drafts store MARKDOWN in content_text (content_html is empty), so render
+  // Repo-bound docs get FULL project-board parity by reusing the repo doc surface (atlas #449):
+  // References · Share · More{Plan/Coverage/Release/Transfer} + the editor's Review/readiness, ⋯ menu
+  // (Sections · Info · Version history · Lock · Promote), and Comments — all scoped to owner/repo.
+  if (doc.owner && doc.repo) {
+    return (
+      <div className="h-full">
+        <RepoDocSurface owner={doc.owner} repo={doc.repo} docId={docId} />
+      </div>
+    );
+  }
+
+  // Repo-less specs stay on the minimal reader + "Attach to a project" (repo-keyed actions can't run
+  // without a project). Spec-writer / workspace drafts store MARKDOWN in content_text (content_html is empty), so render
   // the markdown with prose styling; fall back to stored HTML for docs that only have that.
   const md = doc.current_revision?.content_text?.trim();
   const html = doc.current_revision?.content_html?.trim();
