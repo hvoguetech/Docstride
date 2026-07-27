@@ -69,6 +69,8 @@ const COMMANDS = [
     usage: 'Usage: /ask <question> — e.g. /ask what did we decide about auth?' },
   { cmd: '/refine', args: '<section> - <change>', hint: 'rewrite just that section',
     usage: 'Usage: /refine <section> - <change>  ·  e.g. /refine Goals - add scalability requirements' },
+  { cmd: '/invite', args: '@member', hint: 'share this spec — a workspace member can watch it live',
+    usage: 'Usage: /invite @username — share the open spec with a workspace member (they can follow it live)' },
 ];
 
 export function SpecStudioChat({
@@ -224,6 +226,7 @@ export function SpecStudioChat({
   const [thinking, setThinking] = useState('');
   const [output, setOutput] = useState('');
   const [streaming, setStreaming] = useState(false);
+  const [following, setFollowing] = useState(false);   // this stream is someone else's run we're watching
   const [pendingRefine, setPendingRefine] = useState<PendingRefine | null>(null);
   const [applying, setApplying] = useState(false);
   const [done, setDone] = useState(false);
@@ -232,6 +235,7 @@ export function SpecStudioChat({
   const abortRef = useRef<AbortController | null>(null);
   const bufRef = useRef({ thinking: '', output: '' });
   const rafRef = useRef<number | null>(null);
+  const followRef = useRef<string | null>(null);   // run id we're already following (watch-along)
 
   useEffect(() => () => {
     abortRef.current?.abort();
@@ -358,6 +362,54 @@ export function SpecStudioChat({
       }
     }
   }
+
+  // Watch-along (atlas #272): when a spec is open in the Builder and we're NOT the one running it,
+  // poll for an active authoring run on that doc and follow it live — an invited member then sees the
+  // owner's draft stream in real time (the run stream fans out to every subscriber). Guarded off while
+  // we have our own run going (launch/streaming/busy) so the initiator never double-subscribes.
+  useEffect(() => {
+    if (layout !== 'panel' || !pickedSpec || streaming || busy || launch) return;
+    const { owner, repo } = splitTarget();
+    if (!owner || !repo) return;
+    let stop = false;
+    // The interval only ticks while we're idle (the effect early-returns and tears the interval down
+    // once streaming starts), so a tick attaches to at most one run; when it ends we resume and can
+    // attach to the next. followRef holds the last-followed id so we never re-subscribe to the same run.
+    const tick = async () => {
+      if (stop) return;
+      try {
+        const res = await apiFetch<{ runs: Array<{ run_id: string; status?: string; started_at?: string }> }>(
+          `/runs?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}&document_id=${pickedSpec}&limit=5`);
+        const now = Date.now();
+        const live = (res.runs || []).find((r) => {
+          const s = (r.status || '').toLowerCase();
+          if (s !== 'running' && s !== 'queued' && s !== 'pending') return false;
+          // Ignore stale "running" rows that never closed — only follow a recently-started run.
+          const started = r.started_at ? Date.parse(r.started_at) : now;
+          return Number.isNaN(started) || now - started < 15 * 60_000;
+        });
+        if (live && !stop && live.run_id !== followRef.current) {
+          followRef.current = live.run_id;
+          const l: Launch = {
+            run_id: live.run_id, status: live.status || 'running',
+            stream_url: `/api/v1/runs/${live.run_id}/stream`,
+            document_id: pickedSpec, spec_url: `/${owner}/${repo}/docs/${pickedSpec}`,
+            owner, repo,
+          };
+          setFollowing(true);
+          setLaunch(l);                                  // render the live-run panel for the watcher too
+          startStream(l).finally(() => setFollowing(false));
+        }
+      } catch { /* transient — retry next tick */ }
+    };
+    tick();
+    const iv = setInterval(tick, 5000);
+    return () => { stop = true; clearInterval(iv); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pickedSpec, target, layout, streaming, busy, launch]);
+
+  // A fresh spec / project clears any prior follow so we can attach to that doc's own live run.
+  useEffect(() => { followRef.current = null; setFollowing(false); }, [pickedSpec, target]);
 
   async function run(mode: 'generate' | 'upload' | 'refine' | 'build', file?: File) {
     if (busy) return;
@@ -683,8 +735,34 @@ export function SpecStudioChat({
       finally { setAsking(false); }
       return;
     }
+    if (text === '/invite' || text.startsWith('/invite ')) {
+      if (!pickedSpec || !owner || !repo) { setError('Open a spec first, then /invite a member to watch it'); return; }
+      const who = text.slice(7).trim().replace(/^@/, '');   // "@jane" or "jane"
+      if (!who) { setError(COMMANDS[2].usage); return; }
+      setAsking(true); setError(null);
+      try {
+        // Reuse the doc-share grant — a viewer grant lets a workspace member open the spec and
+        // (being a member) follow its live authoring run. Idempotent if they already have access.
+        await apiFetch(
+          `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/shares`,
+          { method: 'POST', body: JSON.stringify({ username: who, role: 'viewer' }) });
+        const link = typeof window !== 'undefined'
+          ? `${window.location.origin}/builder?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}&doc=${pickedSpec}`
+          : '';
+        try { if (link && navigator?.clipboard) await navigator.clipboard.writeText(link); } catch { /* clipboard optional */ }
+        setAskAnswers((prev) => [...prev, {
+          q: `/invite @${who}`,
+          a: `✓ Shared this spec with @${who} — they can open it and watch it live as you draft. Link copied to your clipboard.`,
+          citations: link ? [link] : [],
+        }]);
+        setPrompt('');
+      } catch (e: any) {
+        setError(e?.message || `Couldn't invite @${who} — check the username is a workspace member`);
+      } finally { setAsking(false); }
+      return;
+    }
     if (text.startsWith('/')) {
-      setError('Unknown command. Type / to see available commands (/ask, /refine).');
+      setError('Unknown command. Type / to see available commands (/ask, /refine, /invite).');
       return;
     }
 
@@ -926,10 +1004,13 @@ export function SpecStudioChat({
     <div className="rounded-xl border bg-muted/30 p-3 space-y-2">
       <div className="flex items-center gap-2 text-sm">
         {streaming
-          ? <><Loader2 className="h-4 w-4 animate-spin text-primary" /> <span>Orchestrator running…</span></>
+          ? <><Loader2 className="h-4 w-4 animate-spin text-primary" /> <span>{following ? 'Watching live draft…' : 'Orchestrator running…'}</span></>
           : done
-            ? <><Activity className="h-4 w-4 text-green-600" /> <span>Done</span></>
-            : <span>Starting…</span>}
+            ? <><Activity className="h-4 w-4 text-green-600" /> <span>{following ? 'Live draft updated' : 'Done'}</span></>
+            : <span>{following ? 'Connecting to live draft…' : 'Starting…'}</span>}
+        {following && (
+          <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">watching</span>
+        )}
         <div className="ml-auto flex items-center gap-3 text-xs">
           <Link className="underline" href={`/${launch.owner}/${launch.repo}/docs/${launch.document_id}`}>
             <FileText className="h-3.5 w-3.5 inline mr-1" />Open spec
