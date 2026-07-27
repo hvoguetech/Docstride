@@ -9,10 +9,13 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import Link from 'next/link';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { Loader2, Lock, FolderInput } from 'lucide-react';
+import { Loader2, Lock, FolderInput, PenLine } from 'lucide-react';
 
 interface Revision { id: string; content_html?: string; content_text?: string }
 interface WorkspaceDoc {
@@ -87,6 +90,9 @@ export function WorkspaceDocReader({ slug, docId }: { slug: string; docId: strin
   }
   if (!doc) return null;
 
+  // Spec-writer / workspace drafts store MARKDOWN in content_text (content_html is empty), so render
+  // the markdown with prose styling; fall back to stored HTML for docs that only have that.
+  const md = doc.current_revision?.content_text?.trim();
   const html = doc.current_revision?.content_html?.trim();
   const readiness = doc.readiness ? (READINESS_LABEL[doc.readiness] ?? doc.readiness) : null;
 
@@ -96,8 +102,16 @@ export function WorkspaceDocReader({ slug, docId }: { slug: string; docId: strin
         <h1 className="text-2xl font-semibold tracking-tight">{doc.title || 'Untitled spec'}</h1>
         {readiness && <Badge variant="secondary">{readiness}</Badge>}
         {doc.is_locked && <Badge variant="outline" className="gap-1"><Lock className="h-3 w-3" /> Locked</Badge>}
+        {/* Open this spec in the Builder to refine it via chat (atlas #446). */}
+        <Button asChild size="sm" variant="outline" className="ml-auto h-8 gap-1.5">
+          <Link href={`/builder?ws=${slug}&doc=${docId}`}><PenLine className="h-3.5 w-3.5" /> Open in Builder</Link>
+        </Button>
       </div>
-      {html ? (
+      {md ? (
+        <article className="prose prose-sm max-w-none dark:prose-invert">
+          <ReactMarkdown remarkPlugins={[remarkGfm]}>{md}</ReactMarkdown>
+        </article>
+      ) : html ? (
         <article className="prose prose-sm max-w-none dark:prose-invert" dangerouslySetInnerHTML={{ __html: html }} />
       ) : (
         <p className="py-12 text-sm text-muted-foreground">

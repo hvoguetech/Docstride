@@ -138,12 +138,18 @@ export default function BuilderPage() {
         const arr = Array.isArray(res?.workspaces) ? res.workspaces : [];
         if (cancelled || !arr.length) return;
         setWorkspaces(arr);
+        const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+        const wsParam = params?.get('ws');  // "Open in Builder" from a workspace doc (atlas #446)
         const saved = typeof window !== 'undefined' ? localStorage.getItem('settings.workspaceSlug') : null;
-        // Prefer the remembered workspace, else the one the user OWNS (its AI key lives there), else the
-        // first. /workspaces also returns auto-joined domain workspaces (member, not owner) which usually
-        // have no Anthropic key — picking those newest-first is what caused "spec writer isn't configured".
+        // Prefer an explicit ?ws=, else the remembered workspace, else the one the user OWNS (its AI key
+        // lives there), else the first. /workspaces also returns auto-joined domain workspaces (member,
+        // not owner) which usually have no Anthropic key — picking those newest-first is what caused
+        // "spec writer isn't configured".
         const owned = user?.id ? arr.find((w) => w.owner_id === user.id) : undefined;
-        setWorkspaceSlug(arr.find((w) => w.slug === saved)?.slug ?? owned?.slug ?? arr[0].slug);
+        setWorkspaceSlug(
+          (wsParam ? arr.find((w) => w.slug === wsParam)?.slug : undefined)
+          ?? arr.find((w) => w.slug === saved)?.slug ?? owned?.slug ?? arr[0].slug,
+        );
       } catch {
         /* no workspace resolved → repo-less path simply stays unavailable */
       }
