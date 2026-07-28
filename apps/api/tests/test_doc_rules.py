@@ -88,3 +88,34 @@ def test_skipped_rules_not_evaluated_here():
 def test_body_sections_splits_by_heading():
     b = body_sections("## A\nalpha\n### B\nbeta\n## C\ngamma")
     assert b["a"] == "alpha" and b["b"] == "beta" and b["c"] == "gamma"
+
+
+def test_duplicate_stable_ids_flagged():
+    """A stable ID defined on more than one body line is an integrity violation (atlas #263) —
+    catches duplicate acceptance criteria (and duplicate FR/NFR/G) that a rewrite can introduce."""
+    from app.services.doc_rules import duplicate_id_findings
+    body = "\n".join([
+        "## Requirements",
+        "**FR-1**: The system shall log in.",
+        "## Acceptance Criteria",
+        "**AC-1** (verifies FR-1): Given creds When submit Then session.",
+        "**AC-2** (verifies FR-1): Given bad creds When submit Then error.",
+        "**AC-1** (verifies FR-1): Given creds When submit Then session.",  # duplicate AC-1
+    ])
+    finds = duplicate_id_findings(body)
+    ids = {f["title"] for f in finds}
+    assert ids == {"AC-1"}                        # only the repeated id
+    assert all(f["rule"] == "duplicate_id" for f in finds)
+    # Cross-references ("verifies FR-1") must NOT count FR-1 as duplicated.
+    assert "FR-1" not in ids
+
+
+def test_conformance_reports_duplicate_ids_and_fails():
+    """Duplicate IDs flow into the conformance result → conforms False + an issue string, so the
+    readiness badge surfaces it."""
+    tmpl = parse_template_md("## Acceptance Criteria <!-- non_empty -->\n")
+    body = "## Acceptance Criteria\n**AC-1**: a\n**AC-1**: a\n"
+    res = conformance(tmpl, body)
+    assert res["conforms"] is False
+    assert any(v.get("rule") == "duplicate_id" for v in res["rule_violations"])
+    assert any("AC-1" in s for s in res["issues"])

@@ -27,6 +27,37 @@ _NUM = re.compile(r"\d")
 _SKIP = {"required", "optional", "ac", "ac_required", "ears", "quality"}
 
 
+# A line that DEFINES a stable ID — the ID leads the line (after an optional heading marker, bullet,
+# or bold), so "verifies FR-1" mentions mid-line don't count. NG before G in the alternation so
+# "NG-1" matches NG, not G.
+_ID_DEF = re.compile(
+    r"^\s{0,3}(?:#{1,6}\s+)?(?:[-*+]|\d+[.)])?\s*(?:\*\*)?\s*((?:AC|NFR|FR|NG|G)-\d+)\b",
+    re.IGNORECASE,
+)
+
+
+def duplicate_id_findings(body_md: str) -> list[dict]:
+    """Integrity check (atlas #263): every stable ID (G-N/NG-N/FR-N/NFR-N/AC-N) must be defined
+    exactly once. Flags any that lead more than one body line — the class of bug behind duplicate
+    acceptance criteria (a writer/refiner re-emit, or a bad manual edit). Counts only DEFINING lines,
+    so cross-references ("verifies FR-1") don't trip it. Pure. Returns rule_violation-shaped dicts."""
+    counts: dict[str, int] = {}
+    order: list[str] = []
+    for line in (body_md or "").splitlines():
+        m = _ID_DEF.match(line)
+        if not m:
+            continue
+        rid = m.group(1).upper()
+        if rid not in counts:
+            order.append(rid)
+        counts[rid] = counts.get(rid, 0) + 1
+    return [
+        {"path": "Document", "title": rid, "rule": "duplicate_id",
+         "message": f"defined {counts[rid]} times — keep one"}
+        for rid in order if counts[rid] > 1
+    ]
+
+
 def _norm(t: str) -> str:
     return re.sub(r"\s+", " ", (t or "").strip().lower())
 
@@ -134,6 +165,8 @@ def conformance(template_nodes: list[dict], body_md: str) -> dict:
             walk(n.get("children") or [], p, is_present)
 
     walk(template_nodes or [], [], True)
+    # Body-wide integrity: a stable ID must be defined exactly once (catches duplicate ACs etc.).
+    violations.extend(duplicate_id_findings(body_md))
     issues = ([f"Missing: {m['title']}" for m in missing]
               + [f"{v['title']} — {v['message']}" for v in violations])
     return {"missing": missing, "rule_violations": violations,
@@ -158,6 +191,10 @@ def conformance_for_document(db, document) -> dict:
     slug_used, tree = document_template.resolve_sections(
         db, slug, getattr(document, "repository", None))
     if not tree:
-        return {"checked": False, "template_slug": slug_used, "conforms": True,
-                "missing": [], "rule_violations": [], "issues": []}
+        # No type template → skip structure, but still run the body-wide integrity check so duplicate
+        # stable IDs surface even on untyped docs (badge shows only when there's something to report).
+        dup = duplicate_id_findings(body or "")
+        return {"checked": bool(dup), "template_slug": slug_used, "conforms": not dup,
+                "missing": [], "rule_violations": dup,
+                "issues": [f"{v['title']} — {v['message']}" for v in dup]}
     return {"checked": True, "template_slug": slug_used, **conformance(tree, body or "")}
