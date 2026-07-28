@@ -17,7 +17,7 @@ import { queryKeys } from '@/lib/query-keys';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
-import { HelpCircle, Loader2, Sparkles, Check } from 'lucide-react';
+import { HelpCircle, Loader2, Sparkles, Check, ChevronRight, ChevronDown } from 'lucide-react';
 import { toast } from 'sonner';
 import { subscribeRunStream } from '@/lib/run-stream';
 import { Reasoning } from '@/components/ai/reasoning';
@@ -41,13 +41,23 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
   const [savingId, setSavingId] = useState<string | null>(null);
   const [refining, setRefining] = useState(false);
   const [thinking, setThinking] = useState('');
+  // Answered questions are decisions (also in the Decisions tab) — collapse them by default so the
+  // panel stays focused on what still needs answering.
+  const [showAnswered, setShowAnswered] = useState(false);
+  // When the spec was last (re)written — used to tell whether the current answers are already folded
+  // into the spec (so we don't re-offer "Refine spec" for decisions that were already used).
+  const [lastSpecChange, setLastSpecChange] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await apiFetch<{ questions: Question[] }>(`${base}/questions`);
+      const [res, doc] = await Promise.all([
+        apiFetch<{ questions: Question[] }>(`${base}/questions`),
+        apiFetch<{ updated_at?: string; current_revision?: { created_at?: string } }>(base).catch(() => null),
+      ]);
       setQuestions(res.questions || []);
+      setLastSpecChange(doc?.current_revision?.created_at || doc?.updated_at || null);
     } catch (e) {
       console.error('Failed to load clarifying questions', e);
     } finally {
@@ -85,11 +95,18 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
     }
   };
 
+  const openQs = questions.filter((q) => q.status === 'open');
+  const resolvedQs = questions.filter((q) => q.status !== 'open');   // answered or dismissed
   const answeredCount = questions.filter((q) => q.status === 'answered').length;
-  const openCount = questions.filter((q) => q.status === 'open').length;
-  // Refine unlocks only when EVERY question is resolved (answered or dismissed) and at least one
-  // is answered so there's something to fold in — enforced server-side too.
-  const canRefine = questions.length > 0 && openCount === 0 && answeredCount >= 1;
+  const openCount = openQs.length;
+  const at = (s?: string | null) => (s ? new Date(s).getTime() : 0);
+  // A refine is worthwhile only when some answer is NEWER than the last spec write — i.e. there are
+  // decisions not yet folded in. Once the spec has been refined from them, they're "used" → no button.
+  const pendingAnswers = answeredCount >= 1 &&
+    questions.some((q) => q.status === 'answered' && at(q.answered_at) > at(lastSpecChange));
+  // Refine unlocks only when EVERY question is resolved AND there are unapplied answers (server also
+  // enforces the all-resolved gate). Shown only when it would actually do something.
+  const showRefine = openCount === 0 && pendingAnswers;
 
   const refine = async () => {
     if (refining) return;
@@ -149,15 +166,15 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
               </span>
             )}
           </CardTitle>
-          <Button
-            variant="outline" size="sm" className="h-7 gap-1 text-xs"
-            onClick={refine} disabled={refining || !canRefine}
-            title={canRefine
-              ? 'Rewrite the spec incorporating your answers'
-              : `Resolve all clarifying questions to enable Refine (${openCount} open)`}
-          >
-            {refining ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />} Refine spec
-          </Button>
+          {showRefine && (
+            <Button
+              variant="outline" size="sm" className="h-7 gap-1 text-xs"
+              onClick={refine} disabled={refining}
+              title="Rewrite the spec incorporating your new answers"
+            >
+              {refining ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />} Refine spec
+            </Button>
+          )}
         </div>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -165,7 +182,9 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
           <div className="flex justify-center py-4"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>
         )}
         {refining && <Reasoning text={thinking} active={refining} />}
-        {questions.map((q) => (
+
+        {/* Open questions — the only thing that needs the user's attention. */}
+        {openQs.map((q) => (
           <QuestionItem
             key={q.id}
             q={q}
@@ -174,6 +193,30 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
             onDismiss={() => dismiss(q)}
           />
         ))}
+
+        {/* Answered/dismissed questions are decisions (also in the Decisions tab) — collapsed by
+            default so the panel isn't a wall of resolved questions. */}
+        {resolvedQs.length > 0 && (
+          <div className="space-y-3">
+            <button
+              type="button"
+              onClick={() => setShowAnswered((v) => !v)}
+              className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+            >
+              {showAnswered ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+              {showAnswered ? 'Hide' : 'Show'} {resolvedQs.length} answered
+            </button>
+            {showAnswered && resolvedQs.map((q) => (
+              <QuestionItem
+                key={q.id}
+                q={q}
+                saving={savingId === q.id}
+                onSave={(answer) => saveAnswer(q, answer)}
+                onDismiss={() => dismiss(q)}
+              />
+            ))}
+          </div>
+        )}
       </CardContent>
     </Card>
   );
