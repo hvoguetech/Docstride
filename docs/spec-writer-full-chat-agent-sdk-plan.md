@@ -106,11 +106,14 @@ Write-back / tracker sync stays in the **deterministic integration layer** (the 
 
 ---
 
-## 7. Execution environment (the big architectural call — DECIDED)
+## 7. Execution environment (the big architectural call)
 
-**Run the SDK inside the build sandbox**, not the worker. Rationale: the sandbox already provides an isolated, per-tenant repo checkout (reused from the coding-agent path), keeping the worker stateless and free of repo clones. Resume-from-durable-store (§2) means any sandbox can pick up the next turn — no session affinity required. The worker's job is to enqueue turns and relay streams.
+Run the SDK in the **agent sandbox**, not the worker (keeps the worker stateless, no repo clones). **Two sandbox paths exist today** and the design must target whichever hosts agent runs — confirm the current prod default before pinning:
 
-Prerequisite: `claude-agent-sdk` + the Claude Code runtime available in the sandbox image (the coding image already bakes Claude Code — extend it).
+- **E2B orchestrator** (`ORCHESTRATOR_URL`, `orchestrator_client.py`) — dispatches sandboxed `claude -p` runs; this is the visible agent-execution path in `apps/api` today (atlas #259 M5).
+- **Freestyle (`freestyle-svc`)** — in `apps/api` it currently provisions **preview/build VMs** (`create_preview`, `run_recipe`, warm reuse #308) + migration ops, **not** `claude -p`. But its image was made **agent-capable with Claude Code baked in** (#310) and is the intended **default agent VM, with E2B as fallback** — that agent-on-Freestyle wiring lives in the Node `freestyle-svc`, not the Python client.
+
+**Decision:** wire the SDK into the **agent-run execution path** and reuse its per-tenant checkout + isolation. Resume-from-durable-store (§2) means any sandbox instance can pick up the next turn — no session affinity. Prerequisite: `claude-agent-sdk` + the Claude Code runtime in that image (the agent image already bakes Claude Code — extend it). **Open:** confirm E2B-orchestrator vs Freestyle as the current agent host in prod, and whether we standardize agent runs on Freestyle (#310) before building this.
 
 ---
 
