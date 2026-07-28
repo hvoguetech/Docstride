@@ -791,7 +791,7 @@ export function SpecStudioChat({
         try { if (link && navigator?.clipboard) await navigator.clipboard.writeText(link); } catch { /* clipboard optional */ }
         setAskAnswers((prev) => [...prev, {
           q: `/invite @${who}`,
-          a: `✓ Shared this spec with @${who} — they can open it and watch it live as you draft. Link copied to your clipboard.`,
+          a: `✓ Shared this spec with @${who} — it's in their inbox now, and they can open it and watch it live as you draft. Link also copied to your clipboard.`,
           citations: link ? [link] : [],
         }]);
         setPrompt('');

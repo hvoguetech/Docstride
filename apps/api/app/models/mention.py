@@ -23,7 +23,9 @@ import uuid
 from ..core.database import Base
 
 # Where a mention lives. Kept as plain strings (validated at the service layer).
-MENTION_SOURCE_TYPES = ("issue_comment", "doc_comment", "issue_body", "spec_body")
+# ``doc_share`` is a non-@-mention notification: someone granted you access to a document
+# (e.g. /invite in the Builder) — it lands in the same inbox so the grantee is actually told.
+MENTION_SOURCE_TYPES = ("issue_comment", "doc_comment", "issue_body", "spec_body", "doc_share")
 
 
 class Mention(Base):

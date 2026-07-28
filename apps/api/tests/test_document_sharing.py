@@ -124,3 +124,24 @@ def test_folder_share_endpoint_and_cascade(client, owner, repo, make_spec_doc, m
     r = client.post(_fshares(owner, repo, parent.id), json={"username": v.username, "role": "editor"})
     assert r.status_code == 201, r.text
     assert doc_access.effective_role(db, repo, d, v) == "editor"  # folder editor grant reaches the doc
+
+
+def test_share_notifies_grantee_inbox(client, owner, repo, make_spec_doc, make_user, db):
+    """Granting a doc share drops a doc_share notification into the grantee's inbox (atlas #272),
+    idempotently — a role change re-grant does not duplicate the inbox row."""
+    from app.models.mention import Mention
+    doc = make_spec_doc()
+    grantee = make_user()  # unique username → collision-proof under concurrent runs
+    assert client.post(_shares(owner, repo, doc.id),
+                       json={"username": grantee.username, "role": "viewer"}).status_code == 201
+    m = (db.query(Mention)
+         .filter(Mention.source_type == "doc_share", Mention.source_id == doc.id,
+                 Mention.mentioned_user_id == grantee.id).first())
+    assert m is not None and m.author_id == owner.id
+    # Re-grant at a new role → still exactly one inbox row (idempotent per (doc, user)).
+    assert client.post(_shares(owner, repo, doc.id),
+                       json={"username": grantee.username, "role": "editor"}).status_code == 201
+    cnt = (db.query(Mention)
+           .filter(Mention.source_type == "doc_share", Mention.source_id == doc.id,
+                   Mention.mentioned_user_id == grantee.id).count())
+    assert cnt == 1

@@ -3436,6 +3436,25 @@ async def add_document_share(
         actor=current_user.username, actor_id=current_user.id,
         new_value=f"{target.username}:{data.role}", comment=document.title,
     )
+    # Tell the grantee: drop an inbox notification (best-effort, idempotent per (doc, user) via the
+    # mentions unique constraint) so a share/invite actually reaches them instead of relying on a
+    # pasted link. Never let a notification failure break the share.
+    try:
+        from ..models.mention import Mention
+        already = db.query(Mention).filter(
+            Mention.source_type == "doc_share",
+            Mention.source_id == document.id,
+            Mention.mentioned_user_id == target.id,
+        ).first()
+        if already is None:
+            db.add(Mention(
+                source_type="doc_share", source_id=document.id,
+                repository_id=repository.id, workspace_id=repository.workspace_id,
+                mentioned_user_id=target.id, author_id=current_user.id,
+            ))
+            db.commit()
+    except Exception:
+        db.rollback()
     return _share_row(db, share)
 
 
