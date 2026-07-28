@@ -163,8 +163,21 @@ class GenerateStage(SpecStage):
         # ask_first (#428) may have already produced a skeleton draft; only stream a full draft when
         # none exists yet (mirrors the legacy `if draft is None: draft = stream_llm(...)`).
         if not ctx.draft:
-            draft = stream_llm(ctx.system, ctx.user, model=ctx.model(),
-                               api_key=ctx.creds.api_key, on_delta=on_delta)
+            draft = None
+            # Agentic SDK path (atlas #479): ground the draft in a Freestyle VM (repo Read/Grep/Glob
+            # + atlas MCP) instead of a blind single-shot. Gated by SPEC_WRITER_SDK_ENABLED; falls
+            # back to stream_llm on any failure. This is THE place grounding enters the pipeline —
+            # SPEC_PIPELINE_ENABLED runs the pipeline, so the flag only takes effect here, not in
+            # SpecWriterEngine's legacy body.
+            from app.services import spec_writer_sdk
+            if spec_writer_sdk.is_enabled() and ctx.repository is not None and getattr(ctx.repository, "github_url", None):
+                from app.services.spec_writer import _sdk_draft
+                draft = _sdk_draft(db, ctx.repository, ctx.document, user_prompt=ctx.user,
+                                   model=ctx.model(), api_key=ctx.creds.api_key,
+                                   on_delta=on_delta, writer=ctx.events)
+            if draft is None:
+                draft = stream_llm(ctx.system, ctx.user, model=ctx.model(),
+                                   api_key=ctx.creds.api_key, on_delta=on_delta)
             thinking = "".join(ctx.thinking_buf).strip()
             if thinking:
                 ctx.events.write(type="thinking", role="assistant", preview=thinking[:_PREVIEW_MAX])
