@@ -133,7 +133,7 @@ async function main() {
     console.log("BUILD-IMAGE: verifying a fresh VM booted from the snapshot has the toolchain…");
     const boot: any = await fs.vms.create({ snapshotId, persistence: { type: "sticky", priority: 1 } } as any);
     const v: any = await boot.vm
-      .exec({ command: `bash -lc 'node --version && python3 --version && (pnpm --version || echo no-pnpm) && (npx playwright --version 2>/dev/null || echo no-playwright) && (command -v uv >/dev/null && uv --version || echo no-uv) && (psql --version || echo no-psql) && (claude --version 2>/dev/null || echo no-claude) && echo "ros-skills: $(ls "$HOME/.claude/skills" 2>/dev/null | wc -l)" && echo "starters: $(ls /opt/starters 2>/dev/null | tr "\\n" " ")"'`, timeoutMs: 30000 })
+      .exec({ command: `bash -lc 'node --version && python3 --version && (pnpm --version || echo no-pnpm) && (npx playwright --version 2>/dev/null || echo no-playwright) && (command -v uv >/dev/null && uv --version || echo no-uv) && (psql --version || echo no-psql) && (claude --version 2>/dev/null || echo no-claude) && (python3 -c "import claude_agent_sdk" 2>/dev/null && echo agent-sdk-ok || echo no-agent-sdk) && echo "ros-skills: $(ls "$HOME/.claude/skills" 2>/dev/null | wc -l)" && echo "starters: $(ls /opt/starters 2>/dev/null | tr "\\n" " ")"'`, timeoutMs: 30000 })
       .catch((e: any) => ({ stdout: "", stderr: String(e?.message ?? e) }));
     verifyOut = `${v.stdout ?? ""}${v.stderr ?? ""}`.trim();
     console.log("BUILD-IMAGE: from-snapshot check →\n" + verifyOut);

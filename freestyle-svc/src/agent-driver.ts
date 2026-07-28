@@ -1,0 +1,112 @@
+/**
+ * In-VM agent driver (atlas #478) — the Python program that runs ONE spec-writer agent turn via the
+ * Claude Agent SDK *inside* the Freestyle VM, where the repo checkout + tools live. `runAgentTurn`
+ * (freestyle.ts) uploads this to the VM and execs it against a run-config JSON.
+ *
+ * Kept as an embedded string (not a .py file) so it's compiled into dist/ and always shipped in the
+ * image — no Dockerfile copy step to keep in sync. It's Python; only `${` would interpolate in a TS
+ * template literal, and the driver contains none (Python f-strings use `{}`), so this is safe.
+ *
+ * Contract — reads run-config JSON at argv[1]:
+ *   { user_prompt, system_prompt, cwd, model, anthropic_api_key, allowed_tools[],
+ *     mcp_servers{}, max_turns, result_path }
+ * Writes result JSON to result_path: { ok, spec, frames[], error }.
+ * READ-ONLY: allowed_tools + a PreToolUse hook that denies mutating tools. The final spec is captured
+ * via an in-process `emit_spec` tool (not scraped from prose).
+ *
+ * SDK option/hook shapes match the current Claude Agent SDK — pin to the installed version.
+ */
+export const AGENT_DRIVER_PY = String.raw`#!/usr/bin/env python3
+"""In-VM spec-writer agent driver (atlas #478). Runs one turn via claude-agent-sdk, writes JSON."""
+import asyncio, json, sys
+
+_READ_PREFIXES = ("get_", "list_", "search", "read", "assemble_", "find_", "fetch")
+_MUTATING = ("create", "update", "delete", "close", "add", "move", "set_", "write",
+             "edit", "promote", "attach", "link", "comment", "transition", "mark_")
+
+
+def _read_only(tool_name: str) -> bool:
+    leaf = (tool_name or "").split("__")[-1].lower()
+    if any(h in leaf for h in _MUTATING):
+        return False
+    return leaf in ("read", "grep", "glob") or leaf.startswith(_READ_PREFIXES)
+
+
+def _text(msg) -> str:
+    c = getattr(msg, "content", None)
+    if isinstance(c, str):
+        return c
+    if isinstance(c, list):
+        out = []
+        for b in c:
+            if isinstance(b, dict):
+                out.append(b.get("text", ""))
+            else:
+                out.append(getattr(b, "text", "") or "")
+        return "".join(out)
+    return ""
+
+
+async def run(cfg: dict) -> dict:
+    from claude_agent_sdk import (
+        query, ClaudeAgentOptions, create_sdk_mcp_server, tool, HookMatcher,
+    )
+    frames = []
+    captured = {}
+
+    @tool("emit_spec", "Return the FINAL spec as markdown. Call this exactly once when done.",
+          {"markdown": str})
+    async def emit_spec(args):
+        captured["spec"] = args.get("markdown", "")
+        return {"content": [{"type": "text", "text": "spec captured"}]}
+
+    emitter = create_sdk_mcp_server(name="spec", version="0.1.0", tools=[emit_spec])
+
+    async def pre_tool(input_data, tool_use_id, context):
+        name = input_data.get("tool_name", "")
+        allow = _read_only(name)
+        frames.append({"type": "tool_call", "tool": name, "allowed": allow})
+        if allow:
+            return {}
+        return {"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": "read-only spec writer; blocked mutating tool " + str(name),
+        }}
+
+    mcp = dict(cfg.get("mcp_servers") or {})
+    mcp["spec"] = emitter
+
+    opts = ClaudeAgentOptions(
+        model=cfg.get("model"),
+        system_prompt={"type": "preset", "preset": "claude_code", "append": cfg.get("system_prompt", "")},
+        allowed_tools=cfg.get("allowed_tools") or ["Read", "Grep", "Glob", "mcp__spec__emit_spec"],
+        mcp_servers=mcp,
+        cwd=cfg.get("cwd"),
+        setting_sources=[],
+        permission_mode="default",
+        max_turns=int(cfg.get("max_turns", 12)),
+        hooks={"PreToolUse": [HookMatcher(matcher="*", hooks=[pre_tool])]},
+        env={"ANTHROPIC_API_KEY": cfg.get("anthropic_api_key", "")},
+    )
+
+    async for msg in query(prompt=cfg["user_prompt"], options=opts):
+        t = _text(msg)
+        if t:
+            frames.append({"type": "text", "text": t})
+    return {"ok": bool(captured.get("spec")), "spec": captured.get("spec", ""), "frames": frames, "error": None}
+
+
+def main():
+    cfg = json.load(open(sys.argv[1]))
+    try:
+        out = asyncio.run(run(cfg))
+    except Exception as e:  # noqa: BLE001 — surface any failure as a result, not a crash
+        out = {"ok": False, "spec": "", "frames": [], "error": type(e).__name__ + ": " + str(e)}
+    with open(cfg["result_path"], "w") as f:
+        json.dump(out, f)
+
+
+if __name__ == "__main__":
+    main()
+`;

@@ -24,6 +24,7 @@ import { VmNodeJs } from "@freestyle-sh/with-nodejs";
 import { VmPython } from "@freestyle-sh/with-python";
 import { VmJava } from "@freestyle-sh/with-java";
 import { config } from "./config.js";
+import { AGENT_DRIVER_PY } from "./agent-driver.js";
 
 let client: Freestyle | null = null;
 function fs(): Freestyle {
@@ -232,6 +233,9 @@ export const TOOLCHAIN_STEPS: string[] = [
   // then run with a timeout + /dev/null stdin so the installer can't hang the detached build; copy
   // onto the login PATH. ros skills/hooks are baked separately (build-image.ts).
   `(curl -fsSL https://claude.ai/install.sh -o /tmp/ci.sh && timeout 300 bash /tmp/ci.sh </dev/null && cp "$HOME/.local/bin/claude" /usr/local/bin/claude && chmod 0755 /usr/local/bin/claude) || true`,
+  // Claude Agent SDK (atlas #478) — the Python harness the in-VM spec-writer driver (agent-driver.ts)
+  // imports to run an agentic turn. Best-effort; --break-system-packages for Debian's PEP 668 guard.
+  `(python3 -m pip install --break-system-packages -q claude-agent-sdk || python3 -m pip install -q claude-agent-sdk) || true`,
 ];
 
 function toolchainPrepareScript(): string {
@@ -505,5 +509,144 @@ export async function runCommands(input: RunCommandsInput): Promise<RunCommandsR
     return { ok: true, vmId, results };
   } finally {
     try { await fs().vms.delete({ vmId }); } catch { /* best-effort teardown */ }
+  }
+}
+
+// ── Agentic spec-writer turn (atlas #478 — Freestyle agent foundation) ─────────────────────────
+//
+// Run ONE spec-writer turn via the Claude Agent SDK INSIDE the VM (where the repo checkout + tools
+// live): create/reuse a VM from the prebaked snapshot, clone the repo at the pinned ref, upload the
+// driver (agent-driver.ts) + run-config, launch it DETACHED (a multi-minute blocking exec drops
+// Freestyle's exec connection), poll for the done marker, and return the driver's JSON result. This
+// is the Freestyle replacement for the E2B `claude -p` agent path for spec runs (full E2B removal is
+// tracked separately). Synchronous (one turn); live streaming + resume come in later phases.
+
+export interface AgentRunInput {
+  runId?: string;
+  reuseVmId?: string;                       // #308 warm-VM reuse — run in this VM if still alive
+  repoUrl?: string;                         // cloned as the SDK cwd (skipped when reusing a warm VM)
+  gitToken?: string;
+  ref?: string;                             // pin the checkout to a commit/branch/spec-revision
+  subdir?: string;
+  systemPrompt: string;                     // atlas-emitted CLAUDE.md (injected, isolated)
+  userPrompt: string;
+  model?: string;
+  anthropicApiKey: string;
+  allowedTools?: string[];
+  mcpServers?: Record<string, unknown>;     // atlas `ros` MCP / tracker MCP configs (remote http)
+  maxTurns?: number;
+  keepWarm?: boolean;                       // don't tear the VM down (session reuse); default false
+  timeoutMs?: number;
+}
+export interface AgentRunResult {
+  ok: boolean;
+  vmId: string;                             // returned so the caller can warm-reuse it next turn
+  spec: string;
+  frames: unknown[];
+  error?: string | null;
+}
+
+export async function runAgentTurn(input: AgentRunInput): Promise<AgentRunResult> {
+  if (!input.userPrompt) throw new Error("userPrompt is required");
+  if (!input.anthropicApiKey) throw new Error("anthropicApiKey is required");
+  const appDir = config.appDir;
+  const subdir = input.subdir ? input.subdir.replace(/^\/+|\/+$/g, "") : "";
+  const workdir = subdir ? `${appDir}/${subdir}` : appDir;
+
+  // Reuse a warm VM when asked + still alive (#308); otherwise create one from the snapshot.
+  let vm: VmHandle | null = null;
+  let vmId = "";
+  let reused = false;
+  if (input.reuseVmId) {
+    try {
+      const g: any = await fs().vms.get({ vmId: input.reuseVmId });
+      vm = g.vm as VmHandle; vmId = input.reuseVmId; reused = true;
+    } catch { /* gone → create a fresh one below */ }
+  }
+  if (!vm) {
+    const persistence = input.keepWarm
+      ? { type: "sticky" as const, priority: config.stickyPriority }
+      : { type: "ephemeral" as const };
+    const createOpts: any = config.snapshotId
+      ? { snapshotId: config.snapshotId, persistence, idleTimeoutSeconds: config.idleTimeoutSeconds }
+      : { with: { node: new VmNodeJs(), python: new VmPython() }, persistence, idleTimeoutSeconds: config.idleTimeoutSeconds };
+    const res: any = await fs().vms.create(createOpts);
+    vm = res.vm as VmHandle; vmId = res.vmId;
+  }
+
+  const resultPath = `/tmp/agent-result.json`;
+  try {
+    // 1. Clone the repo at the pinned ref (skip when reusing a VM that already has it).
+    if (input.repoUrl && !reused) {
+      const checkout = input.ref ? `git -C ${appDir} checkout ${shq(input.ref)}\n` : "";
+      const cloneScript =
+        `set -e\nrm -rf ${appDir}\n` +
+        `git clone ${shq(authedUrl(input.repoUrl, input.gitToken))} ${appDir}\n${checkout}`;
+      await vm.fs.writeTextFile(`/tmp/agent-clone.sh`, cloneScript);
+      await execChecked(vm, `bash -lc 'bash /tmp/agent-clone.sh'`, 5 * 60_000, "clone");
+    }
+
+    // 2. Upload the driver + the run-config (secrets go in the config file, not the argv/log).
+    await vm.fs.writeTextFile(`/tmp/agent_driver.py`, AGENT_DRIVER_PY);
+    const cfg = {
+      user_prompt: input.userPrompt,
+      system_prompt: input.systemPrompt,
+      model: input.model ?? null,
+      anthropic_api_key: input.anthropicApiKey,
+      allowed_tools: input.allowedTools ?? null,
+      mcp_servers: input.mcpServers ?? {},
+      cwd: workdir,
+      max_turns: input.maxTurns ?? 12,
+      result_path: resultPath,
+    };
+    await vm.fs.writeTextFile(`/tmp/agent-config.json`, JSON.stringify(cfg));
+
+    // 3. Launch the driver DETACHED + poll for completion (mirrors the boot/toolchain pattern —
+    //    a long blocking exec would drop Freestyle's exec HTTP connection).
+    await vm.exec({
+      command:
+        `bash -lc 'rm -f ${resultPath} /tmp/agent.done; ` +
+        `setsid nohup bash -lc "python3 /tmp/agent_driver.py /tmp/agent-config.json; touch /tmp/agent.done" ` +
+        `>/tmp/agent.out 2>&1 </dev/null & echo launched'`,
+      timeoutMs: 20000,
+    });
+
+    const deadline = input.timeoutMs ?? 10 * 60_000;
+    const t0 = Date.now();
+    let done = false;
+    while (Date.now() - t0 < deadline) {
+      await sleep(4000);
+      const r: any = await vm
+        .exec({ command: `bash -lc 'test -f /tmp/agent.done && echo DONE || true'`, timeoutMs: 15000 })
+        .catch(() => ({ stdout: "" }));
+      if (`${r.stdout ?? ""}`.includes("DONE")) { done = true; break; }
+    }
+    if (!done) return { ok: false, vmId, spec: "", frames: [], error: "agent run timed out" };
+
+    const rr: any = await vm.exec({
+      command: `bash -lc 'cat ${resultPath} 2>/dev/null || echo {}'`,
+      timeoutMs: 30000,
+    });
+    let parsed: any = {};
+    try {
+      parsed = JSON.parse(`${rr.stdout ?? ""}`.trim() || "{}");
+    } catch {
+      // Result unreadable — surface the tail of the driver's stdout for debugging.
+      const diag: any = await vm
+        .exec({ command: `bash -lc 'tail -30 /tmp/agent.out 2>/dev/null'`, timeoutMs: 15000 })
+        .catch(() => ({ stdout: "" }));
+      parsed = { ok: false, error: "unparseable agent result", diag: `${diag.stdout ?? ""}`.slice(-2000) };
+    }
+    return {
+      ok: !!parsed.ok,
+      vmId,
+      spec: parsed.spec ?? "",
+      frames: parsed.frames ?? [],
+      error: parsed.error ?? null,
+    };
+  } finally {
+    if (!input.keepWarm) {
+      try { await fs().vms.delete({ vmId }); } catch { /* best-effort teardown */ }
+    }
   }
 }
