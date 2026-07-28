@@ -28,6 +28,7 @@ from .mapping import (
     map_labels_in,
     compute_sync_hash,
     compute_comment_hash,
+    compute_echo_hash,
     is_echo,
 )
 # Importing hooks registers the (gated) commit-listener that enqueues outbound sync on any
@@ -53,5 +54,6 @@ __all__ = [
     "map_labels_in",
     "compute_sync_hash",
     "compute_comment_hash",
+    "compute_echo_hash",
     "is_echo",
 ]

@@ -30,7 +30,7 @@ from ...models.repository import Repository
 from ...models.sync_integration import IssueSyncLink, ProjectSyncMapping
 from .. import linear_install
 from .canonical import CanonicalComment, CanonicalIssue, CanonicalUserRef
-from .mapping import compute_comment_hash, compute_sync_hash, field_maps_from
+from .mapping import compute_comment_hash, compute_echo_hash, compute_sync_hash, field_maps_from
 from .registry import get_provider
 
 logger = logging.getLogger(__name__)
@@ -128,6 +128,7 @@ def _push_issue_to(db: Session, issue: Issue, mapping: ProjectSyncMapping, works
     else:
         provider.update_issue(token, maps, mapping.external_project_id, link.external_id, canonical)
     link.sync_hash = new_hash
+    link.echo_hash = compute_echo_hash(canonical)
     link.origin = "atlas"
     link.last_direction = "outbound"
     link.last_synced_at = _now()
@@ -183,6 +184,7 @@ def _push_comment_to(db: Session, comment: Comment, issue: Issue,
     else:
         provider.update_comment(token, link.external_id, canonical)
     link.sync_hash = new_hash
+    link.echo_hash = new_hash          # comment body round-trips → same hash both ways
     link.origin = "atlas"
     link.last_direction = "outbound"
     link.last_synced_at = _now()

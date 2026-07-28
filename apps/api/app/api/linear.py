@@ -9,6 +9,7 @@ Repository↔team mapping (P2). The inbound webhook receiver lands in P3.
 * ``linear_oauth_router`` → /linear/oauth/callback       (Linear post-authorize redirect; no user auth)
 """
 
+import json
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -23,11 +24,13 @@ from ..models.workspace import Workspace
 from ..schemas.linear import LinearConnectionStatus, LinearTeam, LinearWorkflowState
 from ..services import linear_install
 from ..services.connectors import linear_api
+from ..services.sync import dispatch
 
 logger = logging.getLogger(__name__)
 
 linear_ws_router = APIRouter()
 linear_oauth_router = APIRouter()
+linear_webhook_router = APIRouter()
 
 
 def _ws_owner_or_403(slug: str, db: Session, current_user: User) -> Workspace:
@@ -136,3 +139,26 @@ async def linear_oauth_callback(request: Request, code: str = None, state: str =
         scope=data.get("scope"), expires_in=data.get("expires_in"), org=org)
     db.commit()
     return RedirectResponse(f"{front}/settings?linear_connected={ws.slug}")
+
+
+@linear_webhook_router.post("/webhooks")
+async def linear_webhook(request: Request, db: Session = Depends(get_db)):
+    """Inbound Linear events (HMAC-verified). Fast-ack + enqueue; the worker applies the
+    change with echo suppression + human-gated close. No-op unless sync is enabled and the
+    signing org maps to a connected workspace."""
+    raw = await request.body()
+    secret = linear_install.webhook_secret()
+    sig = request.headers.get("linear-signature")
+    if not linear_api.verify_webhook_signature(secret, raw, sig):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="bad signature")
+    if not settings.EXTERNAL_TRACKER_SYNC_ENABLED:
+        return {"ok": True, "ignored": "sync disabled"}
+    try:
+        payload = json.loads(raw)
+    except (ValueError, TypeError):
+        return {"ok": True, "ignored": "bad json"}
+    org_id = payload.get("organizationId")
+    if org_id and linear_install.resolve_workspace_by_org(db, org_id) is None:
+        return {"ok": True, "ignored": "unknown org"}
+    dispatch.apply_inbound("linear", payload)
+    return {"ok": True}
