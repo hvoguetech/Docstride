@@ -30,17 +30,50 @@ def is_enabled() -> bool:
     return bool(getattr(settings, "SPEC_WRITER_SDK_ENABLED", False)) and freestyle_client.is_enabled()
 
 
-# Read-only tool surface handed to the in-VM SDK. The driver also defaults to reads and its
-# PreToolUse hook denies anything mutating — this allow-list is the first gate.
-ALLOWED_READ_TOOLS: list[str] = [
-    "Read", "Grep", "Glob", "mcp__spec__emit_spec",
-    # atlas `ros` MCP (grounding) — reads only.
-    "mcp__atlas__assemble_context", "mcp__atlas__get_document", "mcp__atlas__list_documents",
-    "mcp__atlas__get_prior_directions", "mcp__atlas__search_code",
-    # tracker reads only (no create/update/transition).
-    "mcp__linear__get_issue", "mcp__linear__list_issues", "mcp__linear__search_issues",
-    "mcp__jira__getJiraIssue", "mcp__jira__searchJiraIssuesUsingJql",
-]
+# Fixed SDK EXECUTION tools (repo grounding + spec capture). These are runtime tools, not atlas
+# capabilities, so they're always present regardless of the governed role.
+_SDK_EXEC_TOOLS: list[str] = ["Read", "Grep", "Glob", "mcp__spec__emit_spec"]
+
+_READ_PREFIXES = ("get_", "list_", "search", "read", "assemble_", "find_", "fetch")
+_MUTATING_HINTS = ("create", "update", "delete", "close", "add", "move", "set_", "write",
+                   "edit", "promote", "attach", "link", "comment", "transition", "mark_")
+
+
+def _ros_is_read(name: str) -> bool:
+    """Read-only ceiling on a ros capability name — the spec agent proposes, it never writes."""
+    n = (name or "").lower()
+    if any(h in n for h in _MUTATING_HINTS):
+        return False
+    return n.startswith(_READ_PREFIXES)
+
+
+def resolve_allowed_tools(db: Session, repository, workspace_id) -> list[str]:
+    """The VM spec-writer's tool surface, GOVERNED by atlas's agent control-plane (atlas #489)
+    instead of a hardcoded list: resolve the ``spec_writer`` agent's effective ``tool_policy``
+    (role-inherited ros MCP capabilities via ``agent_registry.get_effective_config``), keep only
+    READS (delegation ceiling #392 — a generous role can't make the spec agent a writer; the
+    driver's PreToolUse hook is the runtime backstop), map ros names → the SDK's ``mcp__atlas__*``
+    form, and union the fixed execution tools. Tracker (linear/jira) read tools arrive with the
+    tracker MCP wiring (P4). Never blocks a run — control-plane failure falls back to exec-only."""
+    ros: list[str] = []
+    try:
+        from . import agent_registry
+        from ..models.workspace import Workspace
+        ws = getattr(repository, "workspace", None) or (
+            db.query(Workspace).filter(Workspace.id == workspace_id).first() if workspace_id else None)
+        cfg = agent_registry.get_effective_config(db, ws, repository, "spec_writer")
+        if cfg and cfg.tool_policy:
+            ros = [t for t in cfg.tool_policy if _ros_is_read(t)]
+    except Exception:  # control-plane resolution must never break drafting
+        ros = []
+    atlas_tools = [f"mcp__atlas__{t}" for t in ros]
+    seen: set = set()
+    out: list[str] = []
+    for t in [*_SDK_EXEC_TOOLS, *atlas_tools]:
+        if t not in seen:
+            seen.add(t)
+            out.append(t)
+    return out
 
 
 # ── 1. Emit CLAUDE.md from atlas context ────────────────────────────────────────────────────────
@@ -152,7 +185,7 @@ def run_spec_writer_sdk(
         git_token=git_token,
         ref=ref,
         subdir=subdir,
-        allowed_tools=ALLOWED_READ_TOOLS,
+        allowed_tools=resolve_allowed_tools(db, repository, workspace_id),
         mcp_servers=mcp_servers,
         reuse_vm_id=reuse_vm_id,
         session_id=session_id,
