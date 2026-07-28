@@ -497,6 +497,10 @@ class SpecWriterEngine(run_engine.RunEngine):
         # duplicated as prose in the spec (atlas #263). Parse once; strip only when we found some.
         questions = spec_questions.parse_open_questions(draft)
         body = spec_questions.strip_open_questions(draft) if questions else draft
+        # Drop any acceptance criteria the model re-emitted (same AC-N twice) — a full-doc rewrite
+        # (generate/refine) occasionally duplicates them; keep the first of each (atlas #263).
+        from . import spec_body_parse
+        body = spec_body_parse.dedupe_acceptance_criteria(body)
 
         # Persist the body as the doc's content (new revision) — filling the initially-empty doc.
         max_rev = (db.query(func.max(DocumentRevision.revision_number))

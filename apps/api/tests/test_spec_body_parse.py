@@ -149,3 +149,29 @@ def test_structure_from_body_persists_draft_sections_and_acs(db, make_spec_doc):
 
     # Idempotent: re-running the same body creates nothing new.
     assert structure_from_body(db, doc)["acs_created"] == 0
+
+
+def test_dedupe_acceptance_criteria_drops_repeats():
+    """A writer/refiner re-emitting an AC (same AC-N, or same text under a new ref) is de-duped;
+    prose mentions and unique ACs are preserved (atlas #263)."""
+    from app.services.spec_body_parse import dedupe_acceptance_criteria
+    md = "\n".join([
+        "## Acceptance Criteria",
+        "**AC-1** (verifies FR-1): Given X When Y Then Z",
+        "**AC-2** (verifies FR-2): Something else happens",
+        "**AC-1** (verifies FR-1): Given X When Y Then Z",   # exact duplicate — same ref
+        "**AC-3** (verifies FR-3): Something else happens",  # same text as AC-2, different ref
+        "See AC-1 for the full flow.",                       # prose mention — must be untouched
+    ])
+    out = dedupe_acceptance_criteria(md).splitlines()
+    assert out.count("**AC-1** (verifies FR-1): Given X When Y Then Z") == 1
+    assert "**AC-2** (verifies FR-2): Something else happens" in out
+    assert not any(l.lstrip().upper().startswith("**AC-3**") or l.lstrip().upper().startswith("AC-3")
+                   for l in out)  # dup-by-description removed
+    assert "See AC-1 for the full flow." in out
+
+
+def test_dedupe_acceptance_criteria_noop_when_unique():
+    from app.services.spec_body_parse import dedupe_acceptance_criteria
+    md = "## Acceptance Criteria\n**AC-1**: alpha\n**AC-2**: beta\n"
+    assert dedupe_acceptance_criteria(md) == md

@@ -4084,6 +4084,10 @@ async def refine_spec(
             revised = _re.sub(r"\n?```$", "", revised).strip()
         if not revised:
             raise HTTPException(status_code=502, detail="The refiner returned no content.")
+        # Drop any acceptance criteria the refiner re-emitted (same AC-N twice) before the human
+        # reviews the diff — so applying the preview can't reintroduce duplicates (atlas #263).
+        from ..services import spec_body_parse
+        revised = spec_body_parse.dedupe_acceptance_criteria(revised)
         return {"preview": True, "proposed_body": revised, "current_body": content}
 
     run = AgentRun(

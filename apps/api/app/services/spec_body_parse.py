@@ -69,6 +69,43 @@ _CATEGORY_HINTS = (
 )
 
 
+# A labeled acceptance-criterion line — captures the ref token (AC-1) and description, in the shapes
+# the writer emits: "**AC-1** (verifies FR-1): …", "AC-1: …", "- AC-1 — …". Used to de-duplicate ACs
+# a writer/refiner re-emitted (same AC-N appearing twice in the body).
+_AC_REF_LINE = re.compile(
+    r"^\s*(?:[-*+]|\d+[.)])?\s*(?:\*\*)?\s*(AC-\d+)\b\s*(?:\*\*)?\s*(?:\([^)]*\))?\s*[:\-—]\s*(.+\S)\s*$",
+    re.IGNORECASE,
+)
+
+
+def dedupe_acceptance_criteria(md: str) -> str:
+    """Drop duplicate LABELED acceptance-criterion lines from a spec body, keeping the FIRST of each.
+    A line is a duplicate when its AC ref (AC-N) was already seen, OR its normalized description was
+    already seen under another ref — guards against a writer/refiner re-emitting the same AC (which
+    surfaces as "duplicate ACs with the same AC-N"). Non-AC lines are untouched and order/formatting
+    is otherwise preserved; unlabeled bullet ACs are left alone (nothing to collide on)."""
+    if not md:
+        return md
+    seen_refs: set[str] = set()
+    seen_desc: set[str] = set()
+    out: list[str] = []
+    for line in md.splitlines():
+        m = _AC_REF_LINE.match(line)
+        if m:
+            ref = m.group(1).upper()
+            desc_norm = re.sub(r"\s+", " ", m.group(2).strip().lower())
+            if ref in seen_refs or (desc_norm and desc_norm in seen_desc):
+                continue  # duplicate AC — drop this line
+            seen_refs.add(ref)
+            if desc_norm:
+                seen_desc.add(desc_norm)
+        out.append(line)
+    result = "\n".join(out)
+    if md.endswith("\n") and not result.endswith("\n"):
+        result += "\n"
+    return result
+
+
 def _infer_category(text: str) -> str:
     low = text.lower()
     for cat, hints in _CATEGORY_HINTS:
