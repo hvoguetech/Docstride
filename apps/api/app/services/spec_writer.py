@@ -301,6 +301,44 @@ def _skeleton(title: str, prompt: str, sections, questions) -> str:
     return "\n".join(out)
 
 
+def _sdk_draft(db, repository, document, *, user_prompt, model, api_key, on_delta, writer):
+    """Agentic spec draft via a Freestyle VM (atlas #479) — the SDK reads the real repo (+ atlas MCP)
+    to ground the spec. Returns the spec markdown, or None to fall back to the single-shot writer.
+    Best-effort: never raises into the engine, and logs the fallback reason to the run timeline."""
+    from . import github_install, spec_writer_sdk
+    try:
+        git_token = None
+        try:
+            wt = github_install.workspace_token(db, repository.workspace_id)
+            git_token = wt[0] if wt else None
+        except Exception:
+            git_token = None
+        result = spec_writer_sdk.run_spec_writer_sdk(
+            db, repository, document,
+            user_prompt=user_prompt,
+            workspace_id=repository.workspace_id,
+            run_token="",  # TODO(#479): mint a run-scoped atlas MCP token — repo tools work without it
+            anthropic_api_key=api_key,
+            model=model,
+            repo_url=getattr(repository, "github_url", None),
+            git_token=git_token,
+        )
+        if result.get("ok") and result.get("spec"):
+            # Replay the agent's text frames into the run timeline for parity with the stream path.
+            for fr in (result.get("frames") or []):
+                if isinstance(fr, dict) and fr.get("type") == "text" and fr.get("text"):
+                    on_delta("text", fr["text"])
+            return result["spec"]
+        writer.write(type="thinking", role="assistant",
+                     preview="Agentic (Freestyle) spec path unavailable — "
+                             + (str(result.get("error")) or "no spec")
+                             + "; using the single-shot writer.")
+    except Exception as e:  # noqa: BLE001 — fall back to the proven path on any failure
+        writer.write(type="thinking", role="assistant",
+                     preview=f"Agentic spec path errored ({e}); using the single-shot writer.")
+    return None
+
+
 class SpecWriterEngine(run_engine.RunEngine):
     runtime = "spec_writer"
 
@@ -318,7 +356,7 @@ class SpecWriterEngine(run_engine.RunEngine):
         from ..models.document import Document, DocumentRevision
         from ..models.repository import Repository
         from . import (chunking, document_template, prompt_registry, run_lifecycle, run_stream,
-                       spec_questions, ai_stage_resolver)
+                       spec_questions, ai_stage_resolver, spec_writer_sdk)
         from .coding_agent_runner import RunEventWriter
         from .llm import stream_llm
 
@@ -408,7 +446,15 @@ class SpecWriterEngine(run_engine.RunEngine):
         # questions + a skeleton instead of guessing a full spec. Flag-gated; best-effort.
         _model = params.get("model") or run.model or creds.model
         draft = None
-        if params.get("mode") != "refine" and getattr(settings, "SPEC_ASK_FIRST_ENABLED", True):
+
+        # Agentic SDK path (atlas #479, gated by SPEC_WRITER_SDK_ENABLED): run the spec writer in a
+        # Freestyle VM so it grounds the spec by reading the real repo (+ atlas MCP). Best-effort —
+        # falls back to the single-shot stream_llm path below on any failure, so it's safe to enable.
+        if spec_writer_sdk.is_enabled() and repository is not None and getattr(repository, "github_url", None):
+            draft = _sdk_draft(db, repository, document, user_prompt=user, model=_model,
+                               api_key=creds.api_key, on_delta=on_delta, writer=writer)
+
+        if draft is None and params.get("mode") != "refine" and getattr(settings, "SPEC_ASK_FIRST_ENABLED", True):
             suff = _sufficiency_check(prompt, _ctx, _tmpl_sections, model=_model, api_key=creds.api_key)
             if not suff["sufficient"]:
                 draft = _skeleton(document.title, prompt, _tmpl_sections, suff["questions"])
