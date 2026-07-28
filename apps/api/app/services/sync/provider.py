@@ -20,6 +20,12 @@ from .canonical import CanonicalIssue, CanonicalComment
 from .mapping import FieldMaps
 
 
+class SyncTransientError(Exception):
+    """A retryable failure talking to the external tracker (API down, rate-limited, 5xx).
+    The engine lets this propagate so the Celery task retries with backoff; permanent
+    conditions (no mapping, no token) are handled by returning early, not raising."""
+
+
 @dataclass(frozen=True)
 class ExternalProject:
     """A project/team on the external side that a Repository can bind to."""
@@ -83,9 +89,10 @@ class SyncProvider(ABC):
         """Create the external issue for a new atlas issue."""
 
     @abstractmethod
-    def update_issue(self, conn: object, maps: FieldMaps,
+    def update_issue(self, conn: object, maps: FieldMaps, external_project_id: str,
                      external_id: str, issue: CanonicalIssue) -> ExternalRef:
-        """Update an existing external issue to match the canonical issue."""
+        """Update an existing external issue to match the canonical issue. Takes the
+        project id too, since team-scoped resolution (e.g. label ids) needs it."""
 
     @abstractmethod
     def create_comment(self, conn: object, external_issue_id: str,
