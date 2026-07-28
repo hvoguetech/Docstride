@@ -147,6 +147,37 @@ Violate any one → the model silently loses history or grounds on wrong data (t
 
 ---
 
+## 9a. Chat turn contract (P3) — how follow-up prompts drive tools/skills
+
+After the first generation, the spec chat is multi-turn on the document's session. Each turn:
+
+1. **User prompt** → `POST /agent/run { resume: sdk_session_id, reuseVmId: vm_id, keepWarm: true, userPrompt }`.
+2. **Agent (warm VM)** reads (`Read/Grep/Glob`, atlas `ros` read MCP, tracker read) and invokes the
+   **baked `ros` skills** (`~/.claude/skills`), then produces an assistant message **plus, when the
+   turn implies a change, a structured *proposal*** via a proposal tool.
+3. **Result** `{ sessionId, vmId, frames[], proposals[] }`.
+4. **Atlas** streams `frames` into the Builder chat and renders each proposal as an **apply-gate**;
+   on apply the **worker persists deterministically**.
+
+**Tools = read-only + *proposal* tools (never direct writes):**
+- `emit_spec(markdown[, sections/acs])` → proposed revision → apply = `POST /documents/{id}/revisions`
+  (re-extracts structure, stable IDs preserved) — reuses the refine propose→diff→apply.
+- `propose_plan(...)` → the existing **PlanDialog** → human **Create** (governed).
+- `propose_memory(...)` → draft `agent-memory` revision → human approve.
+
+**Skills** are baked into the VM image; prompts auto-select them (SDK), or an explicit slash-command
+sets the turn config:
+
+| Slash command | `userPrompt` preset | Emphasized tools/skill |
+|---|---|---|
+| `/refine <x>` | "Refine the spec: <x>" | `emit_spec` + repo read |
+| `/ask <q>` | "<q>" | read tools only (no proposal) |
+| `/plan` | "Decompose into an epic + INVEST stories" | `propose_plan` |
+| `/coverage` | "Which requirements lack tests/issues?" | read + atlas `ros` |
+
+**Governance invariant:** the agent *proposes*; atlas *applies*. No write creds in the VM — the
+autonomy-vs-governance line holds through every chat turn.
+
 ## 10. Rollout
 
 1. **Phase 0 (done):** gated scaffold `spec_writer_sdk.py` (#476), inert.
