@@ -120,6 +120,90 @@ def list_users(token: str) -> list[dict]:
     return (((data or {}).get("users") or {}).get("nodes")) or []
 
 
+def list_labels(token: str, team_id: str) -> list[dict]:
+    """A team's issue labels (for mapping atlas labels↔Linear label ids). [{id,name}]."""
+    data = _gql(token, """
+        query($id: String!) {
+          team(id: $id) { labels(first: 250) { nodes { id name } } }
+        }
+    """, {"id": team_id})
+    return ((((data or {}).get("team") or {}).get("labels") or {}).get("nodes")) or []
+
+
+# ── writes (mutations) ────────────────────────────────────────────────────────────────
+def _mutate(token: str, query: str, variables: dict, root: str) -> Optional[dict]:
+    """Run a mutation and return the payload under ``root`` iff ``success`` is truthy."""
+    data = _gql(token, query, variables)
+    node = (data or {}).get(root)
+    if not node or not node.get("success"):
+        return None
+    return node
+
+
+def _issue_input(*, title=None, description=None, state_id=None, priority=None,
+                 assignee_id=None, label_ids=None) -> dict:
+    """Build a Linear Issue{Create,Update}Input, omitting unset fields."""
+    inp: dict = {}
+    if title is not None:
+        inp["title"] = title
+    if description is not None:
+        inp["description"] = description
+    if state_id is not None:
+        inp["stateId"] = state_id
+    if priority is not None:
+        inp["priority"] = int(priority)          # Linear priority is an Int (0-4)
+    if assignee_id is not None:
+        inp["assigneeId"] = assignee_id
+    if label_ids is not None:
+        inp["labelIds"] = label_ids
+    return inp
+
+
+_ISSUE_FIELDS = "issue { id identifier url }"
+
+
+def create_issue(token: str, *, team_id: str, **fields) -> Optional[dict]:
+    """Create a Linear issue in ``team_id``. Returns {id, identifier, url} or None."""
+    inp = _issue_input(**fields)
+    inp["teamId"] = team_id
+    node = _mutate(token, f"""
+        mutation($input: IssueCreateInput!) {{
+          issueCreate(input: $input) {{ success {_ISSUE_FIELDS} }}
+        }}
+    """, {"input": inp}, "issueCreate")
+    return (node or {}).get("issue")
+
+
+def update_issue(token: str, issue_id: str, **fields) -> Optional[dict]:
+    """Update an existing Linear issue. Returns {id, identifier, url} or None."""
+    node = _mutate(token, f"""
+        mutation($id: String!, $input: IssueUpdateInput!) {{
+          issueUpdate(id: $id, input: $input) {{ success {_ISSUE_FIELDS} }}
+        }}
+    """, {"id": issue_id, "input": _issue_input(**fields)}, "issueUpdate")
+    return (node or {}).get("issue")
+
+
+def create_comment(token: str, *, issue_id: str, body: str) -> Optional[dict]:
+    """Post a comment on a Linear issue. Returns {id, url} or None."""
+    node = _mutate(token, """
+        mutation($input: CommentCreateInput!) {
+          commentCreate(input: $input) { success comment { id url } }
+        }
+    """, {"input": {"issueId": issue_id, "body": body}}, "commentCreate")
+    return (node or {}).get("comment")
+
+
+def update_comment(token: str, comment_id: str, *, body: str) -> Optional[dict]:
+    """Update an existing Linear comment. Returns {id, url} or None."""
+    node = _mutate(token, """
+        mutation($id: String!, $input: CommentUpdateInput!) {
+          commentUpdate(id: $id, input: $input) { success comment { id url } }
+        }
+    """, {"id": comment_id, "input": {"body": body}}, "commentUpdate")
+    return (node or {}).get("comment")
+
+
 # ── webhook verification ────────────────────────────────────────────────────────────
 def verify_webhook_signature(secret: str, body: bytes, signature_header: Optional[str]) -> bool:
     """Verify Linear's ``Linear-Signature`` (HMAC-SHA256 hex of the raw body) in constant

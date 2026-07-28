@@ -14,7 +14,7 @@ celery = Celery(
     broker=settings.CELERY_BROKER_URL or settings.REDIS_URL,
     backend=settings.CELERY_RESULT_BACKEND or settings.REDIS_URL,
     include=["app.tasks.support_tasks", "app.tasks.onyx_tasks", "app.tasks.run_reaper",
-             "app.tasks.agent_tasks"],
+             "app.tasks.agent_tasks", "app.tasks.sync_tasks"],
 )
 
 celery.conf.update(

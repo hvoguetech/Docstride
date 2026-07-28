@@ -181,6 +181,10 @@ class Settings(BaseSettings):
     LINEAR_OAUTH_REDIRECT_URI: Optional[str] = None    # e.g. https://<api>/api/v1/linear/oauth/callback
     LINEAR_OAUTH_SCOPES: str = "read,write"            # issue read/write for 2-way sync
     LINEAR_API_BASE: str = "https://api.linear.app"
+    # Master switch for outbound external-tracker sync (the commit-listener that enqueues
+    # pushes on any Issue/Comment write). Default OFF so the integration is inert until an
+    # operator enables it alongside the Linear OAuth app + a per-repo mapping.
+    EXTERNAL_TRACKER_SYNC_ENABLED: bool = False
 
     # Async task queue (Celery + Redis). Railway provides Redis; tests run eager.
     REDIS_URL: str = "redis://localhost:6379/0"

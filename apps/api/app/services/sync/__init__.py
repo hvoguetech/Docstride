@@ -30,6 +30,9 @@ from .mapping import (
     compute_comment_hash,
     is_echo,
 )
+# Importing hooks registers the (gated) commit-listener that enqueues outbound sync on any
+# Issue/Comment write — active in both the API and the worker whenever this package loads.
+from . import hooks  # noqa: F401,E402
 
 __all__ = [
     "CanonicalIssue",
