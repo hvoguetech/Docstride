@@ -49,6 +49,7 @@ from .tech_stack import TechStackProfile
 from .repository_github_link import RepositoryGitHubLink
 from .document_share import DocumentShare, SHARE_ROLES
 from .document_share_link import DocumentShareLink
+from .session_message import SessionMessage, SESSION_MESSAGE_ROLES
 from .team import Team, TeamMember
 from .code_chunk import CodeChunk
 from .github_integration import WorkspaceGitHubConfig, WorkspaceGitHubInstall, WorkspaceGitHubOAuth

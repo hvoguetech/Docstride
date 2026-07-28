@@ -186,3 +186,35 @@ def test_share_link_manage_authority_required(client, owner, repo, make_spec_doc
     client.set_user(rando)
     assert client.post(f"{_doc(owner, repo, doc.id)}/share-link").status_code == 403
     assert client.delete(f"{_doc(owner, repo, doc.id)}/share-link").status_code == 403
+
+
+def test_spec_session_shared_conversation(client, owner, repo, make_spec_doc, make_user, db):
+    """The spec session is a shared, persisted conversation: any reader posts + replays it,
+    authors resolved, ordered by time (atlas #464 P2)."""
+    doc = make_spec_doc()
+    base = f"{_doc(owner, repo, doc.id)}/session"
+    r = client.post(f"{base}/messages", json={"role": "user", "content": "spec the auth flow"})
+    assert r.status_code == 201, r.text
+    mid = r.json()["id"]
+    # A shared viewer sees it on replay and can post their own turn.
+    viewer = make_user()
+    db.add(DocumentShare(document_id=doc.id, user_id=viewer.id, role="viewer")); db.flush()
+    client.set_user(viewer)
+    msgs = client.get(f"{base}/messages").json()["messages"]
+    assert any(m["id"] == mid and m["content"] == "spec the auth flow" for m in msgs)
+    assert client.post(f"{base}/messages", json={"role": "user", "content": "add rate limiting"}).status_code == 201
+    # Owner now sees both turns in order, with the viewer's authorship resolved.
+    client.set_user(owner)
+    msgs = client.get(f"{base}/messages").json()["messages"]
+    assert [m["content"] for m in msgs] == ["spec the auth flow", "add rate limiting"]
+    assert msgs[1]["author_username"] == viewer.username
+
+
+def test_spec_session_denied_without_access(client, owner, repo, make_spec_doc, make_user):
+    """A non-member with no grant can neither read nor post the session."""
+    doc = make_spec_doc()
+    outsider = make_user()
+    client.set_user(outsider)
+    assert client.get(f"{_doc(owner, repo, doc.id)}/session/messages").status_code in (403, 404)
+    assert client.post(f"{_doc(owner, repo, doc.id)}/session/messages",
+                       json={"content": "hi"}).status_code in (403, 404)

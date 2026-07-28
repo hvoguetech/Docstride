@@ -1,10 +1,11 @@
 """Document API routes."""
 
 import asyncio
+import json
 import logging
 import secrets
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form
+from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form, Request
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
@@ -14,7 +15,11 @@ from ..core.access import ensure_repo_access
 from ..core import doc_access
 from ..models.document_share import DocumentShare, SHARE_ROLES
 from ..models.document_share_link import DocumentShareLink
-from ..middleware.auth import get_current_user, get_current_user_or_api_key
+from ..models.session_message import SessionMessage, SESSION_MESSAGE_ROLES
+from ..middleware.auth import get_current_user, get_current_user_or_api_key, get_current_user_optional
+from ..core.security import verify_token
+from starlette.responses import StreamingResponse
+from ..services import run_stream
 from ..services import activity_log
 from ..services import mentions
 from ..services import attachments
@@ -3657,6 +3662,136 @@ async def redeem_document_share_link(
                 pass
     return {"ok": True, "doc_id": str(document.id), "role": link.role,
             "spec_url": f"/{owner}/{repo}/docs/{document.id}"}
+
+
+# ── Shared spec session — a persisted, live-fanned-out conversation per spec (atlas #464 P2) ──
+# A "session" is the spec doc: everyone who can read it shares one conversation. Turns are stored
+# and published on the run_stream topic ``specsession:{doc_id}`` for live delivery + late-join replay.
+
+_SESSION_KEEPALIVE_SECS = 15.0
+
+
+class SessionMessageIn(BaseModel):
+    role: str = "user"
+    content: str = ""
+    meta: Optional[dict] = None
+
+
+def _session_topic(doc_id) -> str:
+    return f"specsession:{doc_id}"
+
+
+def _session_msg_dict(m: SessionMessage, author_name: Optional[str]) -> dict:
+    return {
+        "id": str(m.id),
+        "document_id": str(m.document_id),
+        "author_id": str(m.author_id) if m.author_id else None,
+        "author_username": author_name,
+        "role": m.role,
+        "content": m.content or "",
+        "meta": m.meta or {},
+        "created_at": m.created_at.isoformat() if m.created_at else None,
+    }
+
+
+def _doc_for_session(owner: str, repo: str, doc_id: str, db: Session):
+    repository = _repo_only_or_404(owner, repo, db)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    return repository, document
+
+
+@router.get("/{doc_id}/session/messages")
+async def list_session_messages(
+    owner: str, repo: str, doc_id: str,
+    limit: int = Query(300, le=1000),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Replay the spec's shared conversation (late-join). Any reader of the doc can see it."""
+    repository, document = _doc_for_session(owner, repo, doc_id, db)
+    doc_access.ensure_doc_read(db, repository, document, current_user)
+    rows = (db.query(SessionMessage)
+            .filter(SessionMessage.document_id == document.id)
+            .order_by(SessionMessage.created_at.asc())
+            .limit(limit).all())
+    ids = {r.author_id for r in rows if r.author_id}
+    names = {}
+    if ids:
+        for u in db.query(User).filter(User.id.in_(ids)).all():
+            names[u.id] = u.username
+    return {"messages": [_session_msg_dict(m, names.get(m.author_id)) for m in rows]}
+
+
+@router.post("/{doc_id}/session/messages", status_code=status.HTTP_201_CREATED)
+async def post_session_message(
+    owner: str, repo: str, doc_id: str,
+    data: SessionMessageIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Add a turn to the spec's shared conversation and fan it out live to every participant.
+    Any reader may post (participation) — a chat message doesn't mutate the spec."""
+    repository, document = _doc_for_session(owner, repo, doc_id, db)
+    doc_access.ensure_doc_read(db, repository, document, current_user)
+    role = data.role if data.role in SESSION_MESSAGE_ROLES else "user"
+    content = (data.content or "").strip()
+    if not content and not (data.meta or {}):
+        raise HTTPException(status_code=422, detail="Empty message")
+    msg = SessionMessage(document_id=document.id, author_id=current_user.id,
+                         role=role, content=content, meta=data.meta or None)
+    db.add(msg); db.commit(); db.refresh(msg)
+    payload = _session_msg_dict(msg, current_user.username)
+    try:  # best-effort live fan-out; the stored row is the source of truth for replay
+        run_stream.publish(_session_topic(document.id),
+                           {"type": "session_message", "message": payload}, repo_id=repository.id)
+    except Exception:  # pragma: no cover
+        pass
+    return payload
+
+
+@router.get("/{doc_id}/session/stream")
+async def stream_session(
+    owner: str, repo: str, doc_id: str,
+    request: Request,
+    token: Optional[str] = Query(None, description="JWT access token for EventSource clients"),
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_current_user_optional),
+):
+    """Live SSE feed of the spec's shared conversation — mirrors the run stream. Accepts ``?token=``
+    for EventSource; any reader of the doc may subscribe."""
+    if current_user is None and token:
+        uid = verify_token(token, token_type="access")
+        if uid:
+            current_user = db.query(User).filter(User.id == uid).first()
+    if current_user is None:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    repository, document = _doc_for_session(owner, repo, doc_id, db)
+    doc_access.ensure_doc_read(db, repository, document, current_user)
+    topic = _session_topic(document.id)
+    db.close()  # don't hold the session open for the life of the stream
+
+    async def event_generator():
+        queue = run_stream.subscribe(topic)
+        try:
+            yield f"data: {json.dumps({'type': 'connected', 'topic': topic})}\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    payload = await asyncio.wait_for(queue.get(), timeout=_SESSION_KEEPALIVE_SECS)
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                yield f"data: {json.dumps(payload, default=str)}\n\n"
+        finally:
+            run_stream.unsubscribe(topic, queue)
+
+    return StreamingResponse(
+        event_generator(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"})
 
 
 # ── Spec Planner (SDLC refiner) — propose an epic + INVEST user stories (atlas #planner) ──

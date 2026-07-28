@@ -21,7 +21,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Sparkles, Upload, Loader2, FileText, Activity, Plus, Github, X, Send, Check, UserPlus } from 'lucide-react';
-import { subscribeRunStream } from '@/lib/run-stream';
+import { subscribeRunStream, subscribeEventStream } from '@/lib/run-stream';
 import { Reasoning } from '@/components/ai/reasoning';
 import { Response } from '@/components/ai/response';
 
@@ -62,6 +62,17 @@ function lineDiff(a: string, b: string): { t: 'ctx' | 'add' | 'del'; s: string }
 }
 
 interface PendingRefine { proposed: string; current: string; owner: string; repo: string; docId: string }
+
+// A turn in the shared, persisted spec-session conversation (atlas #464 P2). Seeded from the server
+// on open, streamed live to every participant, and posted back when the local user contributes.
+interface SessionMsg {
+  id: string;
+  role: 'user' | 'assistant' | 'system' | string;
+  author_username?: string | null;
+  content: string;
+  meta?: { kind?: string; q?: string; citations?: string[]; [k: string]: unknown } | null;
+  created_at?: string | null;
+}
 
 // Chat slash-commands — a keyboard-navigable menu appears while typing "/".
 const COMMANDS = [
@@ -233,6 +244,9 @@ export function SpecStudioChat({
   const [askAnswers, setAskAnswers] = useState<{ q: string; a: string; citations: string[] }[]>([]);
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The shared, persisted spec-session conversation (atlas #464 P2) — seeded on open + streamed live.
+  const [sessionMsgs, setSessionMsgs] = useState<SessionMsg[]>([]);
+  const sessionAbortRef = useRef<AbortController | null>(null);
 
   // Inline "create new project" — name + optional stack (drives code-gen scaffolding).
   const [creating, setCreating] = useState(false);
@@ -428,6 +442,47 @@ export function SpecStudioChat({
 
   // A fresh spec / project clears any prior follow so we can attach to that doc's own live run.
   useEffect(() => { followRef.current = null; setFollowing(false); }, [pickedSpec, target]);
+
+  // Append a session message, de-duped by id (the poster gets it from the POST response AND the SSE
+  // echo; remote participants only from SSE — id-dedupe keeps exactly one).
+  const appendSessionMsg = (m: SessionMsg) =>
+    setSessionMsgs((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
+
+  // Persist a turn to the shared session (server broadcasts it to every participant). Best-effort:
+  // a failure to record the conversation must never block the actual action.
+  const postSessionMessage = async (role: SessionMsg['role'], content: string, meta?: SessionMsg['meta']) => {
+    const { owner, repo } = splitTarget();
+    if (!pickedSpec || !owner || !repo) return;
+    try {
+      const m = await apiFetch<SessionMsg>(
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/session/messages`,
+        { method: 'POST', body: JSON.stringify({ role, content, meta: meta ?? null }) });
+      if (m?.id) appendSessionMsg(m);
+    } catch { /* conversation record is best-effort */ }
+  };
+
+  // Shared session: seed the conversation (late-join replay) then subscribe to its live SSE feed, so
+  // every participant viewing this spec sees the same messages in real time (atlas #464 P2).
+  useEffect(() => {
+    sessionAbortRef.current?.abort();
+    setSessionMsgs([]);
+    const { owner, repo } = splitTarget();
+    if (layout !== 'panel' || !pickedSpec || !owner || !repo) return;
+    const ac = new AbortController();
+    sessionAbortRef.current = ac;
+    const bd = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/session`;
+    apiFetch<{ messages: SessionMsg[] }>(`${bd}/messages`)
+      .then((d) => { if (!ac.signal.aborted) setSessionMsgs(Array.isArray(d?.messages) ? d.messages : []); })
+      .catch(() => { /* no access / none yet */ });
+    subscribeEventStream(`/api/v1${bd}/stream`, {
+      signal: ac.signal,
+      onFrame: (f) => {
+        if (f.type === 'session_message' && f.message) appendSessionMsg(f.message as SessionMsg);
+      },
+    }).catch(() => { /* stream drops are non-fatal — the seeded list still holds */ });
+    return () => { ac.abort(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pickedSpec, target, layout]);
 
   async function run(mode: 'generate' | 'upload' | 'refine' | 'build', file?: File) {
     if (busy) return;
@@ -742,7 +797,8 @@ export function SpecStudioChat({
         const res = await apiFetch<{ answer: string; citations: string[] }>(
           `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/ask`,
           { method: 'POST', body: JSON.stringify({ question: q }) });
-        setAskAnswers((prev) => [...prev, { q, a: res.answer, citations: res.citations || [] }]);
+        // Share the Q&A with the whole session (persisted + broadcast), not just this browser.
+        await postSessionMessage('assistant', res.answer, { kind: 'ask', q, citations: res.citations || [] });
         setPrompt('');
       } catch (e: any) { setError(e?.message || 'Ask failed'); }
       finally { setAsking(false); }
@@ -767,7 +823,8 @@ export function SpecStudioChat({
         await apiFetch(
           `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/sections/refine`,
           { method: 'POST', body: JSON.stringify({ section_title: section, instruction: change }) });
-        setAskAnswers((prev) => [...prev, { q: `/refine ${section}`, a: `✓ Refined the “${section}” section — only that section changed.`, citations: [] }]);
+        await postSessionMessage('system', `Refined the “${section}” section — only that section changed.`,
+          { kind: 'refine', section });
         setPrompt('');
         onSpecEdited?.();  // let the host refresh the Spec tab
       } catch (e: any) { setError(e?.message || `Couldn't refine “${section}” — check the section name`); }
@@ -837,6 +894,9 @@ export function SpecStudioChat({
     // Routing/refining an existing spec needs the project it belongs to.
     if (!owner || !repo) { setError('Pick or create a project first'); return; }
     setAskIntent(false);
+    // Share this prompt with the session so every participant sees what was asked (the draft/refine
+    // result itself streams via the run + the spec pane).
+    postSessionMessage('user', text);
     setRouting(true); setError(null);
     let intent = 'unsure';
     try {
@@ -1056,6 +1116,36 @@ export function SpecStudioChat({
   const errorNode = error ? <p className="text-sm text-destructive">{error}</p> : null;
 
   // Read-only /ask results (grounded on the spec + its decision trail) — accumulate in the transcript.
+  // The shared session conversation (atlas #464 P2) — everyone viewing this spec sees these turns.
+  const sessionNode = sessionMsgs.length > 0 ? (
+    <div className="space-y-2">
+      {sessionMsgs.map((m) => {
+        const cites = Array.isArray(m.meta?.citations) ? (m.meta!.citations as string[]) : [];
+        return (
+          <div key={m.id} className={`rounded-lg border p-3 text-sm ${m.role === 'user' ? 'bg-background' : 'bg-muted/20'}`}>
+            <div className="mb-1 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+              {m.role === 'assistant' ? (
+                <><Sparkles className="h-3.5 w-3.5 shrink-0" />{m.meta?.q ? <span className="min-w-0 truncate">{m.meta.q as string}</span> : <span>Assistant</span>}</>
+              ) : m.role === 'system' ? (
+                <><Check className="h-3.5 w-3.5 shrink-0" /><span>Update</span></>
+              ) : (
+                <span className="rounded bg-muted px-1.5 py-0.5">@{m.author_username || 'someone'}</span>
+              )}
+            </div>
+            <div className="whitespace-pre-wrap">{m.content}</div>
+            {cites.length > 0 && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+                Sources: {cites.map((c) => (
+                  <span key={c} className="rounded border bg-background px-1.5 py-0.5">{c}</span>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  ) : null;
+
   const askNode = (askAnswers.length > 0 || asking) ? (
     <div className="space-y-2">
       {askAnswers.map((it, i) => (
@@ -1128,6 +1218,7 @@ export function SpecStudioChat({
               </p>
             </div>
           )}
+          {sessionNode}
           {askNode}
           {liveRunNode}
           {children}
