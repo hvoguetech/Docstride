@@ -119,3 +119,49 @@ def test_conformance_reports_duplicate_ids_and_fails():
     assert res["conforms"] is False
     assert any(v.get("rule") == "duplicate_id" for v in res["rule_violations"])
     assert any("AC-1" in s for s in res["issues"])
+
+
+def test_dangling_reference_flagged():
+    from app.services.doc_rules import dangling_ref_findings
+    body = "\n".join([
+        "## Requirements", "**FR-1**: Log in.",
+        "## Acceptance Criteria",
+        "**AC-1** (verifies FR-1): ok",
+        "**AC-2** (verifies FR-9): points at a requirement that doesn't exist",
+    ])
+    finds = dangling_ref_findings(body)
+    assert [f["title"] for f in finds] == ["FR-9"]
+    assert finds[0]["rule"] == "dangling_ref"
+
+
+def test_orphan_requirement_flagged_only_when_verifies_convention_used():
+    from app.services.doc_rules import orphan_requirement_findings
+    body = "\n".join([
+        "## Requirements", "**FR-1**: a", "**FR-2**: b",
+        "## Acceptance Criteria", "**AC-1** (verifies FR-1): ok",  # FR-2 has none
+    ])
+    finds = orphan_requirement_findings(body)
+    assert [f["title"] for f in finds] == ["FR-2"]
+    assert finds[0]["rule"] == "orphan_requirement"
+    # A spec that doesn't use the 'verifies' convention at all is NOT spammed.
+    assert orphan_requirement_findings("## Requirements\n**FR-1**: a\n**FR-2**: b\n") == []
+
+
+def test_unresolved_markers_rolled_up():
+    from app.services.doc_rules import unresolved_marker_findings
+    body = "## Requirements\n- FR-1 TBD\n- decide later (TODO)\n- ??? open\n"
+    finds = unresolved_marker_findings(body)
+    assert len(finds) == 1 and finds[0]["rule"] == "unresolved_marker"
+    assert "3 placeholder" in finds[0]["message"]
+    assert unresolved_marker_findings("nothing to flag here") == []
+
+
+def test_integrity_findings_aggregates_and_conformance_fails():
+    from app.services.doc_rules import integrity_findings
+    body = "\n".join([
+        "## Acceptance Criteria",
+        "**AC-1** (verifies FR-1): x", "**AC-1** (verifies FR-1): x",  # dup id
+        "**AC-2** (verifies FR-9): y",                                  # dangling FR-9
+    ])
+    rules = {f["rule"] for f in integrity_findings(body)}
+    assert {"duplicate_id", "dangling_ref"} <= rules

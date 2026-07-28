@@ -205,6 +205,11 @@ def persist_extraction(db, document: Document, parsed: dict) -> dict:
     }
 
     counts = {"acs": 0, "specs": 0, "dropped": 0}
+    # Re-parse drift (atlas #263): snapshot the pre-existing ACs and record which criteria THIS parse
+    # actually contains, so we can prune stale drafts afterward (compared parse-to-parse, not against
+    # raw body text — an AC's cleaned description isn't always a verbatim body substring).
+    preexisting_acs = dict(existing_ac_by_norm)
+    seen_norms: set[str] = set()
 
     # Recursive walk (atlas #410): a section is created LAZILY only when it has a verified item —
     # and creating a subsection lazily creates its parent chain (parent_ensure), so a parent that
@@ -231,6 +236,7 @@ def persist_extraction(db, document: Document, parsed: dict) -> dict:
                     counts["dropped"] += 1
                     continue
                 norm = _normalize(desc)
+                seen_norms.add(norm)   # this criterion IS in the current parse → not stale
                 dup = existing_ac_by_norm.get(norm)
                 if dup is not None:
                     ac_by_desc[desc.lower()] = dup
@@ -281,9 +287,28 @@ def persist_extraction(db, document: Document, parsed: dict) -> dict:
                 _walk(children, ensure, level + 1)
 
     _walk(parsed.get("sections", []) or [], None, 2)
-    acs_created, specs_created, dropped = counts["acs"], counts["specs"], counts["dropped"]
 
-    return {"acs_created": acs_created, "specs_created": specs_created, "dropped": dropped}
+    # Re-parse drift (atlas #263): extraction is otherwise ADDITIVE, so a criterion the author
+    # reworded or removed lingers as a stale row across revisions (the "duplicate ACs" pile-up).
+    # Prune a PRE-EXISTING criterion only when THIS parse didn't contain it (parse-to-parse, so a
+    # re-run of the same content prunes nothing → idempotent) AND it's still an untouched auto-draft
+    # (status not_met, in an extraction-created section). Human-confirmed (met/waived) and
+    # human-authored ACs are preserved; next_ac_ref is max-based so pruning never reuses a ref.
+    # FK-safe: test_case_spec.acceptance_criterion_id is ON DELETE SET NULL.
+    pruned = 0
+    for norm, ac in preexisting_acs.items():
+        if norm in seen_norms or ac.status != ACStatus.not_met:
+            continue
+        sec = db.query(SpecSection).filter(SpecSection.id == ac.section_id).first()
+        if sec is None or sec.assigned_agent != "spec-extraction-agent":
+            continue  # only prune extraction's own drafts, never human-authored criteria
+        db.delete(ac)
+        pruned += 1
+    if pruned:
+        db.flush()
+
+    return {"acs_created": counts["acs"], "specs_created": counts["specs"],
+            "dropped": counts["dropped"], "pruned": pruned}
 
 
 def run_extraction_for_document(document_id: str) -> dict:

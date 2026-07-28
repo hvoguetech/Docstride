@@ -175,3 +175,43 @@ def test_dedupe_acceptance_criteria_noop_when_unique():
     from app.services.spec_body_parse import dedupe_acceptance_criteria
     md = "## Acceptance Criteria\n**AC-1**: alpha\n**AC-2**: beta\n"
     assert dedupe_acceptance_criteria(md) == md
+
+
+def test_reparse_prunes_stale_draft_acs_but_keeps_confirmed(db, make_spec_doc):
+    """Re-parse drift fix (atlas #263): on re-extract, an auto-drafted criterion whose text left the
+    body is pruned — but a human-confirmed (met) one survives even when it drifts out."""
+    doc = make_spec_doc()
+    rev = db.query(DocumentRevision).filter(DocumentRevision.id == doc.current_revision_id).first()
+    rev.content_text = (
+        "## Acceptance criteria\n"
+        "- AC: The endpoint returns 200 on success.\n"
+        "- AC: A missing id returns 404.\n"
+    )
+    db.flush()
+    assert structure_from_body(db, doc)["acs_created"] == 2
+
+    def descs():
+        rows = (db.query(AcceptanceCriterion)
+                .join(SpecSection, AcceptanceCriterion.section_id == SpecSection.id)
+                .filter(SpecSection.document_id == doc.id).all())
+        return [a.description for a in rows], rows
+
+    _, rows = descs()
+    confirmed = next(a for a in rows if "404" in a.description)
+    confirmed.status = ACStatus.met            # human confirms this one → must be preserved
+    db.flush()
+
+    # New revision: reword the 200 criterion (new text) and drop BOTH originals from the body.
+    rev.content_text = (
+        "## Acceptance criteria\n"
+        "- AC: The endpoint responds with a 200 status when the request is valid.\n"
+    )
+    db.flush()
+    res = structure_from_body(db, doc)
+    db.flush()
+
+    d, _ = descs()
+    assert not any("returns 200 on success" in x for x in d)      # stale draft pruned
+    assert any("responds with a 200 status" in x for x in d)      # reworded one added
+    assert any("404" in x for x in d)                             # human-confirmed one preserved
+    assert res.get("pruned", 0) >= 1

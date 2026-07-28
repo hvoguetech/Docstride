@@ -58,6 +58,82 @@ def duplicate_id_findings(body_md: str) -> list[dict]:
     ]
 
 
+# A reference to a requirement from an acceptance criterion — the "**AC-1** (verifies FR-1): …"
+# convention. Captures the referenced ID.
+_ID_REF = re.compile(r"\bverifies\s+((?:AC|NFR|FR|NG|G)-\d+)\b", re.IGNORECASE)
+# Unresolved placeholder markers left inline — an UNMARKED gap (a tracked Open question lives in the
+# clarifying-questions panel, NOT the body, so this doesn't fight the "ambiguity is load-bearing" rule).
+_MARKER = re.compile(r"(?<![\w?-])(TBD|TODO|FIXME|XXX|\?\?\?)(?![\w-])", re.IGNORECASE)
+
+
+def _defined_ids(body_md: str) -> set[str]:
+    out: set[str] = set()
+    for line in (body_md or "").splitlines():
+        m = _ID_DEF.match(line)
+        if m:
+            out.add(m.group(1).upper())
+    return out
+
+
+def _referenced_ids(body_md: str) -> set[str]:
+    return {m.group(1).upper() for m in _ID_REF.finditer(body_md or "")}
+
+
+def dangling_ref_findings(body_md: str) -> list[dict]:
+    """Flag 'verifies FR-N' references whose target isn't defined anywhere — a dangling reference
+    (an AC points at a requirement that doesn't exist). Pure."""
+    defined = _defined_ids(body_md)
+    out: list[dict] = []
+    seen: set[str] = set()
+    for m in _ID_REF.finditer(body_md or ""):
+        rid = m.group(1).upper()
+        if rid not in defined and rid not in seen:
+            seen.add(rid)
+            out.append({"path": "Document", "title": rid, "rule": "dangling_ref",
+                        "message": f"referenced by 'verifies {rid}' but never defined"})
+    return out
+
+
+def orphan_requirement_findings(body_md: str) -> list[dict]:
+    """Flag functional requirements (FR-N) that no acceptance criterion verifies (the essay's
+    'FR-9 has no associated acceptance criteria'). Only runs when the doc uses the 'verifies'
+    convention at all — so specs that don't use it aren't spammed. Pure."""
+    referenced = _referenced_ids(body_md)
+    if not referenced:
+        return []
+    defined = _defined_ids(body_md)
+    return [
+        {"path": "Document", "title": rid, "rule": "orphan_requirement",
+         "message": "no acceptance criterion verifies it"}
+        for rid in sorted(i for i in defined if i.startswith("FR-")) if rid not in referenced
+    ]
+
+
+def unresolved_marker_findings(body_md: str) -> list[dict]:
+    """Flag unresolved placeholders (TBD/TODO/FIXME/XXX/???) left inline — an UNMARKED gap. One
+    rolled-up finding (not per line) to keep the badge readable. Pure."""
+    kinds: dict[str, int] = {}
+    for m in _MARKER.finditer(body_md or ""):
+        k = m.group(1).upper()
+        kinds[k] = kinds.get(k, 0) + 1
+    if not kinds:
+        return []
+    total = sum(kinds.values())
+    label = ", ".join(f"{k}×{n}" for k, n in sorted(kinds.items()))
+    return [{"path": "Document", "title": "Unresolved markers", "rule": "unresolved_marker",
+             "message": f"{total} placeholder(s) in the body ({label}) — resolve, or move to Open questions"}]
+
+
+def integrity_findings(body_md: str) -> list[dict]:
+    """All deterministic body-integrity lints (atlas #263): duplicate stable IDs, dangling 'verifies'
+    references, orphan functional requirements, and unresolved TBD/TODO markers. Advisory
+    rule_violations that surface on the readiness badge. Pure — no template, no LLM, no DB."""
+    return (duplicate_id_findings(body_md)
+            + dangling_ref_findings(body_md)
+            + orphan_requirement_findings(body_md)
+            + unresolved_marker_findings(body_md))
+
+
 def _norm(t: str) -> str:
     return re.sub(r"\s+", " ", (t or "").strip().lower())
 
@@ -165,8 +241,8 @@ def conformance(template_nodes: list[dict], body_md: str) -> dict:
             walk(n.get("children") or [], p, is_present)
 
     walk(template_nodes or [], [], True)
-    # Body-wide integrity: a stable ID must be defined exactly once (catches duplicate ACs etc.).
-    violations.extend(duplicate_id_findings(body_md))
+    # Body-wide integrity lints: duplicate IDs, dangling refs, orphan FRs, unresolved markers.
+    violations.extend(integrity_findings(body_md))
     issues = ([f"Missing: {m['title']}" for m in missing]
               + [f"{v['title']} — {v['message']}" for v in violations])
     return {"missing": missing, "rule_violations": violations,
@@ -191,9 +267,10 @@ def conformance_for_document(db, document) -> dict:
     slug_used, tree = document_template.resolve_sections(
         db, slug, getattr(document, "repository", None))
     if not tree:
-        # No type template → skip structure, but still run the body-wide integrity check so duplicate
-        # stable IDs surface even on untyped docs (badge shows only when there's something to report).
-        dup = duplicate_id_findings(body or "")
+        # No type template → skip structure, but still run the body-wide integrity lints so issues
+        # (duplicate IDs, dangling refs, …) surface even on untyped docs (badge shows only when
+        # there's something to report).
+        dup = integrity_findings(body or "")
         return {"checked": bool(dup), "template_slug": slug_used, "conforms": not dup,
                 "missing": [], "rule_violations": dup,
                 "issues": [f"{v['title']} — {v['message']}" for v in dup]}
