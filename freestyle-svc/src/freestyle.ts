@@ -524,6 +524,7 @@ export async function runCommands(input: RunCommandsInput): Promise<RunCommandsR
 export interface AgentRunInput {
   runId?: string;
   reuseVmId?: string;                       // #308 warm-VM reuse — run in this VM if still alive
+  sessionId?: string;                       // resume this SDK session (multi-turn chat; same VM only)
   repoUrl?: string;                         // cloned as the SDK cwd (skipped when reusing a warm VM)
   gitToken?: string;
   ref?: string;                             // pin the checkout to a commit/branch/spec-revision
@@ -541,6 +542,7 @@ export interface AgentRunInput {
 export interface AgentRunResult {
   ok: boolean;
   vmId: string;                             // returned so the caller can warm-reuse it next turn
+  sessionId?: string;                       // the SDK session id — pass back as `sessionId` to resume
   spec: string;
   frames: unknown[];
   error?: string | null;
@@ -597,6 +599,7 @@ export async function runAgentTurn(input: AgentRunInput): Promise<AgentRunResult
       mcp_servers: input.mcpServers ?? {},
       cwd: workdir,
       max_turns: input.maxTurns ?? 12,
+      resume: input.sessionId ?? null,      // continue the prior session (same warm VM)
       result_path: resultPath,
     };
     await vm.fs.writeTextFile(`/tmp/agent-config.json`, JSON.stringify(cfg));
@@ -640,6 +643,7 @@ export async function runAgentTurn(input: AgentRunInput): Promise<AgentRunResult
     return {
       ok: !!parsed.ok,
       vmId,
+      sessionId: parsed.session_id ?? input.sessionId ?? undefined,
       spec: parsed.spec ?? "",
       frames: parsed.frames ?? [],
       error: parsed.error ?? null,

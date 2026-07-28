@@ -129,6 +129,7 @@ def run_spec_writer_sdk(
     git_token: Optional[str] = None,
     subdir: Optional[str] = None,
     reuse_vm_id: Optional[str] = None,
+    session_id: Optional[str] = None,
     keep_warm: bool = False,
     http_timeout: float = 900.0,
 ) -> dict:
@@ -154,13 +155,14 @@ def run_spec_writer_sdk(
         allowed_tools=ALLOWED_READ_TOOLS,
         mcp_servers=mcp_servers,
         reuse_vm_id=reuse_vm_id,
+        session_id=session_id,
         keep_warm=keep_warm,
         run_id=str(getattr(document, "id", "")),
         http_timeout=http_timeout,
     )
     if result is None:
-        return {"ok": False, "spec": "", "frames": [], "vm_id": None,
+        return {"ok": False, "spec": "", "frames": [], "vm_id": None, "session_id": None,
                 "error": "freestyle-svc unavailable or disabled (FREESTYLE_SERVICE_URL unset)"}
     return {"ok": bool(result.get("ok")), "spec": result.get("spec", ""),
             "frames": result.get("frames", []), "vm_id": result.get("vmId"),
-            "error": result.get("error")}
+            "session_id": result.get("sessionId"), "error": result.get("error")}

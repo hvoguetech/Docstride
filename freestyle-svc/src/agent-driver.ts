@@ -77,7 +77,8 @@ async def run(cfg: dict) -> dict:
     mcp = dict(cfg.get("mcp_servers") or {})
     mcp["spec"] = emitter
 
-    opts = ClaudeAgentOptions(
+    session_id = {"v": cfg.get("resume") or ""}
+    opt_kwargs = dict(
         model=cfg.get("model"),
         system_prompt={"type": "preset", "preset": "claude_code", "append": cfg.get("system_prompt", "")},
         allowed_tools=cfg.get("allowed_tools") or ["Read", "Grep", "Glob", "mcp__spec__emit_spec"],
@@ -89,12 +90,21 @@ async def run(cfg: dict) -> dict:
         hooks={"PreToolUse": [HookMatcher(matcher="*", hooks=[pre_tool])]},
         env={"ANTHROPIC_API_KEY": cfg.get("anthropic_api_key", "")},
     )
+    # Multi-turn chat (atlas #480): resume the prior session so the agent keeps the conversation +
+    # its context. Only valid in the SAME warm VM (the session files live on that VM's disk).
+    if cfg.get("resume"):
+        opt_kwargs["resume"] = cfg["resume"]
+    opts = ClaudeAgentOptions(**opt_kwargs)
 
     async for msg in query(prompt=cfg["user_prompt"], options=opts):
+        sid = getattr(msg, "session_id", None) or (msg.get("session_id") if isinstance(msg, dict) else None)
+        if sid:
+            session_id["v"] = sid
         t = _text(msg)
         if t:
             frames.append({"type": "text", "text": t})
-    return {"ok": bool(captured.get("spec")), "spec": captured.get("spec", ""), "frames": frames, "error": None}
+    return {"ok": bool(captured.get("spec")), "spec": captured.get("spec", ""),
+            "frames": frames, "session_id": session_id["v"], "error": None}
 
 
 def main():
