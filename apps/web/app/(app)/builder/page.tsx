@@ -171,9 +171,25 @@ export default function BuilderPage() {
           const linkOwner = params?.get('owner');
           const linkRepo = params?.get('repo');
           const linkDoc = params?.get('doc');
+          const shareToken = params?.get('s');   // share-link token (atlas #272) → claim viewer on open
           // /builder?new=workspace opens a fresh WORKSPACE-level (repo-less) draft — don't auto-bind a project.
           const wantsWorkspaceNew = params?.get('new') === 'workspace';
           if (linkOwner && linkRepo && linkDoc) {
+            if (shareToken) {
+              // Claim-on-open: redeem the share link BEFORE binding the spec so the doc load has access.
+              // Idempotent; a member/author just no-ops through. Invalid/disabled links fall through to
+              // the normal access check (they may still have access another way).
+              try {
+                await apiFetch(`/repos/${linkOwner}/${linkRepo}/documents/${linkDoc}/share-link/redeem`,
+                  { method: 'POST', body: JSON.stringify({ token: shareToken }) });
+              } catch { /* invalid/disabled — let the doc load decide */ }
+              // Drop the token from the URL so it doesn't linger or re-run on refresh.
+              if (typeof window !== 'undefined') {
+                const u = new URL(window.location.href); u.searchParams.delete('s');
+                window.history.replaceState({}, '', u.toString());
+              }
+            }
+            if (cancelled) return;
             setActiveRepo(`${linkOwner}/${linkRepo}`);
             setActiveDoc({ owner: linkOwner, repo: linkRepo, docId: linkDoc });
             setActiveTab('spec');

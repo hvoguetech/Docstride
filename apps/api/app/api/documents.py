@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import secrets
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form
 from sqlalchemy.orm import Session
@@ -12,6 +13,7 @@ from ..core.database import get_db
 from ..core.access import ensure_repo_access
 from ..core import doc_access
 from ..models.document_share import DocumentShare, SHARE_ROLES
+from ..models.document_share_link import DocumentShareLink
 from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..services import activity_log
 from ..services import mentions
@@ -3513,6 +3515,148 @@ async def remove_document_share(
         actor=current_user.username, actor_id=current_user.id,
         new_value=str(user_id), comment=document.title,
     )
+
+
+# ── Share links — a secret, revocable link that grants viewer on open (atlas #272) ──
+# Unlike a per-user share, ANY signed-in user who opens the link is granted viewer access
+# to this doc (claim-on-open), much like a doc share link.
+
+class ShareLinkRedeem(BaseModel):
+    token: str
+
+
+def _share_link_url(owner: str, repo: str, doc_id: str, token: str) -> str:
+    base = (settings.FRONTEND_BASE_URL or "").rstrip("/")
+    return f"{base}/builder?owner={owner}&repo={repo}&doc={doc_id}&s={token}"
+
+
+def _active_share_link(db: Session, doc_id: str) -> Optional[DocumentShareLink]:
+    return (db.query(DocumentShareLink)
+            .filter(DocumentShareLink.document_id == doc_id, DocumentShareLink.revoked_at.is_(None))
+            .order_by(DocumentShareLink.created_at.desc())
+            .first())
+
+
+@router.get("/{doc_id}/share-link")
+async def get_document_share_link(
+    owner: str, repo: str, doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return this doc's active share link (or ``{link: null}``). Manage-authority only."""
+    repository = _repo_only_or_404(owner, repo, db)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    if not _can_manage_doc_shares(repository, document, current_user, db):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the repo owner, a workspace owner/admin, or the doc author can manage the share link")
+    link = _active_share_link(db, doc_id)
+    if not link:
+        return {"link": None}
+    return {"link": {"url": _share_link_url(owner, repo, doc_id, link.token),
+                     "token": link.token, "role": link.role, "created_at": link.created_at}}
+
+
+@router.post("/{doc_id}/share-link", status_code=status.HTTP_201_CREATED)
+async def create_document_share_link(
+    owner: str, repo: str, doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Mint (or return the existing) share link for this doc. Manage-authority only. Idempotent:
+    one active link per doc — re-calling returns the same link rather than rotating it."""
+    repository = _repo_only_or_404(owner, repo, db)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    if not _can_manage_doc_shares(repository, document, current_user, db):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the repo owner, a workspace owner/admin, or the doc author can create a share link")
+    link = _active_share_link(db, doc_id)
+    if not link:
+        link = DocumentShareLink(
+            document_id=document.id, token=secrets.token_urlsafe(32),
+            role="viewer", created_by=current_user.id)
+        db.add(link)
+        db.commit()
+        db.refresh(link)
+        activity_log.record_event(
+            db, "document_shared", repository_id=repository.id,
+            actor=current_user.username, actor_id=current_user.id,
+            new_value="share-link:viewer", comment=document.title,
+        )
+    return {"link": {"url": _share_link_url(owner, repo, doc_id, link.token),
+                     "token": link.token, "role": link.role, "created_at": link.created_at}}
+
+
+@router.delete("/{doc_id}/share-link", status_code=status.HTTP_204_NO_CONTENT)
+async def revoke_document_share_link(
+    owner: str, repo: str, doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Disable the doc's share link — every existing copy stops working immediately."""
+    repository = _repo_only_or_404(owner, repo, db)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    if not _can_manage_doc_shares(repository, document, current_user, db):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the repo owner, a workspace owner/admin, or the doc author can revoke the share link")
+    now = func.now()
+    db.query(DocumentShareLink).filter(
+        DocumentShareLink.document_id == doc_id, DocumentShareLink.revoked_at.is_(None)
+    ).update({DocumentShareLink.revoked_at: now}, synchronize_session=False)
+    db.commit()
+    activity_log.record_event(
+        db, "document_unshared", repository_id=repository.id,
+        actor=current_user.username, actor_id=current_user.id,
+        new_value="share-link", comment=document.title,
+    )
+    return
+
+
+@router.post("/{doc_id}/share-link/redeem")
+async def redeem_document_share_link(
+    owner: str, repo: str, doc_id: str,
+    data: ShareLinkRedeem,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Open a share link: the signed-in caller is granted viewer access to the doc (claim-on-open).
+    Deliberately NOT gated on prior doc access — a valid, unrevoked token IS the authorization.
+    Idempotent per (doc, user); the doc author / an existing grantee just no-ops through."""
+    repository = _repo_only_or_404(owner, repo, db)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    link = (db.query(DocumentShareLink)
+            .filter(DocumentShareLink.token == data.token,
+                    DocumentShareLink.document_id == document.id,
+                    DocumentShareLink.revoked_at.is_(None))
+            .first())
+    if not link:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="This share link is invalid or has been disabled")
+    # The author already has full access; anyone else gets a viewer grant if they don't have one.
+    if current_user.id != document.author_id:
+        existing = db.query(DocumentShare).filter(
+            DocumentShare.document_id == document.id, DocumentShare.user_id == current_user.id).first()
+        if not existing:
+            db.add(DocumentShare(document_id=document.id, user_id=current_user.id,
+                                 role=link.role, granted_by=link.created_by))
+            db.commit()
+            try:  # mirror into FGA (no-op while off)
+                from ..rbac import fga
+                fga.share_document(str(document.id), link.role, username=current_user.username, mirror=True)
+            except Exception:
+                pass
+    return {"ok": True, "doc_id": str(document.id), "role": link.role,
+            "spec_url": f"/{owner}/{repo}/docs/{document.id}"}
 
 
 # ── Spec Planner (SDLC refiner) — propose an epic + INVEST user stories (atlas #planner) ──

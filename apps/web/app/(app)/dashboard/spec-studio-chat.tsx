@@ -69,8 +69,8 @@ const COMMANDS = [
     usage: 'Usage: /ask <question> — e.g. /ask what did we decide about auth?' },
   { cmd: '/refine', args: '<section> - <change>', hint: 'rewrite just that section',
     usage: 'Usage: /refine <section> - <change>  ·  e.g. /refine Goals - add scalability requirements' },
-  { cmd: '/invite', args: '@member', hint: 'share this spec — a workspace member can watch it live',
-    usage: 'Usage: /invite @username — share the open spec with a workspace member (they can follow it live)' },
+  { cmd: '/invite', args: '@member | link', hint: 'share this spec — a member, or a link anyone signed-in can open',
+    usage: 'Usage: /invite @username (share with a member)  ·  /invite link (a link anyone signed in can open to watch)' },
 ];
 
 export function SpecStudioChat({
@@ -775,16 +775,37 @@ export function SpecStudioChat({
       return;
     }
     if (text === '/invite' || text.startsWith('/invite ')) {
-      if (!pickedSpec || !owner || !repo) { setError('Open a spec first, then /invite a member to watch it'); return; }
-      const who = text.slice(7).trim().replace(/^@/, '');   // "@jane" or "jane"
+      if (!pickedSpec || !owner || !repo) { setError('Open a spec first, then /invite a member — or /invite link'); return; }
+      const arg = text.slice(7).trim();
+      const base = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}`;
+      // "/invite link" (or bare "/invite") → mint a shareable link anyone signed-in can open to watch.
+      if (arg === '' || arg.toLowerCase() === 'link') {
+        setAsking(true); setError(null);
+        try {
+          const res = await apiFetch<{ link: { token: string; url: string } }>(`${base}/share-link`, { method: 'POST' });
+          // Build the link from the current origin (reliable regardless of the API's configured base URL).
+          const url = typeof window !== 'undefined'
+            ? `${window.location.origin}/builder?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}&doc=${pickedSpec}&s=${res.link.token}`
+            : res.link.url;
+          try { if (navigator?.clipboard) await navigator.clipboard.writeText(url); } catch { /* clipboard optional */ }
+          setAskAnswers((prev) => [...prev, {
+            q: '/invite link',
+            a: `✓ Created a share link for this spec — link copied. Anyone signed in who opens it is granted view access and can watch it live as you draft. It stays active until you disable it (run /invite link again anytime to copy it).`,
+            citations: [url],
+          }]);
+          setPrompt('');
+        } catch (e: any) {
+          setError(e?.message || 'Could not create a share link');
+        } finally { setAsking(false); }
+        return;
+      }
+      const who = arg.replace(/^@/, '');   // "@jane" or "jane"
       if (!who) { setError(COMMANDS[2].usage); return; }
       setAsking(true); setError(null);
       try {
         // Reuse the doc-share grant — a viewer grant lets a workspace member open the spec and
         // (being a member) follow its live authoring run. Idempotent if they already have access.
-        await apiFetch(
-          `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/shares`,
-          { method: 'POST', body: JSON.stringify({ username: who, role: 'viewer' }) });
+        await apiFetch(`${base}/shares`, { method: 'POST', body: JSON.stringify({ username: who, role: 'viewer' }) });
         const link = typeof window !== 'undefined'
           ? `${window.location.origin}/builder?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}&doc=${pickedSpec}`
           : '';

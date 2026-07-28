@@ -145,3 +145,44 @@ def test_share_notifies_grantee_inbox(client, owner, repo, make_spec_doc, make_u
            .filter(Mention.source_type == "doc_share", Mention.source_id == doc.id,
                    Mention.mentioned_user_id == grantee.id).count())
     assert cnt == 1
+
+
+def test_share_link_claim_on_open_and_revoke(client, owner, repo, make_spec_doc, make_user, db):
+    """A share link grants viewer to any signed-in opener (claim-on-open); revoke kills every copy
+    (atlas #272). Mint is idempotent (one active link per doc)."""
+    doc = make_spec_doc()
+    # Owner mints the link (default client user = owner has manage authority).
+    r = client.post(f"{_doc(owner, repo, doc.id)}/share-link")
+    assert r.status_code == 201, r.text
+    token = r.json()["link"]["token"]
+    assert token and "/builder?" in r.json()["link"]["url"] and f"s={token}" in r.json()["link"]["url"]
+    # Idempotent: minting again returns the SAME link, not a rotated one.
+    assert client.post(f"{_doc(owner, repo, doc.id)}/share-link").json()["link"]["token"] == token
+
+    # A different, non-member user redeems it → becomes a viewer.
+    outsider = make_user()
+    assert doc_access.effective_role(db, repo, doc, outsider) is None
+    client.set_user(outsider)
+    assert client.post(f"{_doc(owner, repo, doc.id)}/share-link/redeem", json={"token": token}).status_code == 200
+    assert doc_access.effective_role(db, repo, doc, outsider) == "viewer"
+    # Redeeming again is a harmless no-op (no duplicate grant).
+    assert client.post(f"{_doc(owner, repo, doc.id)}/share-link/redeem", json={"token": token}).status_code == 200
+    assert db.query(DocumentShare).filter(
+        DocumentShare.document_id == doc.id, DocumentShare.user_id == outsider.id).count() == 1
+
+    # Owner disables the link → every copy stops working; a fresh user can't redeem.
+    client.set_user(owner)
+    assert client.delete(f"{_doc(owner, repo, doc.id)}/share-link").status_code == 204
+    other = make_user()
+    client.set_user(other)
+    assert client.post(f"{_doc(owner, repo, doc.id)}/share-link/redeem", json={"token": token}).status_code == 404
+    assert doc_access.effective_role(db, repo, doc, other) is None
+
+
+def test_share_link_manage_authority_required(client, owner, repo, make_spec_doc, make_user):
+    """Only a manager (owner/admin/author) can mint or revoke a share link."""
+    doc = make_spec_doc()
+    rando = make_user()
+    client.set_user(rando)
+    assert client.post(f"{_doc(owner, repo, doc.id)}/share-link").status_code == 403
+    assert client.delete(f"{_doc(owner, repo, doc.id)}/share-link").status_code == 403
