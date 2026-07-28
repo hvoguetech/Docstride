@@ -15,14 +15,18 @@ from __future__ import annotations
 from typing import Optional
 
 from ..connectors import linear_api
-from .canonical import CanonicalComment, CanonicalIssue
+from .canonical import CanonicalComment, CanonicalIssue, CanonicalUserRef
 from .mapping import (
-    FieldMaps, map_labels_out, map_priority_out, map_status_out,
+    FieldMaps, map_labels_in, map_labels_out, map_priority_in, map_priority_out,
+    map_status_in, map_status_out,
 )
 from .provider import (
     ExternalProject, ExternalRef, ExternalState, SyncProvider, SyncTransientError,
     WebhookEvent,
 )
+
+# Linear webhook action → normalized WebhookEvent action.
+_ACTIONS = {"create": "created", "update": "updated", "remove": "removed"}
 
 
 class LinearProvider(SyncProvider):
@@ -112,8 +116,56 @@ class LinearProvider(SyncProvider):
         sig = headers.get("linear-signature") or headers.get("Linear-Signature")
         return linear_api.verify_webhook_signature(secret, raw_body, sig)
 
+    def _issue_from_data(self, data: dict, maps: FieldMaps) -> CanonicalIssue:
+        """Map a Linear issue payload (webhook ``data`` or a fetched issue) → canonical.
+        Status/priority left EMPTY when unmapped, so the engine skips them (never clobbers
+        an atlas value with a default)."""
+        state = data.get("state") or {}
+        ext_state = state.get("id") or data.get("stateId")
+        status = map_status_in(ext_state, maps) if ext_state else None
+        prio = data.get("priority")
+        priority = map_priority_in(str(prio), maps) if prio not in (None, "") else None
+        labels_raw = data.get("labels") or []
+        names = [l.get("name") for l in labels_raw if isinstance(l, dict) and l.get("name")]
+        assignee = data.get("assignee") or {}
+        return CanonicalIssue(
+            title=data.get("title") or "",
+            body=data.get("description") or "",
+            status=status or "",
+            priority=priority or "",
+            assignees=[CanonicalUserRef(email=assignee["email"])] if assignee.get("email") else [],
+            labels=map_labels_in(names, maps),
+            external_id=data.get("id"), external_key=data.get("identifier"),
+            external_url=data.get("url"),
+        )
+
     def fetch_issue(self, conn: object, maps: FieldMaps, external_id: str) -> CanonicalIssue:
-        raise NotImplementedError("inbound fetch_issue lands in P3 (atlas #416)")
+        data = linear_api.get_issue(conn, external_id)
+        if not data:
+            raise SyncTransientError("linear get_issue failed")
+        data = dict(data)
+        labels = data.get("labels")
+        if isinstance(labels, dict):                 # query returns {nodes:[...]}, webhook a list
+            data["labels"] = labels.get("nodes") or []
+        return self._issue_from_data(data, maps)
 
     def parse_webhook(self, maps: FieldMaps, payload: dict) -> Optional[WebhookEvent]:
-        raise NotImplementedError("inbound parse_webhook lands in P3 (atlas #416)")
+        action = _ACTIONS.get(payload.get("action"))
+        data = payload.get("data") or {}
+        external_id = data.get("id")
+        if action is None or not external_id:
+            return None
+        etype = payload.get("type")
+        if etype == "Issue":
+            return WebhookEvent(action=action, entity_type="issue", external_id=external_id,
+                                canonical_issue=self._issue_from_data(data, maps), raw=payload)
+        if etype == "Comment":
+            author = data.get("user") or {}
+            comment = CanonicalComment(
+                body=data.get("body") or "",
+                author=CanonicalUserRef(email=author["email"]) if author.get("email") else None,
+                external_id=external_id, external_url=data.get("url"))
+            return WebhookEvent(action=action, entity_type="comment", external_id=external_id,
+                                external_issue_id=data.get("issueId") or (data.get("issue") or {}).get("id"),
+                                canonical_comment=comment, raw=payload)
+        return None

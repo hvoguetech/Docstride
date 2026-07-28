@@ -128,6 +128,20 @@ def compute_comment_hash(comment: CanonicalComment) -> str:
     return _digest({"body": comment.body or "", "author": author})
 
 
+# Fields that round-trip faithfully atlas↔provider — the ONLY fields safe to use for inbound
+# echo detection. ``type`` (Linear has none), multi-assignee, and dropped labels do NOT
+# round-trip, so they're excluded here (they still ride the full sync_hash outbound).
+ECHO_ISSUE_FIELDS = ("title", "body", "status")
+
+
+def compute_echo_hash(issue: CanonicalIssue) -> str:
+    """Narrow hash over round-trippable core fields — used to recognize an inbound echo."""
+    return _digest({"title": issue.title or "", "body": issue.body or "",
+                    "status": issue.status or ""})
+
+
 def is_echo(issue: CanonicalIssue, stored_hash: Optional[str]) -> bool:
-    """True when an inbound canonical issue is our own last write bouncing back."""
+    """True when an inbound canonical issue matches a stored FULL content hash. (Inbound
+    echo suppression in the engine uses ``compute_echo_hash`` — the narrow core hash — since
+    the full hash can't be reproduced from the provider side.)"""
     return bool(stored_hash) and compute_sync_hash(issue) == stored_hash

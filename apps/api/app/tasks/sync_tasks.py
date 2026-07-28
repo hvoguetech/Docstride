@@ -35,3 +35,13 @@ def push_comment_task(self, comment_id):
         engine.push_comment(db, comment_id)
     finally:
         db.close()
+
+
+@celery.task(name="sync.apply_inbound", **_RETRY)
+def apply_inbound_task(self, provider, payload):
+    from ..services.sync import inbound
+    db = SessionLocal()
+    try:
+        inbound.apply_inbound(db, provider, payload)
+    finally:
+        db.close()

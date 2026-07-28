@@ -26,3 +26,12 @@ def push_comment(comment_id) -> None:
         push_comment_task.delay(str(comment_id))
     except Exception:
         logger.exception("sync: failed to enqueue push_comment for %s", comment_id)
+
+
+def apply_inbound(provider: str, payload: dict) -> None:
+    """Enqueue an inbound webhook payload for application (called from the webhook receiver)."""
+    try:
+        from ...tasks.sync_tasks import apply_inbound_task
+        apply_inbound_task.delay(provider, payload)
+    except Exception:
+        logger.exception("sync: failed to enqueue apply_inbound (%s)", provider)

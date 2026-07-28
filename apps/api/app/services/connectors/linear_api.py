@@ -120,6 +120,19 @@ def list_users(token: str) -> list[dict]:
     return (((data or {}).get("users") or {}).get("nodes")) or []
 
 
+def get_issue(token: str, issue_id: str) -> Optional[dict]:
+    """Fetch one issue for inbound apply / reconcile. Returns the raw issue dict or None."""
+    data = _gql(token, """
+        query($id: String!) {
+          issue(id: $id) {
+            id identifier url title description priority
+            state { id name type } assignee { email } labels { nodes { name } }
+          }
+        }
+    """, {"id": issue_id})
+    return (data or {}).get("issue")
+
+
 def list_labels(token: str, team_id: str) -> list[dict]:
     """A team's issue labels (for mapping atlas labels↔Linear label ids). [{id,name}]."""
     data = _gql(token, """

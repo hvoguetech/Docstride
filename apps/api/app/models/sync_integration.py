@@ -100,10 +100,14 @@ class IssueSyncLink(Base):
     enforced at the DB. ``entity_id`` is polymorphic (issues.id | comments.id per
     ``entity_type``) so it carries no FK.
 
-    ``sync_hash`` is the stable hash of the last-synced canonical field snapshot;
-    ``origin`` records which side produced it. Together they suppress echo loops: an
-    inbound webhook whose recomputed snapshot hash equals ``sync_hash`` is our own write
-    bouncing back, and is dropped instead of re-applied.
+    Two hashes back loop-safety. ``sync_hash`` is the FULL canonical content hash — used
+    for outbound idempotency (skip a push when nothing changed) and to break the
+    inbound→outbound loop (after applying an inbound change we restamp it so the triggered
+    push is a no-op). ``echo_hash`` is a NARROW hash over only the fields that round-trip
+    faithfully between atlas and the provider (title/body/status) — used to suppress inbound
+    echoes: Linear can't represent an atlas issue's ``type``/multi-assignee/dropped-labels,
+    so the full hash won't match on an echo, but the core hash will. ``origin`` records which
+    side last wrote.
     """
 
     __tablename__ = "issue_sync_links"
@@ -127,7 +131,8 @@ class IssueSyncLink(Base):
     external_id = Column(String(255), nullable=False, index=True)
     external_key = Column(String(64), nullable=True)           # human key, e.g. "ENG-45"
     external_url = Column(Text, nullable=True)
-    sync_hash = Column(String(64), nullable=True)              # sha256 hex of last snapshot
+    sync_hash = Column(String(64), nullable=True)              # full-content hash: outbound idempotency + loop-break
+    echo_hash = Column(String(64), nullable=True)              # core round-trippable hash (title/body/status): inbound echo suppression
     origin = Column(String(16), nullable=True)                 # SYNC_ORIGINS
     last_direction = Column(String(16), nullable=True)         # SYNC_DIRECTIONS
     last_synced_at = Column(DateTime(timezone=True), nullable=True)
