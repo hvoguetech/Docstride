@@ -16,6 +16,7 @@ from ..core import doc_access
 from ..models.document_share import DocumentShare, SHARE_ROLES
 from ..models.document_share_link import DocumentShareLink
 from ..models.session_message import SessionMessage, SESSION_MESSAGE_ROLES
+from ..models.spec_review_finding import SpecReviewFinding
 from ..middleware.auth import get_current_user, get_current_user_or_api_key, get_current_user_optional
 from ..core.security import verify_token
 from starlette.responses import StreamingResponse
@@ -3792,6 +3793,83 @@ async def stream_session(
     return StreamingResponse(
         event_generator(), media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"})
+
+
+# ── Advisory spec review — judgmental reviewer lenses + conflict arbitration (atlas #263 §3) ──
+# The JUDGMENTAL layer, kept separate from the deterministic lints (readiness badge). Findings
+# ADVISE only — they never gate release; a human resolves each (accept/dismiss), recording the call.
+
+class ReviewResolve(BaseModel):
+    action: str            # "accept" | "dismiss"
+    note: str = ""
+
+
+def _review_to_dict(r: SpecReviewFinding) -> dict:
+    return {"id": str(r.id), "lens": r.lens, "severity": r.severity, "title": r.title,
+            "detail": r.detail or "", "status": r.status, "resolution": r.resolution,
+            "resolved_at": r.resolved_at.isoformat() if r.resolved_at else None}
+
+
+@router.get("/{doc_id}/review")
+async def list_spec_review(
+    owner: str, repo: str, doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Advisory review findings for this spec (open + resolved). Any reader may see them."""
+    repository, document = _doc_for_session(owner, repo, doc_id, db)
+    doc_access.ensure_doc_read(db, repository, document, current_user)
+    rows = (db.query(SpecReviewFinding)
+            .filter(SpecReviewFinding.document_id == document.id)
+            .order_by(SpecReviewFinding.created_at.desc()).all())
+    return {"findings": [_review_to_dict(r) for r in rows]}
+
+
+@router.post("/{doc_id}/review")
+async def run_spec_review(
+    owner: str, repo: str, doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Run the advisory reviewer lenses (in parallel) + a conflict pass; returns fresh OPEN findings.
+    Editor authority (it's an authoring action + costs an LLM call). Findings never gate release."""
+    repository, document = _doc_for_session(owner, repo, doc_id, db)
+    doc_access.ensure_doc_write(db, repository, document, current_user)
+    from ..services import ai_stage_resolver, spec_review
+    creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_writer")
+    if not creds.api_key:
+        raise HTTPException(status_code=400, detail=(
+            "The reviewer isn't configured for this workspace yet — set an Anthropic API key in "
+            "workspace settings to enable it."))
+    findings = await spec_review.run_review(db, document, creds)
+    return {"findings": findings}
+
+
+@router.post("/{doc_id}/review/{finding_id}/resolve")
+async def resolve_spec_review(
+    owner: str, repo: str, doc_id: str, finding_id: str,
+    data: ReviewResolve,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Record the human decision on a finding (accept / dismiss + an optional note) — the explicit
+    arbitration the essay calls for. A dismissed finding won't re-surface on the next review run."""
+    repository, document = _doc_for_session(owner, repo, doc_id, db)
+    doc_access.ensure_doc_write(db, repository, document, current_user)
+    action = (data.action or "").lower()
+    if action not in ("accept", "dismiss"):
+        raise HTTPException(status_code=422, detail="action must be 'accept' or 'dismiss'")
+    row = db.query(SpecReviewFinding).filter(
+        SpecReviewFinding.id == finding_id, SpecReviewFinding.document_id == document.id).first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Finding not found")
+    row.status = "accepted" if action == "accept" else "dismissed"
+    row.resolution = (data.note or "").strip() or None
+    row.resolved_by = current_user.id
+    row.resolved_at = func.now()
+    db.commit()
+    db.refresh(row)
+    return _review_to_dict(row)
 
 
 # ── Spec Planner (SDLC refiner) — propose an epic + INVEST user stories (atlas #planner) ──

@@ -11,6 +11,7 @@ import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { Button } from '@/components/ui/button';
 import { DocumentEditor } from './document-editor';
 import { SpecQuestionsPanel } from './spec-questions-panel';
+import { SpecReviewPanel } from './spec-review-panel';
 import { SpecLinkedIssuesPanel } from './spec-linked-issues-panel';
 import { DocsSidebar } from '../docs-sidebar';
 import { TransferOwnerDialog } from './transfer-owner-dialog';
@@ -269,6 +270,7 @@ export default function DocumentPage() {
               <div className="px-4 pt-3 space-y-3 empty:hidden">
                 <SpecLinkedIssuesPanel owner={owner} repo={repo} docId={docId} />
                 <SpecQuestionsPanel owner={owner} repo={repo} docId={docId} />
+                <SpecReviewPanel owner={owner} repo={repo} docId={docId} />
               </div>
               <DocumentEditor
                 key={document.currentRevision.id}
