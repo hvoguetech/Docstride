@@ -3,13 +3,14 @@
 /**
  * Clarifying-questions panel (atlas #263) — the answer + refine end of the spec loop.
  *
- * Lists the questions the drafting/planning agents raised (persisted SpecQuestion rows), lets a
- * human answer each, and offers "Refine spec" — a streamed spec_writer run that rewrites the doc
- * incorporating the answers (new revision). Reuses the run-stream transport + Reasoning panel so
- * the refine's thinking shows live; on completion it reloads the questions and the document.
+ * Lists the OPEN questions the drafting/planning agents raised (persisted SpecQuestion rows) and
+ * lets a human answer each; answered ones collapse (they're decisions, also in the Decisions tab).
+ * "Refine spec" appears only when there are answers not yet folded into the spec, and now PREVIEWS
+ * the rewrite — proposing a new spec body without persisting, so the human reviews a diff and
+ * Accepts (→ new revision via POST .../revisions) or Rejects it (atlas #446 propose→apply flow).
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
@@ -17,10 +18,10 @@ import { queryKeys } from '@/lib/query-keys';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { HelpCircle, Loader2, Sparkles, Check, ChevronRight, ChevronDown } from 'lucide-react';
 import { toast } from 'sonner';
-import { subscribeRunStream } from '@/lib/run-stream';
-import { Reasoning } from '@/components/ai/reasoning';
+import { lineDiff } from '@/lib/line-diff';
 
 interface Question {
   id: string;
@@ -39,15 +40,16 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
   const [questions, setQuestions] = useState<Question[]>([]);
   const [loading, setLoading] = useState(true);
   const [savingId, setSavingId] = useState<string | null>(null);
-  const [refining, setRefining] = useState(false);
-  const [thinking, setThinking] = useState('');
+  const [refining, setRefining] = useState(false);       // generating the proposed revision (preview)
+  const [applying, setApplying] = useState(false);       // committing the accepted revision
+  // The previewed refine awaiting accept/reject (atlas #446 flow): proposed vs current spec body.
+  const [pendingRefine, setPendingRefine] = useState<{ proposed: string; current: string } | null>(null);
   // Answered questions are decisions (also in the Decisions tab) — collapse them by default so the
   // panel stays focused on what still needs answering.
   const [showAnswered, setShowAnswered] = useState(false);
   // When the spec was last (re)written — used to tell whether the current answers are already folded
   // into the spec (so we don't re-offer "Refine spec" for decisions that were already used).
   const [lastSpecChange, setLastSpecChange] = useState<string | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -66,7 +68,6 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
   }, [base]);
 
   useEffect(() => { load(); }, [load]);
-  useEffect(() => () => abortRef.current?.abort(), []);
 
   const saveAnswer = async (q: Question, answer: string) => {
     setSavingId(q.id);
@@ -108,45 +109,43 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
   // enforces the all-resolved gate). Shown only when it would actually do something.
   const showRefine = openCount === 0 && pendingAnswers;
 
+  // Propose the refined spec WITHOUT persisting (preview) → the user reviews a diff and accepts or
+  // rejects (atlas #446 flow). Nothing is written until they Apply.
   const refine = async () => {
-    if (refining) return;
-    setRefining(true); setThinking('');
-    abortRef.current?.abort();
-    const ac = new AbortController();
-    abortRef.current = ac;
-    let buf = '';
+    if (refining || applying) return;
+    setRefining(true);
     try {
-      const { run_id } = await apiFetch<{ run_id: string }>(`${base}/refine`, { method: 'POST' });
-      const live = subscribeRunStream(run_id, {
-        signal: ac.signal,
-        onFrame: (f) => {
-          if (f.type === 'thinking_delta') { buf += f.text ?? ''; setThinking(buf); return; }
-          if (f.type === 'run_completed' || f.type === 'reconciled') { ac.abort(); }
-        },
-      }).catch(() => { /* poll drives completion */ });
-      // Finalize from run status whether or not live frames arrived (same robustness as Studio).
-      const poll = (async () => {
-        for (let i = 0; i < 90; i++) {
-          await new Promise((r) => setTimeout(r, 2000));
-          if (ac.signal.aborted) return;
-          try {
-            const run = await apiFetch<{ status: string }>(`/runs/${run_id}`);
-            const s = (run.status || '').toLowerCase();
-            if (s === 'completed' || s === 'failed' || s === 'aborted') { ac.abort(); return; }
-          } catch { /* keep polling */ }
-        }
-        ac.abort();
-      })();
-      await Promise.race([live, poll]);
-      toast.success('Spec refined from your answers — reloading.');
+      const pr = await apiFetch<{ proposed_body: string; current_body: string }>(
+        `${base}/refine`, { method: 'POST', body: JSON.stringify({ preview: true }) });
+      setPendingRefine({ proposed: pr.proposed_body, current: pr.current_body });
+    } catch (e: any) {
+      toast.error(e?.message || 'Refine failed');
+    } finally {
+      setRefining(false);
+    }
+  };
+
+  // Accept: commit the proposed spec as a new revision (recomputes structure/ACs/conformance).
+  const applyRefine = async () => {
+    if (!pendingRefine || applying) return;
+    setApplying(true);
+    try {
+      await apiFetch(`${base}/revisions`, {
+        method: 'POST', body: JSON.stringify({
+          content_json: { type: 'doc', format: 'markdown', source: pendingRefine.proposed },
+          content_html: '', content_text: pendingRefine.proposed,
+          summary: 'Refined from clarifying answers',
+        }),
+      });
+      setPendingRefine(null);
+      toast.success('Spec updated from your answers.');
       await load();
       // Reload the document so the editor shows the new, refined revision.
       qc.invalidateQueries({ queryKey: queryKeys.docs.detail(owner, repo, docId) });
     } catch (e: any) {
-      toast.error(e?.message || 'Refine failed');
+      toast.error(e?.message || 'Failed to apply the change');
     } finally {
-      ac.abort();
-      setRefining(false);
+      setApplying(false);
     }
   };
 
@@ -154,6 +153,7 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
   if (!loading && questions.length === 0) return null;
 
   return (
+    <>
     <Card>
       <CardHeader className="pb-3">
         <div className="flex items-center justify-between">
@@ -169,10 +169,11 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
           {showRefine && (
             <Button
               variant="outline" size="sm" className="h-7 gap-1 text-xs"
-              onClick={refine} disabled={refining}
-              title="Rewrite the spec incorporating your new answers"
+              onClick={refine} disabled={refining || applying}
+              title="Propose a spec rewrite from your new answers — you'll review a diff before it's applied"
             >
-              {refining ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />} Refine spec
+              {refining ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+              {refining ? 'Proposing…' : 'Refine spec'}
             </Button>
           )}
         </div>
@@ -181,7 +182,6 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
         {loading && (
           <div className="flex justify-center py-4"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>
         )}
-        {refining && <Reasoning text={thinking} active={refining} />}
 
         {/* Open questions — the only thing that needs the user's attention. */}
         {openQs.map((q) => (
@@ -219,6 +219,37 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
         )}
       </CardContent>
     </Card>
+
+    {/* Accept/reject the proposed refine — nothing is written until Apply (atlas #446). */}
+    <Dialog open={pendingRefine !== null} onOpenChange={(o) => { if (!o && !applying) setPendingRefine(null); }}>
+      <DialogContent className="max-w-3xl w-[92vw]">
+        <DialogHeader><DialogTitle>Review proposed changes</DialogTitle></DialogHeader>
+        <p className="text-xs text-muted-foreground">
+          Folded in your clarifying answers. Review the diff, then Apply to save it as a new revision — or Reject to discard.
+        </p>
+        <div className="max-h-[60vh] overflow-auto rounded-md border p-2 font-mono text-[11px] leading-relaxed">
+          {pendingRefine && lineDiff(pendingRefine.current, pendingRefine.proposed).map((d, idx) => (
+            <div
+              key={idx}
+              className={d.t === 'add'
+                ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                : d.t === 'del' ? 'bg-red-500/10 text-red-700 dark:text-red-300'
+                : 'text-muted-foreground'}
+            >
+              <span className="select-none pr-2 opacity-60">{d.t === 'add' ? '+' : d.t === 'del' ? '−' : ' '}</span>
+              {d.s || ' '}
+            </div>
+          ))}
+        </div>
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={() => setPendingRefine(null)} disabled={applying}>Reject</Button>
+          <Button onClick={applyRefine} disabled={applying} className="gap-1.5">
+            {applying ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />} Apply
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+    </>
   );
 }
 
