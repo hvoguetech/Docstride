@@ -24,6 +24,11 @@ from ..core.config import settings
 from ..models.document import Document
 from . import spec_questions, freestyle_client
 
+# Per-turn budget (seconds): a misbehaving VM turn falls back to the single-shot writer after this,
+# so keep it modest (a bad turn shouldn't hang a spec-gen/chat request for minutes). Env-tunable —
+# raise SPEC_WRITER_SDK_TIMEOUT_S if legit grounded turns need longer (fallback stays safe). #479.
+_TURN_TIMEOUT_S = float(getattr(settings, "SPEC_WRITER_SDK_TIMEOUT_S", 120))
+
 
 def is_enabled() -> bool:
     """Off unless the flag is on AND freestyle-svc is reachable (that's where the SDK runs)."""
@@ -164,7 +169,7 @@ def run_spec_writer_sdk(
     reuse_vm_id: Optional[str] = None,
     session_id: Optional[str] = None,
     keep_warm: bool = False,
-    http_timeout: float = 900.0,
+    http_timeout: Optional[float] = None,
 ) -> dict:
     """Run one spec-writer turn in a Freestyle VM and return ``{ok, spec, frames, vm_id, error}``.
 
@@ -176,6 +181,9 @@ def run_spec_writer_sdk(
     mcp_servers: dict = {"atlas": _atlas_mcp_server(run_token)}
     mcp_servers.update(_tracker_mcp_servers(db, workspace_id))
 
+    # Bound the turn: cap the VM poll deadline AND the HTTP wait (with a small margin so the VM's own
+    # "timed out" result returns rather than the HTTP call erroring). A bad turn → fast fallback.
+    turn_s = http_timeout or _TURN_TIMEOUT_S
     result = freestyle_client.run_agent_turn(
         user_prompt=user_prompt,
         system_prompt=memory,
@@ -191,7 +199,8 @@ def run_spec_writer_sdk(
         session_id=session_id,
         keep_warm=keep_warm,
         run_id=str(getattr(document, "id", "")),
-        http_timeout=http_timeout,
+        timeout_ms=int(turn_s * 1000),
+        http_timeout=turn_s + 30.0,
     )
     if result is None:
         return {"ok": False, "spec": "", "frames": [], "vm_id": None, "session_id": None,

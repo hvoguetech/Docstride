@@ -127,7 +127,7 @@ def run_agent_turn(*, user_prompt: str, system_prompt: str, anthropic_api_key: s
                    subdir: Optional[str] = None, allowed_tools: Optional[list] = None,
                    mcp_servers: Optional[dict] = None, max_turns: Optional[int] = None,
                    reuse_vm_id: Optional[str] = None, session_id: Optional[str] = None,
-                   keep_warm: bool = False,
+                   keep_warm: bool = False, timeout_ms: Optional[int] = None,
                    run_id: Optional[str] = None, http_timeout: float = 900.0) -> Optional[dict]:
     """Run ONE spec-writer agent turn inside a Freestyle VM (atlas #478) via freestyle-svc
     ``POST /agent/run`` — the Claude Agent SDK executes IN the VM (where the repo checkout + tools
@@ -147,7 +147,7 @@ def run_agent_turn(*, user_prompt: str, system_prompt: str, anthropic_api_key: s
         "repoUrl": repo_url, "gitToken": git_token, "ref": ref, "subdir": subdir,
         "allowedTools": allowed_tools, "mcpServers": mcp_servers or {},
         "maxTurns": max_turns, "reuseVmId": reuse_vm_id, "sessionId": session_id,
-        "keepWarm": keep_warm, "runId": run_id,
+        "keepWarm": keep_warm, "timeoutMs": timeout_ms, "runId": run_id,
     }
     # Drop None so the service applies its own defaults (mirrors the TS AgentRunInput optionals).
     body = {k: v for k, v in body.items() if v is not None}
