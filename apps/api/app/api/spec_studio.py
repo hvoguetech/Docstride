@@ -263,30 +263,25 @@ def _classify_intent(db: Session, repository, document, prompt: str) -> str:
     """LLM judge: is the message a change to the ACTIVE spec ('refine'), a brand-new spec
     ('generate'), or genuinely ambiguous ('unsure')? Returns 'unsure' when the model is
     unavailable or non-committal — the UI then asks the user which they meant."""
-    from ..services import ai_stage_resolver
-    from ..services.llm import call_llm
+    from ..services import ai_stage_resolver, intent_router
 
     creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_writer")
     if not creds.api_key:
         return "unsure"
-    system = (
-        "You route messages in a product-spec assistant. The user has an ACTIVE spec open. Reply with "
-        "EXACTLY ONE word:\n"
-        "- refine: the message CHANGES, FIXES, or EXTENDS the active spec (adding requirements, "
-        "sections, capabilities, or scope is still refine).\n"
-        "- plan: the message asks to BREAK THE SPEC INTO issues/epics/stories (decompose it, "
-        "'plan issues', 'create tasks').\n"
-        "- qa: the message ASKS A QUESTION about the spec or codebase and requests NO change.\n"
-        "- generate: it describes a SEPARATE, unrelated spec that should not live in the active one.\n"
-        "- unsure: genuinely ambiguous.\n"
-        "Reply with exactly one word: refine, plan, qa, generate, or unsure."
-    )
-    user = f"Active spec title: {document.title!r}\n\nUser message:\n\"\"\"\n{(prompt or '')[:1500]}\n\"\"\""
-    out = (call_llm(system, user, model=creds.model, api_key=creds.api_key) or "").strip().lower()
-    for k in ("plan", "qa", "generate", "refine"):
-        if k in out:
-            return k
-    return "unsure"
+    # One shared classifier (atlas #495) — the Builder's active-spec menu. `generate` (a separate
+    # new spec) is Builder-specific, so we pass our own menu rather than the router's default.
+    intents = {
+        "refine": "CHANGES, FIXES, or EXTENDS the active spec (adding requirements/sections/scope is refine)",
+        "plan": "break the spec into issues/epics/stories (decompose, 'plan issues', 'create tasks')",
+        "qa": "asks a QUESTION about the spec or codebase and requests NO change",
+        "generate": "describes a SEPARATE, unrelated spec that should not live in the active one",
+        "unsure": "genuinely ambiguous",
+    }
+    ctx = f"Active spec title: {document.title!r}"
+    return intent_router.classify(
+        (prompt or "")[:1500], model=creds.model, api_key=creds.api_key,
+        intents=intents, context=ctx, fallback="unsure",
+    )["intent"]
 
 
 @router.post("/intent")

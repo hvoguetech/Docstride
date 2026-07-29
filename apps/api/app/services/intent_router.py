@@ -25,16 +25,17 @@ from . import ai_stage_resolver
 
 logger = logging.getLogger(__name__)
 
-_INTENTS = ("spec_edit", "qa", "plan", "clarify")
 _CONF_MIN = 0.6
 
-_CLASSIFY_SYSTEM = (
-    "You classify a user's message to a spec/dev assistant into ONE intent. "
-    'Output ONLY compact JSON: {"intent": "spec_edit|qa|plan|clarify", "confidence": <0..1>}. '
-    "spec_edit = change or refine the specification. qa = answer a question about the spec or the "
-    "codebase. plan = break the spec into an epic + issues/stories. clarify = genuinely ambiguous "
-    "between these. When torn between qa and spec_edit, prefer qa; use clarify only when truly unsure."
-)
+# The spec-assistant intent menu ({name: description}) for the standalone /assistant router. Other
+# surfaces (e.g. the Builder's /studio/intent) pass their OWN menu to `classify` — one classifier,
+# per-surface vocab (atlas #495).
+_SPEC_INTENTS = {
+    "spec_edit": "change or refine the specification (add/fix/extend requirements, sections, scope)",
+    "qa": "answer a question about the spec or the codebase; requests no change",
+    "plan": "break the spec into an epic + issues/stories (decompose, 'plan issues')",
+    "clarify": "genuinely ambiguous between the above",
+}
 
 
 def _last_user(messages: list) -> str:
@@ -44,20 +45,31 @@ def _last_user(messages: list) -> str:
     return (messages[-1].get("content") if messages else "") or ""
 
 
-def classify(prompt: str, *, model, api_key, context: str = "") -> dict:
-    """Cheap structured classification. Safest fallback on any failure = ``qa`` (just answer)."""
+def classify(prompt: str, *, model, api_key, intents: Optional[dict] = None,
+             context: str = "", fallback: Optional[str] = None) -> dict:
+    """Generic single-label intent classifier shared across surfaces (atlas #495).
+
+    ``intents`` = ``{name: description}`` (defaults to the spec-assistant menu); returns
+    ``{intent, confidence}`` with ``intent`` always one of ``intents``. ``fallback`` (default: the
+    first key) is returned when the model is unavailable / non-committal — classification never
+    raises into the turn."""
     from .llm import call_llm
-    if not prompt:
-        return {"intent": "qa", "confidence": 0.0}
+    menu = intents or _SPEC_INTENTS
+    keys = list(menu.keys())
+    fb = fallback if fallback in menu else keys[0]
+    if not prompt or not api_key:
+        return {"intent": fb, "confidence": 0.0}
+    listing = "\n".join(f"- {k}: {v}" for k, v in menu.items())
+    system = ("You classify a user's message into EXACTLY ONE intent. Output ONLY compact JSON "
+              '{"intent": "<one of the listed keys>", "confidence": <0..1>}.\nIntents:\n' + listing)
     try:
-        raw = call_llm(_CLASSIFY_SYSTEM, f"Context: {context}\n\nMessage: {prompt}",
-                       model=model, api_key=api_key) or ""
+        raw = call_llm(system, f"Context: {context}\n\nMessage: {prompt}", model=model, api_key=api_key) or ""
         s = raw[raw.find("{"): raw.rfind("}") + 1]
         data = json.loads(s)
-        intent = data.get("intent") if data.get("intent") in _INTENTS else "qa"
+        intent = data.get("intent") if data.get("intent") in menu else fb
         return {"intent": intent, "confidence": float(data.get("confidence", 0.5))}
     except Exception:  # never let classification break the turn
-        return {"intent": "qa", "confidence": 0.5}
+        return {"intent": fb, "confidence": 0.5}
 
 
 def route(db: Session, document: Document, messages: list, refs=None) -> dict:
@@ -80,7 +92,7 @@ def route(db: Session, document: Document, messages: list, refs=None) -> dict:
     if repository is not None and getattr(repository, "full_name", None):
         ctx += f" in repo {repository.full_name}"
 
-    cls = (classify(prompt, model=creds.model, api_key=creds.api_key, context=ctx)
+    cls = (classify(prompt, model=creds.model, api_key=creds.api_key, context=ctx, fallback="qa")
            if creds.api_key else {"intent": "qa", "confidence": 0.5})
     intent, conf = cls["intent"], cls["confidence"]
 
