@@ -62,8 +62,14 @@ router itself only ever reads or *proposes*.
   a route-decision event (auditable).
 - **Confidence gate:** below τ → return a `clarify` MCQ ("Did you mean edit the spec, or plan issues
   from it?") rather than guess. Reuses the MCQ clarifying-questions pattern.
-- **Not agent-as-router:** we do *not* hand one agent all the tools and let it choose — that trades
-  the governance/predictability we want. The specialized engines stay behind the classifier.
+- **DECISION UPDATE (2026-07-29): move to agent-native routing.** The classifier (P1, shipped +
+  live) stays as the interim/Builder path, but the chosen direction is **agent-native**: one VM agent
+  with the full *proposal* toolset (`emit_spec` + `propose_plan` + reads) that SELF-ROUTES — edit /
+  plan / answer is the model's call — with governance preserved by the read-only ceiling + the
+  proposal→apply/human gates (not by an upstream classifier). Rationale: with a strong model, self-
+  routing handles compound/novel prompts better than a single-label classifier, and our engines are
+  already agent-native. **Sequencing:** validate the now-live VM path (grounded spec turn in prod)
+  BEFORE retiring the classifier — agent-native routing builds on that same VM agent.
 
 ---
 
