@@ -4,8 +4,8 @@ Holds the agentic spec chat's execution continuity (which Freestyle VM + Claude 
 resume) per document, so follow-up turns continue the same session instead of starting cold. Additive
 + idempotent; a cache/pointer, not a source of truth.
 
-Revision ID: 0076
-Revises: 0075
+Revision ID: 0077
+Revises: 0076
 """
 
 from alembic import op
@@ -13,8 +13,8 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 
-revision = "0076"
-down_revision = "0075"
+revision = "0077"
+down_revision = "0076"
 branch_labels = None
 depends_on = None
 
