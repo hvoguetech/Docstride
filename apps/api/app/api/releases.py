@@ -824,6 +824,7 @@ async def get_release_notes(
                     "friendly release notes. Keep EVERY fact, issue number, and link exactly; "
                     "do not invent, drop, or reorder items across sections. Return markdown only."),
             user=markdown,
+            stage="release-notes",
         )
     return {"format": "markdown", "markdown": markdown, "polished": polished}
 

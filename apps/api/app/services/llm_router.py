@@ -39,7 +39,9 @@ def embed(text: str) -> Optional[list[float]]:
         return litellm.embedding(
             model=llm_proxy.proxy_model(settings.DEDUP_EMBEDDING_MODEL), input=[text],
             api_base=settings.LLM_PROXY_URL, api_key=settings.LLM_PROXY_API_KEY,
-            metadata=llm_proxy.metadata("embeddings", None),
+            # tags must ride the request BODY (extra_body.metadata) to become request_tags in the
+            # proxy ledger — the litellm `metadata=` kwarg is client-side only and isn't forwarded.
+            extra_body={"metadata": llm_proxy.metadata("embeddings", None)},
         )
     try:
         use_proxy = llm_proxy.enabled()
@@ -82,7 +84,7 @@ def complete(system: str, user: str, model: Optional[str] = None,
         return litellm.completion(
             model=llm_proxy.proxy_model(model or settings.DEDUP_ADJUDICATION_MODEL),
             messages=messages, api_base=settings.LLM_PROXY_URL, api_key=settings.LLM_PROXY_API_KEY,
-            temperature=0, metadata=llm_proxy.metadata(stage, workspace_slug),
+            temperature=0, extra_body={"metadata": llm_proxy.metadata(stage, workspace_slug)},
         )
     try:
         use_proxy = llm_proxy.enabled()

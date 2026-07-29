@@ -99,7 +99,8 @@ def test_router_complete_via_proxy(monkeypatch):
     assert calls[0]["model"] == "litellm_proxy/gpt-4o-mini"
     assert calls[0]["api_base"] == "http://proxy:4000"
     assert calls[0]["api_key"] == "sk-proxy"
-    assert calls[0]["metadata"] == {"tags": ["stage:dedup", "ws:acme"]}
+    # tags ride the request body (extra_body.metadata) so the proxy records them as request_tags
+    assert calls[0]["extra_body"] == {"metadata": {"tags": ["stage:dedup", "ws:acme"]}}
 
 
 def test_router_complete_direct_when_flag_off(monkeypatch):
