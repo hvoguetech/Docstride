@@ -1190,6 +1190,26 @@ async def agent_chat(
     return spec_agent.chat(db, document, msgs, refs=refs)
 
 
+@router.post("/{doc_id}/assistant")
+async def assistant(
+    owner: str, repo: str, doc_id: str,
+    body: AgentChatRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Intent router (atlas #495, P1): classify the prompt and dispatch to the engine that owns it —
+    spec_edit / qa / plan / clarify — returning a unified ``{intent, reply, …}`` the Builder renders.
+    Propose-only: spec_edit yields a proposed revision (human applies), plan hands back an
+    ``action`` to open the planner. The router never mutates."""
+    from ..services import intent_router
+    document = _resolve_document_or_404(owner, repo, doc_id, db, current_user)
+    return intent_router.route(
+        db, document,
+        [m.model_dump() for m in body.messages],
+        refs=[r.model_dump() for r in body.refs] if body.refs else None,
+    )
+
+
 @router.post("/{doc_id}/structure-check")
 async def run_structure_check(
     owner: str, repo: str, doc_id: str,
