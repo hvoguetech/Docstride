@@ -462,7 +462,8 @@ class SpecWriterEngine(run_engine.RunEngine):
                              preview="Not enough detail to draft confidently — asking first: "
                                      + "; ".join(q[:80] for q in suff["questions"][:3]))
         if draft is None:
-            draft = stream_llm(system, user, model=_model, api_key=creds.api_key, on_delta=on_delta)
+            draft = stream_llm(system, user, model=_model, api_key=creds.api_key, on_delta=on_delta,
+                               stage="spec-writer")
 
         thinking = "".join(thinking_buf).strip()
         if thinking:

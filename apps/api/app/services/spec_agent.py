@@ -160,7 +160,7 @@ def chat(db: Session, document: Document, messages: list[dict], model: Optional[
     )
     pre = (resolved.preamble or "").strip()
     raw = call_llm(resolved.system, f"{pre}\n\n{user}" if pre else user,
-                   model=model or creds.model, api_key=creds.api_key)
+                   model=model or creds.model, api_key=creds.api_key, stage="spec-agent")
     if raw is None:
         return {"reply": "(no response from the model)", "proposed_content": None,
                 "enabled": True, "resolved_refs": resolved_refs}

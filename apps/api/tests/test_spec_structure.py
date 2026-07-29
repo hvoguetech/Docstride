@@ -53,7 +53,7 @@ def test_get_rubric_backend_and_fallback():
 def test_analyze_records_per_element_status(db, make_spec_doc, monkeypatch):
     doc = _backend_doc(db, make_spec_doc)
     monkeypatch.setattr(spec_structure, "call_llm",
-                        lambda system, user, model=None, api_key=None: _canned({"goal", "api_contract"}))
+                        lambda system, user, model=None, api_key=None, **kw: _canned({"goal", "api_contract"}))
     summary = spec_structure.analyze_document(db, doc)
     assert summary["checked"] == 13 and summary["rubric"] == "backend-dev"
 

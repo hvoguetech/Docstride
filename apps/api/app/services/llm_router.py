@@ -16,19 +16,41 @@ logger = logging.getLogger(__name__)
 
 
 def is_enabled() -> bool:
-    return bool(settings.DEDUP_ENABLED and settings.OPENAI_API_KEY)
+    # When the spend proxy is on it holds the provider key, so a local OPENAI_API_KEY isn't needed.
+    from . import llm_proxy
+    return bool(settings.DEDUP_ENABLED and (settings.OPENAI_API_KEY or llm_proxy.enabled()))
 
 
 def embed(text: str) -> Optional[list[float]]:
-    """Embed text → vector, or None when disabled/failed (caller fails open)."""
+    """Embed text → vector, or None when disabled/failed (caller fails open).
+
+    Routes through the LiteLLM proxy when enabled (atlas #490) so embedding spend is metered;
+    on a proxy error it falls back to the direct provider call."""
     if not is_enabled() or not (text or "").strip():
         return None
-    try:
+    from . import llm_proxy
+
+    def _direct():
         import litellm
-        resp = litellm.embedding(
-            model=settings.DEDUP_EMBEDDING_MODEL, input=[text],
-            api_key=settings.OPENAI_API_KEY,
+        return litellm.embedding(model=settings.DEDUP_EMBEDDING_MODEL, input=[text], api_key=settings.OPENAI_API_KEY)
+
+    def _proxy():
+        import litellm
+        return litellm.embedding(
+            model=llm_proxy.proxy_model(settings.DEDUP_EMBEDDING_MODEL), input=[text],
+            api_base=settings.LLM_PROXY_URL, api_key=settings.LLM_PROXY_API_KEY,
+            metadata=llm_proxy.metadata("embeddings", None),
         )
+    try:
+        use_proxy = llm_proxy.enabled()
+        try:
+            resp = _proxy() if use_proxy else _direct()
+        except Exception:
+            if use_proxy and settings.OPENAI_API_KEY:
+                logger.warning("embed via proxy failed; falling back to the direct provider call", exc_info=True)
+                resp = _direct()
+            else:
+                raise
         return resp["data"][0]["embedding"]
     except Exception:
         logger.exception("embedding failed")
@@ -36,24 +58,43 @@ def embed(text: str) -> Optional[list[float]]:
 
 
 def complete(system: str, user: str, model: Optional[str] = None,
-             api_key: Optional[str] = None) -> Optional[str]:
+             api_key: Optional[str] = None, *, stage: str = "dedup",
+             workspace_slug: Optional[str] = None) -> Optional[str]:
     """Generic single-shot completion → raw text, or None when no key/failed.
 
     ``api_key`` is the per-(workspace,stage) key resolved by the caller (epic #356); it
-    falls back to the platform key only if the caller passes None. Callers gate enablement
-    via ai_stage_resolver.effective_creds, so this just needs a usable key."""
-    key = api_key or settings.OPENAI_API_KEY
-    if not key:
-        return None
-    try:
+    falls back to the platform key only if the caller passes None. Routes through the LiteLLM
+    proxy when enabled (atlas #490) — tagged ``stage``/``workspace_slug`` — with a direct
+    fallback on proxy error."""
+    from . import llm_proxy
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+    def _direct():
+        key = api_key or settings.OPENAI_API_KEY
+        if not key:
+            return None
         import litellm
-        resp = litellm.completion(
-            model=model or settings.DEDUP_ADJUDICATION_MODEL,
-            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-            api_key=key,
-            temperature=0,
+        return litellm.completion(model=model or settings.DEDUP_ADJUDICATION_MODEL,
+                                  messages=messages, api_key=key, temperature=0)
+
+    def _proxy():
+        import litellm
+        return litellm.completion(
+            model=llm_proxy.proxy_model(model or settings.DEDUP_ADJUDICATION_MODEL),
+            messages=messages, api_base=settings.LLM_PROXY_URL, api_key=settings.LLM_PROXY_API_KEY,
+            temperature=0, metadata=llm_proxy.metadata(stage, workspace_slug),
         )
-        return resp["choices"][0]["message"]["content"]
+    try:
+        use_proxy = llm_proxy.enabled()
+        try:
+            resp = _proxy() if use_proxy else _direct()
+        except Exception:
+            if use_proxy and (api_key or settings.OPENAI_API_KEY):
+                logger.warning("complete via proxy failed; falling back to the direct provider call", exc_info=True)
+                resp = _direct()
+            else:
+                raise
+        return resp["choices"][0]["message"]["content"] if resp else None
     except Exception:
         logger.exception("LLM completion failed")
         return None

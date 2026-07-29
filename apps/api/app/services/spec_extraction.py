@@ -142,7 +142,7 @@ def extract_from_text(
     user = _USER_TEMPLATE.format(title=title, content=content)
     if preamble:
         user = f"{preamble}\n\n{user}"
-    raw = call_llm(system or _SYSTEM, user, model=model, api_key=api_key)
+    raw = call_llm(system or _SYSTEM, user, model=model, api_key=api_key, stage="spec-extraction")
     if raw is None:
         return None
     return _parse_json(raw)

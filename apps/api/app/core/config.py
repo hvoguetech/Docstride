@@ -195,6 +195,15 @@ class Settings(BaseSettings):
     # whose completion callback was missed (atlas #259 M5).
     GRAPH_RECONCILE_INTERVAL_SECS: int = 60
 
+    # LiteLLM Proxy spend gateway (atlas #490). When enabled, platform LLM calls route through
+    # the self-hosted proxy (private URL) so every call is metered + attributed; the proxy holds
+    # the provider keys. Off by default + callers fall back to the direct provider call, so a
+    # proxy outage never breaks AI. LLM_PROXY_API_KEY is the proxy master key (P2) / a per-workspace
+    # virtual key (P3).
+    LLM_PROXY_ENABLED: bool = False
+    LLM_PROXY_URL: Optional[str] = None        # e.g. http://litellm-proxy.railway.internal:4000
+    LLM_PROXY_API_KEY: Optional[str] = None
+
     # Dedup (LLM duplicate detection). No-ops without an embeddings key (fail-open).
     OPENAI_API_KEY: Optional[str] = None
     DEDUP_ENABLED: bool = True

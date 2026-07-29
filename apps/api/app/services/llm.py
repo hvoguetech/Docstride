@@ -33,12 +33,17 @@ def is_enabled() -> bool:
 
 def call_llm(
     system: str, user: str, *, model: Optional[str] = None, api_key: Optional[str] = None,
+    stage: Optional[str] = None, workspace_slug: Optional[str] = None,
 ) -> Optional[str]:
     """Single-shot completion. Returns the model's text, or None when disabled/failed.
 
     ``api_key`` is the resolved key for this call (a workspace's BYO key when set);
     falls back to the platform env key. The master switch (SPEC_EXTRACTION_ENABLED) still
     applies. Kept synchronous so callers can run it inside ``asyncio.to_thread``.
+
+    When the LiteLLM proxy is enabled (atlas #490) the call routes through it (which holds the
+    provider key + meters spend) instead of straight to Anthropic; ``stage``/``workspace_slug``
+    tag the spend row. On any proxy error it falls back to the direct provider call.
     """
     key = api_key or settings.ANTHROPIC_API_KEY
     if not (settings.SPEC_EXTRACTION_ENABLED and key):
@@ -51,21 +56,36 @@ def call_llm(
         logger.warning("anthropic package not installed; spec extraction disabled")
         return None
 
-    client = anthropic.Anthropic(api_key=key)
-    try:
+    from . import llm_proxy
+    mdl = model or settings.SPEC_EXTRACTION_MODEL
+
+    def _do(use_proxy: bool) -> Optional[str]:
+        if use_proxy:
+            client = anthropic.Anthropic(api_key=settings.LLM_PROXY_API_KEY, base_url=llm_proxy.anthropic_base_url())
+            extra = llm_proxy.tags_header(stage, workspace_slug) or None
+        else:
+            client = anthropic.Anthropic(api_key=key)
+            extra = None
         resp = client.messages.create(
-            model=model or settings.SPEC_EXTRACTION_MODEL,
-            max_tokens=_MAX_TOKENS,
-            system=system,
-            messages=[{"role": "user", "content": user}],
+            model=mdl, max_tokens=_MAX_TOKENS, system=system,
+            messages=[{"role": "user", "content": user}], extra_headers=extra,
         )
+        parts = [block.text for block in resp.content if getattr(block, "type", None) == "text"]
+        return "".join(parts) if parts else None
+
+    use_proxy = llm_proxy.enabled()
+    try:
+        return _do(use_proxy)
     except Exception:  # network / API errors must never crash the request that triggered us
+        if use_proxy:
+            logger.warning("call_llm via proxy failed; falling back to the direct provider call", exc_info=True)
+            try:
+                return _do(False)
+            except Exception:
+                logger.exception("call_llm failed (direct fallback)")
+                return None
         logger.exception("LLM call failed during spec extraction")
         return None
-
-    # Concatenate text blocks from the response.
-    parts = [block.text for block in resp.content if getattr(block, "type", None) == "text"]
-    return "".join(parts) if parts else None
 
 
 def stream_llm(
@@ -76,6 +96,8 @@ def stream_llm(
     api_key: Optional[str] = None,
     on_delta: Optional[Callable[[str, str], None]] = None,
     thinking: bool = True,
+    stage: Optional[str] = None,
+    workspace_slug: Optional[str] = None,
 ) -> Optional[str]:
     """Streaming completion that surfaces the model's reasoning + answer incrementally.
 
@@ -102,10 +124,10 @@ def stream_llm(
         logger.warning("anthropic package not installed; streaming LLM disabled")
         return None
 
-    client = anthropic.Anthropic(api_key=key)
+    from . import llm_proxy
     mdl = model or settings.SPEC_EXTRACTION_MODEL
 
-    def _run(with_thinking: bool) -> str:
+    def _run(client, with_thinking: bool, extra_headers) -> str:
         kwargs = dict(
             model=mdl,
             max_tokens=_STREAM_MAX_TOKENS,
@@ -116,6 +138,8 @@ def stream_llm(
             # display "summarized" so the streamed thinking blocks carry readable text; the
             # default ("omitted") streams empty thinking deltas — a long pause, not a reasoning trace.
             kwargs["thinking"] = {"type": "adaptive", "display": "summarized"}
+        if extra_headers:
+            kwargs["extra_headers"] = extra_headers
         parts: list[str] = []
         with client.messages.stream(**kwargs) as stream:
             for event in stream:
@@ -132,17 +156,33 @@ def stream_llm(
                         on_delta("text", delta.text)
         return "".join(parts)
 
-    try:
-        return _run(with_thinking=thinking)
-    except Exception as first:  # network / API errors must never crash the caller
-        # A thinking-config rejection is a 400 raised before any delta, so a plain retry can't
-        # double-emit. Any other failure (or a failed retry) degrades to None.
-        if thinking:
-            try:
+    def _attempt(use_proxy: bool) -> str:
+        if use_proxy:
+            client = anthropic.Anthropic(api_key=settings.LLM_PROXY_API_KEY, base_url=llm_proxy.anthropic_base_url())
+            extra = llm_proxy.tags_header(stage, workspace_slug) or None
+        else:
+            client = anthropic.Anthropic(api_key=key)
+            extra = None
+        try:
+            return _run(client, thinking, extra)
+        except Exception as first:
+            # A thinking-config rejection is a 400 raised before any delta, so a plain retry can't
+            # double-emit. Retry once without thinking (may raise → handled by the caller).
+            if thinking:
                 logger.warning("stream_llm retrying without thinking: %s", first)
-                return _run(with_thinking=False)
+                return _run(client, False, extra)
+            raise
+
+    use_proxy = llm_proxy.enabled()
+    try:
+        return _attempt(use_proxy)
+    except Exception:  # network / API errors must never crash the caller
+        if use_proxy:
+            logger.warning("stream_llm via proxy failed; falling back to the direct provider call", exc_info=True)
+            try:
+                return _attempt(False)
             except Exception:
-                logger.exception("stream_llm failed (no-thinking retry)")
+                logger.exception("stream_llm failed (direct fallback)")
                 return None
         logger.exception("stream_llm failed")
         return None
