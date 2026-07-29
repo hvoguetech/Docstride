@@ -19,8 +19,19 @@ class _Resp:
         self.content = [types.SimpleNamespace(type="text", text=text)]
 
 
-def _fake_anthropic(monkeypatch, *, proxy_raises=False):
-    """Patch anthropic.Anthropic; record each client's init kwargs + create kwargs."""
+class APIConnectionError(Exception):
+    """Proxy-unreachable — name matches llm_proxy.is_connection_error → fallback allowed
+    (mirrors anthropic.APIConnectionError / httpx.ConnectError)."""
+
+
+class _StatusErr(Exception):
+    """Proxy responded with an HTTP status (e.g. 429 budget) → must NOT fall back."""
+    status_code = 429
+
+
+def _fake_anthropic(monkeypatch, *, proxy_raises=None):
+    """Patch anthropic.Anthropic; record each client's init kwargs + create kwargs.
+    ``proxy_raises`` is an exception instance the proxy client's create() raises."""
     inits, creates = [], []
     import anthropic
 
@@ -29,8 +40,8 @@ def _fake_anthropic(monkeypatch, *, proxy_raises=False):
             self._is_proxy = is_proxy
         def create(self, **kw):
             creates.append(kw)
-            if self._is_proxy and proxy_raises:
-                raise RuntimeError("proxy down")
+            if self._is_proxy and proxy_raises is not None:
+                raise proxy_raises
             return _Resp("hi")
 
     class _Client:
@@ -69,13 +80,32 @@ def test_call_llm_via_proxy_when_flag_on(monkeypatch):
     assert creates[0]["extra_headers"] == {"x-litellm-tags": "stage:spec-extraction,ws:acme"}
 
 
-def test_call_llm_falls_back_to_direct_on_proxy_error(monkeypatch):
+def test_call_llm_uses_workspace_virtual_key_from_context(monkeypatch):
     _proxy_on(monkeypatch)
-    inits, _ = _fake_anthropic(monkeypatch, proxy_raises=True)
+    from app.services import llm_proxy
+    llm_proxy.set_workspace_context("acme", "sk-ws-vkey")
+    try:
+        inits, creates = _fake_anthropic(monkeypatch)
+        assert llm.call_llm("s", "u", api_key="sk-ws", stage="spec-writer") == "hi"
+        assert inits[0]["api_key"] == "sk-ws-vkey"                       # the workspace's key, not master
+        assert creates[0]["extra_headers"]["x-litellm-tags"] == "stage:spec-writer,ws:acme"  # ws from ctx
+    finally:
+        llm_proxy.clear_workspace_context()
+
+
+def test_call_llm_falls_back_only_on_connection_error(monkeypatch):
+    _proxy_on(monkeypatch)
+    inits, _ = _fake_anthropic(monkeypatch, proxy_raises=APIConnectionError("unreachable"))
     assert llm.call_llm("s", "u", api_key="sk-ws") == "hi"
-    # first client is the proxy (has base_url); the fallback client is direct with the real key
-    assert "base_url" in inits[0]
-    assert inits[1]["api_key"] == "sk-ws" and "base_url" not in inits[1]
+    assert "base_url" in inits[0]                                   # proxy attempt
+    assert inits[1]["api_key"] == "sk-ws" and "base_url" not in inits[1]  # direct fallback
+
+
+def test_call_llm_does_not_bypass_on_budget_429(monkeypatch):
+    _proxy_on(monkeypatch)
+    inits, _ = _fake_anthropic(monkeypatch, proxy_raises=_StatusErr("budget exceeded"))
+    assert llm.call_llm("s", "u", api_key="sk-ws") is None          # degrades, does NOT call the provider
+    assert len(inits) == 1 and "base_url" in inits[0]               # only the proxy attempt, no direct bypass
 
 
 # ── litellm seam (llm_router.complete) ─────────────────────────────────────

@@ -61,8 +61,8 @@ def call_llm(
 
     def _do(use_proxy: bool) -> Optional[str]:
         if use_proxy:
-            client = anthropic.Anthropic(api_key=settings.LLM_PROXY_API_KEY, base_url=llm_proxy.anthropic_base_url())
-            extra = llm_proxy.tags_header(stage, workspace_slug) or None
+            client = anthropic.Anthropic(api_key=llm_proxy.current_key(), base_url=llm_proxy.anthropic_base_url())
+            extra = llm_proxy.tags_header(stage, workspace_slug or llm_proxy.current_ws()) or None
         else:
             client = anthropic.Anthropic(api_key=key)
             extra = None
@@ -76,9 +76,11 @@ def call_llm(
     use_proxy = llm_proxy.enabled()
     try:
         return _do(use_proxy)
-    except Exception:  # network / API errors must never crash the request that triggered us
-        if use_proxy:
-            logger.warning("call_llm via proxy failed; falling back to the direct provider call", exc_info=True)
+    except Exception as e:  # network / API errors must never crash the request that triggered us
+        # Fall back to the direct call ONLY if the proxy was unreachable — a proxy HTTP error
+        # (e.g. 429 budget-exceeded) must NOT bypass to the provider, or the cap is meaningless.
+        if use_proxy and llm_proxy.is_connection_error(e):
+            logger.warning("call_llm proxy unreachable; falling back to the direct provider call", exc_info=True)
             try:
                 return _do(False)
             except Exception:
@@ -158,8 +160,8 @@ def stream_llm(
 
     def _attempt(use_proxy: bool) -> str:
         if use_proxy:
-            client = anthropic.Anthropic(api_key=settings.LLM_PROXY_API_KEY, base_url=llm_proxy.anthropic_base_url())
-            extra = llm_proxy.tags_header(stage, workspace_slug) or None
+            client = anthropic.Anthropic(api_key=llm_proxy.current_key(), base_url=llm_proxy.anthropic_base_url())
+            extra = llm_proxy.tags_header(stage, workspace_slug or llm_proxy.current_ws()) or None
         else:
             client = anthropic.Anthropic(api_key=key)
             extra = None
@@ -168,7 +170,7 @@ def stream_llm(
         except Exception as first:
             # A thinking-config rejection is a 400 raised before any delta, so a plain retry can't
             # double-emit. Retry once without thinking (may raise → handled by the caller).
-            if thinking:
+            if thinking and not llm_proxy.is_connection_error(first):
                 logger.warning("stream_llm retrying without thinking: %s", first)
                 return _run(client, False, extra)
             raise
@@ -176,9 +178,11 @@ def stream_llm(
     use_proxy = llm_proxy.enabled()
     try:
         return _attempt(use_proxy)
-    except Exception:  # network / API errors must never crash the caller
-        if use_proxy:
-            logger.warning("stream_llm via proxy failed; falling back to the direct provider call", exc_info=True)
+    except Exception as e:  # network / API errors must never crash the caller
+        # Fall back to the direct call ONLY when the proxy was unreachable — a proxy HTTP error
+        # (e.g. 429 budget-exceeded) must NOT bypass to the provider.
+        if use_proxy and llm_proxy.is_connection_error(e):
+            logger.warning("stream_llm proxy unreachable; falling back to the direct provider call", exc_info=True)
             try:
                 return _attempt(False)
             except Exception:

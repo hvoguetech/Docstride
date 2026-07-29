@@ -16,9 +16,47 @@ Callers fall back to the direct provider call if the proxy errors, so an outage 
 
 from __future__ import annotations
 
+import contextvars
 from typing import Optional
 
 from ..core.config import settings
+
+# Per-call attribution context (atlas #493): the ai-stage resolver sets this to the current
+# workspace's slug + virtual key at its single choke point, so the seams below can bill spend to
+# the WORKSPACE'S key (budget enforcement) + tag it — without threading through every caller.
+# Best-effort: unset → the seams use the master key + no ws tag.
+_ctx: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar("llm_proxy_ctx", default=None)
+
+
+def set_workspace_context(workspace_slug: Optional[str], virtual_key: Optional[str]) -> None:
+    _ctx.set({"slug": workspace_slug, "key": virtual_key})
+
+
+def clear_workspace_context() -> None:
+    _ctx.set(None)
+
+
+def _ctx_get() -> dict:
+    return _ctx.get() or {}
+
+
+def current_key() -> Optional[str]:
+    """The per-call proxy key: the current workspace's virtual key if set, else the master key."""
+    return _ctx_get().get("key") or settings.LLM_PROXY_API_KEY
+
+
+def current_ws() -> Optional[str]:
+    return _ctx_get().get("slug")
+
+
+def is_connection_error(exc: Exception) -> bool:
+    """True when the proxy was UNREACHABLE (fall back to a direct provider call is safe). A proxy
+    that RESPONDED with an HTTP status (4xx/5xx — incl. 429 budget-exceeded) is NOT a connection
+    error: we must NOT fall back on those, or a budget cap could be bypassed."""
+    if getattr(exc, "status_code", None) is not None or getattr(exc, "response", None) is not None:
+        return False
+    name = type(exc).__name__.lower()
+    return "connection" in name or "timeout" in name or "connecterror" in name
 
 
 def enabled() -> bool:

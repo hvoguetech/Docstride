@@ -38,18 +38,19 @@ def embed(text: str) -> Optional[list[float]]:
         import litellm
         return litellm.embedding(
             model=llm_proxy.proxy_model(settings.DEDUP_EMBEDDING_MODEL), input=[text],
-            api_base=settings.LLM_PROXY_URL, api_key=settings.LLM_PROXY_API_KEY,
+            api_base=settings.LLM_PROXY_URL, api_key=llm_proxy.current_key(),
             # tags must ride the request BODY (extra_body.metadata) to become request_tags in the
             # proxy ledger — the litellm `metadata=` kwarg is client-side only and isn't forwarded.
-            extra_body={"metadata": llm_proxy.metadata("embeddings", None)},
+            extra_body={"metadata": llm_proxy.metadata("embeddings", llm_proxy.current_ws())},
         )
     try:
         use_proxy = llm_proxy.enabled()
         try:
             resp = _proxy() if use_proxy else _direct()
-        except Exception:
-            if use_proxy and settings.OPENAI_API_KEY:
-                logger.warning("embed via proxy failed; falling back to the direct provider call", exc_info=True)
+        except Exception as e:
+            # fall back only when the proxy was UNREACHABLE (never on a 429 budget response)
+            if use_proxy and llm_proxy.is_connection_error(e) and settings.OPENAI_API_KEY:
+                logger.warning("embed proxy unreachable; falling back to the direct provider call", exc_info=True)
                 resp = _direct()
             else:
                 raise
@@ -108,16 +109,18 @@ def complete(system: str, user: str, model: Optional[str] = None,
         import litellm
         return litellm.completion(
             model=llm_proxy.proxy_model(model or settings.DEDUP_ADJUDICATION_MODEL),
-            messages=messages, api_base=settings.LLM_PROXY_URL, api_key=settings.LLM_PROXY_API_KEY,
-            temperature=0, extra_body={"metadata": llm_proxy.metadata(stage, workspace_slug)},
+            messages=messages, api_base=settings.LLM_PROXY_URL, api_key=llm_proxy.current_key(),
+            temperature=0,
+            extra_body={"metadata": llm_proxy.metadata(stage, workspace_slug or llm_proxy.current_ws())},
         )
     try:
         use_proxy = llm_proxy.enabled()
         try:
             resp = _proxy() if use_proxy else _direct()
-        except Exception:
-            if use_proxy and (api_key or settings.OPENAI_API_KEY):
-                logger.warning("complete via proxy failed; falling back to the direct provider call", exc_info=True)
+        except Exception as e:
+            # fall back only when the proxy was UNREACHABLE (never on a 429 budget response)
+            if use_proxy and llm_proxy.is_connection_error(e) and (api_key or settings.OPENAI_API_KEY):
+                logger.warning("complete proxy unreachable; falling back to the direct provider call", exc_info=True)
                 resp = _direct()
             else:
                 raise

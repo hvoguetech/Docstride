@@ -12,6 +12,7 @@ Consumers call ``resolve_stage`` and run the activity only when ``available`` is
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Optional
 
@@ -22,6 +23,26 @@ from ..core.crypto import decrypt_secret
 from ..models.ai_stage import AIStageConfig, AIStageOverride
 from ..models.repository import Repository
 from . import ai_stages
+
+logger = logging.getLogger(__name__)
+
+
+def _set_proxy_context(db: Session, workspace_id) -> None:
+    """Best-effort: stash the workspace's slug + LiteLLM virtual key into the proxy contextvar so
+    the LLM seams bill spend to (and enforce the budget of) THIS workspace's key. No-op unless the
+    proxy is on; never raises (attribution must never break resolution)."""
+    try:
+        from . import llm_proxy
+        if workspace_id is None or not llm_proxy.enabled():
+            return
+        from ..models.workspace import Workspace
+        ws = db.query(Workspace).filter(Workspace.id == workspace_id).first()
+        if ws is None:
+            return
+        enc = getattr(ws, "llm_virtual_key_enc", None)
+        llm_proxy.set_workspace_context(ws.slug, decrypt_secret(enc) if enc else None)
+    except Exception:
+        logger.debug("could not set llm proxy context", exc_info=True)
 
 
 @dataclass
@@ -142,12 +163,15 @@ def effective_creds(db: Session, workspace_id, stage: str) -> StageResolution:
     flipped off (the cost policy). Owner/admin configs always win over the fallback."""
     res = resolve_stage(db, workspace_id, stage)
     if res.available or res.source == "disabled":
+        if res.available:
+            _set_proxy_context(db, workspace_id)  # bill/enforce against this workspace's key
         return res
     # source == "none" (unconfigured, not disabled)
     if settings.AI_STAGE_PLATFORM_FALLBACK:
         st = ai_stages.get_stage(stage)
         key, model = _platform_env(st)
         if key:
+            _set_proxy_context(db, workspace_id)
             return StageResolution(stage=stage, available=True, source="platform",
                                    provider=st.default_provider, model=model, api_key=key)
     return res
