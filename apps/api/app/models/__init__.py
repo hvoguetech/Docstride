@@ -50,6 +50,7 @@ from .repository_github_link import RepositoryGitHubLink
 from .document_share import DocumentShare, SHARE_ROLES
 from .document_share_link import DocumentShareLink
 from .session_message import SessionMessage, SESSION_MESSAGE_ROLES
+from .spec_chat_session import SpecChatSession
 from .spec_review_finding import SpecReviewFinding, REVIEW_LENSES, REVIEW_STATUSES
 from .team import Team, TeamMember
 from .code_chunk import CodeChunk

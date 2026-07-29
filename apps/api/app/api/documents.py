@@ -1174,13 +1174,20 @@ async def agent_chat(
     enabled, resolved_refs}. Referenced issues (`#N`) / specs (picker refs) are resolved
     repo-scoped and injected as context (atlas #238). Generates only — applying a proposal
     creates a revision via the normal save path (human applies)."""
-    from ..services import spec_agent
+    from ..services import spec_agent, spec_chat
     document = _resolve_document_or_404(owner, repo, doc_id, db, current_user)
-    return spec_agent.chat(
-        db, document,
-        [m.model_dump() for m in body.messages],
-        refs=[r.model_dump() for r in body.refs] if body.refs else None,
-    )
+    msgs = [m.model_dump() for m in body.messages]
+    refs = [r.model_dump() for r in body.refs] if body.refs else None
+    # Grounded, session-resumed reply from the VM agent when enabled (atlas #481); falls back to the
+    # in-process spec_agent on disable / repo-less docs / any failure — same {reply, proposed_content}
+    # contract either way, so the Builder chat is unchanged.
+    try:
+        grounded = spec_chat.reply(db, document, msgs, refs=refs)
+    except Exception:
+        grounded = None
+    if grounded is not None:
+        return grounded
+    return spec_agent.chat(db, document, msgs, refs=refs)
 
 
 @router.post("/{doc_id}/structure-check")
