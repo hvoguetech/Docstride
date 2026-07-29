@@ -45,6 +45,9 @@ up_args() {   # `railway up` args, run from INSIDE the worktree
     # target-unpack/<dir>: no such file" build failure (web 2026-07-21; freestyle-svc 2026-07-28).
     # Do NOT re-add --path-as-root for these.
     api|mcp|worker|web|freestyle-svc) echo "--service $1" ;;
+    # litellm-proxy (atlas #490): own apps/litellm-proxy/Dockerfile + pinned rootDirectory, builds
+    # from a repo-root upload like api/web. Not in ALL_SERVICES (infra, deploy explicitly).
+    litellm-proxy)      echo "--service $1" ;;
     *)                  echo "__ERR__" ;;
   esac
 }
