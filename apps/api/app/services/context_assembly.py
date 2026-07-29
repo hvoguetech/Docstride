@@ -25,7 +25,13 @@ from . import context_taxonomy, chunking
 from .token_counter import count_tokens, truncate_to_tokens, is_exact
 
 MIN_USEFUL_TRUNCATION = 80  # don't truncate a chunk into a slot smaller than this (tokens)
-MAX_CANDIDATE_CHUNKS = 2000  # safety cap before Phase 3 embeddings/ANN
+MAX_CANDIDATE_CHUNKS = 2000  # safety cap on the lexical candidate set
+# Hybrid retrieval (atlas #263 Phase 3): pull the N nearest chunks by pgvector cosine and blend
+# their similarity into relevance, so a semantically-relevant chunk surfaces even with no literal
+# term overlap. Fail-open to pure lexical when there's no embed key / no embedded chunks.
+VECTOR_TOPK = 50            # nearest chunks to pull by cosine
+VECTOR_SIM_FLOOR = 0.30     # ignore vector candidates below this cosine similarity (noise)
+VECTOR_WEIGHT = 1.0         # weight on cosine similarity when blended (via max) with lexical relevance
 
 
 def _tokenize_query(q: str) -> List[str]:
@@ -195,6 +201,32 @@ def assemble(
 
     q_terms = _tokenize_query(query)
 
+    # Hybrid retrieval (atlas #263 Phase 3): embed the query and pull the nearest embedded chunks by
+    # pgvector cosine, so semantically-relevant chunks surface even without literal term overlap.
+    # Fail-open: no embed key / no embedded chunks → pure lexical (below), unchanged.
+    vec_sim: Dict = {}
+    vec_chunks: List = []
+    if query and query.strip():
+        qvec = None
+        try:
+            from . import llm_router
+            qvec = llm_router.embed(query)
+        except Exception:
+            qvec = None
+        if qvec is not None:
+            try:
+                dist = DocumentChunk.embedding.cosine_distance(qvec)
+                for ch, d in (db.query(DocumentChunk, dist)
+                              .filter(DocumentChunk.document_id.in_(doc_ids),
+                                      DocumentChunk.embedding.isnot(None))
+                              .order_by(dist).limit(VECTOR_TOPK).all()):
+                    sim = 1.0 - float(d)
+                    if sim >= VECTOR_SIM_FLOOR:
+                        vec_sim[ch.id] = sim
+                        vec_chunks.append(ch)
+            except Exception:  # pragma: no cover - vector path is best-effort
+                vec_sim, vec_chunks = {}, []
+
     # Candidate selection. The cap is a safety valve before Phase-3 embeddings, but it
     # must not silently drop the chunks that matter. When a query is present, restrict
     # candidates to term-bearing chunks with a recall-oriented substring prefilter
@@ -219,14 +251,24 @@ def assemble(
     )
     candidates_truncated = eligible_total > MAX_CANDIDATE_CHUNKS
 
+    # Union in the vector-nearest chunks the lexical prefilter would miss (dedup by id).
+    if vec_chunks:
+        seen_ids = {c.id for c in chunks}
+        chunks = list(chunks) + [c for c in vec_chunks if c.id not in seen_ids]
+
     scored: List[Dict] = []
     for c in chunks:
         doc = doc_by_id.get(c.document_id)
         if not doc:
             continue
         r = _relevance(c.content, c.heading, doc.title, q_terms)
+        sim = vec_sim.get(c.id)
+        if sim is not None:
+            # Blend semantic similarity: a strong cosine match can carry a chunk that has no literal
+            # term overlap (r_lex == 0), while lexical matches keep their score.
+            r = max(r, VECTOR_WEIGHT * sim)
         if q_terms and r == 0.0:
-            continue  # with a query present, skip irrelevant chunks entirely
+            continue  # no lexical AND no (above-floor) semantic signal → skip
         f = _freshness(doc, now)
         a = _authority(doc)
         score = r * f * a

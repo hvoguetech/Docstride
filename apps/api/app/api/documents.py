@@ -109,6 +109,17 @@ def _schedule_spec_structure(document_id) -> None:
         logger.debug("no running loop; skipping background spec structure analysis")
 
 
+def _schedule_doc_embedding(document_id) -> None:
+    """Compute pgvector embeddings for the doc's retrieval chunks (atlas #263 Phase 3) off the
+    request path — so hybrid (semantic) retrieval improves without slowing the write. Best-effort:
+    no-ops when there's no running loop or no embed key (chunks stay lexical-only)."""
+    from ..services.chunking import run_embed_for_document
+    try:
+        asyncio.create_task(asyncio.to_thread(run_embed_for_document, str(document_id)))
+    except RuntimeError:
+        logger.debug("no running loop; skipping background document embedding")
+
+
 def _schedule_onyx_index(document_id) -> None:
     """Index this document into its workspace's Onyx project (one project per workspace),
     off the request path. Best-effort/fail-open: no broker or Onyx disabled → no-op."""
@@ -823,6 +834,7 @@ async def create_document(
     _schedule_spec_extraction(document.id)  # draft AC + test specs for human review
     _schedule_spec_scoring(document.id)     # advisory quality scores (non-blocking)
     _schedule_spec_structure(document.id)   # required-structure coverage for the spec type
+    _schedule_doc_embedding(document.id)    # pgvector-embed the new chunks for hybrid retrieval
     _schedule_onyx_index(document.id)        # index into the workspace KB (per-workspace project)
 
     # @mentions in the spec/document body (from the first revision's text).
@@ -1742,6 +1754,7 @@ async def create_revision(
     _schedule_spec_extraction(document.id)  # re-draft AC + test specs for human review
     _schedule_spec_scoring(document.id)     # re-score quality for the new revision
     _schedule_spec_structure(document.id)   # re-check required-structure coverage
+    _schedule_doc_embedding(document.id)    # pgvector-embed the new chunks for hybrid retrieval
     _schedule_onyx_index(document.id)        # re-index new content into the workspace KB
 
     # Emit automation event so document_revised rules fire.
@@ -1885,6 +1898,7 @@ async def revert_document(
     db.commit()
     db.refresh(new_revision)
 
+    _schedule_doc_embedding(document.id)  # re-embed reverted content for hybrid retrieval
     _schedule_onyx_index(document.id)  # re-index reverted content into the workspace KB
 
     return DocumentRevisionResponse.model_validate(new_revision)
@@ -4332,6 +4346,7 @@ async def refine_section(
     _schedule_spec_extraction(document.id)  # re-draft AC + test specs for human review
     _schedule_spec_scoring(document.id)     # re-score quality for the new revision
     _schedule_spec_structure(document.id)   # re-check required-structure coverage (the badge)
+    _schedule_doc_embedding(document.id)    # pgvector-embed the new chunks for hybrid retrieval
     _schedule_onyx_index(document.id)        # re-index new content into the workspace KB
 
     return {

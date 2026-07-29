@@ -519,8 +519,11 @@ class SpecWriterEngine(run_engine.RunEngine):
         document.current_revision_id = revision.id
         try:
             chunking.reindex_document(db, document)  # rebuild retrieval chunks for the new content
-        except Exception:  # pragma: no cover - reindex is best-effort
-            logger.debug("reindex after spec draft skipped", exc_info=True)
+            # Embed the fresh chunks inline (atlas #263 Phase 3): the worker bypasses the endpoint's
+            # background embed scheduler, so we embed here (one batched call) for hybrid retrieval.
+            chunking.embed_document_chunks(db, document)
+        except Exception:  # pragma: no cover - reindex/embed is best-effort
+            logger.debug("reindex/embed after spec draft skipped", exc_info=True)
 
         # Structure the freshly-drafted body into SpecSection + draft AcceptanceCriterion rows so a
         # generated spec lands DECOMPOSED (feeds the readiness/AC gate + the doc Index) instead of as

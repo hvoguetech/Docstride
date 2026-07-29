@@ -4,7 +4,11 @@ import enum
 
 from sqlalchemy import Column, String, DateTime, Text, ForeignKey, Integer, JSON, Boolean, Float, UniqueConstraint, Enum
 from sqlalchemy.dialects.postgresql import UUID, JSONB
+from pgvector.sqlalchemy import Vector
 from .ltree_type import LTREE
+
+# Doc-chunk embedding dim — OpenAI text-embedding-3-small (matches CodeChunk.EMBEDDING_DIM).
+DOC_EMBEDDING_DIM = 1536
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
 import uuid
@@ -834,6 +838,10 @@ class DocumentChunk(Base):
     heading = Column(String(500), nullable=True)  # nearest section heading, if any
     content = Column(Text, nullable=False)
     token_count = Column(Integer, nullable=False, default=0)
+    # pgvector semantic index (atlas #263 Phase 3) — NULL when no embed key; lexical retrieval still
+    # works. Mirrors CodeChunk.embedding so context_assembly can do hybrid (cosine + term-overlap).
+    embedding = Column(Vector(DOC_EMBEDDING_DIM), nullable=True)
+    embedding_model = Column(String(64), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     document = relationship("Document", backref="chunks")

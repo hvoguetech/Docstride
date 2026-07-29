@@ -59,6 +59,31 @@ def embed(text: str) -> Optional[list[float]]:
         return None
 
 
+def embed_many(texts: list[str]) -> Optional[list[Optional[list[float]]]]:
+    """Batch-embed texts in ONE call → a list of vectors aligned to ``texts`` (None per empty input),
+    or None when disabled/failed (caller fails open). Lets a doc's chunks embed in a single request."""
+    if not is_enabled():
+        return None
+    idx = [i for i, t in enumerate(texts) if (t or "").strip()]
+    if not idx:
+        return [None] * len(texts)
+    try:
+        import litellm
+        resp = litellm.embedding(
+            model=settings.DEDUP_EMBEDDING_MODEL,
+            input=[texts[i] for i in idx],
+            api_key=settings.OPENAI_API_KEY,
+        )
+        vecs = [row["embedding"] for row in resp["data"]]
+        out: list[Optional[list[float]]] = [None] * len(texts)
+        for pos, i in enumerate(idx):
+            out[i] = vecs[pos]
+        return out
+    except Exception:
+        logger.exception("batch embedding failed")
+        return None
+
+
 def complete(system: str, user: str, model: Optional[str] = None,
              api_key: Optional[str] = None, *, stage: str = "dedup",
              workspace_slug: Optional[str] = None) -> Optional[str]:
