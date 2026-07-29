@@ -1385,3 +1385,58 @@ async def remove_ws_folder_share(
     """Revoke a workspace folder share (grantee = user_id, 'public', or 'team:<id>')."""
     workspace, _folder = _ws_folder_for_share(slug, folder_id, db, current_user)
     _ws_remove_share("folder", folder_id, workspace.slug, grantee, db)
+
+
+# ── Per-workspace LLM budget + spend key (atlas #490 P3 / #493) ─────────────────
+# Owner/admin set a monthly USD budget; the workspace's LiteLLM Proxy virtual key enforces it
+# (429 when exceeded) and meters spend. Provisioning the key is idempotent + best-effort.
+
+
+class WorkspaceLlmBudgetUpdate(BaseModel):
+    monthly_budget_usd: Optional[float] = None  # null = unlimited
+
+
+def _llm_budget_state(workspace) -> dict:
+    from ..services import llm_budget
+    info = llm_budget.workspace_key_info(workspace)
+    b = workspace.llm_monthly_budget_usd
+    return {
+        "monthly_budget_usd": float(b) if b is not None else None,
+        "has_key": bool(workspace.llm_virtual_key_enc),
+        "spend_usd": (info or {}).get("spend"),
+        "proxy_enabled": llm_budget.admin_enabled(),
+    }
+
+
+@router.get("/llm-budget")
+async def get_workspace_llm_budget(
+    slug: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Owner/admin: this workspace's LLM monthly budget + current spend (from its proxy key)."""
+    workspace, _is_member, is_manager = _ws_access(slug, db, current_user)
+    if not is_manager:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the workspace owner or an admin can view the LLM budget")
+    return _llm_budget_state(workspace)
+
+
+@router.put("/llm-budget")
+async def set_workspace_llm_budget(
+    slug: str, data: WorkspaceLlmBudgetUpdate,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Owner/admin: set (or clear, with null) the monthly USD budget; provisions the workspace's
+    proxy virtual key + pushes the cap so the proxy enforces it."""
+    from decimal import Decimal
+    from ..services import llm_budget
+    workspace, _is_member, is_manager = _ws_access(slug, db, current_user)
+    if not is_manager:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the workspace owner or an admin can set the LLM budget")
+    if data.monthly_budget_usd is not None and data.monthly_budget_usd < 0:
+        raise HTTPException(status_code=422, detail="Budget must be >= 0")
+    budget = Decimal(str(data.monthly_budget_usd)) if data.monthly_budget_usd is not None else None
+    llm_budget.set_workspace_budget(db, workspace, budget)
+    db.refresh(workspace)
+    return _llm_budget_state(workspace)

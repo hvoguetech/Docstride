@@ -1,6 +1,6 @@
 """Workspace model for multi-repo organization."""
 
-from sqlalchemy import Column, String, DateTime, Text, ForeignKey, Boolean
+from sqlalchemy import Column, String, DateTime, Text, ForeignKey, Boolean, Numeric
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
@@ -66,6 +66,12 @@ class Workspace(Base):
     s3_access_key_id = Column(String(255), nullable=True)
     s3_secret_access_key_enc = Column(Text, nullable=True)  # Fernet-encrypted secret key
     s3_use_ssl = Column(Boolean, nullable=True)
+
+    # LLM spend gateway (atlas #490 P3): this workspace's LiteLLM Proxy virtual key
+    # (Fernet-encrypted) + optional monthly USD budget (null = unlimited). The proxy meters +
+    # budget-caps per virtual key, so spend attributes to the workspace and a budget → 429.
+    llm_virtual_key_enc = Column(Text, nullable=True)
+    llm_monthly_budget_usd = Column(Numeric(12, 2), nullable=True)
 
     created_at = Column(
         DateTime(timezone=True),

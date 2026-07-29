@@ -203,6 +203,9 @@ class Settings(BaseSettings):
     LLM_PROXY_ENABLED: bool = False
     LLM_PROXY_URL: Optional[str] = None        # e.g. http://litellm-proxy.railway.internal:4000
     LLM_PROXY_API_KEY: Optional[str] = None
+    # The proxy MASTER key — used only for admin ops (minting/updating per-workspace virtual keys
+    # + reading spend, atlas #493). Never a per-call key. Falls back to LLM_PROXY_API_KEY.
+    LLM_PROXY_MASTER_KEY: Optional[str] = None
 
     # Dedup (LLM duplicate detection). No-ops without an embeddings key (fail-open).
     OPENAI_API_KEY: Optional[str] = None
