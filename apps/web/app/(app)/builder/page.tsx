@@ -27,6 +27,7 @@ import { BuilderContext } from './builder-context';
 import { BuilderSpec } from './builder-spec';
 import { SpecQuestionsPanel } from '../[owner]/[repo]/docs/[docId]/spec-questions-panel';
 import { AttachRepo } from '@/components/builder/attach-repo';
+import { ImportRepoDialog } from '@/components/builder/import-repo-dialog';
 import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import {
@@ -92,6 +93,7 @@ export default function BuilderPage() {
   const router = useRouter();
   const [repos, setRepos] = useState<Repo[]>([]);
   const [activeRepo, setActiveRepo] = useState<string>(''); // "owner/name"
+  const [importOpen, setImportOpen] = useState(false);      // "Import repo from GitHub" dialog
   // The active workspace (drives the repo-less "draft without a project" path — #401 Phase 2b).
   const [workspaceSlug, setWorkspaceSlug] = useState<string>('');
   const [workspaces, setWorkspaces] = useState<{ slug: string; name?: string; owner_id?: string }[]>([]);
@@ -333,6 +335,9 @@ export default function BuilderPage() {
                       <Sparkles className="h-4 w-4" /> New spec — no project
                     </DropdownMenuItem>
                   )}
+                  <DropdownMenuItem onClick={() => setImportOpen(true)} className="gap-2">
+                    <Github className="h-4 w-4" /> Import repo from GitHub
+                  </DropdownMenuItem>
                   <DropdownMenuItem asChild className="gap-2 text-muted-foreground">
                     <Link href="/projects"><FolderOpen className="h-4 w-4" /> All projects</Link>
                   </DropdownMenuItem>
@@ -372,6 +377,19 @@ export default function BuilderPage() {
           )}
         </div>
       </header>
+
+      {/* Import a GitHub repo as a project (leverages the workspace's GitHub App) → bind it here. */}
+      <ImportRepoDialog
+        open={importOpen}
+        onOpenChange={setImportOpen}
+        username={user?.username || ''}
+        onImported={({ owner, repo }) => {
+          setImportOpen(false);
+          setActiveRepo(`${owner}/${repo}`);
+          setActiveDoc(null);   // fresh project → start a new spec against it
+          loadSpecs();          // refresh the switcher so the imported project's specs appear
+        }}
+      />
 
       {/* ── Panes ───────────────────────────────────────────────────────────── */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
