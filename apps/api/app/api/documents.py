@@ -4162,23 +4162,29 @@ async def refine_spec(
         ref_ids = [str(rid) for rid in body.reference_document_ids if str(rid) in valid]
 
     # Propose-only preview (atlas #446): synchronously produce the revised spec WITHOUT persisting,
-    # so the Builder shows a diff + Apply gate (Apply = POST .../revisions). Same ID-preserving
-    # prompt as the run path → conformance/traceability unaffected.
+    # so the Builder shows a diff + Apply gate (Apply = POST .../revisions). Honors the document
+    # type's structure like the generate/run path — injects the type's section clause AND auto-repairs
+    # a dropped required section before the human reviews the diff (atlas #372).
     if body and body.preview:
         import re as _re
-        from ..services import ai_stage_resolver
+        from ..services import ai_stage_resolver, document_template
         from ..services.llm import call_llm
-        from ..services.spec_writer import _reference_context
+        from ..services.spec_writer import (
+            _reference_context, _structure_clause, _missing_sections, _repair_structure)
         creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_writer")
         if not creds.api_key:
             raise HTTPException(status_code=400, detail=(
                 "The spec writer isn't configured for this workspace yet — set an Anthropic API key "
                 "in workspace settings to enable it."))
+        # Resolve THIS doc type's structure template (repo → workspace → platform → code default).
+        _slug = getattr(getattr(document, "category", None), "slug", None)
+        _slug_used, _tmpl_sections = document_template.resolve_sections(db, _slug, repository)
         system = (
             "You revise an existing product specification. Apply the requested change and fold in any "
             "answered clarifying questions, PRESERVING every stable identifier (G-N, NG-N, FR-N, NFR-N, "
             "AC-N) exactly, keeping all sections and each acceptance criterion's '(verifies FR-N)' "
-            "reference. Output ONLY the revised Markdown spec — no preamble, no code fence.")
+            "reference. Output ONLY the revised Markdown spec — no preamble, no code fence.\n\n"
+            + _structure_clause(_tmpl_sections))
         user = prompt
         refs_block = _reference_context(db, ref_ids)
         if refs_block:
@@ -4189,6 +4195,19 @@ async def refine_spec(
             revised = _re.sub(r"\n?```$", "", revised).strip()
         if not revised:
             raise HTTPException(status_code=502, detail="The refiner returned no content.")
+        # Structure auto-repair (atlas #372): if the refine dropped a section this document type
+        # requires, re-add it before the human reviews the diff — so preview-refine honors the type
+        # like generation does. Best-effort + guarded (repair must reduce the gap, not degrade).
+        _missing = _missing_sections(revised, _tmpl_sections)
+        if _missing:
+            try:
+                _repaired = _repair_structure(revised, _missing, system,
+                                              model=creds.model, api_key=creds.api_key)
+                if (_repaired and len(_repaired) >= 0.6 * len(revised)
+                        and len(_missing_sections(_repaired, _tmpl_sections)) < len(_missing)):
+                    revised = _repaired.strip()
+            except Exception:  # pragma: no cover - repair is best-effort
+                logger.debug("refine-preview structure auto-repair skipped", exc_info=True)
         # Drop any acceptance criteria the refiner re-emitted (same AC-N twice) before the human
         # reviews the diff — so applying the preview can't reintroduce duplicates (atlas #263).
         from ..services import spec_body_parse
