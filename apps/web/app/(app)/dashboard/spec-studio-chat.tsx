@@ -94,6 +94,7 @@ export function SpecStudioChat({
   activeSpecTitle,
   onClearActiveSpec,
   onSpecEdited,
+  onOpenPlan,
   onAttachRepo,
   layout = 'card',
   children,
@@ -118,6 +119,9 @@ export function SpecStudioChat({
   onClearActiveSpec?: () => void;
   // Fired after a chat slash-command edits the spec (e.g. /refine) so the host can refresh the Spec tab.
   onSpecEdited?: () => void;
+  // Fired when a free-text message is classified as a "plan" intent (atlas #495) so the host opens
+  // the Plan tab (the planner lives there).
+  onOpenPlan?: () => void;
   onAttachRepo?: (text: string) => void;
   // 'card'  → the dashboard widget (bordered Card, everything stacked).
   // 'panel' → the Builder middle pane: a full-height chat column whose transcript (empty-state,
@@ -907,7 +911,24 @@ export function SpecStudioChat({
     } catch { intent = 'unsure'; } finally { setRouting(false); }
     if (intent === 'generate') run('generate');
     else if (intent === 'refine') run('refine');
-    else setAskIntent(true);   // genuinely ambiguous → let the user decide
+    else if (intent === 'plan') {
+      // "break this into issues" → the planner lives in the Plan tab; open it (atlas #495).
+      onOpenPlan?.();
+      await postSessionMessage('assistant', 'Opening the planner to break this spec into an epic + issues.',
+        { kind: 'route', intent: 'plan' });
+      setPrompt('');
+    } else if (intent === 'qa') {
+      // A question about the spec → read-only answer (same engine as /ask), shared to the session.
+      setAsking(true);
+      try {
+        const res = await apiFetch<{ answer: string; citations: string[] }>(
+          `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/ask`,
+          { method: 'POST', body: JSON.stringify({ question: text }) });
+        await postSessionMessage('assistant', res.answer, { kind: 'ask', q: text, citations: res.citations || [] });
+        setPrompt('');
+      } catch (e: any) { setError(e?.message || 'Ask failed'); }
+      finally { setAsking(false); }
+    } else setAskIntent(true);   // genuinely ambiguous → let the user decide
   }
 
   const composer = (

@@ -388,6 +388,7 @@ export default function BuilderPage() {
             activeSpecTitle={activeSpecRow?.title || undefined}
             onClearActiveSpec={() => setActiveDoc(null)}
             onSpecEdited={() => setSpecRefreshTick((t) => t + 1)}
+            onOpenPlan={() => setActiveTab('plan')}
             onAttachRepo={(text) => { setAttachGithub(text.trim()); setActiveTab('attach'); }}
           >
             {/* Open clarifying questions as answerable cards (answer → Refine). Live dialogue lives

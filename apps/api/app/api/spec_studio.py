@@ -270,19 +270,22 @@ def _classify_intent(db: Session, repository, document, prompt: str) -> str:
     if not creds.api_key:
         return "unsure"
     system = (
-        "You route messages in a product-spec assistant. The user has an ACTIVE spec open. "
-        "Answer 'refine' if the message CHANGES, FIXES, or EXTENDS the active spec — this INCLUDES "
-        "adding new requirements, sections, capabilities, or scope to it (extending is still refine). "
-        "Answer 'generate' ONLY if it describes a SEPARATE, unrelated spec that should not live in the "
-        "active one. Answer 'unsure' if genuinely ambiguous. Reply with exactly one word: refine, "
-        "generate, or unsure."
+        "You route messages in a product-spec assistant. The user has an ACTIVE spec open. Reply with "
+        "EXACTLY ONE word:\n"
+        "- refine: the message CHANGES, FIXES, or EXTENDS the active spec (adding requirements, "
+        "sections, capabilities, or scope is still refine).\n"
+        "- plan: the message asks to BREAK THE SPEC INTO issues/epics/stories (decompose it, "
+        "'plan issues', 'create tasks').\n"
+        "- qa: the message ASKS A QUESTION about the spec or codebase and requests NO change.\n"
+        "- generate: it describes a SEPARATE, unrelated spec that should not live in the active one.\n"
+        "- unsure: genuinely ambiguous.\n"
+        "Reply with exactly one word: refine, plan, qa, generate, or unsure."
     )
     user = f"Active spec title: {document.title!r}\n\nUser message:\n\"\"\"\n{(prompt or '')[:1500]}\n\"\"\""
     out = (call_llm(system, user, model=creds.model, api_key=creds.api_key) or "").strip().lower()
-    if "generate" in out:
-        return "generate"
-    if "refine" in out:
-        return "refine"
+    for k in ("plan", "qa", "generate", "refine"):
+        if k in out:
+            return k
     return "unsure"
 
 
