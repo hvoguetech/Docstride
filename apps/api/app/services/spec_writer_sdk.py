@@ -44,6 +44,22 @@ _MUTATING_HINTS = ("create", "update", "delete", "close", "add", "move", "set_",
                    "edit", "promote", "attach", "link", "comment", "transition", "mark_")
 
 
+def summarize_tool_calls(frames: list) -> str:
+    """One compact run-timeline line naming the agent's tool calls — the grounding proof (atlas #479).
+    Names + count only (no tool payloads), so it's cheap on the DB and never touches the model context.
+    Picks up a per-call ``target`` (file/pattern) when the driver provides one; degrades to names."""
+    calls = [f for f in (frames or []) if isinstance(f, dict) and f.get("type") == "tool_call"]
+    if not calls:
+        return ""
+    shown = []
+    for c in calls[:15]:
+        name = str(c.get("tool") or "?").split("__")[-1]
+        tgt = str(c.get("target") or "").strip()
+        shown.append((f"{name} {tgt}".strip())[:60])
+    more = f" (+{len(calls) - 15} more)" if len(calls) > 15 else ""
+    return f"🔧 grounded via {len(calls)} tool call(s): " + " · ".join(shown) + more
+
+
 def _ros_is_read(name: str) -> bool:
     """Read-only ceiling on a ros capability name — the spec agent proposes, it never writes."""
     n = (name or "").lower()

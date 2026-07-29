@@ -324,6 +324,10 @@ def _sdk_draft(db, repository, document, *, user_prompt, model, api_key, on_delt
             git_token=git_token,
         )
         if result.get("ok") and result.get("spec"):
+            # Surface the agent's tool calls in the run timeline (observability + grounding proof, #479).
+            summ = spec_writer_sdk.summarize_tool_calls(result.get("frames") or [])
+            if summ:
+                writer.write(type="thinking", role="assistant", preview=summ)
             # Replay the agent's text frames into the run timeline for parity with the stream path.
             for fr in (result.get("frames") or []):
                 if isinstance(fr, dict) and fr.get("type") == "text" and fr.get("text"):
