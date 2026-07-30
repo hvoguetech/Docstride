@@ -314,6 +314,150 @@ async def release_requirements_coverage(
     }
 
 
+@router.get("/{release_id}/acceptance-criteria")
+async def release_acceptance_criteria(
+    owner: str,
+    repo: str,
+    release_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The release's derived AC exit-checklist.
+
+    Scope is NOT "every AC in every touched spec" — it is derived *precisely* from the
+    release's issue set, the way we agreed release scope works:
+
+        Release → its issues (Issue.release_id) → the sections those issues implement
+        (SpecSection.linked_issue_id) → the ACs on those sections (AcceptanceCriterion).
+
+    So an AC is "in this release's verification scope" iff some issue in the release
+    implements the section that AC hangs off. ACs in sections nobody in the release
+    implements are simply not this release's problem — that's the point of scoping by
+    issues rather than by whole documents.
+
+    Each AC appears at most once (an AC has one section; a section links at most one
+    issue). ``ready`` is true when every in-scope AC is met or waived (nothing open).
+    """
+    from ..models.document import SpecSection, AcceptanceCriterion, ACStatus
+
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    release = db.query(Release).filter(
+        Release.id == release_id,
+        Release.repository_id == repository.id,
+    ).first()
+    if not release:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Release not found")
+
+    issues = (
+        db.query(Issue)
+        .filter(Issue.release_id == release.id)
+        .order_by(Issue.number)
+        .all()
+    )
+    issue_by_id = {iss.id: iss for iss in issues}
+
+    # Sections implemented by this release's issues → their ACs.
+    sections = (
+        db.query(SpecSection)
+        .filter(SpecSection.linked_issue_id.in_(list(issue_by_id.keys())))
+        .all()
+        if issue_by_id else []
+    )
+    section_by_id = {s.id: s for s in sections}
+    acs = (
+        db.query(AcceptanceCriterion)
+        .filter(AcceptanceCriterion.section_id.in_(list(section_by_id.keys())))
+        .order_by(AcceptanceCriterion.position)
+        .all()
+        if section_by_id else []
+    )
+
+    # Doc titles for labelling (a section belongs to one document).
+    doc_ids = {s.document_id for s in sections if s.document_id}
+    doc_title = {
+        d.id: d.title
+        for d in (db.query(Document).filter(Document.id.in_(doc_ids)).all() if doc_ids else [])
+    }
+
+    def _status(ac) -> str:
+        v = ac.status
+        return v.value if hasattr(v, "value") else str(v)
+
+    total = met = waived = open_count = 0
+    # Group by issue → section → criteria, so the checklist reads "this issue still owes AC-5".
+    groups: dict = {}
+    for ac in acs:
+        section = section_by_id.get(ac.section_id)
+        if section is None or section.linked_issue_id is None:
+            continue
+        iss = issue_by_id.get(section.linked_issue_id)
+        if iss is None:
+            continue
+        st = _status(ac)
+        total += 1
+        if st == ACStatus.met.value:
+            met += 1
+        elif st == ACStatus.waived.value:
+            waived += 1
+        else:
+            open_count += 1
+
+        g = groups.setdefault(iss.id, {
+            "issue_id": str(iss.id),
+            "issue_number": iss.number,
+            "issue_title": iss.title,
+            "sections": {},
+        })
+        sec = g["sections"].setdefault(str(section.id), {
+            "section_id": str(section.id),
+            "title": section.title,
+            "document_id": str(section.document_id) if section.document_id else None,
+            "document_title": doc_title.get(section.document_id),
+            "criteria": [],
+        })
+        sec["criteria"].append({
+            "id": str(ac.id),
+            "ref": ac.ref,
+            "description": ac.description,
+            "status": st,
+            "verification_method": ac.verification_method,
+        })
+
+    group_list = []
+    for g in groups.values():
+        g["sections"] = list(g["sections"].values())
+        g["open_count"] = sum(
+            1 for s in g["sections"] for c in s["criteria"]
+            if c["status"] not in (ACStatus.met.value, ACStatus.waived.value)
+        )
+        group_list.append(g)
+    group_list.sort(key=lambda g: (g["issue_number"] is None, g["issue_number"] or 0))
+
+    # Issues in the release that implement no section with ACs — decomposition/coverage
+    # signal (surfaced so an all-green checklist can't hide un-speced scope).
+    issues_without_acs = [
+        {"issue_id": str(iss.id), "issue_number": iss.number, "issue_title": iss.title}
+        for iss in issues if iss.id not in groups
+    ]
+
+    return {
+        "release_id": str(release.id),
+        "name": release.name,
+        "state": release.state.value if hasattr(release.state, "value") else release.state,
+        "summary": {
+            "total": total,
+            "met": met,
+            "waived": waived,
+            "open": open_count,
+            "issues_total": len(issues),
+            "issues_with_criteria": len(group_list),
+        },
+        "ready": total > 0 and open_count == 0,
+        "groups": group_list,
+        "issues_without_criteria": issues_without_acs,
+    }
+
+
 @router.patch("/{release_id}", response_model=ReleaseResponse)
 async def update_release(
     owner: str,
