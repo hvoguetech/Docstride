@@ -419,9 +419,12 @@ async def document_coverage_gaps(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Decomposition coverage gaps (AI-PM Phase 1, atlas #361): spec sections of this document with
-    NO implementing issue (``SpecSection.linked_issue_id is null``). One call answers "which spec
-    sections have zero implementing issues?" — the first slice of the decomposition lint."""
+    """Decomposition coverage gaps (AI-PM Phase 1, atlas #361): REQUIREMENT-bearing spec sections of
+    this document with NO implementing issue (``SpecSection.linked_issue_id is null``) — the sections
+    that would be silently out of every release's scope. Prose/narrative sections (Goals, Overview,
+    Risks, Open questions, …) are excluded: they carry no buildable requirement, so 'no issue' is fine."""
+    from ..services.spec_body_parse import is_prose_section
+
     repository = get_repository_or_404(owner, repo, db, current_user)
     document = db.query(Document).filter(
         Document.id == doc_id, Document.repository_id == repository.id
@@ -435,10 +438,14 @@ async def document_coverage_gaps(
         .order_by(SpecSection.position)
         .all()
     )
-    gaps = [s for s in sections if s.linked_issue_id is None]
+    # A section needs an implementing issue only if it's a requirement section (not prose).
+    requirement_sections = [s for s in sections if not is_prose_section(s.title)]
+    gaps = [s for s in requirement_sections if s.linked_issue_id is None]
     return {
         "document_id": str(document.id),
         "sections_total": len(sections),
+        "requirement_sections_total": len(requirement_sections),
+        "covered_count": len(requirement_sections) - len(gaps),
         "uncovered_count": len(gaps),
         "gaps": [
             {"section_id": str(s.id), "title": s.title, "position": s.position, "status": s.status}
