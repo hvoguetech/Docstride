@@ -189,6 +189,10 @@ export function SpecStudioChat({
   // Resolved structure templates per document type — used to PREVIEW the selected type's structure
   // in the intro so you see what you're about to draft (atlas #372).
   const [templates, setTemplates] = useState<{ category_slug: string; name: string; sections: TplSection[] }[]>([]);
+  // Upload flow: a picked file waits here until the user confirms its document TYPE (atlas #372) — we
+  // no longer assume an upload is a product spec and send it to the planner blind.
+  const [pendingUpload, setPendingUpload] = useState<File | null>(null);
+  const [uploadCat, setUploadCat] = useState('product-spec');
   useEffect(() => {
     const [o, r] = target.split('/');
     if (!o || !r) { setCategories([]); return; }
@@ -535,7 +539,7 @@ export function SpecStudioChat({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pickedSpec, target, layout]);
 
-  async function run(mode: 'generate' | 'upload' | 'refine' | 'build', file?: File) {
+  async function run(mode: 'generate' | 'upload' | 'refine' | 'build', file?: File, uploadCategory?: string) {
     if (busy) return;
     const { owner, repo } = splitTarget();
     // Repo-less path (#401 Phase 2b): no project attached, but a workspace is active → draft a
@@ -595,6 +599,7 @@ export function SpecStudioChat({
         fd.append('file', file!);
         fd.append('owner', owner);
         fd.append('repo', repo);
+        fd.append('category', uploadCategory || category);  // the type the user picked on upload
         const token = getToken();
         const r = await fetch(`${API_URL}/api/v1/studio/specs/upload`, {
           method: 'POST', headers: token ? { Authorization: `Bearer ${token}` } : {}, body: fd,
@@ -603,8 +608,13 @@ export function SpecStudioChat({
         res = await r.json();
       }
       const l = { ...res, owner, repo };
-      setLaunch(l);
-      startStream(l);
+      if (mode === 'upload' && !(res as any).run_id) {
+        // A non-product-spec upload is imported (no planner run) — open the doc, don't stream a run.
+        if ((res as any).document_id) onSpecCreated?.({ owner, repo, docId: (res as any).document_id });
+      } else {
+        setLaunch(l);
+        startStream(l);
+      }
     } catch (e: any) {
       setError(e?.message || 'Something went wrong');
     } finally {
@@ -630,6 +640,38 @@ export function SpecStudioChat({
       setError(e?.message || 'Failed to apply the change');
     } finally { setApplying(false); }
   }
+
+  // Pick the document TYPE before an upload is processed — so we don't assume it's a product spec
+  // (which drives its structure template + whether it's decomposed into stories) (atlas #372).
+  const uploadTypeDialog = (
+    <Dialog open={pendingUpload !== null} onOpenChange={(o) => { if (!o && !busy) setPendingUpload(null); }}>
+      <DialogContent className="max-w-md">
+        <DialogHeader><DialogTitle>What kind of document is this?</DialogTitle></DialogHeader>
+        <p className="text-sm text-muted-foreground">
+          Importing <span className="font-medium text-foreground">{pendingUpload?.name}</span>. Its type sets the
+          structure it&apos;s checked against — and only a Product Spec is decomposed into an epic + user stories.
+        </p>
+        <select
+          value={uploadCat}
+          onChange={(e) => setUploadCat(e.target.value)}
+          className="h-9 w-full rounded-md border bg-background px-2 text-sm"
+        >
+          {categories.length === 0 && <option value="product-spec">Product Spec</option>}
+          {categories.map((c) => <option key={c.slug} value={c.slug}>{c.name}</option>)}
+        </select>
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={() => setPendingUpload(null)} disabled={busy}>Cancel</Button>
+          <Button
+            onClick={() => { const f = pendingUpload; setPendingUpload(null); if (f) run('upload', f, uploadCat); }}
+            disabled={busy}
+            className="gap-1.5"
+          >
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />} Import
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
 
   const refineDialog = (
     <Dialog open={pendingRefine !== null} onOpenChange={(o) => { if (!o && !applying) setPendingRefine(null); }}>
@@ -1166,7 +1208,7 @@ export function SpecStudioChat({
               <input
                 type="file" className="hidden" accept=".md,.markdown,.txt,.html,.pdf,.docx"
                 disabled={busy || !target}
-                onChange={(e) => { const f = e.target.files?.[0]; if (f) run('upload', f); e.currentTarget.value = ''; }}
+                onChange={(e) => { const f = e.target.files?.[0]; if (f) { setPendingUpload(f); setUploadCat(category); } e.currentTarget.value = ''; }}
               />
               <Button asChild variant="outline" disabled={busy || !target}>
                 <span><Upload className="h-4 w-4 mr-1" /> Upload spec</span>
@@ -1310,6 +1352,7 @@ export function SpecStudioChat({
           {liveRunNode}
           {children}
           {refineDialog}
+          {uploadTypeDialog}
         </div>
         <div className="shrink-0 space-y-2 border-t bg-background/80 p-3 backdrop-blur supports-[backdrop-filter]:bg-background/60">
           {pickerRow}
@@ -1338,6 +1381,7 @@ export function SpecStudioChat({
         {askNode}
         {liveRunNode}
         {refineDialog}
+        {uploadTypeDialog}
       </CardContent>
     </Card>
   );

@@ -326,18 +326,27 @@ async def upload_spec(
     owner: str = Form(...),
     repo: str = Form(...),
     file: UploadFile = File(...),
+    category: str = Form("product-spec"),  # the human picks the doc TYPE on upload (atlas #372)
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Uploaded file → a parsed spec doc + a streamed ``spec_planner`` run that decomposes it."""
+    """Uploaded file → a parsed doc of the CHOSEN type. A product spec is ALSO decomposed by a streamed
+    ``spec_planner`` run; other document types (ADR, architecture, migration plan, …) are imported for
+    review — we no longer assume the type is a product spec or plan it into user stories."""
     repository = get_repository_or_404(owner, repo, db, current_user)
+    cat = (category or "product-spec").strip() or "product-spec"
     doc = await import_document(
-        owner, repo, file=file, folder_id=None, category="product-spec",
+        owner, repo, file=file, folder_id=None, category=cat,
         db=db, current_user=current_user,
     )
     document = db.query(Document).filter(Document.id == doc.id).first()
-    return _launch(
-        db, repository=repository, document=document, current_user=current_user,
-        owner=owner, repo=repo, runtime="spec_planner", agent_name="spec-planner",
-        engine_input={"document_id": str(document.id), "model": settings.SPEC_EXTRACTION_MODEL},
-    )
+    # Only product specs auto-decompose into an epic + INVEST stories. Other types are imported and
+    # opened for review — no premature planner run against the wrong assumption.
+    if cat == "product-spec":
+        return _launch(
+            db, repository=repository, document=document, current_user=current_user,
+            owner=owner, repo=repo, runtime="spec_planner", agent_name="spec-planner",
+            engine_input={"document_id": str(document.id), "model": settings.SPEC_EXTRACTION_MODEL},
+        )
+    return {"document_id": str(document.id),
+            "spec_url": f"/{owner}/{repo}/docs/{document.id}", "status": "imported"}
