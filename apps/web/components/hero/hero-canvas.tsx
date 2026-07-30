@@ -25,11 +25,14 @@ interface Orb {
   off: number;
 }
 
+// Two-temperature palette: warm copper = the human/spec side of the brand; cool
+// indigo/teal = the agent machinery (graph below). Must stay in step with the copper
+// accents hardcoded in page.tsx / hero-player.tsx.
 const ORBS: Orb[] = [
-  { color: '#7c3aed', x: 0.24, y: 0.44, r: 0.27, ampx: 0.055, ampy: 0.096, k: 1, off: 0.0 },
-  { color: '#2563eb', x: 0.68, y: 0.36, r: 0.3, ampx: 0.064, ampy: 0.111, k: 1, off: 1.7 },
-  { color: '#06b6d4', x: 0.5, y: 0.8, r: 0.25, ampx: 0.047, ampy: 0.13, k: 1, off: 3.3 },
-  { color: '#d946ef', x: 0.86, y: 0.2, r: 0.21, ampx: 0.041, ampy: 0.104, k: 2, off: 4.8 },
+  { color: '#c2571f', x: 0.24, y: 0.44, r: 0.27, ampx: 0.055, ampy: 0.096, k: 1, off: 0.0 },
+  { color: '#4f46e5', x: 0.68, y: 0.36, r: 0.3, ampx: 0.064, ampy: 0.111, k: 1, off: 1.7 },
+  { color: '#0e7490', x: 0.5, y: 0.8, r: 0.25, ampx: 0.047, ampy: 0.13, k: 1, off: 3.3 },
+  { color: '#b8722c', x: 0.86, y: 0.2, r: 0.21, ampx: 0.041, ampy: 0.104, k: 2, off: 4.8 },
 ];
 
 const NODES: [number, number][] = [
@@ -111,7 +114,8 @@ export function HeroCanvas() {
         const p = ((tSec * 2) / LOOP + i * 0.37) % 1;
         const px = A.x + (B.x - A.x) * p;
         const py = A.y + (B.y - A.y) * p;
-        ctx.fillStyle = rgba('#c7d2fe', Math.sin(p * Math.PI) * 0.9);
+        // Packets are warm copper — work flowing through the cool machine.
+        ctx.fillStyle = rgba('#f4a97a', Math.sin(p * Math.PI) * 0.9);
         ctx.beginPath();
         ctx.arc(px, py, 3, 0, TAU);
         ctx.fill();
@@ -128,7 +132,7 @@ export function HeroCanvas() {
         ctx.beginPath();
         ctx.arc(n.x, n.y, 18, 0, TAU);
         ctx.fill();
-        ctx.fillStyle = rgba('#e0e7ff', 0.85);
+        ctx.fillStyle = rgba('#f3ece0', 0.85);
         ctx.beginPath();
         ctx.arc(n.x, n.y, 4.5, 0, TAU);
         ctx.fill();
