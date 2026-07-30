@@ -177,8 +177,7 @@ function AgentsTab({
   });
 
   const save = async () => {
-    if (!draft.display_name.trim()) { toast.error('Display name is required'); return; }
-    if (!draft.editingKey && !draft.key.trim()) { toast.error('A key is required'); return; }
+    if (!draft.display_name.trim()) { toast.error('Give the agent a name'); return; }
     setSaving(true);
     try {
       // node_type is omitted → server preserves it (edit) or defaults to 'custom' (create).
@@ -192,12 +191,20 @@ function AgentsTab({
         await apiFetch(`/workspaces/${slug}/agents/${draft.editingKey}`, { method: 'PATCH', body: JSON.stringify(common) });
         toast.success('Agent updated');
       } else {
+        // Key is optional — the server derives a stable slug from the name when it's blank.
         await apiFetch(`/workspaces/${slug}/agents`, { method: 'POST', body: JSON.stringify({ key: draft.key.trim(), ...common }) });
         toast.success('Agent created');
       }
       setDraft(EMPTY_AGENT); refresh();
     } catch (e: any) { toast.error(e?.message || 'Failed to save agent'); } finally { setSaving(false); }
   };
+
+  // Picking a role sets what the agent can do (its capabilities) + a sensible runtime, so the
+  // simple create path is just Name + Role. A planner role runs on the planner engine; the rest
+  // default to the conversational spec agent. Advanced can still override.
+  const ROLE_RUNTIME: Record<string, string> = { architecture_planner: 'spec_planner' };
+  const onRoleChange = (roleKey: string) =>
+    setDraft((d) => ({ ...d, role_key: roleKey, runtime: ROLE_RUNTIME[roleKey] ?? 'spec_agent' }));
 
   const patch = async (a: Agent, body: object, ok: string) => {
     setBusy(a.key);
@@ -272,37 +279,24 @@ function AgentsTab({
             <DialogTitle>{draft.editingKey ? `Edit ${draft.display_name || draft.key}` : 'New agent'}</DialogTitle>
             <DialogDescription>
               {draft.isBuiltin ? 'Editing a built-in creates a workspace override — code defaults are preserved.'
-                : 'Define the agent and assign a role. The role governs its capabilities; run-time writes still pass through the human-gated ros MCP.'}
+                : 'Name it and pick a role — that’s all you need. The role sets what it can do; everything else has a sensible default under Advanced.'}
             </DialogDescription>
           </DialogHeader>
 
           <div className="space-y-4 py-1">
-            {!draft.editingKey && (
-              <Field label="Key" hint="Stable slug, e.g. release_notes_writer">
-                <Input value={draft.key} onChange={(e) => setDraft((d) => ({ ...d, key: e.target.value }))} placeholder="my-agent" />
-              </Field>
-            )}
-            <Field label="Display name">
-              <Input value={draft.display_name} onChange={(e) => setDraft((d) => ({ ...d, display_name: e.target.value }))} placeholder="Release Notes Writer" />
+            {/* ── The only two things you need: name + role ── */}
+            <Field label="Name">
+              <Input autoFocus value={draft.display_name} onChange={(e) => setDraft((d) => ({ ...d, display_name: e.target.value }))} placeholder="Release Notes Writer" />
             </Field>
-            <Field label="Description">
-              <Textarea rows={2} value={draft.description} onChange={(e) => setDraft((d) => ({ ...d, description: e.target.value }))} placeholder="What this agent does…" />
+            <Field label="Role" hint="Sets what this agent is allowed to do.">
+              <select className={selectCls} value={draft.role_key} onChange={(e) => onRoleChange(e.target.value)}>
+                {roles.map((r) => <option key={r.key} value={r.key}>{r.label}</option>)}
+              </select>
             </Field>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Role" hint="Governs this agent's capabilities">
-                <select className={selectCls} value={draft.role_key} onChange={(e) => setDraft((d) => ({ ...d, role_key: e.target.value }))}>
-                  {roles.map((r) => <option key={r.key} value={r.key}>{r.label}</option>)}
-                </select>
-              </Field>
-              <Field label="Runtime">
-                <select className={selectCls} value={draft.runtime} onChange={(e) => setDraft((d) => ({ ...d, runtime: e.target.value }))}>
-                  {RUNTIMES.map((r) => <option key={r.v} value={r.v}>{r.label}</option>)}
-                </select>
-              </Field>
-            </div>
 
+            {/* What the role grants — a preview so "role" is concrete. Custom role = pick tools. */}
             {draftGoverned ? (
-              <Field label="Capabilities" hint={`Inherited from the ${draftRole?.label ?? draft.role_key} role — change them on the Roles tab.`}>
+              <Field label="What it can do" hint={`From the ${draftRole?.label ?? draft.role_key} role — edit on the Roles tab.`}>
                 <div className="flex flex-wrap gap-1.5 rounded-md border bg-muted/30 p-2">
                   {(draftRole?.capabilities ?? []).length > 0
                     ? (draftRole?.capabilities ?? []).map((t) => <code key={t} className="rounded bg-background px-1.5 py-0.5 text-[11px]">{TOOL_LABEL[t] ?? t}</code>)
@@ -310,31 +304,48 @@ function AgentsTab({
                 </div>
               </Field>
             ) : (
-              <Field label="Capabilities" hint="Custom role — set this agent's tools directly.">
+              <Field label="What it can do" hint="Custom role — pick the tools this agent may use.">
                 <MultiPicker selected={draft.tool_policy} onChange={(tp) => setDraft((d) => ({ ...d, tool_policy: tp }))} groups={CAPABILITY_CATALOG} triggerLabel="Add capability" />
               </Field>
             )}
 
-            <Field label="Skills" hint="Skill bundles this agent loads at run time">
-              <MultiPicker
-                selected={draft.skill_slugs} onChange={(ss) => setDraft((d) => ({ ...d, skill_slugs: ss }))}
-                groups={skillGroups} triggerLabel="Add skill"
-                footer={<a href={`/workspaces/${slug}/skills`} className="text-primary hover:underline">Create a new skill in the Skills tab →</a>}
-              />
-            </Field>
-
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Prompt key" hint="prompt_registry key; blank = node default">
-                <Input value={draft.prompt_key} onChange={(e) => setDraft((d) => ({ ...d, prompt_key: e.target.value }))} placeholder="spec.agent" />
-              </Field>
-              <Field label="Model" hint="blank = inherit workspace default">
-                <Input value={draft.model} onChange={(e) => setDraft((d) => ({ ...d, model: e.target.value }))} placeholder="claude-opus-4-8" />
-              </Field>
-            </div>
-
-            <label className="flex items-center gap-2 text-sm">
-              <Checkbox checked={draft.enabled} onCheckedChange={(c) => setDraft((d) => ({ ...d, enabled: !!c }))} /> Enabled
-            </label>
+            {/* ── Everything else, sensible defaults, tucked away ── */}
+            <details className="rounded-md border px-3 py-2">
+              <summary className="cursor-pointer select-none text-sm font-medium text-muted-foreground">Advanced</summary>
+              <div className="mt-3 space-y-4">
+                <Field label="Description" hint="Optional — shown on the agent card.">
+                  <Textarea rows={2} value={draft.description} onChange={(e) => setDraft((d) => ({ ...d, description: e.target.value }))} placeholder="What this agent does…" />
+                </Field>
+                {!draft.editingKey && (
+                  <Field label="Key" hint="Stable slug — auto-derived from the name if left blank.">
+                    <Input value={draft.key} onChange={(e) => setDraft((d) => ({ ...d, key: e.target.value }))} placeholder="(from name)" />
+                  </Field>
+                )}
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field label="Runtime" hint="Execution engine. Default is fine for most agents.">
+                    <select className={selectCls} value={draft.runtime} onChange={(e) => setDraft((d) => ({ ...d, runtime: e.target.value }))}>
+                      {RUNTIMES.map((r) => <option key={r.v} value={r.v}>{r.label}</option>)}
+                    </select>
+                  </Field>
+                  <Field label="Model" hint="blank = workspace default">
+                    <Input value={draft.model} onChange={(e) => setDraft((d) => ({ ...d, model: e.target.value }))} placeholder="claude-opus-4-8" />
+                  </Field>
+                </div>
+                <Field label="Prompt key" hint="prompt_registry key; blank = node default">
+                  <Input value={draft.prompt_key} onChange={(e) => setDraft((d) => ({ ...d, prompt_key: e.target.value }))} placeholder="spec.agent" />
+                </Field>
+                <Field label="Skills" hint="Skill bundles loaded at run time">
+                  <MultiPicker
+                    selected={draft.skill_slugs} onChange={(ss) => setDraft((d) => ({ ...d, skill_slugs: ss }))}
+                    groups={skillGroups} triggerLabel="Add skill"
+                    footer={<a href={`/workspaces/${slug}/skills`} className="text-primary hover:underline">Create a new skill in the Skills tab →</a>}
+                  />
+                </Field>
+                <label className="flex items-center gap-2 text-sm">
+                  <Checkbox checked={draft.enabled} onCheckedChange={(c) => setDraft((d) => ({ ...d, enabled: !!c }))} /> Enabled
+                </label>
+              </div>
+            </details>
           </div>
 
           <DialogFooter>
