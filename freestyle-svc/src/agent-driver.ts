@@ -54,13 +54,24 @@ async def run(cfg: dict) -> dict:
     frames = []
     captured = {}
 
-    @tool("emit_spec", "Return the FINAL spec as markdown. Call this exactly once when done.",
+    @tool("emit_spec", "Return the FINAL spec as markdown — use when WRITING or EDITING the spec.",
           {"markdown": str})
     async def emit_spec(args):
         captured["spec"] = args.get("markdown", "")
         return {"content": [{"type": "text", "text": "spec captured"}]}
 
-    emitter = create_sdk_mcp_server(name="spec", version="0.1.0", tools=[emit_spec])
+    @tool("propose_plan", "Propose an epic + user stories to decompose the spec into issues — use "
+          "when the user asks to PLAN or break the spec down. Pass a JSON string: "
+          '{"epic": {"title", "summary"}, "stories": [{"title", "summary"}]}.',
+          {"plan_json": str})
+    async def propose_plan(args):
+        try:
+            captured["plan"] = json.loads(args.get("plan_json") or "{}")
+        except Exception:
+            captured["plan"] = {"raw": args.get("plan_json") or ""}
+        return {"content": [{"type": "text", "text": "plan captured"}]}
+
+    emitter = create_sdk_mcp_server(name="spec", version="0.1.0", tools=[emit_spec, propose_plan])
 
     async def pre_tool(input_data, tool_use_id, context):
         name = input_data.get("tool_name", "")
@@ -103,7 +114,9 @@ async def run(cfg: dict) -> dict:
         t = _text(msg)
         if t:
             frames.append({"type": "text", "text": t})
-    return {"ok": bool(captured.get("spec")), "spec": captured.get("spec", ""),
+    # ok = the turn COMPLETED (spec/plan optional — a pure-answer turn is valid for the router). The
+    # caller decides what to do with spec / plan / the reply text.
+    return {"ok": True, "spec": captured.get("spec", ""), "plan": captured.get("plan"),
             "frames": frames, "session_id": session_id["v"], "error": None}
 
 

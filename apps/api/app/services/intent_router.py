@@ -78,6 +78,17 @@ def route(db: Session, document: Document, messages: list, refs=None) -> dict:
     ``action`` the client acts on; clarify carries MCQ ``options``)."""
     from . import spec_agent, spec_chat
 
+    # Agent-native routing (atlas #495): let the VM agent self-route (edit / plan / answer) via its
+    # tools — the model identifies intent natively, no upstream classifier. Falls back to the
+    # classifier below when the VM path is disabled / repo-less / errors.
+    try:
+        native = spec_chat.agent_turn(db, document, messages, refs=refs)
+    except Exception:
+        native = None
+    if native is not None:
+        return native
+
+    # ── Classifier fallback ─────────────────────────────────────────────────
     prompt = _last_user(messages)
     repository = (
         db.query(Repository).filter(Repository.id == document.repository_id).first()

@@ -1,13 +1,15 @@
-"""Agentic spec chat reply (atlas #481, P3) — route a spec conversation turn through the VM agent.
+"""Grounded VM spec turns (atlas #481/#495) — the doc-scoped chat/agent engine.
 
-When ``SPEC_WRITER_SDK_ENABLED`` and the doc is repo-bound, produce the ``/agent/chat`` reply from
-the grounded Freestyle VM agent — resuming the document's session in its warm VM (atlas #480) so
-follow-ups continue the same conversation — instead of the ungrounded ``spec_agent.chat``. Returns
-the SAME ``{reply, proposed_content, enabled, resolved_refs}`` contract (so the Builder chat is
-unchanged), or ``None`` to signal the caller to fall back to ``spec_agent.chat``.
+Two entry points over one shared VM turn:
+- ``reply()``     — a focused spec-EDIT turn; returns the ``{reply, proposed_content}`` chat contract
+                    (used by the classifier's spec_edit dispatch).
+- ``agent_turn()``— AGENT-NATIVE routing (#495): the VM agent self-routes — edit / plan / answer —
+                    via which proposal tool it calls; returns a unified ``{intent, reply, …}``.
 
-Governance holds: the agent PROPOSES (``proposed_content`` = a proposed revision via ``emit_spec``);
-a human applies it through the normal revision save. No writes from the VM.
+Both run the grounded Freestyle VM agent, resuming the document's warm session (#480). Governance
+holds: the agent PROPOSES (``proposed_content`` = a revision via ``emit_spec``; ``plan`` = an epic +
+stories via ``propose_plan``) and a human applies — the VM never mutates. Returns ``None`` to signal
+the caller to fall back (to ``spec_agent.chat`` / the classifier).
 """
 from __future__ import annotations
 
@@ -31,8 +33,16 @@ def _latest_user_prompt(messages: list) -> str:
     return (messages[-1].get("content") if messages else "") or ""
 
 
-def reply(db: Session, document: Document, messages: list, refs=None) -> Optional[dict]:
-    """One grounded chat turn in the doc's warm VM, or ``None`` to fall back to spec_agent.chat."""
+def _reply_text(frames) -> str:
+    return "\n".join(
+        f.get("text", "") for f in (frames or []) if isinstance(f, dict) and f.get("type") == "text"
+    ).strip()
+
+
+def _vm_turn(db: Session, document: Document, messages: list, *, router: bool) -> Optional[dict]:
+    """Shared plumbing for a grounded VM turn: resolve creds/repo/session, run the VM agent (router
+    or focused-edit), persist the warm session pointers. Returns the raw run result, or ``None`` to
+    fall back."""
     if not spec_writer_sdk.is_enabled():
         return None
     repository = (
@@ -44,14 +54,11 @@ def reply(db: Session, document: Document, messages: list, refs=None) -> Optiona
     creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_writer")
     if not creds.api_key:
         return None
-
     prompt = _latest_user_prompt(messages)
     if not prompt:
         return None
 
-    # Resume the doc's warm session (VM + SDK session) if we have one.
     sess = db.query(SpecChatSession).filter(SpecChatSession.document_id == document.id).first()
-
     git_token = None
     try:
         from . import github_install
@@ -72,9 +79,9 @@ def reply(db: Session, document: Document, messages: list, refs=None) -> Optiona
         reuse_vm_id=(sess.vm_id if sess else None),
         session_id=(sess.sdk_session_id if sess else None),
         keep_warm=True,  # keep the VM warm for the next turn (interactive chat)
+        router=router,
     )
     if not result or not result.get("ok"):
-        # No usable turn (e.g. a pure Q&A turn produced no emit_spec) → let spec_agent.chat handle it.
         return None
 
     # Persist the warm pointers so the next turn resumes this VM + session.
@@ -88,12 +95,35 @@ def reply(db: Session, document: Document, messages: list, refs=None) -> Optiona
         db.commit()
     except Exception:  # pragma: no cover — a cache write must not fail the turn
         db.rollback()
+    return result
 
-    frames = result.get("frames") or []
-    reply_text = "\n".join(
-        f.get("text", "") for f in frames if isinstance(f, dict) and f.get("type") == "text"
-    ).strip()
+
+def reply(db: Session, document: Document, messages: list, refs=None) -> Optional[dict]:
+    """A focused, grounded spec-EDIT turn → the {reply, proposed_content} chat contract, or None."""
+    result = _vm_turn(db, document, messages, router=False)
+    if result is None:
+        return None
     proposed = result.get("spec") or None
-    if not reply_text:
-        reply_text = "Proposed an updated spec — review the diff." if proposed else "Done."
+    reply_text = _reply_text(result.get("frames")) or (
+        "Proposed an updated spec — review the diff." if proposed else "Done.")
     return {"reply": reply_text, "proposed_content": proposed, "enabled": True, "resolved_refs": []}
+
+
+def agent_turn(db: Session, document: Document, messages: list, refs=None) -> Optional[dict]:
+    """Agent-native routing (atlas #495): the VM agent self-routes (edit / plan / answer) via its
+    tools. Maps the result to a unified reply — ``proposed_content`` (a spec revision), ``plan`` (an
+    epic + stories to open the planner with), or a plain answer — or ``None`` to fall back to the
+    classifier. The agent decides intent; governance is the propose-only toolset + human apply."""
+    result = _vm_turn(db, document, messages, router=True)
+    if result is None:
+        return None
+    reply_text = _reply_text(result.get("frames"))
+    plan = result.get("plan") or None
+    spec = result.get("spec") or None
+    if plan:
+        return {"intent": "plan", "reply": reply_text or "Proposed a plan to break this into issues.",
+                "plan": plan, "action": "open_plan", "enabled": True}
+    if spec:
+        return {"intent": "spec_edit", "reply": reply_text or "Proposed a spec update — review the diff.",
+                "proposed_content": spec, "enabled": True}
+    return {"intent": "qa", "reply": reply_text or "…", "enabled": True}

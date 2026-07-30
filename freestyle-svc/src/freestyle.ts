@@ -544,6 +544,7 @@ export interface AgentRunResult {
   vmId: string;                             // returned so the caller can warm-reuse it next turn
   sessionId?: string;                       // the SDK session id — pass back as `sessionId` to resume
   spec: string;
+  plan?: unknown;                           // agent-native: a proposed epic+stories (propose_plan), or null
   frames: unknown[];
   error?: string | null;
 }
@@ -645,6 +646,7 @@ export async function runAgentTurn(input: AgentRunInput): Promise<AgentRunResult
       vmId,
       sessionId: parsed.session_id ?? input.sessionId ?? undefined,
       spec: parsed.spec ?? "",
+      plan: parsed.plan ?? null,
       frames: parsed.frames ?? [],
       error: parsed.error ?? null,
     };

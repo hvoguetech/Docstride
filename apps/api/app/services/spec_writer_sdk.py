@@ -35,9 +35,22 @@ def is_enabled() -> bool:
     return bool(getattr(settings, "SPEC_WRITER_SDK_ENABLED", False)) and freestyle_client.is_enabled()
 
 
-# Fixed SDK EXECUTION tools (repo grounding + spec capture). These are runtime tools, not atlas
-# capabilities, so they're always present regardless of the governed role.
-_SDK_EXEC_TOOLS: list[str] = ["Read", "Grep", "Glob", "mcp__spec__emit_spec"]
+# Fixed SDK EXECUTION tools (repo grounding + the in-VM proposal tools). These are runtime tools,
+# not atlas capabilities, so they're always present regardless of the governed role.
+_SDK_EXEC_TOOLS: list[str] = ["Read", "Grep", "Glob", "mcp__spec__emit_spec", "mcp__spec__propose_plan"]
+
+# Self-routing guidance (atlas #495) appended to the system prompt when router=True: the agent
+# decides edit / plan / answer itself, via which tool it calls. Governance holds — the tools are
+# propose-only; a human applies. Never mutate anything directly.
+_ROUTER_GUIDANCE = (
+    "\n\n## How to respond\n"
+    "Read the message and do the ONE thing it asks, then stop:\n"
+    "- CHANGE the spec → call `emit_spec` with the FULL updated spec markdown.\n"
+    "- PLAN the work → call `propose_plan` with the epic + user stories JSON.\n"
+    "- ANSWER a question → reply in plain text and call NO proposal tool.\n"
+    "Ground yourself by reading the repo first. Do only what was asked; never mutate anything "
+    "(you propose — a human applies)."
+)
 
 _READ_PREFIXES = ("get_", "list_", "search", "read", "assemble_", "find_", "fetch")
 _MUTATING_HINTS = ("create", "update", "delete", "close", "add", "move", "set_", "write",
@@ -185,6 +198,7 @@ def run_spec_writer_sdk(
     reuse_vm_id: Optional[str] = None,
     session_id: Optional[str] = None,
     keep_warm: bool = False,
+    router: bool = False,
     http_timeout: Optional[float] = None,
 ) -> dict:
     """Run one spec-writer turn in a Freestyle VM and return ``{ok, spec, frames, vm_id, error}``.
@@ -194,6 +208,8 @@ def run_spec_writer_sdk(
     back as ``reuse_vm_id`` with ``keep_warm=True``); correctness never depends on that (the durable
     session store + resume — P2 — let any VM continue)."""
     memory = build_project_memory(db, repository, document)
+    if router:  # agent-native: let the agent self-route (edit / plan / answer) via its tools
+        memory = memory + _ROUTER_GUIDANCE
     mcp_servers: dict = {"atlas": _atlas_mcp_server(run_token)}
     mcp_servers.update(_tracker_mcp_servers(db, workspace_id))
 
@@ -219,8 +235,9 @@ def run_spec_writer_sdk(
         http_timeout=turn_s + 30.0,
     )
     if result is None:
-        return {"ok": False, "spec": "", "frames": [], "vm_id": None, "session_id": None,
+        return {"ok": False, "spec": "", "plan": None, "frames": [], "vm_id": None, "session_id": None,
                 "error": "freestyle-svc unavailable or disabled (FREESTYLE_SERVICE_URL unset)"}
     return {"ok": bool(result.get("ok")), "spec": result.get("spec", ""),
-            "frames": result.get("frames", []), "vm_id": result.get("vmId"),
-            "session_id": result.get("sessionId"), "error": result.get("error")}
+            "plan": result.get("plan"), "frames": result.get("frames", []),
+            "vm_id": result.get("vmId"), "session_id": result.get("sessionId"),
+            "error": result.get("error")}
