@@ -94,6 +94,8 @@ export default function BuilderPage() {
   const [repos, setRepos] = useState<Repo[]>([]);
   const [activeRepo, setActiveRepo] = useState<string>(''); // "owner/name"
   const [importOpen, setImportOpen] = useState(false);      // "Import repo from GitHub" dialog
+  const [docTypes, setDocTypes] = useState<{ slug: string; name: string }[]>([]); // platform doc types
+  const [presetCategory, setPresetCategory] = useState('');  // "+ New" picks a type → seeds the composer
   // The active workspace (drives the repo-less "draft without a project" path — #401 Phase 2b).
   const [workspaceSlug, setWorkspaceSlug] = useState<string>('');
   const [workspaces, setWorkspaces] = useState<{ slug: string; name?: string; owner_id?: string }[]>([]);
@@ -210,6 +212,21 @@ export default function BuilderPage() {
   }, []);
 
   useEffect(() => { loadSpecs(); }, [loadSpecs]);
+
+  // Document types the platform (+ this workspace) supports — power the "+ New" menu. Scoped to the
+  // active project when one is bound, else the workspace; empty → the menu falls back to Product Spec.
+  useEffect(() => {
+    let cancelled = false;
+    const [o, r] = activeRepo.split('/');
+    const url = o && r
+      ? `/repos/${encodeURIComponent(o)}/${encodeURIComponent(r)}/document-categories`
+      : (workspaceSlug ? `/workspaces/${encodeURIComponent(workspaceSlug)}/document-categories` : null);
+    if (!url) { setDocTypes([]); return; }
+    apiFetch<{ slug: string; name: string }[]>(url)
+      .then((rows) => { if (!cancelled) setDocTypes(Array.isArray(rows) ? rows : []); })
+      .catch(() => { if (!cancelled) setDocTypes([]); });
+    return () => { cancelled = true; };
+  }, [activeRepo, workspaceSlug]);
 
   const usable = repos.filter((r) => r.owner?.username);
   const [owner, repo] = activeRepo.split('/');
@@ -338,29 +355,31 @@ export default function BuilderPage() {
               <Plus className="h-4 w-4" /> New
             </button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="w-72 p-1">
-            <DropdownMenuItem onClick={() => { setActiveDoc(null); setSpecSearch(''); }} className="flex items-start gap-2.5 py-2">
-              <PenTool className="mt-0.5 h-4 w-4 shrink-0 text-[hsl(var(--copper))]" />
-              <span className="flex flex-col">
-                <span className="text-sm font-medium">New spec</span>
-                <span className="text-xs text-muted-foreground">Draft a fresh spec{owner && repo ? ` in ${owner}/${repo}` : ''}</span>
-              </span>
-            </DropdownMenuItem>
+          <DropdownMenuContent align="start" className="max-h-[70vh] w-64 overflow-y-auto p-1">
+            {/* New document — one per platform/workspace document type (drives the spec's structure). */}
+            <DropdownMenuLabel className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+              New document{owner && repo ? ` · ${owner}/${repo}` : ''}
+            </DropdownMenuLabel>
+            {(docTypes.length ? docTypes : [{ slug: 'product-spec', name: 'Product Spec' }]).map((t) => (
+              <DropdownMenuItem
+                key={t.slug}
+                onClick={() => { setActiveDoc(null); setPresetCategory(t.slug); setSpecSearch(''); }}
+                className="gap-2"
+              >
+                <FileText className="h-4 w-4 shrink-0 text-[hsl(var(--copper))]" />
+                <span className="truncate">{t.name}</span>
+              </DropdownMenuItem>
+            ))}
             {workspaceSlug && (
-              <DropdownMenuItem onClick={() => { setActiveDoc(null); setActiveRepo(''); setSpecSearch(''); }} className="flex items-start gap-2.5 py-2">
-                <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-[hsl(var(--copper))]" />
-                <span className="flex flex-col">
-                  <span className="text-sm font-medium">New spec — no project</span>
-                  <span className="text-xs text-muted-foreground">A workspace-level spec, unattached to a project</span>
-                </span>
+              <DropdownMenuItem
+                onClick={() => { setActiveDoc(null); setActiveRepo(''); setPresetCategory(''); setSpecSearch(''); }}
+                className="gap-2"
+              >
+                <Sparkles className="h-4 w-4 shrink-0 text-[hsl(var(--copper))]" /> New — no project
               </DropdownMenuItem>
             )}
-            <DropdownMenuItem onClick={() => setImportOpen(true)} className="flex items-start gap-2.5 py-2">
-              <Github className="mt-0.5 h-4 w-4 shrink-0" />
-              <span className="flex flex-col">
-                <span className="text-sm font-medium">Import repo from GitHub</span>
-                <span className="text-xs text-muted-foreground">Add a connected repo as a project</span>
-              </span>
+            <DropdownMenuItem onClick={() => setImportOpen(true)} className="mt-1 gap-2 border-t pt-2">
+              <Github className="h-4 w-4 shrink-0" /> Import repo from GitHub
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -426,6 +445,7 @@ export default function BuilderPage() {
             onSpecEdited={() => setSpecRefreshTick((t) => t + 1)}
             onOpenPlan={() => setActiveTab('plan')}
             onAttachRepo={(text) => { setAttachGithub(text.trim()); setActiveTab('attach'); }}
+            presetCategory={presetCategory}
           >
             {/* Open clarifying questions as answerable cards (answer → Refine). Live dialogue lives
                 here in the conversation; the resolved record is the right-pane Decisions tab. */}

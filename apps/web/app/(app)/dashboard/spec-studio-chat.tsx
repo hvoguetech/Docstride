@@ -96,6 +96,7 @@ export function SpecStudioChat({
   onSpecEdited,
   onOpenPlan,
   onAttachRepo,
+  presetCategory,
   layout = 'card',
   children,
 }: {
@@ -123,6 +124,9 @@ export function SpecStudioChat({
   // the Plan tab (the planner lives there).
   onOpenPlan?: () => void;
   onAttachRepo?: (text: string) => void;
+  // The document type to draft the NEXT new spec as — the Builder's "+ New" menu sets this when the
+  // user picks a doc type. Seeds the composer's category (which they can still change).
+  presetCategory?: string;
   // 'card'  → the dashboard widget (bordered Card, everything stacked).
   // 'panel' → the Builder middle pane: a full-height chat column whose transcript (empty-state,
   //           streamed run, and `children` such as the clarifying-questions panel) scrolls above
@@ -178,6 +182,12 @@ export function SpecStudioChat({
       .catch(() => { if (!cancelled) setCategories([]); });
     return () => { cancelled = true; };
   }, [target]);
+
+  // The Builder's "+ New" menu picks a doc type → seed the composer's category with it (the user can
+  // still change it in the composer). Runs when the host changes presetCategory.
+  useEffect(() => {
+    if (presetCategory) setCategory(presetCategory);
+  }, [presetCategory]);
 
   // Reference documents (@ mention / + picker): ANY doc the user can access, across projects — not
   // just the active project's — so each carries its project (owner/repo) for disambiguation.
