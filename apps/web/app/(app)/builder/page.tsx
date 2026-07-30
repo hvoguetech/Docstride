@@ -26,7 +26,6 @@ import { BuilderRuns } from './builder-runs';
 import { BuilderContext } from './builder-context';
 import { BuilderSpec } from './builder-spec';
 import { SpecQuestionsPanel } from '../[owner]/[repo]/docs/[docId]/spec-questions-panel';
-import { AttachRepo } from '@/components/builder/attach-repo';
 import { ImportRepoDialog } from '@/components/builder/import-repo-dialog';
 import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
@@ -84,7 +83,6 @@ const PRIMARY_TABS = [
   { v: 'preview', label: 'Preview', icon: Monitor },
 ] as const;
 const MORE_TABS = [
-  { v: 'attach', label: 'Attach repo', icon: Github },
   { v: 'design', label: 'Design', icon: PenTool },
   { v: 'test', label: 'Test Report', icon: ClipboardCheck },
 ] as const;
@@ -103,9 +101,8 @@ export default function BuilderPage() {
   // The Builder's single "active spec" — set by a completed generate/upload OR by picking a spec
   // in the Plan tab. The middle questions, the Plan tab, and the Decisions tab all track it.
   const [activeDoc, setActiveDoc] = useState<{ owner: string; repo: string; docId: string } | null>(null);
-  // Right-pane tab focus + the chat-side "attach a repo" front door.
+  // Right-pane tab focus.
   const [activeTab, setActiveTab] = useState('plan');
-  const [attachGithub, setAttachGithub] = useState('');
   // Every spec across the user's projects — powers the category-grouped spec switcher.
   const [allSpecs, setAllSpecs] = useState<BuilderSpecRow[]>([]);
   // Bumped when a chat slash-command (/refine) edits the active spec → refetch the Spec tab.
@@ -444,7 +441,6 @@ export default function BuilderPage() {
             onClearActiveSpec={() => setActiveDoc(null)}
             onSpecEdited={() => setSpecRefreshTick((t) => t + 1)}
             onOpenPlan={() => setActiveTab('plan')}
-            onAttachRepo={(text) => { setAttachGithub(text.trim()); setActiveTab('attach'); }}
             presetCategory={presetCategory}
           >
             {/* Open clarifying questions as answerable cards (answer → Refine). Live dialogue lives
@@ -538,18 +534,6 @@ export default function BuilderPage() {
                   blurb="A live preview of the built app runs here (the preview environment)."
                   links={repoBase ? [{ href: `${repoBase}/preview`, label: 'Open preview', icon: Monitor }] : []}
                 />
-              </TabsContent>
-
-              <TabsContent value="attach" className="mt-0">
-                {owner && repo ? (
-                  <AttachRepo owner={owner} repo={repo} initialGithub={attachGithub} />
-                ) : (
-                  <EmptyState
-                    icon={Github}
-                    title="Attach a repo"
-                    blurb="Attaching a codebase is optional — it grounds a spec in real code. Pick or create a project on the left, then attach an existing GitHub repo (installed or by URL) to scan it, preview it live, and open a PR."
-                  />
-                )}
               </TabsContent>
 
               <TabsContent value="design" className="mt-0">

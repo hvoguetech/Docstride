@@ -20,7 +20,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Sparkles, Upload, Loader2, FileText, Activity, Plus, Github, X, Send, Check, UserPlus } from 'lucide-react';
+import { Sparkles, Upload, Loader2, FileText, Activity, Plus, X, Send, Check, UserPlus } from 'lucide-react';
 import { subscribeRunStream, subscribeEventStream } from '@/lib/run-stream';
 import { Reasoning } from '@/components/ai/reasoning';
 import { Response } from '@/components/ai/response';
@@ -118,7 +118,6 @@ export function SpecStudioChat({
   onClearActiveSpec,
   onSpecEdited,
   onOpenPlan,
-  onAttachRepo,
   presetCategory,
   layout = 'card',
   children,
@@ -146,7 +145,6 @@ export function SpecStudioChat({
   // Fired when a free-text message is classified as a "plan" intent (atlas #495) so the host opens
   // the Plan tab (the planner lives there).
   onOpenPlan?: () => void;
-  onAttachRepo?: (text: string) => void;
   // The document type to draft the NEXT new spec as — the Builder's "+ New" menu sets this when the
   // user picks a doc type. Seeds the composer's category (which they can still change).
   presetCategory?: string;
@@ -754,9 +752,6 @@ export function SpecStudioChat({
               return <option key={key} value={key}>{key}</option>;
             })}
           </select>
-          <Button size="sm" variant="outline" onClick={() => setCreating(true)}>
-            <Plus className="h-3.5 w-3.5 mr-1" /> New
-          </Button>
         </>
       )}
     </div>
@@ -1161,21 +1156,6 @@ export function SpecStudioChat({
             disabled={busy || !target}
           >
             <Plus className="h-4 w-4" />
-          </Button>
-        )}
-        {onAttachRepo && (
-          <Button
-            variant="outline" size="icon" title="Attach an existing GitHub repo"
-            onClick={() => {
-              const p = prompt.trim();
-              // If the prompt is a repo ref (owner/repo or a github URL) attach it; otherwise
-              // just open the attach picker in the pane.
-              const isRepo = /github\.com\//.test(p) || /^[\w.-]+\/[\w.-]+$/.test(p);
-              onAttachRepo(isRepo ? p : '');
-            }}
-            disabled={busy}
-          >
-            <Github className="h-4 w-4" />
           </Button>
         )}
         {specSelected ? (
