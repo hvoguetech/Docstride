@@ -32,11 +32,11 @@ import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem,
-  DropdownMenuLabel, DropdownMenuSeparator,
+  DropdownMenuLabel,
 } from '@/components/ui/dropdown-menu';
 import {
   Sparkles, Plus, LayoutGrid, PenTool, ClipboardCheck, Monitor, Activity, ArrowRight,
-  ScrollText, Github, FolderOpen, Search, ChevronDown, ExternalLink, Network, FileText,
+  ScrollText, Github, Search, ChevronDown, ExternalLink, Network, FileText,
 } from 'lucide-react';
 
 interface Repo {
@@ -361,16 +361,6 @@ export default function BuilderPage() {
                 <span className="text-sm font-medium">Import repo from GitHub</span>
                 <span className="text-xs text-muted-foreground">Add a connected repo as a project</span>
               </span>
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem asChild className="flex items-start gap-2.5 py-2">
-              <Link href="/projects">
-                <FolderOpen className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
-                <span className="flex flex-col">
-                  <span className="text-sm font-medium">All projects</span>
-                  <span className="text-xs text-muted-foreground">Browse and manage every project</span>
-                </span>
-              </Link>
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

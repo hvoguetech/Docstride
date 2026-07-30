@@ -59,7 +59,7 @@ const navigation: NavItem[] = [
     description: 'Chat → spec, plan, and preview in one workspace'
   },
   {
-    title: 'All Projects',
+    title: 'Projects',
     href: '/projects',
     icon: FolderOpen,
     description: 'Browse, create, and manage every project and its team'

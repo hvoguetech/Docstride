@@ -316,7 +316,7 @@ function QuestionItem({
               disabled={saving}
               onClick={() => (q.multi ? toggleMulti(opt) : pickSingle(opt))}
               className={cn(
-                'rounded-full border px-2.5 py-1 text-xs transition-colors disabled:opacity-50',
+                'rounded-full border px-2 py-0.5 text-xs transition-colors disabled:opacity-50',
                 chosen(opt) ? 'border-primary bg-primary/10 text-primary' : 'hover:bg-muted',
               )}
             >
@@ -326,7 +326,7 @@ function QuestionItem({
           <button
             type="button"
             onClick={() => setOther(true)}
-            className="rounded-full border px-2.5 py-1 text-xs text-muted-foreground hover:bg-muted"
+            className="rounded-full border px-2 py-0.5 text-xs text-muted-foreground hover:bg-muted"
           >
             Other…
           </button>
@@ -343,27 +343,24 @@ function QuestionItem({
         />
       )}
 
-      <div className="flex items-center justify-between">
-        <span className="text-[10px] uppercase tracking-wide text-muted-foreground/70">
-          {q.source.replace('spec_', '')}
-        </span>
+      <div className="flex items-center justify-end">
         <div className="flex items-center gap-1">
           <Button
             size="sm" variant="ghost"
-            className="h-7 text-xs text-muted-foreground"
+            className="h-6 px-2 text-xs text-muted-foreground"
             onClick={onDismiss} disabled={saving}
             title="Not applicable — resolve without an answer"
           >
             N/A
           </Button>
           {hasOptions && other && (
-            <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setOther(false)}>
+            <Button size="sm" variant="ghost" className="h-6 px-2 text-xs" onClick={() => setOther(false)}>
               Back to options
             </Button>
           )}
           {(q.multi || other) && (
             <Button
-              size="sm" variant="ghost" className="h-7 text-xs"
+              size="sm" variant="ghost" className="h-6 px-2 text-xs"
               onClick={() => onSave(other ? otherText.trim() : sel.join(MULTI_SEP))}
               disabled={saving}
             >
