@@ -19,6 +19,7 @@ import { Github, Search, Loader2, Lock, Globe } from 'lucide-react';
 interface GhRepo {
   id: number; full_name: string; owner: string; name: string;
   private: boolean; description?: string | null; language?: string | null; html_url?: string | null;
+  default_branch?: string | null;
 }
 
 function sanitizeName(s: string): string {
@@ -31,7 +32,7 @@ export function ImportRepoDialog({
   open: boolean;
   onOpenChange: (v: boolean) => void;
   username: string;
-  onImported: (info: { owner: string; repo: string }) => void;
+  onImported: (info: { owner: string; repo: string; branch?: string | null }) => void;
 }) {
   const [wsId, setWsId] = useState<string | null>(null);
   const [repos, setRepos] = useState<GhRepo[]>([]);
@@ -81,8 +82,11 @@ export function ImportRepoDialog({
       };
       if (r.html_url) body.github_url = r.html_url;
       if (wsId) body.workspace_id = wsId;
-      const result = await apiFetch<{ name: string }>('/repos', { method: 'POST', body: JSON.stringify(body) });
-      onImported({ owner: username, repo: result.name });
+      const result = await apiFetch<{ name: string; github_default_branch?: string | null }>(
+        '/repos', { method: 'POST', body: JSON.stringify(body) });
+      // Surface the repo's branch in the Builder (the imported repo's default branch — prefer the
+      // value the server persisted, else the one GitHub reported for the picked repo).
+      onImported({ owner: username, repo: result.name, branch: result.github_default_branch ?? r.default_branch ?? null });
     } catch (e: any) {
       setError(e?.message || `Couldn't import ${r.full_name}`);
     } finally { setImporting(null); }

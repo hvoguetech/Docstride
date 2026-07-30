@@ -43,6 +43,7 @@ interface Repo {
   name: string;
   workspace_id?: string | null;
   owner?: { username: string } | null;
+  github_default_branch?: string | null;
 }
 interface ReposResponse {
   repositories: Repo[];
@@ -91,6 +92,7 @@ export default function BuilderPage() {
   const router = useRouter();
   const [repos, setRepos] = useState<Repo[]>([]);
   const [activeRepo, setActiveRepo] = useState<string>(''); // "owner/name"
+  const [activeBranch, setActiveBranch] = useState<string>(''); // the active repo's branch (shown atop chat)
   const [importOpen, setImportOpen] = useState(false);      // "Import repo from GitHub" dialog
   const [docTypes, setDocTypes] = useState<{ slug: string; name: string }[]>([]); // platform doc types
   const [presetCategory, setPresetCategory] = useState('');  // "+ New" picks a type → seeds the composer
@@ -227,6 +229,17 @@ export default function BuilderPage() {
 
   const usable = repos.filter((r) => r.owner?.username);
   const [owner, repo] = activeRepo.split('/');
+
+  // Resolve the active repo's branch from the loaded projects (each carries github_default_branch).
+  // Import threads the branch up-front (setActiveBranch in onImported); this fills it in for the
+  // spec-selection / deep-link / reload paths, and only overwrites when a match is found so a
+  // freshly-imported repo's threaded branch survives until /repos refreshes.
+  useEffect(() => {
+    if (!owner || !repo) { setActiveBranch(''); return; }
+    const match = repos.find((r) => r.owner?.username === owner && r.name === repo);
+    if (match?.github_default_branch) setActiveBranch(match.github_default_branch);
+  }, [owner, repo, repos]);
+
   const repoBase = owner && repo ? `/${owner}/${repo}` : null;
   // The active spec's id when it belongs to the currently-focused project (drives Plan + Decisions).
   const activeDocId =
@@ -417,9 +430,10 @@ export default function BuilderPage() {
         open={importOpen}
         onOpenChange={setImportOpen}
         username={user?.username || ''}
-        onImported={({ owner, repo }) => {
+        onImported={({ owner, repo, branch }) => {
           setImportOpen(false);
           setActiveRepo(`${owner}/${repo}`);
+          setActiveBranch(branch || '');   // show the picked repo's branch atop the chat right away
           setActiveDoc(null);   // fresh project → start a new spec against it
           loadSpecs();          // refresh the switcher so the imported project's specs appear
         }}
@@ -436,6 +450,7 @@ export default function BuilderPage() {
             onWorkspaceSpecCreated={onWorkspaceSpecCreated}
             workspaceSlug={workspaceSlug || undefined}
             activeRepo={owner && repo ? activeRepo : undefined}
+            branch={owner && repo ? (activeBranch || undefined) : undefined}
             activeDocId={activeDocId || undefined}
             activeSpecTitle={activeSpecRow?.title || undefined}
             onClearActiveSpec={() => setActiveDoc(null)}

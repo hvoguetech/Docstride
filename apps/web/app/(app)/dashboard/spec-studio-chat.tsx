@@ -20,7 +20,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Sparkles, Upload, Loader2, FileText, Activity, Plus, X, Send, Check, UserPlus } from 'lucide-react';
+import { Sparkles, Upload, Loader2, FileText, Activity, Plus, X, Send, Check, UserPlus, GitBranch } from 'lucide-react';
 import { subscribeRunStream, subscribeEventStream } from '@/lib/run-stream';
 import { Reasoning } from '@/components/ai/reasoning';
 import { Response } from '@/components/ai/response';
@@ -119,6 +119,7 @@ export function SpecStudioChat({
   onSpecEdited,
   onOpenPlan,
   presetCategory,
+  branch,
   layout = 'card',
   children,
 }: {
@@ -148,6 +149,9 @@ export function SpecStudioChat({
   // The document type to draft the NEXT new spec as — the Builder's "+ New" menu sets this when the
   // user picks a doc type. Seeds the composer's category (which they can still change).
   presetCategory?: string;
+  // The active repo's branch (its GitHub default branch) — shown in a small strip atop the chat so
+  // the repo+branch context is always visible once a project is bound (panel layout only).
+  branch?: string;
   // 'card'  → the dashboard widget (bordered Card, everything stacked).
   // 'panel' → the Builder middle pane: a full-height chat column whose transcript (empty-state,
   //           streamed run, and `children` such as the clarifying-questions panel) scrolls above
@@ -1297,6 +1301,16 @@ export function SpecStudioChat({
     const currentTemplate = templates.find((t) => t.category_slug === category) || null;
     return (
       <div className="flex h-full flex-col">
+        {/* Repo + branch context strip — always visible atop the chat once a project is bound, so you
+            know which repo/branch the spec is being written against (atlas #499). */}
+        {target && (
+          <div className="flex shrink-0 items-center gap-1.5 border-b px-4 py-1.5 text-[11px] text-muted-foreground">
+            <GitBranch className="h-3 w-3 shrink-0 opacity-70" />
+            <span className="truncate font-medium text-foreground/70">{target}</span>
+            <span className="opacity-40">·</span>
+            <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px]">{branch || 'main'}</span>
+          </div>
+        )}
         <div className="flex-1 space-y-4 overflow-y-auto p-4">
           {showIntro && (
             currentTemplate && currentTemplate.sections?.length ? (
