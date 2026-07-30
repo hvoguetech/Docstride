@@ -286,17 +286,18 @@ function QuestionItem({
 
   if (dismissed) {
     return (
-      <div className="flex items-center justify-between rounded-md border border-dashed px-2 py-2 text-xs text-muted-foreground">
+      <div className="flex items-center justify-between px-1 text-xs text-muted-foreground">
         <span className="min-w-0 flex-1 truncate line-through" title={q.question}>{q.question}</span>
-        <Button size="sm" variant="ghost" className="h-7 shrink-0 text-xs" onClick={onDismiss} disabled={saving}>
+        <Button size="sm" variant="ghost" className="h-6 shrink-0 px-2 text-xs" onClick={onDismiss} disabled={saving}>
           Un-dismiss
         </Button>
       </div>
     );
   }
 
+  // Borderless — the panel is the single box; questions are separated by spacing, not nested boxes.
   return (
-    <div className="space-y-1.5 rounded-md border px-2 py-2">
+    <div className="space-y-1.5 px-1">
       <div className="flex items-start gap-1.5">
         {answered
           ? <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-500" />
