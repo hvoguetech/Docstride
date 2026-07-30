@@ -322,30 +322,58 @@ export default function BuilderPage() {
                     </div>
                   ))}
                 </div>
-                <DropdownMenuSeparator className="my-0" />
-                <div className="p-1">
-                  <DropdownMenuItem onClick={() => { setActiveDoc(null); setSpecSearch(''); }} className="gap-2">
-                    <Plus className="h-4 w-4" /> New spec
-                  </DropdownMenuItem>
-                  {workspaceSlug && (
-                    <DropdownMenuItem
-                      onClick={() => { setActiveDoc(null); setActiveRepo(''); setSpecSearch(''); }}
-                      className="gap-2"
-                    >
-                      <Sparkles className="h-4 w-4" /> New spec — no project
-                    </DropdownMenuItem>
-                  )}
-                  <DropdownMenuItem onClick={() => setImportOpen(true)} className="gap-2">
-                    <Github className="h-4 w-4" /> Import repo from GitHub
-                  </DropdownMenuItem>
-                  <DropdownMenuItem asChild className="gap-2 text-muted-foreground">
-                    <Link href="/projects"><FolderOpen className="h-4 w-4" /> All projects</Link>
-                  </DropdownMenuItem>
-                </div>
               </DropdownMenuContent>
             </DropdownMenu>
           </>
         )}
+
+        {/* + Create menu — new spec / import a repo / manage projects. A dedicated button so these
+            actions stay reachable no matter how long the spec list gets (they used to sit under it). */}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-sm font-medium text-foreground/80 hover:bg-accent hover:text-accent-foreground"
+              title="New spec, import a repo, …"
+            >
+              <Plus className="h-4 w-4" /> New
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="w-72 p-1">
+            <DropdownMenuItem onClick={() => { setActiveDoc(null); setSpecSearch(''); }} className="flex items-start gap-2.5 py-2">
+              <PenTool className="mt-0.5 h-4 w-4 shrink-0 text-[hsl(var(--copper))]" />
+              <span className="flex flex-col">
+                <span className="text-sm font-medium">New spec</span>
+                <span className="text-xs text-muted-foreground">Draft a fresh spec{owner && repo ? ` in ${owner}/${repo}` : ''}</span>
+              </span>
+            </DropdownMenuItem>
+            {workspaceSlug && (
+              <DropdownMenuItem onClick={() => { setActiveDoc(null); setActiveRepo(''); setSpecSearch(''); }} className="flex items-start gap-2.5 py-2">
+                <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-[hsl(var(--copper))]" />
+                <span className="flex flex-col">
+                  <span className="text-sm font-medium">New spec — no project</span>
+                  <span className="text-xs text-muted-foreground">A workspace-level spec, unattached to a project</span>
+                </span>
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem onClick={() => setImportOpen(true)} className="flex items-start gap-2.5 py-2">
+              <Github className="mt-0.5 h-4 w-4 shrink-0" />
+              <span className="flex flex-col">
+                <span className="text-sm font-medium">Import repo from GitHub</span>
+                <span className="text-xs text-muted-foreground">Add a connected repo as a project</span>
+              </span>
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem asChild className="flex items-start gap-2.5 py-2">
+              <Link href="/projects">
+                <FolderOpen className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+                <span className="flex flex-col">
+                  <span className="text-sm font-medium">All projects</span>
+                  <span className="text-xs text-muted-foreground">Browse and manage every project</span>
+                </span>
+              </Link>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
 
         {/* Status + Open spec */}
         <div className="ml-auto flex items-center gap-2">
