@@ -301,27 +301,30 @@ def _skeleton(title: str, prompt: str, sections, questions) -> str:
     return "\n".join(out)
 
 
-def _sdk_draft(db, repository, document, *, user_prompt, model, api_key, on_delta, writer):
+def _sdk_draft(db, repository, document, *, user_prompt, model, api_key, on_delta, writer, scan=None):
     """Agentic spec draft via a Freestyle VM (atlas #479) — the SDK reads the real repo (+ atlas MCP)
     to ground the spec. Returns the spec markdown, or None to fall back to the single-shot writer.
-    Best-effort: never raises into the engine, and logs the fallback reason to the run timeline."""
-    from . import github_install, spec_writer_sdk
+    Best-effort: never raises into the engine, and logs the fallback reason to the run timeline.
+
+    The repo to scan is resolved from the doc's owning project OR its attached scan repo (atlas #501),
+    so a project-less spec with a scan repo grounds too. Callers may pass a pre-resolved ``scan``."""
+    from . import spec_writer_sdk
     try:
-        git_token = None
-        try:
-            wt = github_install.workspace_token(db, repository.workspace_id)
-            git_token = wt[0] if wt else None
-        except Exception:
-            git_token = None
+        if scan is None:
+            scan = spec_writer_sdk.resolve_scan_source(db, document, repository)
+        if not scan:
+            return None
         result = spec_writer_sdk.run_spec_writer_sdk(
             db, repository, document,
             user_prompt=user_prompt,
-            workspace_id=repository.workspace_id,
+            workspace_id=scan.get("workspace_id") or getattr(repository, "workspace_id", None)
+            or getattr(document, "workspace_id", None),
             run_token="",  # TODO(#479): mint a run-scoped atlas MCP token — repo tools work without it
             anthropic_api_key=api_key,
             model=model,
-            repo_url=getattr(repository, "github_url", None),
-            git_token=git_token,
+            repo_url=scan["repo_url"],
+            git_token=scan.get("git_token"),
+            ref=scan.get("branch"),
         )
         if result.get("ok") and result.get("spec"):
             # Surface the agent's tool calls in the run timeline (observability + grounding proof, #479).
@@ -454,9 +457,10 @@ class SpecWriterEngine(run_engine.RunEngine):
         # Agentic SDK path (atlas #479, gated by SPEC_WRITER_SDK_ENABLED): run the spec writer in a
         # Freestyle VM so it grounds the spec by reading the real repo (+ atlas MCP). Best-effort —
         # falls back to the single-shot stream_llm path below on any failure, so it's safe to enable.
-        if spec_writer_sdk.is_enabled() and repository is not None and getattr(repository, "github_url", None):
+        _scan = spec_writer_sdk.resolve_scan_source(db, document, repository)  # project repo OR attached scan repo (#501)
+        if spec_writer_sdk.is_enabled() and _scan:
             draft = _sdk_draft(db, repository, document, user_prompt=user, model=_model,
-                               api_key=creds.api_key, on_delta=on_delta, writer=writer)
+                               api_key=creds.api_key, on_delta=on_delta, writer=writer, scan=_scan)
 
         if draft is None and params.get("mode") != "refine" and getattr(settings, "SPEC_ASK_FIRST_ENABLED", True):
             suff = _sufficiency_check(prompt, _ctx, _tmpl_sections, model=_model, api_key=creds.api_key)

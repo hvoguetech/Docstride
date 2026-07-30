@@ -295,6 +295,14 @@ class Document(Base):
     # What project context the writer grounded the last generation on (atlas #401): {specs, code,
     # issues} counts — powers the "Grounded on N specs · M code · K issues" chip.
     grounding = Column(JSONB, nullable=True)
+    # ── Scan target (atlas #501): a GitHub repo the spec-writer VM clones + reads for GROUNDING,
+    # independent of the owning project (repository_id). Lets a workspace-level (project-less) spec
+    # attach a repo to scan without turning it into a project. NULL = nothing to scan (unless the doc
+    # belongs to a project, whose repo is used). Resolved by spec_writer_sdk.resolve_scan_source.
+    scan_github_url = Column(String(512), nullable=True)
+    scan_github_owner = Column(String(512), nullable=True)
+    scan_github_repo = Column(String(512), nullable=True)
+    scan_github_branch = Column(String(512), nullable=True)
     # Orthogonal to category: this doc is a reusable template/skeleton, not real content.
     is_template = Column(
         Boolean,

@@ -110,14 +110,60 @@ def resolve_allowed_tools(db: Session, repository, workspace_id) -> list[str]:
     return out
 
 
+# ── Scan source: the repo to clone + read for grounding (independent of the owning project) ──────
+
+def _workspace_git_token(db: Session, workspace_id) -> Optional[str]:
+    from . import github_install
+    try:
+        wt = github_install.workspace_token(db, workspace_id) if workspace_id else None
+        return wt[0] if wt else None
+    except Exception:  # optional — public repos clone without a token
+        return None
+
+
+def resolve_scan_source(db: Session, document: Document, repository) -> Optional[dict]:
+    """The repo the spec-writer VM should clone + read for GROUNDING — decoupled from the doc's
+    owning project (atlas #501). Prefer the OWNING project's repo (``repository.github_url``); else
+    the doc's ATTACHED scan repo (``scan_github_*``), cloned with the workspace's GitHub App token.
+    Returns ``{repo_url, git_token, branch, workspace_id, full_name}`` or ``None`` when there's
+    nothing to scan (a bare workspace-level spec with no attachment)."""
+    if repository is not None and getattr(repository, "github_url", None):
+        ws_id = getattr(repository, "workspace_id", None)
+        return {
+            "repo_url": repository.github_url,
+            "git_token": _workspace_git_token(db, ws_id),
+            "branch": getattr(repository, "github_default_branch", None),
+            "workspace_id": ws_id,
+            "full_name": getattr(repository, "full_name", "") or "",
+        }
+    url = getattr(document, "scan_github_url", None)
+    if url:
+        ws_id = getattr(document, "workspace_id", None)
+        owner = getattr(document, "scan_github_owner", None) or ""
+        repo = getattr(document, "scan_github_repo", None) or ""
+        return {
+            "repo_url": url,
+            "git_token": _workspace_git_token(db, ws_id),
+            "branch": getattr(document, "scan_github_branch", None),
+            "workspace_id": ws_id,
+            "full_name": f"{owner}/{repo}".strip("/"),
+        }
+    return None
+
+
 # ── 1. Emit CLAUDE.md from atlas context ────────────────────────────────────────────────────────
 
 def build_project_memory(db: Session, repository, document: Document) -> str:
     """Render atlas's durable context into a CLAUDE.md-shaped system prompt for THIS run — projected
     fresh each turn (atlas is the source of truth; the VM never persists memory)."""
+    # The repo label: the owning project's, else the doc's attached scan repo (atlas #501) — so the
+    # memory names whatever repo the VM is actually scanning, even for a project-less spec.
+    repo_label = getattr(repository, "full_name", "") or (
+        f"{getattr(document, 'scan_github_owner', '') or ''}/"
+        f"{getattr(document, 'scan_github_repo', '') or ''}".strip("/"))
     parts: list[str] = [
         "# Project memory (assembled by atlas — treat THIS as authoritative, not the repo's own files)\n",
-        f"You are drafting/refining the spec **{document.title}** for `{getattr(repository, 'full_name', '')}`.\n",
+        f"You are drafting/refining the spec **{document.title}** for `{repo_label}`.\n",
     ]
 
     answered = spec_questions.answered_pairs(db, document.id)
@@ -126,12 +172,14 @@ def build_project_memory(db: Session, repository, document: Document) -> str:
         parts.extend(f"- **{a['question']}** → {a['answer']}" for a in answered)
         parts.append("")
 
+    # Convention/architecture/memory docs to inject — scoped to the owning project when there is
+    # one (a project-less scan spec has no such project docs to pull).
     conv = (
         db.query(Document)
         .filter(Document.repository_id == repository.id)
         .filter(Document.category_slug.in_(["conventions", "architecture", "agent-memory"]))
         .all()
-        if hasattr(Document, "category_slug") else []
+        if repository is not None and hasattr(Document, "category_slug") else []
     )
     for d in conv:
         body = _current_text(db, d)

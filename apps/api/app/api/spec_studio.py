@@ -166,6 +166,12 @@ class GenerateWorkspaceSpecRequest(BaseModel):
     prompt: str
     title: str | None = None
     category: str | None = None
+    # Optional repo to SCAN for grounding (atlas #501) — attached to the spec WITHOUT creating a
+    # project. Cloned + read-only by the spec-writer VM. Pass the GitHub repo the picker returned.
+    scan_github_owner: str | None = None
+    scan_github_repo: str | None = None
+    scan_github_url: str | None = None
+    scan_github_branch: str | None = None
 
 
 def _create_workspace_spec_doc(db: Session, workspace, title: str, category_slug: str,
@@ -245,11 +251,71 @@ async def generate_workspace_spec(
         raise HTTPException(status_code=400, detail="prompt is required")
     document = _create_workspace_spec_doc(
         db, ws, body.title or _derive_title(body.prompt), body.category or "product-spec", current_user)
+    # Attach a scan repo (atlas #501) so this project-less spec still grounds in a real codebase.
+    if (body.scan_github_url or "").strip():
+        document.scan_github_url = body.scan_github_url.strip()
+        document.scan_github_owner = (body.scan_github_owner or "").strip() or None
+        document.scan_github_repo = (body.scan_github_repo or "").strip() or None
+        document.scan_github_branch = (body.scan_github_branch or "").strip() or None
+        db.commit()
     return _launch_workspace(
         db, workspace=ws, document=document, current_user=current_user,
         engine_input={"document_id": str(document.id), "prompt": body.prompt,
                       "reference_document_ids": [], "model": settings.SPEC_EXTRACTION_MODEL},
     )
+
+
+class ScanRepoRequest(BaseModel):
+    """Attach (or, when github_url is blank, clear) the repo a project-less spec scans (atlas #501)."""
+    scan_github_owner: str | None = None
+    scan_github_repo: str | None = None
+    scan_github_url: str | None = None
+    scan_github_branch: str | None = None
+
+
+def _authorize_workspace_doc(db: Session, document: Document, current_user: User):
+    """A workspace-level doc's author or a member of its workspace may manage its scan repo."""
+    from ..models.workspace import Workspace
+    from ..rbac.enforcer import get_user_roles
+    if document.author_id == current_user.id:
+        return
+    ws = db.query(Workspace).filter(Workspace.id == document.workspace_id).first() if document.workspace_id else None
+    if ws is None or (ws.owner_id != current_user.id and not get_user_roles(current_user.username, ws.slug)):
+        raise HTTPException(status_code=403, detail="Not allowed to manage this spec")
+
+
+@router.post("/documents/{document_id}/scan-repo")
+def set_document_scan_repo(
+    document_id: str,
+    body: ScanRepoRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Attach a GitHub repo to an existing spec purely for GROUNDING (atlas #501) — no project is
+    created. Pass a blank ``scan_github_url`` to detach. Returns the doc's current scan pointer."""
+    document = db.query(Document).filter(Document.id == document_id).first()
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    _authorize_workspace_doc(db, document, current_user)
+    url = (body.scan_github_url or "").strip()
+    if url:
+        document.scan_github_url = url
+        document.scan_github_owner = (body.scan_github_owner or "").strip() or None
+        document.scan_github_repo = (body.scan_github_repo or "").strip() or None
+        document.scan_github_branch = (body.scan_github_branch or "").strip() or None
+    else:  # detach
+        document.scan_github_url = None
+        document.scan_github_owner = None
+        document.scan_github_repo = None
+        document.scan_github_branch = None
+    db.commit()
+    return {
+        "document_id": str(document.id),
+        "scan_github_url": document.scan_github_url,
+        "scan_github_owner": document.scan_github_owner,
+        "scan_github_repo": document.scan_github_repo,
+        "scan_github_branch": document.scan_github_branch,
+    }
 
 
 class IntentRequest(BaseModel):

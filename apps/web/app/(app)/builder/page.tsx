@@ -94,6 +94,9 @@ export default function BuilderPage() {
   const [activeRepo, setActiveRepo] = useState<string>(''); // "owner/name"
   const [activeBranch, setActiveBranch] = useState<string>(''); // the active repo's branch (shown atop chat)
   const [importOpen, setImportOpen] = useState(false);      // "Import repo from GitHub" dialog
+  const [scanOpen, setScanOpen] = useState(false);          // "Attach a repo to scan" dialog (#501)
+  // A repo attached to SCAN for grounding on a project-less spec (atlas #501) — no project created.
+  const [scanRepo, setScanRepo] = useState<{ owner: string; repo: string; github_url: string; branch: string | null } | null>(null);
   const [docTypes, setDocTypes] = useState<{ slug: string; name: string }[]>([]); // platform doc types
   const [presetCategory, setPresetCategory] = useState('');  // "+ New" picks a type → seeds the composer
   // The active workspace (drives the repo-less "draft without a project" path — #401 Phase 2b).
@@ -391,6 +394,15 @@ export default function BuilderPage() {
             <DropdownMenuItem onClick={() => setImportOpen(true)} className="mt-1 gap-2 border-t pt-2">
               <Github className="h-4 w-4 shrink-0" /> Import repo from GitHub
             </DropdownMenuItem>
+            {/* Attach a repo the agent SCANS to ground a project-less spec — no project created (#501). */}
+            {workspaceSlug && (
+              <DropdownMenuItem
+                onClick={() => { setActiveDoc(null); setActiveRepo(''); setPresetCategory(''); setSpecSearch(''); setScanOpen(true); }}
+                className="gap-2"
+              >
+                <Search className="h-4 w-4 shrink-0" /> Scan a repo (no project)
+              </DropdownMenuItem>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
 
@@ -434,9 +446,19 @@ export default function BuilderPage() {
           setImportOpen(false);
           setActiveRepo(`${owner}/${repo}`);
           setActiveBranch(branch || '');   // show the picked repo's branch atop the chat right away
+          setScanRepo(null);    // importing binds a project — the scan-repo attachment no longer applies
           setActiveDoc(null);   // fresh project → start a new spec against it
           loadSpecs();          // refresh the switcher so the imported project's specs appear
         }}
+      />
+
+      {/* Attach a repo to SCAN for grounding a project-less spec (atlas #501) — no project created. */}
+      <ImportRepoDialog
+        open={scanOpen}
+        onOpenChange={setScanOpen}
+        username={user?.username || ''}
+        onImported={() => { /* unused in scan mode */ }}
+        onScanSelected={(info) => { setScanOpen(false); setScanRepo(info); }}
       />
 
       {/* ── Panes ───────────────────────────────────────────────────────────── */}
@@ -451,6 +473,9 @@ export default function BuilderPage() {
             workspaceSlug={workspaceSlug || undefined}
             activeRepo={owner && repo ? activeRepo : undefined}
             branch={owner && repo ? (activeBranch || undefined) : undefined}
+            scanRepo={!owner || !repo ? scanRepo : null}
+            onOpenScanPicker={() => setScanOpen(true)}
+            onClearScanRepo={() => setScanRepo(null)}
             activeDocId={activeDocId || undefined}
             activeSpecTitle={activeSpecRow?.title || undefined}
             onClearActiveSpec={() => setActiveDoc(null)}

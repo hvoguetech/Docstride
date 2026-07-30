@@ -170,11 +170,14 @@ class GenerateStage(SpecStage):
             # SPEC_PIPELINE_ENABLED runs the pipeline, so the flag only takes effect here, not in
             # SpecWriterEngine's legacy body.
             from app.services import spec_writer_sdk
-            if spec_writer_sdk.is_enabled() and ctx.repository is not None and getattr(ctx.repository, "github_url", None):
+            # Ground when there's a repo to scan — the doc's OWNING project OR an attached scan repo
+            # (atlas #501), so a project-less spec with a scan repo grounds too.
+            scan = spec_writer_sdk.resolve_scan_source(db, ctx.document, ctx.repository)
+            if spec_writer_sdk.is_enabled() and scan:
                 from app.services.spec_writer import _sdk_draft
                 draft = _sdk_draft(db, ctx.repository, ctx.document, user_prompt=ctx.user,
                                    model=ctx.model(), api_key=ctx.creds.api_key,
-                                   on_delta=on_delta, writer=ctx.events)
+                                   on_delta=on_delta, writer=ctx.events, scan=scan)
             if draft is None:
                 draft = stream_llm(ctx.system, ctx.user, model=ctx.model(),
                                    api_key=ctx.creds.api_key, on_delta=on_delta)

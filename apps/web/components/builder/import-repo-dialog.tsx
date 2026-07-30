@@ -27,13 +27,17 @@ function sanitizeName(s: string): string {
 }
 
 export function ImportRepoDialog({
-  open, onOpenChange, username, onImported,
+  open, onOpenChange, username, onImported, onScanSelected,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
   username: string;
   onImported: (info: { owner: string; repo: string; branch?: string | null }) => void;
+  // SCAN mode (atlas #501): when provided, picking a repo does NOT create a project — it just
+  // returns the GitHub repo so the caller can attach it to a project-less spec as a grounding source.
+  onScanSelected?: (info: { owner: string; repo: string; github_url: string; branch: string | null }) => void;
 }) {
+  const scanMode = Boolean(onScanSelected);
   const [wsId, setWsId] = useState<string | null>(null);
   const [repos, setRepos] = useState<GhRepo[]>([]);
   const [loading, setLoading] = useState(false);
@@ -71,6 +75,13 @@ export function ImportRepoDialog({
 
   const importRepo = async (r: GhRepo) => {
     if (importing != null) return;
+    // SCAN mode: don't create a project — just hand the picked repo back to attach as a grounding
+    // source on a project-less spec (atlas #501).
+    if (scanMode) {
+      onScanSelected!({ owner: r.owner, repo: r.name, github_url: r.html_url || '', branch: r.default_branch ?? null });
+      onOpenChange(false);
+      return;
+    }
     setImporting(r.id); setError(null);
     try {
       const body: Record<string, unknown> = {
@@ -97,7 +108,7 @@ export function ImportRepoDialog({
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-1.5 text-base">
-            <Github className="h-4 w-4" /> Import a repo from GitHub
+            <Github className="h-4 w-4" /> {scanMode ? 'Attach a repo to scan' : 'Import a repo from GitHub'}
           </DialogTitle>
         </DialogHeader>
 
@@ -143,7 +154,9 @@ export function ImportRepoDialog({
             </div>
             {error && <p className="text-xs text-destructive">{error}</p>}
             <p className="text-xs text-muted-foreground">
-              Importing creates a project linked to the repo, then opens it here to spec.
+              {scanMode
+                ? 'The agent clones + reads this repo (read-only) to ground your spec. No project is created.'
+                : 'Importing creates a project linked to the repo, then opens it here to spec.'}
             </p>
           </div>
         )}
