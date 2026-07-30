@@ -533,6 +533,7 @@ export interface AgentRunInput {
   userPrompt: string;
   model?: string;
   anthropicApiKey: string;
+  anthropicBaseUrl?: string;                // route the VM's LLM calls via the spend proxy (atlas #496)
   allowedTools?: string[];
   mcpServers?: Record<string, unknown>;     // atlas `ros` MCP / tracker MCP configs (remote http)
   maxTurns?: number;
@@ -596,6 +597,7 @@ export async function runAgentTurn(input: AgentRunInput): Promise<AgentRunResult
       system_prompt: input.systemPrompt,
       model: input.model ?? null,
       anthropic_api_key: input.anthropicApiKey,
+      anthropic_base_url: input.anthropicBaseUrl ?? null,   // spend-proxy base_url (atlas #496)
       allowed_tools: input.allowedTools ?? null,
       mcp_servers: input.mcpServers ?? {},
       cwd: workdir,

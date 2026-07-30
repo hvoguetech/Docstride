@@ -122,6 +122,7 @@ def run_commands(*, repo_url: str, commands: list[str], env: Optional[dict] = No
 
 
 def run_agent_turn(*, user_prompt: str, system_prompt: str, anthropic_api_key: str,
+                   anthropic_base_url: Optional[str] = None,
                    model: Optional[str] = None, repo_url: Optional[str] = None,
                    git_token: Optional[str] = None, ref: Optional[str] = None,
                    subdir: Optional[str] = None, allowed_tools: Optional[list] = None,
@@ -143,7 +144,7 @@ def run_agent_turn(*, user_prompt: str, system_prompt: str, anthropic_api_key: s
         return None
     body: dict = {
         "userPrompt": user_prompt, "systemPrompt": system_prompt,
-        "anthropicApiKey": anthropic_api_key, "model": model,
+        "anthropicApiKey": anthropic_api_key, "anthropicBaseUrl": anthropic_base_url, "model": model,
         "repoUrl": repo_url, "gitToken": git_token, "ref": ref, "subdir": subdir,
         "allowedTools": allowed_tools, "mcpServers": mcp_servers or {},
         "maxTurns": max_turns, "reuseVmId": reuse_vm_id, "sessionId": session_id,

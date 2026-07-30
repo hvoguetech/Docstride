@@ -99,7 +99,10 @@ async def run(cfg: dict) -> dict:
         permission_mode="default",
         max_turns=int(cfg.get("max_turns", 12)),
         hooks={"PreToolUse": [HookMatcher(matcher="*", hooks=[pre_tool])]},
-        env={"ANTHROPIC_API_KEY": cfg.get("anthropic_api_key", "")},
+        # ANTHROPIC_BASE_URL routes the SDK's calls via the LiteLLM spend proxy (atlas #496) when
+        # the caller passes anthropic_base_url + a workspace virtual key as anthropic_api_key.
+        env={"ANTHROPIC_API_KEY": cfg.get("anthropic_api_key", ""),
+             **({"ANTHROPIC_BASE_URL": cfg["anthropic_base_url"]} if cfg.get("anthropic_base_url") else {})},
     )
     # Multi-turn chat (atlas #480): resume the prior session so the agent keeps the conversation +
     # its context. Only valid in the SAME warm VM (the session files live on that VM's disk).

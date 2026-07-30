@@ -206,6 +206,10 @@ class Settings(BaseSettings):
     # The proxy MASTER key — used only for admin ops (minting/updating per-workspace virtual keys
     # + reading spend, atlas #493). Never a per-call key. Falls back to LLM_PROXY_API_KEY.
     LLM_PROXY_MASTER_KEY: Optional[str] = None
+    # PUBLIC proxy URL — for the Freestyle VM agent (atlas #496), which runs off-Railway and can't
+    # reach the private URL. The VM's Claude SDK gets ANTHROPIC_BASE_URL=<this>/anthropic + the
+    # workspace virtual key. Unset → VM calls stay direct (untracked).
+    LLM_PROXY_PUBLIC_URL: Optional[str] = None
 
     # Dedup (LLM duplicate detection). No-ops without an embeddings key (fail-open).
     OPENAI_API_KEY: Optional[str] = None

@@ -215,11 +215,26 @@ def run_spec_writer_sdk(
 
     # Bound the turn: cap the VM poll deadline AND the HTTP wait (with a small margin so the VM's own
     # "timed out" result returns rather than the HTTP call erroring). A bad turn → fast fallback.
+    # Route the VM's LLM calls through the spend proxy with THIS workspace's virtual key (atlas #496)
+    # so VM spend is metered + budget-enforced like api-process calls. The VM runs off-Railway, so it
+    # uses the PUBLIC proxy URL. Falls back to the resolved key when the proxy/key isn't available.
+    vm_key, vm_base = anthropic_api_key, None
+    from . import llm_proxy
+    if llm_proxy.enabled() and settings.LLM_PROXY_PUBLIC_URL and workspace_id:
+        from . import llm_budget
+        from ..models.workspace import Workspace
+        ws = db.query(Workspace).filter(Workspace.id == workspace_id).first()
+        ws_vkey = llm_budget.workspace_virtual_key(ws) if ws else None
+        if ws_vkey:
+            vm_key = ws_vkey
+            vm_base = settings.LLM_PROXY_PUBLIC_URL.rstrip("/") + "/anthropic"
+
     turn_s = http_timeout or _TURN_TIMEOUT_S
     result = freestyle_client.run_agent_turn(
         user_prompt=user_prompt,
         system_prompt=memory,
-        anthropic_api_key=anthropic_api_key,
+        anthropic_api_key=vm_key,
+        anthropic_base_url=vm_base,
         model=model,
         repo_url=repo_url,
         git_token=git_token,
