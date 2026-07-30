@@ -49,11 +49,12 @@ def _vm_turn(db: Session, document: Document, messages: list, *, router: bool) -
         db.query(Repository).filter(Repository.id == document.repository_id).first()
         if document.repository_id else None
     )
-    # The repo to scan: the owning project OR the doc's attached scan repo (atlas #501) — so a
-    # project-less spec with a scan repo grounds in the interactive chat too. No repo → no VM.
-    scan = spec_writer_sdk.resolve_scan_source(db, document, repository)
-    if not scan:
+    # The repos to scan: the owning project + any attached scan repos (atlas #501/#502) — so a
+    # project-less spec, or a project spec with extra repos, grounds in the interactive chat too.
+    sources = spec_writer_sdk.resolve_scan_sources(db, document, repository)
+    if not sources:
         return None
+    primary, extras = sources[0], sources[1:]
     # Creds: repo-scoped when the doc belongs to a project; else the doc's WORKSPACE key so a
     # project-less scan spec still resolves.
     creds = (ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_writer")
@@ -70,14 +71,16 @@ def _vm_turn(db: Session, document: Document, messages: list, *, router: bool) -
     result = spec_writer_sdk.run_spec_writer_sdk(
         db, repository, document,
         user_prompt=prompt,
-        workspace_id=(scan.get("workspace_id")
+        workspace_id=(primary.get("workspace_id")
                       or (repository.workspace_id if repository is not None else document.workspace_id)),
         run_token="",  # TODO(#479): run-scoped atlas MCP token — repo tools work without it
         anthropic_api_key=creds.api_key,
         model=creds.model,
-        repo_url=scan["repo_url"],
-        git_token=scan.get("git_token"),
-        ref=scan.get("branch"),
+        repo_url=primary["repo_url"],
+        git_token=primary.get("git_token"),
+        ref=primary.get("branch"),
+        extra_repos=[{"repo_url": s["repo_url"], "git_token": s.get("git_token"),
+                      "ref": s.get("branch"), "label": s.get("full_name")} for s in extras],
         reuse_vm_id=(sess.vm_id if sess else None),
         session_id=(sess.sdk_session_id if sess else None),
         keep_warm=True,  # keep the VM warm for the next turn (interactive chat)

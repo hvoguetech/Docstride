@@ -20,7 +20,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Sparkles, Upload, Loader2, FileText, Activity, Plus, X, Send, Check, UserPlus, GitBranch, Github } from 'lucide-react';
+import { Sparkles, Upload, Loader2, FileText, Activity, Plus, X, Send, Check, UserPlus, GitBranch } from 'lucide-react';
 import { subscribeRunStream, subscribeEventStream } from '@/lib/run-stream';
 import { Reasoning } from '@/components/ai/reasoning';
 import { Response } from '@/components/ai/response';
@@ -120,9 +120,9 @@ export function SpecStudioChat({
   onOpenPlan,
   presetCategory,
   branch,
-  scanRepo,
+  scanRepos,
   onOpenScanPicker,
-  onClearScanRepo,
+  onRemoveScanRepo,
   layout = 'card',
   children,
 }: {
@@ -152,14 +152,13 @@ export function SpecStudioChat({
   // The document type to draft the NEXT new spec as — the Builder's "+ New" menu sets this when the
   // user picks a doc type. Seeds the composer's category (which they can still change).
   presetCategory?: string;
-  // The active repo's branch (its GitHub default branch) — shown in a small strip atop the chat so
-  // the repo+branch context is always visible once a project is bound (panel layout only).
+  // The active PROJECT repo's branch — shown as the base chip in the "repos in scope" bar (panel).
   branch?: string;
-  // A repo attached to SCAN for grounding on a project-less spec (atlas #501) — no project created.
-  // Its fields ride the workspace-generate call and it's shown in the top strip + no-project row.
-  scanRepo?: { owner: string; repo: string; github_url: string; branch: string | null } | null;
-  onOpenScanPicker?: () => void;   // open the Builder's "scan a repo" picker
-  onClearScanRepo?: () => void;    // detach the scan repo
+  // Repos attached to SCAN for grounding (atlas #502) — EXTRA sources beyond the project repo, no
+  // project created. Shown as removable chips in the scope bar; ride the workspace-generate call.
+  scanRepos?: { owner: string; repo: string; github_url: string; branch: string | null }[];
+  onOpenScanPicker?: () => void;             // open the multi-select "attach repos to scan" picker
+  onRemoveScanRepo?: (githubUrl: string) => void;  // detach one scan repo
   // 'card'  → the dashboard widget (bordered Card, everything stacked).
   // 'panel' → the Builder middle pane: a full-height chat column whose transcript (empty-state,
   //           streamed run, and `children` such as the clarifying-questions panel) scrolls above
@@ -563,11 +562,8 @@ export function SpecStudioChat({
           `/studio/workspaces/${encodeURIComponent(workspaceSlug)}/specs/generate`,
           { method: 'POST', body: JSON.stringify({
             prompt, category,
-            // Attach a repo to SCAN for grounding (atlas #501) — the spec stays project-less.
-            ...(scanRepo ? {
-              scan_github_owner: scanRepo.owner, scan_github_repo: scanRepo.repo,
-              scan_github_url: scanRepo.github_url, scan_github_branch: scanRepo.branch || undefined,
-            } : {}),
+            // Attach repos to SCAN for grounding (atlas #502) — the spec stays project-less.
+            ...(scanRepos?.length ? { scan_repos: scanRepos } : {}),
           }) });
         onWorkspaceSpecCreated?.({ slug: workspaceSlug, docId: res.document_id, specUrl: res.spec_url });
       } catch (e: any) {
@@ -732,29 +728,8 @@ export function SpecStudioChat({
       <span className="inline-flex items-center gap-1.5 rounded-md bg-muted px-2 py-1 text-xs">
         <FileText className="h-3 w-3" /> Workspace spec — no project
       </span>
-      {/* Attach a repo to SCAN for grounding — no project is created (atlas #501). */}
-      {scanRepo ? (
-        <span className="inline-flex items-center gap-1.5 rounded-md border border-[hsl(var(--copper-border))] bg-[hsl(var(--copper-soft))] px-2 py-1 text-xs text-[hsl(var(--copper))]">
-          <GitBranch className="h-3 w-3" /> Scanning {scanRepo.owner}/{scanRepo.repo}
-          <span className="opacity-70">· {scanRepo.branch || 'main'}</span>
-          {onClearScanRepo && (
-            <button type="button" onClick={onClearScanRepo} className="ml-0.5 rounded hover:bg-black/5" title="Detach scan repo">
-              <X className="h-3 w-3" />
-            </button>
-          )}
-        </span>
-      ) : onOpenScanPicker ? (
-        <button
-          type="button"
-          onClick={onOpenScanPicker}
-          className="inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs hover:bg-accent hover:text-accent-foreground"
-          title="Attach a GitHub repo for the agent to scan — no project is created"
-        >
-          <Github className="h-3 w-3" /> Attach a repo to scan
-        </button>
-      ) : (
-        <span className="text-xs">Drafts to the workspace; attach a project later to build.</span>
-      )}
+      {/* Repos to scan live in the "repos in scope" bar atop the chat (atlas #502). */}
+      <span className="text-xs">Drafts to the workspace; attach repos to scan above.</span>
     </div>
   ) : (
     <div className="flex items-center gap-2 flex-wrap">
@@ -1338,20 +1313,43 @@ export function SpecStudioChat({
     const currentTemplate = templates.find((t) => t.category_slug === category) || null;
     return (
       <div className="flex h-full flex-col">
-        {/* Repo + branch context strip — always visible atop the chat once a repo is in play, so you
-            know what the spec is being written against: the bound PROJECT's repo (atlas #499), or a
-            repo attached purely to SCAN on a project-less spec (atlas #501). */}
-        {(target || scanRepo) && (
-          <div className="flex shrink-0 items-center gap-1.5 border-b px-4 py-1.5 text-[11px] text-muted-foreground">
-            <GitBranch className="h-3 w-3 shrink-0 opacity-70" />
-            {!target && <span className="shrink-0 opacity-70">scanning</span>}
-            <span className="truncate font-medium text-foreground/70">
-              {target || `${scanRepo!.owner}/${scanRepo!.repo}`}
-            </span>
-            <span className="opacity-40">·</span>
-            <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px]">
-              {target ? (branch || 'main') : (scanRepo!.branch || 'main')}
-            </span>
+        {/* "Repos in scope" bar (atlas #499/#500/#501/#502) — every repo the spec is grounded in: the
+            bound PROJECT's repo (base, non-removable) plus any attached SCAN repos (removable), and a
+            "+ repo" to attach more. Works with OR without a project. */}
+        {(target || (scanRepos && scanRepos.length > 0) || onOpenScanPicker) && (
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b px-4 py-1.5 text-[11px] text-muted-foreground">
+            <span className="shrink-0 opacity-70">Repos in scope</span>
+            {target && (
+              <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5" title="This spec's project repo">
+                <GitBranch className="h-3 w-3 opacity-70" />
+                <span className="font-medium text-foreground/70">{target}</span>
+                <span className="font-mono text-[10px] opacity-70">{branch || 'main'}</span>
+              </span>
+            )}
+            {(scanRepos || []).map((r) => (
+              <span key={r.github_url}
+                    className="inline-flex items-center gap-1 rounded border border-[hsl(var(--copper-border))] bg-[hsl(var(--copper-soft))] px-1.5 py-0.5 text-[hsl(var(--copper))]">
+                <GitBranch className="h-3 w-3 opacity-80" />
+                <span className="font-medium">{r.owner}/{r.repo}</span>
+                <span className="font-mono text-[10px] opacity-80">{r.branch || 'main'}</span>
+                {onRemoveScanRepo && (
+                  <button type="button" onClick={() => onRemoveScanRepo(r.github_url)}
+                          className="ml-0.5 rounded hover:bg-black/10" title="Detach this scan repo">
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </span>
+            ))}
+            {onOpenScanPicker && (
+              <button type="button" onClick={onOpenScanPicker}
+                      className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 hover:bg-accent hover:text-accent-foreground"
+                      title="Attach repos for the agent to scan — no project is created">
+                <Plus className="h-3 w-3" /> repo
+              </button>
+            )}
+            {!target && !(scanRepos && scanRepos.length > 0) && (
+              <span className="opacity-70">— attach a repo so the agent can ground the spec in code</span>
+            )}
           </div>
         )}
         <div className="flex-1 space-y-4 overflow-y-auto p-4">

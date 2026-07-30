@@ -45,6 +45,9 @@ class GenerateSpecRequest(BaseModel):
     # Existing documents (ids) to reference: their content is fed to spec_writer as context AND the
     # new spec is linked to them (document_references backlink graph).
     reference_document_ids: list[str] | None = None
+    # EXTRA repos to scan for grounding (atlas #502), beyond this project's own repo. No project
+    # created for them. List of {owner, repo, github_url, branch}.
+    scan_repos: list[dict] | None = None
 
 
 class BuildRequest(BaseModel):
@@ -148,6 +151,11 @@ async def generate_spec(
         db, current_user,
     )
     document = db.query(Document).filter(Document.id == doc.id).first()
+    # Extra scan repos (atlas #502) — beyond this project's own repo. No project created for them.
+    extra = _clean_scan_repos(body.scan_repos or [])
+    if extra:
+        document.scan_repos = extra
+        db.commit()
     from ..core.access import listable_repo_ids_for_user
     ref_ids = _link_reference_docs(db, repository, document, body.reference_document_ids,
                                    allowed_repo_ids=listable_repo_ids_for_user(db, current_user))
@@ -166,8 +174,10 @@ class GenerateWorkspaceSpecRequest(BaseModel):
     prompt: str
     title: str | None = None
     category: str | None = None
-    # Optional repo to SCAN for grounding (atlas #501) — attached to the spec WITHOUT creating a
-    # project. Cloned + read-only by the spec-writer VM. Pass the GitHub repo the picker returned.
+    # Repos to SCAN for grounding (atlas #502) — attached to the spec WITHOUT creating a project;
+    # cloned read-only by the spec-writer VM. List of {owner, repo, github_url, branch}.
+    scan_repos: list[dict] | None = None
+    # Legacy single-repo fields (atlas #501) — still accepted, folded into scan_repos.
     scan_github_owner: str | None = None
     scan_github_repo: str | None = None
     scan_github_url: str | None = None
@@ -251,12 +261,13 @@ async def generate_workspace_spec(
         raise HTTPException(status_code=400, detail="prompt is required")
     document = _create_workspace_spec_doc(
         db, ws, body.title or _derive_title(body.prompt), body.category or "product-spec", current_user)
-    # Attach a scan repo (atlas #501) so this project-less spec still grounds in a real codebase.
-    if (body.scan_github_url or "").strip():
-        document.scan_github_url = body.scan_github_url.strip()
-        document.scan_github_owner = (body.scan_github_owner or "").strip() or None
-        document.scan_github_repo = (body.scan_github_repo or "").strip() or None
-        document.scan_github_branch = (body.scan_github_branch or "").strip() or None
+    # Attach scan repos (atlas #501/#502) so this project-less spec grounds in real codebases.
+    repos = _clean_scan_repos(body.scan_repos or [])
+    if not repos and (body.scan_github_url or "").strip():  # legacy single
+        repos = _clean_scan_repos([{"owner": body.scan_github_owner, "repo": body.scan_github_repo,
+                                    "github_url": body.scan_github_url, "branch": body.scan_github_branch}])
+    if repos:
+        document.scan_repos = repos
         db.commit()
     return _launch_workspace(
         db, workspace=ws, document=document, current_user=current_user,
@@ -265,57 +276,102 @@ async def generate_workspace_spec(
     )
 
 
-class ScanRepoRequest(BaseModel):
-    """Attach (or, when github_url is blank, clear) the repo a project-less spec scans (atlas #501)."""
-    scan_github_owner: str | None = None
-    scan_github_repo: str | None = None
-    scan_github_url: str | None = None
-    scan_github_branch: str | None = None
+class ScanRepoItem(BaseModel):
+    owner: str | None = None
+    repo: str | None = None
+    github_url: str
+    branch: str | None = None
 
 
-def _authorize_workspace_doc(db: Session, document: Document, current_user: User):
-    """A workspace-level doc's author or a member of its workspace may manage its scan repo."""
-    from ..models.workspace import Workspace
-    from ..rbac.enforcer import get_user_roles
+class ScanReposRequest(BaseModel):
+    """Set the FULL list of repos a spec scans for grounding (atlas #502) — the caller owns the list."""
+    repos: list[ScanRepoItem] = []
+
+
+def _authorize_doc(db: Session, document: Document, current_user: User):
+    """May the caller manage this spec's scan repos? Its author always; a project-bound doc via the
+    project's access check; a workspace-level doc via workspace membership."""
     if document.author_id == current_user.id:
         return
+    if document.repository_id:  # project-bound → reuse the repo access check
+        from ..models.repository import Repository
+        repo = db.query(Repository).filter(Repository.id == document.repository_id).first()
+        owner = getattr(getattr(repo, "owner", None), "username", None) if repo else None
+        if repo is not None and owner:
+            try:
+                get_repository_or_404(owner, repo.name, db, current_user)
+                return
+            except HTTPException:
+                pass
+    from ..models.workspace import Workspace
+    from ..rbac.enforcer import get_user_roles
     ws = db.query(Workspace).filter(Workspace.id == document.workspace_id).first() if document.workspace_id else None
-    if ws is None or (ws.owner_id != current_user.id and not get_user_roles(current_user.username, ws.slug)):
-        raise HTTPException(status_code=403, detail="Not allowed to manage this spec")
+    if ws is not None and (ws.owner_id == current_user.id or get_user_roles(current_user.username, ws.slug)):
+        return
+    raise HTTPException(status_code=403, detail="Not allowed to manage this spec")
 
 
-@router.post("/documents/{document_id}/scan-repo")
-def set_document_scan_repo(
+def _project_repo_of(db: Session, document: Document) -> dict | None:
+    """The owning project's repo, as a base (non-removable) scan source for the UI (atlas #502)."""
+    if not document.repository_id:
+        return None
+    from ..models.repository import Repository
+    repo = db.query(Repository).filter(Repository.id == document.repository_id).first()
+    if repo is None or not getattr(repo, "github_url", None):
+        return None
+    return {
+        "owner": getattr(getattr(repo, "owner", None), "username", None),
+        "repo": repo.name,
+        "github_url": repo.github_url,
+        "branch": getattr(repo, "github_default_branch", None),
+    }
+
+
+def _clean_scan_repos(items) -> list[dict]:
+    out: list[dict] = []
+    seen: set = set()
+    for r in items or []:
+        url = (getattr(r, "github_url", None) or (r.get("github_url") if isinstance(r, dict) else None) or "").strip()
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        get = (lambda k: getattr(r, k, None)) if not isinstance(r, dict) else (lambda k: r.get(k))
+        out.append({"owner": (get("owner") or "").strip() or None, "repo": (get("repo") or "").strip() or None,
+                    "github_url": url, "branch": (get("branch") or "").strip() or None})
+    return out
+
+
+@router.get("/documents/{document_id}/scan-repos")
+def get_document_scan_repos(
     document_id: str,
-    body: ScanRepoRequest,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Attach a GitHub repo to an existing spec purely for GROUNDING (atlas #501) — no project is
-    created. Pass a blank ``scan_github_url`` to detach. Returns the doc's current scan pointer."""
+    """The spec's attached scan repos + its owning project's repo (the base). Atlas #502."""
     document = db.query(Document).filter(Document.id == document_id).first()
     if document is None:
         raise HTTPException(status_code=404, detail="Document not found")
-    _authorize_workspace_doc(db, document, current_user)
-    url = (body.scan_github_url or "").strip()
-    if url:
-        document.scan_github_url = url
-        document.scan_github_owner = (body.scan_github_owner or "").strip() or None
-        document.scan_github_repo = (body.scan_github_repo or "").strip() or None
-        document.scan_github_branch = (body.scan_github_branch or "").strip() or None
-    else:  # detach
-        document.scan_github_url = None
-        document.scan_github_owner = None
-        document.scan_github_repo = None
-        document.scan_github_branch = None
+    _authorize_doc(db, document, current_user)
+    return {"repos": [r for r in (document.scan_repos or []) if isinstance(r, dict)],
+            "project_repo": _project_repo_of(db, document)}
+
+
+@router.put("/documents/{document_id}/scan-repos")
+def set_document_scan_repos(
+    document_id: str,
+    body: ScanReposRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Set the spec's attached scan repos (atlas #502) — grounding sources, NO project created. These
+    are EXTRA repos; a project-bound spec also always scans its project's repo. Returns the new list."""
+    document = db.query(Document).filter(Document.id == document_id).first()
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    _authorize_doc(db, document, current_user)
+    document.scan_repos = _clean_scan_repos(body.repos)
     db.commit()
-    return {
-        "document_id": str(document.id),
-        "scan_github_url": document.scan_github_url,
-        "scan_github_owner": document.scan_github_owner,
-        "scan_github_repo": document.scan_github_repo,
-        "scan_github_branch": document.scan_github_branch,
-    }
+    return {"repos": document.scan_repos, "project_repo": _project_repo_of(db, document)}
 
 
 class IntentRequest(BaseModel):

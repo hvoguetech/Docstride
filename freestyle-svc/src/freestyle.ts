@@ -529,6 +529,9 @@ export interface AgentRunInput {
   gitToken?: string;
   ref?: string;                             // pin the checkout to a commit/branch/spec-revision
   subdir?: string;
+  // Additional repos to clone + scan for grounding (atlas #502) — checked out under /tmp/scan-repos/
+  // and their paths appended to the system prompt so the agent Read/Grep/Globs across them.
+  extraRepos?: { repoUrl: string; gitToken?: string; ref?: string; label?: string }[];
   systemPrompt: string;                     // atlas-emitted CLAUDE.md (injected, isolated)
   userPrompt: string;
   model?: string;
@@ -590,11 +593,46 @@ export async function runAgentTurn(input: AgentRunInput): Promise<AgentRunResult
       await execChecked(vm, `bash -lc 'bash /tmp/agent-clone.sh'`, 5 * 60_000, "clone");
     }
 
+    // 1b. Clone additional scan repos (atlas #502) under /tmp/scan-repos/<safe>, so the agent can
+    //     Read/Grep/Glob ACROSS repos. Idempotent (skip when already present) so a warm VM picks up
+    //     a newly-attached repo. Best-effort per repo — a clone failure never kills the turn. We
+    //     append the concrete in-VM paths to the system prompt (atlas names the repos; we place them).
+    const SCAN_ROOT = "/tmp/scan-repos";
+    const scanMounts: { label: string; path: string }[] = [];
+    for (const er of input.extraRepos ?? []) {
+      if (!er?.repoUrl) continue;
+      const safe = (er.label || er.repoUrl).replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "repo";
+      const dir = `${SCAN_ROOT}/${safe}`;
+      scanMounts.push({ label: er.label || safe, path: dir });
+      const present: any = await vm
+        .exec({ command: `bash -lc 'test -d ${dir}/.git && echo yes || true'`, timeoutMs: 15000 })
+        .catch(() => ({ stdout: "" }));
+      if (`${present.stdout ?? ""}`.includes("yes")) continue; // already cloned on this (warm) VM
+      const depth = er.ref ? "" : "--depth 1 ";
+      const checkout = er.ref ? `git -C ${dir} checkout ${shq(er.ref)} || true\n` : "";
+      const scanClone =
+        `set -e\nmkdir -p ${SCAN_ROOT}\nrm -rf ${dir}\n` +
+        `git clone ${depth}${shq(authedUrl(er.repoUrl, er.gitToken))} ${dir}\n${checkout}`;
+      await vm.fs.writeTextFile(`/tmp/scan-clone.sh`, scanClone);
+      try {
+        await execChecked(vm, `bash -lc 'bash /tmp/scan-clone.sh'`, 5 * 60_000, `scan-clone ${safe}`);
+      } catch { /* best-effort — skip a repo that won't clone */ }
+    }
+    let systemPrompt = input.systemPrompt;
+    if (scanMounts.length) {
+      const lines = scanMounts.map((m) => `- ${m.label} → ${m.path}`).join("\n");
+      systemPrompt +=
+        `\n\n## Additional repositories to scan (read-only, atlas #502)\n` +
+        `Besides the repo at your working directory, these repos are checked out locally for ` +
+        `grounding. To search them, pass the repo's path to Grep/Glob (their \`path\` argument) or ` +
+        `Read files by absolute path:\n${lines}\n`;
+    }
+
     // 2. Upload the driver + the run-config (secrets go in the config file, not the argv/log).
     await vm.fs.writeTextFile(`/tmp/agent_driver.py`, AGENT_DRIVER_PY);
     const cfg = {
       user_prompt: input.userPrompt,
-      system_prompt: input.systemPrompt,
+      system_prompt: systemPrompt,
       model: input.model ?? null,
       anthropic_api_key: input.anthropicApiKey,
       anthropic_base_url: input.anthropicBaseUrl ?? null,   // spend-proxy base_url (atlas #496)

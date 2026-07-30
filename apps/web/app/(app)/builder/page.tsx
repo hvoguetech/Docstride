@@ -48,6 +48,8 @@ interface Repo {
 interface ReposResponse {
   repositories: Repo[];
 }
+// A repo attached to a spec purely for the agent to SCAN/ground on (atlas #502) — no project created.
+type ScanRepo = { owner: string; repo: string; github_url: string; branch: string | null };
 // A spec row for the cross-project switcher (GET /builder/specs). Each carries its project
 // (owner/repo) — so selecting a spec binds both the active doc and its project — plus its
 // editorial category, so the switcher can group by category.
@@ -94,9 +96,10 @@ export default function BuilderPage() {
   const [activeRepo, setActiveRepo] = useState<string>(''); // "owner/name"
   const [activeBranch, setActiveBranch] = useState<string>(''); // the active repo's branch (shown atop chat)
   const [importOpen, setImportOpen] = useState(false);      // "Import repo from GitHub" dialog
-  const [scanOpen, setScanOpen] = useState(false);          // "Attach a repo to scan" dialog (#501)
-  // A repo attached to SCAN for grounding on a project-less spec (atlas #501) — no project created.
-  const [scanRepo, setScanRepo] = useState<{ owner: string; repo: string; github_url: string; branch: string | null } | null>(null);
+  const [scanOpen, setScanOpen] = useState(false);          // "Attach repos to scan" dialog (#501/#502)
+  // Repos attached to SCAN for grounding (atlas #502) — extra grounding sources, no project created.
+  // For a project-bound spec these are IN ADDITION to the project's own repo (the base).
+  const [scanRepos, setScanRepos] = useState<ScanRepo[]>([]);
   const [docTypes, setDocTypes] = useState<{ slug: string; name: string }[]>([]); // platform doc types
   const [presetCategory, setPresetCategory] = useState('');  // "+ New" picks a type → seeds the composer
   // The active workspace (drives the repo-less "draft without a project" path — #401 Phase 2b).
@@ -248,6 +251,36 @@ export default function BuilderPage() {
   const activeDocId =
     activeDoc && activeDoc.owner === owner && activeDoc.repo === repo ? activeDoc.docId : '';
 
+  // Scan repos (atlas #502): load the active spec's attached list; keep the locally-built list for a
+  // not-yet-created draft (project-less), which rides the workspace-generate call.
+  useEffect(() => {
+    if (!activeDocId) return;
+    let cancelled = false;
+    apiFetch<{ repos: ScanRepo[] }>(`/studio/documents/${activeDocId}/scan-repos`)
+      .then((r) => { if (!cancelled) setScanRepos(Array.isArray(r?.repos) ? r.repos : []); })
+      .catch(() => { if (!cancelled) setScanRepos([]); });
+    return () => { cancelled = true; };
+  }, [activeDocId]);
+
+  // Persist the scan set to the active doc (best-effort; local state already reflects the change).
+  const persistScanRepos = (repos: ScanRepo[]) => {
+    if (!activeDocId) return; // no doc yet → sent with the workspace-generate call instead
+    apiFetch(`/studio/documents/${activeDocId}/scan-repos`,
+      { method: 'PUT', body: JSON.stringify({ repos }) }).catch(() => { /* best-effort */ });
+  };
+  const toggleScanRepo = (info: ScanRepo) => {
+    setScanRepos((cur) => {
+      const next = cur.some((r) => r.github_url === info.github_url)
+        ? cur.filter((r) => r.github_url !== info.github_url)
+        : [...cur, info];
+      persistScanRepos(next);
+      return next;
+    });
+  };
+  const removeScanRepo = (url: string) => {
+    setScanRepos((cur) => { const next = cur.filter((r) => r.github_url !== url); persistScanRepos(next); return next; });
+  };
+
   // The active spec's row (from the cross-project list) → names + statuses the top bar.
   const activeSpecRow = allSpecs.find((s) => s.id === activeDocId) || null;
   const status: { label: string; tone: Tone } = !activeDocId
@@ -394,13 +427,11 @@ export default function BuilderPage() {
             <DropdownMenuItem onClick={() => setImportOpen(true)} className="mt-1 gap-2 border-t pt-2">
               <Github className="h-4 w-4 shrink-0" /> Import repo from GitHub
             </DropdownMenuItem>
-            {/* Attach a repo the agent SCANS to ground a project-less spec — no project created (#501). */}
+            {/* Attach repos the agent SCANS for grounding (atlas #501/#502) — works with or without a
+                project; extras add to the project's own repo. Opens the multi-select picker. */}
             {workspaceSlug && (
-              <DropdownMenuItem
-                onClick={() => { setActiveDoc(null); setActiveRepo(''); setPresetCategory(''); setSpecSearch(''); setScanOpen(true); }}
-                className="gap-2"
-              >
-                <Search className="h-4 w-4 shrink-0" /> Scan a repo (no project)
+              <DropdownMenuItem onClick={() => setScanOpen(true)} className="gap-2">
+                <Search className="h-4 w-4 shrink-0" /> Attach repos to scan
               </DropdownMenuItem>
             )}
           </DropdownMenuContent>
@@ -446,19 +477,20 @@ export default function BuilderPage() {
           setImportOpen(false);
           setActiveRepo(`${owner}/${repo}`);
           setActiveBranch(branch || '');   // show the picked repo's branch atop the chat right away
-          setScanRepo(null);    // importing binds a project — the scan-repo attachment no longer applies
+          setScanRepos([]);     // fresh project spec — start with just the project repo as the base
           setActiveDoc(null);   // fresh project → start a new spec against it
           loadSpecs();          // refresh the switcher so the imported project's specs appear
         }}
       />
 
-      {/* Attach a repo to SCAN for grounding a project-less spec (atlas #501) — no project created. */}
+      {/* Attach repos to SCAN for grounding (atlas #501/#502) — multi-select, no project created. */}
       <ImportRepoDialog
         open={scanOpen}
         onOpenChange={setScanOpen}
         username={user?.username || ''}
         onImported={() => { /* unused in scan mode */ }}
-        onScanSelected={(info) => { setScanOpen(false); setScanRepo(info); }}
+        onScanSelected={toggleScanRepo}
+        scanSelectedUrls={scanRepos.map((r) => r.github_url)}
       />
 
       {/* ── Panes ───────────────────────────────────────────────────────────── */}
@@ -473,9 +505,9 @@ export default function BuilderPage() {
             workspaceSlug={workspaceSlug || undefined}
             activeRepo={owner && repo ? activeRepo : undefined}
             branch={owner && repo ? (activeBranch || undefined) : undefined}
-            scanRepo={!owner || !repo ? scanRepo : null}
+            scanRepos={scanRepos}
             onOpenScanPicker={() => setScanOpen(true)}
-            onClearScanRepo={() => setScanRepo(null)}
+            onRemoveScanRepo={removeScanRepo}
             activeDocId={activeDocId || undefined}
             activeSpecTitle={activeSpecRow?.title || undefined}
             onClearActiveSpec={() => setActiveDoc(null)}

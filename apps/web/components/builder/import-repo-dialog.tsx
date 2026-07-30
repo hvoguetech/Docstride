@@ -14,7 +14,7 @@ import { apiFetch } from '@/lib/use-api';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Github, Search, Loader2, Lock, Globe } from 'lucide-react';
+import { Github, Search, Loader2, Lock, Globe, Check } from 'lucide-react';
 
 interface GhRepo {
   id: number; full_name: string; owner: string; name: string;
@@ -27,17 +27,19 @@ function sanitizeName(s: string): string {
 }
 
 export function ImportRepoDialog({
-  open, onOpenChange, username, onImported, onScanSelected,
+  open, onOpenChange, username, onImported, onScanSelected, scanSelectedUrls,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
   username: string;
   onImported: (info: { owner: string; repo: string; branch?: string | null }) => void;
-  // SCAN mode (atlas #501): when provided, picking a repo does NOT create a project — it just
-  // returns the GitHub repo so the caller can attach it to a project-less spec as a grounding source.
+  // SCAN mode (atlas #501/#502): when provided, picking a repo does NOT create a project — it TOGGLES
+  // the repo in the caller's scan set (grounding sources). The dialog stays open for multi-select.
   onScanSelected?: (info: { owner: string; repo: string; github_url: string; branch: string | null }) => void;
+  scanSelectedUrls?: string[];  // github_urls already attached — rendered with a check
 }) {
   const scanMode = Boolean(onScanSelected);
+  const selectedSet = new Set(scanSelectedUrls || []);
   const [wsId, setWsId] = useState<string | null>(null);
   const [repos, setRepos] = useState<GhRepo[]>([]);
   const [loading, setLoading] = useState(false);
@@ -75,11 +77,10 @@ export function ImportRepoDialog({
 
   const importRepo = async (r: GhRepo) => {
     if (importing != null) return;
-    // SCAN mode: don't create a project — just hand the picked repo back to attach as a grounding
-    // source on a project-less spec (atlas #501).
+    // SCAN mode: don't create a project — TOGGLE the repo in the caller's scan set. Stay open so the
+    // user can attach several (atlas #502).
     if (scanMode) {
       onScanSelected!({ owner: r.owner, repo: r.name, github_url: r.html_url || '', branch: r.default_branch ?? null });
-      onOpenChange(false);
       return;
     }
     setImporting(r.id); setError(null);
@@ -133,31 +134,43 @@ export function ImportRepoDialog({
             <div className="max-h-72 divide-y overflow-auto rounded-md border">
               {filtered.length === 0 ? (
                 <div className="px-2 py-3 text-sm text-muted-foreground">No repositories match.</div>
-              ) : filtered.slice(0, 200).map((r) => (
+              ) : filtered.slice(0, 200).map((r) => {
+                const checked = scanMode && selectedSet.has(r.html_url || '');
+                return (
                 <button
                   key={r.id}
                   type="button"
                   disabled={importing != null}
                   onClick={() => importRepo(r)}
-                  className="flex w-full items-center gap-2 px-2 py-2 text-left text-sm hover:bg-muted disabled:opacity-60"
+                  className={`flex w-full items-center gap-2 px-2 py-2 text-left text-sm hover:bg-muted disabled:opacity-60${checked ? ' bg-muted/60' : ''}`}
                 >
                   {importing === r.id
                     ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-                    : <Github className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />}
+                    : checked
+                      ? <Check className="h-3.5 w-3.5 shrink-0 text-[hsl(var(--copper))]" />
+                      : <Github className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />}
                   <span className="min-w-0 flex-1 truncate">{r.full_name}</span>
                   {r.language && <span className="shrink-0 text-[11px] text-muted-foreground">{r.language}</span>}
                   {r.private
                     ? <Lock className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                     : <Globe className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />}
                 </button>
-              ))}
+                );
+              })}
             </div>
             {error && <p className="text-xs text-destructive">{error}</p>}
             <p className="text-xs text-muted-foreground">
               {scanMode
-                ? 'The agent clones + reads this repo (read-only) to ground your spec. No project is created.'
+                ? 'Pick one or more repos — the agent clones + reads them (read-only) to ground your spec. No project is created.'
                 : 'Importing creates a project linked to the repo, then opens it here to spec.'}
             </p>
+            {scanMode && (
+              <div className="flex justify-end pt-1">
+                <Button size="sm" onClick={() => onOpenChange(false)}>
+                  Done{selectedSet.size ? ` (${selectedSet.size})` : ''}
+                </Button>
+              </div>
+            )}
           </div>
         )}
       </DialogContent>

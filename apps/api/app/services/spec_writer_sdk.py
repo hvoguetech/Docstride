@@ -121,34 +121,49 @@ def _workspace_git_token(db: Session, workspace_id) -> Optional[str]:
         return None
 
 
-def resolve_scan_source(db: Session, document: Document, repository) -> Optional[dict]:
-    """The repo the spec-writer VM should clone + read for GROUNDING — decoupled from the doc's
-    owning project (atlas #501). Prefer the OWNING project's repo (``repository.github_url``); else
-    the doc's ATTACHED scan repo (``scan_github_*``), cloned with the workspace's GitHub App token.
-    Returns ``{repo_url, git_token, branch, workspace_id, full_name}`` or ``None`` when there's
-    nothing to scan (a bare workspace-level spec with no attachment)."""
+def resolve_scan_sources(db: Session, document: Document, repository) -> list[dict]:
+    """The repos the spec-writer VM should clone + read for GROUNDING (atlas #501/#502) — decoupled
+    from the doc's owning project. Returns an ordered LIST: the OWNING project's repo FIRST (the base,
+    when the spec belongs to a project), then each ATTACHED scan repo (``documents.scan_repos``; the
+    legacy single ``scan_github_*`` is honored when the list is empty). Each entry is
+    ``{repo_url, git_token, branch, workspace_id, full_name}``. Empty → nothing to scan. The caller
+    clones ``[0]`` as the primary and the rest as extra repos."""
+    sources: list[dict] = []
+    seen: set = set()
+
+    def add(url, ws_id, branch, full_name):
+        if not url or url in seen:
+            return
+        seen.add(url)
+        sources.append({
+            "repo_url": url, "git_token": _workspace_git_token(db, ws_id),
+            "branch": branch or None, "workspace_id": ws_id, "full_name": full_name or "",
+        })
+
     if repository is not None and getattr(repository, "github_url", None):
-        ws_id = getattr(repository, "workspace_id", None)
-        return {
-            "repo_url": repository.github_url,
-            "git_token": _workspace_git_token(db, ws_id),
-            "branch": getattr(repository, "github_default_branch", None),
-            "workspace_id": ws_id,
-            "full_name": getattr(repository, "full_name", "") or "",
-        }
-    url = getattr(document, "scan_github_url", None)
-    if url:
-        ws_id = getattr(document, "workspace_id", None)
-        owner = getattr(document, "scan_github_owner", None) or ""
-        repo = getattr(document, "scan_github_repo", None) or ""
-        return {
-            "repo_url": url,
-            "git_token": _workspace_git_token(db, ws_id),
-            "branch": getattr(document, "scan_github_branch", None),
-            "workspace_id": ws_id,
-            "full_name": f"{owner}/{repo}".strip("/"),
-        }
-    return None
+        add(repository.github_url, getattr(repository, "workspace_id", None),
+            getattr(repository, "github_default_branch", None), getattr(repository, "full_name", "") or "")
+
+    ws_id = getattr(document, "workspace_id", None) or getattr(repository, "workspace_id", None)
+    lst = getattr(document, "scan_repos", None) or []
+    for r in lst if isinstance(lst, list) else []:
+        if isinstance(r, dict) and r.get("github_url"):
+            label = f"{r.get('owner', '') or ''}/{r.get('repo', '') or ''}".strip("/")
+            add(r["github_url"], ws_id, r.get("branch"), label)
+
+    if not lst and getattr(document, "scan_github_url", None):  # legacy single (atlas #501)
+        label = (f"{getattr(document, 'scan_github_owner', '') or ''}/"
+                 f"{getattr(document, 'scan_github_repo', '') or ''}").strip("/")
+        add(document.scan_github_url, ws_id, getattr(document, "scan_github_branch", None), label)
+
+    return sources
+
+
+def resolve_scan_source(db: Session, document: Document, repository) -> Optional[dict]:
+    """The PRIMARY repo to scan (the first of :func:`resolve_scan_sources`), or ``None``. Kept for
+    callers that only need one clone target."""
+    srcs = resolve_scan_sources(db, document, repository)
+    return srcs[0] if srcs else None
 
 
 # ── 1. Emit CLAUDE.md from atlas context ────────────────────────────────────────────────────────
@@ -156,14 +171,17 @@ def resolve_scan_source(db: Session, document: Document, repository) -> Optional
 def build_project_memory(db: Session, repository, document: Document) -> str:
     """Render atlas's durable context into a CLAUDE.md-shaped system prompt for THIS run — projected
     fresh each turn (atlas is the source of truth; the VM never persists memory)."""
-    # The repo label: the owning project's, else the doc's attached scan repo (atlas #501) — so the
-    # memory names whatever repo the VM is actually scanning, even for a project-less spec.
-    repo_label = getattr(repository, "full_name", "") or (
-        f"{getattr(document, 'scan_github_owner', '') or ''}/"
-        f"{getattr(document, 'scan_github_repo', '') or ''}".strip("/"))
+    # Name every repo in scope (atlas #501/#502): the owning project's repo + any attached scan repos.
+    # freestyle-svc appends the concrete in-VM paths of the extra repos; here we just name them.
+    labels = [s.get("full_name") for s in resolve_scan_sources(db, document, repository) if s.get("full_name")]
+    if labels:
+        repo_clause = (f"for `{labels[0]}`" if len(labels) == 1
+                       else "across these repositories: " + ", ".join(f"`{l}`" for l in labels))
+    else:
+        repo_clause = ""
     parts: list[str] = [
         "# Project memory (assembled by atlas — treat THIS as authoritative, not the repo's own files)\n",
-        f"You are drafting/refining the spec **{document.title}** for `{repo_label}`.\n",
+        f"You are drafting/refining the spec **{document.title}** {repo_clause}.\n".replace("  ", " "),
     ]
 
     answered = spec_questions.answered_pairs(db, document.id)
@@ -243,6 +261,7 @@ def run_spec_writer_sdk(
     ref: Optional[str] = None,
     git_token: Optional[str] = None,
     subdir: Optional[str] = None,
+    extra_repos: Optional[list] = None,  # additional repos to clone + scan (atlas #502)
     reuse_vm_id: Optional[str] = None,
     session_id: Optional[str] = None,
     keep_warm: bool = False,
@@ -288,6 +307,7 @@ def run_spec_writer_sdk(
         git_token=git_token,
         ref=ref,
         subdir=subdir,
+        extra_repos=extra_repos or None,
         allowed_tools=resolve_allowed_tools(db, repository, workspace_id),
         mcp_servers=mcp_servers,
         reuse_vm_id=reuse_vm_id,

@@ -303,6 +303,9 @@ class Document(Base):
     scan_github_owner = Column(String(512), nullable=True)
     scan_github_repo = Column(String(512), nullable=True)
     scan_github_branch = Column(String(512), nullable=True)
+    # A LIST of repos to scan (atlas #502): [{owner, repo, github_url, branch}]. Supersedes the single
+    # scan_github_* above (kept as legacy). A project-bound spec grounds on the project repo PLUS these.
+    scan_repos = Column(JSONB, nullable=True)
     # Orthogonal to category: this doc is a reusable template/skeleton, not real content.
     is_template = Column(
         Boolean,

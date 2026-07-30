@@ -125,7 +125,8 @@ def run_agent_turn(*, user_prompt: str, system_prompt: str, anthropic_api_key: s
                    anthropic_base_url: Optional[str] = None,
                    model: Optional[str] = None, repo_url: Optional[str] = None,
                    git_token: Optional[str] = None, ref: Optional[str] = None,
-                   subdir: Optional[str] = None, allowed_tools: Optional[list] = None,
+                   subdir: Optional[str] = None, extra_repos: Optional[list] = None,
+                   allowed_tools: Optional[list] = None,
                    mcp_servers: Optional[dict] = None, max_turns: Optional[int] = None,
                    reuse_vm_id: Optional[str] = None, session_id: Optional[str] = None,
                    keep_warm: bool = False, timeout_ms: Optional[int] = None,
@@ -146,6 +147,10 @@ def run_agent_turn(*, user_prompt: str, system_prompt: str, anthropic_api_key: s
         "userPrompt": user_prompt, "systemPrompt": system_prompt,
         "anthropicApiKey": anthropic_api_key, "anthropicBaseUrl": anthropic_base_url, "model": model,
         "repoUrl": repo_url, "gitToken": git_token, "ref": ref, "subdir": subdir,
+        # Additional repos to clone + scan (atlas #502) — normalized to the service's camelCase.
+        "extraRepos": ([{"repoUrl": r.get("repo_url"), "gitToken": r.get("git_token"),
+                         "ref": r.get("ref"), "label": r.get("label")} for r in extra_repos]
+                       if extra_repos else None),
         "allowedTools": allowed_tools, "mcpServers": mcp_servers or {},
         "maxTurns": max_turns, "reuseVmId": reuse_vm_id, "sessionId": session_id,
         "keepWarm": keep_warm, "timeoutMs": timeout_ms, "runId": run_id,
