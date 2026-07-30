@@ -84,6 +84,29 @@ const COMMANDS = [
     usage: 'Usage: /invite @username (share with a member)  ·  /invite link (a link anyone signed in can open to watch)' },
 ];
 
+// A node of a document type's structure template (atlas #372) — title + hint, optional flag, nesting.
+interface TplSection { title: string; hint?: string; required?: boolean; children?: TplSection[] }
+
+// Render a template's section tree as a compact outline (the "this is what we'll draft" preview).
+function TemplateOutline({ sections, level = 0 }: { sections: TplSection[]; level?: number }) {
+  return (
+    <ul className={level ? 'ml-3 mt-0.5 space-y-1 border-l pl-3' : 'space-y-1.5'}>
+      {sections.map((s, i) => (
+        <li key={`${s.title}-${i}`}>
+          <div className="flex items-baseline gap-1.5">
+            <span className="text-sm font-medium">{s.title}</span>
+            {s.required === false && (
+              <span className="text-[10px] uppercase tracking-wide text-muted-foreground">optional</span>
+            )}
+          </div>
+          {s.hint && <div className="text-xs text-muted-foreground">{s.hint}</div>}
+          {s.children?.length ? <TemplateOutline sections={s.children} level={level + 1} /> : null}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function SpecStudioChat({
   repos: initialRepos,
   onSpecCreated,
@@ -163,6 +186,9 @@ export function SpecStudioChat({
   // backend spec_writer drafts against (product-spec by default). Fetched per project.
   const [category, setCategory] = useState('product-spec');
   const [categories, setCategories] = useState<{ slug: string; name: string }[]>([]);
+  // Resolved structure templates per document type — used to PREVIEW the selected type's structure
+  // in the intro so you see what you're about to draft (atlas #372).
+  const [templates, setTemplates] = useState<{ category_slug: string; name: string; sections: TplSection[] }[]>([]);
   useEffect(() => {
     const [o, r] = target.split('/');
     if (!o || !r) { setCategories([]); return; }
@@ -188,6 +214,17 @@ export function SpecStudioChat({
   useEffect(() => {
     if (presetCategory) setCategory(presetCategory);
   }, [presetCategory]);
+
+  // Resolved structure templates for this workspace's document types — to preview the selected type.
+  useEffect(() => {
+    if (!workspaceSlug) { setTemplates([]); return; }
+    let cancelled = false;
+    apiFetch<{ category_slug: string; name: string; sections: TplSection[] }[]>(
+      `/workspaces/${encodeURIComponent(workspaceSlug)}/document-templates`)
+      .then((rows) => { if (!cancelled) setTemplates(Array.isArray(rows) ? rows : []); })
+      .catch(() => { if (!cancelled) setTemplates([]); });
+    return () => { cancelled = true; };
+  }, [workspaceSlug]);
 
   // Reference documents (@ mention / + picker): ANY doc the user can access, across projects — not
   // just the active project's — so each carries its project (owner/repo) for disambiguation.
@@ -1234,20 +1271,39 @@ export function SpecStudioChat({
   // ── Panel layout: full-height chat column with a sticky composer (Builder) ──
   if (layout === 'panel') {
     const showIntro = !launch && !children;
+    // The structure the selected document type will be drafted with — previewed in the intro.
+    const currentTemplate = templates.find((t) => t.category_slug === category) || null;
     return (
       <div className="flex h-full flex-col">
         <div className="flex-1 space-y-4 overflow-y-auto p-4">
           {showIntro && (
-            <div className="flex h-full flex-col items-center justify-center px-6 text-center">
-              <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-[hsl(var(--copper))] to-[hsl(var(--terracotta))] text-white shadow-lg shadow-[hsl(var(--copper))]/20">
-                <Sparkles className="h-7 w-7" />
+            currentTemplate && currentTemplate.sections?.length ? (
+              <div className="mx-auto max-w-md space-y-3 py-4">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[hsl(var(--copper))] to-[hsl(var(--terracotta))] text-white shadow">
+                    <Sparkles className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-sm font-semibold">New {currentTemplate.name}</h2>
+                    <p className="text-xs text-muted-foreground">Describe your idea below — it'll be drafted with this structure:</p>
+                  </div>
+                </div>
+                <div className="rounded-lg border bg-muted/20 p-3">
+                  <TemplateOutline sections={currentTemplate.sections} />
+                </div>
               </div>
-              <h2 className="text-base font-semibold">Start with a spec</h2>
-              <p className="mt-1 max-w-sm text-sm text-muted-foreground">
-                Describe an idea to draft a spec, upload one, or resume an existing spec —
-                then watch the orchestrator take it from there.
-              </p>
-            </div>
+            ) : (
+              <div className="flex h-full flex-col items-center justify-center px-6 text-center">
+                <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-[hsl(var(--copper))] to-[hsl(var(--terracotta))] text-white shadow-lg shadow-[hsl(var(--copper))]/20">
+                  <Sparkles className="h-7 w-7" />
+                </div>
+                <h2 className="text-base font-semibold">Start with a spec</h2>
+                <p className="mt-1 max-w-sm text-sm text-muted-foreground">
+                  Describe an idea to draft a spec, upload one, or resume an existing spec —
+                  then watch the orchestrator take it from there.
+                </p>
+              </div>
+            )
           )}
           {sessionNode}
           {askNode}
