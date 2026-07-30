@@ -14,6 +14,7 @@ import {
 } from '@/components/ui/dialog';
 import { Sparkles, Loader2, Ban, KeyRound, AlertTriangle } from 'lucide-react';
 import { toast } from 'sonner';
+import { LlmBudgetCard } from './llm-budget-card';
 
 interface StageBrief {
   stage: string; label: string; kind: string; model: string | null;
@@ -93,6 +94,8 @@ export default function WorkspaceAISettingsPage() {
           admin &ldquo;Platform&nbsp;AI&rdquo; console.
         </p>
       </div>
+
+      <LlmBudgetCard slug={slug} />
 
       {isLoading && (
         <div className="flex justify-center py-12 text-muted-foreground"><Loader2 className="mr-2 h-5 w-5 animate-spin" /> Loading…</div>
