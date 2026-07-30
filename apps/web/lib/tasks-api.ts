@@ -35,12 +35,14 @@ export async function tasksQuery<T = any>(
 
   if (res.status === 401) {
     // No silent demo auto-login: signing the caller in as alice@example.com here
-    // would hand any unauthenticated visitor alice's tasks. Drop the session and
-    // route to /login instead.
+    // would hand any unauthenticated visitor alice's tasks. Drop the session via
+    // /logout (clears the httpOnly cookie too — see lib/use-api.clearSessionAndRedirect),
+    // otherwise the still-valid cookie bounces a token-less client back into the app.
     if (typeof window !== 'undefined') {
       localStorage.removeItem('authToken');
       localStorage.removeItem('refreshToken');
-      if (window.location.pathname !== '/login') window.location.href = '/login';
+      const path = window.location.pathname;
+      if (path !== '/login' && path !== '/logout') window.location.href = '/logout';
     }
     throw new Error('Unauthorized');
   }

@@ -21,8 +21,13 @@ function clearSessionAndRedirect() {
   if (typeof window === 'undefined') return;
   localStorage.removeItem('authToken');
   localStorage.removeItem('refreshToken');
-  if (window.location.pathname !== '/login') {
-    window.location.href = '/login';
+  // Route through /logout (a Route Handler) so the httpOnly authToken COOKIE is cleared
+  // server-side too. Going straight to /login would leave the cookie intact, and the login
+  // page ("already logged in" → /dashboard) would bounce a token-less client back into the
+  // app forever. Guard both paths so we don't re-enter the redirect.
+  const path = window.location.pathname;
+  if (path !== '/login' && path !== '/logout') {
+    window.location.href = '/logout';
   }
 }
 
