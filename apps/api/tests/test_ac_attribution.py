@@ -74,3 +74,47 @@ def test_ambiguous_pr_is_skipped(client, owner, repo, make_spec_doc, make_issue,
     db.flush()
     base = f"/api/v1/repos/{owner.username}/{repo.name}/documents/{doc.id}/ac-attribution-suggestions"
     assert client.get(base).json()["count"] == 0
+
+
+def _two_section_doc(db, make_spec_doc, make_issue):
+    """A doc with two sections linked to two different issues (→ 2 candidate issues), and one
+    AC in the first section. Returns (doc, secA, issueA, issueB, ac)."""
+    doc = make_spec_doc()
+    a_sec = SpecSection(document_id=doc.id, title="Auth", content="", position=0, level=2)
+    b_sec = SpecSection(document_id=doc.id, title="Billing", content="", position=1, level=2)
+    db.add_all([a_sec, b_sec]); db.flush()
+    issue_a, issue_b = make_issue(), make_issue()
+    a_sec.linked_issue_id = issue_a.id
+    b_sec.linked_issue_id = issue_b.id
+    ac = AcceptanceCriterion(section_id=a_sec.id, ref="AC-1", description="bill the card",
+                             status=ACStatus.not_met, position=0)
+    db.add(ac); db.flush()
+    return doc, a_sec, issue_a, issue_b, ac
+
+
+def test_semantic_suggests_best_fit_issue(monkeypatch, owner, repo, make_spec_doc, make_issue, db):
+    from app.services import ac_attribution
+    doc, a_sec, issue_a, issue_b, ac = _two_section_doc(db, make_spec_doc, make_issue)
+
+    # Model attributes AC-1 (currently inheriting issue_a) to issue_b instead.
+    monkeypatch.setattr(ac_attribution.llm_router, "complete",
+                        lambda *a, **k: '{"AC-1": %d}' % issue_b.number)
+    out = ac_attribution.suggest_semantic(db, doc, repo)
+    assert len(out) == 1
+    assert out[0]["source"] == "semantic"
+    assert out[0]["current_issue_number"] == issue_a.number
+    assert out[0]["suggested_issue_number"] == issue_b.number
+
+
+def test_semantic_declines_and_ignores_hallucinations(monkeypatch, owner, repo, make_spec_doc, make_issue, db):
+    from app.services import ac_attribution
+    doc, a_sec, issue_a, issue_b, ac = _two_section_doc(db, make_spec_doc, make_issue)
+
+    # null → declined; a number not in the candidate list → ignored. Either way: no proposal.
+    monkeypatch.setattr(ac_attribution.llm_router, "complete", lambda *a, **k: '{"AC-1": null}')
+    assert ac_attribution.suggest_semantic(db, doc, repo) == []
+    monkeypatch.setattr(ac_attribution.llm_router, "complete", lambda *a, **k: '{"AC-1": 999999}')
+    assert ac_attribution.suggest_semantic(db, doc, repo) == []
+    # LLM unavailable → empty, no crash.
+    monkeypatch.setattr(ac_attribution.llm_router, "complete", lambda *a, **k: None)
+    assert ac_attribution.suggest_semantic(db, doc, repo) == []

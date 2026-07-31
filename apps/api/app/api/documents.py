@@ -1047,7 +1047,15 @@ async def get_ac_attribution_suggestions(
     document = _resolve_document_or_404(owner, repo, doc_id, db, current_user)
     repository = get_repository_or_404(owner, repo, db, current_user)
     suggestions = ac_attribution.suggest_for_document(db, document, repository)
-    return {"document_id": str(document.id), "suggestions": suggestions, "count": len(suggestions)}
+    # How many issues this spec could attribute to — the UI offers the (LLM) "by similarity"
+    # path only when there are ≥2 to disambiguate; with 0-1, section inheritance is enough.
+    candidate_issue_count = len(ac_attribution._doc_candidate_issues(db, document, repository))
+    return {
+        "document_id": str(document.id),
+        "suggestions": suggestions,
+        "count": len(suggestions),
+        "candidate_issue_count": candidate_issue_count,
+    }
 
 
 @router.post("/{doc_id}/ac-attribution-suggestions/apply")
@@ -1069,6 +1077,27 @@ async def apply_ac_attribution_suggestions(
     applied = ac_attribution.apply_for_document(db, document, repository, data.ac_ids)
     db.commit()
     return {"document_id": str(document.id), "applied": applied, "count": len(applied)}
+
+
+@router.post("/{doc_id}/ac-attribution-suggestions/semantic")
+async def get_ac_attribution_semantic_suggestions(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """On-demand, LLM-assisted AC→issue attribution proposals for the no-evidence case
+    (atlas #361). Matches each criterion to the best-fitting candidate issue by meaning.
+
+    POST because it triggers an LLM call. Proposals only — the client applies each accepted
+    one through the per-AC link-issue endpoint (which validates the issue), so the model
+    never writes state itself. Returns an empty list when the LLM is unavailable."""
+    from ..services import ac_attribution
+    document = _resolve_document_or_404(owner, repo, doc_id, db, current_user)
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    suggestions = ac_attribution.suggest_semantic(db, document, repository)
+    return {"document_id": str(document.id), "suggestions": suggestions, "count": len(suggestions)}
 
 
 @router.post("/{doc_id}/quality-score", response_model=SpecQualityReport)
