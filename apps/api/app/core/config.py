@@ -125,6 +125,12 @@ class Settings(BaseSettings):
     # "not configured"). The catalog (/api/v1/pieces) is public; per-workspace connections + OAuth
     # (P2/#505) will use an admin API key added later.
     ACTIVEPIECES_URL: Optional[str] = None
+    # Service-account creds our backend signs in with to drive the CE connections API (atlas #505,
+    # P2). CE has no platform API key (that's EE), so we auth as a normal ADMIN user (sign-in → JWT)
+    # and create/list/delete connections in the single CE project, namespaced per workspace.
+    ACTIVEPIECES_SVC_EMAIL: Optional[str] = None
+    ACTIVEPIECES_SVC_PASSWORD: Optional[str] = None
+    ACTIVEPIECES_PROJECT_ID: Optional[str] = None
     # Attach-existing-repo builder mode (atlas #302). OFF by default — the whole connect/scan/provision
     # entry is gated here so it's unreachable until explicitly enabled (instant kill switch); nothing
     # in the spec workflow changes while it's off.

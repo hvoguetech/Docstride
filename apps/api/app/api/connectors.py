@@ -12,15 +12,21 @@ graceful "not configured yet" state rather than erroring.
 
 from __future__ import annotations
 
+import uuid
+
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from ..core.config import settings
 from ..core.database import get_db
-from ..middleware.auth import get_current_user_or_api_key
+from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.workspace import Workspace
+from ..models.connector_connection import ConnectorConnection
+from ..services import activepieces_client as ap
+from .agents import _require_human, _require_owner
 
 connectors_ws_router = APIRouter()
 
@@ -73,15 +79,107 @@ async def list_connectors(slug: str, db: Session = Depends(get_db),
         if ALLOWED_CONNECTORS and key not in ALLOWED_CONNECTORS:
             continue
         auth = p.get("auth") or {}
+        auth_type = (auth.get("type") if isinstance(auth, dict) else None)
         out.append({
             "key": key,
+            "piece_name": p.get("name"),
             "name": p.get("displayName") or key,
             "description": p.get("description") or "",
             "logo_url": p.get("logoUrl"),
             "categories": p.get("categories") or [],
-            "auth_type": (auth.get("type") if isinstance(auth, dict) else None),
+            "auth_type": auth_type,
+            # SECRET_TEXT (API-key/token) connectors can be connected now with a pasted key; OAuth
+            # needs per-provider app credentials first (P2 follow-up), so they're not connectable yet.
+            "connectable": auth_type == "SECRET_TEXT",
             "actions": p.get("actions") if isinstance(p.get("actions"), int) else len(p.get("actions") or {}),
             "triggers": p.get("triggers") if isinstance(p.get("triggers"), int) else len(p.get("triggers") or {}),
         })
     out.sort(key=lambda c: c["name"].lower())
     return {"configured": True, "reachable": True, "connectors": out}
+
+
+# ── connections (atlas #505, P2) — real workspace-scoped SECRET_TEXT connections ──
+
+class CreateConnectionBody(BaseModel):
+    connector_key: str          # short piece name, e.g. 'openai'
+    piece_name: str             # '@activepieces/piece-openai'
+    display_name: str
+    secret: str                 # the API key / token (SECRET_TEXT)
+
+
+def _conn_dict(c: ConnectorConnection) -> dict:
+    return {
+        "id": str(c.id), "connector_key": c.connector_key, "piece_name": c.piece_name,
+        "display_name": c.display_name, "created_at": c.created_at.isoformat() if c.created_at else None,
+    }
+
+
+@connectors_ws_router.get("/connections")
+async def list_connections(slug: str, db: Session = Depends(get_db),
+                           current_user: User = Depends(get_current_user_or_api_key)):
+    """This workspace's connections — from OUR mapping table (the tenant boundary), never the raw
+    CE list. Read-only."""
+    ws = _ws_or_404(slug, db)
+    rows = (
+        db.query(ConnectorConnection)
+        .filter(ConnectorConnection.workspace_id == ws.id)
+        .order_by(ConnectorConnection.created_at.desc())
+        .all()
+    )
+    return {"configured": ap.is_configured(), "connections": [_conn_dict(c) for c in rows]}
+
+
+@connectors_ws_router.post("/connections", status_code=status.HTTP_201_CREATED)
+async def create_connection(slug: str, body: CreateConnectionBody, db: Session = Depends(get_db),
+                            current_user: User = Depends(get_current_user)):
+    """Create a real SECRET_TEXT connection for this workspace. Human + workspace-owner only. The
+    secret goes to CE (encrypted there); we store only the mapping. The CE ``externalId`` is
+    workspace-namespaced so it can never collide with or be reached by another workspace."""
+    _require_human(current_user)
+    ws = _ws_or_404(slug, db)
+    _require_owner(ws, current_user)
+    if not ap.is_configured():
+        raise HTTPException(status_code=503, detail="The connector engine is not configured")
+    if not body.secret.strip():
+        raise HTTPException(status_code=422, detail="A key/token is required")
+
+    external_id = f"ws_{ws.id.hex}__{body.connector_key}__{uuid.uuid4().hex[:8]}"
+    try:
+        created = ap.create_secret_text_connection(
+            piece_name=body.piece_name, display_name=body.display_name.strip() or body.connector_key,
+            external_id=external_id, secret=body.secret,
+        )
+    except ap.ActivepiecesError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.detail)
+
+    row = ConnectorConnection(
+        workspace_id=ws.id, connector_key=body.connector_key, piece_name=body.piece_name,
+        display_name=body.display_name.strip() or body.connector_key,
+        ce_connection_id=str(created.get("id") or ""), ce_external_id=external_id,
+        created_by_id=current_user.id,
+    )
+    db.add(row); db.commit(); db.refresh(row)
+    return _conn_dict(row)
+
+
+@connectors_ws_router.delete("/connections/{connection_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_connection(slug: str, connection_id: str, db: Session = Depends(get_db),
+                            current_user: User = Depends(get_current_user)):
+    """Disconnect: delete the CE connection + our mapping row. Human + owner only. Scoped to this
+    workspace (the mapping row must belong to it), so no cross-tenant delete is possible."""
+    _require_human(current_user)
+    ws = _ws_or_404(slug, db)
+    _require_owner(ws, current_user)
+    row = (
+        db.query(ConnectorConnection)
+        .filter(ConnectorConnection.workspace_id == ws.id, ConnectorConnection.id == connection_id)
+        .first()
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="Connection not found")
+    try:
+        ap.delete_connection(row.ce_connection_id)
+    except ap.ActivepiecesError:
+        pass  # best-effort on the CE side; always clean up our mapping row
+    db.delete(row); db.commit()
+    return
