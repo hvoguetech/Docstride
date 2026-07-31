@@ -10,6 +10,7 @@ Revises: 0081
 
 from alembic import op
 import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql
 
 
 revision = "0082"
@@ -26,7 +27,7 @@ def upgrade() -> None:
     if not _has_column("acceptance_criteria", "linked_issue_id"):
         op.add_column(
             "acceptance_criteria",
-            sa.Column("linked_issue_id", sa.dialects.postgresql.UUID(as_uuid=True), nullable=True),
+            sa.Column("linked_issue_id", postgresql.UUID(as_uuid=True), nullable=True),
         )
         op.create_foreign_key(
             "fk_acceptance_criteria_linked_issue_id",
