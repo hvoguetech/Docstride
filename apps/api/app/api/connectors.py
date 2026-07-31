@@ -25,6 +25,7 @@ from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.workspace import Workspace
 from ..models.connector_connection import ConnectorConnection
+from ..models.activepieces_project import ActivepiecesProject
 from ..services import activepieces_client as ap
 from .agents import _require_human, _require_owner
 
@@ -51,6 +52,33 @@ def _short_name(piece_name: str) -> str:
     """'@activepieces/piece-google-sheets' → 'google-sheets'."""
     tail = (piece_name or "").rsplit("/", 1)[-1]
     return tail[len("piece-"):] if tail.startswith("piece-") else tail
+
+
+def _get_or_create_project(db: Session, ws: Workspace) -> str:
+    """Return this workspace's AP project id, creating the project on first use.
+
+    Project-per-workspace is the tenant boundary (#503 revised design): the mapping row is our source
+    of truth. If the row is missing but AP already has a project tagged with this workspace id
+    (``externalId``), we adopt it rather than creating a duplicate — the create is our last resort."""
+    row = (
+        db.query(ActivepiecesProject)
+        .filter(ActivepiecesProject.workspace_id == ws.id)
+        .first()
+    )
+    if row is not None:
+        return row.ap_project_id
+
+    external_id = str(ws.id)
+    ap_project_id = ap.find_project_by_external_id(external_id)
+    if not ap_project_id:
+        ap_project_id = ap.create_project(
+            display_name=f"atlas-ws-{ws.slug}"[:120], external_id=external_id,
+        )
+
+    row = ActivepiecesProject(workspace_id=ws.id, ap_project_id=ap_project_id)
+    db.add(row)
+    db.commit()
+    return ap_project_id
 
 
 @connectors_ws_router.get("")
@@ -150,7 +178,9 @@ async def create_connection(slug: str, body: CreateConnectionBody, db: Session =
 
     external_id = f"ws_{ws.id.hex}__{body.connector_key}__{uuid.uuid4().hex[:8]}"
     try:
+        project_id = _get_or_create_project(db, ws)
         created = ap.create_secret_text_connection(
+            project_id=project_id,
             piece_name=body.piece_name, display_name=body.display_name.strip() or body.connector_key,
             external_id=external_id, secret=body.secret,
         )

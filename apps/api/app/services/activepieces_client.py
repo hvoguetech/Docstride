@@ -3,9 +3,12 @@
 CE has no platform API key (that's EE), so we authenticate as a normal ADMIN service-account user
 (``ACTIVEPIECES_SVC_EMAIL``/``PASSWORD``): sign in → session JWT → call ``/api/v1/app-connections``
 with that bearer, exactly like the AP frontend does. The token is cached process-wide and refreshed
-on expiry / 401. All connections live in the single CE project (``ACTIVEPIECES_PROJECT_ID``);
-tenant isolation is OURS — see the ``connector_connection`` mapping table + the workspace-namespaced
-``externalId`` this client stamps.
+on expiry / 401.
+
+Tenant isolation is AP-NATIVE: each workspace maps 1:1 to its own AP project (created on demand via
+``create_project``; see the ``activepieces_projects`` mapping table + #503 revised design), so every
+connection call is scoped to that project's id. The ``connector_connection`` mapping table still
+records per-connection metadata, and we stamp a workspace-namespaced ``externalId`` for traceability.
 
 Only ``SECRET_TEXT`` (API-key/token) connections are created here for now; OAuth2 connectors need
 per-provider OAuth app credentials configured in AP first (a follow-up).
@@ -37,8 +40,10 @@ _token_exp: float = 0.0
 
 
 def is_configured() -> bool:
+    # Project-per-workspace: we create AP projects on demand, so a global project id is NOT
+    # required — only the instance URL + service-account creds.
     return bool(settings.ACTIVEPIECES_URL and settings.ACTIVEPIECES_SVC_EMAIL
-               and settings.ACTIVEPIECES_SVC_PASSWORD and settings.ACTIVEPIECES_PROJECT_ID)
+               and settings.ACTIVEPIECES_SVC_PASSWORD)
 
 
 def _base() -> str:
@@ -88,26 +93,54 @@ def _request(method: str, path: str, *, params: dict | None = None, json: dict |
     return r  # pragma: no cover
 
 
-def _project_id() -> str:
-    return settings.ACTIVEPIECES_PROJECT_ID or ""
+def create_project(*, display_name: str, external_id: str) -> str:
+    """Create a fresh AP project (our per-workspace tenant boundary) and return its id.
+
+    ``external_id`` is the workspace id — AP enforces its uniqueness, so a duplicate create is a
+    conflict we surface. CE exposes multi-project via the API even though the management UI is EE."""
+    body = {"displayName": display_name, "externalId": external_id}
+    r = _request("POST", "/api/v1/projects", json=body)
+    if r.status_code >= 400:
+        detail = "could not create connector project"
+        try:
+            j = r.json()
+            detail = j.get("message") or j.get("error") or detail
+        except Exception:
+            pass
+        raise ActivepiecesError(f"{detail}", status_code=400 if r.status_code < 500 else 502)
+    pid = (r.json() or {}).get("id")
+    if not pid:
+        raise ActivepiecesError("connector project create returned no id")
+    return pid
 
 
-def list_connections() -> list[dict]:
-    """All connections in the CE project. Callers filter to a workspace via the mapping table;
-    this is the raw list (used to reconcile / enrich)."""
-    r = _request("GET", "/api/v1/app-connections", params={"projectId": _project_id(), "limit": 100})
+def find_project_by_external_id(external_id: str) -> Optional[str]:
+    """Return the AP project id whose externalId matches, or None. Lets us recover the mapping if our
+    row was lost but AP already has the project (externalId = workspace id is our idempotency key)."""
+    r = _request("GET", "/api/v1/projects", params={"externalId": external_id, "limit": 1})
+    if r.status_code >= 400:
+        return None
+    for p in (r.json() or {}).get("data") or []:
+        if p.get("externalId") == external_id:
+            return p.get("id")
+    return None
+
+
+def list_connections(project_id: str) -> list[dict]:
+    """All connections in the workspace's AP project. Callers reconcile against the mapping table."""
+    r = _request("GET", "/api/v1/app-connections", params={"projectId": project_id, "limit": 100})
     if r.status_code >= 400:
         raise ActivepiecesError(f"list connections failed ({r.status_code})")
     return (r.json() or {}).get("data") or []
 
 
-def create_secret_text_connection(*, piece_name: str, display_name: str, external_id: str, secret: str) -> dict:
-    """Create a SECRET_TEXT (API-key/token) connection in the CE project. ``external_id`` is our
-    workspace-namespaced id (the tenant tag). Returns the created connection (incl. its ``id``)."""
+def create_secret_text_connection(*, project_id: str, piece_name: str, display_name: str, external_id: str, secret: str) -> dict:
+    """Create a SECRET_TEXT (API-key/token) connection in the workspace's AP project. ``external_id``
+    is our workspace-namespaced id (the tenant tag). Returns the created connection (incl. its ``id``)."""
     body = {
         "displayName": display_name,
         "pieceName": piece_name,
-        "projectId": _project_id(),
+        "projectId": project_id,
         "externalId": external_id,
         "type": "SECRET_TEXT",
         "value": {"type": "SECRET_TEXT", "secret_text": secret},
