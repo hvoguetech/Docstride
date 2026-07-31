@@ -65,6 +65,38 @@ def test_checklist_ready_when_all_met_or_waived(client, owner, repo, make_spec_d
     assert all(g["open_count"] == 0 for g in r["groups"])
 
 
+def test_ac_level_attribution_pulls_in_and_pushes_out(client, owner, repo, make_spec_doc, make_issue, db):
+    """AC-level linked_issue_id overrides the section's link (atlas #361, FR/AC fidelity):
+    an AC attributed to an in-scope issue counts even when its SECTION links elsewhere; an
+    AC in an in-scope section but attributed to an out-of-scope issue is excluded."""
+    doc = make_spec_doc()
+    sec = SpecSection(document_id=doc.id, title="Auth", content="", position=0, level=2)
+    other_sec = SpecSection(document_id=doc.id, title="Billing", content="", position=1, level=2)
+    db.add_all([sec, other_sec]); db.flush()
+
+    rel = _release(db, repo, owner)
+    in_scope = make_issue(); in_scope.release_id = rel.id
+    out_scope = make_issue()                       # NOT in the release
+    sec.linked_issue_id = in_scope.id              # section is in scope
+    other_sec.linked_issue_id = out_scope.id       # section is out of scope
+    db.flush()
+
+    # (a) AC in the in-scope section but attributed to the OUT-of-scope issue → excluded.
+    _ac(db, sec, "AC-1", ACStatus.not_met, 0).linked_issue_id = out_scope.id
+    # (b) plain AC in the in-scope section (inherits) → counted, open.
+    _ac(db, sec, "AC-2", ACStatus.not_met, 1)
+    # (c) AC in the OUT-of-scope section but attributed to the in-scope issue → pulled in.
+    _ac(db, other_sec, "AC-3", ACStatus.met, 0).linked_issue_id = in_scope.id
+    db.flush()
+
+    r = client.get(f"/api/v1/repos/{owner.username}/{repo.name}/releases/{rel.id}/acceptance-criteria").json()
+    refs = sorted(c["ref"] for g in r["groups"] for s in g["sections"] for c in s["criteria"])
+    assert refs == ["AC-2", "AC-3"]                # AC-1 attributed away; AC-3 pulled in
+    assert r["summary"]["total"] == 2 and r["summary"]["met"] == 1 and r["summary"]["open"] == 1
+    # both in-scope ACs resolve to the same (in-scope) issue → one group
+    assert r["summary"]["issues_with_criteria"] == 1
+
+
 def test_checklist_flags_scope_issues_without_criteria(client, owner, repo, make_spec_doc, make_issue, db):
     doc = make_spec_doc()
     sec = SpecSection(document_id=doc.id, title="Auth", content="", position=0, level=2)

@@ -391,6 +391,13 @@ function SpecSectionsPanel({
   const [isGeneratingIssues, setIsGeneratingIssues] = useState(false);
   const [generateResult, setGenerateResult] = useState<GenerateIssuesResult | null>(null);
 
+  // The doc's implementing issues — candidates for AC-level attribution. Fetched once here
+  // and passed to every section's AC panel (rather than N per-section fetches).
+  const { data: candidateIssues } = useApiQuery<{ id: string; number: number; title: string }[]>(
+    ['docs', 'linked-issues', owner, repo, docId],
+    `/repos/${owner}/${repo}/documents/${docId}/issues`,
+  );
+
   const basePath = `/repos/${owner}/${repo}/documents/${docId}/sections`;
 
   const toggleExpanded = (id: string) => {
@@ -723,6 +730,8 @@ function SpecSectionsPanel({
                     repo={repo}
                     docId={docId}
                     sectionId={section.id}
+                    sectionIssueNumber={section.issue_number ?? null}
+                    candidateIssues={candidateIssues ?? []}
                   />
                 </div>
               )}

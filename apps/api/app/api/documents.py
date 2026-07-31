@@ -54,6 +54,7 @@ from ..schemas.document import (
     AcceptanceCriterionCreate,
     AcceptanceCriterionUpdate,
     AcceptanceCriterionSetStatus,
+    AcceptanceCriterionLinkIssue,
     AcceptanceCriterionResponse,
     TestCaseSpecResponse,
     TestCaseSpecStatusUpdate,
@@ -1015,6 +1016,7 @@ async def get_document_linked_issues(
     for i in issues:
         parent = issue_graph.get_parent(db, i.id)
         out.append({
+            "id": str(i.id),
             "number": i.number,
             "title": i.title,
             "state": i.state.value if hasattr(i.state, "value") else str(i.state),
@@ -2925,6 +2927,51 @@ async def set_acceptance_criterion_status(
     ac.status = data.status
     ac.evidence = data.evidence
     ac.verified_by = current_user.id
+    db.commit()
+    db.refresh(ac)
+    return AcceptanceCriterionResponse.model_validate(ac)
+
+
+@router.post("/{doc_id}/sections/{section_id}/acceptance-criteria/{ac_id}/link-issue", response_model=AcceptanceCriterionResponse)
+async def link_acceptance_criterion_issue(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    section_id: str,
+    ac_id: str,
+    data: AcceptanceCriterionLinkIssue,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Attribute a single AC to a specific implementing issue, overriding the section's
+    linked issue for this clause only. ``issue_id=None`` clears it (inherit the section).
+
+    Deliberately NOT lock-gated: attributing which issue implements a clause is planning
+    metadata that's most useful WHILE the work is in flight (the locked state). It touches
+    no spec structure — the AC's text/set is unchanged — so the structure-freeze that
+    locking enforces does not apply. Like setting AC status, it's allowed on a locked spec.
+    """
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    _get_section_or_404(doc_id, section_id, db)
+
+    ac = db.query(AcceptanceCriterion).filter(
+        AcceptanceCriterion.id == ac_id,
+        AcceptanceCriterion.section_id == section_id,
+    ).first()
+    if not ac:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Acceptance criterion not found")
+
+    if data.issue_id is not None:
+        issue = db.query(Issue).filter(
+            Issue.id == data.issue_id,
+            Issue.repository_id == repository.id,
+        ).first()
+        if not issue:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Issue not found in this repository")
+        ac.linked_issue_id = issue.id
+    else:
+        ac.linked_issue_id = None
+
     db.commit()
     db.refresh(ac)
     return AcceptanceCriterionResponse.model_validate(ac)

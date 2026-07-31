@@ -413,6 +413,12 @@ class AcceptanceCriterionSetStatus(BaseModel):
         return self
 
 
+class AcceptanceCriterionLinkIssue(BaseModel):
+    """Attribute a single AC to a specific implementing issue (overrides the section's
+    linked issue). ``issue_id=None`` clears the override → the AC inherits its section."""
+    issue_id: Optional[uuid.UUID] = None
+
+
 class AcceptanceCriterionResponse(BaseModel):
     """Schema for acceptance criterion response."""
     id: uuid.UUID
@@ -424,6 +430,8 @@ class AcceptanceCriterionResponse(BaseModel):
     verified_by: Optional[uuid.UUID] = None
     evidence: Optional[str] = None
     verification_method: Optional[str] = None
+    # AC-level implementing issue (overrides the section's). NULL = inherit the section.
+    linked_issue_id: Optional[uuid.UUID] = None
     position: int
     created_at: datetime
     updated_at: datetime

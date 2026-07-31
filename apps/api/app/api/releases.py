@@ -355,25 +355,47 @@ async def release_acceptance_criteria(
         .all()
     )
     issue_by_id = {iss.id: iss for iss in issues}
+    issue_ids = list(issue_by_id.keys())
 
-    # Sections implemented by this release's issues → their ACs.
-    sections = (
-        db.query(SpecSection)
-        .filter(SpecSection.linked_issue_id.in_(list(issue_by_id.keys())))
-        .all()
-        if issue_by_id else []
-    )
-    section_by_id = {s.id: s for s in sections}
-    acs = (
+    # In-scope ACs come from two paths, honouring AC-level attribution:
+    #   (a) explicit: an AC linked directly to an in-scope issue (AcceptanceCriterion.
+    #       linked_issue_id) — counts even if its section links to a DIFFERENT issue.
+    #   (b) inherited: an AC with no override, whose SECTION links to an in-scope issue.
+    # The effective owning issue is ``ac.linked_issue_id or section.linked_issue_id``.
+    explicit_acs = (
         db.query(AcceptanceCriterion)
-        .filter(AcceptanceCriterion.section_id.in_(list(section_by_id.keys())))
+        .filter(AcceptanceCriterion.linked_issue_id.in_(issue_ids))
         .order_by(AcceptanceCriterion.position)
         .all()
-        if section_by_id else []
+        if issue_ids else []
     )
+    sections_in_scope = (
+        db.query(SpecSection)
+        .filter(SpecSection.linked_issue_id.in_(issue_ids))
+        .all()
+        if issue_ids else []
+    )
+    inherited_acs = (
+        db.query(AcceptanceCriterion)
+        .filter(
+            AcceptanceCriterion.section_id.in_([s.id for s in sections_in_scope]),
+            AcceptanceCriterion.linked_issue_id.is_(None),
+        )
+        .order_by(AcceptanceCriterion.position)
+        .all()
+        if sections_in_scope else []
+    )
+    acs = explicit_acs + inherited_acs
+
+    # Sections for every in-scope AC (an explicit AC's section may be out-of-scope itself).
+    need_section_ids = {ac.section_id for ac in acs} | {s.id for s in sections_in_scope}
+    section_by_id = {
+        s.id: s
+        for s in (db.query(SpecSection).filter(SpecSection.id.in_(need_section_ids)).all() if need_section_ids else [])
+    }
 
     # Doc titles for labelling (a section belongs to one document).
-    doc_ids = {s.document_id for s in sections if s.document_id}
+    doc_ids = {s.document_id for s in section_by_id.values() if s.document_id}
     doc_title = {
         d.id: d.title
         for d in (db.query(Document).filter(Document.id.in_(doc_ids)).all() if doc_ids else [])
@@ -384,13 +406,15 @@ async def release_acceptance_criteria(
         return v.value if hasattr(v, "value") else str(v)
 
     total = met = waived = open_count = 0
-    # Group by issue → section → criteria, so the checklist reads "this issue still owes AC-5".
+    # Group by effective issue → section → criteria, so the checklist reads "this issue
+    # still owes AC-5". Each AC resolves to exactly one issue, so no double counting.
     groups: dict = {}
     for ac in acs:
         section = section_by_id.get(ac.section_id)
-        if section is None or section.linked_issue_id is None:
+        if section is None:
             continue
-        iss = issue_by_id.get(section.linked_issue_id)
+        eff_issue_id = ac.linked_issue_id or section.linked_issue_id
+        iss = issue_by_id.get(eff_issue_id)
         if iss is None:
             continue
         st = _status(ac)

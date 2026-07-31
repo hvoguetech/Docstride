@@ -697,12 +697,23 @@ class AcceptanceCriterion(Base):
     # NULL is treated as "manual". The agent that extracts AC proposes the mapping;
     # a human ratifies it at approve_spec.
     verification_method = Column(Text, nullable=True)
+    # AC-level implementing issue. Overrides the section's linked issue for THIS clause,
+    # so one section's ACs can be attributed to different issues — a release can then
+    # express "satisfies AC-5, AC-6 but not AC-7" precisely. NULL = inherit the section's
+    # linked_issue_id (the common case; most sections map 1:1 to an issue).
+    linked_issue_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("issues.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     position = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
     # Relationships
     verifier = relationship("User", backref="verified_criteria")
+    linked_issue = relationship("Issue", backref="linked_acceptance_criteria")
 
     def __repr__(self) -> str:
         return f"<AcceptanceCriterion(id={self.id}, status={self.status})>"
