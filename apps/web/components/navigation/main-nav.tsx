@@ -456,3 +456,113 @@ export function RepoNav({ owner, repo }: { owner: string; repo: string }) {
     </nav>
   );
 }
+
+const APP_NAV_COLLAPSED_KEY = 'app-nav-collapsed';
+
+// Top-level app navigation as a vertical left rail (the sections that used to live in the
+// horizontal MainNav: Builder, Projects, Documents, …). Mirrors RepoNav exactly —
+// collapsible (w-56 ↔ w-14, preference in localStorage), sits under the global h-16 header
+// (sticky top-16), and is an in-flow flex child so its width PUSHES the page content.
+export function AppNav() {
+  const pathname = usePathname();
+  const { user } = useCurrentUser();
+
+  // Live unread @mention count for the Inbox badge (polls; fails silently).
+  const { data: mentionUnread } = useQuery<{ count: number }>({
+    queryKey: ['mentions-unread'],
+    queryFn: () => apiFetch('/me/mentions/unread-count'),
+    retry: false,
+    refetchInterval: 60000,
+  });
+  const unread = mentionUnread?.count ?? 0;
+
+  // Platform superadmins get the cross-workspace AI stage config console.
+  const items: NavItem[] = user?.isSuperadmin
+    ? [...navigation, {
+        title: 'Platform AI',
+        href: '/admin/ai-config',
+        icon: SlidersHorizontal,
+        description: 'Platform-admin AI config across all workspaces (superadmin)',
+      }]
+    : navigation;
+
+  // Open by default; hydrate the saved preference after mount (SSR has no localStorage).
+  const [collapsed, setCollapsed] = useState(false);
+  useEffect(() => {
+    try { setCollapsed(window.localStorage.getItem(APP_NAV_COLLAPSED_KEY) === '1'); } catch { /* ignore */ }
+  }, []);
+  const toggleCollapsed = () =>
+    setCollapsed((prev) => {
+      const next = !prev;
+      try { window.localStorage.setItem(APP_NAV_COLLAPSED_KEY, next ? '1' : '0'); } catch { /* ignore */ }
+      return next;
+    });
+
+  const width = collapsed ? 'w-14' : 'w-56';
+
+  return (
+    <nav
+      className={cn(
+        'sticky top-16 flex h-[calc(100vh-4rem)] shrink-0 flex-col overflow-hidden border-r bg-background transition-[width] duration-200 ease-out',
+        width,
+      )}
+    >
+      <div className="flex flex-1 flex-col gap-1 overflow-y-auto py-2">
+        {items.map((item) => {
+          const Icon = item.icon;
+          const isActive = pathname === item.href ||
+            (item.href !== '/' && pathname.startsWith(item.href));
+          const showBadge = item.title === 'Inbox' && unread > 0;
+
+          const className = cn(
+            "mx-2 flex items-center gap-3 rounded-md px-[0.625rem] py-2 text-sm font-medium transition-colors hover:bg-muted",
+            isActive ? "bg-muted text-primary" : "text-muted-foreground hover:text-foreground"
+          );
+
+          const inner = (
+            <>
+              <span className="relative inline-flex shrink-0">
+                <Icon className="h-5 w-5" />
+                {showBadge && (
+                  <span className="absolute -right-2 -top-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold leading-none text-primary-foreground">
+                    {unread > 9 ? '9+' : unread}
+                  </span>
+                )}
+              </span>
+              {!collapsed && <span className="whitespace-nowrap">{item.title}</span>}
+            </>
+          );
+
+          // The docs site is a separate app behind a rewrite — full navigation, no RSC transition.
+          if (item.external) {
+            return (
+              <a key={item.href} href={item.href} title={item.title} className={className}>
+                {inner}
+              </a>
+            );
+          }
+
+          return (
+            <Link key={item.href} href={item.href} title={item.title} className={className}>
+              {inner}
+            </Link>
+          );
+        })}
+      </div>
+
+      {/* Expand / collapse toggle */}
+      <div className="shrink-0 border-t p-2">
+        <button
+          type="button"
+          onClick={toggleCollapsed}
+          title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          aria-pressed={!collapsed}
+          className="flex w-full items-center gap-3 rounded-md px-[0.625rem] py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+        >
+          {collapsed ? <PanelLeftOpen className="h-5 w-5 shrink-0" /> : <PanelLeftClose className="h-5 w-5 shrink-0" />}
+          {!collapsed && <span className="whitespace-nowrap">Collapse</span>}
+        </button>
+      </div>
+    </nav>
+  );
+}

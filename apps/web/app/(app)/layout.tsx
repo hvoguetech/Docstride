@@ -1,5 +1,6 @@
+import Link from 'next/link';
 import { requireAuth } from '@/lib/auth';
-import { MainNav } from '@/components/navigation/main-nav';
+import { AppNav } from '@/components/navigation/main-nav';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { LogoutButton } from './logout-button';
 import { NotificationBell } from '@/components/navigation/notification-bell';
@@ -17,47 +18,45 @@ export default async function AppLayout({
 
   return (
     <div className="min-h-screen bg-background">
-      {/* Top Navigation */}
+      {/* Top bar — branding + global actions only. The section navigation now lives in the
+          vertical left rail (<AppNav />) below. */}
       <header className="sticky top-0 z-50 w-full border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
-        <div className="container flex h-16 items-center">
-          {/* Logo and main nav */}
-          <div className="flex items-center space-x-8">
-            <div className="flex items-center space-x-2">
-              <div className="h-8 w-8 rounded bg-primary flex items-center justify-center">
-                <span className="text-primary-foreground font-bold text-sm">R</span>
-              </div>
-              <span className="hidden font-bold sm:inline-block">
-                Ramanaos
-              </span>
+        <div className="flex h-16 items-center gap-4 px-4">
+          {/* Logo */}
+          <Link href="/dashboard" className="flex items-center space-x-2">
+            <div className="h-8 w-8 rounded bg-primary flex items-center justify-center">
+              <span className="text-primary-foreground font-bold text-sm">R</span>
             </div>
-            <MainNav />
-          </div>
+            <span className="hidden font-bold sm:inline-block">
+              Ramanaos
+            </span>
+          </Link>
 
-          {/* User menu */}
-          <div className="flex flex-1 items-center justify-between space-x-2 md:justify-end">
-            <div className="flex items-center space-x-4">
-              <ThemeToggle />
-              <NotificationBell />
-              <div className="flex items-center space-x-3">
-                <Avatar className="h-8 w-8">
-                  <AvatarFallback>
-                    {displayUser.username.charAt(0).toUpperCase()}
-                  </AvatarFallback>
-                </Avatar>
-                <div className="hidden md:block">
-                  <p className="text-sm font-medium">{displayUser.username}</p>
-                  <p className="text-xs text-muted-foreground">{displayUser.email}</p>
-                </div>
+          {/* User menu / global actions */}
+          <div className="ml-auto flex items-center space-x-4">
+            <ThemeToggle />
+            <NotificationBell />
+            <div className="flex items-center space-x-3">
+              <Avatar className="h-8 w-8">
+                <AvatarFallback>
+                  {displayUser.username.charAt(0).toUpperCase()}
+                </AvatarFallback>
+              </Avatar>
+              <div className="hidden md:block">
+                <p className="text-sm font-medium">{displayUser.username}</p>
+                <p className="text-xs text-muted-foreground">{displayUser.email}</p>
               </div>
-              <LogoutButton />
             </div>
+            <LogoutButton />
           </div>
         </div>
       </header>
 
-      {/* Main content area */}
-      <div className="flex-1">
-        {children}
+      {/* Body: vertical section rail (left) + page content. Flex row so the rail's width
+          pushes the content column rather than overlaying it. */}
+      <div className="flex">
+        <AppNav />
+        <main className="min-w-0 flex-1">{children}</main>
       </div>
     </div>
   );
