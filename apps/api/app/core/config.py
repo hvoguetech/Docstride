@@ -104,6 +104,11 @@ class Settings(BaseSettings):
     # Reflection memory (atlas #259): on a task-bearing run's close, spawn a `reflect` run that
     # distills reusable lessons from its trace. Opt-in — it spends tokens + spawns a run per task.
     REFLECTION_ENABLED: bool = False
+    # Engineering Memory (atlas #519/#520): during the same `reflect` run, also distill a
+    # structured Engineering Memory Record (Task/Root Cause/Files/Decision/Tradeoffs/Tests/
+    # Components) → a governed Document(context_type=decision), on top of the atomic lessons.
+    # Opt-in on top of REFLECTION_ENABLED; when off the reflect run writes lessons only (legacy).
+    ENGINEERING_MEMORY_ENABLED: bool = False
     # LangGraph runtime (atlas #259 M5): use the Postgres checkpointer so a paused (waiting) graph
     # resumes on any worker. Off = in-process MemorySaver (correct only within one process).
     LANGGRAPH_POSTGRES_CHECKPOINTER: bool = False

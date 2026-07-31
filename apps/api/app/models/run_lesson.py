@@ -28,6 +28,11 @@ EMBEDDING_DIM = 1536
 # What the lesson is scoped to. ``repo`` = always applies here; ``stack`` = a project_type
 # (python|nextjs|java-spring-boot); ``framework`` = a finer library/tool the lesson names.
 LESSON_SCOPES = ("repo", "stack", "framework")
+# Engineering Memory (atlas #519/#520): a lesson is one typed knowledge UNIT distilled from a
+# run. ``lesson`` is the legacy/default (a plain reusable takeaway); the richer types let recall
+# and the UI distinguish an architecture ``decision`` from a bug ``root_cause`` etc. Plain string,
+# validated at the write layer (like LESSON_STATUSES/LESSON_SCOPES) — no DB enum.
+LESSON_UNIT_TYPES = ("lesson", "decision", "root_cause", "pattern", "gotcha", "component_note")
 
 
 class RunLesson(Base):
@@ -48,12 +53,21 @@ class RunLesson(Base):
     issue_id = Column(UUID(as_uuid=True), ForeignKey("issues.id", ondelete="SET NULL"), nullable=True, index=True)
     reviewed_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
 
-    lesson = Column(Text, nullable=False)                 # the concise takeaway
+    lesson = Column(Text, nullable=False)                 # the concise takeaway (the unit statement)
     trigger = Column(Text, nullable=True)                 # "when using X…" — when the lesson applies
     scope_kind = Column(String(16), nullable=False, default="repo", server_default="repo")  # LESSON_SCOPES
     scope_value = Column(String(80), nullable=True)       # e.g. "nextjs" for scope_kind="stack"
     status = Column(String(16), nullable=False, default="proposed", server_default="proposed", index=True)
     evidence = Column(JSONB, nullable=True)               # {event_ids: [...], outcome: str, ...}
+
+    # Engineering Memory (atlas #519/#520): the KIND of knowledge unit (LESSON_UNIT_TYPES) and the
+    # parent Engineering Memory Record (a Document(context_type=decision)) this unit was distilled
+    # alongside. ``record_document_id`` is SET NULL so pruning the record never deletes the unit;
+    # legacy lessons carry unit_type='lesson' + a NULL record.
+    unit_type = Column(String(20), nullable=False, default="lesson", server_default="lesson")
+    record_document_id = Column(
+        UUID(as_uuid=True), ForeignKey("documents.id", ondelete="SET NULL"), nullable=True, index=True,
+    )
 
     # Semantic recall (atlas #259): lesson text embedded (reusing llm_router.embed → pgvector, as
     # issue_embeddings do) so get_agent_context surfaces the lessons most RELEVANT to a task, not
