@@ -120,6 +120,11 @@ class Settings(BaseSettings):
     # and Neon, not ORCHESTRATOR_URL. Unset → the preview route is disabled and only E2B is active.
     FREESTYLE_SERVICE_URL: Optional[str] = None
     FREESTYLE_SERVICE_SECRET: Optional[str] = None
+    # Activepieces connector engine (atlas #503/#504). Base URL of the self-hosted CE instance we
+    # consume connectors from. Unset → the Connections feature is disabled (endpoints return
+    # "not configured"). The catalog (/api/v1/pieces) is public; per-workspace connections + OAuth
+    # (P2/#505) will use an admin API key added later.
+    ACTIVEPIECES_URL: Optional[str] = None
     # Attach-existing-repo builder mode (atlas #302). OFF by default — the whole connect/scan/provision
     # entry is gated here so it's unreachable until explicitly enabled (instant kill switch); nothing
     # in the spec workflow changes while it's off.
