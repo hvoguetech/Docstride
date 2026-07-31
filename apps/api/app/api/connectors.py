@@ -30,14 +30,14 @@ from .agents import _require_human, _require_owner
 
 connectors_ws_router = APIRouter()
 
-# Curated allow-list for the spike — a small vetted set rather than all ~9,900 pieces (the
-# attack-surface reduction from #503 L4). Match is by the piece's short name (after the last '/',
-# minus the 'piece-' prefix). Empty set here would mean "allow all"; we keep it curated.
-ALLOWED_CONNECTORS = {
-    "slack", "gmail", "github", "google-sheets", "google-drive", "google-calendar",
-    "notion", "linear", "jira-cloud", "discord", "microsoft-teams", "hubspot",
-    "stripe", "sendgrid", "openai", "anthropic-claude", "webhook", "http",
-}
+# Catalog scope: show the full OFFICIAL connector set (~280+), not a hand-picked subset — the
+# earlier 17-item allow-list only hid catalog entries and didn't reduce the engine's attack surface
+# (all pieces are synced into the engine regardless). Real attack-surface control is engine-level
+# (which pieces sync) + the execution/capability gates (#498). Optional curation can return via an
+# env allow-list later; empty = show all official pieces.
+ALLOWED_CONNECTORS: set[str] = set()
+# Community/unverified pieces are excluded from the catalog (only officially-supported connectors).
+ALLOWED_PIECE_TYPES = {"OFFICIAL"}
 
 
 def _ws_or_404(slug: str, db: Session) -> Workspace:
@@ -77,6 +77,11 @@ async def list_connectors(slug: str, db: Session = Depends(get_db),
     for p in pieces if isinstance(pieces, list) else []:
         key = _short_name(p.get("name", ""))
         if ALLOWED_CONNECTORS and key not in ALLOWED_CONNECTORS:
+            continue
+        # Officially-supported connectors only (skip community/unverified). Pieces without a type
+        # are kept (defensive).
+        ptype = p.get("pieceType")
+        if ptype and ALLOWED_PIECE_TYPES and ptype not in ALLOWED_PIECE_TYPES:
             continue
         auth = p.get("auth") or {}
         auth_type = (auth.get("type") if isinstance(auth, dict) else None)
