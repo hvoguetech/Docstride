@@ -41,6 +41,7 @@ from .agent_role import AgentRole, BUILTIN_ROLES, CUSTOM_ROLE_KEY
 from .agent_pipeline import AgentPipeline
 from .pipeline_run import PipelineRun, PIPELINE_RUN_STATUSES
 from .connector_connection import ConnectorConnection
+from .activepieces_project import ActivepiecesProject
 from .spec_pipeline_graph import SpecPipelineGraph
 from .document_template import DocumentTemplate, TEMPLATE_SCOPES
 from .ai_stage import AIStageConfig, AIStageOverride
