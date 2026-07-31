@@ -39,6 +39,7 @@ import {
   SlidersHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
+  Plug,
 } from 'lucide-react';
 
 interface NavItem {
@@ -304,6 +305,11 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
       title: 'Pipelines',
       href: `/workspaces/${slug}/pipelines`,
       icon: GitBranch,
+    },
+    {
+      title: 'Connections',
+      href: `/workspaces/${slug}/connections`,
+      icon: Plug,
     },
     {
       title: 'AI Models',
