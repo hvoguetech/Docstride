@@ -14,22 +14,31 @@ def _ctx_url(owner, repo, number):
     return f"/api/v1/repos/{owner.username}/{repo.name}/agent/context?issue_number={number}"
 
 
-def _seed_direction(db, repo, text, subtype="steer"):
-    run = AgentRun(repository_id=repo.id, status="completed", agent_name="claude-code")
-    db.add(run)
-    db.flush()
-    db.add(AgentTraceEvent(run_id=run.id, seq=1, type="message", role="user",
-                           message_subtype=subtype, preview=text))
-    db.flush()
+def _seed_direction(db, repo, text, subtype="steer", runs=1):
+    """Seed ``text`` as a direction across ``runs`` SEPARATE runs (distinct sessions)."""
+    for _ in range(runs):
+        run = AgentRun(repository_id=repo.id, status="completed", agent_name="claude-code")
+        db.add(run)
+        db.flush()
+        db.add(AgentTraceEvent(run_id=run.id, seq=1, type="message", role="user",
+                               message_subtype=subtype, preview=text))
+        db.flush()
 
 
-def test_prior_directions_surfaced(client, owner, repo, make_issue, db):
+def test_prior_directions_surfaced_only_when_recurring(client, owner, repo, make_issue, db):
+    """Demoted (atlas #451): auto-inject only directions that recurred across ≥2 runs.
+
+    A one-off direction is NOT injected (it's available on demand / in the Directions tab);
+    a direction repeated across separate sessions IS."""
     issue = make_issue()
-    _seed_direction(db, repo, "run the tests before handing off")
+    _seed_direction(db, repo, "commit the migration first", runs=1)          # one-off → excluded
+    _seed_direction(db, repo, "run the tests before handing off", runs=2)     # recurring → included
+
     r = client.get(_ctx_url(owner, repo, issue.number))
     assert r.status_code == 200, r.text
     texts = [d["text"] for d in r.json()["prior_directions"]]
     assert any("run the tests before handing off" in t for t in texts)
+    assert not any("commit the migration first" in t for t in texts)
 
 
 def test_recent_findings_shared_only(client, owner, repo, make_issue, db):

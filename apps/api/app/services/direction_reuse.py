@@ -8,9 +8,11 @@ the human re-typing the same course-correction every session.
 
 Design mirrors :mod:`context_assembly`: deterministic and dependency-free (no LLM, no
 embeddings), so it is reproducible, unit-testable, and cheap enough for the request path.
-Directions are grouped by normalized text and then near-duplicate phrasings are merged by
-deterministic token similarity (``cluster=True``); a semantic/embedding swap remains a
-later step, parallel to the Phase-3 embeddings swap in context_assembly.
+Captured events are first filtered of chatter — approvals ("yes commit it", "continue") and
+harness/system messages (``<task-notification>`` …) that carry no reusable instruction
+(``filter_noise=True``) — then grouped by normalized text, then near-duplicate phrasings are
+merged by deterministic token similarity (``cluster=True``). A semantic "is this a standing
+rule?" pass remains a later step, parallel to the Phase-3 embeddings swap in context_assembly.
 
 Scope is the REPOSITORY: runs carry a denormalized ``repository_id`` (stamped at bind
 time), so we mine every captured run that worked this repo. ``steer`` + ``interrupt`` are
@@ -79,15 +81,29 @@ def _strip_interrupt_marker(text: str) -> str:
 
 _WS = re.compile(r"\s+")
 
+# Leading attachment marker Claude Code injects before the human's real text.
+_IMAGE_MARKER = re.compile(r"^\s*\[Image #\d+\]\s*")
+
+
+def _strip_markers(text: str) -> str:
+    """Strip leading harness markers ([Image #N], [Request interrupted…]) that precede the
+    human's real text, keeping whatever instruction follows. Repeats so stacked markers
+    ("[Image #1] [Request interrupted…] revert that") fully unwrap."""
+    cur, prev = (text or ""), None
+    while cur != prev:
+        prev = cur
+        cur = _strip_interrupt_marker(_IMAGE_MARKER.sub("", cur))
+    return cur
+
 
 def _normalize(text: str) -> str:
     """Grouping key: marker-stripped, lower-cased, whitespace-collapsed, trimmed."""
-    return _WS.sub(" ", _strip_interrupt_marker(text or "").lower()).strip()
+    return _WS.sub(" ", _strip_markers(text).lower()).strip()
 
 
 def _display(text: str) -> str:
     """Human-facing representative text: marker stripped, whitespace collapsed, case kept."""
-    return _WS.sub(" ", _strip_interrupt_marker(text or "")).strip()
+    return _WS.sub(" ", _strip_markers(text)).strip()
 
 
 def _iso(dt: Optional[datetime]) -> Optional[str]:
@@ -114,6 +130,53 @@ def _similar(a: frozenset, b: frozenset) -> bool:
     return len(a & b) / len(a | b) >= SIM_THRESHOLD
 
 
+# ── noise / approval filtering ────────────────────────────────────────────────
+# A production audit showed the raw capture is dominated by conversational chatter —
+# approvals ("yes do that", "ok commit", "continue") and harness-injected system messages
+# (<task-notification>…) — NOT reusable guidance. Recurrence-ranking then surfaces the
+# LEAST useful items first. This deterministic filter drops that chatter so what remains is
+# actual instruction content. (A semantic "is this a standing rule?" pass is the next step.)
+
+# Harness/system messages that arrive as user-role events but are not human directions.
+_NOISE_SUBSTRINGS = (
+    "<task-notification", "<tool-use-id", "<task-id", "<output-file",
+    "<local-command", "<system-reminder", "<command-name", "<command-message",
+)
+
+# Pure approvals / acknowledgements / politeness + bare ops-approval verbs. A direction that
+# reduces to NOTHING BUT these carries no reusable instruction ("yes commit it", "ok do it",
+# "continue"). Real directions keep a content word that survives the cut ("run the TESTS",
+# "use UV", "add to GITIGNORE"), so this removes only the chatter, not the guidance.
+_FILLER = frozenset({
+    "yes", "yeah", "yep", "yup", "ya", "ok", "okay", "kk", "sure", "cool", "nice", "great",
+    "good", "fine", "perfect", "awesome", "thanks", "thx", "lgtm", "proceed", "continue",
+    "go", "ahead", "do", "done", "it", "that", "this", "these", "those", "both", "now",
+    "then", "so", "lets", "let", "us", "we", "will", "can", "could", "should", "would",
+    "just", "also", "and", "or", "to", "the", "a", "an", "with", "for", "on", "in", "of",
+    "please", "pls", "first", "next", "too", "yok",  # 'yok' = observed typo of 'ok'
+    # bare ops-approval verbs: reusable only WITH an object, which itself survives the cut
+    "commit", "push", "deploy", "merge", "ship", "try", "run", "build", "file", "fix",
+    "check", "add", "make", "start", "create", "update",
+})
+
+
+def _has_content(normalized_key: str) -> bool:
+    """True if the direction has at least one substantive (>2-char, non-filler) token."""
+    return any(
+        len(t) > 2 and t not in _FILLER
+        for t in re.findall(r"[a-z0-9]+", normalized_key)
+    )
+
+
+def _is_noise(raw: str, normalized_key: str) -> bool:
+    """A captured message that is NOT a reusable direction: harness/system chatter, or a bare
+    approval/acknowledgement with no instruction content."""
+    low = raw.lower()
+    if any(m in low for m in _NOISE_SUBSTRINGS):
+        return True
+    return not _has_content(normalized_key)
+
+
 def recurring_directions(
     db: Session,
     repository_id,
@@ -123,6 +186,7 @@ def recurring_directions(
     limit: int = 50,
     since_days: Optional[int] = None,
     cluster: bool = True,
+    filter_noise: bool = True,
     now: Optional[datetime] = None,
     max_scan: int = MAX_SCAN,
 ) -> Dict:
@@ -140,6 +204,11 @@ def recurring_directions(
     ``cluster`` (default on) additionally merges near-duplicate phrasings ("run the tests"
     / "run tests please") via deterministic token similarity, so occurrences aren't split
     across wordings; set it False for raw exact-text grouping.
+
+    ``filter_noise`` (default on) drops conversational chatter — approvals ("yes commit it",
+    "ok do it", "continue") and harness/system messages (``<task-notification>`` …) — that
+    are captured as user events but carry no reusable instruction; set False to see raw
+    capture. ``filtered_noise`` in the result reports how many were dropped.
     """
     now = now or datetime.now(timezone.utc)
 
@@ -182,10 +251,14 @@ def recurring_directions(
     # oldest (→ first_seen). Insertion order (OrderedDict) also preserves recency for a
     # stable pre-sort.
     groups: "OrderedDict[str, dict]" = OrderedDict()
+    filtered_noise = 0
     for e in events:
         raw = e.preview or ""
         key = _normalize(raw)
         if len(key) < MIN_DIRECTION_CHARS:
+            continue
+        if filter_noise and _is_noise(raw, key):
+            filtered_noise += 1
             continue
         g = groups.get(key)
         if g is None:
@@ -237,6 +310,7 @@ def recurring_directions(
         "since_days": since_days,
         "min_occurrences": min_occurrences,
         "clustered": cluster,
+        "filtered_noise": filtered_noise,
         "scanned": len(events),
         "candidates_total": candidates_total,
         "candidates_truncated": candidates_truncated,

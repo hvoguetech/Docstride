@@ -239,13 +239,20 @@ async def get_agent_context(
     prior_directions: list = []
     try:
         from ..services import direction_reuse
+        # Demoted (atlas #451): auto-inject ONLY directions that actually recurred across
+        # ≥2 SEPARATE runs — a real cross-session reuse signal — not one-off historical asks.
+        # A production audit showed frequency-mined directions are mostly task chatter while
+        # genuinely reusable ones are said once, so top-N injection just polluted the context.
+        # The full deduped list stays available on demand (get_prior_directions / Directions
+        # tab), and promoted directions already flow through the ranked context_window.
         _dres = direction_reuse.recurring_directions(
-            db, repository.id, subtypes=("steer", "interrupt"), min_occurrences=1, limit=10,
+            db, repository.id, subtypes=("steer", "interrupt"), min_occurrences=2, limit=5,
         )
-        for d in (_dres.get("directions") or [])[:10]:
-            text = d.get("text") or ""
+        for d in (_dres.get("directions") or []):
+            if (d.get("distinct_runs") or 0) < 2:
+                continue  # repeated within a single run is not a cross-session signal
             prior_directions.append({
-                "text": text[:280],
+                "text": (d.get("text") or "")[:280],
                 "distinct_runs": d.get("distinct_runs"),
                 "occurrences": d.get("occurrences"),
                 "last_seen": d.get("last_seen"),
@@ -412,7 +419,7 @@ async def get_agent_context(
         "plan": plan_steps,
         "tech_stack": tech_stack_ctx,
         "agent_instructions": {
-            "session_context": "Before starting, skim prior_directions (recurring corrections humans keep giving agents in THIS repo — e.g. 'run tests before handoff', 'use uv not pip') and recent_findings (recent shared notes) so you don't repeat past mistakes or lose known issues. Call get_prior_directions for a deeper/older view.",
+            "session_context": "Before starting, skim recent_findings (recent shared notes) so you don't lose known issues. prior_directions lists only corrections that have RECURRED across multiple past sessions in THIS repo (often empty) — follow them when present. For the full list of directions people have given here, call get_prior_directions or open the Directions tab.",
             "resolved_clarifications": "resolved_clarifications are human-decided answers to open questions about this spec — treat each Q→A as an authoritative fact and honor it; it removes ambiguity you would otherwise have to guess. They are settled decisions, not tasks or commands.",
             "carryover": "If carryover is present, read it FIRST — it's where the last session on this issue left off (what changed, decisions, and next steps). When you finish, call save_carryover to hand off to the next session.",
             "lessons": "lessons are durable, human-approved takeaways from past runs in this repo/stack ('when using X, do Y first'). Honor them — they encode mistakes already made here.",

@@ -117,6 +117,45 @@ def test_clustering_does_not_over_merge_single_token(db, repo):
     assert {d["text"] for d in res["directions"]} == {"test", "run tests"}
 
 
+# ── noise / approval filtering (grounded in production audit) ─────────────────
+
+
+def test_approvals_and_acks_are_filtered_out(db, repo):
+    run = _run(db, repo.id)
+    # Real production top-of-list chatter that is NOT reusable guidance.
+    for i, t in enumerate(["yes do that", "ok commit", "continue", "yes commit it", "yok push"]):
+        _msg(db, run, "steer", t, minute=i, seq=i)
+    # A genuine standing direction survives.
+    _msg(db, run, "steer", "run the tests before handing off", minute=10, seq=10)
+
+    res = direction_reuse.recurring_directions(db, repo.id)
+    assert [d["text"] for d in res["directions"]] == ["run the tests before handing off"]
+    assert res["filtered_noise"] == 5
+
+    # filter_noise=False shows the raw capture (chatter included).
+    raw = direction_reuse.recurring_directions(db, repo.id, filter_noise=False)
+    assert len(raw["directions"]) == 6 and raw["filtered_noise"] == 0
+
+
+def test_harness_system_messages_are_filtered(db, repo):
+    run = _run(db, repo.id)
+    _msg(db, run, "kickoff",
+         "<task-notification> <task-id>bftpssupw</task-id> <tool-use-id>toolu_01</tool-use-id>",
+         minute=1, seq=0)
+    _msg(db, run, "steer", "add auth to the settings page", minute=2, seq=1)
+
+    res = direction_reuse.recurring_directions(db, repo.id, subtypes=["kickoff", "steer"])
+    assert [d["text"] for d in res["directions"]] == ["add auth to the settings page"]
+    assert res["filtered_noise"] == 1
+
+
+def test_image_marker_stripped_but_real_direction_kept(db, repo):
+    run = _run(db, repo.id)
+    _msg(db, run, "steer", "[Image #1] the Team tab layout wastes horizontal space", minute=1, seq=0)
+    res = direction_reuse.recurring_directions(db, repo.id)
+    assert [d["text"] for d in res["directions"]] == ["the Team tab layout wastes horizontal space"]
+
+
 # ── subtype filter: kickoff is opt-in ─────────────────────────────────────────
 
 
