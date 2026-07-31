@@ -17,6 +17,13 @@ interface AcceptanceCriterion {
   status: ACStatus;
   evidence?: string | null;
   position: number;
+  linked_issue_id?: string | null;
+}
+
+interface CandidateIssue {
+  id: string;
+  number: number;
+  title: string;
 }
 
 const AC_STATUS_CONFIG: Record<ACStatus, { label: string; color: string }> = {
@@ -39,11 +46,17 @@ export function AcceptanceCriteriaPanel({
   repo,
   docId,
   sectionId,
+  sectionIssueNumber,
+  candidateIssues = [],
 }: {
   owner: string;
   repo: string;
   docId: string;
   sectionId: string;
+  // The section's own linked issue number — the default an AC inherits when not overridden.
+  sectionIssueNumber?: number | null;
+  // The doc's implementing issues, offered for AC-level attribution.
+  candidateIssues?: CandidateIssue[];
 }) {
   const base = `/repos/${owner}/${repo}/documents/${docId}/sections/${sectionId}/acceptance-criteria`;
   const [criteria, setCriteria] = useState<AcceptanceCriterion[]>([]);
@@ -122,6 +135,24 @@ export function AcceptanceCriteriaPanel({
     }
   };
 
+  // Attribute this AC to a specific implementing issue (or clear → inherit the section).
+  // Lets one section's ACs map to different issues, so a release scopes at AC granularity.
+  const linkIssue = async (ac: AcceptanceCriterion, issueId: string | null) => {
+    setBusyId(ac.id);
+    try {
+      await apiFetch(`${base}/${ac.id}/link-issue`, {
+        method: 'POST',
+        body: JSON.stringify({ issue_id: issueId }),
+      });
+      await load();
+    } catch (e) {
+      console.error('Failed to attribute acceptance criterion to issue', e);
+      toast.error('Could not change the implementing issue for this criterion.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const metCount = criteria.filter((c) => c.status === 'met' || c.status === 'waived').length;
 
   return (
@@ -161,6 +192,24 @@ export function AcceptanceCriteriaPanel({
                         <Badge variant="outline" className="text-[10px] capitalize">
                           {ac.category}
                         </Badge>
+                        {candidateIssues.length > 0 && (
+                          <select
+                            value={ac.linked_issue_id ?? ''}
+                            disabled={busyId === ac.id}
+                            onChange={(e) => linkIssue(ac, e.target.value || null)}
+                            title="Which issue implements this criterion (overrides the section's issue)"
+                            className="h-5 max-w-[180px] truncate rounded border border-input bg-background px-1 text-[10px]"
+                          >
+                            <option value="">
+                              Inherit section{sectionIssueNumber != null ? ` (#${sectionIssueNumber})` : ''}
+                            </option>
+                            {candidateIssues.map((iss) => (
+                              <option key={iss.id} value={iss.id}>
+                                #{iss.number} {iss.title}
+                              </option>
+                            ))}
+                          </select>
+                        )}
                       </div>
                       {ac.evidence && (
                         <a

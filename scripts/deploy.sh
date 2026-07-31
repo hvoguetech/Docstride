@@ -38,14 +38,16 @@ trap cleanup EXIT
 
 up_args() {   # `railway up` args, run from INSIDE the worktree
   case "$1" in
-    # freestyle-svc has no rootDirectory set (source {}) — upload ONLY its own dir as root.
-    freestyle-svc)      echo "freestyle-svc --path-as-root --service freestyle-svc" ;;
-    # web now ships its OWN apps/web/Dockerfile + railway.json (builder=DOCKERFILE) and a pinned
-    # rootDirectory=/apps/web — so it builds from a repo-root upload exactly like api/mcp/worker
-    # (Railway descends into /apps/web and builds the Dockerfile there). A --path-as-root upload
-    # would make Railway look for apps/web INSIDE the already-scoped snapshot → "lstat apps: no
-    # such file" build failure. Do NOT re-add --path-as-root for web.
-    api|mcp|worker|web) echo "--service $1" ;;
+    # web + freestyle-svc ship their OWN Dockerfile + a pinned rootDirectory (/apps/web,
+    # /freestyle-svc) — so they build from a repo-root upload exactly like api/mcp/worker (Railway
+    # descends into rootDirectory and builds the Dockerfile there). A --path-as-root upload would
+    # make Railway look for that subdir INSIDE the already-scoped snapshot → "lstat …/snapshot-
+    # target-unpack/<dir>: no such file" build failure (web 2026-07-21; freestyle-svc 2026-07-28).
+    # Do NOT re-add --path-as-root for these.
+    api|mcp|worker|web|freestyle-svc) echo "--service $1" ;;
+    # litellm-proxy (atlas #490): own apps/litellm-proxy/Dockerfile + pinned rootDirectory, builds
+    # from a repo-root upload like api/web. Not in ALL_SERVICES (infra, deploy explicitly).
+    litellm-proxy)      echo "--service $1" ;;
     *)                  echo "__ERR__" ;;
   esac
 }

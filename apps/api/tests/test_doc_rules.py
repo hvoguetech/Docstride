@@ -88,3 +88,80 @@ def test_skipped_rules_not_evaluated_here():
 def test_body_sections_splits_by_heading():
     b = body_sections("## A\nalpha\n### B\nbeta\n## C\ngamma")
     assert b["a"] == "alpha" and b["b"] == "beta" and b["c"] == "gamma"
+
+
+def test_duplicate_stable_ids_flagged():
+    """A stable ID defined on more than one body line is an integrity violation (atlas #263) —
+    catches duplicate acceptance criteria (and duplicate FR/NFR/G) that a rewrite can introduce."""
+    from app.services.doc_rules import duplicate_id_findings
+    body = "\n".join([
+        "## Requirements",
+        "**FR-1**: The system shall log in.",
+        "## Acceptance Criteria",
+        "**AC-1** (verifies FR-1): Given creds When submit Then session.",
+        "**AC-2** (verifies FR-1): Given bad creds When submit Then error.",
+        "**AC-1** (verifies FR-1): Given creds When submit Then session.",  # duplicate AC-1
+    ])
+    finds = duplicate_id_findings(body)
+    ids = {f["title"] for f in finds}
+    assert ids == {"AC-1"}                        # only the repeated id
+    assert all(f["rule"] == "duplicate_id" for f in finds)
+    # Cross-references ("verifies FR-1") must NOT count FR-1 as duplicated.
+    assert "FR-1" not in ids
+
+
+def test_conformance_reports_duplicate_ids_and_fails():
+    """Duplicate IDs flow into the conformance result → conforms False + an issue string, so the
+    readiness badge surfaces it."""
+    tmpl = parse_template_md("## Acceptance Criteria <!-- non_empty -->\n")
+    body = "## Acceptance Criteria\n**AC-1**: a\n**AC-1**: a\n"
+    res = conformance(tmpl, body)
+    assert res["conforms"] is False
+    assert any(v.get("rule") == "duplicate_id" for v in res["rule_violations"])
+    assert any("AC-1" in s for s in res["issues"])
+
+
+def test_dangling_reference_flagged():
+    from app.services.doc_rules import dangling_ref_findings
+    body = "\n".join([
+        "## Requirements", "**FR-1**: Log in.",
+        "## Acceptance Criteria",
+        "**AC-1** (verifies FR-1): ok",
+        "**AC-2** (verifies FR-9): points at a requirement that doesn't exist",
+    ])
+    finds = dangling_ref_findings(body)
+    assert [f["title"] for f in finds] == ["FR-9"]
+    assert finds[0]["rule"] == "dangling_ref"
+
+
+def test_orphan_requirement_flagged_only_when_verifies_convention_used():
+    from app.services.doc_rules import orphan_requirement_findings
+    body = "\n".join([
+        "## Requirements", "**FR-1**: a", "**FR-2**: b",
+        "## Acceptance Criteria", "**AC-1** (verifies FR-1): ok",  # FR-2 has none
+    ])
+    finds = orphan_requirement_findings(body)
+    assert [f["title"] for f in finds] == ["FR-2"]
+    assert finds[0]["rule"] == "orphan_requirement"
+    # A spec that doesn't use the 'verifies' convention at all is NOT spammed.
+    assert orphan_requirement_findings("## Requirements\n**FR-1**: a\n**FR-2**: b\n") == []
+
+
+def test_unresolved_markers_rolled_up():
+    from app.services.doc_rules import unresolved_marker_findings
+    body = "## Requirements\n- FR-1 TBD\n- decide later (TODO)\n- ??? open\n"
+    finds = unresolved_marker_findings(body)
+    assert len(finds) == 1 and finds[0]["rule"] == "unresolved_marker"
+    assert "3 placeholder" in finds[0]["message"]
+    assert unresolved_marker_findings("nothing to flag here") == []
+
+
+def test_integrity_findings_aggregates_and_conformance_fails():
+    from app.services.doc_rules import integrity_findings
+    body = "\n".join([
+        "## Acceptance Criteria",
+        "**AC-1** (verifies FR-1): x", "**AC-1** (verifies FR-1): x",  # dup id
+        "**AC-2** (verifies FR-9): y",                                  # dangling FR-9
+    ])
+    rules = {f["rule"] for f in integrity_findings(body)}
+    assert {"duplicate_id", "dangling_ref"} <= rules

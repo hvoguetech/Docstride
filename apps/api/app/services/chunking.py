@@ -11,12 +11,15 @@ RecursiveCharacterTextSplitter measured in tokens. Chunks are regenerated on eve
 revision write. The breadcrumb is stored in DocumentChunk.heading and feeds relevance.
 """
 
+import logging
 from typing import List, Dict, Optional
 
 from sqlalchemy.orm import Session
 from langchain_text_splitters import MarkdownHeaderTextSplitter, RecursiveCharacterTextSplitter
 
 from .token_counter import count_tokens
+
+logger = logging.getLogger(__name__)
 
 TARGET_TOKENS = 220   # aim for chunks around this size
 MAX_TOKENS = 320      # token-split any section larger than this
@@ -98,3 +101,54 @@ def reindex_document(db: Session, document) -> int:
             token_count=c["token_count"],
         ))
     return len(chunks)
+
+
+def embed_document_chunks(db: Session, document) -> int:
+    """Compute pgvector embeddings for this document's chunks that don't have one yet, in ONE batched
+    call (atlas #263 Phase 3). Best-effort + fail-open: no embed key / failure → leaves them NULL and
+    lexical retrieval still works. Sets the caller's session dirty; the caller owns the commit.
+    Returns the number of chunks embedded."""
+    from ..models.document import DocumentChunk
+    from . import llm_router
+    from ..core.config import settings
+
+    rows = (db.query(DocumentChunk)
+            .filter(DocumentChunk.document_id == document.id, DocumentChunk.embedding.is_(None))
+            .order_by(DocumentChunk.chunk_index).all())
+    if not rows:
+        return 0
+    # Embed the heading + content (the breadcrumb sharpens the vector), batched.
+    texts = [f"{r.heading}\n{r.content}" if r.heading else (r.content or "") for r in rows]
+    vecs = llm_router.embed_many(texts)
+    if not vecs:
+        return 0
+    model = getattr(settings, "DEDUP_EMBEDDING_MODEL", None)
+    n = 0
+    for r, v in zip(rows, vecs):
+        if v is not None:
+            r.embedding = v
+            r.embedding_model = model
+            n += 1
+    return n
+
+
+def run_embed_for_document(document_id: str) -> dict:
+    """Own-session entry point (background/CLI): embed a document's chunks + commit. Never raises —
+    embedding is best-effort and must not affect the request/run that triggered it."""
+    from ..core.database import SessionLocal
+    from ..models.document import Document
+
+    db: Session = SessionLocal()
+    try:
+        document = db.query(Document).filter(Document.id == document_id).first()
+        if document is None:
+            return {"skipped": True, "reason": "document not found"}
+        n = embed_document_chunks(db, document)
+        db.commit()
+        return {"embedded": n}
+    except Exception:
+        db.rollback()
+        logger.exception("document embedding failed for %s", document_id)
+        return {"skipped": True, "reason": "error"}
+    finally:
+        db.close()

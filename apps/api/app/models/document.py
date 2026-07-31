@@ -3,8 +3,12 @@
 import enum
 
 from sqlalchemy import Column, String, DateTime, Text, ForeignKey, Integer, JSON, Boolean, Float, UniqueConstraint, Enum
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import UUID, JSONB
+from pgvector.sqlalchemy import Vector
 from .ltree_type import LTREE
+
+# Doc-chunk embedding dim — OpenAI text-embedding-3-small (matches CodeChunk.EMBEDDING_DIM).
+DOC_EMBEDDING_DIM = 1536
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
 import uuid
@@ -288,6 +292,20 @@ class Document(Base):
         nullable=True,
         index=True,
     )
+    # What project context the writer grounded the last generation on (atlas #401): {specs, code,
+    # issues} counts — powers the "Grounded on N specs · M code · K issues" chip.
+    grounding = Column(JSONB, nullable=True)
+    # ── Scan target (atlas #501): a GitHub repo the spec-writer VM clones + reads for GROUNDING,
+    # independent of the owning project (repository_id). Lets a workspace-level (project-less) spec
+    # attach a repo to scan without turning it into a project. NULL = nothing to scan (unless the doc
+    # belongs to a project, whose repo is used). Resolved by spec_writer_sdk.resolve_scan_source.
+    scan_github_url = Column(String(512), nullable=True)
+    scan_github_owner = Column(String(512), nullable=True)
+    scan_github_repo = Column(String(512), nullable=True)
+    scan_github_branch = Column(String(512), nullable=True)
+    # A LIST of repos to scan (atlas #502): [{owner, repo, github_url, branch}]. Supersedes the single
+    # scan_github_* above (kept as legacy). A project-bound spec grounds on the project repo PLUS these.
+    scan_repos = Column(JSONB, nullable=True)
     # Orthogonal to category: this doc is a reusable template/skeleton, not real content.
     is_template = Column(
         Boolean,
@@ -604,6 +622,21 @@ class SpecSection(Base):
         String(500),
         nullable=True
     )
+    # Nesting (atlas #410): a subsection points at its parent section; level = heading depth
+    # (2 = ##, 3 = ###, …). Top-level sections have parent_id NULL, level 2. Additive — existing
+    # rows default to top-level, so flat consumers are unaffected.
+    parent_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("spec_sections.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    level = Column(
+        Integer,
+        nullable=False,
+        server_default="2",
+        default=2,
+    )
     created_at = Column(
         DateTime(timezone=True),
         server_default=func.now()
@@ -664,12 +697,23 @@ class AcceptanceCriterion(Base):
     # NULL is treated as "manual". The agent that extracts AC proposes the mapping;
     # a human ratifies it at approve_spec.
     verification_method = Column(Text, nullable=True)
+    # AC-level implementing issue. Overrides the section's linked issue for THIS clause,
+    # so one section's ACs can be attributed to different issues — a release can then
+    # express "satisfies AC-5, AC-6 but not AC-7" precisely. NULL = inherit the section's
+    # linked_issue_id (the common case; most sections map 1:1 to an issue).
+    linked_issue_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("issues.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     position = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
     # Relationships
     verifier = relationship("User", backref="verified_criteria")
+    linked_issue = relationship("Issue", backref="linked_acceptance_criteria")
 
     def __repr__(self) -> str:
         return f"<AcceptanceCriterion(id={self.id}, status={self.status})>"
@@ -816,6 +860,10 @@ class DocumentChunk(Base):
     heading = Column(String(500), nullable=True)  # nearest section heading, if any
     content = Column(Text, nullable=False)
     token_count = Column(Integer, nullable=False, default=0)
+    # pgvector semantic index (atlas #263 Phase 3) — NULL when no embed key; lexical retrieval still
+    # works. Mirrors CodeChunk.embedding so context_assembly can do hybrid (cosine + term-overlap).
+    embedding = Column(Vector(DOC_EMBEDDING_DIM), nullable=True)
+    embedding_model = Column(String(64), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     document = relationship("Document", backref="chunks")

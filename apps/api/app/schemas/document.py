@@ -170,6 +170,8 @@ class DocumentResponse(BaseModel):
     category_slug: Optional[str] = None
     category_name: Optional[str] = None
     is_template: bool = False
+    # What project context the writer grounded the last generation on (atlas #401): {specs, code, issues}.
+    grounding: Optional[dict] = None
     created_at: datetime
     updated_at: datetime
 
@@ -224,6 +226,11 @@ class DocumentDetailResponse(DocumentResponse):
     # Real revision history (newest first), so the UI surfaces authored revisions
     # instead of mock data. Content is omitted here — fetch a specific revision for it.
     revisions: List[DocumentRevisionSummaryResponse] = []
+    # Repo coordinates for repo-bound docs (null for repo-less workspace specs). Lets workspace-scoped
+    # UIs reuse the repo-keyed doc actions (share/plan/coverage/release/readiness/comments/…) by
+    # calling /repos/{owner}/{repo}/documents/{id}/… without a second lookup (atlas #449).
+    owner: Optional[str] = None
+    repo: Optional[str] = None
 
 
 class DocumentListResponse(BaseModel):
@@ -406,6 +413,12 @@ class AcceptanceCriterionSetStatus(BaseModel):
         return self
 
 
+class AcceptanceCriterionLinkIssue(BaseModel):
+    """Attribute a single AC to a specific implementing issue (overrides the section's
+    linked issue). ``issue_id=None`` clears the override → the AC inherits its section."""
+    issue_id: Optional[uuid.UUID] = None
+
+
 class AcceptanceCriterionResponse(BaseModel):
     """Schema for acceptance criterion response."""
     id: uuid.UUID
@@ -417,6 +430,8 @@ class AcceptanceCriterionResponse(BaseModel):
     verified_by: Optional[uuid.UUID] = None
     evidence: Optional[str] = None
     verification_method: Optional[str] = None
+    # AC-level implementing issue (overrides the section's). NULL = inherit the section.
+    linked_issue_id: Optional[uuid.UUID] = None
     position: int
     created_at: datetime
     updated_at: datetime

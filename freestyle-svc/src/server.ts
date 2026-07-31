@@ -13,7 +13,7 @@
 import { timingSafeEqual } from "node:crypto";
 import Fastify from "fastify";
 import { config } from "./config.js";
-import { createPreview, getStatus, vmAlive, commitPush, teardownPreview, runCommands, freestyleEnabled, type CreatePreviewInput, type RunCommandsInput } from "./freestyle.js";
+import { createPreview, getStatus, vmAlive, commitPush, teardownPreview, runCommands, runAgentTurn, freestyleEnabled, type CreatePreviewInput, type RunCommandsInput, type AgentRunInput } from "./freestyle.js";
 
 const app = Fastify({ logger: true, bodyLimit: 4 * 1024 * 1024 });
 
@@ -92,6 +92,20 @@ app.post<{ Body: RunCommandsInput }>("/exec", async (req, reply) => {
     return await runCommands(req.body ?? ({} as RunCommandsInput));
   } catch (err) {
     req.log.error(err, "runCommands failed");
+    return reply.code(502).send({ error: (err as Error).message });
+  }
+});
+
+// Agentic spec-writer turn (atlas #478): run the Claude Agent SDK inside a Freestyle VM and return
+// its result. Synchronous (one turn) — the caller uses a long HTTP timeout, like /exec. Secrets
+// (Anthropic key, git/tracker tokens) travel in the JSON body, not the URL/logs. This is the
+// Freestyle agent path that supersedes the E2B `claude -p` route for spec runs.
+app.post<{ Body: AgentRunInput }>("/agent/run", async (req, reply) => {
+  if (!freestyleEnabled()) return reply.code(503).send({ error: "FREESTYLE_API_KEY unset — agent disabled" });
+  try {
+    return await runAgentTurn(req.body ?? ({} as AgentRunInput));
+  } catch (err) {
+    req.log.error(err, "runAgentTurn failed");
     return reply.code(502).send({ error: (err as Error).message });
   }
 });

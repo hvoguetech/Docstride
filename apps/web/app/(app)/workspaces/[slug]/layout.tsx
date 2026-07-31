@@ -1,5 +1,5 @@
 import { ReactNode } from 'react';
-import { WorkspaceNav } from '@/components/navigation/main-nav';
+import { WorkspaceNavGate } from './workspace-nav-gate';
 
 interface WorkspaceLayoutProps {
   children: ReactNode;
@@ -11,10 +11,8 @@ export default async function WorkspaceLayout({ children, params }: WorkspaceLay
 
   return (
     <div className="min-h-screen bg-background">
-      {/* Workspace Navigation (Overview / Team) */}
-      <div className="container mx-auto px-4">
-        <WorkspaceNav slug={slug} />
-      </div>
+      {/* Workspace Navigation (Overview / Team) — hidden on the immersive /docs view. */}
+      <WorkspaceNavGate slug={slug} />
 
       {/* Page content keeps its own container/padding */}
       {children}

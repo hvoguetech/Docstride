@@ -69,6 +69,43 @@ _CATEGORY_HINTS = (
 )
 
 
+# A labeled acceptance-criterion line — captures the ref token (AC-1) and description, in the shapes
+# the writer emits: "**AC-1** (verifies FR-1): …", "AC-1: …", "- AC-1 — …". Used to de-duplicate ACs
+# a writer/refiner re-emitted (same AC-N appearing twice in the body).
+_AC_REF_LINE = re.compile(
+    r"^\s*(?:[-*+]|\d+[.)])?\s*(?:\*\*)?\s*(AC-\d+)\b\s*(?:\*\*)?\s*(?:\([^)]*\))?\s*[:\-—]\s*(.+\S)\s*$",
+    re.IGNORECASE,
+)
+
+
+def dedupe_acceptance_criteria(md: str) -> str:
+    """Drop duplicate LABELED acceptance-criterion lines from a spec body, keeping the FIRST of each.
+    A line is a duplicate when its AC ref (AC-N) was already seen, OR its normalized description was
+    already seen under another ref — guards against a writer/refiner re-emitting the same AC (which
+    surfaces as "duplicate ACs with the same AC-N"). Non-AC lines are untouched and order/formatting
+    is otherwise preserved; unlabeled bullet ACs are left alone (nothing to collide on)."""
+    if not md:
+        return md
+    seen_refs: set[str] = set()
+    seen_desc: set[str] = set()
+    out: list[str] = []
+    for line in md.splitlines():
+        m = _AC_REF_LINE.match(line)
+        if m:
+            ref = m.group(1).upper()
+            desc_norm = re.sub(r"\s+", " ", m.group(2).strip().lower())
+            if ref in seen_refs or (desc_norm and desc_norm in seen_desc):
+                continue  # duplicate AC — drop this line
+            seen_refs.add(ref)
+            if desc_norm:
+                seen_desc.add(desc_norm)
+        out.append(line)
+    result = "\n".join(out)
+    if md.endswith("\n") and not result.endswith("\n"):
+        result += "\n"
+    return result
+
+
 def _infer_category(text: str) -> str:
     low = text.lower()
     for cat, hints in _CATEGORY_HINTS:
@@ -132,6 +169,49 @@ def parse_body_to_structure(title: str, content: str) -> dict:
     return {"sections": sections}
 
 
+def parse_body_to_tree(title: str, content: str) -> dict:
+    """Nested variant of :func:`parse_body_to_structure` (atlas #410) — heading LEVEL nests
+    subsections under their parent via ``children``; each node carries ``level`` + detected
+    ``acceptance_criteria``. Emits every heading node; ``persist_extraction`` prunes empty ones via
+    lazy creation, so only AC-bearing sections (and the parents they hang under) become rows."""
+    root: list[dict] = []
+    stack: list[tuple[int, dict]] = []
+    cur: Optional[dict] = None
+    in_ac_section = False
+    for raw in (content or "").splitlines():
+        heading = _HEADING.match(raw)
+        if heading:
+            level = len(heading.group(1))
+            t = heading.group(2).strip()
+            node = {"title": t[:500], "level": level,
+                    "acceptance_criteria": [], "test_case_specs": [], "children": []}
+            while stack and stack[-1][0] >= level:
+                stack.pop()
+            (stack[-1][1]["children"] if stack else root).append(node)
+            stack.append((level, node))
+            cur = node
+            in_ac_section = bool(_AC_HEADING.search(t))
+            continue
+        if cur is None:
+            continue
+        desc: Optional[str] = None
+        ac_match = _AC_LINE.match(raw)
+        if ac_match:
+            desc = ac_match.group(1).strip()
+        elif in_ac_section:
+            bullet = _BULLET.match(raw)
+            if bullet:
+                desc = _strip_ac_prefix(bullet.group(1).strip())
+        if desc:
+            cur["acceptance_criteria"].append({
+                "source_span": raw.strip(),
+                "description": desc[:2000],
+                "category": _infer_category(desc),
+                "verification_method": None,
+            })
+    return {"sections": root}
+
+
 def structure_from_body(db: Session, document: Document) -> dict:
     """Parse the document's current-revision body → sections + draft ACs and persist via
     ``persist_extraction`` on the CALLER's session (does NOT commit — the caller's
@@ -144,7 +224,8 @@ def structure_from_body(db: Session, document: Document) -> dict:
     content = revision.content_text if revision else None
     if not content:
         return {"acs_created": 0, "specs_created": 0, "dropped": 0, "skipped": "no content"}
-    parsed = parse_body_to_structure(document.title, content)
+    # Nested (atlas #410) — persist subsections as first-class rows so each can carry its own ACs.
+    parsed = parse_body_to_tree(document.title, content)
     return persist_extraction(db, document, parsed)
 
 

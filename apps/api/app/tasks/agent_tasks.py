@@ -126,3 +126,13 @@ def execute_agent_run(run_id: str):
         return {"run_id": run_id, "status": run.status, "detail": outcome.detail}
     finally:
         db.close()
+
+
+@celery.task(name="agent.execute_pipeline")
+def execute_pipeline(pipeline_run_id: str):
+    """Run one agent pipeline (atlas #377): walk the graph in topological order and dispatch each
+    node's agent through its RunEngine, pausing at human gates. Thin payload — everything rehydrates
+    from the PipelineRun row (incl. the cursor for pause/resume)."""
+    from ..services import pipeline_executor
+    pipeline_executor.execute(pipeline_run_id)
+    return {"pipeline_run_id": pipeline_run_id}

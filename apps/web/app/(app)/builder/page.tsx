@@ -17,6 +17,7 @@ import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { apiFetch } from '@/lib/use-api';
+import { useCurrentUser } from '@/lib/use-current-user';
 import { cn } from '@/lib/utils';
 import { SpecStudioChat } from '../dashboard/spec-studio-chat';
 import { BuilderResume } from './builder-resume';
@@ -25,16 +26,16 @@ import { BuilderRuns } from './builder-runs';
 import { BuilderContext } from './builder-context';
 import { BuilderSpec } from './builder-spec';
 import { SpecQuestionsPanel } from '../[owner]/[repo]/docs/[docId]/spec-questions-panel';
-import { AttachRepo } from '@/components/builder/attach-repo';
+import { ImportRepoDialog } from '@/components/builder/import-repo-dialog';
 import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem,
-  DropdownMenuLabel, DropdownMenuSeparator,
+  DropdownMenuLabel,
 } from '@/components/ui/dropdown-menu';
 import {
   Sparkles, Plus, LayoutGrid, PenTool, ClipboardCheck, Monitor, Activity, ArrowRight,
-  ScrollText, Github, FolderOpen, Search, ChevronDown, ExternalLink, Network, FileText,
+  ScrollText, Github, Search, ChevronDown, ExternalLink, Network, FileText,
 } from 'lucide-react';
 
 interface Repo {
@@ -42,10 +43,13 @@ interface Repo {
   name: string;
   workspace_id?: string | null;
   owner?: { username: string } | null;
+  github_default_branch?: string | null;
 }
 interface ReposResponse {
   repositories: Repo[];
 }
+// A repo attached to a spec purely for the agent to SCAN/ground on (atlas #502) — no project created.
+type ScanRepo = { owner: string; repo: string; github_url: string; branch: string | null };
 // A spec row for the cross-project switcher (GET /builder/specs). Each carries its project
 // (owner/repo) — so selecting a spec binds both the active doc and its project — plus its
 // editorial category, so the switcher can group by category.
@@ -82,7 +86,6 @@ const PRIMARY_TABS = [
   { v: 'preview', label: 'Preview', icon: Monitor },
 ] as const;
 const MORE_TABS = [
-  { v: 'attach', label: 'Attach repo', icon: Github },
   { v: 'design', label: 'Design', icon: PenTool },
   { v: 'test', label: 'Test Report', icon: ClipboardCheck },
 ] as const;
@@ -91,16 +94,27 @@ export default function BuilderPage() {
   const router = useRouter();
   const [repos, setRepos] = useState<Repo[]>([]);
   const [activeRepo, setActiveRepo] = useState<string>(''); // "owner/name"
+  const [activeBranch, setActiveBranch] = useState<string>(''); // the active repo's branch (shown atop chat)
+  const [importOpen, setImportOpen] = useState(false);      // "Import repo from GitHub" dialog
+  const [scanOpen, setScanOpen] = useState(false);          // "Attach repos to scan" dialog (#501/#502)
+  // Repos attached to SCAN for grounding (atlas #502) — extra grounding sources, no project created.
+  // For a project-bound spec these are IN ADDITION to the project's own repo (the base).
+  const [scanRepos, setScanRepos] = useState<ScanRepo[]>([]);
+  const [docTypes, setDocTypes] = useState<{ slug: string; name: string }[]>([]); // platform doc types
+  const [presetCategory, setPresetCategory] = useState('');  // "+ New" picks a type → seeds the composer
   // The active workspace (drives the repo-less "draft without a project" path — #401 Phase 2b).
   const [workspaceSlug, setWorkspaceSlug] = useState<string>('');
+  const [workspaces, setWorkspaces] = useState<{ slug: string; name?: string; owner_id?: string }[]>([]);
+  const { user } = useCurrentUser();
   // The Builder's single "active spec" — set by a completed generate/upload OR by picking a spec
   // in the Plan tab. The middle questions, the Plan tab, and the Decisions tab all track it.
   const [activeDoc, setActiveDoc] = useState<{ owner: string; repo: string; docId: string } | null>(null);
-  // Right-pane tab focus + the chat-side "attach a repo" front door.
+  // Right-pane tab focus.
   const [activeTab, setActiveTab] = useState('plan');
-  const [attachGithub, setAttachGithub] = useState('');
   // Every spec across the user's projects — powers the category-grouped spec switcher.
   const [allSpecs, setAllSpecs] = useState<BuilderSpecRow[]>([]);
+  // Bumped when a chat slash-command (/refine) edits the active spec → refetch the Spec tab.
+  const [specRefreshTick, setSpecRefreshTick] = useState(0);
   const [specSearch, setSpecSearch] = useState('');
 
   const loadSpecs = useCallback(() => {
@@ -129,17 +143,28 @@ export default function BuilderPage() {
     let cancelled = false;
     (async () => {
       try {
-        const list = await apiFetch<{ slug: string }[]>('/workspaces');
-        const arr = Array.isArray(list) ? list : [];
+        const res = await apiFetch<{ workspaces: { slug: string; name?: string; owner_id?: string }[] }>('/workspaces');
+        const arr = Array.isArray(res?.workspaces) ? res.workspaces : [];
         if (cancelled || !arr.length) return;
+        setWorkspaces(arr);
+        const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+        const wsParam = params?.get('ws');  // "Open in Builder" from a workspace doc (atlas #446)
         const saved = typeof window !== 'undefined' ? localStorage.getItem('settings.workspaceSlug') : null;
-        setWorkspaceSlug(arr.find((w) => w.slug === saved)?.slug ?? arr[0].slug);
+        // Prefer an explicit ?ws=, else the remembered workspace, else the one the user OWNS (its AI key
+        // lives there), else the first. /workspaces also returns auto-joined domain workspaces (member,
+        // not owner) which usually have no Anthropic key — picking those newest-first is what caused
+        // "spec writer isn't configured".
+        const owned = user?.id ? arr.find((w) => w.owner_id === user.id) : undefined;
+        setWorkspaceSlug(
+          (wsParam ? arr.find((w) => w.slug === wsParam)?.slug : undefined)
+          ?? arr.find((w) => w.slug === saved)?.slug ?? owned?.slug ?? arr[0].slug,
+        );
       } catch {
         /* no workspace resolved → repo-less path simply stays unavailable */
       }
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [user?.id]);
 
   useEffect(() => {
     let cancelled = false;
@@ -149,8 +174,38 @@ export default function BuilderPage() {
         const list = Array.isArray(res?.repositories) ? res.repositories : [];
         if (!cancelled) {
           setRepos(list);
-          const first = list.find((r) => r.owner?.username);
-          if (first) setActiveRepo(`${first.owner!.username}/${first.name}`);
+          const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+          // Deep-link from a spec ("Open in Builder", /builder?owner=&repo=&doc=) → bind that spec so
+          // you can keep refining it (Spec tab + chat Send). Takes precedence over the first-project default.
+          const linkOwner = params?.get('owner');
+          const linkRepo = params?.get('repo');
+          const linkDoc = params?.get('doc');
+          const shareToken = params?.get('s');   // share-link token (atlas #272) → claim viewer on open
+          // /builder?new=workspace opens a fresh WORKSPACE-level (repo-less) draft — don't auto-bind a project.
+          const wantsWorkspaceNew = params?.get('new') === 'workspace';
+          if (linkOwner && linkRepo && linkDoc) {
+            if (shareToken) {
+              // Claim-on-open: redeem the share link BEFORE binding the spec so the doc load has access.
+              // Idempotent; a member/author just no-ops through. Invalid/disabled links fall through to
+              // the normal access check (they may still have access another way).
+              try {
+                await apiFetch(`/repos/${linkOwner}/${linkRepo}/documents/${linkDoc}/share-link/redeem`,
+                  { method: 'POST', body: JSON.stringify({ token: shareToken }) });
+              } catch { /* invalid/disabled — let the doc load decide */ }
+              // Drop the token from the URL so it doesn't linger or re-run on refresh.
+              if (typeof window !== 'undefined') {
+                const u = new URL(window.location.href); u.searchParams.delete('s');
+                window.history.replaceState({}, '', u.toString());
+              }
+            }
+            if (cancelled) return;
+            setActiveRepo(`${linkOwner}/${linkRepo}`);
+            setActiveDoc({ owner: linkOwner, repo: linkRepo, docId: linkDoc });
+            setActiveTab('spec');
+          } else {
+            const first = list.find((r) => r.owner?.username);
+            if (first && !wantsWorkspaceNew) setActiveRepo(`${first.owner!.username}/${first.name}`);
+          }
         }
       } catch {
         /* the switcher simply stays empty */
@@ -163,12 +218,68 @@ export default function BuilderPage() {
 
   useEffect(() => { loadSpecs(); }, [loadSpecs]);
 
+  // Document types the platform (+ this workspace) supports — power the "+ New" menu. Scoped to the
+  // active project when one is bound, else the workspace; empty → the menu falls back to Product Spec.
+  useEffect(() => {
+    let cancelled = false;
+    const [o, r] = activeRepo.split('/');
+    const url = o && r
+      ? `/repos/${encodeURIComponent(o)}/${encodeURIComponent(r)}/document-categories`
+      : (workspaceSlug ? `/workspaces/${encodeURIComponent(workspaceSlug)}/document-categories` : null);
+    if (!url) { setDocTypes([]); return; }
+    apiFetch<{ slug: string; name: string }[]>(url)
+      .then((rows) => { if (!cancelled) setDocTypes(Array.isArray(rows) ? rows : []); })
+      .catch(() => { if (!cancelled) setDocTypes([]); });
+    return () => { cancelled = true; };
+  }, [activeRepo, workspaceSlug]);
+
   const usable = repos.filter((r) => r.owner?.username);
   const [owner, repo] = activeRepo.split('/');
+
+  // Resolve the active repo's branch from the loaded projects (each carries github_default_branch).
+  // Import threads the branch up-front (setActiveBranch in onImported); this fills it in for the
+  // spec-selection / deep-link / reload paths, and only overwrites when a match is found so a
+  // freshly-imported repo's threaded branch survives until /repos refreshes.
+  useEffect(() => {
+    if (!owner || !repo) { setActiveBranch(''); return; }
+    const match = repos.find((r) => r.owner?.username === owner && r.name === repo);
+    if (match?.github_default_branch) setActiveBranch(match.github_default_branch);
+  }, [owner, repo, repos]);
+
   const repoBase = owner && repo ? `/${owner}/${repo}` : null;
   // The active spec's id when it belongs to the currently-focused project (drives Plan + Decisions).
   const activeDocId =
     activeDoc && activeDoc.owner === owner && activeDoc.repo === repo ? activeDoc.docId : '';
+
+  // Scan repos (atlas #502): load the active spec's attached list; keep the locally-built list for a
+  // not-yet-created draft (project-less), which rides the workspace-generate call.
+  useEffect(() => {
+    if (!activeDocId) return;
+    let cancelled = false;
+    apiFetch<{ repos: ScanRepo[] }>(`/studio/documents/${activeDocId}/scan-repos`)
+      .then((r) => { if (!cancelled) setScanRepos(Array.isArray(r?.repos) ? r.repos : []); })
+      .catch(() => { if (!cancelled) setScanRepos([]); });
+    return () => { cancelled = true; };
+  }, [activeDocId]);
+
+  // Persist the scan set to the active doc (best-effort; local state already reflects the change).
+  const persistScanRepos = (repos: ScanRepo[]) => {
+    if (!activeDocId) return; // no doc yet → sent with the workspace-generate call instead
+    apiFetch(`/studio/documents/${activeDocId}/scan-repos`,
+      { method: 'PUT', body: JSON.stringify({ repos }) }).catch(() => { /* best-effort */ });
+  };
+  const toggleScanRepo = (info: ScanRepo) => {
+    setScanRepos((cur) => {
+      const next = cur.some((r) => r.github_url === info.github_url)
+        ? cur.filter((r) => r.github_url !== info.github_url)
+        : [...cur, info];
+      persistScanRepos(next);
+      return next;
+    });
+  };
+  const removeScanRepo = (url: string) => {
+    setScanRepos((cur) => { const next = cur.filter((r) => r.github_url !== url); persistScanRepos(next); return next; });
+  };
 
   // The active spec's row (from the cross-project list) → names + statuses the top bar.
   const activeSpecRow = allSpecs.find((s) => s.id === activeDocId) || null;
@@ -184,6 +295,7 @@ export default function BuilderPage() {
   const pickSpec = (s: BuilderSpecRow) => {
     setActiveDoc({ owner: s.owner, repo: s.repo, docId: s.id });
     setActiveRepo(`${s.owner}/${s.repo}`);
+    setActiveTab('spec');  // selecting a spec → show the spec first
   };
 
   // Search + group the specs by category (first-seen order; list is already newest-first).
@@ -273,30 +385,75 @@ export default function BuilderPage() {
                     </div>
                   ))}
                 </div>
-                <DropdownMenuSeparator className="my-0" />
-                <div className="p-1">
-                  <DropdownMenuItem onClick={() => { setActiveDoc(null); setSpecSearch(''); }} className="gap-2">
-                    <Plus className="h-4 w-4" /> New spec
-                  </DropdownMenuItem>
-                  {workspaceSlug && (
-                    <DropdownMenuItem
-                      onClick={() => { setActiveDoc(null); setActiveRepo(''); setSpecSearch(''); }}
-                      className="gap-2"
-                    >
-                      <Sparkles className="h-4 w-4" /> New spec — no project
-                    </DropdownMenuItem>
-                  )}
-                  <DropdownMenuItem asChild className="gap-2 text-muted-foreground">
-                    <Link href="/projects"><FolderOpen className="h-4 w-4" /> All projects</Link>
-                  </DropdownMenuItem>
-                </div>
               </DropdownMenuContent>
             </DropdownMenu>
           </>
         )}
 
+        {/* + Create menu — new spec / import a repo / manage projects. A dedicated button so these
+            actions stay reachable no matter how long the spec list gets (they used to sit under it). */}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-sm font-medium text-foreground/80 hover:bg-accent hover:text-accent-foreground"
+              title="New spec, import a repo, …"
+            >
+              <Plus className="h-4 w-4" /> New
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="max-h-[70vh] w-64 overflow-y-auto p-1">
+            {/* New document — one per platform/workspace document type (drives the spec's structure). */}
+            <DropdownMenuLabel className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+              New document{owner && repo ? ` · ${owner}/${repo}` : ''}
+            </DropdownMenuLabel>
+            {(docTypes.length ? docTypes : [{ slug: 'product-spec', name: 'Product Spec' }]).map((t) => (
+              <DropdownMenuItem
+                key={t.slug}
+                onClick={() => { setActiveDoc(null); setPresetCategory(t.slug); setSpecSearch(''); }}
+                className="gap-2"
+              >
+                <FileText className="h-4 w-4 shrink-0 text-[hsl(var(--copper))]" />
+                <span className="truncate">{t.name}</span>
+              </DropdownMenuItem>
+            ))}
+            {workspaceSlug && (
+              <DropdownMenuItem
+                onClick={() => { setActiveDoc(null); setActiveRepo(''); setPresetCategory(''); setSpecSearch(''); }}
+                className="gap-2"
+              >
+                <Sparkles className="h-4 w-4 shrink-0 text-[hsl(var(--copper))]" /> New — no project
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem onClick={() => setImportOpen(true)} className="mt-1 gap-2 border-t pt-2">
+              <Github className="h-4 w-4 shrink-0" /> Import repo from GitHub
+            </DropdownMenuItem>
+            {/* Attach repos the agent SCANS for grounding (atlas #501/#502) — works with or without a
+                project; extras add to the project's own repo. Opens the multi-select picker. */}
+            {workspaceSlug && (
+              <DropdownMenuItem onClick={() => setScanOpen(true)} className="gap-2">
+                <Search className="h-4 w-4 shrink-0" /> Attach repos to scan
+              </DropdownMenuItem>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+
         {/* Status + Open spec */}
         <div className="ml-auto flex items-center gap-2">
+          {workspaces.length > 1 && (
+            <select
+              value={workspaceSlug}
+              onChange={(e) => {
+                const s = e.target.value;
+                if (typeof window !== 'undefined') localStorage.setItem('settings.workspaceSlug', s);
+                setWorkspaceSlug(s);
+              }}
+              title="Workspace for project-less specs (its AI key is used)"
+              className="h-8 rounded-md border bg-background px-2 text-xs"
+              aria-label="Workspace"
+            >
+              {workspaces.map((w) => <option key={w.slug} value={w.slug}>{w.name || w.slug}</option>)}
+            </select>
+          )}
           <span className={cn('inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium', TONE_CLS[status.tone])}>
             <span className="h-1.5 w-1.5 rounded-full bg-current opacity-70" />
             {status.label}
@@ -311,6 +468,31 @@ export default function BuilderPage() {
         </div>
       </header>
 
+      {/* Import a GitHub repo as a project (leverages the workspace's GitHub App) → bind it here. */}
+      <ImportRepoDialog
+        open={importOpen}
+        onOpenChange={setImportOpen}
+        username={user?.username || ''}
+        onImported={({ owner, repo, branch }) => {
+          setImportOpen(false);
+          setActiveRepo(`${owner}/${repo}`);
+          setActiveBranch(branch || '');   // show the picked repo's branch atop the chat right away
+          setScanRepos([]);     // fresh project spec — start with just the project repo as the base
+          setActiveDoc(null);   // fresh project → start a new spec against it
+          loadSpecs();          // refresh the switcher so the imported project's specs appear
+        }}
+      />
+
+      {/* Attach repos to SCAN for grounding (atlas #501/#502) — multi-select, no project created. */}
+      <ImportRepoDialog
+        open={scanOpen}
+        onOpenChange={setScanOpen}
+        username={user?.username || ''}
+        onImported={() => { /* unused in scan mode */ }}
+        onScanSelected={toggleScanRepo}
+        scanSelectedUrls={scanRepos.map((r) => r.github_url)}
+      />
+
       {/* ── Panes ───────────────────────────────────────────────────────────── */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Middle: chat (sticky composer) + clarifying questions */}
@@ -322,10 +504,16 @@ export default function BuilderPage() {
             onWorkspaceSpecCreated={onWorkspaceSpecCreated}
             workspaceSlug={workspaceSlug || undefined}
             activeRepo={owner && repo ? activeRepo : undefined}
+            branch={owner && repo ? (activeBranch || undefined) : undefined}
+            scanRepos={scanRepos}
+            onOpenScanPicker={() => setScanOpen(true)}
+            onRemoveScanRepo={removeScanRepo}
             activeDocId={activeDocId || undefined}
             activeSpecTitle={activeSpecRow?.title || undefined}
             onClearActiveSpec={() => setActiveDoc(null)}
-            onAttachRepo={(text) => { setAttachGithub(text.trim()); setActiveTab('attach'); }}
+            onSpecEdited={() => setSpecRefreshTick((t) => t + 1)}
+            onOpenPlan={() => setActiveTab('plan')}
+            presetCategory={presetCategory}
           >
             {/* Open clarifying questions as answerable cards (answer → Refine). Live dialogue lives
                 here in the conversation; the resolved record is the right-pane Decisions tab. */}
@@ -372,7 +560,7 @@ export default function BuilderPage() {
             <div className="min-h-0 flex-1 overflow-y-auto p-4">
               <TabsContent value="spec" className="mt-0">
                 {owner && repo ? (
-                  <BuilderSpec owner={owner} repo={repo} docId={activeDocId || undefined} />
+                  <BuilderSpec owner={owner} repo={repo} docId={activeDocId || undefined} refreshTick={specRefreshTick} />
                 ) : (
                   <EmptyState icon={FileText} title="Spec" blurb="Generate or pick a spec to read it here." />
                 )}
@@ -418,18 +606,6 @@ export default function BuilderPage() {
                   blurb="A live preview of the built app runs here (the preview environment)."
                   links={repoBase ? [{ href: `${repoBase}/preview`, label: 'Open preview', icon: Monitor }] : []}
                 />
-              </TabsContent>
-
-              <TabsContent value="attach" className="mt-0">
-                {owner && repo ? (
-                  <AttachRepo owner={owner} repo={repo} initialGithub={attachGithub} />
-                ) : (
-                  <EmptyState
-                    icon={Github}
-                    title="Attach a repo"
-                    blurb="Attaching a codebase is optional — it grounds a spec in real code. Pick or create a project on the left, then attach an existing GitHub repo (installed or by URL) to scan it, preview it live, and open a PR."
-                  />
-                )}
               </TabsContent>
 
               <TabsContent value="design" className="mt-0">

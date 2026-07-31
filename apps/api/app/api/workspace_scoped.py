@@ -16,6 +16,7 @@ from ..models.project import Project, ProjectColumn, ProjectState
 from ..models.release import Release, ReleaseState
 from ..models.issue import Issue, IssueState, Milestone
 from ..models.document import Document, DocumentRevision, Folder, ContextStatus
+from ..models.document_share import DocumentShare, SHARE_ROLES
 from ..schemas.document import (
     DocumentCreate,
     DocumentResponse,
@@ -734,22 +735,41 @@ async def workspace_document(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Read a workspace-level (repo-less) document with its current revision + revision history —
-    the workspace-scoped mirror of the repo docs GET, so specs born intent-first in the Builder
-    are openable without a project (atlas #401 Phase 2b). Access is workspace membership; the
-    document must belong to this workspace and have no repository."""
-    ws = get_workspace_or_404(slug, db, current_user)
+    """Read any workspace document the caller may see, with its current revision + revision history.
+    Serves EVERY doc homed in this workspace — repo-bound OR repo-less — so the Documents hub can
+    open anything it lists (atlas #437); the earlier repo-less-only filter 404'd repo-bound docs
+    the hub surfaced. Access is grant-based, consistent with the documents list: owner/admin see
+    all; others need an FGA grant (doc-space grant, per-doc/folder share, workspace-public, or
+    authorship); FGA off → workspace membership."""
+    workspace, is_member, is_manager = _ws_access(slug, db, current_user)
     document = (
         db.query(Document)
-        .filter(Document.id == doc_id,
-                Document.workspace_id == ws.id,
-                Document.repository_id.is_(None))
+        .filter(Document.id == doc_id, Document.workspace_id == workspace.id)
         .first()
     )
     if not document:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
 
+    if not is_manager:
+        from ..rbac import fga
+        if fga.enabled():
+            if not fga.check(fga.user_ref(current_user.username), "viewer", fga.doc(document.id)):
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+        elif not is_member:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
     resp = DocumentDetailResponse.model_validate(document)
+    # Resolve repo coordinates for repo-bound docs so the workspace Documents UI can reuse the
+    # repo-keyed doc actions (share/plan/coverage/release/readiness/comments/…) — atlas #449.
+    if document.repository_id:
+        repo_row = (
+            db.query(Repository.name, User.username)
+            .join(User, Repository.owner_id == User.id)
+            .filter(Repository.id == document.repository_id)
+            .first()
+        )
+        if repo_row:
+            resp.repo, resp.owner = repo_row[0], repo_row[1]
     if document.current_revision_id:
         revision = db.query(DocumentRevision).filter(
             DocumentRevision.id == document.current_revision_id,
@@ -1121,3 +1141,302 @@ async def remove_workspace_doc_grant(
     except Exception:
         raise HTTPException(status_code=502, detail="Failed to revoke the grant")
     return
+
+
+# ── Per-document & per-folder sharing at the workspace scope (atlas #437) ───────
+# The workspace mirror of the repo doc/folder share endpoints (#259/#402): grant a person, a
+# team, or everyone-in-the-workspace viewer/editor access to a single doc or folder that lives
+# in the Documents hub. Team/public grants are FGA-only. Docs: managed by owner/admin OR the
+# doc's author; folders: owner/admin (no author). A folder share cascades to its docs.
+
+
+class WorkspaceShareRequest(BaseModel):
+    username: Optional[str] = None
+    team_id: Optional[str] = None
+    public: bool = False
+    role: str = "viewer"  # viewer | editor
+
+
+def _ws_resolve_user(db: Session, ident: Optional[str]):
+    ident = (ident or "").strip()
+    if not ident:
+        return None
+    if "@" in ident:
+        return db.query(User).filter(func.lower(User.email) == ident.lower()).first()
+    return db.query(User).filter(User.username == ident).first()
+
+
+def _ws_db_share_row(db: Session, share: DocumentShare) -> dict:
+    grantee = db.query(User).filter(User.id == share.user_id).first()
+    return {"id": str(share.id), "user_id": str(share.user_id),
+            "username": grantee.username if grantee else None, "role": share.role,
+            "created_at": str(share.created_at), "kind": "user"}
+
+
+def _ws_fga_extra_share_rows(db: Session, object_ref: str) -> list:
+    """Team + workspace-public grants on a doc/folder — FGA-only (no DB row). Empty when off."""
+    from ..rbac import fga
+    from ..models.team import Team
+
+    rows = []
+    for g in fga.list_object_grants(object_ref):
+        u = g["user"]
+        if g["role"] == "workspace" or u == "user:*":
+            rows.append({"id": "public", "user_id": "public", "username": "Anyone in the workspace",
+                         "role": "viewer", "created_at": None, "kind": "public"})
+        elif u.startswith("group:") and u.endswith("#member"):
+            tid = u[len("group:"):-len("#member")]
+            team = db.query(Team).filter(Team.id == tid).first()
+            rows.append({"id": f"team:{tid}", "user_id": f"team:{tid}",
+                         "username": f"Team: {team.name}" if team else f"Team {tid}",
+                         "role": g["role"], "created_at": None, "kind": "team"})
+    return rows
+
+
+def _ws_doc_for_share(slug: str, doc_id: str, db: Session, current_user: User):
+    """(workspace, document) if the caller may MANAGE this doc's sharing — owner/admin or the
+    doc author. 404 if the doc isn't in this workspace, 403 otherwise."""
+    workspace, _is_member, is_manager = _ws_access(slug, db, current_user)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.workspace_id == workspace.id).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    if not (is_manager or document.author_id == current_user.id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the workspace owner/admin or the document author can manage sharing")
+    return workspace, document
+
+
+def _ws_folder_for_share(slug: str, folder_id: str, db: Session, current_user: User):
+    """(workspace, folder) if the caller may MANAGE this folder's sharing — owner/admin only."""
+    workspace, _is_member, is_manager = _ws_access(slug, db, current_user)
+    folder = db.query(Folder).filter(
+        Folder.id == folder_id, Folder.workspace_id == workspace.id).first()
+    if not folder:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Folder not found")
+    if not is_manager:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the workspace owner or an admin can manage folder sharing")
+    return workspace, folder
+
+
+def _ws_add_share(kind: str, obj_id: str, slug: str, data: WorkspaceShareRequest,
+                  db: Session, current_user: User, *, author_id=None) -> dict:
+    """Shared write path for a doc ('document') or folder ('folder') share. Person → DB row +
+    FGA mirror; team/public → FGA-only. Idempotent per (object, user)."""
+    from ..rbac import fga
+    from ..models.team import Team
+
+    if data.role not in SHARE_ROLES:
+        raise HTTPException(status_code=422, detail=f"role must be one of {SHARE_ROLES}")
+    is_folder = kind == "folder"
+    obj_ref = fga.folder(obj_id) if is_folder else fga.doc(obj_id)
+    share_fn = fga.share_folder if is_folder else fga.share_document
+    unshare_fn = fga.unshare_folder if is_folder else fga.unshare_document
+    share_ws = fga.share_folder_workspace if is_folder else fga.share_document_workspace
+    col = DocumentShare.folder_id if is_folder else DocumentShare.document_id
+
+    if data.public or data.team_id:
+        if not fga.enabled():
+            raise HTTPException(status_code=400,
+                                detail="Public and team sharing require the authorization service (FGA) enabled")
+        if data.public:
+            if data.role != "viewer":
+                raise HTTPException(status_code=422, detail="Public sharing is viewer-only")
+            try:
+                share_ws(obj_id, slug)
+            except Exception:
+                raise HTTPException(status_code=502, detail="Failed to write the share")
+            return {"id": "public", "user_id": "public", "username": "Anyone in the workspace",
+                    "role": "viewer", "created_at": None, "kind": "public"}
+        team = db.query(Team).filter(Team.id == data.team_id).first()
+        # team must belong to this workspace
+        workspace = db.query(Workspace).filter(Workspace.slug == slug).first()
+        if not team or (workspace and team.workspace_id != workspace.id):
+            raise HTTPException(status_code=404, detail="Team not found in this workspace")
+        try:
+            unshare_fn(obj_id, "editor" if data.role == "viewer" else "viewer", group=str(team.id))
+            share_fn(obj_id, data.role, group=str(team.id))
+        except Exception:
+            raise HTTPException(status_code=502, detail="Failed to write the share")
+        return {"id": f"team:{team.id}", "user_id": f"team:{team.id}", "username": f"Team: {team.name}",
+                "role": data.role, "created_at": None, "kind": "team"}
+
+    target = _ws_resolve_user(db, data.username)
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target user not found")
+    if author_id is not None and target.id == author_id:
+        raise HTTPException(status_code=422, detail="The author already has full access")
+    existing = db.query(DocumentShare).filter(col == obj_id, DocumentShare.user_id == target.id).first()
+    old_role = existing.role if existing else None
+    if existing:
+        existing.role = data.role
+        share = existing
+    else:
+        kw = {"folder_id": obj_id} if is_folder else {"document_id": obj_id}
+        share = DocumentShare(user_id=target.id, role=data.role, granted_by=current_user.id, **kw)
+        db.add(share)
+    db.commit()
+    db.refresh(share)
+    try:
+        if old_role and old_role != data.role:
+            unshare_fn(obj_id, old_role, username=target.username, mirror=True)
+        share_fn(obj_id, data.role, username=target.username, mirror=True)
+    except Exception:
+        pass
+    return _ws_db_share_row(db, share)
+
+
+def _ws_remove_share(kind: str, obj_id: str, slug: str, grantee: str, db: Session) -> None:
+    from ..rbac import fga
+    is_folder = kind == "folder"
+    unshare_fn = fga.unshare_folder if is_folder else fga.unshare_document
+    unshare_ws = fga.unshare_folder_workspace if is_folder else fga.unshare_document_workspace
+    col = DocumentShare.folder_id if is_folder else DocumentShare.document_id
+
+    if grantee == "public":
+        try:
+            unshare_ws(obj_id, slug)
+        except Exception:
+            pass
+        return
+    if grantee.startswith("team:"):
+        tid = grantee[len("team:"):]
+        for r in ("viewer", "editor"):
+            try:
+                unshare_fn(obj_id, r, group=tid)
+            except Exception:
+                pass
+        return
+    row = db.query(DocumentShare).filter(col == obj_id, DocumentShare.user_id == grantee).first()
+    revoked = row.role if row else None
+    db.query(DocumentShare).filter(col == obj_id, DocumentShare.user_id == grantee).delete()
+    db.commit()
+    if revoked:
+        try:
+            u = db.query(User).filter(User.id == grantee).first()
+            if u:
+                unshare_fn(obj_id, revoked, username=u.username, mirror=True)
+        except Exception:
+            pass
+
+
+@router.get("/documents/{doc_id}/shares")
+async def list_ws_document_shares(
+    slug: str, doc_id: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """List a workspace document's share grants (manager or author only)."""
+    from ..rbac import fga
+    _ws, _doc = _ws_doc_for_share(slug, doc_id, db, current_user)
+    return [_ws_db_share_row(db, s) for s in
+            db.query(DocumentShare).filter(DocumentShare.document_id == doc_id).all()] \
+        + _ws_fga_extra_share_rows(db, fga.doc(doc_id))
+
+
+@router.post("/documents/{doc_id}/shares", status_code=status.HTTP_201_CREATED)
+async def add_ws_document_share(
+    slug: str, doc_id: str, data: WorkspaceShareRequest,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Share a workspace document with a person, team, or the whole workspace (viewer|editor)."""
+    workspace, document = _ws_doc_for_share(slug, doc_id, db, current_user)
+    return _ws_add_share("document", doc_id, workspace.slug, data, db, current_user, author_id=document.author_id)
+
+
+@router.delete("/documents/{doc_id}/shares/{grantee}", status_code=status.HTTP_204_NO_CONTENT)
+async def remove_ws_document_share(
+    slug: str, doc_id: str, grantee: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Revoke a workspace document share (grantee = user_id, 'public', or 'team:<id>')."""
+    workspace, _doc = _ws_doc_for_share(slug, doc_id, db, current_user)
+    _ws_remove_share("document", doc_id, workspace.slug, grantee, db)
+
+
+@router.get("/folders/{folder_id}/shares")
+async def list_ws_folder_shares(
+    slug: str, folder_id: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """List a workspace folder's share grants (its docs inherit them). Owner/admin only."""
+    from ..rbac import fga
+    _ws_folder_for_share(slug, folder_id, db, current_user)
+    return [_ws_db_share_row(db, s) for s in
+            db.query(DocumentShare).filter(DocumentShare.folder_id == folder_id).all()] \
+        + _ws_fga_extra_share_rows(db, fga.folder(folder_id))
+
+
+@router.post("/folders/{folder_id}/shares", status_code=status.HTTP_201_CREATED)
+async def add_ws_folder_share(
+    slug: str, folder_id: str, data: WorkspaceShareRequest,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Share a workspace folder (its docs inherit the grant recursively)."""
+    workspace, _folder = _ws_folder_for_share(slug, folder_id, db, current_user)
+    return _ws_add_share("folder", folder_id, workspace.slug, data, db, current_user)
+
+
+@router.delete("/folders/{folder_id}/shares/{grantee}", status_code=status.HTTP_204_NO_CONTENT)
+async def remove_ws_folder_share(
+    slug: str, folder_id: str, grantee: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Revoke a workspace folder share (grantee = user_id, 'public', or 'team:<id>')."""
+    workspace, _folder = _ws_folder_for_share(slug, folder_id, db, current_user)
+    _ws_remove_share("folder", folder_id, workspace.slug, grantee, db)
+
+
+# ── Per-workspace LLM budget + spend key (atlas #490 P3 / #493) ─────────────────
+# Owner/admin set a monthly USD budget; the workspace's LiteLLM Proxy virtual key enforces it
+# (429 when exceeded) and meters spend. Provisioning the key is idempotent + best-effort.
+
+
+class WorkspaceLlmBudgetUpdate(BaseModel):
+    monthly_budget_usd: Optional[float] = None  # null = unlimited
+
+
+def _llm_budget_state(workspace) -> dict:
+    from ..services import llm_budget
+    info = llm_budget.workspace_key_info(workspace)
+    b = workspace.llm_monthly_budget_usd
+    return {
+        "monthly_budget_usd": float(b) if b is not None else None,
+        "has_key": bool(workspace.llm_virtual_key_enc),
+        "spend_usd": (info or {}).get("spend"),
+        "proxy_enabled": llm_budget.admin_enabled(),
+    }
+
+
+@router.get("/llm-budget")
+async def get_workspace_llm_budget(
+    slug: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Owner/admin: this workspace's LLM monthly budget + current spend (from its proxy key)."""
+    workspace, _is_member, is_manager = _ws_access(slug, db, current_user)
+    if not is_manager:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the workspace owner or an admin can view the LLM budget")
+    return _llm_budget_state(workspace)
+
+
+@router.put("/llm-budget")
+async def set_workspace_llm_budget(
+    slug: str, data: WorkspaceLlmBudgetUpdate,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Owner/admin: set (or clear, with null) the monthly USD budget; provisions the workspace's
+    proxy virtual key + pushes the cap so the proxy enforces it."""
+    from decimal import Decimal
+    from ..services import llm_budget
+    workspace, _is_member, is_manager = _ws_access(slug, db, current_user)
+    if not is_manager:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the workspace owner or an admin can set the LLM budget")
+    if data.monthly_budget_usd is not None and data.monthly_budget_usd < 0:
+        raise HTTPException(status_code=422, detail="Budget must be >= 0")
+    budget = Decimal(str(data.monthly_budget_usd)) if data.monthly_budget_usd is not None else None
+    llm_budget.set_workspace_budget(db, workspace, budget)
+    db.refresh(workspace)
+    return _llm_budget_state(workspace)

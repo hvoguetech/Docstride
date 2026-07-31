@@ -45,6 +45,9 @@ class GenerateSpecRequest(BaseModel):
     # Existing documents (ids) to reference: their content is fed to spec_writer as context AND the
     # new spec is linked to them (document_references backlink graph).
     reference_document_ids: list[str] | None = None
+    # EXTRA repos to scan for grounding (atlas #502), beyond this project's own repo. No project
+    # created for them. List of {owner, repo, github_url, branch}.
+    scan_repos: list[dict] | None = None
 
 
 class BuildRequest(BaseModel):
@@ -148,6 +151,11 @@ async def generate_spec(
         db, current_user,
     )
     document = db.query(Document).filter(Document.id == doc.id).first()
+    # Extra scan repos (atlas #502) — beyond this project's own repo. No project created for them.
+    extra = _clean_scan_repos(body.scan_repos or [])
+    if extra:
+        document.scan_repos = extra
+        db.commit()
     from ..core.access import listable_repo_ids_for_user
     ref_ids = _link_reference_docs(db, repository, document, body.reference_document_ids,
                                    allowed_repo_ids=listable_repo_ids_for_user(db, current_user))
@@ -166,6 +174,14 @@ class GenerateWorkspaceSpecRequest(BaseModel):
     prompt: str
     title: str | None = None
     category: str | None = None
+    # Repos to SCAN for grounding (atlas #502) — attached to the spec WITHOUT creating a project;
+    # cloned read-only by the spec-writer VM. List of {owner, repo, github_url, branch}.
+    scan_repos: list[dict] | None = None
+    # Legacy single-repo fields (atlas #501) — still accepted, folded into scan_repos.
+    scan_github_owner: str | None = None
+    scan_github_repo: str | None = None
+    scan_github_url: str | None = None
+    scan_github_branch: str | None = None
 
 
 def _create_workspace_spec_doc(db: Session, workspace, title: str, category_slug: str,
@@ -245,11 +261,117 @@ async def generate_workspace_spec(
         raise HTTPException(status_code=400, detail="prompt is required")
     document = _create_workspace_spec_doc(
         db, ws, body.title or _derive_title(body.prompt), body.category or "product-spec", current_user)
+    # Attach scan repos (atlas #501/#502) so this project-less spec grounds in real codebases.
+    repos = _clean_scan_repos(body.scan_repos or [])
+    if not repos and (body.scan_github_url or "").strip():  # legacy single
+        repos = _clean_scan_repos([{"owner": body.scan_github_owner, "repo": body.scan_github_repo,
+                                    "github_url": body.scan_github_url, "branch": body.scan_github_branch}])
+    if repos:
+        document.scan_repos = repos
+        db.commit()
     return _launch_workspace(
         db, workspace=ws, document=document, current_user=current_user,
         engine_input={"document_id": str(document.id), "prompt": body.prompt,
                       "reference_document_ids": [], "model": settings.SPEC_EXTRACTION_MODEL},
     )
+
+
+class ScanRepoItem(BaseModel):
+    owner: str | None = None
+    repo: str | None = None
+    github_url: str
+    branch: str | None = None
+
+
+class ScanReposRequest(BaseModel):
+    """Set the FULL list of repos a spec scans for grounding (atlas #502) — the caller owns the list."""
+    repos: list[ScanRepoItem] = []
+
+
+def _authorize_doc(db: Session, document: Document, current_user: User):
+    """May the caller manage this spec's scan repos? Its author always; a project-bound doc via the
+    project's access check; a workspace-level doc via workspace membership."""
+    if document.author_id == current_user.id:
+        return
+    if document.repository_id:  # project-bound → reuse the repo access check
+        from ..models.repository import Repository
+        repo = db.query(Repository).filter(Repository.id == document.repository_id).first()
+        owner = getattr(getattr(repo, "owner", None), "username", None) if repo else None
+        if repo is not None and owner:
+            try:
+                get_repository_or_404(owner, repo.name, db, current_user)
+                return
+            except HTTPException:
+                pass
+    from ..models.workspace import Workspace
+    from ..rbac.enforcer import get_user_roles
+    ws = db.query(Workspace).filter(Workspace.id == document.workspace_id).first() if document.workspace_id else None
+    if ws is not None and (ws.owner_id == current_user.id or get_user_roles(current_user.username, ws.slug)):
+        return
+    raise HTTPException(status_code=403, detail="Not allowed to manage this spec")
+
+
+def _project_repo_of(db: Session, document: Document) -> dict | None:
+    """The owning project's repo, as a base (non-removable) scan source for the UI (atlas #502)."""
+    if not document.repository_id:
+        return None
+    from ..models.repository import Repository
+    repo = db.query(Repository).filter(Repository.id == document.repository_id).first()
+    if repo is None or not getattr(repo, "github_url", None):
+        return None
+    return {
+        "owner": getattr(getattr(repo, "owner", None), "username", None),
+        "repo": repo.name,
+        "github_url": repo.github_url,
+        "branch": getattr(repo, "github_default_branch", None),
+    }
+
+
+def _clean_scan_repos(items) -> list[dict]:
+    out: list[dict] = []
+    seen: set = set()
+    for r in items or []:
+        url = (getattr(r, "github_url", None) or (r.get("github_url") if isinstance(r, dict) else None) or "").strip()
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        get = (lambda k: getattr(r, k, None)) if not isinstance(r, dict) else (lambda k: r.get(k))
+        out.append({"owner": (get("owner") or "").strip() or None, "repo": (get("repo") or "").strip() or None,
+                    "github_url": url, "branch": (get("branch") or "").strip() or None})
+    return out
+
+
+@router.get("/documents/{document_id}/scan-repos")
+def get_document_scan_repos(
+    document_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The spec's attached scan repos + its owning project's repo (the base). Atlas #502."""
+    document = db.query(Document).filter(Document.id == document_id).first()
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    _authorize_doc(db, document, current_user)
+    return {"repos": [r for r in (document.scan_repos or []) if isinstance(r, dict)],
+            "project_repo": _project_repo_of(db, document)}
+
+
+@router.put("/documents/{document_id}/scan-repos")
+def set_document_scan_repos(
+    document_id: str,
+    body: ScanReposRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Set the spec's attached scan repos (atlas #502) — grounding sources, NO project created. These
+    are EXTRA repos; a project-bound spec also always scans its project's repo. Returns the new list."""
+    document = db.query(Document).filter(Document.id == document_id).first()
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    _authorize_doc(db, document, current_user)
+    document.scan_repos = _clean_scan_repos(body.repos)
+    db.commit()
+    return {"repos": document.scan_repos, "project_repo": _project_repo_of(db, document)}
 
 
 class IntentRequest(BaseModel):
@@ -263,27 +385,25 @@ def _classify_intent(db: Session, repository, document, prompt: str) -> str:
     """LLM judge: is the message a change to the ACTIVE spec ('refine'), a brand-new spec
     ('generate'), or genuinely ambiguous ('unsure')? Returns 'unsure' when the model is
     unavailable or non-committal — the UI then asks the user which they meant."""
-    from ..services import ai_stage_resolver
-    from ..services.llm import call_llm
+    from ..services import ai_stage_resolver, intent_router
 
     creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_writer")
     if not creds.api_key:
         return "unsure"
-    system = (
-        "You route messages in a product-spec assistant. The user has an ACTIVE spec open. "
-        "Answer 'refine' if the message CHANGES, FIXES, or EXTENDS the active spec — this INCLUDES "
-        "adding new requirements, sections, capabilities, or scope to it (extending is still refine). "
-        "Answer 'generate' ONLY if it describes a SEPARATE, unrelated spec that should not live in the "
-        "active one. Answer 'unsure' if genuinely ambiguous. Reply with exactly one word: refine, "
-        "generate, or unsure."
-    )
-    user = f"Active spec title: {document.title!r}\n\nUser message:\n\"\"\"\n{(prompt or '')[:1500]}\n\"\"\""
-    out = (call_llm(system, user, model=creds.model, api_key=creds.api_key) or "").strip().lower()
-    if "generate" in out:
-        return "generate"
-    if "refine" in out:
-        return "refine"
-    return "unsure"
+    # One shared classifier (atlas #495) — the Builder's active-spec menu. `generate` (a separate
+    # new spec) is Builder-specific, so we pass our own menu rather than the router's default.
+    intents = {
+        "refine": "CHANGES, FIXES, or EXTENDS the active spec (adding requirements/sections/scope is refine)",
+        "plan": "break the spec into issues/epics/stories (decompose, 'plan issues', 'create tasks')",
+        "qa": "asks a QUESTION about the spec or codebase and requests NO change",
+        "generate": "describes a SEPARATE, unrelated spec that should not live in the active one",
+        "unsure": "genuinely ambiguous",
+    }
+    ctx = f"Active spec title: {document.title!r}"
+    return intent_router.classify(
+        (prompt or "")[:1500], model=creds.model, api_key=creds.api_key,
+        intents=intents, context=ctx, fallback="unsure",
+    )["intent"]
 
 
 @router.post("/intent")
@@ -328,18 +448,27 @@ async def upload_spec(
     owner: str = Form(...),
     repo: str = Form(...),
     file: UploadFile = File(...),
+    category: str = Form("product-spec"),  # the human picks the doc TYPE on upload (atlas #372)
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Uploaded file → a parsed spec doc + a streamed ``spec_planner`` run that decomposes it."""
+    """Uploaded file → a parsed doc of the CHOSEN type. A product spec is ALSO decomposed by a streamed
+    ``spec_planner`` run; other document types (ADR, architecture, migration plan, …) are imported for
+    review — we no longer assume the type is a product spec or plan it into user stories."""
     repository = get_repository_or_404(owner, repo, db, current_user)
+    cat = (category or "product-spec").strip() or "product-spec"
     doc = await import_document(
-        owner, repo, file=file, folder_id=None, category="product-spec",
+        owner, repo, file=file, folder_id=None, category=cat,
         db=db, current_user=current_user,
     )
     document = db.query(Document).filter(Document.id == doc.id).first()
-    return _launch(
-        db, repository=repository, document=document, current_user=current_user,
-        owner=owner, repo=repo, runtime="spec_planner", agent_name="spec-planner",
-        engine_input={"document_id": str(document.id), "model": settings.SPEC_EXTRACTION_MODEL},
-    )
+    # Only product specs auto-decompose into an epic + INVEST stories. Other types are imported and
+    # opened for review — no premature planner run against the wrong assumption.
+    if cat == "product-spec":
+        return _launch(
+            db, repository=repository, document=document, current_user=current_user,
+            owner=owner, repo=repo, runtime="spec_planner", agent_name="spec-planner",
+            engine_input={"document_id": str(document.id), "model": settings.SPEC_EXTRACTION_MODEL},
+        )
+    return {"document_id": str(document.id),
+            "spec_url": f"/{owner}/{repo}/docs/{document.id}", "status": "imported"}

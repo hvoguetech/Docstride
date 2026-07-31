@@ -105,7 +105,7 @@ def analyze_text(rubric, title, content, *, system, preamble="", model=None, api
     pre = (preamble or "").strip()
     body = _structural_user(rubric, title, content)
     user = f"{pre}\n\n{body}" if pre else body
-    raw = call_llm(system, user, model=model, api_key=api_key)
+    raw = call_llm(system, user, model=model, api_key=api_key, stage="spec-structure")
     return _parse_json(raw) if raw is not None else None
 
 

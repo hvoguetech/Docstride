@@ -46,6 +46,18 @@ def _ws_or_404(slug: str, db: Session) -> Workspace:
     return ws
 
 
+def _pipelines_payload(active_slug: str) -> dict:
+    """Spec pipelines for a scope (atlas #427): every built-in pipeline (stages expanded), which one
+    is active (the scope's workflow's ``spec_pipeline``), and the stage catalog for an editor."""
+    from ..services.spec_pipeline import definitions
+    from ..services.spec_pipeline.stage import catalog
+    return {
+        "active": active_slug,
+        "pipelines": definitions.all_pipelines(),
+        "stage_catalog": catalog(),
+    }
+
+
 @router.get("/workflow")
 async def get_active_workflow(
     owner: str, repo: str,
@@ -102,3 +114,27 @@ async def set_ws_active_workflow(
                             detail=f"unknown workflow; expected one of {list(workflows.WORKFLOWS)}")
     workflows.set_active_workflow(db, body.slug, workspace=ws, created_by_id=current_user.id)
     return _payload(body.slug, "workspace")
+
+
+@router.get("/spec-pipelines")
+async def get_repo_spec_pipelines(
+    owner: str, repo: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Spec pipelines + which is active for this repo (its workflow's ``spec_pipeline``, atlas #427)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    active = workflows.resolve_active_pipeline(db, repository=repository)
+    return _pipelines_payload(active["slug"])
+
+
+@workflow_ws_router.get("/spec-pipelines")
+async def get_ws_spec_pipelines(
+    slug: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Spec pipelines + the workspace's active one (its workflow's ``spec_pipeline``, atlas #427)."""
+    ws = _ws_or_404(slug, db)
+    active = workflows.resolve_active_pipeline(db, workspace=ws)
+    return _pipelines_payload(active["slug"])

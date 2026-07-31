@@ -89,6 +89,13 @@ class Settings(BaseSettings):
     ANTHROPIC_API_KEY: Optional[str] = None
     SPEC_EXTRACTION_MODEL: str = "claude-opus-4-8"  # plan default; sonnet for cost at scale
     SPEC_EXTRACTION_ENABLED: bool = True            # master switch (independent of key presence)
+    # Staged spec-generation pipeline (atlas #425). OFF → SpecWriterEngine.execute() runs its inline
+    # legacy body. ON → it delegates to the data-driven spec_pipeline (same stages, reorderable per
+    # workflow). Behavior-identical when on with the default pipeline; a no-op kill switch when off.
+    SPEC_PIPELINE_ENABLED: bool = False
+    # Pre-draft "ask-first" gate (atlas #401): before a full draft, judge whether the idea + retrieved
+    # context is enough; if not, surface blocking clarifying questions + a skeleton instead of guessing.
+    SPEC_ASK_FIRST_ENABLED: bool = True
     # Per-stage AI config rollout (epic #356). While True, an UNCONFIGURED stage
     # (no owner/admin key) falls back to the platform env key so nothing goes dark before
     # per-stage configs are seeded. Flip to False to enforce the cost policy (unconfigured =
@@ -113,6 +120,11 @@ class Settings(BaseSettings):
     # and Neon, not ORCHESTRATOR_URL. Unset → the preview route is disabled and only E2B is active.
     FREESTYLE_SERVICE_URL: Optional[str] = None
     FREESTYLE_SERVICE_SECRET: Optional[str] = None
+    # Activepieces connector engine (atlas #503/#504). Base URL of the self-hosted CE instance we
+    # consume connectors from. Unset → the Connections feature is disabled (endpoints return
+    # "not configured"). The catalog (/api/v1/pieces) is public; per-workspace connections + OAuth
+    # (P2/#505) will use an admin API key added later.
+    ACTIVEPIECES_URL: Optional[str] = None
     # Attach-existing-repo builder mode (atlas #302). OFF by default — the whole connect/scan/provision
     # entry is gated here so it's unreachable until explicitly enabled (instant kill switch); nothing
     # in the spec workflow changes while it's off.
@@ -187,6 +199,22 @@ class Settings(BaseSettings):
     # How often the reconcile sweep resumes LangGraph runs whose coding delegation finished but
     # whose completion callback was missed (atlas #259 M5).
     GRAPH_RECONCILE_INTERVAL_SECS: int = 60
+
+    # LiteLLM Proxy spend gateway (atlas #490). When enabled, platform LLM calls route through
+    # the self-hosted proxy (private URL) so every call is metered + attributed; the proxy holds
+    # the provider keys. Off by default + callers fall back to the direct provider call, so a
+    # proxy outage never breaks AI. LLM_PROXY_API_KEY is the proxy master key (P2) / a per-workspace
+    # virtual key (P3).
+    LLM_PROXY_ENABLED: bool = False
+    LLM_PROXY_URL: Optional[str] = None        # e.g. http://litellm-proxy.railway.internal:4000
+    LLM_PROXY_API_KEY: Optional[str] = None
+    # The proxy MASTER key — used only for admin ops (minting/updating per-workspace virtual keys
+    # + reading spend, atlas #493). Never a per-call key. Falls back to LLM_PROXY_API_KEY.
+    LLM_PROXY_MASTER_KEY: Optional[str] = None
+    # PUBLIC proxy URL — for the Freestyle VM agent (atlas #496), which runs off-Railway and can't
+    # reach the private URL. The VM's Claude SDK gets ANTHROPIC_BASE_URL=<this>/anthropic + the
+    # workspace virtual key. Unset → VM calls stay direct (untracked).
+    LLM_PROXY_PUBLIC_URL: Optional[str] = None
 
     # Dedup (LLM duplicate detection). No-ops without an embeddings key (fail-open).
     OPENAI_API_KEY: Optional[str] = None

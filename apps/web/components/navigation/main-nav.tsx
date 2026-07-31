@@ -39,6 +39,7 @@ import {
   SlidersHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
+  Plug,
 } from 'lucide-react';
 
 interface NavItem {
@@ -59,10 +60,16 @@ const navigation: NavItem[] = [
     description: 'Chat → spec, plan, and preview in one workspace'
   },
   {
-    title: 'All Projects',
+    title: 'Projects',
     href: '/projects',
     icon: FolderOpen,
     description: 'Browse, create, and manage every project and its team'
+  },
+  {
+    title: 'Documents',
+    href: '/documents',
+    icon: FileText,
+    description: 'Workspace knowledge — docs & folders, independent of projects'
   },
   {
     title: 'Reviews',
@@ -298,6 +305,11 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
       title: 'Pipelines',
       href: `/workspaces/${slug}/pipelines`,
       icon: GitBranch,
+    },
+    {
+      title: 'Connections',
+      href: `/workspaces/${slug}/connections`,
+      icon: Plug,
     },
     {
       title: 'AI Models',

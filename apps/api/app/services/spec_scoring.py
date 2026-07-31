@@ -103,7 +103,8 @@ def score_from_text(
     resolved per-workspace (or env) key."""
     if not content or not content.strip():
         return None
-    raw = call_llm(system, _compose_user(preamble, title, content), model=model, api_key=api_key)
+    raw = call_llm(system, _compose_user(preamble, title, content), model=model, api_key=api_key,
+                   stage="spec-scoring")
     if raw is None:
         return None
     return _parse_json(raw)

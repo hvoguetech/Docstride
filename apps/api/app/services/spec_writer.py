@@ -45,8 +45,11 @@ _STRUCTURAL_TAIL = (
     "2–4 suggested answers in square brackets, pipe-separated, e.g. "
     "`- Platform: web app, desktop, or API? [web app | desktop | API]`; phrase the question "
     "'select all that apply' when several answers can apply, and omit the brackets only when a "
-    "question is genuinely open-ended (free text). Output ONLY the Markdown spec — no preamble, no "
-    "code fence around the whole document."
+    "question is genuinely open-ended (free text). Do NOT invent facts to fill a section: when the "
+    "idea doesn't give what a REQUIRED section needs (scope, a requirement, an acceptance criterion), "
+    "keep that section minimal instead of guessing and raise a SPECIFIC clarifying question for the "
+    "missing decision in 'Open questions' — prefer asking over assuming. Output ONLY the Markdown "
+    "spec — no preamble, no code fence around the whole document."
 )
 
 # Registry key for the editable rubric (overridable per repo/workspace in the Prompts UI, with
@@ -166,16 +169,205 @@ def _reference_context(db, ref_ids, *, per_doc: int = 4000, max_docs: int = 6) -
     )
 
 
+def _retrieved_context(db, repository, query: str, *, doc_budget: int = 3000, code_limit: int = 6,
+                       issue_limit: int = 5) -> tuple[str, dict]:
+    """Auto-assemble a BOUNDED slice of the project's context relevant to the prompt — the single
+    biggest spec-quality lever (context supply chain). Composes three retrievers, each independently
+    guarded so retrieval never breaks drafting:
+      • similar specs & decisions — budgeted, ranked docs (``context_assembly.assemble``)
+      • relevant existing code    — hybrid FTS + pgvector (``code_index.search``)
+      • related issues            — lightweight term match on title/body
+    Returns ``(context_block, grounding_counts)`` where counts = {specs, code, issues}; ``('', {})``
+    when there's nothing (or no project)."""
+    if repository is None:
+        return "", {}
+    parts: list[str] = []
+    grounding = {"specs": 0, "code": 0, "issues": 0}
+
+    # 1. Similar specs & decisions (repo + workspace-scoped docs, ranked + budgeted).
+    try:
+        from . import context_assembly
+        asm = context_assembly.assemble(
+            db, repository.id, workspace_id=getattr(repository, "workspace_id", None),
+            query=query, budget_tokens=doc_budget)
+        docs = [it for it in (asm.get("items") or []) if it.get("content") and it.get("source_document_id")]
+        if docs:
+            block = "\n\n".join(
+                f"### {it.get('document_title') or 'Untitled'}"
+                f"{(' › ' + it['heading']) if it.get('heading') else ''}\n{it['content']}"
+                for it in docs[:8])
+            parts.append("Related specs & decisions in this project:\n" + block)
+            grounding["specs"] = len(docs)
+    except Exception:  # pragma: no cover - retrieval is best-effort
+        logger.debug("context retrieval: docs failed", exc_info=True)
+
+    # 2. Relevant existing code (hybrid search; never raises, but guard anyway).
+    try:
+        from . import code_index
+        code = [c for c in code_index.search(db, query=query, repository_id=repository.id, limit=code_limit)
+                if c.get("path")]
+        if code:
+            block = "\n\n".join(
+                f"`{c['path']}`{(' · ' + c['symbol']) if c.get('symbol') else ''}\n{(c.get('snippet') or '')[:600]}"
+                for c in code)
+            parts.append("Relevant existing code (align the spec with it; don't restate it):\n" + block)
+            grounding["code"] = len(code)
+    except Exception:  # pragma: no cover
+        logger.debug("context retrieval: code failed", exc_info=True)
+
+    # 3. Related issues (existing work — term match on title/body).
+    try:
+        from sqlalchemy import or_
+        from ..models.issue import Issue
+        terms = [t for t in re.findall(r"[A-Za-z0-9]+", query or "") if len(t) > 3][:8]
+        if terms:
+            clauses = []
+            for t in terms:
+                pat = f"%{t}%"
+                clauses += [Issue.title.ilike(pat), Issue.body.ilike(pat)]
+            issues = (db.query(Issue)
+                      .filter(Issue.repository_id == repository.id, or_(*clauses))
+                      .order_by(Issue.updated_at.desc()).limit(issue_limit).all())
+            if issues:
+                block = "\n".join(
+                    f"- #{i.number} {i.title} [{i.state.value if hasattr(i.state, 'value') else i.state}]"
+                    for i in issues)
+                parts.append("Related issues (existing work — align with it, don't duplicate):\n" + block)
+                grounding["issues"] = len(issues)
+    except Exception:  # pragma: no cover
+        logger.debug("context retrieval: issues failed", exc_info=True)
+
+    if not parts:
+        return "", {}
+    header = ("Project context retrieved for grounding — treat as authoritative background. Align with "
+              "it, reuse its terminology and prior decisions, and do NOT contradict or duplicate it; "
+              "reference relevant items rather than restating them:\n\n")
+    return header + "\n\n---\n\n".join(parts), grounding
+
+
+# ── Pre-draft "ask-first" gate (atlas #401) ──────────────────────────────────────
+# Before committing to a full draft, judge whether the idea + retrieved context is enough. If not,
+# produce a SKELETON (idea as Summary + required section stubs + the blocking questions) instead of
+# guessing a full spec — the human answers, and the existing answer→refine loop fills it in.
+
+
+def _sufficiency_check(prompt: str, context_block: str, sections, *, model, api_key) -> dict:
+    """Is the idea + retrieved context enough to draft a solid spec of this type, or are there
+    BLOCKING unknowns that would force inventing core requirements/scope/AC? Returns
+    ``{"sufficient": bool, "questions": [str]}``. Best-effort → sufficient=True on any failure (a
+    classifier hiccup must never block drafting)."""
+    from .llm import call_llm
+    required = ", ".join(_section_title(s) for s in (sections or []) if _section_required(s)) or "the core sections"
+    ctx = f"Retrieved project context:\n{context_block}\n\n" if context_block else ""
+    user = (
+        f"Idea:\n\"\"\"\n{prompt}\n\"\"\"\n\n{ctx}"
+        f"A solid spec of this type needs: {required}.\n\n"
+        "Is there ENOUGH here to draft a solid first version, or are there BLOCKING unknowns that "
+        "would force inventing core requirements, scope, or acceptance criteria? Output JSON ONLY: "
+        '{"sufficient": true} if you can draft well, otherwise '
+        '{"sufficient": false, "questions": ["q1", ...]} with 2–5 SPECIFIC blocking questions '
+        "(phrase each for a click-to-answer reader; add 2–4 suggested answers in square brackets, "
+        "pipe-separated, where sensible)."
+    )
+    try:
+        import json
+        raw = call_llm("You are a precise spec-triage assistant. Output ONLY JSON.",
+                       user, model=model, api_key=api_key) or ""
+        m = re.search(r"\{.*\}", raw, re.DOTALL)
+        data = json.loads(m.group(0)) if m else {}
+        if data.get("sufficient") is False:
+            qs = [q.strip() for q in (data.get("questions") or []) if isinstance(q, str) and q.strip()]
+            return {"sufficient": not qs, "questions": qs[:6]}  # insufficient but no questions → draft anyway
+        return {"sufficient": True, "questions": []}
+    except Exception:  # pragma: no cover - never block drafting on a classifier failure
+        logger.debug("sufficiency check failed; proceeding to draft", exc_info=True)
+        return {"sufficient": True, "questions": []}
+
+
+def _skeleton(title: str, prompt: str, sections, questions) -> str:
+    """A minimal draft for the ask-first path: the idea as Summary, each REQUIRED section as a stub
+    awaiting input, and the blocking clarifying questions (captured by the normal Open-questions path;
+    answering them drives a refine that fills the stubs in)."""
+    out = [f"# {title}", "", "## Summary", (prompt or "").strip()[:600], ""]
+    seen = {"summary", "open questions"}
+    for s in (sections or []):
+        t = _section_title(s)
+        if not t or t.lower() in seen:
+            continue
+        seen.add(t.lower())
+        out += [f"## {t}", "_To be drafted once the open questions below are answered._", ""]
+    out.append("## Open questions")
+    out += [f"- {q}" for q in (questions or [])]
+    return "\n".join(out)
+
+
+def _sdk_draft(db, repository, document, *, user_prompt, model, api_key, on_delta, writer, sources=None):
+    """Agentic spec draft via a Freestyle VM (atlas #479) — the SDK reads the real repo(s) (+ atlas
+    MCP) to ground the spec. Returns the spec markdown, or None to fall back to the single-shot writer.
+    Best-effort: never raises into the engine, and logs the fallback reason to the run timeline.
+
+    Grounds across ALL repos in scope (atlas #501/#502): the doc's owning project + any attached scan
+    repos. The first is the primary VM clone; the rest ride as ``extra_repos``. Callers may pass a
+    pre-resolved ``sources`` list (from ``resolve_scan_sources``)."""
+    from . import spec_writer_sdk
+    try:
+        if sources is None:
+            sources = spec_writer_sdk.resolve_scan_sources(db, document, repository)
+        if not sources:
+            return None
+        primary, extras = sources[0], sources[1:]
+        result = spec_writer_sdk.run_spec_writer_sdk(
+            db, repository, document,
+            user_prompt=user_prompt,
+            workspace_id=primary.get("workspace_id") or getattr(repository, "workspace_id", None)
+            or getattr(document, "workspace_id", None),
+            run_token="",  # TODO(#479): mint a run-scoped atlas MCP token — repo tools work without it
+            anthropic_api_key=api_key,
+            model=model,
+            repo_url=primary["repo_url"],
+            git_token=primary.get("git_token"),
+            ref=primary.get("branch"),
+            extra_repos=[{"repo_url": s["repo_url"], "git_token": s.get("git_token"),
+                          "ref": s.get("branch"), "label": s.get("full_name")} for s in extras],
+        )
+        if result.get("ok") and result.get("spec"):
+            # Surface the agent's tool calls in the run timeline (observability + grounding proof, #479).
+            summ = spec_writer_sdk.summarize_tool_calls(result.get("frames") or [])
+            if summ:
+                writer.write(type="thinking", role="assistant", preview=summ)
+            # Replay the agent's text frames into the run timeline for parity with the stream path.
+            for fr in (result.get("frames") or []):
+                if isinstance(fr, dict) and fr.get("type") == "text" and fr.get("text"):
+                    on_delta("text", fr["text"])
+            return result["spec"]
+        writer.write(type="thinking", role="assistant",
+                     preview="Agentic (Freestyle) spec path unavailable — "
+                             + (str(result.get("error")) or "no spec")
+                             + "; using the single-shot writer.")
+    except Exception as e:  # noqa: BLE001 — fall back to the proven path on any failure
+        writer.write(type="thinking", role="assistant",
+                     preview=f"Agentic spec path errored ({e}); using the single-shot writer.")
+    return None
+
+
 class SpecWriterEngine(run_engine.RunEngine):
     runtime = "spec_writer"
 
     def execute(self, db: Session, run: AgentRun) -> run_engine.RunOutcome:
+        # Staged-pipeline path (atlas #425): when enabled, delegate to the data-driven spec pipeline
+        # (same stages, reorderable/configurable per workflow). Default OFF → the inline legacy body
+        # below runs byte-for-byte as before, so this is a no-op until a scope opts in.
+        from ..core.config import settings
+        if getattr(settings, "SPEC_PIPELINE_ENABLED", False):
+            from .spec_pipeline.driver import run_pipeline
+            return run_pipeline(db, run)
+
         from sqlalchemy import func
 
         from ..models.document import Document, DocumentRevision
         from ..models.repository import Repository
         from . import (chunking, document_template, prompt_registry, run_lifecycle, run_stream,
-                       spec_questions, ai_stage_resolver)
+                       spec_questions, ai_stage_resolver, spec_writer_sdk)
         from .coding_agent_runner import RunEventWriter
         from .llm import stream_llm
 
@@ -247,8 +439,43 @@ class SpecWriterEngine(run_engine.RunEngine):
         _refs = _reference_context(db, params.get("reference_document_ids"))
         if _refs:
             user = f"{_refs}\n\n{user}"
-        draft = stream_llm(system, user, model=params.get("model") or run.model or creds.model,
-                           api_key=creds.api_key, on_delta=on_delta)
+        # Auto-retrieve relevant PROJECT context (similar specs, code, related issues) and prepend it
+        # as grounding — the biggest spec-quality lever. Generate only (refine already carries the full
+        # current spec); best-effort so retrieval never breaks drafting.
+        grounding: dict = {}
+        _ctx = ""
+        if params.get("mode") != "refine":
+            _ctx, grounding = _retrieved_context(db, repository, prompt)
+            if _ctx:
+                user = f"{_ctx}\n\n{user}"
+                _note = " · ".join(f"{v} {k}" for k, v in grounding.items() if v) or "none"
+                writer.write(type="thinking", role="assistant",
+                             preview=f"Gathered project context for grounding: {_note}.")
+                document.grounding = grounding  # persisted for the "Grounded on …" chip
+
+        # Pre-draft ask-first gate: if the idea is too thin to draft well, surface blocking clarifying
+        # questions + a skeleton instead of guessing a full spec. Flag-gated; best-effort.
+        _model = params.get("model") or run.model or creds.model
+        draft = None
+
+        # Agentic SDK path (atlas #479, gated by SPEC_WRITER_SDK_ENABLED): run the spec writer in a
+        # Freestyle VM so it grounds the spec by reading the real repo (+ atlas MCP). Best-effort —
+        # falls back to the single-shot stream_llm path below on any failure, so it's safe to enable.
+        _sources = spec_writer_sdk.resolve_scan_sources(db, document, repository)  # project repo + attached scan repos (#501/#502)
+        if spec_writer_sdk.is_enabled() and _sources:
+            draft = _sdk_draft(db, repository, document, user_prompt=user, model=_model,
+                               api_key=creds.api_key, on_delta=on_delta, writer=writer, sources=_sources)
+
+        if draft is None and params.get("mode") != "refine" and getattr(settings, "SPEC_ASK_FIRST_ENABLED", True):
+            suff = _sufficiency_check(prompt, _ctx, _tmpl_sections, model=_model, api_key=creds.api_key)
+            if not suff["sufficient"]:
+                draft = _skeleton(document.title, prompt, _tmpl_sections, suff["questions"])
+                writer.write(type="thinking", role="assistant",
+                             preview="Not enough detail to draft confidently — asking first: "
+                                     + "; ".join(q[:80] for q in suff["questions"][:3]))
+        if draft is None:
+            draft = stream_llm(system, user, model=_model, api_key=creds.api_key, on_delta=on_delta,
+                               stage="spec-writer")
 
         thinking = "".join(thinking_buf).strip()
         if thinking:
@@ -283,6 +510,10 @@ class SpecWriterEngine(run_engine.RunEngine):
         # duplicated as prose in the spec (atlas #263). Parse once; strip only when we found some.
         questions = spec_questions.parse_open_questions(draft)
         body = spec_questions.strip_open_questions(draft) if questions else draft
+        # Drop any acceptance criteria the model re-emitted (same AC-N twice) — a full-doc rewrite
+        # (generate/refine) occasionally duplicates them; keep the first of each (atlas #263).
+        from . import spec_body_parse
+        body = spec_body_parse.dedupe_acceptance_criteria(body)
 
         # Persist the body as the doc's content (new revision) — filling the initially-empty doc.
         max_rev = (db.query(func.max(DocumentRevision.revision_number))
@@ -300,8 +531,11 @@ class SpecWriterEngine(run_engine.RunEngine):
         document.current_revision_id = revision.id
         try:
             chunking.reindex_document(db, document)  # rebuild retrieval chunks for the new content
-        except Exception:  # pragma: no cover - reindex is best-effort
-            logger.debug("reindex after spec draft skipped", exc_info=True)
+            # Embed the fresh chunks inline (atlas #263 Phase 3): the worker bypasses the endpoint's
+            # background embed scheduler, so we embed here (one batched call) for hybrid retrieval.
+            chunking.embed_document_chunks(db, document)
+        except Exception:  # pragma: no cover - reindex/embed is best-effort
+            logger.debug("reindex/embed after spec draft skipped", exc_info=True)
 
         # Structure the freshly-drafted body into SpecSection + draft AcceptanceCriterion rows so a
         # generated spec lands DECOMPOSED (feeds the readiness/AC gate + the doc Index) instead of as
@@ -335,7 +569,7 @@ class SpecWriterEngine(run_engine.RunEngine):
         return run_engine.RunOutcome(
             status="completed",
             outcome=f"Drafted “{document.title}” ({len(draft)} chars).",
-            detail={"document_id": str(document.id), "open_questions": new_qs},
+            detail={"document_id": str(document.id), "open_questions": new_qs, "grounding": grounding},
         )
 
 

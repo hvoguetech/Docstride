@@ -1,0 +1,27 @@
+# LiteLLM Proxy config (atlas #490). Phase 1 keeps it deliberately simple:
+#
+# * A wildcard route passes every requested model straight through to its provider (inferred
+#   from the model string, e.g. "anthropic/claude-..." or "openai/gpt-..."). Provider keys come
+#   from the proxy's env (ANTHROPIC_API_KEY / OPENAI_API_KEY) by default; phase 2 will pass each
+#   workspace's own key + attribution metadata (team/user/tags) per request.
+# * With DATABASE_URL set, the proxy logs every call's spend (model, tokens, cost) to its own DB
+#   automatically — that ledger is what phases 3/4 read for budgets + the spend view.
+#
+# Pricing note: models LiteLLM's price map doesn't know yet (brand-new Claude ids) log cost 0;
+# add per-model input/output rates here via model_info when that happens (tracked in #491).
+
+model_list:
+  - model_name: "*"
+    litellm_params:
+      model: "*"
+
+litellm_settings:
+  drop_params: true          # tolerate provider-specific params the model doesn't accept
+  num_retries: 2
+  request_timeout: 600
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/DATABASE_URL
+  # Record spend for calls made with the master key too (so phase-2 smoke tests show up).
+  store_model_in_db: true

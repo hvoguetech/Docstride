@@ -1,0 +1,186 @@
+"""Pipeline executor (atlas #377, lifecycle-execution phase).
+
+Runs an agent pipeline against a target spec document: validate the graph, then walk it in
+TOPOLOGICAL order and dispatch each node's agent through its RunEngine — PAUSING at the human gates
+between lifecycle phases. v1 gate: a Plan node (``spec_planner`` runtime) waits until the spec is
+approved (``readiness == 'agent_ready'``). ``PipelineRun.cursor`` remembers where a paused run
+stopped, so ``resume`` picks up exactly there. Each node PROPOSES only; the human RELEASES the gate.
+
+The Spec phase (a ``spec_writer`` node) already delegates to the #436 spec_pipeline; this layer
+composes whole agents across the lifecycle and owns the gates between them.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from fastapi import HTTPException
+from sqlalchemy.orm import Session
+
+from ..core.config import settings
+from ..models.agent_pipeline import AgentPipeline
+from ..models.pipeline_run import PipelineRun
+from ..models.agent_trace import AgentRun
+from ..models.document import Document
+from ..models.workspace import Workspace
+from . import agent_registry, pipeline_validation
+
+logger = logging.getLogger(__name__)
+
+_TERMINAL_PIPELINE = ("completed", "failed")
+
+
+def _topo_order(nodes: list, edges: list) -> list:
+    """Kahn's algorithm (stable). Assumes a DAG (validation blocks cycles)."""
+    ids = [n.get("id") for n in nodes if n.get("id")]
+    idset = set(ids)
+    adj = {i: [] for i in ids}
+    indeg = {i: 0 for i in ids}
+    for e in edges or []:
+        s, t = e.get("source"), e.get("target")
+        if s in idset and t in idset and s != t:
+            adj[s].append(t)
+            indeg[t] += 1
+    queue = [i for i in ids if indeg[i] == 0]
+    order: list = []
+    while queue:
+        u = queue.pop(0)
+        order.append(u)
+        for v in adj[u]:
+            indeg[v] -= 1
+            if indeg[v] == 0:
+                queue.append(v)
+    return order if len(order) == len(ids) else ids
+
+
+def _gate_before(agent, document) -> str | None:
+    """A human-gate precondition for running ``agent``'s phase, or None if clear. v1: a Plan phase
+    (``spec_planner``) requires the spec to be approved first — humans release the plan gate."""
+    if agent.runtime == "spec_planner":
+        readiness = getattr(document, "readiness", None) if document is not None else None
+        if readiness != "agent_ready":
+            return "Awaiting spec approval (mark the spec agent-ready) before planning."
+    return None
+
+
+def start(db: Session, workspace, pipeline: AgentPipeline, document, repository, user) -> PipelineRun:
+    """Validate the pipeline, create a PipelineRun, and enqueue execution. Raises 422 if the graph
+    has any validation error (a run must not dispatch an invalid pipeline)."""
+    issues = pipeline_validation.validate_pipeline(db, workspace, pipeline.graph or {})
+    errors = [i for i in issues if i.get("level") == "error"]
+    if errors:
+        raise HTTPException(status_code=422, detail={"message": "Pipeline has validation errors", "issues": errors})
+
+    pr = PipelineRun(
+        workspace_id=workspace.id, pipeline_id=pipeline.id,
+        document_id=(document.id if document else None),
+        repository_id=(repository.id if repository else None),
+        status="pending", cursor=0, node_states=[], started_by_id=user.id,
+    )
+    db.add(pr)
+    db.commit()
+    db.refresh(pr)
+    _enqueue(str(pr.id))
+    return pr
+
+
+def resume(db: Session, pr: PipelineRun) -> PipelineRun:
+    """Resume a paused ('waiting') run — re-checks the gate at ``cursor`` and continues if it's now
+    clear (i.e. the human approved the spec). No-op for a run that isn't waiting."""
+    if pr.status != "waiting":
+        raise HTTPException(status_code=409, detail=f"Pipeline run is {pr.status}, not waiting")
+    pr.status = "pending"
+    pr.gate_reason = None
+    db.commit()
+    _enqueue(str(pr.id))
+    return pr
+
+
+def _enqueue(pipeline_run_id: str) -> None:
+    from ..tasks.agent_tasks import execute_pipeline
+    execute_pipeline.delay(pipeline_run_id)
+
+
+def execute(pipeline_run_id: str) -> None:
+    """Worker entrypoint: run the pipeline's phases from ``cursor``, pausing at human gates."""
+    from ..core.database import SessionLocal
+    from ..tasks.agent_tasks import execute_agent_run
+
+    db = SessionLocal()
+    try:
+        pr = db.query(PipelineRun).filter(PipelineRun.id == pipeline_run_id).first()
+        if pr is None:
+            logger.error("execute_pipeline: %s not found", pipeline_run_id)
+            return
+        if pr.status in _TERMINAL_PIPELINE:
+            return
+
+        pipeline = db.query(AgentPipeline).filter(AgentPipeline.id == pr.pipeline_id).first()
+        workspace = db.query(Workspace).filter(Workspace.id == pr.workspace_id).first()
+        document = db.query(Document).filter(Document.id == pr.document_id).first() if pr.document_id else None
+        graph = (pipeline.graph if pipeline else {}) or {}
+        nodes = graph.get("nodes") or []
+        edges = graph.get("edges") or []
+        agents = {a.key: a for a in agent_registry.list_agents(db, workspace)}
+        node_by_id = {n.get("id"): n for n in nodes}
+        order = _topo_order(nodes, edges)
+
+        pr.status = "running"
+        db.commit()
+        states = list(pr.node_states or [])
+
+        for i in range(int(pr.cursor or 0), len(order)):
+            nid = order[i]
+            node = node_by_id.get(nid)
+            akey = (node.get("data") or {}).get("agentKey") if node else None
+            agent = agents.get(akey) if akey else None
+            if agent is None:
+                states.append({"node_id": nid, "agent_key": akey, "run_id": None, "status": "failed"})
+                pr.node_states = list(states); pr.cursor = i; pr.status = "failed"; db.commit()
+                return
+
+            # Human gate: pause BEFORE a phase whose precondition isn't met, remembering the cursor.
+            gate = _gate_before(agent, document)
+            if gate:
+                pr.cursor = i; pr.status = "waiting"; pr.gate_reason = gate; db.commit()
+                logger.info("execute_pipeline %s paused at node %s: %s", pipeline_run_id, nid, gate)
+                return
+
+            model = agent.model or settings.SPEC_EXTRACTION_MODEL
+            run = AgentRun(
+                agent_user_id=pr.started_by_id, agent_name=(agent.display_name or agent.key), model=model,
+                repository_id=pr.repository_id, workspace_id=pr.workspace_id, issue_id=None,
+                runtime=agent.runtime,
+                engine_input={
+                    "document_id": (str(pr.document_id) if pr.document_id else None),
+                    "model": model, "prompt": (node.get("data") or {}).get("prompt", "") if node else "",
+                    "pipeline_run_id": str(pr.id), "node_id": nid,
+                },
+                status="running",
+            )
+            db.add(run); db.commit(); db.refresh(run)
+            states.append({"node_id": nid, "agent_key": akey, "run_id": str(run.id), "status": "running"})
+            pr.node_states = list(states); db.commit()
+
+            try:
+                execute_agent_run.run(str(run.id))   # synchronous: execute engine + close the run
+            except Exception:
+                logger.exception("execute_pipeline: node %s run failed", nid)
+
+            db.refresh(run)
+            states[-1]["status"] = run.status
+            pr.node_states = list(states)
+            if run.status == "failed":
+                pr.cursor = i; pr.status = "failed"; db.commit(); return
+            if run.status == "waiting":       # a node itself paused (e.g. LangGraph interrupt)
+                pr.cursor = i; pr.status = "waiting"
+                pr.gate_reason = "A step is awaiting input."
+                db.commit(); return
+            pr.cursor = i + 1
+            db.commit()
+
+        pr.status = "completed"
+        db.commit()
+        logger.info("execute_pipeline %s completed (%d nodes)", pipeline_run_id, len(states))
+    finally:
+        db.close()

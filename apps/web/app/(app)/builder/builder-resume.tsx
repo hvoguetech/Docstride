@@ -16,8 +16,9 @@ import Link from 'next/link';
 import { apiFetch } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
+import { PlanPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/plan-panel';
 import {
-  Loader2, LayoutGrid, CheckCircle2, AlertTriangle, Hammer, ExternalLink, Lock,
+  Loader2, LayoutGrid, CheckCircle2, AlertTriangle, Hammer, Lock, Sparkles,
 } from 'lucide-react';
 
 interface SpecSummary {
@@ -76,20 +77,18 @@ export function BuilderResume({
   const [building, setBuilding] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [planning, setPlanning] = useState(false);  // in-Builder planner (embeds PlanPanel inline)
 
-  // Specs for the active project.
-  useEffect(() => {
-    let cancelled = false;
+  // Specs for the active project. specs-overview is the bare-array summary (id/title/readiness/
+  // ac_*); /documents itself returns a {documents,total} wrapper, which is NOT what we want here.
+  const loadSpecs = useCallback(() => {
     setSpecsLoading(true);
-    // specs-overview is the bare-array summary (id/title/readiness/ac_*); /documents itself
-    // returns a {documents,total} wrapper, which is NOT what we want here.
     apiFetch<SpecSummary[]>(`${base}/documents/specs-overview`)
-      .then((rows) => { if (!cancelled) setSpecs(Array.isArray(rows) ? rows : []); })
-      .catch(() => { if (!cancelled) setSpecs([]); })
-      .finally(() => { if (!cancelled) setSpecsLoading(false); });
-    return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [owner, repo]);
+      .then((rows) => setSpecs(Array.isArray(rows) ? rows : []))
+      .catch(() => setSpecs([]))
+      .finally(() => setSpecsLoading(false));
+  }, [base]);
+  useEffect(() => { loadSpecs(); }, [loadSpecs]);
 
   const loadIssues = useCallback((id: string) => {
     if (!id) { setIssues(null); return; }
@@ -175,27 +174,10 @@ export function BuilderResume({
 
   return (
     <div className="space-y-4 text-sm">
-      {/* Spec picker (within the active project) */}
-      <div>
-        <label className="mb-1 block text-xs font-medium text-muted-foreground">Resume a spec</label>
-        <select
-          value={docId}
-          onChange={(e) => onSelectSpec(e.target.value)}
-          disabled={specsLoading}
-          className="w-full rounded-md border bg-background px-2.5 py-2 text-sm"
-        >
-          <option value="">{specsLoading ? 'Loading specs…' : specs.length ? 'Select a spec…' : 'No specs in this project yet'}</option>
-          {specs.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.title} — {READINESS_META[s.readiness]?.label ?? s.readiness}
-            </option>
-          ))}
-        </select>
-      </div>
-
       {!docId && (
         <p className="rounded-lg border border-dashed p-6 text-xs text-muted-foreground">
-          Pick a spec to see its plan and approval state, then build it. Or generate a new one in the chat.
+          Select a spec from the switcher at the top (or generate one in the chat) to see its plan and
+          approval state, then build it.
         </p>
       )}
 
@@ -212,7 +194,23 @@ export function BuilderResume({
             {spec?.is_locked && <Lock className="h-3.5 w-3.5 text-muted-foreground" aria-label="locked" />}
           </div>
 
-          {issuesLoading ? (
+          {planning ? (
+            <div className="rounded-lg border p-3">
+              <div className="mb-2 flex items-center gap-1.5 text-sm font-medium">
+                <Sparkles className="h-4 w-4 text-primary" /> Planning “{spec?.title || 'spec'}”
+              </div>
+              <PlanPanel
+                owner={owner}
+                repo={repo}
+                docId={docId}
+                active
+                onLocked={loadSpecs}
+                onCancel={() => setPlanning(false)}
+                onExit={() => setPlanning(false)}
+                onCreated={() => { loadIssues(docId); loadSpecs(); }}
+              />
+            </div>
+          ) : issuesLoading ? (
             <div className="flex items-center gap-2 text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Loading plan…</div>
           ) : !hasPlan ? (
             <div className="rounded-lg border border-dashed p-6">
@@ -222,8 +220,8 @@ export function BuilderResume({
                   ? 'This spec is approved but has no epic/stories. Run the planner to decompose it.'
                   : 'Decompose this spec into an epic + user stories with the planner.'}
               </p>
-              <Button asChild size="sm" variant="secondary">
-                <Link href={`/${owner}/${repo}/docs/${docId}`}>Open spec to run Plan <ExternalLink className="ml-1 h-3.5 w-3.5" /></Link>
+              <Button size="sm" variant="secondary" onClick={() => setPlanning(true)}>
+                <LayoutGrid className="mr-1 h-3.5 w-3.5" /> Run Plan
               </Button>
             </div>
           ) : (
@@ -238,6 +236,9 @@ export function BuilderResume({
                 <span>· {stories.length} stories</span>
                 {roll.inProgress > 0 && <span className="text-blue-600">· {roll.inProgress} in progress</span>}
                 {roll.done > 0 && <span className="text-emerald-600">· {roll.done} done</span>}
+                <Button size="sm" variant="ghost" className="ml-auto h-7 gap-1 px-2 text-xs" onClick={() => setPlanning(true)}>
+                  <LayoutGrid className="h-3.5 w-3.5" /> Re-plan
+                </Button>
               </div>
 
               {roll.inProgress > 0 && (
