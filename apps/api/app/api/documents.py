@@ -55,6 +55,7 @@ from ..schemas.document import (
     AcceptanceCriterionUpdate,
     AcceptanceCriterionSetStatus,
     AcceptanceCriterionLinkIssue,
+    ACAttributionApply,
     AcceptanceCriterionResponse,
     TestCaseSpecResponse,
     TestCaseSpecStatusUpdate,
@@ -1027,6 +1028,47 @@ async def get_document_linked_issues(
         })
     out.sort(key=lambda x: x["number"])
     return out
+
+
+@router.get("/{doc_id}/ac-attribution-suggestions")
+async def get_ac_attribution_suggestions(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Evidence-derived AC→issue attribution proposals for this spec (atlas #361).
+
+    Each proposal comes from an AC whose evidence is a PR URL that ``LinkedPullRequest``
+    maps to a single issue differing from the AC's current attribution. Proposals only —
+    apply them via the sibling POST (a human click is the accountable act)."""
+    from ..services import ac_attribution
+    document = _resolve_document_or_404(owner, repo, doc_id, db, current_user)
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    suggestions = ac_attribution.suggest_for_document(db, document, repository)
+    return {"document_id": str(document.id), "suggestions": suggestions, "count": len(suggestions)}
+
+
+@router.post("/{doc_id}/ac-attribution-suggestions/apply")
+async def apply_ac_attribution_suggestions(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: ACAttributionApply,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Apply evidence-derived attribution proposals (all, or the given ``ac_ids``).
+
+    The server recomputes proposals and writes ``linked_issue_id`` itself, so the client
+    can't attribute an AC to an arbitrary issue — it only chooses which proposals to accept."""
+    from ..services import ac_attribution
+    document = _resolve_document_or_404(owner, repo, doc_id, db, current_user)
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    applied = ac_attribution.apply_for_document(db, document, repository, data.ac_ids)
+    db.commit()
+    return {"document_id": str(document.id), "applied": applied, "count": len(applied)}
 
 
 @router.post("/{doc_id}/quality-score", response_model=SpecQualityReport)

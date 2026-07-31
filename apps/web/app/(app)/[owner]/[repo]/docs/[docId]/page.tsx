@@ -13,6 +13,7 @@ import { DocumentEditor } from './document-editor';
 import { SpecQuestionsPanel } from './spec-questions-panel';
 import { SpecReviewPanel } from './spec-review-panel';
 import { SpecCoveragePanel } from './spec-coverage-panel';
+import { AcAttributionPanel } from './ac-attribution-panel';
 import { SpecLinkedIssuesPanel } from './spec-linked-issues-panel';
 import { DocsSidebar } from '../docs-sidebar';
 import { TransferOwnerDialog } from './transfer-owner-dialog';
@@ -271,6 +272,7 @@ export default function DocumentPage() {
               <div className="px-4 pt-3 space-y-3 empty:hidden">
                 <SpecLinkedIssuesPanel owner={owner} repo={repo} docId={docId} />
                 <SpecCoveragePanel owner={owner} repo={repo} docId={docId} onPlanIssues={() => setPlanOpen(true)} />
+                <AcAttributionPanel owner={owner} repo={repo} docId={docId} />
                 <SpecQuestionsPanel owner={owner} repo={repo} docId={docId} />
                 <SpecReviewPanel owner={owner} repo={repo} docId={docId} />
               </div>

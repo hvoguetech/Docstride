@@ -419,6 +419,12 @@ class AcceptanceCriterionLinkIssue(BaseModel):
     issue_id: Optional[uuid.UUID] = None
 
 
+class ACAttributionApply(BaseModel):
+    """Apply evidence-derived AC→issue attribution proposals. ``ac_ids=None`` applies all
+    current proposals; the server recomputes and picks the target issue (not the client)."""
+    ac_ids: Optional[List[str]] = None
+
+
 class AcceptanceCriterionResponse(BaseModel):
     """Schema for acceptance criterion response."""
     id: uuid.UUID
