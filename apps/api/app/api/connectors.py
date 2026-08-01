@@ -28,6 +28,7 @@ from ..models.connector_connection import ConnectorConnection
 from ..models.activepieces_project import ActivepiecesProject
 from ..services import activepieces_client as ap
 from ..services import connector_provisioning
+from ..services import connector_agent
 from .agents import _require_human, _require_owner
 
 connectors_ws_router = APIRouter()
@@ -218,3 +219,27 @@ async def agent_connector_mcp_status(slug: str, db: Session = Depends(get_db),
         "ap_project_id": row.ap_project_id if row else None,
         "safe_tools": ap.AGENT_SAFE_TOOLS,       # the only tools an agent may run in this workspace
     }
+
+
+class ConnectorAgentRunBody(BaseModel):
+    instruction: str            # what the agent should do using this workspace's connectors
+
+
+@connectors_ws_router.post("/agent-run")
+def run_connector_agent(slug: str, body: ConnectorAgentRunBody, db: Session = Depends(get_db),
+                        current_user: User = Depends(get_current_user)):
+    """Run a one-shot connector task in a Freestyle VM using THIS workspace's connectors (atlas #506
+    P3). Human + owner; gated by ``CONNECTOR_AGENTS_ENABLED``. Synchronous (a VM turn) — returns the
+    agent's reply + the connector tool-call trace (proof it reached the workspace's apps). Sync ``def``
+    so FastAPI runs it in a threadpool (the VM turn blocks up to the turn timeout)."""
+    _require_human(current_user)
+    ws = _ws_or_404(slug, db)
+    _require_owner(ws, current_user)
+    if not settings.CONNECTOR_AGENTS_ENABLED:
+        raise HTTPException(status_code=503, detail="Connector agents are not enabled")
+    if not body.instruction.strip():
+        raise HTTPException(status_code=422, detail="An instruction is required")
+    result = connector_agent.run_connector_turn(db, ws, body.instruction.strip())
+    if not result.get("ok"):
+        raise HTTPException(status_code=502, detail=result.get("error") or "connector agent run failed")
+    return {"ok": True, "reply": result.get("reply"), "tool_calls": result.get("tool_calls")}

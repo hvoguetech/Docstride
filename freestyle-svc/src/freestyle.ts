@@ -538,6 +538,7 @@ export interface AgentRunInput {
   anthropicApiKey: string;
   anthropicBaseUrl?: string;                // route the VM's LLM calls via the spend proxy (atlas #496)
   allowedTools?: string[];
+  executeAllow?: string[];                  // tool names the read-only hook may run (atlas #506 connectors)
   mcpServers?: Record<string, unknown>;     // atlas `ros` MCP / tracker MCP configs (remote http)
   maxTurns?: number;
   keepWarm?: boolean;                       // don't tear the VM down (session reuse); default false
@@ -637,6 +638,7 @@ export async function runAgentTurn(input: AgentRunInput): Promise<AgentRunResult
       anthropic_api_key: input.anthropicApiKey,
       anthropic_base_url: input.anthropicBaseUrl ?? null,   // spend-proxy base_url (atlas #496)
       allowed_tools: input.allowedTools ?? null,
+      execute_allow: input.executeAllow ?? null,
       mcp_servers: input.mcpServers ?? {},
       cwd: workdir,
       max_turns: input.maxTurns ?? 12,
