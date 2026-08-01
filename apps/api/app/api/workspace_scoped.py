@@ -785,6 +785,36 @@ async def workspace_document(
     return resp
 
 
+@router.get("/documents/{doc_id}/validate")
+async def workspace_document_validate(
+    slug: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Aggregate, type-aware `/validate-spec` report for a workspace document — the workspace-scoped
+    mirror of the repo docs `/validate` (atlas #531). Same grant-based access as the workspace doc
+    read (owner/admin see all; others need an FGA grant; FGA off → workspace membership)."""
+    from ..services import spec_validation
+
+    workspace, is_member, is_manager = _ws_access(slug, db, current_user)
+    document = (
+        db.query(Document)
+        .filter(Document.id == doc_id, Document.workspace_id == workspace.id)
+        .first()
+    )
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    if not is_manager:
+        from ..rbac import fga
+        if fga.enabled():
+            if not fga.check(fga.user_ref(current_user.username), "viewer", fga.doc(document.id)):
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+        elif not is_member:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    return spec_validation.validate_document(db, document)
+
+
 class RouteDocumentRequest(BaseModel):
     owner: str
     repo: str

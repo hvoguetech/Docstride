@@ -483,6 +483,24 @@ async def document_structure_lint(
     }
 
 
+@router.get("/{doc_id}/validate")
+async def validate_document_endpoint(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Aggregate, type-aware `/validate-spec` report (atlas #531): unions the deterministic
+    structure + integrity + acceptance-criteria checks (ERROR) with the type-specific and
+    advisory analyses (WARNING) into one `{passed, errors[], warnings[], summary}` scoped to the
+    document's type. Read-only and advisory — nothing gates on it here."""
+    from ..services import spec_validation
+
+    _repository, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
+    return spec_validation.validate_document(db, document)
+
+
 @router.get("/{doc_id}/requirements-coverage")
 async def requirements_coverage_map(
     owner: str,
