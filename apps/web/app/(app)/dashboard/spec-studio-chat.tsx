@@ -82,6 +82,10 @@ const COMMANDS = [
     usage: 'Usage: /refine <section> - <change>  ·  e.g. /refine Goals - add scalability requirements' },
   { cmd: '/invite', args: '@member | link', hint: 'share this spec — a member, or a link anyone signed-in can open',
     usage: 'Usage: /invite @username (share with a member)  ·  /invite link (a link anyone signed in can open to watch)' },
+  { cmd: '/plan', args: '', hint: 'break this spec into an epic + user stories (opens the Plan tab)',
+    usage: 'Usage: /plan — decompose the active spec into an epic + INVEST stories to review in the Plan tab' },
+  { cmd: '/review', args: '', hint: 'submit this spec for review (draft → in review)',
+    usage: 'Usage: /review — submit the active spec for engineering review (every section needs ≥1 acceptance criterion)' },
 ];
 
 // A node of a document type's structure template (atlas #372) — title + hint, optional flag, nesting.
@@ -872,13 +876,27 @@ export function SpecStudioChat({
     if (cmdMatches.length) {
       if (e.key === 'ArrowDown') { e.preventDefault(); setCmdIdx((i) => Math.min(i + 1, cmdMatches.length - 1)); return; }
       if (e.key === 'ArrowUp') { e.preventDefault(); setCmdIdx((i) => Math.max(i - 1, 0)); return; }
-      if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) { e.preventDefault(); pickCmd(cmdMatches[cmdSel]); return; }
+      if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+        e.preventDefault();
+        // Enter EXECUTES a fully-typed no-arg command (/plan, /review) right away; for a command
+        // that still needs an argument (or a partial the user is filtering), it completes it first.
+        const typed = prompt.trim();
+        const exact = COMMANDS.find((c) => c.cmd === typed);
+        if (exact && !exact.args) handleSend();
+        else pickCmd(exact || cmdMatches[cmdSel]);
+        return;
+      }
       if (e.key === 'Escape') { e.preventDefault(); setPrompt(''); return; }
     }
     if (sectionSuggest.length) {
       if (e.key === 'ArrowDown') { e.preventDefault(); setSectionIdx((i) => Math.min(i + 1, sectionSuggest.length - 1)); return; }
       if (e.key === 'ArrowUp') { e.preventDefault(); setSectionIdx((i) => Math.max(i - 1, 0)); return; }
       if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) { e.preventDefault(); pickSection(sectionSuggest[sectionSel]); return; }
+    }
+    // A fully-typed slash command with its argument (menu closed) — plain Enter runs it, so commands
+    // feel like commands. Normal prose still sends on ⌘/Ctrl+Enter (Enter = newline) below.
+    if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !mention.open && /^\/\S+\s/.test(prompt)) {
+      e.preventDefault(); handleSend(); return;
     }
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); handleSend(); }
   }
@@ -982,8 +1000,37 @@ export function SpecStudioChat({
       } finally { setAsking(false); }
       return;
     }
+    // /plan — decompose the active spec into an epic + INVEST stories. Reuses the Plan tab, which
+    // launches (or restores) the spec_planner run on open (POST /plan/stream) — so this is the
+    // explicit, discoverable twin of the free-text "plan" intent. Propose-only; a human confirms.
+    if (text === '/plan' || text.startsWith('/plan ')) {
+      if (!pickedSpec || !owner || !repo) { setError('Open a project spec first, then /plan to break it down'); return; }
+      await postSessionMessage('system', 'Breaking the spec into an epic + user stories — review it in the Plan tab.',
+        { kind: 'plan' });
+      setPrompt('');
+      onOpenPlan?.();   // switch to the Plan tab → it launches/restores the planner run
+      return;
+    }
+    // /review — submit the active spec for engineering review (readiness draft → in_review). Gated
+    // server-side: the transition must be allowed and every section needs ≥1 acceptance criterion.
+    if (text === '/review' || text.startsWith('/review ')) {
+      if (!pickedSpec || !owner || !repo) { setError('Open a project spec first, then /review to submit it'); return; }
+      setAsking(true); setError(null);
+      try {
+        await apiFetch(
+          `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/submit-for-review`,
+          { method: 'POST', body: JSON.stringify({}) });
+        await postSessionMessage('system', 'Submitted this spec for review — readiness is now “In review”.',
+          { kind: 'review' });
+        setPrompt('');
+        onSpecEdited?.();   // let the host refresh the spec (status/readiness)
+      } catch (e: any) {
+        setError(e?.message || 'Could not submit for review — every section needs at least one acceptance criterion');
+      } finally { setAsking(false); }
+      return;
+    }
     if (text.startsWith('/')) {
-      setError('Unknown command. Type / to see available commands (/ask, /refine, /invite).');
+      setError('Unknown command. Type / to see available commands (/ask, /refine, /invite, /plan, /review).');
       return;
     }
 

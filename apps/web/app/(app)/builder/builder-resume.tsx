@@ -59,6 +59,7 @@ export function BuilderResume({
   owner,
   repo,
   docId,
+  autoPlanSignal,
   onSelectSpec,
 }: {
   owner: string;
@@ -66,6 +67,8 @@ export function BuilderResume({
   // Controlled by the Builder page's shared "active spec" so the picker, the middle
   // questions, and the Decisions tab all track the same document.
   docId: string;
+  // Bumped by the Builder when the chat asks to plan (/plan) → auto-launch the planner (atlas #525).
+  autoPlanSignal?: number;
   onSelectSpec: (docId: string) => void;
 }) {
   const base = `/repos/${owner}/${repo}`;
@@ -78,6 +81,12 @@ export function BuilderResume({
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [planning, setPlanning] = useState(false);  // in-Builder planner (embeds PlanPanel inline)
+
+  // /plan from the chat (a bumped signal) auto-launches the planner — but only with an active spec,
+  // so it decomposes a real doc rather than opening an empty panel.
+  useEffect(() => {
+    if (autoPlanSignal && docId) setPlanning(true);
+  }, [autoPlanSignal, docId]);
 
   // Specs for the active project. specs-overview is the bare-array summary (id/title/readiness/
   // ac_*); /documents itself returns a {documents,total} wrapper, which is NOT what we want here.
@@ -195,8 +204,8 @@ export function BuilderResume({
           </div>
 
           {planning ? (
-            <div className="rounded-lg border p-3">
-              <div className="mb-2 flex items-center gap-1.5 text-sm font-medium">
+            <div className="space-y-2">
+              <div className="flex items-center gap-1.5 text-sm font-medium">
                 <Sparkles className="h-4 w-4 text-primary" /> Planning “{spec?.title || 'spec'}”
               </div>
               <PlanPanel

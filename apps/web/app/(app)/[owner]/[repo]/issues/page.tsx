@@ -4,6 +4,7 @@ import { formatDate, formatDateTime } from '@/lib/format-date';
 import { useState, useMemo, useEffect, Fragment } from 'react';
 import { useParams } from 'next/navigation';
 import { apiFetch, useApi } from '@/lib/use-api';
+import { toast } from 'sonner';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { IssueTypeBadge } from '@/components/issue-type-badge';
@@ -41,6 +42,8 @@ import {
   Zap,
   Lock,
   Loader2,
+  Rocket,
+  Inbox,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -68,6 +71,8 @@ interface Issue {
   // The epic/parent this issue rolls up to (issue_dependencies type='parent'), or null
   // for a top-level issue. Drives the collapsible epic→children tree.
   parentNumber: number | null;
+  // The release this issue is committed to, or null = backlog (uncommitted).
+  releaseId: string | null;
 }
 
 // Maps a raw API issue (snake_case) to the client Issue shape. Shared by the
@@ -95,6 +100,7 @@ function mapIssue(iss: any): Issue {
     isLocked: !!iss.is_locked,
     lockedAt: iss.locked_at ?? null,
     parentNumber: iss.parent?.number ?? null,
+    releaseId: iss.release_id ?? null,
   };
 }
 
@@ -163,6 +169,9 @@ export default function IssuesPage() {
   const [labelFilter, setLabelFilter] = useState<string | null>(null);
   const [assigneeFilter, setAssigneeFilter] = useState<string | null>(null);
   const [milestoneFilter, setMilestoneFilter] = useState<string | null>(null);
+  // Release filter: null = all, '__backlog__' = no release (uncommitted), else a release id.
+  const [releaseFilter, setReleaseFilter] = useState<string | null>(null);
+  const [movingNum, setMovingNum] = useState<number | null>(null);  // per-row release change in flight
   const [sortBy, setSortBy] = useState<SortKey>('newest');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);   // rows per page — user-configurable (10/20/50/100)
@@ -286,8 +295,34 @@ export default function IssuesPage() {
   // Real filter-option data (these endpoints return bare arrays).
   const { data: realLabels } = useApi<any[]>(`/repos/${owner}/${repo}/issues/labels`);
   const { data: realMilestones } = useApi<any[]>(`/repos/${owner}/${repo}/issues/milestones`);
+  const { data: releasesResp } = useApi<{ releases: any[] }>(`/repos/${owner}/${repo}/releases`);
   const allLabels = (realLabels ?? []).map((l: any) => ({ name: l.name, color: l.color, description: l.description || '' }));
   const allMilestones = (realMilestones ?? []).map((m: any) => ({ title: m.title, dueOn: m.due_date || null }));
+  const allReleases: { id: string; name: string }[] = (releasesResp?.releases ?? []).map((r: any) => ({ id: r.id, name: r.name }));
+  const releaseNameById = useMemo(
+    () => new Map(allReleases.map((r) => [r.id, r.name])),
+    [releasesResp],
+  );
+
+  // Promote/demote a single issue: set its release (or null = send to backlog). Reuses the
+  // same PATCH the issue page uses; updates the local list so the row + backlog filter react.
+  const handleSetIssueRelease = async (issueNumber: number, releaseId: string | null) => {
+    setMovingNum(issueNumber);
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/issues/${issueNumber}`, {
+        method: 'PATCH', body: JSON.stringify({ release_id: releaseId }),
+      });
+      setApiIssues((cur) =>
+        (cur ?? []).map((i) => (i.number === issueNumber ? { ...i, releaseId } : i)),
+      );
+      toast.success(releaseId ? 'Added to release.' : 'Moved to backlog.');
+    } catch (e: any) {
+      // e.g. 409 when the current release's scope is locked — surface the server reason.
+      toast.error(e?.message || 'Could not change the release for this issue.');
+    } finally {
+      setMovingNum(null);
+    }
+  };
 
   const isLoading = readyMode ? readyIssues === null : apiIssues === null;  // fetch still in flight
   const issues = apiIssues ?? [];  // full list — drives Open/Closed counts + assignee options
@@ -349,6 +384,13 @@ export default function IssuesPage() {
       result = result.filter((i) => i.milestone?.title === milestoneFilter);
     }
 
+    // Release / backlog filter. '__backlog__' = uncommitted (no release); else a release id.
+    if (releaseFilter === '__backlog__') {
+      result = result.filter((i) => i.releaseId == null);
+    } else if (releaseFilter) {
+      result = result.filter((i) => i.releaseId === releaseFilter);
+    }
+
     // Sort — skipped in Ready mode to preserve the server's priority-then-age order.
     if (!readyMode) {
       result.sort((a, b) => {
@@ -368,7 +410,7 @@ export default function IssuesPage() {
     }
 
     return result;
-  }, [baseList, readyMode, devDoneMode, stateFilter, searchQuery, labelFilter, assigneeFilter, milestoneFilter, sortBy]);
+  }, [baseList, readyMode, devDoneMode, stateFilter, searchQuery, labelFilter, assigneeFilter, milestoneFilter, releaseFilter, sortBy]);
 
   // Epic→children tree. Only in the normal state views — Ready mode keeps the server's
   // priority order and Dev Done is a flat review queue, so both render flat.
@@ -531,6 +573,50 @@ export default function IssuesPage() {
           </Button>
         )}
 
+        {/* Release / backlog — inline promote (backlog → release) or demote (→ backlog) */}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              onClick={(e) => { e.preventDefault(); e.stopPropagation(); }}
+              title={issue.releaseId ? 'Release — click to move' : 'In the backlog — click to schedule'}
+              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition-colors hover:bg-accent ${
+                issue.releaseId ? 'text-foreground' : 'text-muted-foreground border-dashed'
+              }`}
+            >
+              {movingNum === issue.number ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : issue.releaseId ? (
+                <Rocket className="h-3 w-3" />
+              ) : (
+                <Inbox className="h-3 w-3" />
+              )}
+              <span className="max-w-[110px] truncate">
+                {issue.releaseId ? releaseNameById.get(issue.releaseId) ?? 'Release' : 'Backlog'}
+              </span>
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
+            <DropdownMenuItem
+              className="cursor-pointer"
+              disabled={issue.releaseId == null}
+              onClick={(e) => { e.preventDefault(); e.stopPropagation(); handleSetIssueRelease(issue.number, null); }}
+            >
+              <Inbox className="mr-2 h-3.5 w-3.5" /> Backlog (no release)
+            </DropdownMenuItem>
+            {allReleases.length > 0 && <DropdownMenuSeparator />}
+            {allReleases.map((r) => (
+              <DropdownMenuItem
+                key={r.id}
+                className={`cursor-pointer ${issue.releaseId === r.id ? 'font-semibold' : ''}`}
+                onClick={(e) => { e.preventDefault(); e.stopPropagation(); handleSetIssueRelease(issue.number, r.id); }}
+              >
+                <Rocket className="mr-2 h-3.5 w-3.5" /> {r.name}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+
         {/* Priority */}
         <div title={`Priority: ${issue.priority}`}>
           <PriorityIcon priority={issue.priority} />
@@ -584,7 +670,7 @@ export default function IssuesPage() {
     { title: 'Issues', isCurrentPage: true },
   ];
 
-  const hasActiveFilters = labelFilter || assigneeFilter || milestoneFilter || searchQuery.trim();
+  const hasActiveFilters = labelFilter || assigneeFilter || milestoneFilter || releaseFilter || searchQuery.trim();
 
   return (
     <div className="space-y-6">
@@ -794,6 +880,33 @@ export default function IssuesPage() {
                   onClick={() => handleFilterChange(setMilestoneFilter, m.title)}
                 >
                   {m.title}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          {/* Release / Backlog filter */}
+          <DropdownMenu>
+            <DropdownMenuTrigger className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-sm font-medium hover:bg-accent transition-colors">
+              <Rocket className="h-3.5 w-3.5" />
+              {releaseFilter === '__backlog__'
+                ? 'Backlog'
+                : releaseFilter
+                  ? releaseNameById.get(releaseFilter) ?? 'Release'
+                  : 'Release'}
+              <ChevronDown className="h-3.5 w-3.5 opacity-50" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              <DropdownMenuItem className="cursor-pointer" onClick={() => handleFilterChange(setReleaseFilter, null)}>
+                All releases
+              </DropdownMenuItem>
+              <DropdownMenuItem className="cursor-pointer" onClick={() => handleFilterChange(setReleaseFilter, '__backlog__')}>
+                <Inbox className="mr-2 h-3.5 w-3.5" /> Backlog (no release)
+              </DropdownMenuItem>
+              {allReleases.length > 0 && <DropdownMenuSeparator />}
+              {allReleases.map((r) => (
+                <DropdownMenuItem key={r.id} className="cursor-pointer" onClick={() => handleFilterChange(setReleaseFilter, r.id)}>
+                  {r.name}
                 </DropdownMenuItem>
               ))}
             </DropdownMenuContent>

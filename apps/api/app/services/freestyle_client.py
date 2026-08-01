@@ -126,7 +126,7 @@ def run_agent_turn(*, user_prompt: str, system_prompt: str, anthropic_api_key: s
                    model: Optional[str] = None, repo_url: Optional[str] = None,
                    git_token: Optional[str] = None, ref: Optional[str] = None,
                    subdir: Optional[str] = None, extra_repos: Optional[list] = None,
-                   allowed_tools: Optional[list] = None,
+                   allowed_tools: Optional[list] = None, execute_allow: Optional[list] = None,
                    mcp_servers: Optional[dict] = None, max_turns: Optional[int] = None,
                    reuse_vm_id: Optional[str] = None, session_id: Optional[str] = None,
                    keep_warm: bool = False, timeout_ms: Optional[int] = None,
@@ -151,7 +151,8 @@ def run_agent_turn(*, user_prompt: str, system_prompt: str, anthropic_api_key: s
         "extraRepos": ([{"repoUrl": r.get("repo_url"), "gitToken": r.get("git_token"),
                          "ref": r.get("ref"), "label": r.get("label")} for r in extra_repos]
                        if extra_repos else None),
-        "allowedTools": allowed_tools, "mcpServers": mcp_servers or {},
+        "allowedTools": allowed_tools, "executeAllow": execute_allow,
+        "mcpServers": mcp_servers or {},
         "maxTurns": max_turns, "reuseVmId": reuse_vm_id, "sessionId": session_id,
         "keepWarm": keep_warm, "timeoutMs": timeout_ms, "runId": run_id,
     }

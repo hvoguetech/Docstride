@@ -8,7 +8,7 @@ import { subscribeRunStream } from '@/lib/run-stream';
 import { Reasoning } from '@/components/ai/reasoning';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
-import { Loader2, Sparkles, HelpCircle, Lock, Check } from 'lucide-react';
+import { Loader2, Sparkles, HelpCircle, Lock, Check, AlertTriangle } from 'lucide-react';
 
 // Spec Planner (SDLC refiner) — decompose a spec into an epic + INVEST user stories with BDD
 // acceptance criteria. propose→review→create, human-gated. The proposal is produced by a STREAMED
@@ -304,44 +304,50 @@ export function PlanPanel({
       {plan && !plan.enabled && <p className="text-sm text-muted-foreground">{plan.reason}</p>}
 
       {/* Clarifying questions — the PERSISTED rows, so answers are recorded and answered ones don't
-          come back on the next re-plan (the engine folds recorded answers in). */}
+          come back on the next re-plan (the engine folds recorded answers in). Flat section (no outer
+          box) — each question is its own light card. */}
       {questions.length > 0 && (
-        <div className="rounded-md border bg-muted/30 p-3 text-sm">
-          <div className="mb-2 flex items-center gap-1.5 font-medium">
+        <div className="space-y-2 text-sm">
+          <div className="flex items-center gap-1.5 font-medium">
             <HelpCircle className="h-4 w-4" /> Clarifying questions
             <span className="text-xs font-normal text-muted-foreground">
               {answeredCount}/{questions.length} answered{openCount > 0 && ` · ${openCount} to answer`}
             </span>
           </div>
-          <div className="space-y-3">
-            {/* Every question stays here (open AND answered) so you can review + change answers. */}
-            {answerable.map((q) => (
-              <QuestionRow
-                key={q.id}
-                q={q}
-                saving={savingId === q.id}
-                onSave={(answer) => saveAnswer(q, answer)}
-                onDismiss={() => dismiss(q)}
-              />
-            ))}
-            {dismissedQs.map((q) => (
-              <div key={q.id} className="flex items-center justify-between rounded-md border border-dashed bg-background px-2 py-1.5 text-xs text-muted-foreground">
-                <span className="min-w-0 flex-1 truncate line-through" title={q.question}>{q.question}</span>
-                <Button size="sm" variant="ghost" className="h-6 shrink-0 text-xs" onClick={() => dismiss(q)} disabled={savingId === q.id}>
-                  Un-dismiss
-                </Button>
-              </div>
-            ))}
-          </div>
-          <div className="mt-3 flex items-center justify-between gap-2">
-            <span className="text-xs text-muted-foreground">
-              {answeredCount > 0 ? 'Answers auto-save. Re-plan to fold them in.' : 'Answer any that apply — they auto-save — then re-plan.'}
-            </span>
-            <Button size="sm" variant="outline" onClick={() => generate()} disabled={streaming || creating || answeredCount === 0}>
-              {streaming ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Sparkles className="mr-1.5 h-3.5 w-3.5" />}
-              Re-plan with answers
-            </Button>
-          </div>
+          {/* Every question stays here (open AND answered) so you can review + change answers. */}
+          {answerable.map((q) => (
+            <QuestionRow
+              key={q.id}
+              q={q}
+              saving={savingId === q.id}
+              onSave={(answer) => saveAnswer(q, answer)}
+              onDismiss={() => dismiss(q)}
+            />
+          ))}
+          {dismissedQs.map((q) => (
+            <div key={q.id} className="flex items-center justify-between rounded-md border border-dashed bg-background px-2 py-1.5 text-xs text-muted-foreground">
+              <span className="min-w-0 flex-1 truncate line-through" title={q.question}>{q.question}</span>
+              <Button size="sm" variant="ghost" className="h-6 shrink-0 text-xs" onClick={() => dismiss(q)} disabled={savingId === q.id}>
+                Un-dismiss
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* This plan reflects only what the spec already states — open questions were recorded, NOT
+          guessed. Make that explicit and offer a one-click re-plan once some are answered. */}
+      {plan && plan.enabled && openCount > 0 && (
+        <div className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-200">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span className="flex-1">
+            This plan doesn't reflect {openCount} open question{openCount > 1 ? 's' : ''} yet — it's grounded only in
+            what the spec already states (open points were recorded, not guessed). Answer them above, then re-plan.
+          </span>
+          <Button size="sm" variant="outline" className="h-6 shrink-0 gap-1 text-xs" onClick={() => generate()}
+                  disabled={streaming || creating || answeredCount === 0} title={answeredCount === 0 ? 'Answer at least one question first' : 'Re-plan folding in your answers'}>
+            {streaming ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />} Re-plan
+          </Button>
         </div>
       )}
 
