@@ -70,6 +70,7 @@ from .sync_integration import (
 )
 from .gate import TransitionGate
 from .agent_trace import AgentRun, AgentTraceEvent, RunBead, AgentEventAnnotation, RUN_STATUSES, EVENT_TYPES
+from .run_file_change import RunFileChange, FILE_CHANGE_KINDS
 from .migration import Migration, MIGRATION_STAGES, MIGRATION_STATUSES, MIGRATION_PHASES
 from .ci import (
     CIRun,

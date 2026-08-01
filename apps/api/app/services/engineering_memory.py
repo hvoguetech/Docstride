@@ -280,6 +280,19 @@ def write_record(db: Session, source_run, repository, record: EngineeringMemoryR
                      getattr(source_run, "id", None))
         return None
 
+    # P2 (atlas #521): derive the AUTHORITATIVE files/tests/components from the source run's trace
+    # and let them override the model's guesses in the rendered body (persisted once the doc exists).
+    from . import run_files
+    changes = []
+    try:
+        changes = run_files.derive_file_changes(db, source_run)
+    except Exception:  # pragma: no cover - derivation is best-effort
+        changes = []
+    if changes:
+        record.files_changed = [c["file_path"] for c in changes if not c["is_test"]]
+        record.regression_tests = [c["file_path"] for c in changes if c["is_test"]]
+        record.related_components = sorted({c["component_key"] for c in changes})
+
     workspace_id = getattr(source_run, "workspace_id", None) or getattr(repository, "workspace_id", None)
     title = _title(record, issue_ref=issue_ref)
     content_text, content_html, content_json = _render(record)
@@ -330,6 +343,13 @@ def write_record(db: Session, source_run, repository, record: EngineeringMemoryR
     db.add(rev)
     db.flush()
     document.current_revision_id = rev.id
+
+    if changes:  # P2: link file → component → record → run for the component aggregation
+        try:
+            run_files.persist_file_changes(db, source_run, changes, record_document_id=document.id)
+        except Exception:  # pragma: no cover - file linkage is best-effort
+            logger.debug("engineering_memory: persist_file_changes skipped for doc %s",
+                         document.id, exc_info=True)
 
     try:  # FGA placement — no-op while off (mirrors direction_reuse.promote_direction).
         from ..rbac import fga
