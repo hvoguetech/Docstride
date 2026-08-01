@@ -443,15 +443,37 @@ async def document_coverage_gaps(
     # A section needs an implementing issue only if it's a requirement section (not prose).
     requirement_sections = [s for s in sections if not is_prose_section(s.title)]
     gaps = [s for s in requirement_sections if s.linked_issue_id is None]
+
+    # Of the sections that HAVE an issue, which are actually scheduled? A section is only
+    # "scheduled to ship" if its implementing issue is in some release. An issue detached to
+    # the backlog (release_id NULL) leaves its requirement covered-but-unscheduled — planned,
+    # yet in no release's scope. Surfacing this is the reverse of the release AC checklist:
+    # de-scoping issues can never silently drop a requirement off the radar.
+    covered_sections = [s for s in requirement_sections if s.linked_issue_id is not None]
+    issue_ids = {s.linked_issue_id for s in covered_sections}
+    release_by_issue: dict = {}
+    if issue_ids:
+        for iid, rel_id in db.query(Issue.id, Issue.release_id).filter(Issue.id.in_(issue_ids)).all():
+            release_by_issue[iid] = rel_id
+    # None here = issue is in no release, or the link dangles — either way, not scheduled.
+    unscheduled = [s for s in covered_sections if release_by_issue.get(s.linked_issue_id) is None]
+
     return {
         "document_id": str(document.id),
         "sections_total": len(sections),
         "requirement_sections_total": len(requirement_sections),
         "covered_count": len(requirement_sections) - len(gaps),
         "uncovered_count": len(gaps),
+        # Of the covered sections: how many are in a release vs. floating in the backlog.
+        "scheduled_count": len(covered_sections) - len(unscheduled),
+        "unscheduled_count": len(unscheduled),
         "gaps": [
             {"section_id": str(s.id), "title": s.title, "position": s.position, "status": s.status}
             for s in gaps
+        ],
+        "unscheduled": [
+            {"section_id": str(s.id), "title": s.title, "position": s.position, "status": s.status}
+            for s in unscheduled
         ],
     }
 
