@@ -131,6 +131,10 @@ class Settings(BaseSettings):
     ACTIVEPIECES_SVC_EMAIL: Optional[str] = None
     ACTIVEPIECES_SVC_PASSWORD: Optional[str] = None
     ACTIVEPIECES_PROJECT_ID: Optional[str] = None
+    # Let agents USE a workspace's connectors at runtime (atlas #506, P3): inject the workspace's own
+    # AP-project MCP (locked to ap_run_action + reads) into a connector-capable agent's tool sources.
+    # OFF until a connector-capable agent runtime consumes it — the plumbing is inert while false.
+    CONNECTOR_AGENTS_ENABLED: bool = False
     # Attach-existing-repo builder mode (atlas #302). OFF by default — the whole connect/scan/provision
     # entry is gated here so it's unreachable until explicitly enabled (instant kill switch); nothing
     # in the spec workflow changes while it's off.

@@ -163,3 +163,54 @@ def delete_connection(connection_id: str) -> None:
     # 404 is fine (already gone) — treat as success so our mapping row can be cleaned up.
     if r.status_code >= 400 and r.status_code != 404:
         raise ActivepiecesError(f"delete connection failed ({r.status_code})")
+
+
+# ── per-project MCP (atlas #506, P3) — the runtime path agents use to reach connectors ──
+#
+# Each workspace's AP project exposes an MCP server. AP ships ~41 tools (flow authoring, tables,
+# run-management, discovery) and disables ap_run_action + ap_delete_flow BY DEFAULT. We lock each
+# project's surface to the SAFE set below: the only mutating capability an agent gets is
+# ``ap_run_action`` (run one connector action with a workspace connection); everything that authors
+# flows / mutates tables / deletes / bulk-runs is disabled. AP keeps read-only tools visible
+# regardless of ``disabledTools`` (harmless). Pinned to the AP image we deploy (0.86.3) — revisit the
+# tool list on an AP upgrade. The agent-facing allow-list (``mcp__connectors__*``) is enforced
+# separately in the agent runtime; ``disabledTools`` is defense-in-depth + it ENABLES ap_run_action.
+AGENT_SAFE_TOOLS = [
+    "ap_run_action", "ap_list_connections", "ap_research_pieces", "ap_get_piece_props",
+    "ap_resolve_property_options", "ap_resolve_property_chain", "ap_validate_step_config",
+]
+_ALL_MCP_TOOLS = [
+    "ap_add_branch", "ap_add_step", "ap_build_flow", "ap_change_flow_status", "ap_create_flow",
+    "ap_create_table", "ap_delete_branch", "ap_delete_records", "ap_delete_step", "ap_delete_table",
+    "ap_delete_flow", "ap_duplicate_flow", "ap_find_records", "ap_flow_structure", "ap_get_piece_props",
+    "ap_get_run", "ap_insert_records", "ap_list_ai_models", "ap_list_connections", "ap_list_flows",
+    "ap_list_runs", "ap_list_tables", "ap_lock_and_publish", "ap_manage_fields", "ap_manage_notes",
+    "ap_read_step_code", "ap_rename_flow", "ap_research_pieces", "ap_resolve_property_chain",
+    "ap_resolve_property_options", "ap_retry_run", "ap_run_action", "ap_setup_guide", "ap_test_flow",
+    "ap_test_step", "ap_update_branch", "ap_update_record", "ap_update_step", "ap_update_trigger",
+    "ap_validate_flow", "ap_validate_step_config",
+]
+_AGENT_DISABLED_TOOLS = sorted(t for t in _ALL_MCP_TOOLS if t not in set(AGENT_SAFE_TOOLS))
+
+
+def provision_project_mcp(project_id: str) -> None:
+    """Lock a project's MCP tool surface to the safe agent set (disable every mutating tool except
+    ap_run_action; this call also ENABLES ap_run_action, which AP disables by default). Idempotent."""
+    r = _request("POST", f"/api/v1/projects/{project_id}/mcp-server",
+                 json={"disabledTools": _AGENT_DISABLED_TOOLS})
+    if r.status_code >= 400:
+        raise ActivepiecesError(f"could not lock down project MCP ({r.status_code})")
+
+
+def mint_project_mcp_token(project_id: str) -> tuple[str, str]:
+    """Mint a short-lived MCP access token for a project. Returns ``(mcp_url, token)``. The agent
+    runtime injects these as an http MCP server so the agent can list connections + run actions in
+    THIS workspace's project ONLY (AP-native tenant isolation, atlas #503/#506)."""
+    r = _request("POST", f"/api/v1/projects/{project_id}/mcp-server/token")
+    if r.status_code >= 400:
+        raise ActivepiecesError(f"could not mint project MCP token ({r.status_code})")
+    j = r.json() or {}
+    url, token = j.get("mcpServerUrl"), j.get("mcpToken")
+    if not url or not token:
+        raise ActivepiecesError("project MCP token response missing url/token")
+    return url, token
