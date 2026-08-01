@@ -629,6 +629,11 @@ export async function runAgentTurn(input: AgentRunInput): Promise<AgentRunResult
         `Read files by absolute path:\n${lines}\n`;
     }
 
+    // Ensure the SDK's working directory exists even when no repo was cloned into it — a repo-less
+    // agent turn (e.g. the connector agent, atlas #506) otherwise fails with "Working directory does
+    // not exist". Idempotent; a no-op when a clone already populated it.
+    await execChecked(vm, `bash -lc 'mkdir -p ${shq(workdir)}'`, 30_000, "mkdir-workdir");
+
     // 2. Upload the driver + the run-config (secrets go in the config file, not the argv/log).
     await vm.fs.writeTextFile(`/tmp/agent_driver.py`, AGENT_DRIVER_PY);
     const cfg = {
