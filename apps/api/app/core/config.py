@@ -140,6 +140,11 @@ class Settings(BaseSettings):
     # AP-project MCP (locked to ap_run_action + reads) into a connector-capable agent's tool sources.
     # OFF until a connector-capable agent runtime consumes it — the plumbing is inert while false.
     CONNECTOR_AGENTS_ENABLED: bool = False
+    # Curated connector allow-list (atlas #506): which connectors are ENABLED to connect + for agents
+    # to use. Comma-separated connector keys (short piece names, e.g. "openai,slack,gmail"). Unset →
+    # a vetted built-in default; "*" → allow all official connectors. The full catalog stays
+    # browsable regardless; this only gates which can be connected/used.
+    CONNECTOR_ALLOWLIST: Optional[str] = None
     # Attach-existing-repo builder mode (atlas #302). OFF by default — the whole connect/scan/provision
     # entry is gated here so it's unreachable until explicitly enabled (instant kill switch); nothing
     # in the spec workflow changes while it's off.

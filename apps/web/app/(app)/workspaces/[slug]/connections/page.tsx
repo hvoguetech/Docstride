@@ -28,7 +28,7 @@ import { toast } from 'sonner';
 interface Connector {
   key: string; piece_name: string; name: string; description: string;
   logo_url: string | null; categories: string[]; auth_type: string | null;
-  connectable: boolean; actions: number; triggers: number;
+  enabled?: boolean; connectable: boolean; actions: number; triggers: number;
 }
 interface ConnectorsResponse { configured: boolean; reachable?: boolean; connectors: Connector[] }
 interface Connection { id: string; connector_key: string; piece_name: string; display_name: string; created_at: string | null }
@@ -245,6 +245,11 @@ export default function ConnectionsPage() {
                         <Button size="sm" variant="outline" className="w-full gap-1.5"
                                 onClick={() => setDraft({ connector: c, display_name: c.name, secret: '' })}>
                           <Plug className="h-3.5 w-3.5" /> Connect
+                        </Button>
+                      ) : c.enabled === false ? (
+                        <Button size="sm" variant="outline" className="w-full gap-1.5" disabled
+                                title="Not enabled for this instance (an admin can enable it)">
+                          Not enabled
                         </Button>
                       ) : (
                         <Button size="sm" variant="outline" className="w-full gap-1.5" disabled

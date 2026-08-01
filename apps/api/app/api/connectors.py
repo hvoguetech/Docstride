@@ -33,14 +33,36 @@ from .agents import _require_human, _require_owner
 
 connectors_ws_router = APIRouter()
 
-# Catalog scope: show the full OFFICIAL connector set (~280+), not a hand-picked subset — the
-# earlier 17-item allow-list only hid catalog entries and didn't reduce the engine's attack surface
-# (all pieces are synced into the engine regardless). Real attack-surface control is engine-level
-# (which pieces sync) + the execution/capability gates (#498). Optional curation can return via an
-# env allow-list later; empty = show all official pieces.
-ALLOWED_CONNECTORS: set[str] = set()
 # Community/unverified pieces are excluded from the catalog (only officially-supported connectors).
 ALLOWED_PIECE_TYPES = {"OFFICIAL"}
+
+# Curated connector allow-list (atlas #506). The full OFFICIAL catalog (~280) stays BROWSABLE — the
+# earlier ask was to show everything, and browsing is harmless. This list gates which connectors are
+# ENABLED: what an owner can actually CONNECT and, therefore, what a connector agent can ever use
+# (an agent only acts on existing connections). A vetted default, env-expandable via
+# ``CONNECTOR_ALLOWLIST`` (comma-separated keys), or ``"*"`` to enable all official connectors.
+_DEFAULT_CONNECTOR_ALLOWLIST: set[str] = {
+    "openai", "anthropic-claude", "slack", "gmail", "google-sheets", "google-drive",
+    "google-calendar", "google-docs", "notion", "airtable", "github", "gitlab", "discord",
+    "telegram-bot", "hubspot", "sendgrid", "twilio", "stripe", "trello", "asana", "clickup",
+    "todoist", "dropbox", "webhook", "http", "schedule",
+}
+
+
+def _allowed_connector_keys() -> Optional[set[str]]:
+    """The enabled-connector allow-list, or ``None`` when everything is enabled (``CONNECTOR_ALLOWLIST='*'``).
+    Unset env → the vetted default."""
+    raw = (settings.CONNECTOR_ALLOWLIST or "").strip()
+    if raw == "*":
+        return None
+    if not raw:
+        return set(_DEFAULT_CONNECTOR_ALLOWLIST)
+    return {k.strip() for k in raw.split(",") if k.strip()}
+
+
+def _connector_enabled(key: str) -> bool:
+    allowed = _allowed_connector_keys()
+    return allowed is None or key in allowed
 
 
 def _ws_or_404(slug: str, db: Session) -> Workspace:
@@ -79,15 +101,15 @@ async def list_connectors(slug: str, db: Session = Depends(get_db),
     out = []
     for p in pieces if isinstance(pieces, list) else []:
         key = _short_name(p.get("name", ""))
-        if ALLOWED_CONNECTORS and key not in ALLOWED_CONNECTORS:
-            continue
         # Officially-supported connectors only (skip community/unverified). Pieces without a type
-        # are kept (defensive).
+        # are kept (defensive). The full official set stays browsable; the allow-list only gates
+        # ``enabled`` (what can be connected/used) — atlas #506.
         ptype = p.get("pieceType")
         if ptype and ALLOWED_PIECE_TYPES and ptype not in ALLOWED_PIECE_TYPES:
             continue
         auth = p.get("auth") or {}
         auth_type = (auth.get("type") if isinstance(auth, dict) else None)
+        enabled = _connector_enabled(key)
         out.append({
             "key": key,
             "piece_name": p.get("name"),
@@ -96,9 +118,10 @@ async def list_connectors(slug: str, db: Session = Depends(get_db),
             "logo_url": p.get("logoUrl"),
             "categories": p.get("categories") or [],
             "auth_type": auth_type,
-            # SECRET_TEXT (API-key/token) connectors can be connected now with a pasted key; OAuth
-            # needs per-provider app credentials first (P2 follow-up), so they're not connectable yet.
-            "connectable": auth_type == "SECRET_TEXT",
+            # Enabled = in the curated allow-list (admin-vetted). Connectable = enabled AND a
+            # SECRET_TEXT (API-key/token) connector (OAuth needs per-provider app creds first).
+            "enabled": enabled,
+            "connectable": enabled and auth_type == "SECRET_TEXT",
             "actions": p.get("actions") if isinstance(p.get("actions"), int) else len(p.get("actions") or {}),
             "triggers": p.get("triggers") if isinstance(p.get("triggers"), int) else len(p.get("triggers") or {}),
         })
@@ -148,6 +171,8 @@ async def create_connection(slug: str, body: CreateConnectionBody, db: Session =
     _require_owner(ws, current_user)
     if not ap.is_configured():
         raise HTTPException(status_code=503, detail="The connector engine is not configured")
+    if not _connector_enabled(body.connector_key):
+        raise HTTPException(status_code=403, detail="This connector isn’t enabled for use")
     if not body.secret.strip():
         raise HTTPException(status_code=422, detail="A key/token is required")
 
