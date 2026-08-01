@@ -204,8 +204,8 @@ export function BuilderResume({
           </div>
 
           {planning ? (
-            <div className="rounded-lg border p-3">
-              <div className="mb-2 flex items-center gap-1.5 text-sm font-medium">
+            <div className="space-y-2">
+              <div className="flex items-center gap-1.5 text-sm font-medium">
                 <Sparkles className="h-4 w-4 text-primary" /> Planning “{spec?.title || 'spec'}”
               </div>
               <PlanPanel
