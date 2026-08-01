@@ -511,7 +511,7 @@ export default function BuilderPage() {
             activeDocId={activeDocId || undefined}
             activeSpecTitle={activeSpecRow?.title || undefined}
             onClearActiveSpec={() => setActiveDoc(null)}
-            onSpecEdited={() => setSpecRefreshTick((t) => t + 1)}
+            onSpecEdited={() => { setSpecRefreshTick((t) => t + 1); loadSpecs(); }}
             onOpenPlan={() => setActiveTab('plan')}
             presetCategory={presetCategory}
           >
