@@ -18,10 +18,11 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Textarea } from '@/components/ui/textarea';
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
 } from '@/components/ui/dialog';
-import { Plug, Loader2, Search, ExternalLink, Trash2, CheckCircle2 } from 'lucide-react';
+import { Plug, Loader2, Search, ExternalLink, Trash2, CheckCircle2, Sparkles, Bot, Play } from 'lucide-react';
 import { toast } from 'sonner';
 
 interface Connector {
@@ -32,6 +33,9 @@ interface Connector {
 interface ConnectorsResponse { configured: boolean; reachable?: boolean; connectors: Connector[] }
 interface Connection { id: string; connector_key: string; piece_name: string; display_name: string; created_at: string | null }
 interface ConnectionsResponse { configured: boolean; connections: Connection[] }
+interface AgentMcpStatus { configured: boolean; enabled: boolean; provisioned: boolean; ap_project_id: string | null; safe_tools: string[] }
+interface AgentToolCall { tool: string; allowed: boolean }
+interface AgentRunResult { ok: boolean; reply: string; tool_calls: AgentToolCall[] }
 
 export default function ConnectionsPage() {
   const { slug } = useParams<{ slug: string }>();
@@ -40,10 +44,14 @@ export default function ConnectionsPage() {
   const connKey = ['ws-connections', slug];
   const { data, isLoading } = useApiQuery<ConnectorsResponse>(catalogKey, `/workspaces/${slug}/connectors`);
   const { data: connData } = useApiQuery<ConnectionsResponse>(connKey, `/workspaces/${slug}/connectors/connections`);
+  const { data: agentStatus } = useApiQuery<AgentMcpStatus>(['ws-agent-mcp', slug], `/workspaces/${slug}/connectors/agent-mcp`);
   const [q, setQ] = useState('');
   const [draft, setDraft] = useState<{ connector: Connector; display_name: string; secret: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const [instruction, setInstruction] = useState('');
+  const [running, setRunning] = useState(false);
+  const [runResult, setRunResult] = useState<AgentRunResult | null>(null);
 
   const connectors = data?.connectors ?? [];
   const connections = connData?.connections ?? [];
@@ -71,6 +79,19 @@ export default function ConnectionsPage() {
       toast.success(`Connected ${draft.connector.name}`);
       setDraft(null); refresh();
     } catch (e: any) { toast.error(e?.message || 'Failed to connect'); } finally { setSaving(false); }
+  };
+
+  const runTask = async () => {
+    const text = instruction.trim();
+    if (!text) { toast.error('Describe what to do'); return; }
+    setRunning(true); setRunResult(null);
+    try {
+      const res = await apiFetch<AgentRunResult>(`/workspaces/${slug}/connectors/agent-run`, {
+        method: 'POST', body: JSON.stringify({ instruction: text }),
+      });
+      setRunResult(res);
+      toast.success('Task complete');
+    } catch (e: any) { toast.error(e?.message || 'Task failed'); } finally { setRunning(false); }
   };
 
   const disconnect = async (c: Connection) => {
@@ -125,6 +146,68 @@ export default function ConnectionsPage() {
                 ))}
               </div>
             )}
+          </section>
+
+          {/* Run a task with your connectors (atlas #506) */}
+          <section className="space-y-2">
+            <h2 className="flex items-center gap-1.5 text-sm font-semibold">
+              <Sparkles className="h-4 w-4 text-primary" /> Run a task with your connectors
+            </h2>
+            <Card>
+              <CardContent className="space-y-3 py-4">
+                {agentStatus && !agentStatus.enabled ? (
+                  <p className="text-sm text-muted-foreground">
+                    Connector agent runs aren’t turned on for this workspace yet.
+                  </p>
+                ) : (
+                  <>
+                    <p className="text-xs text-muted-foreground">
+                      Describe a task in plain language — an agent uses your connected apps to do it. It can only run
+                      connector actions and read your connections, nothing else.
+                    </p>
+                    <Textarea
+                      value={instruction}
+                      onChange={(e) => setInstruction(e.target.value)}
+                      placeholder="e.g. Use OpenAI to draft a one-line welcome message"
+                      rows={3}
+                      disabled={running}
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button onClick={runTask} disabled={running || !instruction.trim()} className="gap-1.5">
+                        {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
+                        {running ? 'Running…' : 'Run task'}
+                      </Button>
+                      {running && <span className="text-xs text-muted-foreground">This can take a minute or two.</span>}
+                      {!running && connections.length === 0 && (
+                        <span className="text-xs text-amber-600">Connect an app first for the agent to use.</span>
+                      )}
+                    </div>
+                    {runResult && (
+                      <div className="space-y-2 rounded-lg border bg-muted/30 p-3">
+                        <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                          <Bot className="h-3.5 w-3.5" /> Result
+                        </div>
+                        <p className="whitespace-pre-wrap text-sm">{runResult.reply || '(no reply)'}</p>
+                        {runResult.tool_calls?.length > 0 && (
+                          <div className="flex flex-wrap gap-1 pt-1">
+                            {runResult.tool_calls.map((tc, i) => (
+                              <Badge
+                                key={i}
+                                variant={tc.allowed ? 'outline' : 'secondary'}
+                                className={`text-[10px] ${tc.allowed ? '' : 'line-through opacity-60'}`}
+                                title={tc.allowed ? 'ran' : 'blocked (outside the connector surface)'}
+                              >
+                                {tc.tool}
+                              </Badge>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </>
+                )}
+              </CardContent>
+            </Card>
           </section>
 
           {/* Available connectors */}
