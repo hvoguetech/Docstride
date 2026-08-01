@@ -27,6 +27,7 @@ from ..models.workspace import Workspace
 from ..models.connector_connection import ConnectorConnection
 from ..models.activepieces_project import ActivepiecesProject
 from ..services import activepieces_client as ap
+from ..services import connector_provisioning
 from .agents import _require_human, _require_owner
 
 connectors_ws_router = APIRouter()
@@ -52,33 +53,6 @@ def _short_name(piece_name: str) -> str:
     """'@activepieces/piece-google-sheets' → 'google-sheets'."""
     tail = (piece_name or "").rsplit("/", 1)[-1]
     return tail[len("piece-"):] if tail.startswith("piece-") else tail
-
-
-def _get_or_create_project(db: Session, ws: Workspace) -> str:
-    """Return this workspace's AP project id, creating the project on first use.
-
-    Project-per-workspace is the tenant boundary (#503 revised design): the mapping row is our source
-    of truth. If the row is missing but AP already has a project tagged with this workspace id
-    (``externalId``), we adopt it rather than creating a duplicate — the create is our last resort."""
-    row = (
-        db.query(ActivepiecesProject)
-        .filter(ActivepiecesProject.workspace_id == ws.id)
-        .first()
-    )
-    if row is not None:
-        return row.ap_project_id
-
-    external_id = str(ws.id)
-    ap_project_id = ap.find_project_by_external_id(external_id)
-    if not ap_project_id:
-        ap_project_id = ap.create_project(
-            display_name=f"atlas-ws-{ws.slug}"[:120], external_id=external_id,
-        )
-
-    row = ActivepiecesProject(workspace_id=ws.id, ap_project_id=ap_project_id)
-    db.add(row)
-    db.commit()
-    return ap_project_id
 
 
 @connectors_ws_router.get("")
@@ -178,7 +152,7 @@ async def create_connection(slug: str, body: CreateConnectionBody, db: Session =
 
     external_id = f"ws_{ws.id.hex}__{body.connector_key}__{uuid.uuid4().hex[:8]}"
     try:
-        project_id = _get_or_create_project(db, ws)
+        project_id = connector_provisioning.get_or_create_ap_project(db, ws)
         created = ap.create_secret_text_connection(
             project_id=project_id,
             piece_name=body.piece_name, display_name=body.display_name.strip() or body.connector_key,
@@ -218,3 +192,29 @@ async def delete_connection(slug: str, connection_id: str, db: Session = Depends
         pass  # best-effort on the CE side; always clean up our mapping row
     db.delete(row); db.commit()
     return
+
+
+# ── agent connector access (atlas #506, P3) ──
+
+@connectors_ws_router.get("/agent-mcp")
+async def agent_connector_mcp_status(slug: str, db: Session = Depends(get_db),
+                                     current_user: User = Depends(get_current_user)):
+    """Readiness of the per-workspace connector MCP that a connector-capable agent consumes. Read-only
+    (never mints a token or provisions a project — reports state only). Human + owner. The safe tool
+    surface an agent gets is fixed (``ap_run_action`` + reads); the token is minted per run in-process
+    via ``connector_provisioning.workspace_connector_mcp``, never returned here."""
+    _require_human(current_user)
+    ws = _ws_or_404(slug, db)
+    _require_owner(ws, current_user)
+    row = (
+        db.query(ActivepiecesProject)
+        .filter(ActivepiecesProject.workspace_id == ws.id)
+        .first()
+    )
+    return {
+        "configured": ap.is_configured(),
+        "enabled": bool(settings.CONNECTOR_AGENTS_ENABLED),
+        "provisioned": row is not None,          # a per-workspace AP project exists (created on 1st connect)
+        "ap_project_id": row.ap_project_id if row else None,
+        "safe_tools": ap.AGENT_SAFE_TOOLS,       # the only tools an agent may run in this workspace
+    }
