@@ -111,6 +111,9 @@ export default function BuilderPage() {
   const [activeDoc, setActiveDoc] = useState<{ owner: string; repo: string; docId: string } | null>(null);
   // Right-pane tab focus.
   const [activeTab, setActiveTab] = useState('plan');
+  // Bumped when the chat asks to plan (/plan command or the "plan" intent) → the Plan tab auto-runs
+  // the planner instead of just opening (atlas #525 follow-up).
+  const [planNonce, setPlanNonce] = useState(0);
   // Every spec across the user's projects — powers the category-grouped spec switcher.
   const [allSpecs, setAllSpecs] = useState<BuilderSpecRow[]>([]);
   // Bumped when a chat slash-command (/refine) edits the active spec → refetch the Spec tab.
@@ -512,7 +515,7 @@ export default function BuilderPage() {
             activeSpecTitle={activeSpecRow?.title || undefined}
             onClearActiveSpec={() => setActiveDoc(null)}
             onSpecEdited={() => { setSpecRefreshTick((t) => t + 1); loadSpecs(); }}
-            onOpenPlan={() => setActiveTab('plan')}
+            onOpenPlan={() => { setActiveTab('plan'); setPlanNonce((n) => n + 1); }}
             presetCategory={presetCategory}
           >
             {/* Open clarifying questions as answerable cards (answer → Refine). Live dialogue lives
@@ -572,6 +575,7 @@ export default function BuilderPage() {
                     owner={owner}
                     repo={repo}
                     docId={activeDocId}
+                    autoPlanSignal={planNonce}
                     onSelectSpec={(id) => setActiveDoc(id ? { owner, repo, docId: id } : null)}
                   />
                 ) : (

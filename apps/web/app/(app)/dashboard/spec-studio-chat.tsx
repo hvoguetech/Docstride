@@ -876,13 +876,27 @@ export function SpecStudioChat({
     if (cmdMatches.length) {
       if (e.key === 'ArrowDown') { e.preventDefault(); setCmdIdx((i) => Math.min(i + 1, cmdMatches.length - 1)); return; }
       if (e.key === 'ArrowUp') { e.preventDefault(); setCmdIdx((i) => Math.max(i - 1, 0)); return; }
-      if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) { e.preventDefault(); pickCmd(cmdMatches[cmdSel]); return; }
+      if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+        e.preventDefault();
+        // Enter EXECUTES a fully-typed no-arg command (/plan, /review) right away; for a command
+        // that still needs an argument (or a partial the user is filtering), it completes it first.
+        const typed = prompt.trim();
+        const exact = COMMANDS.find((c) => c.cmd === typed);
+        if (exact && !exact.args) handleSend();
+        else pickCmd(exact || cmdMatches[cmdSel]);
+        return;
+      }
       if (e.key === 'Escape') { e.preventDefault(); setPrompt(''); return; }
     }
     if (sectionSuggest.length) {
       if (e.key === 'ArrowDown') { e.preventDefault(); setSectionIdx((i) => Math.min(i + 1, sectionSuggest.length - 1)); return; }
       if (e.key === 'ArrowUp') { e.preventDefault(); setSectionIdx((i) => Math.max(i - 1, 0)); return; }
       if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) { e.preventDefault(); pickSection(sectionSuggest[sectionSel]); return; }
+    }
+    // A fully-typed slash command with its argument (menu closed) — plain Enter runs it, so commands
+    // feel like commands. Normal prose still sends on ⌘/Ctrl+Enter (Enter = newline) below.
+    if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !mention.open && /^\/\S+\s/.test(prompt)) {
+      e.preventDefault(); handleSend(); return;
     }
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); handleSend(); }
   }
