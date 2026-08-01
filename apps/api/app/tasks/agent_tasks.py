@@ -121,9 +121,41 @@ def execute_agent_run(run_id: str):
             run_lifecycle.close_run(db, run, status=outcome.status, outcome=outcome.outcome)
             db.commit()
         _maybe_trigger_reflection(db, run)
+        # A reflect run that wrote an Engineering Memory Record (now committed) → enqueue the async
+        # refine job (embed + verify + dedup). Decoupled so those stages are retriable + isolated.
+        _maybe_refine_engineering_memory(run, outcome)
         logger.info("execute_agent_run %s finished via %s: status=%s",
                     run_id, run.runtime or run_engine.DEFAULT_RUNTIME, run.status)
         return {"run_id": run_id, "status": run.status, "detail": outcome.detail}
+    finally:
+        db.close()
+
+
+def _maybe_refine_engineering_memory(run, outcome) -> None:
+    """Enqueue the async Engineering Memory refine job for a reflect run that produced a record.
+    Best-effort — the record is already committed, so a lost enqueue just skips refinement."""
+    if getattr(run, "runtime", None) != "reflect":
+        return
+    detail = getattr(outcome, "detail", None)
+    doc_id = detail.get("record_document_id") if isinstance(detail, dict) else None
+    if not doc_id:
+        return
+    try:
+        refine_engineering_memory.delay(str(doc_id))
+    except Exception:  # pragma: no cover - enqueue is best-effort
+        logger.debug("failed to enqueue EM refine for %s", doc_id, exc_info=True)
+
+
+@celery.task(name="agent.refine_engineering_memory")
+def refine_engineering_memory(document_id: str):
+    """Async follow-up to a written Engineering Memory Record (atlas #527): embed for retrieval,
+    verify claims against the diff, dedup units. Retriable + isolated from the reflect run."""
+    from ..services import engineering_memory as em
+    db = SessionLocal()
+    try:
+        result = em.refine_record(db, document_id)
+        logger.info("refine_engineering_memory %s: %s", document_id, result)
+        return {"document_id": document_id, "result": result}
     finally:
         db.close()
 

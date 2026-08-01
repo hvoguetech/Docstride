@@ -115,6 +115,58 @@ def derive_file_changes(db: Session, run: AgentRun) -> List[Dict]:
     ]
 
 
+def build_change_digest(db: Session, run: AgentRun, *, max_files: int = 20,
+                        max_chars: int = 500, max_total: int = 6000) -> str:
+    """A compact, model-friendly view of what the run actually CHANGED, reconstructed from the
+    Edit/Write/MultiEdit payloads (old→new snippets, written content). Grounds extraction +
+    verification in the real diff rather than tool-call breadcrumbs. Best-effort; never raises."""
+    try:
+        events = (
+            db.query(AgentTraceEvent)
+            .filter(AgentTraceEvent.run_id == run.id, AgentTraceEvent.type == "tool_use")
+            .order_by(AgentTraceEvent.seq)
+            .all()
+        )
+    except Exception:  # pragma: no cover - best-effort
+        return ""
+
+    cwd = getattr(run, "cwd", None)
+    seen: set = set()
+    parts: List[str] = []
+    total = 0
+    for e in events:
+        tool = e.tool_name or ""
+        if tool not in _WRITE_TOOLS:
+            continue
+        payload = e.payload if isinstance(e.payload, dict) else {}
+        rel = _normalize_path(payload.get(_WRITE_TOOLS[tool][0]), cwd)
+        if not rel:
+            continue
+        if rel not in seen:
+            if len(seen) >= max_files:
+                continue
+            seen.add(rel)
+        if tool == "Write":
+            content = (payload.get("content") or "")[:max_chars]
+            snippet = f"WRITE {rel} ({len(payload.get('content') or '')} chars):\n{content}"
+        elif tool == "MultiEdit":
+            hunks = []
+            for ed in (payload.get("edits") or [])[:3]:
+                hunks.append(f"  - {(ed.get('old_string') or '')[:200]}\n  + {(ed.get('new_string') or '')[:200]}")
+            snippet = f"EDIT {rel} ({len(payload.get('edits') or [])} hunks):\n" + "\n".join(hunks)
+        elif tool == "NotebookEdit":
+            snippet = f"NOTEBOOK {rel}:\n{(payload.get('new_source') or '')[:max_chars]}"
+        else:  # Edit
+            old = (payload.get("old_string") or "")[:max_chars]
+            new = (payload.get("new_string") or "")[:max_chars]
+            snippet = f"EDIT {rel}:\n  - {old}\n  + {new}"
+        if total + len(snippet) > max_total:
+            break
+        parts.append(snippet)
+        total += len(snippet)
+    return "\n\n".join(parts)
+
+
 def persist_file_changes(db: Session, run: AgentRun, changes: List[Dict], *,
                          record_document_id=None) -> int:
     """Replace this run's RunFileChange rows with ``changes`` (idempotent re-derive), attributing

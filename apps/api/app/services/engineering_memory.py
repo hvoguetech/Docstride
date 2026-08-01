@@ -358,10 +358,11 @@ def write_record(db: Session, source_run, repository, record: EngineeringMemoryR
         pass
 
     try:
+        # Create chunks now (cheap, no network); EMBEDDING is deferred to the async refine job
+        # (atlas #527) so the write txn never blocks on an embed call.
         chunking.reindex_document(db, document)
-        chunking.embed_document_chunks(db, document)  # best-effort; NULL vectors without a key
-    except Exception:  # pragma: no cover - chunk/embed is best-effort, never fails the write
-        logger.debug("engineering_memory: chunk/embed skipped for doc %s", document.id, exc_info=True)
+    except Exception:  # pragma: no cover - chunking is best-effort, never fails the write
+        logger.debug("engineering_memory: chunking skipped for doc %s", document.id, exc_info=True)
 
     return document
 
@@ -403,3 +404,164 @@ def write_units(db: Session, source_run, record: EngineeringMemoryRecord, *,
 def _avg_confidence(record: EngineeringMemoryRecord) -> Optional[float]:
     vals = [u.confidence for u in record.units if isinstance(u.confidence, (int, float))]
     return round(sum(vals) / len(vals), 3) if vals else None
+
+
+# ── async refine pipeline (atlas #527): embed · verify · dedup, off the write path ─────
+#
+# The reflect run writes the record + units as `proposed` and returns fast. execute_agent_run then
+# enqueues refine_record as a separate Celery job so the expensive/fallible stages are retriable
+# and isolated — a failed verify never loses the extracted record. Each stage commits on its own.
+
+_VERIFY_SYSTEM = (
+    "You fact-check a distilled engineering-memory record against the ACTUAL code changes + outcome "
+    "it was derived from. For each claim decide if the evidence SUPPORTS it. Be strict: mark a claim "
+    "'unsupported' when the diff doesn't back it. Output STRICT JSON only."
+)
+# Cosine distance below which a proposed unit is treated as a duplicate of an existing PROMOTED
+# unit (0 = identical). Kept tight so only near-identical knowledge is auto-dismissed.
+_UNIT_DEDUP_MAX_DISTANCE = 0.12
+
+
+def _parse_json(raw: str):
+    import json
+    import re as _re
+    if not raw:
+        return None
+    m = _re.search(r"```(?:json)?\s*\n(.*?)\n```", raw, _re.DOTALL)
+    cand = (m.group(1) if m else raw).strip()
+    if not cand.startswith("{") and not cand.startswith("["):
+        s, e = cand.find("{"), cand.rfind("}")
+        if s == -1 or e <= s:
+            return None
+        cand = cand[s:e + 1]
+    try:
+        return json.loads(cand)
+    except Exception:
+        return None
+
+
+def refine_record(db: Session, document_id) -> dict:
+    """Async follow-up for a freshly-written record: embed it for retrieval, verify its claims
+    against the diff, and dedup its units. Each stage is isolated (its own commit; a failure rolls
+    back only that stage) so the whole job is safely retriable. Never raises."""
+    from ..models.document import Document, ContextType
+
+    doc = db.query(Document).filter(Document.id == document_id).first()
+    if doc is None or doc.context_type != ContextType.decision or doc.authored_by_type != "agent":
+        return {"skipped": "not an engineering-memory record"}
+
+    results = {}
+    for name, fn in (("embed", _embed_record), ("verify", _verify_record), ("dedup_units", _dedup_units)):
+        try:
+            results[name] = fn(db, doc)
+        except Exception:  # pragma: no cover - each stage is best-effort + independently retriable
+            db.rollback()
+            logger.debug("engineering_memory.refine: stage %s failed for %s", name, document_id,
+                         exc_info=True)
+            results[name] = "error"
+    return results
+
+
+def _embed_record(db: Session, document) -> dict:
+    """Stage 3a: embed the record's chunks for semantic retrieval (was inline in write; moved off
+    the write txn). Fail-open — NULL vectors without an embed key."""
+    from . import chunking
+    n = chunking.embed_document_chunks(db, document)
+    db.commit()
+    return {"embedded_chunks": n}
+
+
+def _source_run_for(db: Session, document):
+    """The AgentRun a record was derived from (via derived_from provenance), or None."""
+    from ..models.agent_trace import AgentRun
+    for d in (document.derived_from or []):
+        if isinstance(d, dict) and d.get("type") == "run" and d.get("id"):
+            return db.query(AgentRun).filter(AgentRun.id == d["id"]).first()
+    return None
+
+
+def _verify_record(db: Session, document) -> dict:
+    """Stage 2: fact-check the record's claims against the real diff + outcome. Sets
+    document.confidence and records which fields the evidence doesn't support (into derived_from,
+    for the human reviewer + downstream recall ranking). NEVER sets verified_by_human — human
+    attestation stays the top-tier gate. Fail-open: no creds / no evidence → no-op."""
+    from ..models.repository import Repository
+    from . import ai_stage_resolver, run_files
+    from .llm import stream_llm
+
+    run = _source_run_for(db, document)
+    if run is None:
+        return {"skipped": "no source run"}
+    repository = (db.query(Repository).filter(Repository.id == document.repository_id).first()
+                  if document.repository_id else None)
+    creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "reflect")
+    if not getattr(creds, "api_key", None):
+        return {"skipped": "no creds"}
+
+    change_digest = run_files.build_change_digest(db, run)
+    if not change_digest:
+        return {"skipped": "no diff evidence"}
+
+    rev = document.revisions[0] if document.revisions else None
+    claims = (rev.content_text if rev else "")[:4000]
+    user = (
+        f"Record under review:\n\"\"\"\n{claims}\n\"\"\"\n\n"
+        f"Evidence — the actual code changes:\n\"\"\"\n{change_digest}\n\"\"\"\n"
+        f"Run outcome: {(run.outcome or '')[:400]}\n\n"
+        'Return JSON: {"confidence": 0.0-1.0, "fields": {"root_cause": "supported|unsupported|unclear",'
+        ' "decision": "...", "tradeoffs": "..."}, "notes": str}. confidence = your overall belief the '
+        "record is faithful to the evidence."
+    )
+    raw = stream_llm(_VERIFY_SYSTEM, user, model=run.model or creds.model,
+                     api_key=creds.api_key, on_delta=lambda *a: None)
+    parsed = _parse_json(raw or "")
+    if not isinstance(parsed, dict):
+        return {"skipped": "unparseable verdict"}
+
+    conf = parsed.get("confidence")
+    try:
+        conf = max(0.0, min(1.0, float(conf))) if conf is not None else None
+    except (TypeError, ValueError):
+        conf = None
+    fields = parsed.get("fields") if isinstance(parsed.get("fields"), dict) else {}
+    unsupported = sorted(k for k, v in fields.items() if str(v).lower() == "unsupported")
+
+    if conf is not None:
+        document.confidence = conf
+    # Append the verify verdict to provenance (reassign so the JSON column is marked dirty).
+    document.derived_from = list(document.derived_from or []) + [{
+        "type": "verify", "confidence": conf, "unsupported": unsupported,
+        "notes": (parsed.get("notes") or "")[:500],
+    }]
+    db.commit()
+    return {"confidence": conf, "unsupported": unsupported}
+
+
+def _dedup_units(db: Session, document) -> dict:
+    """Stage 3b: embed this record's proposed units and auto-dismiss any that are near-duplicates of
+    an already-PROMOTED unit in the same repo — so the human reviewer isn't asked to re-promote
+    knowledge we already have. Reuses RunLesson embeddings. Fail-open (no embed key → no dedup)."""
+    from . import lesson_memory
+
+    units = (db.query(RunLesson)
+             .filter(RunLesson.record_document_id == document.id, RunLesson.status == "proposed")
+             .all())
+    dismissed = 0
+    for u in units:
+        lesson_memory.embed_lesson(db, u)  # sets u.embedding (NULL without a key)
+        if u.embedding is None or u.repository_id is None:
+            continue
+        dist = RunLesson.embedding.cosine_distance(u.embedding).label("d")
+        nearest = (db.query(RunLesson, dist)
+                   .filter(RunLesson.repository_id == u.repository_id,
+                           RunLesson.status == "promoted",
+                           RunLesson.embedding.isnot(None),
+                           RunLesson.id != u.id)
+                   .order_by(dist).first())
+        if nearest is not None and nearest[1] is not None and nearest[1] < _UNIT_DEDUP_MAX_DISTANCE:
+            u.status = "dismissed"
+            u.evidence = {**(u.evidence or {}), "dismissed_reason": "duplicate_of_promoted",
+                          "duplicate_of": str(nearest[0].id)}
+            dismissed += 1
+    db.commit()
+    return {"units_seen": len(units), "dismissed": dismissed}

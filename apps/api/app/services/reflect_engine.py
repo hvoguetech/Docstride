@@ -106,7 +106,7 @@ class ReflectionEngine(run_engine.RunEngine):
     def execute(self, db: Session, run: AgentRun) -> run_engine.RunOutcome:
         from ..core.config import settings
         from ..models.repository import Repository
-        from . import run_lifecycle, run_stream, ai_stage_resolver, engineering_memory as em
+        from . import run_lifecycle, run_stream, ai_stage_resolver, engineering_memory as em, run_files
         from .coding_agent_runner import RunEventWriter
         from .llm import stream_llm
 
@@ -146,8 +146,14 @@ class ReflectionEngine(run_engine.RunEngine):
             except Exception:
                 pass
 
+        # Diff-grounding (atlas #527): feed the ACTUAL code changes so root_cause/decision are
+        # grounded in the diff, not just tool-call breadcrumbs. Empty when the run edited nothing.
+        change_digest = run_files.build_change_digest(db, source)
+        changes_block = (f"Code changes made in this run:\n\"\"\"\n{change_digest}\n\"\"\"\n"
+                         if change_digest else "")
         user = (
             f"Task run digest:\n\"\"\"\n{_trace_digest(db, source)}\n\"\"\"\n"
+            f"{changes_block}"
             f"Project stack: {stack or 'unspecified'}.\n\n"
             "Return STRICT JSON, an object:\n"
             '{"record": {"task": str, "outcome": "success|partial|failed",'
