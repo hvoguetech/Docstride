@@ -9,10 +9,13 @@
  *
  * Contract — reads run-config JSON at argv[1]:
  *   { user_prompt, system_prompt, cwd, model, anthropic_api_key, allowed_tools[],
- *     mcp_servers{}, max_turns, result_path }
+ *     execute_allow[], mcp_servers{}, max_turns, result_path }
  * Writes result JSON to result_path: { ok, spec, frames[], error }.
- * READ-ONLY: allowed_tools + a PreToolUse hook that denies mutating tools. The final spec is captured
- * via an in-process `emit_spec` tool (not scraped from prose).
+ * READ-ONLY by default: allowed_tools + a PreToolUse hook that denies mutating tools. `execute_allow`
+ * is an explicit escape hatch — the exact tool names the hook may run even though they aren't
+ * read-only (e.g. the connector run tool `mcp__connectors__ap_run_action`, atlas #506). Empty →
+ * strictly read-only (the spec-writer default). The final spec is captured via an in-process
+ * `emit_spec` tool (not scraped from prose).
  *
  * SDK option/hook shapes match the current Claude Agent SDK — pin to the installed version.
  */
@@ -73,9 +76,13 @@ async def run(cfg: dict) -> dict:
 
     emitter = create_sdk_mcp_server(name="spec", version="0.1.0", tools=[emit_spec, propose_plan])
 
+    # Tools the hook may run despite not being read-only — an explicit, atlas-vetted allow-list
+    # (e.g. the connector run tool). Empty → strictly read-only (spec-writer default).
+    execute_allow = set(cfg.get("execute_allow") or [])
+
     async def pre_tool(input_data, tool_use_id, context):
         name = input_data.get("tool_name", "")
-        allow = _read_only(name)
+        allow = _read_only(name) or name in execute_allow
         frames.append({"type": "tool_call", "tool": name, "allowed": allow})
         if allow:
             return {}
