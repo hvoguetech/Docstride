@@ -40,6 +40,8 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Plug,
+  ChevronDown,
+  ChevronRight,
 } from 'lucide-react';
 
 interface NavItem {
@@ -335,6 +337,22 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
   ];
 }
 
+// The workspace items surfaced INLINE in the app left rail (atlas #530), under an expandable
+// "Workspace" group pointed at the active workspace. A curated subset (Capabilities · People &
+// access · Config & support); Connections / AI Models stay under the in-workspace tabs for now.
+export function getWorkspaceRailItems(slug: string): NavItem[] {
+  return [
+    { title: 'Agents', href: `/workspaces/${slug}/agents`, icon: Bot },
+    { title: 'Skills', href: `/workspaces/${slug}/skills`, icon: Sparkles },
+    { title: 'Pipelines', href: `/workspaces/${slug}/pipelines`, icon: GitBranch },
+    { title: 'Team', href: `/workspaces/${slug}/team`, icon: Users },
+    { title: 'Roles', href: `/workspaces/${slug}/roles`, icon: ShieldCheck },
+    { title: 'Document Types', href: `/workspaces/${slug}/document-templates`, icon: FileText },
+    { title: 'Settings', href: `/workspaces/${slug}/settings`, icon: Settings },
+    { title: 'Support', href: `/workspaces/${slug}/support`, icon: LifeBuoy },
+  ];
+}
+
 export function WorkspaceNav({ slug }: { slug: string }) {
   const pathname = usePathname();
   // Role-aware: a user who is ONLY a support client of this workspace (not a member)
@@ -504,6 +522,37 @@ export function AppNav() {
       return next;
     });
 
+  // Active workspace for the expandable "Workspace" group (atlas #530). Resolved like the Builder —
+  // the remembered slug, else the workspace the user OWNS, else the first — and it shares the same
+  // 'settings.workspaceSlug' key, so switching here and in the Builder stay in sync.
+  const { data: wsData } = useQuery<{ workspaces: { slug: string; name?: string; owner_id?: string }[] }>({
+    queryKey: ['workspaces-nav'],
+    queryFn: () => apiFetch('/workspaces'),
+    retry: false,
+  });
+  const workspaces = wsData?.workspaces ?? [];
+  const [activeWs, setActiveWs] = useState('');
+  useEffect(() => {
+    if (!workspaces.length || activeWs) return;
+    let saved = '';
+    try { saved = window.localStorage.getItem('settings.workspaceSlug') || ''; } catch { /* ignore */ }
+    const owned = user?.id ? workspaces.find((w) => w.owner_id === user.id) : undefined;
+    const pick = workspaces.find((w) => w.slug === saved) || owned || workspaces[0];
+    if (pick) setActiveWs(pick.slug);
+  }, [wsData, user?.id, activeWs]);
+  const switchWs = (slug: string) => {
+    setActiveWs(slug);
+    try { window.localStorage.setItem('settings.workspaceSlug', slug); } catch { /* ignore */ }
+  };
+  // The Workspace group's own expand/collapse (remembered), independent of the rail collapse.
+  const [wsOpen, setWsOpen] = useState(true);
+  useEffect(() => { try { setWsOpen(window.localStorage.getItem('app-nav-ws-open') !== '0'); } catch { /* ignore */ } }, []);
+  const toggleWs = () => setWsOpen((prev) => {
+    const next = !prev;
+    try { window.localStorage.setItem('app-nav-ws-open', next ? '1' : '0'); } catch { /* ignore */ }
+    return next;
+  });
+
   const width = collapsed ? 'w-14' : 'w-56';
 
   return (
@@ -515,6 +564,72 @@ export function AppNav() {
     >
       <div className="flex flex-1 flex-col gap-1 overflow-y-auto py-2">
         {items.map((item) => {
+          // The "Workspace" entry is an expandable GROUP (atlas #530): a header (toggle + link +
+          // active-workspace picker) with the curated workspace items nested beneath it. Collapsed
+          // rail → just the Workspace icon (nested items hide).
+          if (item.href === '/workspaces') {
+            const wsActive = pathname.startsWith('/workspaces');
+            return (
+              <div key="workspace-group">
+                <div className={cn(
+                  'mx-2 flex items-center gap-1 rounded-md',
+                  wsActive ? 'text-primary' : 'text-muted-foreground',
+                )}>
+                  {!collapsed && (
+                    <button
+                      type="button"
+                      onClick={toggleWs}
+                      title={wsOpen ? 'Collapse workspace' : 'Expand workspace'}
+                      aria-expanded={wsOpen}
+                      className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                    >
+                      {wsOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                    </button>
+                  )}
+                  <Link
+                    href={activeWs ? `/workspaces/${activeWs}` : '/workspaces'}
+                    title="Workspace"
+                    className="flex flex-1 items-center gap-3 rounded-md px-[0.375rem] py-2 text-sm font-medium hover:bg-muted hover:text-foreground"
+                  >
+                    <Building2 className="h-5 w-5 shrink-0" />
+                    {!collapsed && <span className="whitespace-nowrap">Workspace</span>}
+                  </Link>
+                </div>
+                {!collapsed && wsOpen && activeWs && (
+                  <div className="ml-5 mt-0.5 space-y-0.5 border-l pl-2">
+                    {workspaces.length > 1 && (
+                      <select
+                        value={activeWs}
+                        onChange={(e) => switchWs(e.target.value)}
+                        title="Active workspace"
+                        className="mb-1 ml-2 h-7 w-[calc(100%-1rem)] rounded-md border bg-background px-1.5 text-xs"
+                      >
+                        {workspaces.map((w) => <option key={w.slug} value={w.slug}>{w.name || w.slug}</option>)}
+                      </select>
+                    )}
+                    {getWorkspaceRailItems(activeWs).map((sub) => {
+                      const SubIcon = sub.icon;
+                      const subActive = pathname.startsWith(sub.href);
+                      return (
+                        <Link
+                          key={sub.href}
+                          href={sub.href}
+                          title={sub.title}
+                          className={cn(
+                            'flex items-center gap-2.5 rounded-md px-2 py-1.5 text-[13px] font-medium transition-colors hover:bg-muted',
+                            subActive ? 'bg-muted text-primary' : 'text-muted-foreground hover:text-foreground',
+                          )}
+                        >
+                          <SubIcon className="h-4 w-4 shrink-0" />
+                          <span className="whitespace-nowrap">{sub.title}</span>
+                        </Link>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          }
           const Icon = item.icon;
           const isActive = pathname === item.href ||
             (item.href !== '/' && pathname.startsWith(item.href));
