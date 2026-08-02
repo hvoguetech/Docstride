@@ -46,7 +46,7 @@ interface PipelineRun {
   id: string; status: string; cursor: number; node_states: NodeState[];
   gate_reason: string | null; document_id: string | null; created_at: string;
 }
-interface Connection { id: string; connector_key: string; piece_name: string; display_name: string }
+interface ConnectorConn { id: string; connector_key: string; piece_name: string; display_name: string }
 interface ActionProp { name: string; displayName: string; type: string | null; required: boolean }
 interface ActionDef { name: string; displayName: string; description: string; props: ActionProp[] }
 
@@ -97,7 +97,7 @@ export default function PipelineBuilderPage() {
 
   const { data: pipeline } = useApiQuery<Pipeline>(['ws-pipeline', slug, id], `/workspaces/${slug}/agent-pipelines/${id}`);
   const { data: agentsData } = useApiQuery<Agent[]>(['ws-agents', slug], `/workspaces/${slug}/agents`);
-  const { data: connData } = useApiQuery<{ connections: Connection[] }>(['ws-connections', slug], `/workspaces/${slug}/connectors/connections`);
+  const { data: connData } = useApiQuery<{ connections: ConnectorConn[] }>(['ws-connections', slug], `/workspaces/${slug}/connectors/connections`);
   const connections = useMemo(() => connData?.connections ?? [], [connData]);
   const allAgents = useMemo(() => agentsData ?? [], [agentsData]);
   const agents = allAgents.filter((a) => a.enabled);
@@ -155,7 +155,7 @@ export default function PipelineBuilderPage() {
     } as Node));
   };
 
-  const addConnector = (conn: Connection) => {
+  const addConnector = (conn: ConnectorConn) => {
     const nid = rid();
     setNodes((nds) => nds.concat({
       id: nid,
