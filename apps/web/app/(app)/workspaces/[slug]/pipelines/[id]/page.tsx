@@ -12,7 +12,7 @@ import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import {
   ReactFlow, Background, Controls, MiniMap, addEdge, useNodesState, useEdgesState,
-  Handle, Position, type Node, type Edge, type Connection, type NodeProps,
+  Handle, Position, type Node, type Edge, type Connection as FlowConnection, type NodeProps,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { apiFetch } from '@/lib/use-api';
@@ -142,7 +142,7 @@ export default function PipelineBuilderPage() {
   }, [pipeline, loaded, setNodes, setEdges]);
 
   const onConnect = useCallback(
-    (c: Connection) => setEdges((eds) => addEdge({ ...c, id: rid() }, eds)),
+    (c: FlowConnection) => setEdges((eds) => addEdge({ ...c, id: rid() }, eds)),
     [setEdges],
   );
 
