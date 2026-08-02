@@ -220,6 +220,38 @@ async def delete_connection(slug: str, connection_id: str, db: Session = Depends
     return
 
 
+class RunActionBody(BaseModel):
+    action_name: str            # the piece action to run, e.g. 'ask_chatgpt'
+    input: Optional[dict] = None  # action parameters
+
+
+@connectors_ws_router.post("/connections/{connection_id}/run")
+def run_connection_action(slug: str, connection_id: str, body: RunActionBody,
+                          db: Session = Depends(get_db),
+                          current_user: User = Depends(get_current_user)):
+    """Run ONE action on a connection DETERMINISTICALLY — no LLM, no VM (atlas #506 scaling C). Human +
+    owner. This is the cheap, high-volume execution path (the automation engine will call the same
+    ``connector_provisioning.run_connection_action`` with an agent/service principal + a capability
+    check). Synchronous (AP polls the run) → a sync ``def`` so FastAPI threadpools it. Returns
+    ``{ok, output, error}``."""
+    _require_human(current_user)
+    ws = _ws_or_404(slug, db)
+    _require_owner(ws, current_user)
+    if not body.action_name.strip():
+        raise HTTPException(status_code=422, detail="action_name is required")
+    row = (
+        db.query(ConnectorConnection)
+        .filter(ConnectorConnection.workspace_id == ws.id, ConnectorConnection.id == connection_id)
+        .first()
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="Connection not found")
+    try:
+        return connector_provisioning.run_connection_action(db, ws, row, body.action_name.strip(), body.input)
+    except ap.ActivepiecesError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.detail)
+
+
 # ── agent connector access (atlas #506, P3) ──
 
 @connectors_ws_router.get("/agent-mcp")

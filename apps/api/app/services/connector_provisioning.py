@@ -81,3 +81,22 @@ def workspace_connector_mcp(db: Session, ws: Workspace) -> Optional[dict]:
 # server key an agent run mounts this MCP under is "connectors", so tool names are prefixed with it.
 AGENT_ALLOWED_TOOLS = [f"mcp__connectors__{t}" for t in
                        ("ap_run_action", "ap_list_connections", "ap_research_pieces", "ap_get_piece_props")]
+
+
+def run_connection_action(db: Session, ws: Workspace, connection, action_name: str,
+                          input: Optional[dict] = None) -> dict:
+    """Run one action on a specific workspace connection, DETERMINISTICALLY (no LLM, no VM — atlas #506
+    scaling C). Resolves the workspace's AP project and invokes ``ap.run_action`` with the connection's
+    piece + workspace-namespaced external id. This is the primitive the automation engine calls on a
+    trigger. Returns ``{ok, output, error}``. Raises ``ActivepiecesError`` when the engine isn't
+    configured / the action fails."""
+    if not ap.is_configured():
+        raise ap.ActivepiecesError("the connector engine is not configured", status_code=503)
+    project_id = get_or_create_ap_project(db, ws)
+    return ap.run_action(
+        project_id,
+        piece_name=connection.piece_name,
+        action_name=action_name,
+        input=input,
+        connection_external_id=connection.ce_external_id,
+    )

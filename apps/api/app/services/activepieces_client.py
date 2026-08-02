@@ -16,6 +16,7 @@ per-provider OAuth app credentials configured in AP first (a follow-up).
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from typing import Optional
@@ -214,3 +215,83 @@ def mint_project_mcp_token(project_id: str) -> tuple[str, str]:
     if not url or not token:
         raise ActivepiecesError("project MCP token response missing url/token")
     return url, token
+
+
+# ── deterministic action run (atlas #506 scaling C) — no LLM, no VM ──
+#
+# The connector-agent path runs an LLM in a Freestyle VM. For deterministic "run action Y with inputs
+# Z" (automation, or a manual one-off), skip both: call the project MCP's ``ap_run_action`` tool
+# directly over ``POST /mcp`` (JSON-RPC), scoped to the workspace's own project (native isolation) and
+# the locked-down tool surface. AP still executes the action via its engine (an adhoc flow it polls to
+# completion, so this blocks up to ~120s) — a future optimization is a persistent sync-webhook flow,
+# but this removes the LLM+VM entirely, which is the expensive part.
+
+def _parse_mcp_rpc(resp: httpx.Response) -> dict:
+    """MCP streamable-HTTP replies as application/json OR text/event-stream (SSE). Return the last
+    JSON-RPC payload."""
+    if "text/event-stream" in resp.headers.get("content-type", ""):
+        last: dict = {}
+        for line in resp.text.splitlines():
+            if line.startswith("data:"):
+                try:
+                    last = json.loads(line[5:].strip())
+                except Exception:
+                    pass
+        return last
+    try:
+        return resp.json()
+    except Exception:
+        return {}
+
+
+def _mcp_tools_call(url: str, token: str, name: str, arguments: dict, *, timeout: float) -> dict:
+    """Initialize an MCP session on the project's ``/mcp`` endpoint and invoke one tool. Returns the
+    tool result ``{ok, output, error}`` (``output`` = the tool's text content)."""
+    headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+               "Authorization": f"Bearer {token}"}
+    try:
+        ri = httpx.post(url, headers=headers, timeout=30, json={
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                       "clientInfo": {"name": "atlas", "version": "0"}}})
+        if ri.status_code >= 400:
+            raise ActivepiecesError(f"connector MCP init failed ({ri.status_code})")
+        sid = ri.headers.get("mcp-session-id") or ri.headers.get("Mcp-Session-Id")
+        if sid:
+            headers["Mcp-Session-Id"] = sid
+            httpx.post(url, headers=headers, timeout=20,
+                       json={"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
+        r = httpx.post(url, headers=headers, timeout=timeout, json={
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}})
+    except httpx.HTTPError as e:
+        raise ActivepiecesError(f"connector engine unreachable: {e}") from e
+    payload = _parse_mcp_rpc(r)
+    if payload.get("error"):
+        raise ActivepiecesError((payload["error"] or {}).get("message") or "connector action failed",
+                                status_code=400)
+    res = payload.get("result") or {}
+    texts = [c.get("text", "") for c in (res.get("content") or [])
+             if isinstance(c, dict) and c.get("type") == "text"]
+    output = "\n".join(t for t in texts if t).strip()
+    is_error = bool(res.get("isError"))
+    return {"ok": not is_error, "output": output, "error": output if is_error else None}
+
+
+def run_action(project_id: str, *, piece_name: str, action_name: str,
+               input: Optional[dict] = None, connection_external_id: Optional[str] = None,
+               timeout: float = 130.0) -> dict:
+    """Run ONE connector action synchronously via the project's MCP ``ap_run_action`` — no LLM, no VM.
+    Returns ``{ok, output, error}``. Blocks up to ~120s (AP polls the run internally)."""
+    url, token = mint_project_mcp_token(project_id)
+    args: dict = {"pieceName": piece_name, "actionName": action_name, "input": input or {}}
+    if connection_external_id:
+        args["connectionExternalId"] = connection_external_id
+    res = _mcp_tools_call(url, token, "ap_run_action", args, timeout=timeout)
+    # AP reports action failures (missing inputs, bad key, engine error) as ``❌``-prefixed TEXT even
+    # when the MCP call itself succeeded (isError stays false), and success as ``✅``. Normalize to a
+    # reliable ok flag so callers don't parse prose.
+    out = res.get("output") or ""
+    if res.get("ok") and out.startswith("❌"):
+        return {"ok": False, "output": out, "error": out}
+    return res
