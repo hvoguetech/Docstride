@@ -8,6 +8,7 @@ import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Loader2, LayoutGrid, Table as TableIcon, Lock, FileText } from 'lucide-react';
+import { SpecRowActions } from './spec-row-actions';
 
 interface SpecRow {
   id: string;
@@ -131,6 +132,7 @@ export default function SpecsPage() {
                   <th className="text-left font-medium px-3 py-2">Enforced</th>
                   <th className="text-left font-medium px-3 py-2">Quality</th>
                   <th className="text-left font-medium px-3 py-2">Updated</th>
+                  <th className="px-3 py-2 w-8" aria-label="Actions"></th>
                 </tr>
               </thead>
               <tbody>
@@ -155,6 +157,9 @@ export default function SpecsPage() {
                       <td className="px-3 py-2 text-xs text-muted-foreground">
                         {s.updated_at ? new Date(s.updated_at).toLocaleDateString() : '—'}
                       </td>
+                      <td className="px-3 py-2 text-right">
+                        <SpecRowActions owner={owner} repo={repo} spec={s} />
+                      </td>
                     </tr>
                   );
                 })}
@@ -173,20 +178,25 @@ export default function SpecsPage() {
                   </div>
                   <div className="p-2 space-y-2 min-h-[40px]">
                     {items.map((s) => (
-                      <Link key={s.id} href={docHref(s.id)}
-                            className="block rounded-md border bg-background p-2 hover:bg-muted/40 transition-colors">
-                        <div className="flex items-center gap-1.5">
-                          {s.is_locked && <Lock className="h-3 w-3 text-amber-500 shrink-0" />}
-                          <span className="text-sm truncate">{s.title}</span>
-                        </div>
-                        <div className="flex items-center justify-between mt-1.5">
-                          <ACBar met={s.ac_met} total={s.ac_total} />
+                      <div key={s.id} className="relative">
+                        <Link href={docHref(s.id)}
+                              className="block rounded-md border bg-background p-2 pr-8 hover:bg-muted/40 transition-colors">
                           <div className="flex items-center gap-1.5">
-                            <EnforcedBadge pct={s.pct_enforced} />
-                            <QualityBadge score={s.quality_aggregate} />
+                            {s.is_locked && <Lock className="h-3 w-3 text-amber-500 shrink-0" />}
+                            <span className="text-sm truncate">{s.title}</span>
                           </div>
+                          <div className="flex items-center justify-between mt-1.5">
+                            <ACBar met={s.ac_met} total={s.ac_total} />
+                            <div className="flex items-center gap-1.5">
+                              <EnforcedBadge pct={s.pct_enforced} />
+                              <QualityBadge score={s.quality_aggregate} />
+                            </div>
+                          </div>
+                        </Link>
+                        <div className="absolute right-1 top-1">
+                          <SpecRowActions owner={owner} repo={repo} spec={s} />
                         </div>
-                      </Link>
+                      </div>
                     ))}
                   </div>
                 </div>

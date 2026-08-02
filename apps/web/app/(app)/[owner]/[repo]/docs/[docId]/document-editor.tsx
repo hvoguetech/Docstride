@@ -967,6 +967,14 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
     setLockReason(document.lockReason ?? null);
   }, [document.isLocked, document.lockedByUsername, document.lockReason]);
 
+  // Deep-link: /docs/<id>?history=1 opens the version-history panel on load — used by the Spec
+  // Board's row ⋯ menu ("Version history") to jump straight into a spec's revisions.
+  useEffect(() => {
+    try {
+      if (new URLSearchParams(window.location.search).get('history') === '1') setShowHistory(true);
+    } catch { /* ignore */ }
+  }, []);
+
   // Resolve [[Title]] wiki-links rendered by renderMarkdown as <a data-spec-link="Title">: look
   // each title up in the repo's documents and set the anchor's href (or leave it plain if there's
   // no such spec). Runs after each render so freshly-rendered preview/read-only bodies get linked.
