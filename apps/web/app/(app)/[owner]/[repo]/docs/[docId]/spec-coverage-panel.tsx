@@ -13,10 +13,11 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 import { apiFetch } from '@/lib/use-api';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { Boxes, AlertTriangle, CalendarClock, Check, Sparkles } from 'lucide-react';
+import { Boxes, AlertTriangle, CalendarClock, Check, Sparkles, ArrowRight } from 'lucide-react';
 
 interface Section { section_id: string; title: string; position: number; status: string }
 interface Coverage {
@@ -30,9 +31,9 @@ interface Coverage {
 }
 
 export function SpecCoveragePanel({
-  owner, repo, docId, refreshTick, onPlanIssues,
+  owner, repo, docId, docTitle, refreshTick, onPlanIssues,
 }: {
-  owner: string; repo: string; docId: string; refreshTick?: number; onPlanIssues?: () => void;
+  owner: string; repo: string; docId: string; docTitle?: string; refreshTick?: number; onPlanIssues?: () => void;
 }) {
   const base = `/repos/${owner}/${repo}/documents/${docId}`;
   const [data, setData] = useState<Coverage | null>(null);
@@ -105,6 +106,12 @@ export function SpecCoveragePanel({
                 <ul className="ml-5 list-disc space-y-0.5 text-sm">
                   {unscheduled.map((s) => <li key={s.section_id}>{s.title}</li>)}
                 </ul>
+                <Link
+                  href={`/${owner}/${repo}/issues?release=backlog&spec=${docId}${docTitle ? `&specTitle=${encodeURIComponent(docTitle)}` : ''}`}
+                  className="ml-5 inline-flex items-center gap-1 text-xs font-medium text-orange-700 hover:underline dark:text-orange-300"
+                >
+                  Review this spec&apos;s backlog issues <ArrowRight className="h-3 w-3" />
+                </Link>
               </div>
             )}
           </>

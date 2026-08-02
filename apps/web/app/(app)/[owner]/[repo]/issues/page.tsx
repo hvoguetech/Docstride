@@ -2,7 +2,7 @@
 import { formatDate, formatDateTime } from '@/lib/format-date';
 
 import { useState, useMemo, useEffect, Fragment } from 'react';
-import { useParams } from 'next/navigation';
+import { useParams, useSearchParams } from 'next/navigation';
 import { apiFetch, useApi } from '@/lib/use-api';
 import { toast } from 'sonner';
 import { Card, CardContent } from '@/components/ui/card';
@@ -44,6 +44,8 @@ import {
   Loader2,
   Rocket,
   Inbox,
+  Boxes,
+  X,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -172,6 +174,11 @@ export default function IssuesPage() {
   // Release filter: null = all, '__backlog__' = no release (uncommitted), else a release id.
   const [releaseFilter, setReleaseFilter] = useState<string | null>(null);
   const [movingNum, setMovingNum] = useState<number | null>(null);  // per-row release change in flight
+  // Spec filter (deep-linked from a spec's coverage panel): scope the list to one document's
+  // issues. `specNumbers` null = still loading / not set; a Set = the doc's issue numbers.
+  const [specDocId, setSpecDocId] = useState<string | null>(null);
+  const [specTitle, setSpecTitle] = useState<string | null>(null);
+  const [specNumbers, setSpecNumbers] = useState<Set<number> | null>(null);
   const [sortBy, setSortBy] = useState<SortKey>('newest');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);   // rows per page — user-configurable (10/20/50/100)
@@ -237,6 +244,29 @@ export default function IssuesPage() {
       cancelled = true;
     };
   }, [owner, repo]);
+
+  // Deep-link filters from the URL (e.g. a spec's "unscheduled" list links here as
+  // ?release=backlog&spec=<docId>&specTitle=<name>). Read once on mount.
+  const searchParams = useSearchParams();
+  useEffect(() => {
+    if (searchParams.get('release') === 'backlog') setReleaseFilter('__backlog__');
+    const spec = searchParams.get('spec');
+    if (spec) {
+      setSpecDocId(spec);
+      setSpecTitle(searchParams.get('specTitle'));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // When scoping to a spec, resolve its issue numbers (reverse of the issue→spec link).
+  useEffect(() => {
+    if (!specDocId) { setSpecNumbers(null); return; }
+    let cancelled = false;
+    apiFetch<any[]>(`/repos/${owner}/${repo}/documents/${specDocId}/issues`)
+      .then((rows) => { if (!cancelled) setSpecNumbers(new Set((rows || []).map((r) => r.number))); })
+      .catch(() => { if (!cancelled) setSpecNumbers(new Set()); });
+    return () => { cancelled = true; };
+  }, [owner, repo, specDocId]);
 
   // Ready-to-work queue (lazy: only fetched once Ready mode is on, and after a claim).
   const loadReady = useMemo(
@@ -391,6 +421,11 @@ export default function IssuesPage() {
       result = result.filter((i) => i.releaseId === releaseFilter);
     }
 
+    // Spec scope — only this document's issues (deep-linked from its coverage panel).
+    if (specDocId && specNumbers) {
+      result = result.filter((i) => specNumbers.has(i.number));
+    }
+
     // Sort — skipped in Ready mode to preserve the server's priority-then-age order.
     if (!readyMode) {
       result.sort((a, b) => {
@@ -410,7 +445,7 @@ export default function IssuesPage() {
     }
 
     return result;
-  }, [baseList, readyMode, devDoneMode, stateFilter, searchQuery, labelFilter, assigneeFilter, milestoneFilter, releaseFilter, sortBy]);
+  }, [baseList, readyMode, devDoneMode, stateFilter, searchQuery, labelFilter, assigneeFilter, milestoneFilter, releaseFilter, specDocId, specNumbers, sortBy]);
 
   // Epic→children tree. Only in the normal state views — Ready mode keeps the server's
   // priority order and Dev Done is a flat review queue, so both render flat.
@@ -670,7 +705,7 @@ export default function IssuesPage() {
     { title: 'Issues', isCurrentPage: true },
   ];
 
-  const hasActiveFilters = labelFilter || assigneeFilter || milestoneFilter || releaseFilter || searchQuery.trim();
+  const hasActiveFilters = labelFilter || assigneeFilter || milestoneFilter || releaseFilter || specDocId || searchQuery.trim();
 
   return (
     <div className="space-y-6">
@@ -932,6 +967,20 @@ export default function IssuesPage() {
             </DropdownMenuContent>
           </DropdownMenu>
 
+          {/* Spec scope chip (deep-linked). Clearing it drops back to the full list. */}
+          {specDocId && (
+            <button
+              type="button"
+              onClick={() => { setSpecDocId(null); setSpecTitle(null); setSpecNumbers(null); setPage(1); }}
+              title="Clear spec scope"
+              className="inline-flex items-center gap-1.5 rounded-md border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-sm font-medium text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-300"
+            >
+              <Boxes className="h-3.5 w-3.5" />
+              Spec: {specTitle || 'selected'}
+              <X className="h-3.5 w-3.5 opacity-70" />
+            </button>
+          )}
+
           {/* Clear filters */}
           {hasActiveFilters && (
             <Button
@@ -943,6 +992,10 @@ export default function IssuesPage() {
                 setLabelFilter(null);
                 setAssigneeFilter(null);
                 setMilestoneFilter(null);
+                setReleaseFilter(null);
+                setSpecDocId(null);
+                setSpecTitle(null);
+                setSpecNumbers(null);
                 setPage(1);
               }}
             >
