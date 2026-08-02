@@ -37,6 +37,11 @@ class ChatMessageIn(BaseModel):
     meta: Optional[dict] = None
 
 
+class PromoteIn(BaseModel):
+    title: Optional[str] = None
+    category_slug: Optional[str] = None  # the spec TYPE to create (blank of that type)
+
+
 def _topic(session_id) -> str:
     return f"chatsession:{session_id}"
 
@@ -209,3 +214,109 @@ async def post_chat_message(
     except Exception:  # pragma: no cover
         pass
     return payload
+
+
+_ASSISTANT_SYSTEM = (
+    "You are a helpful product and software assistant inside a spec/project tool. Answer the "
+    "user's latest message using the conversation so far. Be concise and concrete. If the "
+    "conversation is converging on something buildable, you may suggest turning it into a spec."
+)
+
+
+@router.post("/chat-sessions/{session_id}/assistant", status_code=status.HTTP_201_CREATED)
+async def assistant_reply(
+    session_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Generate + persist an assistant turn from the conversation so far, so a general chat
+    actually replies. Best-effort: if the LLM is unavailable, a system note is stored instead."""
+    from ..services import llm_router
+    s = _session_or_404(session_id, db, current_user)
+    history = (
+        db.query(SessionMessage)
+        .filter(SessionMessage.session_id == s.id)
+        .order_by(SessionMessage.created_at.asc())
+        .limit(40)
+        .all()
+    )
+    transcript = "\n".join(f"{m.role}: {m.content}" for m in history if (m.content or "").strip())
+    reply = llm_router.complete(_ASSISTANT_SYSTEM, transcript + "\nassistant:") if transcript else None
+
+    role = "assistant" if reply else "system"
+    content = reply or "The assistant is unavailable right now — your message is saved."
+    msg = SessionMessage(session_id=s.id, document_id=s.document_id, author_id=None,
+                         role=role, content=content, meta=None)
+    db.add(msg)
+    from sqlalchemy import func as _func
+    s.updated_at = _func.now()
+    db.commit()
+    db.refresh(msg)
+    payload = _msg_dict(msg, None)
+    try:
+        run_stream.publish(_topic(s.id), {"type": "session_message", "message": payload},
+                           repo_id=s.repository_id)
+    except Exception:  # pragma: no cover
+        pass
+    return payload
+
+
+@router.post("/chat-sessions/{session_id}/promote")
+async def promote_to_spec(
+    session_id: str,
+    data: PromoteIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Turn a session into a spec: create a blank Document of the chosen type, attach this
+    conversation to it (re-point the messages), and link the session. Per the product choice,
+    no AI synthesis — the transcript is context; the human authors the spec."""
+    from ..models.document import Document, DocumentRevision, ContextType
+    from ..services import document_categories
+
+    s = _session_or_404(session_id, db, current_user)
+    if s.document_id:
+        return {"document_id": str(s.document_id), "already_promoted": True}
+
+    category = None
+    if data.category_slug:
+        try:
+            category = document_categories.resolve(db, s.workspace_id, category=data.category_slug)
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Unknown document type")
+
+    title = (data.title or s.title or "Untitled spec")[:200]
+    doc = Document(
+        repository_id=s.repository_id,
+        workspace_id=s.workspace_id,
+        title=title,
+        author_id=current_user.id,
+        authored_by_type=(getattr(current_user, "user_type", "human") or "human"),
+        context_type=ContextType.durable_knowledge,
+        category_id=category.id if category else None,
+    )
+    db.add(doc)
+    db.flush()
+    rev = DocumentRevision(
+        document_id=doc.id, revision_number=1, editor_id=current_user.id, title=title,
+        content_json={}, content_html="", content_text="", summary="Created from a chat session",
+    )
+    db.add(rev)
+    db.flush()
+    doc.current_revision_id = rev.id
+
+    # Attach the conversation to the new spec and link the session both ways.
+    s.document_id = doc.id
+    db.query(SessionMessage).filter(SessionMessage.session_id == s.id).update(
+        {SessionMessage.document_id: doc.id}, synchronize_session=False
+    )
+    db.commit()
+
+    try:  # build retrieval chunks for the (currently blank) spec — best effort
+        from ..services import chunking
+        chunking.reindex_document(db, doc)
+        db.commit()
+    except Exception:  # pragma: no cover
+        db.rollback()
+
+    return {"document_id": str(doc.id), "title": title}

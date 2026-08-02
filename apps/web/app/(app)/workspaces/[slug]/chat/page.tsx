@@ -10,13 +10,19 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
+import { Input } from '@/components/ui/input';
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
+} from '@/components/ui/dialog';
 import { MessageSquare, Plus, Loader2, Send, FileText, ArrowUpRight } from 'lucide-react';
 import { toast } from 'sonner';
+
+interface DocType { category_slug: string; name: string }
 
 interface SessionRow {
   id: string;
@@ -55,7 +61,14 @@ export default function WorkspaceChatPage() {
   const [loadingMsgs, setLoadingMsgs] = useState(false);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [thinking, setThinking] = useState(false);
+  const [types, setTypes] = useState<DocType[]>([]);
+  const [promoteOpen, setPromoteOpen] = useState(false);
+  const [promoteType, setPromoteType] = useState('');
+  const [promoteTitle, setPromoteTitle] = useState('');
+  const [promoting, setPromoting] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const router = useRouter();
 
   const loadSessions = useCallback(async () => {
     setLoadingSessions(true);
@@ -88,21 +101,52 @@ export default function WorkspaceChatPage() {
     } catch { toast.error('Could not start a new chat.'); }
   };
 
+  // Document types for the "Turn into spec" picker.
+  useEffect(() => {
+    apiFetch<DocType[]>(`/workspaces/${slug}/document-templates`)
+      .then((r) => setTypes(r ?? []))
+      .catch(() => setTypes([]));
+  }, [slug]);
+
   const send = async () => {
     const content = draft.trim();
     if (!content || !selected || sending) return;
     setSending(true);
     setDraft('');
+    const sid = selected;
     try {
-      const m = await apiFetch<Msg>(`/chat-sessions/${selected}/messages`, {
+      const m = await apiFetch<Msg>(`/chat-sessions/${sid}/messages`, {
         method: 'POST', body: JSON.stringify({ role: 'user', content }),
       });
       setMessages((cur) => [...cur, m]);
+      // Let the assistant reply so a general chat actually converses.
+      setThinking(true);
+      try {
+        const a = await apiFetch<Msg>(`/chat-sessions/${sid}/assistant`, { method: 'POST', body: '{}' });
+        if (sid === selected) setMessages((cur) => [...cur, a]);
+      } catch { /* assistant is best-effort; the user turn is saved regardless */ }
+      finally { setThinking(false); }
       loadSessions();  // refresh title/preview/order
     } catch {
       toast.error('Message failed to send.');
       setDraft(content);
     } finally { setSending(false); }
+  };
+
+  const promote = async () => {
+    if (!selected || promoting) return;
+    setPromoting(true);
+    try {
+      const r = await apiFetch<{ document_id: string }>(`/chat-sessions/${selected}/promote`, {
+        method: 'POST',
+        body: JSON.stringify({ category_slug: promoteType || null, title: promoteTitle.trim() || null }),
+      });
+      setPromoteOpen(false);
+      toast.success('Spec created from this chat.');
+      router.push(`/workspaces/${slug}/docs/${r.document_id}`);
+    } catch {
+      toast.error('Could not turn this chat into a spec.');
+    } finally { setPromoting(false); }
   };
 
   const selectedSession = sessions.find((s) => s.id === selected) || null;
@@ -178,7 +222,7 @@ export default function WorkspaceChatPage() {
                 </Button>
               ) : (
                 <Button variant="outline" size="sm" className="h-7 gap-1 text-xs"
-                  onClick={() => toast.info('“Turn into spec” is landing next — the session store is ready for it.')}>
+                  onClick={() => { setPromoteTitle(selectedSession?.title || ''); setPromoteOpen(true); }}>
                   <ArrowUpRight className="h-3.5 w-3.5" /> Turn into spec
                 </Button>
               )}
@@ -206,6 +250,13 @@ export default function WorkspaceChatPage() {
                   </div>
                 ))
               )}
+              {thinking && (
+                <div className="flex justify-start">
+                  <div className="flex items-center gap-1.5 rounded-2xl bg-muted px-3 py-2 text-sm text-muted-foreground">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" /> thinking…
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="border-t border-border p-3">
@@ -225,6 +276,46 @@ export default function WorkspaceChatPage() {
           </>
         )}
       </section>
+
+      {/* Turn into spec — blank Document of a chosen type; the transcript attaches as context. */}
+      <Dialog open={promoteOpen} onOpenChange={setPromoteOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Turn this chat into a spec</DialogTitle>
+            <DialogDescription>
+              Creates a blank spec of the chosen type and attaches this conversation to it. No AI
+              synthesis — the chat becomes the spec&apos;s context; you author the sections.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-muted-foreground">Title</label>
+              <Input value={promoteTitle} onChange={(e) => setPromoteTitle(e.target.value)}
+                placeholder="Spec title" />
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-muted-foreground">Type</label>
+              <select
+                value={promoteType}
+                onChange={(e) => setPromoteType(e.target.value)}
+                className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
+              >
+                <option value="">No type (blank)</option>
+                {types.map((t) => (
+                  <option key={t.category_slug} value={t.category_slug}>{t.name}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPromoteOpen(false)} disabled={promoting}>Cancel</Button>
+            <Button onClick={promote} disabled={promoting} className="gap-1">
+              {promoting ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUpRight className="h-4 w-4" />}
+              Create spec
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
