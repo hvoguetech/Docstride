@@ -60,6 +60,12 @@ const navigation: NavItem[] = [
     description: 'Chat → spec, plan, and preview in one workspace'
   },
   {
+    title: 'Chat',
+    href: '/chat',
+    icon: MessageSquare,
+    description: 'Conversations — resume past sessions, turn any into a spec'
+  },
+  {
     title: 'Projects',
     href: '/projects',
     icon: FolderOpen,
