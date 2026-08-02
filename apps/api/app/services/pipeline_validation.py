@@ -35,6 +35,16 @@ def validate_pipeline(db: Session, workspace, graph: dict) -> list[dict]:
         return [_issue("warning", "empty", "The pipeline has no nodes yet.")]
 
     agents = {a.key: a for a in agent_registry.list_agents(db, workspace)}
+    # Connector nodes (atlas #534): the workspace's connection ids + the enabled check.
+    from ..models.connector_connection import ConnectorConnection
+    connection_ids = {
+        str(r[0]) for r in
+        db.query(ConnectorConnection.id).filter(ConnectorConnection.workspace_id == workspace.id)
+    }
+    try:
+        from ..api.connectors import _connector_enabled
+    except Exception:  # never let an import shape break validation
+        _connector_enabled = None
 
     node_ids: set = set()
     for n in nodes:
@@ -46,7 +56,21 @@ def validate_pipeline(db: Session, workspace, graph: dict) -> list[dict]:
             issues.append(_issue("error", "duplicate_node", "Duplicate node id.", nid))
         node_ids.add(nid)
 
-        akey = (n.get("data") or {}).get("agentKey")
+        data = n.get("data") or {}
+        kind = data.get("kind") or "agent"
+        if kind == "connector":
+            if not data.get("connectionId"):
+                issues.append(_issue("error", "connector_no_connection", "Connector node has no connection selected.", nid))
+            elif str(data.get("connectionId")) not in connection_ids:
+                issues.append(_issue("error", "unknown_connection", "Connector node references a connection that no longer exists.", nid))
+            if not (data.get("actionName") or "").strip():
+                issues.append(_issue("error", "connector_no_action", "Connector node has no action selected.", nid))
+            ckey = data.get("connectorKey")
+            if ckey and _connector_enabled is not None and not _connector_enabled(ckey):
+                issues.append(_issue("warning", "connector_disabled", "This connector isn’t enabled for this workspace.", nid))
+            continue
+
+        akey = data.get("agentKey")
         agent = agents.get(akey) if akey else None
         if agent is None:
             issues.append(_issue("error", "unknown_agent", "Node references an agent that no longer exists.", nid))

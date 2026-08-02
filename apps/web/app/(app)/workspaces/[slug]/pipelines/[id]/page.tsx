@@ -28,7 +28,7 @@ import {
 } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
 import {
-  ChevronLeft, Plus, Save, Loader2, Bot, AlertTriangle, CheckCircle2, Play, Pause, PlayCircle,
+  ChevronLeft, Plus, Save, Loader2, Bot, AlertTriangle, CheckCircle2, Play, Pause, PlayCircle, Plug,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { validatePipeline } from '@/lib/pipeline-validate';
@@ -37,11 +37,18 @@ interface Pipeline { id: string; name: string; description: string; graph: { nod
 interface Agent { key: string; display_name: string; role_key: string | null; enabled: boolean; runtime: string; }
 interface Repo { name: string; workspace_id?: string | null; owner?: { username: string } | null }
 interface SpecOverview { id: string; title: string; readiness: string }
-interface NodeState { node_id: string; agent_key: string | null; run_id: string | null; status: string }
+interface NodeState {
+  node_id: string; status: string;
+  agent_key?: string | null; run_id?: string | null;
+  kind?: string; action_name?: string; output?: string; error?: string | null;
+}
 interface PipelineRun {
   id: string; status: string; cursor: number; node_states: NodeState[];
   gate_reason: string | null; document_id: string | null; created_at: string;
 }
+interface Connection { id: string; connector_key: string; piece_name: string; display_name: string }
+interface ActionProp { name: string; displayName: string; type: string | null; required: boolean }
+interface ActionDef { name: string; displayName: string; description: string; props: ActionProp[] }
 
 const selectCls = 'h-9 w-full rounded-md border bg-background px-2 text-sm';
 const RUN_TONE: Record<string, string> = {
@@ -65,7 +72,23 @@ function AgentNode({ data }: NodeProps) {
     </div>
   );
 }
-const nodeTypes = { agent: AgentNode };
+function ConnectorNode({ data }: NodeProps) {
+  const d = data as { label?: string; actionName?: string; requireApproval?: boolean };
+  return (
+    <div className="min-w-[160px] rounded-lg border border-amber-300/70 bg-card px-3 py-2 shadow-sm">
+      <Handle type="target" position={Position.Left} />
+      <div className="flex items-center gap-1.5 text-sm font-medium">
+        <Plug className="h-3.5 w-3.5 text-amber-500" /> {d.label || 'connector'}
+      </div>
+      <div className="mt-0.5 text-[10px] text-muted-foreground">
+        {d.actionName ? d.actionName : <span className="text-destructive">no action — click to configure</span>}
+        {d.requireApproval && <span className="ml-1 uppercase tracking-wide text-amber-600">· gated</span>}
+      </div>
+      <Handle type="source" position={Position.Right} />
+    </div>
+  );
+}
+const nodeTypes = { agent: AgentNode, connector: ConnectorNode };
 
 const rid = () => (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `n${Math.floor(Math.random() * 1e9)}`);
 
@@ -74,6 +97,8 @@ export default function PipelineBuilderPage() {
 
   const { data: pipeline } = useApiQuery<Pipeline>(['ws-pipeline', slug, id], `/workspaces/${slug}/agent-pipelines/${id}`);
   const { data: agentsData } = useApiQuery<Agent[]>(['ws-agents', slug], `/workspaces/${slug}/agents`);
+  const { data: connData } = useApiQuery<{ connections: Connection[] }>(['ws-connections', slug], `/workspaces/${slug}/connectors/connections`);
+  const connections = useMemo(() => connData?.connections ?? [], [connData]);
   const allAgents = useMemo(() => agentsData ?? [], [agentsData]);
   const agents = allAgents.filter((a) => a.enabled);
   const agentsByKey = useMemo(
@@ -87,10 +112,13 @@ export default function PipelineBuilderPage() {
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [runOpen, setRunOpen] = useState(false);
+  const [configNodeId, setConfigNodeId] = useState<string | null>(null);
 
   // Live validation (mirrors the server gate). Errors would block a run; warnings are advisory.
   const issues = useMemo(
-    () => validatePipeline(nodes as { id: string; data?: { agentKey?: string } }[], edges as { source: string; target: string }[], agentsByKey),
+    () => validatePipeline(
+      nodes as { id: string; data?: { kind?: string; agentKey?: string; connectionId?: string; actionName?: string } }[],
+      edges as { source: string; target: string }[], agentsByKey),
     [nodes, edges, agentsByKey],
   );
   const errorNodeIds = useMemo(
@@ -127,6 +155,25 @@ export default function PipelineBuilderPage() {
     } as Node));
   };
 
+  const addConnector = (conn: Connection) => {
+    const nid = rid();
+    setNodes((nds) => nds.concat({
+      id: nid,
+      type: 'connector',
+      position: { x: 100 + (nds.length % 4) * 210, y: 80 + Math.floor(nds.length / 4) * 130 },
+      data: {
+        kind: 'connector', label: conn.display_name, connectionId: conn.id,
+        connectorKey: conn.connector_key, pieceName: conn.piece_name,
+        actionName: '', input: {}, requireApproval: false,
+      },
+    } as Node));
+    setConfigNodeId(nid);   // open the config panel immediately
+  };
+
+  const saveNodeData = useCallback((nodeId: string, patch: Record<string, unknown>) => {
+    setNodes((nds) => nds.map((n) => (n.id === nodeId ? { ...n, data: { ...n.data, ...patch } } : n)));
+  }, [setNodes]);
+
   const save = async () => {
     setSaving(true);
     try {
@@ -158,16 +205,25 @@ export default function PipelineBuilderPage() {
         <div className="ml-auto flex items-center gap-2">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="sm" className="gap-1.5"><Plus className="h-4 w-4" /> Add agent</Button>
+              <Button variant="outline" size="sm" className="gap-1.5"><Plus className="h-4 w-4" /> Add node</Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="max-h-80 w-64 overflow-y-auto">
-              <DropdownMenuLabel className="text-[11px] uppercase tracking-wide text-muted-foreground">Add an agent node</DropdownMenuLabel>
+            <DropdownMenuContent align="end" className="max-h-96 w-64 overflow-y-auto">
+              <DropdownMenuLabel className="text-[11px] uppercase tracking-wide text-muted-foreground">Agents</DropdownMenuLabel>
               {agents.length === 0 ? (
-                <div className="px-2 py-2 text-xs text-muted-foreground">No enabled agents in this workspace.</div>
+                <div className="px-2 py-1.5 text-xs text-muted-foreground">No enabled agents in this workspace.</div>
               ) : agents.map((a) => (
                 <DropdownMenuItem key={a.key} onClick={() => addAgent(a)} className="gap-2">
                   <Bot className="h-4 w-4 text-primary" /> {a.display_name}
                   <span className="ml-auto text-[10px] text-muted-foreground">{a.role_key ?? 'custom'}</span>
+                </DropdownMenuItem>
+              ))}
+              <DropdownMenuLabel className="mt-1 text-[11px] uppercase tracking-wide text-muted-foreground">Connectors</DropdownMenuLabel>
+              {connections.length === 0 ? (
+                <div className="px-2 py-1.5 text-xs text-muted-foreground">No connections. Add one on the Connections page.</div>
+              ) : connections.map((c) => (
+                <DropdownMenuItem key={c.id} onClick={() => addConnector(c)} className="gap-2">
+                  <Plug className="h-4 w-4 text-amber-500" /> {c.display_name}
+                  <span className="ml-auto text-[10px] text-muted-foreground">{c.connector_key}</span>
                 </DropdownMenuItem>
               ))}
             </DropdownMenuContent>
@@ -189,6 +245,7 @@ export default function PipelineBuilderPage() {
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
           onConnect={onConnect}
+          onNodeClick={(_, node) => { if ((node.data as { kind?: string })?.kind === 'connector') setConfigNodeId(node.id); }}
           nodeTypes={nodeTypes}
           fitView
         >
@@ -236,7 +293,96 @@ export default function PipelineBuilderPage() {
 
       <RunsPanel slug={slug} pipelineId={id} />
       <RunDialog slug={slug} pipelineId={id} open={runOpen} onClose={() => setRunOpen(false)} />
+      <ConnectorConfigDialog
+        slug={slug}
+        node={nodes.find((n) => n.id === configNodeId) ?? null}
+        onClose={() => setConfigNodeId(null)}
+        onSave={saveNodeData}
+      />
     </div>
+  );
+}
+
+// ─────────── Configure a connector-action node (atlas #534) ───────────
+
+function ConnectorConfigDialog({ slug, node, onClose, onSave }: {
+  slug: string; node: Node | null; onClose: () => void;
+  onSave: (nodeId: string, patch: Record<string, unknown>) => void;
+}) {
+  const d = (node?.data ?? {}) as {
+    label?: string; connectorKey?: string; connectionId?: string;
+    actionName?: string; input?: Record<string, unknown>; requireApproval?: boolean;
+  };
+  const connectionId = d.connectionId;
+  const { data: actionsResp } = useApiQuery<{ actions: ActionDef[] }>(
+    ['conn-actions', slug, connectionId ?? ''],
+    `/workspaces/${slug}/connectors/connections/${connectionId}/actions`,
+    { enabled: !!(node && connectionId) },
+  );
+  const actions = useMemo(() => actionsResp?.actions ?? [], [actionsResp]);
+  const [actionName, setActionName] = useState('');
+  const [input, setInput] = useState<Record<string, unknown>>({});
+  const [requireApproval, setRequireApproval] = useState(false);
+
+  useEffect(() => {
+    if (node) { setActionName(d.actionName || ''); setInput(d.input || {}); setRequireApproval(!!d.requireApproval); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [node?.id]);
+
+  const action = actions.find((a) => a.name === actionName);
+  const save = () => {
+    if (!node) return;
+    const label = `${d.connectorKey || 'connector'}${action ? ' · ' + action.displayName : ''}`;
+    onSave(node.id, { actionName, input, requireApproval, label });
+    onClose();
+  };
+
+  return (
+    <Dialog open={!!node} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2"><Plug className="h-4 w-4 text-amber-500" /> Configure {d.label || 'connector'}</DialogTitle>
+          <DialogDescription>
+            Pick an action and set its inputs. It runs deterministically on <code className="text-[11px]">{d.connectorKey}</code> when the pipeline reaches this node.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="max-h-[60vh] space-y-4 overflow-y-auto py-1">
+          <div className="space-y-1.5">
+            <Label className="text-xs font-medium">Action</Label>
+            <select className={selectCls} value={actionName} onChange={(e) => { setActionName(e.target.value); setInput({}); }}>
+              <option value="">Select an action…</option>
+              {actions.map((a) => <option key={a.name} value={a.name}>{a.displayName}</option>)}
+            </select>
+            {action?.description && <p className="text-[11px] text-muted-foreground">{action.description}</p>}
+          </div>
+          {action && action.props.map((p) => (
+            <div key={p.name} className="space-y-1">
+              <Label className="text-xs font-medium">
+                {p.displayName}{p.required && <span className="text-destructive"> *</span>}
+                <span className="ml-1 text-[10px] font-normal text-muted-foreground">{p.type}</span>
+              </Label>
+              <Input
+                value={(input[p.name] as string | number | undefined) ?? ''}
+                type={p.type === 'NUMBER' ? 'number' : 'text'}
+                placeholder={p.required ? 'required' : 'optional'}
+                onChange={(e) => setInput((s) => ({
+                  ...s,
+                  [p.name]: p.type === 'NUMBER' ? (e.target.value === '' ? '' : Number(e.target.value)) : e.target.value,
+                }))}
+              />
+            </div>
+          ))}
+          <label className="flex items-center gap-2 text-xs">
+            <input type="checkbox" checked={requireApproval} onChange={(e) => setRequireApproval(e.target.checked)} className="h-3.5 w-3.5" />
+            Require human approval before this action runs
+          </label>
+        </div>
+        <DialogFooter>
+          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button onClick={save} className="gap-1.5"><Save className="h-4 w-4" /> Save node</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -347,19 +493,28 @@ function RunsPanel({ slug, pipelineId }: { slug: string; pipelineId: string }) {
       <div className="space-y-1.5">
         {runs.map((r) => {
           const done = r.node_states.filter((n) => n.status === 'completed').length;
+          const connOut = r.node_states.filter((n) => n.kind === 'connector' && (n.output || n.error));
           return (
-            <div key={r.id} className="flex items-center gap-2 text-xs">
-              <span className={`inline-flex items-center gap-1 font-medium ${RUN_TONE[r.status] || ''}`}>
-                {r.status === 'waiting' ? <Pause className="h-3 w-3" /> : r.status === 'running' ? <Loader2 className="h-3 w-3 animate-spin" /> : <CheckCircle2 className="h-3 w-3" />}
-                {r.status}
-              </span>
-              <span className="text-muted-foreground">{done}/{r.node_states.length || '?'} phases</span>
-              {r.gate_reason && <span className="truncate text-amber-600 dark:text-amber-400">· {r.gate_reason}</span>}
-              {r.status === 'waiting' && (
-                <Button size="sm" variant="ghost" className="ml-auto h-6 gap-1 px-2 text-[11px]" onClick={() => resume(r)} disabled={resuming === r.id}>
-                  {resuming === r.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <PlayCircle className="h-3 w-3" />} Resume
-                </Button>
-              )}
+            <div key={r.id} className="space-y-0.5">
+              <div className="flex items-center gap-2 text-xs">
+                <span className={`inline-flex items-center gap-1 font-medium ${RUN_TONE[r.status] || ''}`}>
+                  {r.status === 'waiting' ? <Pause className="h-3 w-3" /> : r.status === 'running' ? <Loader2 className="h-3 w-3 animate-spin" /> : <CheckCircle2 className="h-3 w-3" />}
+                  {r.status}
+                </span>
+                <span className="text-muted-foreground">{done}/{r.node_states.length || '?'} phases</span>
+                {r.gate_reason && <span className="truncate text-amber-600 dark:text-amber-400">· {r.gate_reason}</span>}
+                {r.status === 'waiting' && (
+                  <Button size="sm" variant="ghost" className="ml-auto h-6 gap-1 px-2 text-[11px]" onClick={() => resume(r)} disabled={resuming === r.id}>
+                    {resuming === r.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <PlayCircle className="h-3 w-3" />} Resume
+                  </Button>
+                )}
+              </div>
+              {connOut.map((n, k) => (
+                <div key={k} className={`ml-5 truncate text-[11px] ${n.error ? 'text-destructive' : 'text-muted-foreground'}`}
+                     title={n.error || n.output}>
+                  ↳ {n.action_name || 'action'}: {n.error || n.output}
+                </div>
+              ))}
             </div>
           );
         })}

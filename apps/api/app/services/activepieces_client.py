@@ -295,3 +295,33 @@ def run_action(project_id: str, *, piece_name: str, action_name: str,
     if res.get("ok") and out.startswith("❌"):
         return {"ok": False, "output": out, "error": out}
     return res
+
+
+def get_piece_actions(piece_name: str) -> list[dict]:
+    """A piece's actions + input schema, from AP's PUBLIC per-piece metadata
+    (``GET /api/v1/pieces/{pieceName}``) — powers the pipeline connector-node config panel (atlas
+    #534). Returns ``[{name, displayName, description, props:[{name, displayName, type, required}]}]``,
+    sorted by display name. No auth (the piece catalog is public)."""
+    base = _base()
+    if not base or not piece_name:
+        return []
+    try:
+        r = httpx.get(f"{base}/api/v1/pieces/{piece_name}", timeout=20)
+        r.raise_for_status()
+        piece = r.json()
+    except httpx.HTTPError as e:
+        raise ActivepiecesError(f"could not load connector actions: {e}") from e
+    actions = piece.get("actions") if isinstance(piece, dict) else None
+    out: list[dict] = []
+    for name, a in (actions or {}).items():
+        if not isinstance(a, dict):
+            continue
+        props = [
+            {"name": pn, "displayName": p.get("displayName") or pn,
+             "type": p.get("type"), "required": bool(p.get("required"))}
+            for pn, p in (a.get("props") or {}).items() if isinstance(p, dict)
+        ]
+        out.append({"name": a.get("name") or name, "displayName": a.get("displayName") or name,
+                    "description": a.get("description") or "", "props": props})
+    out.sort(key=lambda x: (x["displayName"] or "").lower())
+    return out

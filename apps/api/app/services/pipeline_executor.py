@@ -63,6 +63,30 @@ def _gate_before(agent, document) -> str | None:
     return None
 
 
+def _run_connector_node(db: Session, workspace, data: dict) -> dict:
+    """Execute a connector-action node DETERMINISTICALLY (no LLM, no VM — atlas #534). Resolves the
+    workspace-scoped ConnectorConnection and runs the action via the shared fast-path. Returns
+    ``{ok, output, error}``; never raises (failures come back as ok=False so the loop records them)."""
+    from ..models.connector_connection import ConnectorConnection
+    from . import connector_provisioning
+    cid = data.get("connectionId")
+    action = (data.get("actionName") or "").strip()
+    conn = (
+        db.query(ConnectorConnection)
+        .filter(ConnectorConnection.workspace_id == workspace.id, ConnectorConnection.id == cid)
+        .first()
+        if cid else None
+    )
+    if conn is None:
+        return {"ok": False, "output": "", "error": "connection not found for this workspace"}
+    if not action:
+        return {"ok": False, "output": "", "error": "no action configured on this node"}
+    try:
+        return connector_provisioning.run_connection_action(db, workspace, conn, action, data.get("input"))
+    except Exception as e:  # ActivepiecesError or anything unexpected → a failed node, not a crash
+        return {"ok": False, "output": "", "error": getattr(e, "detail", None) or str(e)}
+
+
 def start(db: Session, workspace, pipeline: AgentPipeline, document, repository, user) -> PipelineRun:
     """Validate the pipeline, create a PipelineRun, and enqueue execution. Raises 422 if the graph
     has any validation error (a run must not dispatch an invalid pipeline)."""
@@ -132,7 +156,39 @@ def execute(pipeline_run_id: str) -> None:
         for i in range(int(pr.cursor or 0), len(order)):
             nid = order[i]
             node = node_by_id.get(nid)
-            akey = (node.get("data") or {}).get("agentKey") if node else None
+            data = (node.get("data") or {}) if node else {}
+            kind = data.get("kind") or "agent"
+
+            # ── connector-action node: deterministic AP action, no agent/LLM/VM (atlas #534) ──
+            if kind == "connector":
+                existing = next((s for s in states if s.get("node_id") == nid), None)
+                # Optional approval gate: pause ONCE on first encounter; a resume past it IS the
+                # approval (unlike the spec gate, there's no changing condition to re-check).
+                if bool(data.get("requireApproval")) and existing is None:
+                    states.append({"node_id": nid, "kind": "connector",
+                                   "connection_id": data.get("connectionId"),
+                                   "action_name": data.get("actionName"), "status": "waiting"})
+                    pr.node_states = list(states); pr.cursor = i; pr.status = "waiting"
+                    pr.gate_reason = (f"Approve “{data.get('actionName') or 'action'}” on "
+                                      f"{data.get('label') or 'connector'}")
+                    db.commit()
+                    logger.info("execute_pipeline %s paused at connector node %s (approval)", pipeline_run_id, nid)
+                    return
+                result = _run_connector_node(db, workspace, data)
+                st = existing if existing is not None else {
+                    "node_id": nid, "kind": "connector",
+                    "connection_id": data.get("connectionId"), "action_name": data.get("actionName")}
+                st.update({"status": "completed" if result.get("ok") else "failed",
+                           "output": (result.get("output") or "")[:4000], "error": result.get("error")})
+                if existing is None:
+                    states.append(st)
+                pr.node_states = list(states)
+                if not result.get("ok"):
+                    pr.cursor = i; pr.status = "failed"; db.commit(); return
+                pr.cursor = i + 1; db.commit()
+                continue
+
+            akey = data.get("agentKey")
             agent = agents.get(akey) if akey else None
             if agent is None:
                 states.append({"node_id": nid, "agent_key": akey, "run_id": None, "status": "failed"})
@@ -153,7 +209,7 @@ def execute(pipeline_run_id: str) -> None:
                 runtime=agent.runtime,
                 engine_input={
                     "document_id": (str(pr.document_id) if pr.document_id else None),
-                    "model": model, "prompt": (node.get("data") or {}).get("prompt", "") if node else "",
+                    "model": model, "prompt": data.get("prompt", ""),
                     "pipeline_run_id": str(pr.id), "node_id": nid,
                 },
                 status="running",

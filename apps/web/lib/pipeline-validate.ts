@@ -21,7 +21,7 @@ export interface AgentInfo {
   runtime: string;
 }
 
-interface GNode { id: string; data?: { agentKey?: string } }
+interface GNode { id: string; data?: { kind?: string; agentKey?: string; connectionId?: string; actionName?: string } }
 interface GEdge { source: string; target: string }
 
 export function validatePipeline(
@@ -40,7 +40,14 @@ export function validatePipeline(
     if (nodeIds.has(n.id)) issues.push({ level: 'error', code: 'duplicate_node', message: 'Duplicate node id.', nodeId: n.id });
     nodeIds.add(n.id);
 
-    const akey = n.data?.agentKey;
+    const data = n.data ?? {};
+    if ((data.kind ?? 'agent') === 'connector') {
+      if (!data.connectionId) issues.push({ level: 'error', code: 'connector_no_connection', message: 'Connector node has no connection selected.', nodeId: n.id });
+      if (!(data.actionName ?? '').trim()) issues.push({ level: 'error', code: 'connector_no_action', message: 'Connector node has no action selected.', nodeId: n.id });
+      continue;
+    }
+
+    const akey = data.agentKey;
     const agent = akey ? agentsByKey[akey] : undefined;
     if (!agent) { issues.push({ level: 'error', code: 'unknown_agent', message: 'Node references an agent that no longer exists.', nodeId: n.id }); continue; }
     if (!agent.enabled) issues.push({ level: 'warning', code: 'agent_disabled', message: `Agent “${agent.display_name}” is disabled.`, nodeId: n.id });

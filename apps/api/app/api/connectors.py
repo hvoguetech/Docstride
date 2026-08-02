@@ -252,6 +252,26 @@ def run_connection_action(slug: str, connection_id: str, body: RunActionBody,
         raise HTTPException(status_code=e.status_code, detail=e.detail)
 
 
+@connectors_ws_router.get("/connections/{connection_id}/actions")
+async def list_connection_actions(slug: str, connection_id: str, db: Session = Depends(get_db),
+                                  current_user: User = Depends(get_current_user_or_api_key)):
+    """The actions + input schema for this connection's piece (atlas #534) — powers the pipeline
+    connector-node config panel. Read-only, workspace-scoped."""
+    ws = _ws_or_404(slug, db)
+    row = (
+        db.query(ConnectorConnection)
+        .filter(ConnectorConnection.workspace_id == ws.id, ConnectorConnection.id == connection_id)
+        .first()
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="Connection not found")
+    try:
+        actions = ap.get_piece_actions(row.piece_name)
+    except ap.ActivepiecesError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.detail)
+    return {"connector_key": row.connector_key, "piece_name": row.piece_name, "actions": actions}
+
+
 # ── agent connector access (atlas #506, P3) ──
 
 @connectors_ws_router.get("/agent-mcp")
