@@ -3929,7 +3929,11 @@ async def post_session_message(
     content = (data.content or "").strip()
     if not content and not (data.meta or {}):
         raise HTTPException(status_code=422, detail="Empty message")
-    msg = SessionMessage(document_id=document.id, author_id=current_user.id,
+    # Unify (atlas #527): the doc's thread IS a ChatSession — bind the turn to it so
+    # session_id is always set, even via this legacy per-doc endpoint.
+    from ..services import chat_sessions as chat_session_svc
+    session = chat_session_svc.get_or_create_for_document(db, document)
+    msg = SessionMessage(session_id=session.id, document_id=document.id, author_id=current_user.id,
                          role=role, content=content, meta=data.meta or None)
     db.add(msg); db.commit(); db.refresh(msg)
     payload = _session_msg_dict(msg, current_user.username)

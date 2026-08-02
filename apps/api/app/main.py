@@ -109,6 +109,7 @@ from .api.groups import router as groups_router
 from .api.releases import router as releases_router
 from .api.projects import router as projects_router
 from .api.documents import router as documents_router
+from .api.chat_sessions import router as chat_sessions_router
 from .api.folders import router as folders_router
 from .api.automations import router as automations_router
 from .api.assistant import router as assistant_router
@@ -179,6 +180,7 @@ app.include_router(inbox_router, prefix=f"{settings.API_V1_STR}/me/mentions", ta
 app.include_router(attachments_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}", tags=["attachments"])
 app.include_router(reviews_router, prefix=f"{settings.API_V1_STR}/reviews", tags=["reviews"])
 app.include_router(members_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/members", tags=["members"])
+app.include_router(chat_sessions_router, prefix=settings.API_V1_STR, tags=["chat-sessions"])
 app.include_router(teams_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/teams", tags=["teams"])
 app.include_router(invitations_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/invitations", tags=["invitations"])
 app.include_router(workspace_scoped_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}", tags=["workspace"])
