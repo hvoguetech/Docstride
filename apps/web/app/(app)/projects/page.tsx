@@ -8,7 +8,7 @@
  * Individual boards live at /{owner}/{repo}; the create flow is /repositories/new.
  */
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useApi } from '@/lib/use-api';
@@ -38,7 +38,19 @@ export default function AllProjectsPage() {
     [wsData],
   );
 
-  const repos = (data?.repositories ?? []).filter((r) => r.owner?.username);
+  // Scope to the active workspace (shared 'settings.workspaceSlug' with the rail/Builder); a toggle
+  // reveals projects across every workspace.
+  const [scoped, setScoped] = useState(true);
+  const [savedWs, setSavedWs] = useState<string | null>(null);
+  useEffect(() => {
+    try { setSavedWs(window.localStorage.getItem('settings.workspaceSlug')); } catch { /* ignore */ }
+  }, []);
+  const activeWs = savedWs || (wsData?.workspaces ?? [])[0]?.slug || null;
+
+  const allRepos = (data?.repositories ?? []).filter((r) => r.owner?.username);
+  const repos = scoped && activeWs
+    ? allRepos.filter((r) => r.workspace_id && slugById.get(r.workspace_id) === activeWs)
+    : allRepos;
   const q = search.trim().toLowerCase();
   const filtered = q
     ? repos.filter((r) => r.name.toLowerCase().includes(q) || r.description?.toLowerCase().includes(q))
@@ -48,8 +60,21 @@ export default function AllProjectsPage() {
     <div className="container mx-auto max-w-5xl space-y-6 px-4 py-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">All Projects</h1>
-          <p className="text-sm text-muted-foreground">Browse, create, and manage every project and its team.</p>
+          <h1 className="text-2xl font-bold tracking-tight">Projects</h1>
+          <p className="text-sm text-muted-foreground">
+            {scoped && activeWs
+              ? <>In workspace <span className="font-medium text-foreground">{activeWs}</span>. </>
+              : <>Across all your workspaces. </>}
+            {(activeWs || !scoped) && (
+              <button
+                type="button"
+                onClick={() => setScoped((s) => !s)}
+                className="font-medium text-primary hover:underline"
+              >
+                {scoped ? 'Show all workspaces' : `Scope to ${activeWs ?? 'workspace'}`}
+              </button>
+            )}
+          </p>
         </div>
         <Button asChild>
           <Link href="/repositories/new"><Plus className="mr-1.5 h-4 w-4" /> New project</Link>
