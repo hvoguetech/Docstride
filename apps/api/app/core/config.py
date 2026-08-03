@@ -224,6 +224,13 @@ class Settings(BaseSettings):
     # How often the reconcile sweep resumes LangGraph runs whose coding delegation finished but
     # whose completion callback was missed (atlas #259 M5).
     GRAPH_RECONCILE_INTERVAL_SECS: int = 60
+    # Pipeline crash-recovery backstop (atlas #539). task_acks_late already redelivers a crashed
+    # execute_pipeline (now idempotent), so this only re-launches the residual: a run stuck
+    # 'running' past the timeout whose in-flight node has no live agent run (message truly lost /
+    # node crash without redelivery). Timeout is generous — a long node stays alive via its agent
+    # run's heartbeat, so it's never falsely reaped regardless of this value.
+    PIPELINE_REAPER_TIMEOUT_SECS: int = 900      # 15 min stuck w/ no live task ⇒ re-launch
+    PIPELINE_REAPER_INTERVAL_SECS: int = 120     # how often the pipeline reaper sweeps
 
     # LiteLLM Proxy spend gateway (atlas #490). When enabled, platform LLM calls route through
     # the self-hosted proxy (private URL) so every call is metered + attributed; the proxy holds
