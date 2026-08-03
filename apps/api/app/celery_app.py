@@ -39,5 +39,11 @@ celery.conf.update(
             "task": "runs.reconcile_waiting_graphs",
             "schedule": float(settings.GRAPH_RECONCILE_INTERVAL_SECS),
         },
+        # Backstop for pipeline crash recovery: re-launch runs stuck 'running' with no live task
+        # (acks_late + idempotent replay handle the common case; this catches lost messages) — #539.
+        "reconcile-stalled-pipelines": {
+            "task": "pipelines.reconcile_stalled",
+            "schedule": float(settings.PIPELINE_REAPER_INTERVAL_SECS),
+        },
     },
 )

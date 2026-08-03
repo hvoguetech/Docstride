@@ -114,3 +114,65 @@ def reconcile_waiting_graphs_task() -> int:
         return len(reconcile_waiting_graphs(db))
     finally:
         db.close()
+
+
+def reconcile_stalled_pipelines(db, *, timeout_secs: int = None) -> list[str]:
+    """Crash-recovery BACKSTOP for pipeline runs (atlas #539).
+
+    Celery's ``task_acks_late`` already redelivers a crashed ``execute_pipeline`` — and re-entry is
+    now idempotent (the executor's ``_replay_action`` skips already-done nodes), so redelivery is
+    safe. This sweep only catches the RESIDUAL: a run stuck ``running`` whose task message was truly
+    lost (broker drop / a crash that didn't redeliver). A run is stalled iff it's ``running``, its
+    ``updated_at`` is past ``timeout_secs``, AND its in-flight node has no LIVE agent run — a
+    heartbeating agent run means a legitimately long node, so it's left untouched (never falsely
+    re-launched regardless of the timeout). Re-launch goes through the PipelineRuntime port; the
+    executor's idempotent replay then skips completed nodes. Returns the re-launched run ids."""
+    from ..models.pipeline_run import PipelineRun
+    from ..services import pipeline_runtime
+
+    timeout_secs = timeout_secs if timeout_secs is not None else settings.PIPELINE_REAPER_TIMEOUT_SECS
+    cutoff = func.now() - timedelta(seconds=timeout_secs)
+    run_cutoff = func.now() - timedelta(seconds=settings.RUN_HEARTBEAT_TIMEOUT_SECS)
+    stalled = (
+        db.query(PipelineRun)
+        .filter(PipelineRun.status == "running", PipelineRun.updated_at < cutoff)
+        .all()
+    )
+    revived: list[str] = []
+    for pr in stalled:
+        inflight = next((s for s in (pr.node_states or []) if s.get("status") == "running"), None)
+        if inflight and inflight.get("run_id"):
+            alive = (
+                db.query(AgentRun.id)
+                .filter(
+                    AgentRun.id == inflight["run_id"],
+                    AgentRun.status.in_(("pending", "running")),
+                    AgentRun.last_seen >= run_cutoff,
+                )
+                .first()
+            )
+            if alive:
+                continue  # a legitimately long node — its agent run is still heartbeating
+        pr.status = "pending"  # re-arm; execute() re-enters at cursor, idempotent replay does the rest
+        revived.append(str(pr.id))
+    if not revived:
+        return []
+    db.commit()
+    rt = pipeline_runtime.resolve_pipeline_runtime()
+    for pid in revived:
+        try:
+            rt.launch(pid)
+        except Exception:  # pragma: no cover - best-effort; the next sweep retries
+            logger.exception("pipeline reaper: re-launch %s failed", pid)
+    logger.info("pipeline reaper: re-launched %d stalled pipeline run(s)", len(revived))
+    return revived
+
+
+@celery.task(name="pipelines.reconcile_stalled")
+def reconcile_stalled_pipelines_task() -> int:
+    """Beat entrypoint — re-launch pipeline runs stuck 'running' with no live task."""
+    db = SessionLocal()
+    try:
+        return len(reconcile_stalled_pipelines(db))
+    finally:
+        db.close()
