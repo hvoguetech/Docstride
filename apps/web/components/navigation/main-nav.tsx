@@ -34,6 +34,7 @@ import {
   Inbox,
   StickyNote,
   Compass,
+  Rocket,
   Cpu,
   SlidersHorizontal,
   PanelLeftClose,
@@ -75,6 +76,12 @@ const navigation: NavItem[] = [
     href: '/documents',
     icon: FileText,
     description: 'Workspace knowledge — docs & folders, independent of projects'
+  },
+  {
+    title: 'Migrate',
+    href: '/migrate',
+    icon: Rocket,
+    description: 'Import an external repo (e.g. a Lovable app) into a project'
   },
   {
     title: 'Reviews',
@@ -536,7 +543,7 @@ export function AppNav() {
 
   // Rail zones: workspace-scoped pages (top) vs a cross-workspace "Account" section (bottom).
   // "Workspace" itself becomes the switcher, so it's dropped from the flat list.
-  const wsTopHrefs = ['/builder', '/projects', '/documents'];
+  const wsTopHrefs = ['/builder', '/projects', '/documents', '/migrate'];
   const wsTop = navigation.filter((i) => wsTopHrefs.includes(i.href));
   const wsAdmin = effectiveWs ? getWorkspaceNavigation(effectiveWs) : [];
   const accountItems: NavItem[] = [
