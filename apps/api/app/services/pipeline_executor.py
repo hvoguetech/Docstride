@@ -87,9 +87,75 @@ def _run_connector_node(db: Session, workspace, data: dict) -> dict:
         return {"ok": False, "output": "", "error": getattr(e, "detail", None) or str(e)}
 
 
-def start(db: Session, workspace, pipeline: AgentPipeline, document, repository, user) -> PipelineRun:
+# ── node→node data-flow (atlas #536) — {{ }} template resolution over prior node outputs ──
+
+import json as _json  # noqa: E402
+import re as _re       # noqa: E402
+
+_TMPL = _re.compile(r"\{\{\s*([^}]+?)\s*\}\}")
+
+
+def _dig(data, path: str):
+    """Follow a dotted path (``a.b.0.c``) into a structured output; ``None`` if it doesn't resolve."""
+    cur = data
+    for part in path.split("."):
+        if isinstance(cur, dict):
+            cur = cur.get(part)
+        elif isinstance(cur, list):
+            try:
+                cur = cur[int(part)]
+            except (ValueError, IndexError):
+                return None
+        else:
+            return None
+        if cur is None:
+            return None
+    return cur
+
+
+def _stringify(val) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, (dict, list)):
+        return _json.dumps(val)
+    return str(val)
+
+
+def _lookup_ref(expr: str, out_by_id: dict, predecessors: list, pipeline_input: str) -> str:
+    expr = expr.strip()
+    if expr == "input":
+        return pipeline_input or ""
+    if expr == "upstream":
+        return "\n\n".join((out_by_id.get(p, {}).get("output") or "") for p in predecessors).strip()
+    m = _re.match(r"^nodes\.([^.]+)\.output(?:\.(.+))?$", expr)
+    if m:
+        st = out_by_id.get(m.group(1)) or {}
+        if not m.group(2):
+            return st.get("output") or ""
+        return _stringify(_dig(st.get("output_data"), m.group(2)))
+    return ""  # unknown reference → empty (keeps a stray {{…}} from blocking the run)
+
+
+def _resolve_str(text, out_by_id, predecessors, pipeline_input):
+    if not isinstance(text, str) or "{{" not in text:
+        return text
+    return _TMPL.sub(lambda mm: _lookup_ref(mm.group(1), out_by_id, predecessors, pipeline_input), text)
+
+
+def _resolve_deep(obj, out_by_id, predecessors, pipeline_input):
+    """Resolve templates in a string, or recursively through a connector input's dict/list values."""
+    if isinstance(obj, dict):
+        return {k: _resolve_deep(v, out_by_id, predecessors, pipeline_input) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_resolve_deep(v, out_by_id, predecessors, pipeline_input) for v in obj]
+    return _resolve_str(obj, out_by_id, predecessors, pipeline_input)
+
+
+def start(db: Session, workspace, pipeline: AgentPipeline, document, repository, user,
+          pipeline_input: Optional[str] = None) -> PipelineRun:
     """Validate the pipeline, create a PipelineRun, and enqueue execution. Raises 422 if the graph
-    has any validation error (a run must not dispatch an invalid pipeline)."""
+    has any validation error (a run must not dispatch an invalid pipeline). ``pipeline_input`` is the
+    optional goal/payload for a doc-less general run (exposed to nodes as ``{{ input }}``)."""
     issues = pipeline_validation.validate_pipeline(db, workspace, pipeline.graph or {})
     errors = [i for i in issues if i.get("level") == "error"]
     if errors:
@@ -100,6 +166,7 @@ def start(db: Session, workspace, pipeline: AgentPipeline, document, repository,
         document_id=(document.id if document else None),
         repository_id=(repository.id if repository else None),
         status="pending", cursor=0, node_states=[], started_by_id=user.id,
+        input=(pipeline_input or None),
     )
     db.add(pr)
     db.commit()
@@ -148,6 +215,13 @@ def execute(pipeline_run_id: str) -> None:
         agents = {a.key: a for a in agent_registry.list_agents(db, workspace)}
         node_by_id = {n.get("id"): n for n in nodes}
         order = _topo_order(nodes, edges)
+        # Predecessor map (for {{ upstream }}) + the pipeline-level input ({{ input }}) — atlas #536.
+        preds = {n: [] for n in order}
+        for e in edges or []:
+            s, t = e.get("source"), e.get("target")
+            if t in preds and s is not None:
+                preds[t].append(s)
+        pipeline_input = pr.input
 
         pr.status = "running"
         db.commit()
@@ -158,6 +232,9 @@ def execute(pipeline_run_id: str) -> None:
             node = node_by_id.get(nid)
             data = (node.get("data") or {}) if node else {}
             kind = data.get("kind") or "agent"
+            # Data-flow context: outputs of already-run nodes + this node's direct predecessors.
+            out_by_id = {s["node_id"]: s for s in states if s.get("node_id")}
+            preds_i = preds.get(nid, [])
 
             # ── connector-action node: deterministic AP action, no agent/LLM/VM (atlas #534) ──
             if kind == "connector":
@@ -174,12 +251,16 @@ def execute(pipeline_run_id: str) -> None:
                     db.commit()
                     logger.info("execute_pipeline %s paused at connector node %s (approval)", pipeline_run_id, nid)
                     return
-                result = _run_connector_node(db, workspace, data)
+                # Resolve {{ }} references in the action inputs against upstream outputs, then run.
+                cdata = dict(data)
+                cdata["input"] = _resolve_deep(data.get("input"), out_by_id, preds_i, pipeline_input)
+                result = _run_connector_node(db, workspace, cdata)
                 st = existing if existing is not None else {
                     "node_id": nid, "kind": "connector",
                     "connection_id": data.get("connectionId"), "action_name": data.get("actionName")}
                 st.update({"status": "completed" if result.get("ok") else "failed",
-                           "output": (result.get("output") or "")[:4000], "error": result.get("error")})
+                           "output": (result.get("output") or "")[:4000],
+                           "output_data": result.get("data"), "error": result.get("error")})
                 if existing is None:
                     states.append(st)
                 pr.node_states = list(states)
@@ -203,13 +284,16 @@ def execute(pipeline_run_id: str) -> None:
                 return
 
             model = agent.model or settings.SPEC_EXTRACTION_MODEL
+            # Resolve {{ }} references in the node's instruction against upstream outputs (atlas #536).
+            instruction = _resolve_str(data.get("prompt", ""), out_by_id, preds_i, pipeline_input)
             run = AgentRun(
                 agent_user_id=pr.started_by_id, agent_name=(agent.display_name or agent.key), model=model,
                 repository_id=pr.repository_id, workspace_id=pr.workspace_id, issue_id=None,
                 runtime=agent.runtime,
                 engine_input={
                     "document_id": (str(pr.document_id) if pr.document_id else None),
-                    "model": model, "prompt": data.get("prompt", ""),
+                    "model": model, "prompt": instruction, "instruction": instruction,
+                    "agent_key": akey, "workspace_id": str(pr.workspace_id),
                     "pipeline_run_id": str(pr.id), "node_id": nid,
                 },
                 status="running",
@@ -225,6 +309,9 @@ def execute(pipeline_run_id: str) -> None:
 
             db.refresh(run)
             states[-1]["status"] = run.status
+            # Capture the run's output for downstream data-flow: summary text + structured result.
+            states[-1]["output"] = (run.outcome or "")[:4000]
+            states[-1]["output_data"] = run.output_data
             pr.node_states = list(states)
             if run.status == "failed":
                 pr.cursor = i; pr.status = "failed"; db.commit(); return

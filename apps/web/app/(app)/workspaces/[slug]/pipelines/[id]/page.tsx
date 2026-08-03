@@ -27,6 +27,7 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
 } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
+import { Textarea } from '@/components/ui/textarea';
 import {
   ChevronLeft, Plus, Save, Loader2, Bot, AlertTriangle, CheckCircle2, Play, Pause, PlayCircle, Plug,
 } from 'lucide-react';
@@ -60,14 +61,15 @@ const RUN_TONE: Record<string, string> = {
 };
 
 function AgentNode({ data }: NodeProps) {
-  const d = data as { label?: string; role?: string };
+  const d = data as { label?: string; role?: string; prompt?: string };
   return (
-    <div className="min-w-[160px] rounded-lg border bg-card px-3 py-2 shadow-sm">
+    <div className="min-w-[160px] max-w-[220px] rounded-lg border bg-card px-3 py-2 shadow-sm">
       <Handle type="target" position={Position.Left} />
       <div className="flex items-center gap-1.5 text-sm font-medium">
         <Bot className="h-3.5 w-3.5 text-primary" /> {d.label || 'agent'}
       </div>
       {d.role && <div className="mt-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">{d.role}</div>}
+      {d.prompt && <div className="mt-0.5 line-clamp-2 text-[10px] text-muted-foreground">{d.prompt}</div>}
       <Handle type="source" position={Position.Right} />
     </div>
   );
@@ -245,7 +247,7 @@ export default function PipelineBuilderPage() {
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
           onConnect={onConnect}
-          onNodeClick={(_, node) => { if ((node.data as { kind?: string })?.kind === 'connector') setConfigNodeId(node.id); }}
+          onNodeClick={(_, node) => setConfigNodeId(node.id)}
           nodeTypes={nodeTypes}
           fitView
         >
@@ -293,13 +295,65 @@ export default function PipelineBuilderPage() {
 
       <RunsPanel slug={slug} pipelineId={id} />
       <RunDialog slug={slug} pipelineId={id} open={runOpen} onClose={() => setRunOpen(false)} />
-      <ConnectorConfigDialog
-        slug={slug}
-        node={nodes.find((n) => n.id === configNodeId) ?? null}
-        onClose={() => setConfigNodeId(null)}
-        onSave={saveNodeData}
-      />
+      {configNodeId && (() => {
+        const sel = nodes.find((n) => n.id === configNodeId) ?? null;
+        const isConn = (sel?.data as { kind?: string })?.kind === 'connector';
+        return isConn
+          ? <ConnectorConfigDialog slug={slug} node={sel} onClose={() => setConfigNodeId(null)} onSave={saveNodeData} />
+          : <AgentConfigDialog node={sel} nodes={nodes} onClose={() => setConfigNodeId(null)} onSave={saveNodeData} />;
+      })()}
     </div>
+  );
+}
+
+// ─────────── Configure an agent-task node — instruction + data-flow refs (atlas #536) ───────────
+
+function AgentConfigDialog({ node, nodes, onClose, onSave }: {
+  node: Node | null; nodes: Node[]; onClose: () => void;
+  onSave: (nodeId: string, patch: Record<string, unknown>) => void;
+}) {
+  const d = (node?.data ?? {}) as { label?: string; role?: string; prompt?: string };
+  const [instruction, setInstruction] = useState('');
+  useEffect(() => { if (node) setInstruction(d.prompt || ''); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [node?.id]);
+  const others = nodes.filter((n) => n.id !== node?.id);
+  const insert = (ref: string) => setInstruction((s) => s + (s && !s.endsWith(' ') && !s.endsWith('\n') ? ' ' : '') + ref);
+  const save = () => { if (!node) return; onSave(node.id, { prompt: instruction }); onClose(); };
+  return (
+    <Dialog open={!!node} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2"><Bot className="h-4 w-4 text-primary" /> {d.label || 'agent'}</DialogTitle>
+          <DialogDescription>
+            The instruction this agent runs. Reference upstream results with <code className="text-[11px]">{'{{ }}'}</code> — click a chip to insert one.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-3 py-1">
+          <Textarea value={instruction} onChange={(e) => setInstruction(e.target.value)} rows={6}
+                    placeholder="e.g. Summarize {{ upstream }} into 3 bullet points." />
+          <div className="text-[11px] text-muted-foreground">
+            <div className="mb-1 font-medium">Insert a reference:</div>
+            <div className="flex flex-wrap gap-1">
+              {['{{ input }}', '{{ upstream }}'].map((r) => (
+                <button key={r} type="button" onClick={() => insert(r)}
+                        className="rounded bg-muted px-1.5 py-0.5 hover:bg-muted-foreground/20">{r}</button>
+              ))}
+              {others.map((n) => {
+                const label = ((n.data as { label?: string })?.label) || 'node';
+                return (
+                  <button key={n.id} type="button" onClick={() => insert(`{{ nodes.${n.id}.output }}`)}
+                          className="rounded bg-muted px-1.5 py-0.5 hover:bg-muted-foreground/20"
+                          title={`{{ nodes.${n.id}.output }}`}>{label} → output</button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button onClick={save} className="gap-1.5"><Save className="h-4 w-4" /> Save node</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -401,6 +455,8 @@ function RunDialog({ slug, pipelineId, open, onClose }: { slug: string; pipeline
   const [specs, setSpecs] = useState<SpecOverview[]>([]);
   const [docId, setDocId] = useState('');
   const [starting, setStarting] = useState(false);
+  const [mode, setMode] = useState<'general' | 'spec'>('general');
+  const [input, setInput] = useState('');
 
   useEffect(() => { if (open && repos[0]) setRepo(`${repos[0].owner!.username}/${repos[0].name}`); }, [open, repos]);
   useEffect(() => {
@@ -414,11 +470,12 @@ function RunDialog({ slug, pipelineId, open, onClose }: { slug: string; pipeline
   }, [open, repo]);
 
   const start = async () => {
-    if (!docId) { toast.error('Pick a spec to run against'); return; }
+    if (mode === 'spec' && !docId) { toast.error('Pick a spec to run against'); return; }
     setStarting(true);
     try {
+      const body = mode === 'spec' ? { document_id: docId } : { input: input.trim() || undefined };
       await apiFetch(`/workspaces/${slug}/agent-pipelines/${pipelineId}/run`, {
-        method: 'POST', body: JSON.stringify({ document_id: docId }),
+        method: 'POST', body: JSON.stringify(body),
       });
       toast.success('Pipeline run started');
       qc.invalidateQueries({ queryKey: ['pipeline-runs', slug, pipelineId] });
@@ -435,32 +492,48 @@ function RunDialog({ slug, pipelineId, open, onClose }: { slug: string; pipeline
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2"><Play className="h-4 w-4" /> Run pipeline</DialogTitle>
           <DialogDescription>
-            Run this pipeline against a spec. It executes each phase in order and pauses at the human
-            gates (e.g. planning waits until the spec is approved).
+            Run the nodes in order, pausing at human gates. Choose a general run (optional starting
+            input, exposed as <code className="text-[11px]">{'{{ input }}'}</code>) or target a spec.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4 py-1">
-          <div className="space-y-1.5">
-            <Label className="text-xs font-medium">Project</Label>
-            {repos.length === 0 ? (
-              <p className="text-xs text-muted-foreground">No projects in this workspace.</p>
-            ) : (
-              <select className={selectCls} value={repo} onChange={(e) => setRepo(e.target.value)}>
-                {repos.map((r) => { const k = `${r.owner!.username}/${r.name}`; return <option key={k} value={k}>{r.name}</option>; })}
-              </select>
-            )}
+          <div className="inline-flex rounded-md border p-0.5 text-xs">
+            <button type="button" onClick={() => setMode('general')}
+                    className={`rounded px-2.5 py-1 ${mode === 'general' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground'}`}>General</button>
+            <button type="button" onClick={() => setMode('spec')}
+                    className={`rounded px-2.5 py-1 ${mode === 'spec' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground'}`}>Against a spec</button>
           </div>
-          <div className="space-y-1.5">
-            <Label className="text-xs font-medium">Spec</Label>
-            <select className={selectCls} value={docId} onChange={(e) => setDocId(e.target.value)} disabled={!specs.length}>
-              {specs.length === 0 ? <option value="">No specs in this project</option>
-                : specs.map((s) => <option key={s.id} value={s.id}>{s.title || 'Untitled'} — {s.readiness}</option>)}
-            </select>
-          </div>
+          {mode === 'general' ? (
+            <div className="space-y-1.5">
+              <Label className="text-xs font-medium">Input <span className="font-normal text-muted-foreground">(optional)</span></Label>
+              <Textarea value={input} onChange={(e) => setInput(e.target.value)} rows={4}
+                        placeholder="A goal or payload for the pipeline — nodes read it as {{ input }}." />
+            </div>
+          ) : (
+            <>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-medium">Project</Label>
+                {repos.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">No projects in this workspace.</p>
+                ) : (
+                  <select className={selectCls} value={repo} onChange={(e) => setRepo(e.target.value)}>
+                    {repos.map((r) => { const k = `${r.owner!.username}/${r.name}`; return <option key={k} value={k}>{r.name}</option>; })}
+                  </select>
+                )}
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-medium">Spec</Label>
+                <select className={selectCls} value={docId} onChange={(e) => setDocId(e.target.value)} disabled={!specs.length}>
+                  {specs.length === 0 ? <option value="">No specs in this project</option>
+                    : specs.map((s) => <option key={s.id} value={s.id}>{s.title || 'Untitled'} — {s.readiness}</option>)}
+                </select>
+              </div>
+            </>
+          )}
         </div>
         <DialogFooter>
           <Button variant="ghost" onClick={onClose} disabled={starting}>Cancel</Button>
-          <Button onClick={start} disabled={starting || !docId} className="gap-1.5">
+          <Button onClick={start} disabled={starting || (mode === 'spec' && !docId)} className="gap-1.5">
             {starting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />} Start run
           </Button>
         </DialogFooter>

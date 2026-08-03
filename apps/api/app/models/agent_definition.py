@@ -28,9 +28,11 @@ from ..core.database import Base
 # Pipeline node roles (spec 6162984c). ``custom`` = a user-authored, non-pipeline agent.
 NODE_TYPES = ("spec_writer", "reviewer", "architecture_planner", "test_case_planner", "custom")
 # Where an agent executes. ``spec_agent`` = today's in-process conversational runtime;
-# ``spec_planner`` = the streamed spec→epic+stories planner (services/run_engine); ``langgraph``
-# = the LangGraph + Claude Code SDK worker (design 31888b75). Migrated node-by-node.
-AGENT_RUNTIMES = ("spec_agent", "spec_planner", "langgraph")
+# ``spec_planner`` = the streamed spec→epic+stories planner (services/run_engine); ``agent_task``
+# = the general "agent + instruction → output" runtime (services/agent_task_engine, atlas #536) —
+# the doc-less node for general agentic pipelines; ``langgraph`` = the LangGraph + Claude Code SDK
+# worker (design 31888b75). Migrated node-by-node.
+AGENT_RUNTIMES = ("spec_agent", "spec_planner", "agent_task", "langgraph")
 
 # Built-in spec-pipeline agents, seeded from code. ``prompt_key`` points at an existing
 # prompt_registry key (or None where a node supplies its own prompt); ``tool_policy`` is a

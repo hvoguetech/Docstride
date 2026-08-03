@@ -135,6 +135,9 @@ class AgentRun(Base):
     total_tokens = Column(Integer, nullable=False, default=0)
     total_cost = Column(Numeric(12, 4), nullable=True)  # USD
     outcome = Column(Text, nullable=True)  # bead close reason / final summary
+    # First-class STRUCTURED per-run output (atlas #536) — what a downstream pipeline node consumes
+    # via data-flow (e.g. an agent_task node's JSON answer). Distinct from `outcome` (a human summary).
+    output_data = Column(JSONB, nullable=True)
 
     # Cost-split rollups (summed from the events' usage split). When present, cost can be
     # computed exactly from per-type rates; cost_is_exact records whether it was.

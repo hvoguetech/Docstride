@@ -275,7 +275,23 @@ def _mcp_tools_call(url: str, token: str, name: str, arguments: dict, *, timeout
              if isinstance(c, dict) and c.get("type") == "text"]
     output = "\n".join(t for t in texts if t).strip()
     is_error = bool(res.get("isError"))
-    return {"ok": not is_error, "output": output, "error": output if is_error else None}
+    # ``structuredContent`` (MCP 2025) is the action's structured result when the server provides it.
+    return {"ok": not is_error, "output": output,
+            "data": res.get("structuredContent"), "error": output if is_error else None}
+
+
+def _action_result_json(output: str):
+    """AP formats ap_run_action as ``✅ <Action> completed (run <id>).\\n\\n<result>``. The result
+    after the blank line is the action's own output — parse it as JSON when it is one (for data-flow)."""
+    s = output or ""
+    idx = s.find("\n\n")
+    tail = (s[idx + 2:] if idx != -1 else s).strip()
+    if not tail or tail[0] not in "{[":
+        return None
+    try:
+        return json.loads(tail)
+    except Exception:
+        return None
 
 
 def run_action(project_id: str, *, piece_name: str, action_name: str,
@@ -293,7 +309,10 @@ def run_action(project_id: str, *, piece_name: str, action_name: str,
     # reliable ok flag so callers don't parse prose.
     out = res.get("output") or ""
     if res.get("ok") and out.startswith("❌"):
-        return {"ok": False, "output": out, "error": out}
+        return {"ok": False, "output": out, "data": None, "error": out}
+    # Structured result for pipeline data-flow: server-provided structuredContent, else parse the text.
+    if res.get("data") is None:
+        res["data"] = _action_result_json(out)
     return res
 
 

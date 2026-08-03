@@ -22,6 +22,7 @@ import logging
 from ..celery_app import celery
 from ..core.database import SessionLocal
 from ..services import spec_writer  # noqa: F401 — registers SpecWriterEngine on the port (worker side)
+from ..services import agent_task_engine  # noqa: F401 — registers AgentTaskEngine on the port (worker side)
 from ..services import reflect_engine  # noqa: F401 — registers ReflectionEngine on the port (worker side)
 from ..services import langgraph_engine  # noqa: F401 — registers LangGraphEngine on the port (worker side)
 from ..services import preview_provisioning  # noqa: F401 — registers PreviewEngine on the port (worker side)
