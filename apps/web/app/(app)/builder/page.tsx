@@ -31,7 +31,7 @@ import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem,
-  DropdownMenuLabel,
+  DropdownMenuLabel, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent,
 } from '@/components/ui/dropdown-menu';
 import {
   Sparkles, Plus, LayoutGrid, PenTool, ClipboardCheck, Monitor, Activity, ArrowRight,
@@ -480,35 +480,44 @@ export default function BuilderPage() {
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="max-h-[70vh] w-64 overflow-y-auto p-1">
-            {/* New document — one per platform/workspace document type (drives the spec's structure). */}
-            <DropdownMenuLabel className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-              New document{owner && repo ? ` · ${owner}/${repo}` : ''}
-            </DropdownMenuLabel>
+            {/* Chat first (a pre-spec conversation), then Spec → its document types. */}
             {workspaceSlug && (
               <DropdownMenuItem onClick={newChat} className="gap-2">
                 <MessageSquare className="h-4 w-4 shrink-0 text-[hsl(var(--copper))]" />
-                <span className="truncate">New chat</span>
+                <span className="truncate">Chat</span>
                 <span className="ml-auto text-[10px] text-muted-foreground">no spec yet</span>
               </DropdownMenuItem>
             )}
-            {(docTypes.length ? docTypes : [{ slug: 'product-spec', name: 'Product Spec' }]).map((t) => (
-              <DropdownMenuItem
-                key={t.slug}
-                onClick={() => { setActiveSessionId(null); setActiveDoc(null); setPresetCategory(t.slug); setSpecSearch(''); }}
-                className="gap-2"
-              >
+            {/* Spec — the document types (each drives the spec's structure) nest under here. */}
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger className="gap-2">
                 <FileText className="h-4 w-4 shrink-0 text-[hsl(var(--copper))]" />
-                <span className="truncate">{t.name}</span>
-              </DropdownMenuItem>
-            ))}
-            {workspaceSlug && (
-              <DropdownMenuItem
-                onClick={() => { setActiveSessionId(null); setActiveDoc(null); setActiveRepo(''); setPresetCategory(''); setSpecSearch(''); }}
-                className="gap-2"
-              >
-                <Sparkles className="h-4 w-4 shrink-0 text-[hsl(var(--copper))]" /> New — no project
-              </DropdownMenuItem>
-            )}
+                <span className="truncate">Spec</span>
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="max-h-[70vh] w-56 overflow-y-auto">
+                <DropdownMenuLabel className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  Document type{owner && repo ? ` · ${owner}/${repo}` : ''}
+                </DropdownMenuLabel>
+                {(docTypes.length ? docTypes : [{ slug: 'product-spec', name: 'Product Spec' }]).map((t) => (
+                  <DropdownMenuItem
+                    key={t.slug}
+                    onClick={() => { setActiveSessionId(null); setActiveDoc(null); setPresetCategory(t.slug); setSpecSearch(''); }}
+                    className="gap-2"
+                  >
+                    <FileText className="h-4 w-4 shrink-0 text-[hsl(var(--copper))]" />
+                    <span className="truncate">{t.name}</span>
+                  </DropdownMenuItem>
+                ))}
+                {workspaceSlug && (
+                  <DropdownMenuItem
+                    onClick={() => { setActiveSessionId(null); setActiveDoc(null); setActiveRepo(''); setPresetCategory(''); setSpecSearch(''); }}
+                    className="mt-1 gap-2 border-t pt-2"
+                  >
+                    <Sparkles className="h-4 w-4 shrink-0 text-[hsl(var(--copper))]" /> Blank — no project
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
             <DropdownMenuItem onClick={() => setImportOpen(true)} className="mt-1 gap-2 border-t pt-2">
               <Github className="h-4 w-4 shrink-0" /> Import repo from GitHub
             </DropdownMenuItem>
