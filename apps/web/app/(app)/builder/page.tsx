@@ -35,8 +35,9 @@ import {
 } from '@/components/ui/dropdown-menu';
 import {
   Sparkles, Plus, LayoutGrid, PenTool, ClipboardCheck, Monitor, Activity, ArrowRight,
-  ScrollText, Github, Search, ChevronDown, ExternalLink, Network, FileText,
+  ScrollText, Github, Search, ChevronDown, ExternalLink, Network, FileText, MessageSquare,
 } from 'lucide-react';
+import { SessionChat } from '@/components/builder/session-chat';
 
 interface Repo {
   id?: string;
@@ -120,11 +121,27 @@ export default function BuilderPage() {
   const [specRefreshTick, setSpecRefreshTick] = useState(0);
   const [specSearch, setSpecSearch] = useState('');
 
+  // Chat sessions (atlas #527) — pre-spec conversations that live in the Builder. Only the
+  // NOT-yet-promoted ones (no document_id) are "chats"; promoted ones appear as specs above.
+  const [sessions, setSessions] = useState<{ id: string; title: string | null }[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+
   const loadSpecs = useCallback(() => {
     apiFetch<{ specs: BuilderSpecRow[] }>('/builder/specs')
       .then((r) => setAllSpecs(Array.isArray(r?.specs) ? r.specs : []))
       .catch(() => { /* switcher just shows New spec / All projects */ });
   }, []);
+
+  const loadSessions = useCallback((slug: string) => {
+    if (!slug) { setSessions([]); return; }
+    apiFetch<{ sessions: { id: string; title: string | null; document_id: string | null }[] }>(
+      `/workspaces/${slug}/chat-sessions`)
+      .then((r) => setSessions((r?.sessions ?? []).filter((s) => !s.document_id)
+        .map((s) => ({ id: s.id, title: s.title }))))
+      .catch(() => setSessions([]));
+  }, []);
+
+  const activeSessionTitle = sessions.find((s) => s.id === activeSessionId)?.title ?? null;
 
   // A finished generation focuses its project + spec so every pane lines up on it.
   const onSpecCreated = (info: { owner: string; repo: string; docId: string }) => {
@@ -138,6 +155,44 @@ export default function BuilderPage() {
   // navigating away is safe (#401 Phase 2b).
   const onWorkspaceSpecCreated = (info: { slug: string; docId: string; specUrl?: string | null }) => {
     router.push(info.specUrl || `/workspaces/${info.slug}/docs/${info.docId}`);
+  };
+
+  // Load the workspace's pre-spec chats whenever the active workspace changes.
+  useEffect(() => { loadSessions(workspaceSlug); }, [workspaceSlug, loadSessions]);
+
+  // Start a fresh pre-spec chat: create a session, enter session mode (no spec bound).
+  const newChat = async () => {
+    if (!workspaceSlug) return;
+    try {
+      const s = await apiFetch<{ id: string; title: string | null }>(
+        `/workspaces/${workspaceSlug}/chat-sessions`, { method: 'POST', body: '{}' });
+      setActiveDoc(null);
+      setActiveSessionId(s.id);
+      loadSessions(workspaceSlug);
+    } catch { /* stay put on failure */ }
+  };
+
+  const pickSession = (id: string) => { setActiveDoc(null); setActiveSessionId(id); };
+
+  // Promote a session → a spec: leave session mode, focus the new spec (repo-bound if it shows in
+  // the switcher, else open the workspace doc view). Reload both lists.
+  const handleSessionPromoted = (docId: string) => {
+    setActiveSessionId(null);
+    loadSessions(workspaceSlug);
+    apiFetch<{ specs: BuilderSpecRow[] }>('/builder/specs')
+      .then((r) => {
+        const specs = Array.isArray(r?.specs) ? r.specs : [];
+        setAllSpecs(specs);
+        const row = specs.find((s) => s.id === docId);
+        if (row) {
+          setActiveDoc({ owner: row.owner, repo: row.repo, docId });
+          setActiveRepo(`${row.owner}/${row.repo}`);
+          setActiveTab('spec');
+        } else {
+          router.push(`/workspaces/${workspaceSlug}/docs/${docId}`);  // workspace-only spec
+        }
+      })
+      .catch(() => router.push(`/workspaces/${workspaceSlug}/docs/${docId}`));
   };
 
   // Resolve the active workspace (the one Settings persisted, else the first) so the chat can
@@ -294,8 +349,9 @@ export default function BuilderPage() {
         ? { label: 'In review', tone: 'amber' }
         : { label: activeSpecRow ? 'Draft' : 'Active spec', tone: 'copper' };
 
-  // Pick a spec anywhere → bind both the active doc and its project.
+  // Pick a spec anywhere → bind both the active doc and its project (and leave session mode).
   const pickSpec = (s: BuilderSpecRow) => {
+    setActiveSessionId(null);
     setActiveDoc({ owner: s.owner, repo: s.repo, docId: s.id });
     setActiveRepo(`${s.owner}/${s.repo}`);
     setActiveTab('spec');  // selecting a spec → show the spec first
@@ -334,15 +390,21 @@ export default function BuilderPage() {
 
         {/* Spec switcher — pick a spec (grouped by category) to work on; a spec implies its project.
             Replaces the old project dropdown (project management lives at /projects). */}
-        {(usable.length > 0 || allSpecs.length > 0) && (
+        {(usable.length > 0 || allSpecs.length > 0 || sessions.length > 0) && (
           <>
             <span className="text-muted-foreground/40">/</span>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <button className="inline-flex max-w-[280px] items-center gap-1.5 rounded-lg px-2 py-1 text-sm font-medium hover:bg-accent hover:text-accent-foreground">
-                  <ScrollText className="h-3.5 w-3.5 shrink-0 opacity-60" />
-                  <span className="truncate">{activeSpecRow?.title || 'Select spec'}</span>
-                  {activeSpecRow && (
+                  {activeSessionId && !activeDocId
+                    ? <MessageSquare className="h-3.5 w-3.5 shrink-0 opacity-60" />
+                    : <ScrollText className="h-3.5 w-3.5 shrink-0 opacity-60" />}
+                  <span className="truncate">
+                    {activeSessionId && !activeDocId
+                      ? (activeSessionTitle || 'New chat')
+                      : (activeSpecRow?.title || 'Select spec')}
+                  </span>
+                  {activeSpecRow && !activeSessionId && (
                     <span className="hidden shrink-0 text-xs font-normal text-muted-foreground md:inline">
                       · {activeSpecRow.owner}/{activeSpecRow.repo}
                     </span>
@@ -364,6 +426,19 @@ export default function BuilderPage() {
                   </div>
                 </div>
                 <div className="p-1">
+                  {sessions.length > 0 && (
+                    <div>
+                      <DropdownMenuLabel className="px-2 pt-2 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                        Chats
+                      </DropdownMenuLabel>
+                      {sessions.map((s) => (
+                        <DropdownMenuItem key={s.id} onClick={() => pickSession(s.id)} className="gap-2">
+                          <MessageSquare className={cn('h-3.5 w-3.5 shrink-0', s.id === activeSessionId ? 'text-[hsl(var(--copper))]' : 'opacity-60')} />
+                          <span className="truncate">{s.title || 'Untitled chat'}</span>
+                        </DropdownMenuItem>
+                      ))}
+                    </div>
+                  )}
                   {specGroups.length === 0 ? (
                     <div className="px-2 py-6 text-center text-xs text-muted-foreground">
                       {allSpecs.length === 0
@@ -409,10 +484,17 @@ export default function BuilderPage() {
             <DropdownMenuLabel className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
               New document{owner && repo ? ` · ${owner}/${repo}` : ''}
             </DropdownMenuLabel>
+            {workspaceSlug && (
+              <DropdownMenuItem onClick={newChat} className="gap-2">
+                <MessageSquare className="h-4 w-4 shrink-0 text-[hsl(var(--copper))]" />
+                <span className="truncate">New chat</span>
+                <span className="ml-auto text-[10px] text-muted-foreground">no spec yet</span>
+              </DropdownMenuItem>
+            )}
             {(docTypes.length ? docTypes : [{ slug: 'product-spec', name: 'Product Spec' }]).map((t) => (
               <DropdownMenuItem
                 key={t.slug}
-                onClick={() => { setActiveDoc(null); setPresetCategory(t.slug); setSpecSearch(''); }}
+                onClick={() => { setActiveSessionId(null); setActiveDoc(null); setPresetCategory(t.slug); setSpecSearch(''); }}
                 className="gap-2"
               >
                 <FileText className="h-4 w-4 shrink-0 text-[hsl(var(--copper))]" />
@@ -421,7 +503,7 @@ export default function BuilderPage() {
             ))}
             {workspaceSlug && (
               <DropdownMenuItem
-                onClick={() => { setActiveDoc(null); setActiveRepo(''); setPresetCategory(''); setSpecSearch(''); }}
+                onClick={() => { setActiveSessionId(null); setActiveDoc(null); setActiveRepo(''); setPresetCategory(''); setSpecSearch(''); }}
                 className="gap-2"
               >
                 <Sparkles className="h-4 w-4 shrink-0 text-[hsl(var(--copper))]" /> New — no project
@@ -498,8 +580,17 @@ export default function BuilderPage() {
 
       {/* ── Panes ───────────────────────────────────────────────────────────── */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* Middle: chat (sticky composer) + clarifying questions */}
+        {/* Middle: chat (sticky composer) + clarifying questions. In session mode (a pre-spec chat
+            selected, no spec bound) this is the session conversation; otherwise the spec studio. */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-r">
+          {activeSessionId && !activeDocId ? (
+            <SessionChat
+              slug={workspaceSlug}
+              sessionId={activeSessionId}
+              sessionTitle={activeSessionTitle}
+              onPromoted={handleSessionPromoted}
+            />
+          ) : (
           <SpecStudioChat
             layout="panel"
             repos={repos}
@@ -524,6 +615,7 @@ export default function BuilderPage() {
               <SpecQuestionsPanel owner={activeDoc.owner} repo={activeDoc.repo} docId={activeDoc.docId} />
             )}
           </SpecStudioChat>
+          )}
         </div>
 
         {/* Right: artifact canvas */}
