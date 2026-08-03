@@ -38,6 +38,39 @@ def test_spec_phase_not_gated():
     assert E._gate_before(_Agent("spec_writer"), _Doc("draft")) is None
 
 
+def test_replay_action_fresh_and_gate():
+    # No prior state, or a human/approval gate ('waiting') → execute normally.
+    assert E._replay_action(None, None) == "run"
+    assert E._replay_action("waiting", None) == "run"
+
+
+def test_replay_action_completed_is_skipped():
+    # atlas #539: a node already 'completed' must NOT re-execute (connector double-fire guard).
+    assert E._replay_action("completed", None) == "skip"
+
+
+def test_replay_action_running_reconciles_from_terminal_run():
+    # Crash after the node's run finished but before the cursor advanced → adopt the run's outcome,
+    # never launch a duplicate.
+    for s in ("completed", "failed", "aborted", "stale"):
+        assert E._replay_action("running", s) == "reconcile"
+
+
+def test_replay_action_running_inflight_is_not_rerun():
+    # Its run is genuinely still active (concurrent attempt / long node) → don't re-run.
+    assert E._replay_action("running", "pending") == "inflight"
+    assert E._replay_action("running", "running") == "inflight"
+
+
+def test_replay_action_running_lost_run_reruns():
+    # 'running' placeholder but the AgentRun row never persisted → re-execute cleanly.
+    assert E._replay_action("running", None) == "rerun"
+
+
+def test_replay_action_failed_is_terminal():
+    assert E._replay_action("failed", None) == "fail"
+
+
 def test_start_rejects_invalid_graph(db, support_ws, owner):
     graph = {
         "nodes": [{"id": "a", "data": {"agentKey": "spec_writer"}},
