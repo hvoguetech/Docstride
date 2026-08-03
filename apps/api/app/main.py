@@ -270,3 +270,9 @@ app.include_router(github_webhook_router, prefix=f"{settings.API_V1_STR}/github"
 # Artifacts: release/issue asset endpoints under the repo prefix; public share links at root.
 app.include_router(artifacts_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}", tags=["artifacts"])
 app.include_router(artifacts_public_router, tags=["artifacts-public"])
+
+# Inngest durable pipeline runtime (atlas #539 P1.5). INERT unless INNGEST_ENABLED: registers the
+# runtime on the PipelineRuntime port + mounts the serve endpoint Inngest calls back over HTTP.
+from .services import inngest_runtime  # noqa: E402
+inngest_runtime.register_if_enabled()
+inngest_runtime.mount(app)

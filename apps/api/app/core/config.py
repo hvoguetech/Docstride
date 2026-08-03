@@ -150,6 +150,21 @@ class Settings(BaseSettings):
     # LangGraph runtime (checkpointed, crash-recoverable); ``inngest`` = durable Inngest functions.
     # Flip per-env only after validating the target runtime on qa.
     PIPELINE_RUNTIME: str = "inline"
+    # Inngest durable pipeline runtime (atlas #539 P1.5 — the B2 config option). INERT unless
+    # INNGEST_ENABLED; only used when PIPELINE_RUNTIME=inngest. A launch/resume becomes an Inngest
+    # EVENT and an Inngest function runs the (idempotent) executor inside a retried step — Inngest
+    # adds durable delivery + retries + observability; our DB-cursor executor gives per-node
+    # idempotency + resume-from-cursor. Self-hosted (set INNGEST_BASE_URL) or Inngest Cloud (leave it
+    # empty + set the cloud keys). No secret defaults here — keys resolve from the env at run time.
+    INNGEST_ENABLED: bool = False
+    INNGEST_APP_ID: str = "atlas-pipelines"
+    INNGEST_DEV: bool = False                     # True → dev mode (no request signing), local dev server
+    INNGEST_EVENT_KEY: Optional[str] = None       # to SEND events (Cloud); dev server ignores it
+    INNGEST_SIGNING_KEY: Optional[str] = None     # for the serve endpoint to verify Inngest requests
+    INNGEST_BASE_URL: Optional[str] = None        # self-hosted Inngest (API + event API); None = Cloud
+    INNGEST_SERVE_ORIGIN: Optional[str] = None    # our public origin Inngest calls back (https://api…)
+    INNGEST_SERVE_PATH: Optional[str] = None       # serve path; None → the SDK default (/api/inngest)
+    INNGEST_MAX_RETRIES: int = 3
     # Attach-existing-repo builder mode (atlas #302). OFF by default — the whole connect/scan/provision
     # entry is gated here so it's unreachable until explicitly enabled (instant kill switch); nothing
     # in the spec workflow changes while it's off.
