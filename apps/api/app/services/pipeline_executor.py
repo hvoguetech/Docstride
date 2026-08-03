@@ -63,6 +63,34 @@ def _gate_before(agent, document) -> str | None:
     return None
 
 
+def _replay_action(pstatus: str | None, prev_run_status: str | None) -> str:
+    """Decide how to handle a node that ALREADY has a state on re-entry (atlas #539 idempotency).
+
+    ``pstatus`` is the node's recorded status; ``prev_run_status`` is its AgentRun's status (only
+    consulted when the node is 'running'). Returns one of:
+      - ``run``       — no prior state, or a gate ('waiting'): execute the node normally.
+      - ``skip``      — already 'completed': advance the cursor, do NOT re-run (no double-fire).
+      - ``fail``      — already 'failed': the run is terminal (defensive — rarely re-entered).
+      - ``inflight``  — its AgentRun is still pending/running: another attempt owns it, don't re-run.
+      - ``reconcile`` — its AgentRun finished off-loop (crash before the cursor advanced): adopt that
+                        outcome instead of launching a duplicate run.
+      - ``rerun``     — 'running' but the AgentRun row is gone: drop the placeholder, re-execute.
+    """
+    if pstatus in (None, "waiting"):
+        return "run"
+    if pstatus == "completed":
+        return "skip"
+    if pstatus == "failed":
+        return "fail"
+    if pstatus == "running":
+        if prev_run_status in ("pending", "running"):
+            return "inflight"
+        if prev_run_status in ("completed", "failed", "aborted", "stale"):
+            return "reconcile"
+        return "rerun"  # prev_run_status is None → the run row never persisted
+    return "run"
+
+
 def _run_connector_node(db: Session, workspace, data: dict) -> dict:
     """Execute a connector-action node DETERMINISTICALLY (no LLM, no VM — atlas #534). Resolves the
     workspace-scoped ConnectorConnection and runs the action via the shared fast-path. Returns
@@ -232,6 +260,42 @@ def execute(pipeline_run_id: str) -> None:
 
         for i in range(int(pr.cursor or 0), len(order)):
             nid = order[i]
+
+            # ── Idempotent replay / crash-safe re-entry (atlas #539) ──────────────────────────
+            # On re-entry — a resume, a duplicate task delivery, or a reaper re-launch after a
+            # crash — a node may already carry a state from a prior attempt. Never re-EXECUTE a
+            # node that already reached a terminal-success state: a connector action would
+            # double-fire, and an agent node would burn a second LLM run. A node caught mid-flight
+            # ('running') is RECONCILED from its AgentRun's real outcome rather than re-run.
+            # 'waiting' states (a human/approval gate) fall through to their own resume path below.
+            prior = next((s for s in states if s.get("node_id") == nid), None)
+            pstatus = prior.get("status") if prior else None
+            prev = (db.query(AgentRun).filter(AgentRun.id == prior.get("run_id")).first()
+                    if pstatus == "running" and prior and prior.get("run_id") else None)
+            action = _replay_action(pstatus, prev.status if prev else None)
+            if action == "skip":                       # already completed — advance past it
+                pr.cursor = i + 1; db.commit()
+                continue
+            if action == "fail":                       # defensive — a failed node marks the run
+                pr.cursor = i; pr.status = "failed"; db.commit()  # terminal, so we rarely land here
+                return
+            if action == "inflight":                   # its run is still active — don't re-run
+                logger.info("execute_pipeline %s: node %s still in-flight, not re-running",
+                            pipeline_run_id, nid)
+                return
+            if action == "reconcile":                  # its run finished off-loop — adopt the outcome
+                prior["status"] = "completed" if prev.status == "completed" else "failed"
+                prior["output"] = (prev.outcome or "")[:4000]
+                prior["output_data"] = prev.output_data
+                pr.node_states = list(states)
+                if prev.status != "completed":
+                    pr.cursor = i; pr.status = "failed"; db.commit()
+                    return
+                pr.cursor = i + 1; db.commit()
+                continue
+            if action == "rerun":                      # its run row is gone — drop the placeholder
+                states = [s for s in states if s is not prior]  # and re-execute cleanly below
+
             node = node_by_id.get(nid)
             data = (node.get("data") or {}) if node else {}
             kind = data.get("kind") or "agent"
