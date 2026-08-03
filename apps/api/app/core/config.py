@@ -145,6 +145,11 @@ class Settings(BaseSettings):
     # a vetted built-in default; "*" → allow all official connectors. The full catalog stays
     # browsable regardless; this only gates which can be connected/used.
     CONNECTOR_ALLOWLIST: Optional[str] = None
+    # Which pipeline execution substrate runs a pipeline (atlas #539). ``inline`` = today's
+    # synchronous in-process executor (default — behaviour-preserving); ``langgraph`` = durable
+    # LangGraph runtime (checkpointed, crash-recoverable); ``inngest`` = durable Inngest functions.
+    # Flip per-env only after validating the target runtime on qa.
+    PIPELINE_RUNTIME: str = "inline"
     # Attach-existing-repo builder mode (atlas #302). OFF by default — the whole connect/scan/provision
     # entry is gated here so it's unreachable until explicitly enabled (instant kill switch); nothing
     # in the spec workflow changes while it's off.
