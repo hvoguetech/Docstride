@@ -25,4 +25,6 @@ class ActivepiecesProject(Base):
         nullable=False, unique=True, index=True,
     )
     ap_project_id = Column(String(120), nullable=False)
+    # Which connector engine this tenant mapping belongs to (atlas #538 swap seam). AP-specific today.
+    engine = Column(String(40), nullable=False, server_default="activepieces")
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

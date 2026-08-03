@@ -29,5 +29,9 @@ class ConnectorConnection(Base):
     display_name = Column(String(200), nullable=False)
     ce_connection_id = Column(String(120), nullable=False)  # the connection id in Activepieces
     ce_external_id = Column(String(200), nullable=False)    # our namespaced external id (tenant tag)
+    # Which connector engine owns this row + its engine-native id — the swap/multi-engine seam
+    # (atlas #538). 'activepieces' today; native_ref mirrors ce_connection_id for AP.
+    engine = Column(String(40), nullable=False, server_default="activepieces")
+    native_ref = Column(String(200), nullable=True)
     created_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

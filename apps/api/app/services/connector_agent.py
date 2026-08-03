@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from ..core.config import settings
 from ..models.workspace import Workspace
-from . import freestyle_client, connector_provisioning, ai_stage_resolver
+from . import freestyle_client, connector_engine, ai_stage_resolver
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +61,8 @@ def run_connector_turn(db: Session, ws: Workspace, instruction: str, *,
     maps ``ok=False`` + ``error`` to an HTTP status."""
     if not settings.CONNECTOR_AGENTS_ENABLED:
         return {"ok": False, "error": "connector agents are disabled", "reply": "", "tool_calls": []}
-    mcp = connector_provisioning.workspace_connector_mcp(db, ws)
+    engine = connector_engine.resolve_connector_engine()
+    mcp = engine.agent_tool_surface(db, ws)
     if not mcp:
         return {"ok": False, "error": "connectors are not configured for this workspace",
                 "reply": "", "tool_calls": []}
@@ -82,7 +83,7 @@ def run_connector_turn(db: Session, ws: Workspace, instruction: str, *,
             vm_key = ws_vkey
             vm_base = settings.LLM_PROXY_PUBLIC_URL.rstrip("/") + "/anthropic"
 
-    allowed = connector_provisioning.AGENT_ALLOWED_TOOLS
+    allowed = engine.agent_allowed_tools
     result = freestyle_client.run_agent_turn(
         user_prompt=instruction,
         system_prompt=_SYSTEM_PROMPT,

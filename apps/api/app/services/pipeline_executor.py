@@ -68,7 +68,7 @@ def _run_connector_node(db: Session, workspace, data: dict) -> dict:
     workspace-scoped ConnectorConnection and runs the action via the shared fast-path. Returns
     ``{ok, output, error}``; never raises (failures come back as ok=False so the loop records them)."""
     from ..models.connector_connection import ConnectorConnection
-    from . import connector_provisioning
+    from . import connector_engine
     cid = data.get("connectionId")
     action = (data.get("actionName") or "").strip()
     conn = (
@@ -82,7 +82,8 @@ def _run_connector_node(db: Session, workspace, data: dict) -> dict:
     if not action:
         return {"ok": False, "output": "", "error": "no action configured on this node"}
     try:
-        return connector_provisioning.run_connection_action(db, workspace, conn, action, data.get("input"))
+        return connector_engine.resolve_connector_engine(conn.engine).run_action(
+            db, workspace, conn, action, data.get("input"))
     except Exception as e:  # ActivepiecesError or anything unexpected → a failed node, not a crash
         return {"ok": False, "output": "", "error": getattr(e, "detail", None) or str(e)}
 
