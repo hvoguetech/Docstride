@@ -46,34 +46,36 @@
   }
 
   .dark {
-    --background: 222.2 84% 4.9%;
-    --foreground: 210 40% 98%;
+    /* "Spec Ledger" dark — matches the marketing home page: near-black (#05050b) canvas,
+       glassy lifted surfaces, subtle white-ish borders, copper accent. */
+    --background: 240 38% 3%;
+    --foreground: 0 0% 98%;
 
-    --card: 222.2 84% 4.9%;
-    --card-foreground: 210 40% 98%;
+    --card: 240 30% 6%;
+    --card-foreground: 0 0% 98%;
 
-    --popover: 222.2 84% 4.9%;
-    --popover-foreground: 210 40% 98%;
+    --popover: 240 34% 5%;
+    --popover-foreground: 0 0% 98%;
 
     /* Default accent = Copper (dark). */
-    --primary: 20 70% 55%;
+    --primary: 20 72% 55%;
     --primary-foreground: 20 40% 10%;
 
-    --secondary: 217.2 32.6% 17.5%;
-    --secondary-foreground: 210 40% 98%;
+    --secondary: 240 20% 12%;
+    --secondary-foreground: 0 0% 98%;
 
-    --muted: 217.2 32.6% 17.5%;
-    --muted-foreground: 215 20.2% 65.1%;
+    --muted: 240 22% 11%;
+    --muted-foreground: 240 8% 64%;
 
-    --accent: 18 30% 18%;
+    --accent: 20 35% 16%;
     --accent-foreground: 26 60% 90%;
 
     --destructive: 0 62.8% 30.6%;
     --destructive-foreground: 210 40% 98%;
 
-    --border: 217.2 32.6% 17.5%;
-    --input: 217.2 32.6% 17.5%;
-    --ring: 20 70% 55%;
+    --border: 240 14% 14%;
+    --input: 240 14% 14%;
+    --ring: 20 72% 55%;
   }
 }
 
