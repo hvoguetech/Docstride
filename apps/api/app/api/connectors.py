@@ -12,9 +12,8 @@ graceful "not configured yet" state rather than erroring.
 
 from __future__ import annotations
 
-import uuid
+from typing import Optional
 
-import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -27,7 +26,7 @@ from ..models.workspace import Workspace
 from ..models.connector_connection import ConnectorConnection
 from ..models.activepieces_project import ActivepiecesProject
 from ..services import activepieces_client as ap
-from ..services import connector_provisioning
+from ..services import connector_engine
 from ..services import connector_agent
 from .agents import _require_human, _require_owner
 
@@ -86,14 +85,11 @@ async def list_connectors(slug: str, db: Session = Depends(get_db),
     actions, triggers}]}``. ``configured=false`` when no Activepieces instance is set."""
     _ws_or_404(slug, db)
 
-    base = (settings.ACTIVEPIECES_URL or "").rstrip("/")
-    if not base:
+    if not (settings.ACTIVEPIECES_URL or "").strip():
         return {"configured": False, "connectors": []}
 
     try:
-        resp = httpx.get(f"{base}/api/v1/pieces", timeout=15)
-        resp.raise_for_status()
-        pieces = resp.json()
+        pieces = connector_engine.resolve_connector_engine().list_pieces()
     except Exception:
         # The connector engine is unreachable — degrade gracefully, don't 500 our workspace page.
         return {"configured": True, "reachable": False, "connectors": []}
@@ -151,12 +147,7 @@ async def list_connections(slug: str, db: Session = Depends(get_db),
     """This workspace's connections — from OUR mapping table (the tenant boundary), never the raw
     CE list. Read-only."""
     ws = _ws_or_404(slug, db)
-    rows = (
-        db.query(ConnectorConnection)
-        .filter(ConnectorConnection.workspace_id == ws.id)
-        .order_by(ConnectorConnection.created_at.desc())
-        .all()
-    )
+    rows = connector_engine.resolve_connector_engine().list_connections(db, ws)
     return {"configured": ap.is_configured(), "connections": [_conn_dict(c) for c in rows]}
 
 
@@ -176,24 +167,14 @@ async def create_connection(slug: str, body: CreateConnectionBody, db: Session =
     if not body.secret.strip():
         raise HTTPException(status_code=422, detail="A key/token is required")
 
-    external_id = f"ws_{ws.id.hex}__{body.connector_key}__{uuid.uuid4().hex[:8]}"
     try:
-        project_id = connector_provisioning.get_or_create_ap_project(db, ws)
-        created = ap.create_secret_text_connection(
-            project_id=project_id,
-            piece_name=body.piece_name, display_name=body.display_name.strip() or body.connector_key,
-            external_id=external_id, secret=body.secret,
+        row = connector_engine.resolve_connector_engine().create_connection(
+            db, ws, connector_key=body.connector_key, piece_name=body.piece_name,
+            display_name=body.display_name.strip() or body.connector_key,
+            secret=body.secret, created_by_id=current_user.id,
         )
     except ap.ActivepiecesError as e:
         raise HTTPException(status_code=e.status_code, detail=e.detail)
-
-    row = ConnectorConnection(
-        workspace_id=ws.id, connector_key=body.connector_key, piece_name=body.piece_name,
-        display_name=body.display_name.strip() or body.connector_key,
-        ce_connection_id=str(created.get("id") or ""), ce_external_id=external_id,
-        created_by_id=current_user.id,
-    )
-    db.add(row); db.commit(); db.refresh(row)
     return _conn_dict(row)
 
 
@@ -212,11 +193,7 @@ async def delete_connection(slug: str, connection_id: str, db: Session = Depends
     )
     if row is None:
         raise HTTPException(status_code=404, detail="Connection not found")
-    try:
-        ap.delete_connection(row.ce_connection_id)
-    except ap.ActivepiecesError:
-        pass  # best-effort on the CE side; always clean up our mapping row
-    db.delete(row); db.commit()
+    connector_engine.resolve_connector_engine(row.engine).delete_connection(db, ws, row)
     return
 
 
@@ -247,7 +224,8 @@ def run_connection_action(slug: str, connection_id: str, body: RunActionBody,
     if row is None:
         raise HTTPException(status_code=404, detail="Connection not found")
     try:
-        return connector_provisioning.run_connection_action(db, ws, row, body.action_name.strip(), body.input)
+        return connector_engine.resolve_connector_engine(row.engine).run_action(
+            db, ws, row, body.action_name.strip(), body.input)
     except ap.ActivepiecesError as e:
         raise HTTPException(status_code=e.status_code, detail=e.detail)
 
@@ -266,7 +244,7 @@ async def list_connection_actions(slug: str, connection_id: str, db: Session = D
     if row is None:
         raise HTTPException(status_code=404, detail="Connection not found")
     try:
-        actions = ap.get_piece_actions(row.piece_name)
+        actions = connector_engine.resolve_connector_engine(row.engine).list_actions(db, ws, row)
     except ap.ActivepiecesError as e:
         raise HTTPException(status_code=e.status_code, detail=e.detail)
     return {"connector_key": row.connector_key, "piece_name": row.piece_name, "actions": actions}

@@ -316,6 +316,18 @@ def run_action(project_id: str, *, piece_name: str, action_name: str,
     return res
 
 
+def list_pieces() -> list[dict]:
+    """The engine's PUBLIC piece catalog (raw list). Callers shape + apply the allow-list. Returns
+    ``[]`` when no instance URL is set; raises ``httpx.HTTPError`` when the instance is unreachable."""
+    base = _base()
+    if not base:
+        return []
+    r = httpx.get(f"{base}/api/v1/pieces", timeout=15)
+    r.raise_for_status()
+    j = r.json()
+    return j if isinstance(j, list) else []
+
+
 def get_piece_actions(piece_name: str) -> list[dict]:
     """A piece's actions + input schema, from AP's PUBLIC per-piece metadata
     (``GET /api/v1/pieces/{pieceName}``) — powers the pipeline connector-node config panel (atlas
