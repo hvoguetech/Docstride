@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import Column, String, Integer, DateTime, ForeignKey, JSON, func
+from sqlalchemy import Column, String, Integer, Text, DateTime, ForeignKey, JSON, func
 from sqlalchemy.dialects.postgresql import UUID
 
 from ..core.database import Base
@@ -40,6 +40,8 @@ class PipelineRun(Base):
     node_states = Column(JSON, nullable=False, default=list, server_default="[]")
     # Why a run is 'waiting' (e.g. "Awaiting spec approval before planning"), for the UI.
     gate_reason = Column(String(255), nullable=True)
+    # Pipeline-level goal/payload for a doc-less general run (atlas #536), exposed to nodes as {{ input }}.
+    input = Column(Text, nullable=True)
     started_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)

@@ -33,7 +33,10 @@ class PipelineUpdate(BaseModel):
 
 
 class RunPipelineRequest(BaseModel):
-    document_id: uuid.UUID   # the target spec the pipeline runs against
+    # Optional target spec (spec pipelines). Omit for a general (doc-less) run — atlas #536.
+    document_id: Optional[uuid.UUID] = None
+    # Optional pipeline-level goal/payload, exposed to nodes as {{ input }}.
+    input: Optional[str] = None
 
 
 class PipelineRunResponse(BaseModel):

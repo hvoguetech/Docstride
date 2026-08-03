@@ -133,25 +133,32 @@ def _pipeline_run_or_404(pipeline, run_id: str, db: Session) -> PipelineRun:
                                 status_code=status.HTTP_201_CREATED)
 async def run_pipeline(slug: str, pipeline_id: str, body: RunPipelineRequest,
                        db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    """Start a run of this pipeline against a target spec document. Human + owner only; validates
-    the graph first (422 with the issues if it has errors), then dispatches the phases in order,
-    pausing at the human gates between them."""
+    """Start a run of this pipeline. Human + owner only; validates the graph first (422 with the
+    issues if it has errors), then dispatches the phases in order, pausing at the human gates.
+
+    Two modes (atlas #536): spec-targeted (``document_id`` given → the pipeline runs against that
+    spec) or GENERAL (no ``document_id`` → a doc-less agent-action run; ``input`` seeds ``{{ input }}``).
+    Spec-only nodes in a doc-less run fail at their step (they require a document)."""
     _require_human(current_user)
     ws = _ws_or_404(slug, db)
     _require_owner(ws, current_user)
     pipeline = _get_or_404(slug, pipeline_id, db)
 
-    document = db.query(Document).filter(Document.id == body.document_id).first()
-    if document is None:
-        raise HTTPException(status_code=404, detail="Document not found")
-    repository = db.query(Repository).filter(Repository.id == document.repository_id).first()
-    if repository is None:
-        raise HTTPException(status_code=404, detail="The document's project was not found")
-    ensure_repo_access(repository, current_user, db)
-    if repository.workspace_id != ws.id:
-        raise HTTPException(status_code=400, detail="The document's project is not in this workspace")
+    document = None
+    repository = None
+    if body.document_id is not None:
+        document = db.query(Document).filter(Document.id == body.document_id).first()
+        if document is None:
+            raise HTTPException(status_code=404, detail="Document not found")
+        repository = db.query(Repository).filter(Repository.id == document.repository_id).first()
+        if repository is None:
+            raise HTTPException(status_code=404, detail="The document's project was not found")
+        ensure_repo_access(repository, current_user, db)
+        if repository.workspace_id != ws.id:
+            raise HTTPException(status_code=400, detail="The document's project is not in this workspace")
 
-    pr = pipeline_executor.start(db, ws, pipeline, document, repository, current_user)
+    pr = pipeline_executor.start(db, ws, pipeline, document, repository, current_user,
+                                 pipeline_input=body.input)
     return PipelineRunResponse.model_validate(pr)
 
 
