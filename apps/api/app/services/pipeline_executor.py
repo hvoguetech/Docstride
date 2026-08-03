@@ -172,7 +172,8 @@ def start(db: Session, workspace, pipeline: AgentPipeline, document, repository,
     db.add(pr)
     db.commit()
     db.refresh(pr)
-    _enqueue(str(pr.id))
+    from . import pipeline_runtime
+    pipeline_runtime.resolve_pipeline_runtime().launch(str(pr.id))
     return pr
 
 
@@ -184,7 +185,8 @@ def resume(db: Session, pr: PipelineRun) -> PipelineRun:
     pr.status = "pending"
     pr.gate_reason = None
     db.commit()
-    _enqueue(str(pr.id))
+    from . import pipeline_runtime
+    pipeline_runtime.resolve_pipeline_runtime().resume(str(pr.id))
     return pr
 
 
