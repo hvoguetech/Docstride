@@ -31,6 +31,9 @@ from ..services import migration_provision  # noqa: F401 — registers Migration
 from ..services import migration_transfer  # noqa: F401 — registers MigrationTransferEngine on the port (worker side)
 from ..services import migration_codemod  # noqa: F401 — registers MigrationCodemodEngine on the port (worker side)
 from ..services import migration_deploy  # noqa: F401 — registers MigrationDeployEngine on the port (worker side)
+from ..services import inngest_runtime  # the inngest PipelineRuntime (worker side)
+
+inngest_runtime.register_if_enabled()  # registers the inngest runtime iff INNGEST_ENABLED (no-op otherwise)
 
 logger = logging.getLogger(__name__)
 

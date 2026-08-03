@@ -40,6 +40,10 @@ langchain-text-splitters>=1.0,<2
 langgraph==1.2.9
 langgraph-checkpoint-postgres==3.1.0
 
+# Inngest durable pipeline runtime (atlas #539 P1.5) — the B2 PipelineRuntime option. INERT unless
+# INNGEST_ENABLED; only used when PIPELINE_RUNTIME=inngest. See services/inngest_runtime.
+inngest==0.5.19
+
 # Object storage for agent-trace blobs (raw transcripts, full tool outputs,
 # context snapshots). Imported lazily — only required when STORAGE_DRIVER=minio.
 minio==7.2.7
