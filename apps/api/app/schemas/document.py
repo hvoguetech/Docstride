@@ -338,6 +338,17 @@ class SpecSectionCreate(BaseModel):
     assigned_agent: Optional[str] = None
 
 
+class ADRSectionCreate(BaseModel):
+    """Add an inline Architecture Decision Record section. Only the title is required; the ADR
+    fields default to blank placeholders (Status defaults to 'Proposed'). Server auto-numbers."""
+    title: str = Field(..., min_length=1, max_length=200)
+    status: Optional[str] = None
+    context: Optional[str] = None
+    decision: Optional[str] = None
+    consequences: Optional[str] = None
+    alternatives: Optional[str] = None
+
+
 class SpecSectionUpdate(BaseModel):
     """Schema for updating a spec section."""
     title: Optional[str] = None

@@ -458,37 +458,21 @@ function SpecSectionsPanel({
   };
 
   // Add an inline Architecture Decision Record as a numbered section (ADR-1, ADR-2, …). An ADR
-  // may be decided at any time during a spec's life, so it's just a section with the canonical
-  // structure — editable inline like any other. Reuses the section-create endpoint.
+  // may be decided at any time during a spec's life — including after it's LOCKED — so it goes
+  // through a dedicated endpoint that is NOT lock-gated (the server auto-numbers + structures it).
   const handleAddADR = async () => {
     const title = adrTitle.trim();
     if (!title) return;
     setIsAddingAdr(true);
     try {
-      const nums = sections.map((s) => {
-        const m = s.title.match(/^ADR-(\d+)\b/i);
-        return m ? parseInt(m[1], 10) : 0;
-      });
-      const n = (nums.length ? Math.max(0, ...nums) : 0) + 1;
-      const content = [
-        '**Status:** Proposed',
-        '',
-        '**Context:** ',
-        '',
-        '**Decision:** ',
-        '',
-        '**Consequences:** ',
-        '',
-        '**Alternatives Considered:** ',
-      ].join('\n');
-      await apiFetch(basePath, {
-        method: 'POST',
-        body: JSON.stringify({ title: `ADR-${n}: ${title}`, content, position: sections.length }),
-      });
+      const res = await apiFetch<{ title: string; adr_number: number }>(
+        `/repos/${owner}/${repo}/documents/${docId}/adr-section`,
+        { method: 'POST', body: JSON.stringify({ title }) },
+      );
       setShowAdrDialog(false);
       setAdrTitle('');
       onRefresh();
-      toast.success(`ADR-${n} added`);
+      toast.success(`${res?.title || 'ADR'} added`);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Failed to add ADR');
     } finally {

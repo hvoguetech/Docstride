@@ -50,6 +50,7 @@ from ..schemas.document import (
     DocumentCommentCreate,
     RequestReviewInput,
     SpecSectionCreate,
+    ADRSectionCreate,
     SpecSectionUpdate,
     AcceptanceCriterionCreate,
     AcceptanceCriterionUpdate,
@@ -2702,6 +2703,61 @@ async def create_section(
     db.commit()
     db.refresh(section)
     return {"id": str(section.id), "title": section.title, "status": section.status}
+
+
+@router.post("/{doc_id}/adr-section")
+async def add_adr_section(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: ADRSectionCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Add an inline Architecture Decision Record as a numbered section (ADR-1, ADR-2, …).
+
+    Deliberately NOT lock-gated: an architecture decision can be taken AFTER a spec is locked, and
+    an ADR is append-only/additive — it records a new decision without mutating the frozen structure
+    of the existing spec (same spirit as recording AC status on a locked spec). Write access is
+    still required. Numbering is server-authoritative (max existing ADR-N + 1)."""
+    import re
+    repository = _repo_only_or_404(owner, repo, db)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    doc_access.ensure_doc_write(db, repository, document, current_user)
+
+    existing = db.query(SpecSection).filter(SpecSection.document_id == doc_id).all()
+    nums = []
+    for s in existing:
+        m = re.match(r"ADR-(\d+)\b", (s.title or "").strip(), re.IGNORECASE)
+        if m:
+            nums.append(int(m.group(1)))
+    n = (max(nums) + 1) if nums else 1
+    position = max((s.position or 0 for s in existing), default=-1) + 1
+
+    def _f(v):
+        return (v or "").strip()
+
+    content = (
+        f"**Status:** {_f(data.status) or 'Proposed'}\n\n"
+        f"**Context:** {_f(data.context)}\n\n"
+        f"**Decision:** {_f(data.decision)}\n\n"
+        f"**Consequences:** {_f(data.consequences)}\n\n"
+        f"**Alternatives Considered:** {_f(data.alternatives)}"
+    )
+    section = SpecSection(
+        document_id=doc_id,
+        title=f"ADR-{n}: {data.title.strip()}",
+        content=content,
+        position=position,
+    )
+    db.add(section)
+    db.commit()
+    db.refresh(section)
+    return {"id": str(section.id), "title": section.title, "adr_number": n, "status": section.status}
 
 
 @router.patch("/{doc_id}/sections/{section_id}")
