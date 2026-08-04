@@ -76,6 +76,8 @@ interface SessionMsg {
 
 // Chat slash-commands — a keyboard-navigable menu appears while typing "/".
 const COMMANDS = [
+  { cmd: '/spec', args: '<type> — <what to build>', hint: 'draft a new spec of a given type',
+    usage: 'Usage: /spec <type> — <what to build>  ·  e.g. /spec Product Spec — a billing dashboard' },
   { cmd: '/ask', args: '<question>', hint: 'answer from the spec + its decision trail (read-only)',
     usage: 'Usage: /ask <question> — e.g. /ask what did we decide about auth?' },
   { cmd: '/refine', args: '<section> - <change>', hint: 'rewrite just that section',
@@ -123,6 +125,7 @@ export function SpecStudioChat({
   onSpecEdited,
   onOpenPlan,
   presetCategory,
+  presetPrompt,
   branch,
   scanRepos,
   onOpenScanPicker,
@@ -156,6 +159,9 @@ export function SpecStudioChat({
   // The document type to draft the NEXT new spec as — the Builder's "+ New" menu sets this when the
   // user picks a doc type. Seeds the composer's category (which they can still change).
   presetCategory?: string;
+  // The Builder's "+ New → Spec → <type>" seeds the composer with a "/spec <type> — " command line
+  // so the user can see and complete the spec-creation command (they can still edit it).
+  presetPrompt?: string;
   // The active PROJECT repo's branch — shown as the base chip in the "repos in scope" bar (panel).
   branch?: string;
   // Repos attached to SCAN for grounding (atlas #502) — EXTRA sources beyond the project repo, no
@@ -231,6 +237,12 @@ export function SpecStudioChat({
   useEffect(() => {
     if (presetCategory) setCategory(presetCategory);
   }, [presetCategory]);
+
+  // "+ New → Spec → <type>" also seeds the composer with the "/spec <type> — " command line, so the
+  // spec-creation command is visible and ready to complete. Keyed on presetPrompt.
+  useEffect(() => {
+    if (presetPrompt) setPrompt(presetPrompt);
+  }, [presetPrompt]);
 
   // Resolved structure templates for this workspace's document types — to preview the selected type.
   useEffect(() => {
@@ -552,20 +564,24 @@ export function SpecStudioChat({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pickedSpec, target, layout]);
 
-  async function run(mode: 'generate' | 'upload' | 'refine' | 'build', file?: File, uploadCategory?: string) {
+  async function run(mode: 'generate' | 'upload' | 'refine' | 'build', file?: File, uploadCategory?: string,
+                     promptOverride?: string, categoryOverride?: string) {
     if (busy) return;
     const { owner, repo } = splitTarget();
+    // /spec passes a clean description + resolved type; otherwise use the composer + category state.
+    const effPrompt = promptOverride ?? prompt;
+    const effCategory = categoryOverride ?? category;
     // Repo-less path (#401 Phase 2b): no project attached, but a workspace is active → draft a
     // WORKSPACE-level spec. It streams server-side; we hand the new doc to the host to open in the
     // read-only workspace doc-view (the repo-keyed panes don't apply until a project is bound).
     if (mode === 'generate' && (!owner || !repo) && workspaceSlug) {
-      if (!prompt.trim()) { setError('Describe the spec you want'); return; }
+      if (!effPrompt.trim()) { setError('Describe the spec you want'); return; }
       setBusy(true); setError(null); setLaunch(null);
       try {
         const res = await apiFetch<{ document_id: string; spec_url?: string | null }>(
           `/studio/workspaces/${encodeURIComponent(workspaceSlug)}/specs/generate`,
           { method: 'POST', body: JSON.stringify({
-            prompt, category,
+            prompt: effPrompt, category: effCategory,
             // Attach repos to SCAN for grounding (atlas #502) — the spec stays project-less.
             ...(scanRepos?.length ? { scan_repos: scanRepos } : {}),
           }) });
@@ -578,7 +594,7 @@ export function SpecStudioChat({
       return;
     }
     if (!owner || !repo) { setError('Pick or create a project first'); return; }
-    if (mode === 'generate' && !prompt.trim()) { setError('Describe the spec you want'); return; }
+    if (mode === 'generate' && !effPrompt.trim()) { setError('Describe the spec you want'); return; }
     if (mode === 'refine') {
       if (!pickedSpec) { setError('Select a spec to refine'); return; }
       if (!prompt.trim()) { setError('Describe the change to make'); return; }
@@ -602,7 +618,7 @@ export function SpecStudioChat({
       if (mode === 'generate') {
         res = await apiFetch<LaunchResponse>('/studio/specs/generate', {
           method: 'POST',
-          body: JSON.stringify({ owner, repo, prompt, category, reference_document_ids: refs.map((r) => r.id) }),
+          body: JSON.stringify({ owner, repo, prompt: effPrompt, category: effCategory, reference_document_ids: refs.map((r) => r.id) }),
         });
       } else if (mode === 'build') {
         // Build the selected spec — the execution router picks preview vs autonomous.
@@ -909,10 +925,31 @@ export function SpecStudioChat({
     if (!text) { setError('Type a message'); return; }
     const { owner, repo } = splitTarget();
 
+    // /spec <type> — <what to build> : draft a NEW spec of a given type. The Builder's
+    // "+ New → Spec → <type>" seeds this command; the type resolves to a category (falling back to
+    // the current one), and only the description after the dash is sent as the spec prompt.
+    if (text === '/spec' || text.startsWith('/spec ')) {
+      const arg = text.slice(5).trim();
+      let desc = arg, typeName = '';
+      const m = arg.match(/^(.+?)\s+(?:—|--|-)\s+([\s\S]+)$/);
+      if (m) { typeName = m[1].trim(); desc = m[2].trim(); }
+      if (!desc) { setError(COMMANDS[0].usage); return; }
+      let catSlug = category;
+      if (typeName) {
+        const found = categories.find(
+          (c) => c.slug === typeName.toLowerCase() || c.name.toLowerCase() === typeName.toLowerCase());
+        if (found) catSlug = found.slug;
+      }
+      setCategory(catSlug);
+      setPrompt('');
+      run('generate', undefined, undefined, desc, catSlug);
+      return;
+    }
+
     // Slash-commands (chat-native). /ask = read-only Q&A; /refine = section-scoped edit.
     if (text === '/ask' || text.startsWith('/ask ')) {
       const q = text.slice(4).trim();
-      if (!q) { setError(COMMANDS[0].usage); return; }
+      if (!q) { setError(COMMANDS[1].usage); return; }
       if (!pickedSpec || !owner || !repo) { setError('Open a spec first, then /ask about it'); return; }
       setAsking(true); setError(null);
       try {
@@ -939,7 +976,7 @@ export function SpecStudioChat({
         const m = arg.match(/^(.+?)(?:\s*:\s*|\s+(?:—|--|-)\s+)([\s\S]+)$/);
         if (m) { section = m[1].trim(); change = m[2].trim(); }
       }
-      if (!section || !change) { setError(COMMANDS[1].usage); return; }
+      if (!section || !change) { setError(COMMANDS[2].usage); return; }
       setAsking(true); setError(null);
       try {
         await apiFetch(
@@ -979,7 +1016,7 @@ export function SpecStudioChat({
         return;
       }
       const who = arg.replace(/^@/, '');   // "@jane" or "jane"
-      if (!who) { setError(COMMANDS[2].usage); return; }
+      if (!who) { setError(COMMANDS[3].usage); return; }
       setAsking(true); setError(null);
       try {
         // Reuse the doc-share grant — a viewer grant lets a workspace member open the spec and

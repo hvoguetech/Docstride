@@ -51,6 +51,10 @@ interface ReposResponse {
 }
 // A repo attached to a spec purely for the agent to SCAN/ground on (atlas #502) — no project created.
 type ScanRepo = { owner: string; repo: string; github_url: string; branch: string | null };
+// "Attach repos to scan" (#502) is hidden per product decision — it served no clear purpose in the
+// Builder. The backend (scan-repos endpoints, scan_repos on generate) is left intact; flip this to
+// re-enable the UI (the menu item, the picker dialog, and the scope-bar attach chips/button).
+const SCAN_ENABLED = false;
 // A spec row for the cross-project switcher (GET /builder/specs). Each carries its project
 // (owner/repo) — so selecting a spec binds both the active doc and its project — plus its
 // editorial category, so the switcher can group by category.
@@ -103,6 +107,7 @@ export default function BuilderPage() {
   const [scanRepos, setScanRepos] = useState<ScanRepo[]>([]);
   const [docTypes, setDocTypes] = useState<{ slug: string; name: string }[]>([]); // platform doc types
   const [presetCategory, setPresetCategory] = useState('');  // "+ New" picks a type → seeds the composer
+  const [presetPrompt, setPresetPrompt] = useState('');      // …and seeds the "/spec <type> — " command line
   // The active workspace (drives the repo-less "draft without a project" path — #401 Phase 2b).
   const [workspaceSlug, setWorkspaceSlug] = useState<string>('');
   const [workspaces, setWorkspaces] = useState<{ slug: string; name?: string; owner_id?: string }[]>([]);
@@ -501,7 +506,7 @@ export default function BuilderPage() {
                 {(docTypes.length ? docTypes : [{ slug: 'product-spec', name: 'Product Spec' }]).map((t) => (
                   <DropdownMenuItem
                     key={t.slug}
-                    onClick={() => { setActiveSessionId(null); setActiveDoc(null); setPresetCategory(t.slug); setSpecSearch(''); }}
+                    onClick={() => { setActiveSessionId(null); setActiveDoc(null); setPresetCategory(t.slug); setPresetPrompt(`/spec ${t.name} — `); setSpecSearch(''); }}
                     className="gap-2"
                   >
                     <FileText className="h-4 w-4 shrink-0 text-[hsl(var(--copper))]" />
@@ -523,7 +528,7 @@ export default function BuilderPage() {
             </DropdownMenuItem>
             {/* Attach repos the agent SCANS for grounding (atlas #501/#502) — works with or without a
                 project; extras add to the project's own repo. Opens the multi-select picker. */}
-            {workspaceSlug && (
+            {SCAN_ENABLED && workspaceSlug && (
               <DropdownMenuItem onClick={() => setScanOpen(true)} className="gap-2">
                 <Search className="h-4 w-4 shrink-0" /> Attach repos to scan
               </DropdownMenuItem>
@@ -547,6 +552,13 @@ export default function BuilderPage() {
             >
               {workspaces.map((w) => <option key={w.slug} value={w.slug}>{w.name || w.slug}</option>)}
             </select>
+          )}
+          {/* Active spec's document type — so the selected type is always visible on the top bar. */}
+          {activeDocId && !activeSessionId && activeSpecRow?.category?.name && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium text-muted-foreground">
+              <FileText className="h-3 w-3 text-[hsl(var(--copper))]" />
+              {activeSpecRow.category.name}
+            </span>
           )}
           <span className={cn('inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium', TONE_CLS[status.tone])}>
             <span className="h-1.5 w-1.5 rounded-full bg-current opacity-70" />
@@ -577,15 +589,17 @@ export default function BuilderPage() {
         }}
       />
 
-      {/* Attach repos to SCAN for grounding (atlas #501/#502) — multi-select, no project created. */}
-      <ImportRepoDialog
-        open={scanOpen}
-        onOpenChange={setScanOpen}
-        username={user?.username || ''}
-        onImported={() => { /* unused in scan mode */ }}
-        onScanSelected={toggleScanRepo}
-        scanSelectedUrls={scanRepos.map((r) => r.github_url)}
-      />
+      {/* Attach repos to SCAN for grounding (atlas #501/#502) — hidden (SCAN_ENABLED). */}
+      {SCAN_ENABLED && (
+        <ImportRepoDialog
+          open={scanOpen}
+          onOpenChange={setScanOpen}
+          username={user?.username || ''}
+          onImported={() => { /* unused in scan mode */ }}
+          onScanSelected={toggleScanRepo}
+          scanSelectedUrls={scanRepos.map((r) => r.github_url)}
+        />
+      )}
 
       {/* ── Panes ───────────────────────────────────────────────────────────── */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -608,15 +622,16 @@ export default function BuilderPage() {
             workspaceSlug={workspaceSlug || undefined}
             activeRepo={owner && repo ? activeRepo : undefined}
             branch={owner && repo ? (activeBranch || undefined) : undefined}
-            scanRepos={scanRepos}
-            onOpenScanPicker={() => setScanOpen(true)}
-            onRemoveScanRepo={removeScanRepo}
+            scanRepos={SCAN_ENABLED ? scanRepos : []}
+            onOpenScanPicker={SCAN_ENABLED ? () => setScanOpen(true) : undefined}
+            onRemoveScanRepo={SCAN_ENABLED ? removeScanRepo : undefined}
             activeDocId={activeDocId || undefined}
             activeSpecTitle={activeSpecRow?.title || undefined}
             onClearActiveSpec={() => setActiveDoc(null)}
             onSpecEdited={() => { setSpecRefreshTick((t) => t + 1); loadSpecs(); }}
             onOpenPlan={() => { setActiveTab('plan'); setPlanNonce((n) => n + 1); }}
             presetCategory={presetCategory}
+            presetPrompt={presetPrompt}
           >
             {/* Open clarifying questions as answerable cards (answer → Refine). Live dialogue lives
                 here in the conversation; the resolved record is the right-pane Decisions tab. */}
