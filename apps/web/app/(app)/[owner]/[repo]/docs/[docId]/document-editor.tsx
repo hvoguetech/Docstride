@@ -78,6 +78,7 @@ import {
   Bot,
   Loader2,
   Upload,
+  ScrollText,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -379,6 +380,11 @@ function SpecSectionsPanel({
   const [newAgent, setNewAgent] = useState('');
   const [isAddingSection, setIsAddingSection] = useState(false);
 
+  // Add ADR (inline Architecture Decision Record section) state
+  const [showAdrDialog, setShowAdrDialog] = useState(false);
+  const [adrTitle, setAdrTitle] = useState('');
+  const [isAddingAdr, setIsAddingAdr] = useState(false);
+
   // Edit section form state
   const [editTitle, setEditTitle] = useState('');
   const [editContent, setEditContent] = useState('');
@@ -448,6 +454,45 @@ function SpecSectionsPanel({
       toast.error(error instanceof Error ? error.message : 'Failed to add section');
     } finally {
       setIsAddingSection(false);
+    }
+  };
+
+  // Add an inline Architecture Decision Record as a numbered section (ADR-1, ADR-2, …). An ADR
+  // may be decided at any time during a spec's life, so it's just a section with the canonical
+  // structure — editable inline like any other. Reuses the section-create endpoint.
+  const handleAddADR = async () => {
+    const title = adrTitle.trim();
+    if (!title) return;
+    setIsAddingAdr(true);
+    try {
+      const nums = sections.map((s) => {
+        const m = s.title.match(/^ADR-(\d+)\b/i);
+        return m ? parseInt(m[1], 10) : 0;
+      });
+      const n = (nums.length ? Math.max(0, ...nums) : 0) + 1;
+      const content = [
+        '**Status:** Proposed',
+        '',
+        '**Context:** ',
+        '',
+        '**Decision:** ',
+        '',
+        '**Consequences:** ',
+        '',
+        '**Alternatives Considered:** ',
+      ].join('\n');
+      await apiFetch(basePath, {
+        method: 'POST',
+        body: JSON.stringify({ title: `ADR-${n}: ${title}`, content, position: sections.length }),
+      });
+      setShowAdrDialog(false);
+      setAdrTitle('');
+      onRefresh();
+      toast.success(`ADR-${n} added`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Failed to add ADR');
+    } finally {
+      setIsAddingAdr(false);
     }
   };
 
@@ -530,6 +575,10 @@ function SpecSectionsPanel({
           <Button variant="outline" size="sm" onClick={() => setShowAddDialog(true)}>
             <Plus className="h-4 w-4 mr-1.5" />
             Add Section
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => setShowAdrDialog(true)} title="Add an Architecture Decision Record section">
+            <ScrollText className="h-4 w-4 mr-1.5" />
+            Add ADR
           </Button>
           <Button
             variant="outline"
@@ -804,6 +853,38 @@ function SpecSectionsPanel({
             >
               <Plus className="h-4 w-4 mr-1.5" />
               {isAddingSection ? 'Adding...' : 'Add Section'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Add ADR Dialog — inserts a numbered ADR section with the canonical structure */}
+      <Dialog open={showAdrDialog} onOpenChange={setShowAdrDialog}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Add Architecture Decision Record</DialogTitle>
+            <DialogDescription>
+              Adds a numbered ADR section (Status · Context · Decision · Consequences · Alternatives)
+              to this document. Fill in the fields inline after it&apos;s added.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 py-2">
+            <Label htmlFor="adr-title" className="text-sm font-medium">Decision title</Label>
+            <Input
+              id="adr-title"
+              placeholder="e.g., Use event sourcing for orders"
+              value={adrTitle}
+              onChange={(e) => setAdrTitle(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleAddADR(); } }}
+              autoFocus
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowAdrDialog(false)} disabled={isAddingAdr}>
+              Cancel
+            </Button>
+            <Button onClick={handleAddADR} disabled={isAddingAdr || !adrTitle.trim()}>
+              {isAddingAdr ? 'Adding…' : 'Add ADR'}
             </Button>
           </DialogFooter>
         </DialogContent>
