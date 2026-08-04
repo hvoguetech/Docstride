@@ -73,6 +73,7 @@ BUILTIN_CATEGORIES = [
     ("product-spec",    "Product Spec",    ContextType.durable_knowledge, "Product specification / PRD describing what to build."),
     ("design-doc",      "Design Doc",      ContextType.durable_knowledge, "Technical design document for a feature or change."),
     ("decision-record", "Decision Record", ContextType.decision,          "Why we chose X — append-only, superseded not edited."),
+    ("adr",             "Architecture Decision Record", ContextType.decision, "A single architecture decision (Nygard/MADR): status, context, decision, consequences. Append-only — superseded, not edited. Standalone or an addendum to a spec."),
     ("runbook",         "Runbook",         ContextType.durable_knowledge, "Operational runbook / how-to."),
     ("research-note",   "Research Note",   ContextType.working_state,      "Exploratory research, open questions, working notes."),
     ("backend-dev",     "Backend Development Spec", ContextType.durable_knowledge, "Implementation spec for backend work — checked against a required structure (goal, scope, data model, API contract, permissions, error handling, ACs, tests, …)."),

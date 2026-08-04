@@ -143,6 +143,15 @@ CODE_DEFAULT_TEMPLATES: dict[str, list[dict]] = {
         _s("alternatives", "Alternatives", "Options considered and rejected.", required=False),
         _s("status", "Status", "Proposed / accepted / superseded.", required=False),
     ],
+    # Architecture Decision Record — canonical Nygard/MADR structure. Append-only: a new ADR
+    # supersedes an old one rather than editing it.
+    "adr": [
+        _s("status", "Status", "Proposed / Accepted / Deprecated / Superseded (link the ADR that replaces this one)."),
+        _s("context", "Context", "The problem, the architectural forces at play, and the constraints."),
+        _s("decision", "Decision", "The change we're making — stated in full, active voice ('We will …')."),
+        _s("consequences", "Consequences", "What becomes easier or harder as a result — positive AND negative."),
+        _s("alternatives", "Alternatives Considered", "Options weighed and why they were not chosen.", required=False),
+    ],
     "runbook": [
         _s("purpose", "Purpose", "What this runbook is for and when to use it."),
         _s("prerequisites", "Prerequisites", "Access, tools, preconditions.", required=False),
