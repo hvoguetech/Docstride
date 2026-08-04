@@ -35,6 +35,7 @@ from .spec_quality_score import SpecQualityScore, SPEC_QUALITY_ATTRIBUTES
 from .spec_structure import SpecStructureCheck, STRUCTURE_STATUSES
 from .prompt_template import PromptTemplate, PROMPT_SCOPES
 from .document_category import DocumentCategory, BUILTIN_CATEGORIES
+from .document_field_definition import DocumentFieldDefinition, FIELD_TYPES
 from .skill import Skill, render_skill_md
 from .agent_definition import AgentDefinition, NODE_TYPES, AGENT_RUNTIMES, BUILTIN_AGENTS
 from .agent_role import AgentRole, BUILTIN_ROLES, CUSTOM_ROLE_KEY

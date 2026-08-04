@@ -306,6 +306,10 @@ class Document(Base):
     # A LIST of repos to scan (atlas #502): [{owner, repo, github_url, branch}]. Supersedes the single
     # scan_github_* above (kept as legacy). A project-bound spec grounds on the project repo PLUS these.
     scan_repos = Column(JSONB, nullable=True)
+    # Custom metadata field VALUES (DMS governance) — { field_key: value } keyed by the workspace's
+    # DocumentFieldDefinition keys. Free-form JSONB so adding a field never needs a migration; the
+    # definitions (label/type/options/required) live in document_field_definitions.
+    properties = Column(JSONB, nullable=True)
     # Orthogonal to category: this doc is a reusable template/skeleton, not real content.
     is_template = Column(
         Boolean,

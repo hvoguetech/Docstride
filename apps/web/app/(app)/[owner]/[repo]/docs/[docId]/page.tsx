@@ -13,6 +13,7 @@ import { DocumentEditor } from './document-editor';
 import { SpecQuestionsPanel } from './spec-questions-panel';
 import { SpecReviewPanel } from './spec-review-panel';
 import { SpecCoveragePanel } from './spec-coverage-panel';
+import { DocumentPropertiesPanel } from './document-properties-panel';
 import { AcAttributionPanel } from './ac-attribution-panel';
 import { SpecLinkedIssuesPanel } from './spec-linked-issues-panel';
 import { DocsSidebar } from '../docs-sidebar';
@@ -271,6 +272,7 @@ export default function DocumentPage() {
                   empty) so they're visible without opening the on-demand Document Info panel. */}
               <div className="px-4 pt-3 space-y-3 empty:hidden">
                 <SpecLinkedIssuesPanel owner={owner} repo={repo} docId={docId} />
+                <DocumentPropertiesPanel owner={owner} repo={repo} docId={docId} />
                 <SpecCoveragePanel owner={owner} repo={repo} docId={docId} docTitle={document.title} onPlanIssues={() => setPlanOpen(true)} />
                 <AcAttributionPanel owner={owner} repo={repo} docId={docId} />
                 <SpecQuestionsPanel owner={owner} repo={repo} docId={docId} />

@@ -172,6 +172,8 @@ class DocumentResponse(BaseModel):
     is_template: bool = False
     # What project context the writer grounded the last generation on (atlas #401): {specs, code, issues}.
     grounding: Optional[dict] = None
+    # Custom metadata values (DMS governance): { field_key: value }.
+    properties: Optional[dict] = None
     created_at: datetime
     updated_at: datetime
 
@@ -328,6 +330,41 @@ class RequestReviewInput(BaseModel):
 
 
 # ── Spec Section schemas ──────────────────────────────────────────────
+
+
+# ── Custom document metadata (DMS governance) ──────────────────────────
+
+
+class DocumentFieldDefinitionCreate(BaseModel):
+    """Define a custom metadata field for a workspace (optionally scoped to one document type)."""
+    key: str = Field(..., min_length=1, max_length=80, description="Value key stored on the doc")
+    label: str = Field(..., min_length=1, max_length=200)
+    field_type: str = Field("text", description="text | number | date | select | boolean")
+    options: Optional[List[str]] = None            # for select
+    required: bool = False
+    category_slug: Optional[str] = None            # None = all document types
+    sort_order: int = 0
+
+
+class DocumentFieldDefinitionResponse(BaseModel):
+    id: uuid.UUID
+    workspace_id: uuid.UUID
+    category_slug: Optional[str] = None
+    key: str
+    label: str
+    field_type: str
+    options: Optional[List[str]] = None
+    required: bool
+    sort_order: int
+
+    class Config:
+        from_attributes = True
+
+
+class DocumentPropertiesUpdate(BaseModel):
+    """Set custom metadata VALUES on a document. Merged into Document.properties by key; a null
+    value clears that key."""
+    properties: dict = Field(default_factory=dict)
 
 
 class SpecSectionCreate(BaseModel):

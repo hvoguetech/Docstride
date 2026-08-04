@@ -32,6 +32,7 @@ from ..services import document_categories
 from ..schemas.document import (
     DocumentCreate,
     DocumentUpdate,
+    DocumentPropertiesUpdate,
     DocumentResponse,
     DocumentDetailResponse,
     DocumentListResponse,
@@ -1407,6 +1408,38 @@ async def update_document(
     db.commit()
     db.refresh(document)
 
+    return DocumentResponse.model_validate(document)
+
+
+@router.patch("/{doc_id}/properties", response_model=DocumentResponse)
+async def update_document_properties(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: DocumentPropertiesUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Set custom metadata VALUES on a document (DMS governance). Merged by key into
+    ``document.properties``; a null value clears that key. NOT lock-gated — metadata is
+    governance data about the doc, not the frozen spec structure."""
+    repository = _repo_only_or_404(owner, repo, db)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    doc_access.ensure_doc_write(db, repository, document, current_user)
+
+    current = dict(document.properties or {})
+    for k, v in (data.properties or {}).items():
+        if v is None:
+            current.pop(k, None)
+        else:
+            current[k] = v
+    document.properties = current
+    db.commit()
+    db.refresh(document)
     return DocumentResponse.model_validate(document)
 
 
