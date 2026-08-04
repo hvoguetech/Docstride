@@ -36,8 +36,11 @@ import {
 import {
   Sparkles, Plus, LayoutGrid, PenTool, ClipboardCheck, Monitor, Activity, ArrowRight,
   ScrollText, Github, Search, ChevronDown, ExternalLink, Network, FileText, MessageSquare,
+  Rocket, MoreHorizontal, Loader2,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { SessionChat } from '@/components/builder/session-chat';
+import { ShareDialog } from '@/app/(app)/[owner]/[repo]/docs/[docId]/share-dialog';
 
 interface Repo {
   id?: string;
@@ -108,6 +111,7 @@ export default function BuilderPage() {
   const [docTypes, setDocTypes] = useState<{ slug: string; name: string }[]>([]); // platform doc types
   const [presetCategory, setPresetCategory] = useState('');  // "+ New" picks a type → seeds the composer
   const [presetPrompt, setPresetPrompt] = useState('');      // …and seeds the "/spec <type> — " command line
+  const [creatingRelease, setCreatingRelease] = useState(false);  // "Release from spec" top-bar CTA
   // The active workspace (drives the repo-less "draft without a project" path — #401 Phase 2b).
   const [workspaceSlug, setWorkspaceSlug] = useState<string>('');
   const [workspaces, setWorkspaces] = useState<{ slug: string; name?: string; owner_id?: string }[]>([]);
@@ -362,6 +366,21 @@ export default function BuilderPage() {
     setActiveTab('spec');  // selecting a spec → show the spec first
   };
 
+  // "Release from spec" CTA — create a release seeded from the active spec, then jump to it.
+  const createReleaseFromSpec = async () => {
+    if (!activeDocId || !owner || !repo || creatingRelease) return;
+    setCreatingRelease(true);
+    try {
+      const rel = await apiFetch<{ id: string }>(`/repos/${owner}/${repo}/releases`, {
+        method: 'POST', body: JSON.stringify({ spec_document_id: activeDocId }),
+      });
+      router.push(`/${owner}/${repo}/releases/${rel.id}`);
+    } catch (e: any) {
+      toast.error(e?.message || 'Failed to create release from spec');
+      setCreatingRelease(false);
+    }
+  };
+
   // Search + group the specs by category (first-seen order; list is already newest-first).
   const specQuery = specSearch.trim().toLowerCase();
   const visibleSpecs = specQuery
@@ -564,6 +583,28 @@ export default function BuilderPage() {
             <span className="h-1.5 w-1.5 rounded-full bg-current opacity-70" />
             {status.label}
           </span>
+          {/* Important spec CTAs — reachable without leaving the Builder (atlas). */}
+          {activeDocId && repoBase && (
+            <>
+              <ShareDialog owner={owner} repo={repo} docId={activeDocId} />
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button size="sm" variant="ghost" className="h-8 px-2" title="More spec actions">
+                    <MoreHorizontal className="h-4 w-4" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem onClick={() => setActiveTab('plan')} className="gap-2">
+                    <Sparkles className="h-4 w-4" /> Plan issues
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={createReleaseFromSpec} disabled={creatingRelease} className="gap-2">
+                    {creatingRelease ? <Loader2 className="h-4 w-4 animate-spin" /> : <Rocket className="h-4 w-4" />}
+                    Release from spec
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </>
+          )}
           {activeDocId && repoBase && (
             <Button asChild size="sm" variant="outline" className="h-8 gap-1.5">
               <Link href={`${repoBase}/docs/${activeDocId}`}>
