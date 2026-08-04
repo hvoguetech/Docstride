@@ -6,8 +6,9 @@ skills API** (the same repo-scoped endpoints the `ros` MCP/agents use), so a tea
 fresh agent sandbox gets the workspace's *current* skills with one command. The installed
 command is `ros`.
 
-> Confirm `ros-cli` is available on npm before `npm publish` (or set your own scope, e.g.
-> `@your-org/ros`).
+> **Not published to npm yet.** Until it is, run it from a checkout or a **downloaded zip** with
+> `npx .` (see [Download & run](#download--run-offline-zip)). The `npx ros-cli …` forms below apply
+> once published — confirm the name is free first, or use a scope like `@your-org/ros`.
 
 Two modes: **online** (default — always current) or **offline** (from a snapshot baked into
 the package by `ros bundle`, so a downloaded folder installs with no network).
@@ -36,6 +37,7 @@ npx ros-cli bundle [owner/repo] [options]    # snapshot the repo's skills into t
 | `--key <gpc_…>` | Agent API key |
 | `--owner` / `--repo` | Repo, if not given as `owner/repo` |
 | `--offline` | (`init`) Install skills from the bundled snapshot instead of the API |
+| `--from <dir>` | (`bundle`) Snapshot skills from a local `<slug>/SKILL.md` dir — no key/network |
 | `--global` | Install into `~/.claude` instead of `./.claude` |
 | `--dir <path>` | Install into `<path>/.claude` |
 | `--skills-only` | Skills only (skip hooks) |
@@ -69,9 +71,34 @@ installs those skills with no network and no key. Re-run `ros bundle` to refresh
 bundled, so they install offline regardless.
 
 ```bash
-npx ros-cli bundle marut/atlas --key gpc_…    # refresh the baked-in snapshot
-npx ros-cli init --offline                    # install it anywhere, no network
+npx ros-cli bundle marut/atlas --key gpc_…       # refresh the baked-in snapshot (live API)
+npx ros-cli bundle --from ./.claude/skills       # …or from a local dir — no key, no network
+npx ros-cli init --offline                       # install it anywhere, no network
 ```
+
+## Download & run (offline zip)
+
+For a teammate or a fresh machine — no key, no network, no `npm install`: hand them a **zip** of this
+package (skills already baked into `assets/skills/`) and they run it with `npx .` from the unzipped
+folder. The package is dependency-free, so `npx .` runs instantly.
+
+Build the zip (skills come from whatever is currently baked in — refresh first with
+`ros bundle …` or `ros bundle --from <dir>`):
+
+```bash
+npm run dist        # → dist/ros-skills.zip  (also copies to apps/web/public/ros-skills.zip if present)
+```
+
+Recipient:
+
+```bash
+unzip ros-skills.zip -d ros
+cd ros
+npx . init --offline --global      # → ~/.claude  (omit --global for ./.claude, or --dir <path>)
+```
+
+The web app serves the built zip at `/ros-skills.zip`, linked from the user guide (Skills → *download
+& npx*), so onboarding is a one-click download.
 
 ## What it writes
 
