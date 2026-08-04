@@ -10,7 +10,8 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
-import { FileText, Loader2, ExternalLink, ShieldCheck, AlertTriangle, Wand2, X, Boxes } from 'lucide-react';
+import { toast } from 'sonner';
+import { FileText, Loader2, ExternalLink, ShieldCheck, AlertTriangle, Wand2, X, Boxes, History, RotateCcw, ArrowLeft } from 'lucide-react';
 
 interface Doc {
   id: string;
@@ -20,6 +21,14 @@ interface Doc {
   current_revision?: { content_text?: string } | null;
   // What project context the writer grounded the last generation on (atlas #401).
   grounding?: { specs?: number; code?: number; issues?: number } | null;
+}
+
+// A revision summary from GET …/revisions (newest first; content fetched on demand).
+interface Rev {
+  id: string;
+  revision_number: number;
+  summary?: string | null;
+  created_at?: string | null;
 }
 
 // Structure conformance vs the document type's template (atlas #372) — the readiness badge.
@@ -56,6 +65,12 @@ export function BuilderSpec({ owner, repo, docId, refreshTick }: { owner: string
   const [refineInstruction, setRefineInstruction] = useState('');
   const [refining, setRefining] = useState(false);
   const [refineError, setRefineError] = useState<string | null>(null);
+  // Revision history (atlas) — list, preview a past revision, revert. Read from the same endpoints
+  // the full doc editor uses; surfaced here so history is reachable without leaving the Builder.
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [revisions, setRevisions] = useState<Rev[] | null>(null);
+  const [viewingRev, setViewingRev] = useState<{ n: number; content: string } | null>(null);
+  const [reverting, setReverting] = useState(false);
 
   useEffect(() => {
     if (!docId) { setDoc(null); return; }
@@ -77,6 +92,55 @@ export function BuilderSpec({ owner, repo, docId, refreshTick }: { owner: string
       .catch(() => { if (!cancelled) setLint(null); });
     return () => { cancelled = true; };
   }, [owner, repo, docId, refreshTick]);
+
+  // Switching spec resets the history view.
+  useEffect(() => { setHistoryOpen(false); setViewingRev(null); setRevisions(null); }, [docId]);
+
+  // Load the revision list when history opens (and after a revert).
+  useEffect(() => {
+    if (!historyOpen || !docId) return;
+    let cancelled = false;
+    apiFetch<Rev[]>(`/repos/${owner}/${repo}/documents/${docId}/revisions`)
+      .then((r) => { if (!cancelled) setRevisions(Array.isArray(r) ? r : []); })
+      .catch(() => { if (!cancelled) setRevisions([]); });
+    return () => { cancelled = true; };
+  }, [historyOpen, owner, repo, docId, refreshTick]);
+
+  const viewRevision = async (r: Rev) => {
+    try {
+      const full = await apiFetch<{ content_text?: string }>(
+        `/repos/${owner}/${repo}/documents/${docId}/revisions/${r.id}`);
+      setViewingRev({ n: r.revision_number, content: (full?.content_text || '').trim() });
+    } catch { toast.error('Could not load that revision.'); }
+  };
+
+  const revertTo = async (n: number) => {
+    if (!docId || reverting) return;
+    setReverting(true);
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/documents/${docId}/revert`, {
+        method: 'POST', body: JSON.stringify({ revision_number: n }),
+      });
+      toast.success(`Reverted to v${n}`);
+      setViewingRev(null);
+      setHistoryOpen(false);
+      const d = await apiFetch<Doc>(`/repos/${owner}/${repo}/documents/${docId}`);
+      setDoc(d);
+    } catch (e: any) {
+      toast.error(e?.message === undefined ? 'Revert failed' : (e.message || 'Revert failed'));
+    } finally {
+      setReverting(false);
+    }
+  };
+
+  function relTime(iso?: string | null): string {
+    if (!iso) return '';
+    const s = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
+    if (s < 60) return 'just now';
+    if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+    if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+    return `${Math.floor(s / 86400)}d ago`;
+  }
 
   if (!docId) return <div className="text-sm text-muted-foreground">Generate or pick a spec to read it here.</div>;
   if (loading && !doc) return <div className="flex justify-center py-8"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>;
@@ -147,6 +211,14 @@ export function BuilderSpec({ owner, repo, docId, refreshTick }: { owner: string
             <Wand2 className="h-3.5 w-3.5" /> Refine
           </button>
         )}
+        <button
+          type="button"
+          onClick={() => { setHistoryOpen((o) => !o); setViewingRev(null); }}
+          title="Revision history"
+          className={`inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs hover:bg-muted ${historyOpen ? 'bg-muted text-foreground' : 'text-muted-foreground'}`}
+        >
+          <History className="h-3.5 w-3.5" /> History
+        </button>
         <Link href={`/${owner}/${repo}/docs/${doc.id}`} className="shrink-0 text-xs text-primary hover:underline">
           <ExternalLink className="mr-0.5 inline h-3 w-3" />Open
         </Link>
@@ -218,7 +290,51 @@ export function BuilderSpec({ owner, repo, docId, refreshTick }: { owner: string
           </span>
         </div>
       )}
-      {body ? (
+      {historyOpen ? (
+        <div className="space-y-2">
+          {viewingRev ? (
+            <>
+              <div className="flex items-center gap-2 border-b pb-2">
+                <button type="button" onClick={() => setViewingRev(null)}
+                  className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+                  <ArrowLeft className="h-3.5 w-3.5" /> Back
+                </button>
+                <span className="text-sm font-medium">Revision v{viewingRev.n}</span>
+                <Button size="sm" variant="outline" className="ml-auto h-7 gap-1 text-xs"
+                  disabled={reverting} onClick={() => revertTo(viewingRev.n)}>
+                  {reverting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5" />}
+                  Revert to this
+                </Button>
+              </div>
+              {viewingRev.content ? (
+                <div className={MD_CLASS}>
+                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{viewingRev.content}</ReactMarkdown>
+                </div>
+              ) : (
+                <div className="text-sm text-muted-foreground">This revision has no content.</div>
+              )}
+            </>
+          ) : revisions === null ? (
+            <div className="flex justify-center py-6"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>
+          ) : revisions.length === 0 ? (
+            <div className="text-sm text-muted-foreground">No revision history yet.</div>
+          ) : (
+            <ul className="divide-y divide-border/60 rounded-md border">
+              {revisions.map((r, i) => (
+                <li key={r.id}>
+                  <button type="button" onClick={() => viewRevision(r)}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-muted/50">
+                    <span className="font-mono text-xs text-muted-foreground">v{r.revision_number}</span>
+                    <span className="min-w-0 flex-1 truncate">{r.summary || 'Revision'}</span>
+                    {i === 0 && <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">current</span>}
+                    <span className="shrink-0 text-[11px] text-muted-foreground">{relTime(r.created_at)}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      ) : body ? (
         <div className={MD_CLASS}>
           <ReactMarkdown remarkPlugins={[remarkGfm]}>{body}</ReactMarkdown>
         </div>
