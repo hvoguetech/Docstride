@@ -162,6 +162,68 @@ def body_sections(body_md: str) -> dict[str, str]:
     return out
 
 
+def _heading_at(line: str):
+    """(level, comment-stripped title) if `line` is an ATX heading (## .. ######), else None."""
+    m = _HEADING.match(line)
+    if not m:
+        return None
+    return len(m.group(1)), _COMMENT.sub("", m.group(2)).strip()
+
+
+def _find_section(lines: list[str], section_title: str):
+    """(start, end, level) of the section whose heading best-matches `section_title`, or None.
+    Match is the SAME token-subset the #372 badge uses (so 'Requirements' finds 'Functional
+    Requirements'). `end` is exclusive — the next heading at the same or higher level (or EOF)."""
+    from .spec_writer import _norm_tokens
+    want = _norm_tokens(section_title)
+    if not want:
+        return None
+    heads = []  # (idx, level, tokens)
+    for i, ln in enumerate(lines):
+        h = _heading_at(ln)
+        if h:
+            heads.append((i, h[0], _norm_tokens(h[1])))
+    target = next((h for h in heads if h[2] == want), None) \
+        or next((h for h in heads if want <= h[2]), None)
+    if target is None:
+        return None
+    ti, tlvl, _ = target
+    end = len(lines)
+    for (i, lvl, _t) in heads:
+        if i > ti and lvl <= tlvl:
+            end = i
+            break
+    return ti, end, tlvl
+
+
+def extract_section(body_md: str, section_title: str) -> str | None:
+    """The full markdown block (heading + body) of the section matching `section_title`, or None.
+    Pure — used to scope a Spec Agent proposal to a single section (atlas — Spec Agent §3)."""
+    lines = (body_md or "").splitlines()
+    found = _find_section(lines, section_title)
+    if found is None:
+        return None
+    ti, end, _ = found
+    return "\n".join(lines[ti:end]).strip() or None
+
+
+def splice_section(body_md: str, section_title: str, new_section_md: str) -> str:
+    """Replace the section matching `section_title` with `new_section_md` (which should include its own
+    heading); if no such section exists, append it. ONLY that section changes — every other line is
+    preserved byte-for-byte. Pure. Same heading match as the structure badge/linter."""
+    lines = (body_md or "").splitlines()
+    block = (new_section_md or "").strip("\n").splitlines()
+    found = _find_section(lines, section_title)
+    if found is not None:
+        ti, end, _ = found
+        tail = ([""] + lines[end:]) if end < len(lines) else []
+        spliced = lines[:ti] + block + tail
+    else:
+        sep = [""] if (lines and lines[-1].strip()) else []
+        spliced = (lines + sep + block) if lines else block
+    return "\n".join(spliced).strip() + "\n"
+
+
 def _count_items(content: str) -> int:
     return sum(1 for ln in content.splitlines() if _BULLET.match(ln))
 

@@ -1287,6 +1287,9 @@ class AgentChatRef(BaseModel):
 class AgentChatRequest(BaseModel):
     messages: list[AgentChatMessage]
     refs: Optional[list[AgentChatRef]] = None
+    # Section-scoped ask (atlas — Spec Agent §3): a section title to focus on; when set, the response
+    # also carries `proposed_section` (that section only), so the pane diffs/applies just it.
+    target_section: Optional[str] = None
 
 
 @router.post("/{doc_id}/agent/chat")
@@ -1308,12 +1311,31 @@ async def agent_chat(
     # in-process spec_agent on disable / repo-less docs / any failure — same {reply, proposed_content}
     # contract either way, so the Builder chat is unchanged.
     try:
-        grounded = spec_chat.reply(db, document, msgs, refs=refs)
+        result = spec_chat.reply(db, document, msgs, refs=refs)
     except Exception:
-        grounded = None
-    if grounded is not None:
-        return grounded
-    return spec_agent.chat(db, document, msgs, refs=refs)
+        result = None
+    if result is None:
+        result = spec_agent.chat(db, document, msgs, refs=refs)
+    # Section-scoped (atlas — Spec Agent §3): when a section is targeted, extract JUST that section
+    # from the full proposal (and the current doc) so the pane diffs + applies only it — unrelated
+    # sections stay byte-for-byte. Best-effort; falls back to the full proposal when not found.
+    if body.target_section and isinstance(result, dict) and result.get("proposed_content"):
+        from ..services import doc_rules
+        new_sec = doc_rules.extract_section(result["proposed_content"], body.target_section)
+        if new_sec:
+            cur = db.query(DocumentRevision).filter(
+                DocumentRevision.id == document.current_revision_id
+            ).first()
+            cur_md = (cur.content_text if cur else "") or ""
+            result = {
+                **result,
+                "proposed_section": {
+                    "title": body.target_section,
+                    "content": new_sec,
+                    "current": doc_rules.extract_section(cur_md, body.target_section) or "",
+                },
+            }
+    return result
 
 
 @router.post("/{doc_id}/assistant")
@@ -2138,15 +2160,34 @@ async def create_revision(
         DocumentRevision.document_id == document.id,
     ).scalar() or 0
 
+    # Section-scoped apply (atlas — Spec Agent §3): splice the one section into the current revision
+    # server-side (single source of truth) so only that section changes; content_* may be omitted.
+    if rev_data.section_title and rev_data.section_content is not None:
+        from ..services import doc_rules
+        cur = db.query(DocumentRevision).filter(
+            DocumentRevision.id == document.current_revision_id
+        ).first()
+        base_md = (cur.content_text if cur else "") or ""
+        spliced = doc_rules.splice_section(base_md, rev_data.section_title, rev_data.section_content)
+        content_text = spliced
+        content_html = spliced
+        content_json = {"type": "doc", "format": "markdown", "source": spliced}
+        summary = rev_data.summary or f'Applied Spec Agent change to "{rev_data.section_title}"'
+    else:
+        content_text = rev_data.content_text
+        content_html = rev_data.content_html
+        content_json = rev_data.content_json
+        summary = rev_data.summary
+
     revision = DocumentRevision(
         document_id=document.id,
         revision_number=max_rev + 1,
         editor_id=current_user.id,
         title=document.title,
-        content_json=rev_data.content_json,
-        content_html=rev_data.content_html,
-        content_text=rev_data.content_text,
-        summary=rev_data.summary,
+        content_json=content_json,
+        content_html=content_html,
+        content_text=content_text,
+        summary=summary,
     )
     db.add(revision)
     db.flush()

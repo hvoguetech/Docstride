@@ -39,11 +39,15 @@ class FolderResponse(BaseModel):
 # ── Document Revision schemas ──────────────────────────────────────────────
 
 class DocumentRevisionCreate(BaseModel):
-    """Schema for creating a new document revision."""
-    content_json: Any = Field(..., description="TipTap/ProseMirror JSON content")
-    content_html: str = Field(..., min_length=1)
+    """Schema for creating a new document revision. Send either full content (content_json/html/text)
+    OR a section-scoped splice (section_title + section_content) — the server splices that section into
+    the current revision (atlas — Spec Agent §3), so content_* may be omitted in that case."""
+    content_json: Any = Field(default=None, description="TipTap/ProseMirror JSON content")
+    content_html: str = Field(default="")
     content_text: str = Field(default="")
     summary: Optional[str] = Field(None, max_length=500)
+    section_title: Optional[str] = Field(None, description="Section-scoped apply: which section to splice")
+    section_content: Optional[str] = Field(None, description="Section-scoped apply: the section's new markdown (incl. heading)")
 
 
 class DocumentRevisionResponse(BaseModel):
