@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { FolderShareDialog } from './folder-share-dialog';
 import { DocumentImportTypeDialog } from './document-import-type-dialog';
+import { PdfAnnotator } from './pdf-annotator';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -23,7 +24,7 @@ import {
 import {
   ChevronRight, ChevronDown, Folder, FolderOpen, FileText, File, Image, FileCode,
   FolderPlus, FilePlus, Upload, MoreHorizontal, Edit, Trash2, Loader2, Rocket, X,
-  Eye, Download, Share2,
+  Eye, Download, Share2, Highlighter,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -397,12 +398,13 @@ export function FileViewerDialog({ file, owner, repo, onClose }: {
   const [text, setText] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [annotating, setAnnotating] = useState(false);
 
   useEffect(() => {
     if (!file) return;
     let objectUrl: string | null = null;
     let cancelled = false;
-    setLoading(true); setError(null); setUrl(null); setText(null);
+    setLoading(true); setError(null); setUrl(null); setText(null); setAnnotating(false);
     (async () => {
       try {
         const token = getToken();
@@ -441,6 +443,11 @@ export function FileViewerDialog({ file, owner, repo, onClose }: {
           </div>
           {url && (
             <div className="flex items-center gap-2 pr-6">
+              {isPdf && (
+                <Button variant={annotating ? 'default' : 'outline'} size="sm" onClick={() => setAnnotating((v) => !v)}>
+                  <Highlighter className="h-4 w-4 mr-1.5" />{annotating ? 'Preview' : 'Annotate'}
+                </Button>
+              )}
               <Button variant="outline" size="sm" asChild>
                 <a href={url} target="_blank" rel="noopener noreferrer">Open in new tab</a>
               </Button>
@@ -461,7 +468,11 @@ export function FileViewerDialog({ file, owner, repo, onClose }: {
           )}
           {!loading && !error && url && (
             isPdf ? (
-              <iframe src={url} title={file?.name} className="h-full w-full border-0" />
+              annotating && file ? (
+                <PdfAnnotator owner={owner} repo={repo} fileId={file.id} fileName={file.name} blobUrl={url} />
+              ) : (
+                <iframe src={url} title={file?.name} className="h-full w-full border-0" />
+              )
             ) : isImage ? (
               <div className="flex h-full items-center justify-center p-4">
                 {/* object URL preview; next/image adds no value for a blob */}
