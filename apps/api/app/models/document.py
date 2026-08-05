@@ -10,7 +10,7 @@ from .ltree_type import LTREE
 # Doc-chunk embedding dim — OpenAI text-embedding-3-small (matches CodeChunk.EMBEDDING_DIM).
 DOC_EMBEDDING_DIM = 1536
 from sqlalchemy.sql import func
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import relationship, backref
 import uuid
 
 from ..core.database import Base
@@ -578,6 +578,60 @@ class DocumentComment(Base):
 
     def __repr__(self) -> str:
         return f"<DocumentComment(id={self.id}, document_id={self.document_id})>"
+
+
+# Annotation status: active (anchored) | stale (span not found at the current revision — needs
+# re-anchor) | resolved (dismissed). See DOC_ANNOTATIONS_ENABLED + api/documents annotations.
+ANNOTATION_STATUSES = ("active", "stale", "resolved")
+
+
+class DocumentAnnotation(Base):
+    """A highlighted SPAN of a document (atlas #540), the anchor a highlight-scoped issue points at.
+
+    Complements the line-range DocumentComment (#254): this is a CHARACTER-level anchor stored
+    OUT-OF-BAND (the editor round-trips markdown, not ProseMirror JSON, and the read-only spec view is
+    rendered markdown — so an inline TipTap mark would neither serialize nor display). The anchor is
+    two layers over ``content_text``: ``from_pos``/``to_pos`` are character offsets into the revision's
+    ``content_text`` (the fast path), and ``quoted_text`` + ``prefix``/``suffix`` are the W3C
+    text-quote fallback used to re-locate the span when the doc is edited (the robust path). Pinned to
+    the ``revision_id`` it was made against, so it can be flagged ``stale`` when the doc moves on and
+    the quote no longer resolves. The frontend renders the highlight as an overlay from these fields.
+
+    An annotation may back zero or more issues (the link lives on ``issue_documents.annotation_id``),
+    so it can also stand alone as a pure highlight/comment later (P3)."""
+
+    __tablename__ = "document_annotations"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    document_id = Column(
+        UUID(as_uuid=True), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True)
+    workspace_id = Column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="SET NULL"), nullable=True, index=True)
+    # The revision this span was anchored against (staleness = document.current_revision_id moved on).
+    revision_id = Column(
+        UUID(as_uuid=True), ForeignKey("document_revisions.id", ondelete="SET NULL"), nullable=True)
+    # Character offsets into the revision's content_text at creation — the fast path (re-verified
+    # against quoted_text on read; the text-quote is the durable anchor if the doc was edited).
+    from_pos = Column(Integer, nullable=False)
+    to_pos = Column(Integer, nullable=False)
+    # W3C text-quote anchor: the selected text + a short window of surrounding context to re-locate by.
+    quoted_text = Column(Text, nullable=False)
+    prefix = Column(String(200), nullable=True)
+    suffix = Column(String(200), nullable=True)
+    status = Column(String(20), nullable=False, default="active", server_default="active", index=True)
+    created_by_id = Column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    # passive_deletes → let the DB's ondelete=CASCADE remove annotations when a doc is deleted,
+    # rather than the ORM trying to NULL the NOT-NULL document_id.
+    document = relationship("Document", backref=backref("annotations", passive_deletes=True))
+    created_by = relationship("User")
+
+    def __repr__(self) -> str:
+        return f"<DocumentAnnotation(id={self.id}, document_id={self.document_id}, status={self.status})>"
 
 
 class ACCategory(str, enum.Enum):
