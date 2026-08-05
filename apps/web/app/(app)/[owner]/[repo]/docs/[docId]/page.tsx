@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useQueryClient } from '@tanstack/react-query';
@@ -22,6 +22,7 @@ import { TransferOwnerDialog } from './transfer-owner-dialog';
 import { ShareDialog } from './share-dialog';
 import { PlanDialog } from './plan-dialog';
 import { SpecReferences } from './spec-references';
+import { SpecAgentPane } from './spec-agent-pane';
 import { Loader2, FileText, PanelLeftClose, PanelLeftOpen, Sparkles, Rocket, Target, MoreHorizontal, UserCog, Wand2 } from 'lucide-react';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu';
 
@@ -169,6 +170,15 @@ export default function DocumentPage() {
   // Real logged-in user (used e.g. for the reviewer banner), not a hardcoded mock.
   const { data: currentUser } = useApiQuery<any>(queryKeys.auth.me(), '/auth/me');
 
+  // Spec Agent side rail — chat that proposes diffs you Apply as revisions (default open, remembered).
+  const [agentOpen, setAgentOpen] = useState(true);
+  useEffect(() => { try { setAgentOpen(window.localStorage.getItem('spec-agent-open') !== '0'); } catch { /* ignore */ } }, []);
+  const toggleAgent = () => setAgentOpen((v) => {
+    const n = !v;
+    try { window.localStorage.setItem('spec-agent-open', n ? '1' : '0'); } catch { /* ignore */ }
+    return n;
+  });
+
   // Real API data only — a missing/invalid doc shows a not-found state (no mock fallback).
   const document = apiDoc ? mapApiDocument(apiDoc, docId) : null;
 
@@ -236,6 +246,13 @@ export default function DocumentPage() {
               <TransferOwnerDialog owner={owner} repo={repo} docId={docId} open={transferOpen} onOpenChange={setTransferOpen} showTrigger={false} />
               <PlanDialog owner={owner} repo={repo} docId={docId} open={planOpen} onOpenChange={setPlanOpen} onLocked={() => refetchDoc()} />
               <div className="flex-1" />
+              <Button
+                variant={agentOpen ? 'secondary' : 'ghost'} size="sm" className="hidden lg:inline-flex h-8 shrink-0"
+                onClick={toggleAgent}
+                title={agentOpen ? 'Hide Spec Agent' : 'Show Spec Agent'}
+              >
+                <Sparkles className="h-4 w-4 mr-1.5" /> Agent
+              </Button>
               <Button asChild variant="ghost" size="sm" className="h-8 shrink-0" title="Refine this spec in the Builder">
                 <Link href={`/builder?owner=${owner}&repo=${repo}&doc=${docId}`}>
                   <Wand2 className="h-4 w-4 mr-1.5" /> Open in Builder
@@ -293,6 +310,19 @@ export default function DocumentPage() {
         </div>
       </div>
 
+      {/* Right: Spec Agent — chat that proposes diffs you Apply as revisions (atlas — Spec Workspace) */}
+      {document && agentOpen && (
+        <aside className="hidden lg:flex w-[380px] shrink-0 flex-col border-l bg-background overflow-hidden">
+          <SpecAgentPane
+            owner={owner}
+            repo={repo}
+            docId={docId}
+            currentContent={document.currentRevision.contentText}
+            isLocked={!!document.isLocked}
+            onApplied={() => refetchDoc()}
+          />
+        </aside>
+      )}
     </div>
   );
 }

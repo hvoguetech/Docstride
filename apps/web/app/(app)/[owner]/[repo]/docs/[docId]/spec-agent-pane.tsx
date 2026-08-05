@@ -57,8 +57,8 @@ export function SpecAgentPane({
 
   useEffect(() => { scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight }); }, [messages, proposal]);
 
-  const send = async () => {
-    const text = input.trim();
+  const send = async (override?: string) => {
+    const text = (override ?? input).trim();
     if (!text || sending) return;
     const next = [...messages, { role: 'user' as const, content: text }];
     setMessages(next); setInput(''); setSending(true); setProposal(null); setRefs([]);
@@ -95,6 +95,29 @@ export function SpecAgentPane({
       toast.error(e?.message || 'Failed to apply');
     } finally { setApplying(false); }
   };
+
+  const quickAsk = (prompt: string) => { if (!sending) void send(prompt); };
+
+  // "Fix missing sections" pulls the required-structure gaps from the per-type linter (structure-lint),
+  // then asks the agent to fill them — tying the chat loop to the document type's structure.
+  const fixMissingSections = async () => {
+    if (sending) return;
+    let missing: string[] = [];
+    try {
+      const r = await apiFetch<{ checked: boolean; missing?: string[] }>(`${base}/structure-lint`);
+      if (r?.checked) missing = r.missing || [];
+    } catch { /* best-effort — fall back to a generic structure ask */ }
+    void send(missing.length
+      ? `The document type requires these sections that are currently missing: ${missing.join(', ')}. Add each as a well-formed section with appropriate content for this spec; leave everything else intact.`
+      : `Check this spec against its document type's required structure and add any missing required sections with appropriate content.`);
+  };
+
+  const QUICK_ASKS: { label: string; run: () => void }[] = [
+    { label: 'Fix missing sections', run: fixMissingSections },
+    { label: 'Make ACs testable', run: () => quickAsk('Rewrite the acceptance criteria so each is atomic, testable and unambiguous, preserving intent.') },
+    { label: 'Tighten the goal', run: () => quickAsk('Tighten the goal/overview so it states the problem, the desired outcome and the scope crisply.') },
+    { label: 'Add error handling', run: () => quickAsk('Add an error-handling / failure-modes section covering the key failure paths and expected behavior.') },
+  ];
 
   const diff = proposal != null ? lineDiff(currentContent, proposal) : [];
 
@@ -186,6 +209,19 @@ export function SpecAgentPane({
             })}
           </div>
         )}
+        <div className="mb-1.5 flex flex-wrap gap-1">
+          {QUICK_ASKS.map((q) => (
+            <button
+              key={q.label}
+              type="button"
+              disabled={sending}
+              onClick={q.run}
+              className="rounded-full border px-2 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
+            >
+              {q.label}
+            </button>
+          ))}
+        </div>
         <div className="flex items-end gap-1.5">
           <Textarea
             value={input}
@@ -194,7 +230,7 @@ export function SpecAgentPane({
             placeholder="Ask the agent… reference an issue with #123 to pull it in (⌘/Ctrl+Enter)"
             className="min-h-[44px] max-h-32 text-xs resize-none"
           />
-          <Button size="sm" className="h-9 shrink-0" disabled={sending || !input.trim()} onClick={send}>
+          <Button size="sm" className="h-9 shrink-0" disabled={sending || !input.trim()} onClick={() => send()}>
             <Send className="h-4 w-4" />
           </Button>
         </div>
