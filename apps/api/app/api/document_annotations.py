@@ -21,7 +21,7 @@ from ..core.config import settings
 from ..core.database import get_db
 from ..middleware.auth import get_current_user_or_api_key
 from ..models.user import User
-from ..models.document import Document, DocumentAnnotation
+from ..models.document import Document, DocumentAnnotation, DocumentRevision
 from ..models.issue import Issue
 from ..models.reference import issue_document_table
 from .documents import get_repository_or_404
@@ -63,6 +63,16 @@ class CreateIssueFromSelection(BaseModel):
 class CreateIssueFromSelectionResponse(BaseModel):
     issue_number: int
     annotation_id: str
+
+
+class ReanchorInput(BaseModel):
+    """A client-resolved re-anchor: the frontend found the span in the CURRENT rendered doc and
+    reports its fresh position (offsets + optionally refreshed quote/context)."""
+    from_pos: int = Field(ge=0)
+    to_pos: int = Field(ge=0)
+    quoted_text: Optional[str] = Field(default=None, max_length=10000)
+    prefix: Optional[str] = Field(default=None, max_length=200)
+    suffix: Optional[str] = Field(default=None, max_length=200)
 
 
 _PRIORITIES = {"urgent", "high", "normal", "low", "backlog"}
@@ -119,6 +129,59 @@ def _new_annotation(db: Session, doc: Document, data: AnnotationInput, user: Use
     return ann
 
 
+def _locate(text: str, quote: str, prefix: Optional[str], suffix: Optional[str]) -> Optional[tuple]:
+    """Find ``quote`` in ``text``, disambiguating duplicate matches by prefix/suffix (the W3C
+    text-quote strategy). Returns ``(from, to)`` char offsets or None. Mirrors the client's
+    findRange so re-anchoring is consistent."""
+    if not quote:
+        return None
+    starts = []
+    i = text.find(quote)
+    while i != -1:
+        starts.append(i)
+        i = text.find(quote, i + 1)
+    if not starts:
+        return None
+    chosen = starts[0]
+    if len(starts) > 1 and (prefix or suffix):
+        for c in starts:
+            pre = text[max(0, c - len(prefix or "")):c]
+            suf = text[c + len(quote):c + len(quote) + len(suffix or "")]
+            if (not prefix or pre.endswith(prefix)) and (not suffix or suf.startswith(suffix)):
+                chosen = c
+                break
+    return (chosen, chosen + len(quote))
+
+
+def _reanchor_on_read(db: Session, doc: Document, anns: List[DocumentAnnotation]) -> None:
+    """Refresh annotations whose doc has moved past their anchored revision (atlas #540 P2): re-locate
+    the text-quote in the current revision's content_text. Found → update offsets + pin to the current
+    revision (and clear any prior 'stale'); not found → flag ``stale``. Best-effort over content_text
+    (raw markdown); the client's rendered-text find stays authoritative for DISPLAY, so a false 'stale'
+    here still highlights if the client can locate it, and the client can persist a fix via /reanchor."""
+    current = doc.current_revision_id
+    if not current:
+        return
+    rev = db.query(DocumentRevision).filter(DocumentRevision.id == current).first()
+    text = (rev.content_text if rev else "") or ""
+    changed = False
+    for a in anns:
+        if a.status == "resolved" or a.revision_id == current:
+            continue
+        loc = _locate(text, a.quoted_text, a.prefix, a.suffix)
+        if loc:
+            a.from_pos, a.to_pos = loc
+            a.revision_id = current
+            if a.status == "stale":
+                a.status = "active"
+            changed = True
+        elif a.status != "stale":
+            a.status = "stale"
+            changed = True
+    if changed:
+        db.commit()
+
+
 # ── routes ────────────────────────────────────────────────────────────────────
 
 
@@ -128,16 +191,17 @@ async def list_annotations(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """List a document's active annotations (highlighted spans)."""
+    """List a document's annotations (highlighted spans), re-anchoring any whose doc moved on."""
     _require_enabled()
     repository = get_repository_or_404(owner, repo, db, current_user)
-    _get_doc_or_404(db, repository, doc_id)
+    doc = _get_doc_or_404(db, repository, doc_id)
     anns = (
         db.query(DocumentAnnotation)
         .filter(DocumentAnnotation.document_id == doc_id, DocumentAnnotation.status != "resolved")
         .order_by(DocumentAnnotation.from_pos)
         .all()
     )
+    _reanchor_on_read(db, doc, anns)  # refresh offsets / flag stale before returning
     return [_serialize(db, a) for a in anns]
 
 
@@ -186,6 +250,38 @@ async def create_issue_from_selection(
         issue_id=issue.id, document_id=doc.id, annotation_id=ann.id))
     db.commit()
     return CreateIssueFromSelectionResponse(issue_number=number, annotation_id=str(ann.id))
+
+
+@router.post("/{doc_id}/annotations/{annotation_id}/reanchor", response_model=AnnotationResponse)
+async def reanchor_annotation(
+    owner: str, repo: str, doc_id: str, annotation_id: str, body: ReanchorInput,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Persist a re-anchor the client resolved against the CURRENT rendered doc (the authoritative
+    fix when server-side content_text search couldn't, e.g. a formatted span): update offsets — and
+    quote/context if provided — pin to the current revision, and clear ``stale``."""
+    _require_enabled()
+    if body.to_pos < body.from_pos:
+        raise HTTPException(status_code=422, detail="to_pos must be >= from_pos")
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    doc = _get_doc_or_404(db, repository, doc_id)
+    ann = db.query(DocumentAnnotation).filter(
+        DocumentAnnotation.id == annotation_id, DocumentAnnotation.document_id == doc_id).first()
+    if not ann:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Annotation not found")
+    ann.from_pos, ann.to_pos = body.from_pos, body.to_pos
+    if body.quoted_text:
+        ann.quoted_text = body.quoted_text
+    if body.prefix is not None:
+        ann.prefix = body.prefix
+    if body.suffix is not None:
+        ann.suffix = body.suffix
+    ann.revision_id = doc.current_revision_id
+    ann.status = "active"
+    db.commit()
+    db.refresh(ann)
+    return _serialize(db, ann)
 
 
 @router.post("/{doc_id}/annotations/{annotation_id}/resolve", response_model=AnnotationResponse)
