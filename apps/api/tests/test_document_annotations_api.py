@@ -90,3 +90,57 @@ def test_delete_annotation(client, owner, repo, doc, enabled):
         "from_pos": 0, "to_pos": 3, "quoted_text": "The"}).json()["id"]
     assert client.delete(_url(owner, repo, doc, f"/{aid}")).status_code == 204
     assert client.get(_url(owner, repo, doc)).json() == []
+
+
+# ── P2: re-anchoring + staleness on read ──────────────────────────────────────
+
+
+def _add_revision(db, doc, text, owner):
+    rev = DocumentRevision(
+        document_id=doc.id, revision_number=2, editor_id=owner.id, title="Spec",
+        content_json={"type": "doc", "format": "markdown", "source": text},
+        content_html=f"<p>{text}</p>", content_text=text,
+    )
+    db.add(rev)
+    db.flush()
+    doc.current_revision_id = rev.id
+    db.flush()
+    return rev
+
+
+def test_reanchor_on_read_when_quote_shifted(client, owner, repo, doc, enabled, db):
+    aid = client.post(_url(owner, repo, doc), json={
+        "from_pos": 4, "to_pos": 29, "quoted_text": "OAuth token refresh logic",
+        "prefix": "The ", "suffix": " is here."}).json()["id"]
+    # The doc is edited: text prepended, so the quote's offset shifts but it still exists.
+    new_text = "Prefix added. The OAuth token refresh logic is here."
+    rev2 = _add_revision(db, doc, new_text, owner)
+
+    ann = next(a for a in client.get(_url(owner, repo, doc)).json() if a["id"] == aid)
+    assert ann["status"] == "active"
+    assert ann["revision_id"] == str(rev2.id)          # re-pinned to the current revision
+    assert ann["from_pos"] == new_text.index("OAuth token refresh logic")  # offsets refreshed
+
+
+def test_stale_on_read_when_quote_gone(client, owner, repo, doc, enabled, db):
+    aid = client.post(_url(owner, repo, doc), json={
+        "from_pos": 4, "to_pos": 29, "quoted_text": "OAuth token refresh logic"}).json()["id"]
+    _add_revision(db, doc, "Completely rewritten — that text is gone now.", owner)
+
+    ann = next(a for a in client.get(_url(owner, repo, doc)).json() if a["id"] == aid)
+    assert ann["status"] == "stale"
+
+
+def test_reanchor_endpoint_clears_stale(client, owner, repo, doc, enabled, db):
+    aid = client.post(_url(owner, repo, doc), json={
+        "from_pos": 4, "to_pos": 29, "quoted_text": "OAuth token refresh logic"}).json()["id"]
+    rev2 = _add_revision(db, doc, "Completely rewritten — that text is gone now.", owner)
+    assert next(a for a in client.get(_url(owner, repo, doc)).json() if a["id"] == aid)["status"] == "stale"
+
+    # The client found the span in the current rendered doc → persist the fix.
+    r = client.post(_url(owner, repo, doc, f"/{aid}/reanchor"), json={
+        "from_pos": 0, "to_pos": 10, "quoted_text": "Completely"})
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "active"
+    assert r.json()["revision_id"] == str(rev2.id)
+    assert r.json()["quoted_text"] == "Completely"
