@@ -4,8 +4,8 @@ Additive: a ``document_annotations`` table (character-offset + text-quote span a
 document revision) plus a nullable ``annotation_id`` on ``issue_documents`` so an issue↔doc link can
 be scoped to a highlighted span. NULL annotation_id preserves today's whole-doc link semantics.
 
-Revision ID: 0090
-Revises: 0089
+Revision ID: 0095
+Revises: 0094
 """
 
 from alembic import op
@@ -13,8 +13,8 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import UUID
 
 
-revision = "0090"
-down_revision = "0089"
+revision = "0095"
+down_revision = "0094"
 branch_labels = None
 depends_on = None
 
