@@ -165,6 +165,10 @@ class Settings(BaseSettings):
     INNGEST_SERVE_ORIGIN: Optional[str] = None    # our public origin Inngest calls back (https://api…)
     INNGEST_SERVE_PATH: Optional[str] = None       # serve path; None → the SDK default (/api/inngest)
     INNGEST_MAX_RETRIES: int = 3
+    # Highlight-to-issue (atlas #540): select a span of a document → create an issue that references
+    # the highlighted part (DocumentAnnotation + issue_documents.annotation_id). OFF by default —
+    # gates the annotation CRUD + create-issue-from-selection endpoints and the doc-viewer highlight UI.
+    DOC_ANNOTATIONS_ENABLED: bool = False
     # Attach-existing-repo builder mode (atlas #302). OFF by default — the whole connect/scan/provision
     # entry is gated here so it's unreachable until explicitly enabled (instant kill switch); nothing
     # in the spec workflow changes while it's off.

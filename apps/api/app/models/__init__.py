@@ -15,7 +15,7 @@ from .note import Note, NOTE_SOURCES
 from .group import Group
 from .release import Release, ReleaseEvent
 from .project import Project, ProjectColumn, ProjectCard
-from .document import Folder, Document, DocumentRevision, DocumentLockLog, DocumentReview, DocumentComment, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, SpecSection, DocumentChunk, DocumentVerification, DocumentSignoff, SpecQuestion, SPEC_QUESTION_SOURCES, SPEC_QUESTION_STATUSES
+from .document import Folder, Document, DocumentRevision, DocumentLockLog, DocumentReview, DocumentComment, DocumentAnnotation, ANNOTATION_STATUSES, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, SpecSection, DocumentChunk, DocumentVerification, DocumentSignoff, SpecQuestion, SPEC_QUESTION_SOURCES, SPEC_QUESTION_STATUSES
 from .file import FileAsset, FileVersion
 from .pdf_annotation import PdfAnnotation, ANNOTATION_TYPES
 from .artifact import Artifact, ARTIFACT_OWNER_TYPES, ARTIFACT_KINDS, ARTIFACT_STATES
@@ -149,6 +149,8 @@ __all__ = [
     "DocumentLockLog",
     "DocumentReview",
     "DocumentComment",
+    "DocumentAnnotation",
+    "ANNOTATION_STATUSES",
     "ReviewStatus",
     "SpecReadiness",
     "SPEC_READINESS_TRANSITIONS",
