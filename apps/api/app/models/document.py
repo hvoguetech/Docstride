@@ -310,6 +310,14 @@ class Document(Base):
     # DocumentFieldDefinition keys. Free-form JSONB so adding a field never needs a migration; the
     # definitions (label/type/options/required) live in document_field_definitions.
     properties = Column(JSONB, nullable=True)
+    # ── Records management (DMS governance) ──
+    # Legal hold: while True, the doc cannot be hard-deleted OR expire, regardless of retention —
+    # for litigation/audit. Retention: must be kept until retention_until; deletion before then is
+    # blocked (after it, the doc may be disposed). Hold overrides everything.
+    legal_hold = Column(Boolean, nullable=False, server_default="false", default=False)
+    legal_hold_reason = Column(Text, nullable=True)
+    retention_until = Column(DateTime(timezone=True), nullable=True)
+    retention_reason = Column(Text, nullable=True)
     # Orthogonal to category: this doc is a reusable template/skeleton, not real content.
     is_template = Column(
         Boolean,

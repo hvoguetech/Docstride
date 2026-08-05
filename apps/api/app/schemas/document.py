@@ -174,6 +174,11 @@ class DocumentResponse(BaseModel):
     grounding: Optional[dict] = None
     # Custom metadata values (DMS governance): { field_key: value }.
     properties: Optional[dict] = None
+    # Records management (DMS governance)
+    legal_hold: bool = False
+    legal_hold_reason: Optional[str] = None
+    retention_until: Optional[datetime] = None
+    retention_reason: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 
@@ -252,6 +257,18 @@ class DocumentRevertRequest(BaseModel):
 
 class DocumentLockRequest(BaseModel):
     """Schema for locking a document."""
+    reason: Optional[str] = Field(None, max_length=500)
+
+
+class LegalHoldRequest(BaseModel):
+    """Place or release a legal hold (DMS governance). ``on=False`` releases it."""
+    on: bool = True
+    reason: Optional[str] = Field(None, max_length=500)
+
+
+class RetentionRequest(BaseModel):
+    """Set/clear a retention date (DMS governance). ``retention_until=None`` clears retention."""
+    retention_until: Optional[datetime] = None
     reason: Optional[str] = Field(None, max_length=500)
 
 

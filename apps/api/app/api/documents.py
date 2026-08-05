@@ -33,6 +33,8 @@ from ..schemas.document import (
     DocumentCreate,
     DocumentUpdate,
     DocumentPropertiesUpdate,
+    LegalHoldRequest,
+    RetentionRequest,
     DocumentResponse,
     DocumentDetailResponse,
     DocumentListResponse,
@@ -1448,6 +1450,54 @@ async def update_document_properties(
     return DocumentResponse.model_validate(document)
 
 
+@router.post("/{doc_id}/legal-hold", response_model=DocumentResponse)
+async def set_document_legal_hold(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: LegalHoldRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Place or release a legal hold (DMS governance). Under hold, the doc cannot be hard-deleted
+    (nor expired) regardless of retention. Write access required."""
+    repository = _repo_only_or_404(owner, repo, db)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    doc_access.ensure_doc_write(db, repository, document, current_user)
+    document.legal_hold = bool(data.on)
+    document.legal_hold_reason = (data.reason or None) if data.on else None
+    db.commit()
+    db.refresh(document)
+    return DocumentResponse.model_validate(document)
+
+
+@router.post("/{doc_id}/retention", response_model=DocumentResponse)
+async def set_document_retention(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: RetentionRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Set or clear a retention date (DMS governance). Before the date the doc cannot be deleted;
+    after it, the doc may be disposed. ``retention_until=None`` clears retention."""
+    repository = _repo_only_or_404(owner, repo, db)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    doc_access.ensure_doc_write(db, repository, document, current_user)
+    document.retention_until = data.retention_until
+    document.retention_reason = (data.reason or None) if data.retention_until else None
+    db.commit()
+    db.refresh(document)
+    return DocumentResponse.model_validate(document)
+
+
 @router.delete("/{doc_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_document(
     owner: str,
@@ -1503,6 +1553,20 @@ async def delete_document(
                 "Deprecate it instead (soft delete)."
             ),
         )
+
+    # Records management (DMS governance): legal hold blocks deletion outright; active retention
+    # blocks it until the retention date passes. Hold overrides everything.
+    if document.legal_hold:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Document is under legal hold and cannot be deleted — release the hold first.")
+    if document.retention_until is not None:
+        from datetime import datetime, timezone as _tz
+        if document.retention_until > datetime.now(_tz.utc):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(f"Document is under retention until "
+                        f"{document.retention_until.date().isoformat()} and cannot be deleted yet."))
 
     # Delete all revisions first (cascade should handle, but be explicit)
     db.query(DocumentRevision).filter(
