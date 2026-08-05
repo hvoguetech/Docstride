@@ -26,7 +26,7 @@ from ..services import mentions
 from ..services import attachments
 from ..models.user import User
 from ..models.repository import Repository
-from ..models.document import Document, DocumentRevision, DocumentLockLog, Folder, DocumentReview, DocumentComment, SpecSection, AcceptanceCriterion, ACStatus, ContextType, ContextStatus, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, DocumentVerification, SpecQuestion, next_ac_ref
+from ..models.document import Document, DocumentRevision, DocumentLockLog, Folder, DocumentReview, DocumentComment, SpecSection, AcceptanceCriterion, ACStatus, ContextType, ContextStatus, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, DocumentVerification, DocumentSignoff, SpecQuestion, next_ac_ref
 from ..services import context_taxonomy
 from ..services import document_categories
 from ..schemas.document import (
@@ -35,6 +35,9 @@ from ..schemas.document import (
     DocumentPropertiesUpdate,
     LegalHoldRequest,
     RetentionRequest,
+    SignoffRequestInput,
+    SignoffDecisionInput,
+    DocumentSignoffResponse,
     DocumentResponse,
     DocumentDetailResponse,
     DocumentListResponse,
@@ -1493,6 +1496,204 @@ async def set_document_retention(
     doc_access.ensure_doc_write(db, repository, document, current_user)
     document.retention_until = data.retention_until
     document.retention_reason = (data.reason or None) if data.retention_until else None
+    db.commit()
+    db.refresh(document)
+    return DocumentResponse.model_validate(document)
+
+
+# ── Routed sign-off (DMS governance approval workflow) ───────────────────────
+
+def _get_doc_in_repo_or_404(repository, doc_id: str, db: Session) -> Document:
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    return document
+
+
+def _recompute_signoff_rollup(document: Document, db: Session) -> None:
+    """Roll the per-approver sign-off rows up into Document.signoff_status: any rejection →
+    'rejected'; all approved (>=1 row) → 'approved'; otherwise 'pending'. NULL when nothing is
+    routed. Lock + signed_off_at are applied by the decision endpoint on the transition to approved."""
+    rows = db.query(DocumentSignoff).filter(DocumentSignoff.document_id == document.id).all()
+    if not rows:
+        document.signoff_status = None
+        document.signed_off_at = None
+    elif any(r.status == "rejected" for r in rows):
+        document.signoff_status = "rejected"
+        document.signed_off_at = None
+    elif all(r.status == "approved" for r in rows):
+        document.signoff_status = "approved"
+    else:
+        document.signoff_status = "pending"
+        document.signed_off_at = None
+
+
+@router.post("/{doc_id}/signoff/request", response_model=DocumentResponse)
+async def request_signoff(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: SignoffRequestInput,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Route a document to human approvers for formal sign-off (DMS governance). The given set is
+    authoritative: approvers no longer listed are dropped and listed approvers are (re)set to
+    pending — so re-routing after changes starts a fresh round. Write access + human required."""
+    repository = _repo_only_or_404(owner, repo, db)
+    document = _get_doc_in_repo_or_404(repository, doc_id, db)
+    doc_access.ensure_doc_write(db, repository, document, current_user)
+    _require_human(current_user)
+
+    users = db.query(User).filter(User.username.in_(data.approver_usernames)).all()
+    humans = [u for u in users if getattr(u, "user_type", "human") != "agent"]
+    if not humans:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No valid human approvers found for the given usernames",
+        )
+    approver_ids = {u.id for u in humans}
+    existing = {
+        r.approver_id: r
+        for r in db.query(DocumentSignoff).filter(DocumentSignoff.document_id == document.id).all()
+    }
+    for aid, row in existing.items():
+        if aid not in approver_ids:
+            db.delete(row)
+    for u in humans:
+        row = existing.get(u.id)
+        if row is None:
+            db.add(DocumentSignoff(
+                document_id=document.id,
+                approver_id=u.id,
+                requested_by_id=current_user.id,
+                status="pending",
+            ))
+        else:
+            row.status = "pending"
+            row.note = None
+            row.decided_at = None
+            row.requested_by_id = current_user.id
+    document.signoff_status = "pending"
+    document.signed_off_at = None
+    db.flush()
+    _recompute_signoff_rollup(document, db)
+    db.commit()
+    db.refresh(document)
+
+    await event_bus.emit("signoff_requested", {
+        "document": {"id": str(document.id), "title": document.title},
+        "approver_ids": [str(a) for a in approver_ids],
+        "note": data.note,
+        "actor": {"id": str(current_user.id), "username": current_user.username},
+        "repository": {"id": str(repository.id)},
+    })
+    return DocumentResponse.model_validate(document)
+
+
+@router.post("/{doc_id}/signoff/decision", response_model=DocumentResponse)
+async def submit_signoff_decision(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: SignoffDecisionInput,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """A routed approver records their approve/reject decision (DMS governance). Only the routed
+    human approver may act, on their own row. When every routed approver has approved, the document
+    becomes approved-of-record — LOCKED (frozen) and human-attested; any rejection flips it to
+    'rejected'."""
+    repository = _repo_only_or_404(owner, repo, db)
+    document = _get_doc_in_repo_or_404(repository, doc_id, db)
+    _require_human(current_user)
+
+    row = db.query(DocumentSignoff).filter(
+        DocumentSignoff.document_id == document.id,
+        DocumentSignoff.approver_id == current_user.id,
+    ).first()
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are not a routed approver for this document",
+        )
+    row.status = data.decision
+    row.note = (data.note or None)
+    row.decided_at = func.now()
+
+    # An approval is also a human attestation of correctness (raises the verified_by_human tier).
+    if data.decision == "approved":
+        exists = db.query(DocumentVerification).filter(
+            DocumentVerification.document_id == document.id,
+            DocumentVerification.verifier_id == current_user.id,
+        ).first()
+        if exists is None:
+            db.add(DocumentVerification(
+                document_id=document.id,
+                verifier_id=current_user.id,
+                verifier_type="human",
+            ))
+            db.flush()
+        _recompute_human_verification(document, db)
+
+    db.flush()
+    _recompute_signoff_rollup(document, db)
+    if document.signoff_status == "approved" and document.signed_off_at is None:
+        document.signed_off_at = func.now()
+        if not document.is_locked:
+            document.is_locked = True
+            document.locked_by_id = current_user.id
+            document.locked_at = func.now()
+            document.lock_reason = "Signed off (approved of record)"
+            db.add(DocumentLockLog(
+                document_id=document.id, action="lock", user_id=current_user.id,
+                reason="signoff: approved of record",
+            ))
+    db.commit()
+    db.refresh(document)
+    return DocumentResponse.model_validate(document)
+
+
+@router.get("/{doc_id}/signoffs")
+async def list_signoffs(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List the routed approvers + their decisions, plus the document's rollup sign-off status."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    document = _get_doc_in_repo_or_404(repository, doc_id, db)
+    rows = db.query(DocumentSignoff).filter(
+        DocumentSignoff.document_id == document.id,
+    ).order_by(DocumentSignoff.created_at).all()
+    return {
+        "signoff_status": document.signoff_status,
+        "signed_off_at": document.signed_off_at,
+        "signoffs": [DocumentSignoffResponse.model_validate(r) for r in rows],
+    }
+
+
+@router.post("/{doc_id}/signoff/cancel", response_model=DocumentResponse)
+async def cancel_signoff(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Clear a document's sign-off routing (DMS governance): removes all approver rows and resets
+    signoff_status. Does not unlock a doc that was already signed off — use /unlock for that. Write
+    access + human required."""
+    repository = _repo_only_or_404(owner, repo, db)
+    document = _get_doc_in_repo_or_404(repository, doc_id, db)
+    doc_access.ensure_doc_write(db, repository, document, current_user)
+    _require_human(current_user)
+    db.query(DocumentSignoff).filter(DocumentSignoff.document_id == document.id).delete()
+    document.signoff_status = None
+    document.signed_off_at = None
     db.commit()
     db.refresh(document)
     return DocumentResponse.model_validate(document)

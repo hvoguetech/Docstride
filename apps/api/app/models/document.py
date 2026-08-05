@@ -318,6 +318,13 @@ class Document(Base):
     legal_hold_reason = Column(Text, nullable=True)
     retention_until = Column(DateTime(timezone=True), nullable=True)
     retention_reason = Column(Text, nullable=True)
+    # ── Routed sign-off (DMS governance approval workflow) ──
+    # A doc can be routed to one or more human approvers who each formally sign off. When ALL
+    # routed approvers approve, the doc is approved-of-record (signoff_status='approved') and
+    # locked/frozen; any rejection flips it to 'rejected'. NULL = never routed. Distinct from the
+    # spec gate (readiness→agent_ready, engineer-owned); sign-off applies to ANY document type.
+    signoff_status = Column(String(20), nullable=True)  # None | "pending" | "approved" | "rejected"
+    signed_off_at = Column(DateTime(timezone=True), nullable=True)
     # Orthogonal to category: this doc is a reusable template/skeleton, not real content.
     is_template = Column(
         Boolean,
@@ -843,6 +850,55 @@ class DocumentVerification(Base):
 
     def __repr__(self) -> str:
         return f"<DocumentVerification(doc={self.document_id}, verifier={self.verifier_id}, type={self.verifier_type})>"
+
+
+class DocumentSignoff(Base):
+    """One routed approver's formal sign-off on a document (DMS governance approval).
+
+    A document is routed to one or more human approvers; each records an approve/reject
+    decision with an optional note. When every routed approver has approved, the document
+    becomes approved-of-record (Document.signoff_status='approved') and is locked/frozen; a
+    single rejection flips the document to 'rejected'. One row per (document, approver) —
+    re-routing to the same approver resets that row to pending. Accountability sits with
+    humans, so only humans are routed as approvers."""
+
+    __tablename__ = "document_signoffs"
+    __table_args__ = (
+        UniqueConstraint(
+            "document_id", "approver_id",
+            name="uq_document_signoffs_document_id_approver_id",
+        ),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    document_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("documents.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    approver_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    requested_by_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    status = Column(String(20), nullable=False, default="pending")  # pending | approved | rejected
+    note = Column(Text, nullable=True)
+    decided_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    document = relationship("Document", backref="signoffs")
+    approver = relationship("User", foreign_keys=[approver_id])
+    requested_by = relationship("User", foreign_keys=[requested_by_id])
+
+    def __repr__(self) -> str:
+        return f"<DocumentSignoff(doc={self.document_id}, approver={self.approver_id}, status={self.status})>"
 
 
 class DocumentChunk(Base):

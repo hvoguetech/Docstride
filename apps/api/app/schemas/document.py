@@ -1,7 +1,7 @@
 """Document and Folder related Pydantic schemas."""
 
 from datetime import datetime
-from typing import Optional, List, Any
+from typing import Optional, List, Any, Literal
 from pydantic import BaseModel, Field, model_validator, field_validator
 import uuid
 
@@ -179,6 +179,9 @@ class DocumentResponse(BaseModel):
     legal_hold_reason: Optional[str] = None
     retention_until: Optional[datetime] = None
     retention_reason: Optional[str] = None
+    # Routed sign-off (DMS governance approval workflow)
+    signoff_status: Optional[str] = None  # None | "pending" | "approved" | "rejected"
+    signed_off_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
 
@@ -270,6 +273,43 @@ class RetentionRequest(BaseModel):
     """Set/clear a retention date (DMS governance). ``retention_until=None`` clears retention."""
     retention_until: Optional[datetime] = None
     reason: Optional[str] = Field(None, max_length=500)
+
+
+# ── Routed sign-off schemas (DMS governance approval workflow) ───────────────
+
+class SignoffRequestInput(BaseModel):
+    """Route a document to one or more human approvers for formal sign-off."""
+    approver_usernames: List[str] = Field(..., min_length=1)
+    note: Optional[str] = Field(None, max_length=2000)
+
+
+class SignoffDecisionInput(BaseModel):
+    """A routed approver's decision on a document."""
+    decision: Literal["approved", "rejected"]
+    note: Optional[str] = Field(None, max_length=2000)
+
+
+class DocumentSignoffResponse(BaseModel):
+    """One routed approver's sign-off row."""
+    id: uuid.UUID
+    approver_id: uuid.UUID
+    approver_username: Optional[str] = None
+    status: str
+    note: Optional[str] = None
+    decided_at: Optional[datetime] = None
+    requested_by_id: Optional[uuid.UUID] = None
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _populate_approver_username(cls, values, handler):
+        obj = handler(values)
+        if hasattr(values, "approver") and values.approver is not None:
+            obj.approver_username = values.approver.username
+        return obj
 
 
 class DocumentUnlockRequest(BaseModel):
