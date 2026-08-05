@@ -46,3 +46,12 @@ def test_document_properties_set_merge_and_clear(client, owner, repo, make_spec_
     assert r2.json()["properties"] == {"review_by": "2026-09-01", "priority": "high"}
 
     assert client.get(base).json()["properties"]["priority"] == "high"  # doc GET reflects it
+
+
+def test_doc_detail_includes_workspace_slug(client, owner, repo, support_ws, make_spec_doc, db):
+    """The doc detail exposes workspace_slug so the UI can resolve its custom-metadata fields."""
+    doc = make_spec_doc()
+    doc.workspace_id = support_ws.id
+    db.flush()
+    got = client.get(f"/api/v1/repos/{owner.username}/{repo.name}/documents/{doc.id}").json()
+    assert got["workspace_slug"] == support_ws.slug

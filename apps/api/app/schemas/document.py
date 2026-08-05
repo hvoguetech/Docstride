@@ -233,6 +233,9 @@ class DocumentDetailResponse(DocumentResponse):
     # calling /repos/{owner}/{repo}/documents/{id}/… without a second lookup (atlas #449).
     owner: Optional[str] = None
     repo: Optional[str] = None
+    # Workspace slug (for custom-metadata field definitions, which are workspace-scoped). Null when
+    # the doc belongs to no workspace.
+    workspace_slug: Optional[str] = None
 
 
 class DocumentListResponse(BaseModel):

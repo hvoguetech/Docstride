@@ -12,6 +12,7 @@ import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
 import { FileText, Loader2, ExternalLink, ShieldCheck, AlertTriangle, Wand2, X, Boxes, History, RotateCcw, ArrowLeft } from 'lucide-react';
+import { DocumentPropertiesPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/document-properties-panel';
 
 interface Doc {
   id: string;
@@ -343,6 +344,9 @@ export function BuilderSpec({ owner, repo, docId, refreshTick }: { owner: string
           This spec is still empty — it fills in as the writer drafts it (live drafting streams in the chat).
         </div>
       )}
+
+      {/* Custom metadata (DMS governance) — reachable in the Builder, not just the doc page. */}
+      {docId && !historyOpen && <DocumentPropertiesPanel owner={owner} repo={repo} docId={docId} />}
     </div>
   );
 }

@@ -912,6 +912,11 @@ async def get_document(
         ).order_by(DocumentRevision.revision_number.desc()).all()
     ]
 
+    # Workspace slug so the UI can resolve this doc's custom-metadata field definitions.
+    ws = getattr(document, "workspace", None) or getattr(repository, "workspace", None)
+    if ws is not None:
+        resp.workspace_slug = ws.slug
+
     return resp
 
 
