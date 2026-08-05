@@ -5,6 +5,7 @@ import { apiFetch } from '@/lib/use-api';
 import { useApiQuery } from '@/lib/api-query';
 import { queryKeys } from '@/lib/query-keys';
 import { LineCommentsView } from './line-comments-view';
+import { DocAnnotationLayer } from './doc-annotation-layer';
 import { useQueryClient } from '@tanstack/react-query';
 import { ReadinessControls } from './readiness-controls';
 import { AcceptanceCriteriaPanel } from './acceptance-criteria-panel';
@@ -1874,11 +1875,11 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
                   revisionNumber={document.currentRevision.revisionNumber}
                 />
               ) : (
-                <div
-                  className="prose prose-sm dark:prose-invert max-w-none"
-                  dangerouslySetInnerHTML={{
-                    __html: renderMarkdown(content),
-                  }}
+                <DocAnnotationLayer
+                  owner={owner}
+                  repo={repo}
+                  docId={document.id}
+                  html={renderMarkdown(content)}
                 />
               )}
             </div>
