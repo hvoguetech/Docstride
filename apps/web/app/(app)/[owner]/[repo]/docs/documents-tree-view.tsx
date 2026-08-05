@@ -9,6 +9,7 @@ import { useCurrentUser } from '@/lib/use-current-user';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { FolderShareDialog } from './folder-share-dialog';
+import { DocumentImportTypeDialog } from './document-import-type-dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -509,6 +510,8 @@ export function DocumentsTreeView({
   const { user } = useCurrentUser();
   const isOwner = !!user && user.username === owner;
   const [backfilling, setBackfilling] = useState(false);
+  // A file chosen for spec-import, awaiting its document TYPE (opens the type-picker dialog).
+  const [pendingImport, setPendingImport] = useState<File | null>(null);
   // Import / Import all CTAs hidden per product request. Flip to true to re-enable
   // (import machinery + handlers below are left intact).
   const SHOW_IMPORT_CTAS = false;
@@ -653,18 +656,22 @@ export function DocumentsTreeView({
     }
   }
 
-  // Import a parseable file (.md/.html/.pdf/.docx) AS A SPEC DOCUMENT (not a file
-  // attachment) so it shows up in Specs. Posts to /documents/import, which parses the
-  // file server-side and creates a Document, then navigates to it.
-  async function handleImportSpec(e: React.ChangeEvent<HTMLInputElement>) {
+  // Import a parseable file (.md/.html/.pdf/.docx) AS A SPEC DOCUMENT (not a file attachment) so it
+  // shows up in Specs. On file-select we first ask the document TYPE (category) — that choice drives
+  // the per-type structure linter — then runImport() POSTs to /documents/import with the category.
+  function handleImportSpec(e: React.ChangeEvent<HTMLInputElement>) {
     const list = e.target.files;
-    if (!list || list.length === 0) return;
-    const file = list[0];
+    if (list && list.length > 0) setPendingImport(list[0]);
+    if (importInputRef.current) importInputRef.current.value = '';
+  }
+
+  async function runImport(file: File, categorySlug: string | null) {
     const token = typeof window !== 'undefined' ? localStorage.getItem('authToken') : null;
     setBusy('root');
     try {
       const fd = new FormData();
       fd.append('file', file);
+      if (categorySlug) fd.append('category', categorySlug);
       const res = await fetch(`${API_URL}/api/v1/repos/${owner}/${repo}/documents/import`, {
         method: 'POST', headers: token ? { Authorization: `Bearer ${token}` } : undefined, body: fd,
       });
@@ -674,14 +681,27 @@ export function DocumentsTreeView({
         throw new Error(detail);
       }
       const doc = await res.json();
-      toast.success('Imported as spec document');
+      toast.success(categorySlug ? `Imported as ${categorySlug.replace(/-/g, ' ')}` : 'Imported as spec document');
       refresh();
-      if (doc?.id) router.push(`/${owner}/${repo}/docs/${doc.id}`);
+      if (doc?.id) {
+        router.push(`/${owner}/${repo}/docs/${doc.id}`);
+        // Surface the per-type structure linter (computed on read; atlas #372) as a toast.
+        apiFetch<{ checked: boolean; conforms: boolean; missing?: string[]; issues?: unknown[] }>(
+          `${base}/documents/${doc.id}/structure-lint`,
+        ).then((r) => {
+          if (!r?.checked) return;
+          if (r.conforms) { toast.success('Structure ✓ — all required sections present'); return; }
+          const n = r.issues?.length ?? r.missing?.length ?? 0;
+          const miss = r.missing?.length
+            ? ` — missing: ${r.missing.slice(0, 3).join(', ')}${r.missing.length > 3 ? '…' : ''}`
+            : '';
+          toast.warning(`Structure: ${n} issue${n === 1 ? '' : 's'}${miss}`);
+        }).catch(() => { /* linter is best-effort */ });
+      }
     } catch (err: any) {
       toast.error(err?.message || 'Import failed');
     } finally {
       setBusy(null);
-      if (importInputRef.current) importInputRef.current.value = '';
     }
   }
 
@@ -738,6 +758,14 @@ export function DocumentsTreeView({
     <TreeActionsContext.Provider value={actions}>
       <input ref={fileInputRef} type="file" multiple className="hidden" onChange={handleUpload} />
       <input ref={importInputRef} type="file" accept=".md,.markdown,.txt,.html,.htm,.pdf,.docx" className="hidden" onChange={handleImportSpec} />
+      <DocumentImportTypeDialog
+        owner={owner}
+        repo={repo}
+        fileName={pendingImport?.name}
+        open={pendingImport !== null}
+        onPick={(slug) => { const f = pendingImport; setPendingImport(null); if (f) runImport(f, slug); }}
+        onCancel={() => setPendingImport(null)}
+      />
       <FileViewerDialog file={viewFile} owner={owner} repo={repo} onClose={() => setViewFile(null)} />
       <FolderShareDialog
         owner={owner}
