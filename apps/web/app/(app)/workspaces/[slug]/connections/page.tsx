@@ -25,9 +25,11 @@ import {
 import { Plug, Loader2, Search, ExternalLink, Trash2, CheckCircle2, Sparkles, Bot, Play } from 'lucide-react';
 import { toast } from 'sonner';
 
+interface AuthField { name: string; label: string; type: string; required: boolean; secret: boolean }
 interface Connector {
   key: string; piece_name: string; name: string; description: string;
   logo_url: string | null; categories: string[]; auth_type: string | null;
+  auth_fields?: AuthField[];
   enabled?: boolean; connectable: boolean; actions: number; triggers: number;
 }
 interface ConnectorsResponse { configured: boolean; reachable?: boolean; connectors: Connector[] }
@@ -46,7 +48,7 @@ export default function ConnectionsPage() {
   const { data: connData } = useApiQuery<ConnectionsResponse>(connKey, `/workspaces/${slug}/connectors/connections`);
   const { data: agentStatus } = useApiQuery<AgentMcpStatus>(['ws-agent-mcp', slug], `/workspaces/${slug}/connectors/agent-mcp`);
   const [q, setQ] = useState('');
-  const [draft, setDraft] = useState<{ connector: Connector; display_name: string; secret: string } | null>(null);
+  const [draft, setDraft] = useState<{ connector: Connector; display_name: string; values: Record<string, string> } | null>(null);
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [instruction, setInstruction] = useState('');
@@ -64,16 +66,20 @@ export default function ConnectionsPage() {
   const notConfigured = data && !data.configured;
   const unreachable = data && data.configured && data.reachable === false;
 
+  const draftFields = draft?.connector.auth_fields ?? [];
+  const draftIncomplete = draftFields.some((f) => f.required && !(draft?.values[f.name] ?? '').trim());
+
   const create = async () => {
     if (!draft) return;
-    if (!draft.secret.trim()) { toast.error('Paste the key/token'); return; }
+    if (draftIncomplete) { toast.error('Fill in all required fields'); return; }
     setSaving(true);
     try {
       await apiFetch(`/workspaces/${slug}/connectors/connections`, {
         method: 'POST',
         body: JSON.stringify({
           connector_key: draft.connector.key, piece_name: draft.connector.piece_name,
-          display_name: draft.display_name.trim() || draft.connector.name, secret: draft.secret,
+          display_name: draft.display_name.trim() || draft.connector.name,
+          auth_type: draft.connector.auth_type, fields: draft.values,
         }),
       });
       toast.success(`Connected ${draft.connector.name}`);
@@ -243,7 +249,7 @@ export default function ConnectionsPage() {
                       </div>
                       {c.connectable ? (
                         <Button size="sm" variant="outline" className="w-full gap-1.5"
-                                onClick={() => setDraft({ connector: c, display_name: c.name, secret: '' })}>
+                                onClick={() => setDraft({ connector: c, display_name: c.name, values: {} })}>
                           <Plug className="h-3.5 w-3.5" /> Connect
                         </Button>
                       ) : c.enabled === false ? (
@@ -270,13 +276,13 @@ export default function ConnectionsPage() {
         </>
       )}
 
-      {/* Connect (SECRET_TEXT) dialog */}
+      {/* Connect dialog — renders the connector's own auth fields (API key, or multi-field like Jira). */}
       <Dialog open={!!draft} onOpenChange={(o) => !o && setDraft(null)}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2"><Plug className="h-4 w-4" /> Connect {draft?.connector.name}</DialogTitle>
             <DialogDescription>
-              Paste this app’s API key / token. It’s stored encrypted by the connector engine; we keep only a reference, scoped to this workspace.
+              Enter this app’s credentials. They’re validated and stored encrypted by the connector engine; we keep only a reference, scoped to this workspace.
             </DialogDescription>
           </DialogHeader>
           {draft && (
@@ -285,15 +291,26 @@ export default function ConnectionsPage() {
                 <Label className="text-xs font-medium">Name</Label>
                 <Input value={draft.display_name} onChange={(e) => setDraft({ ...draft, display_name: e.target.value })} placeholder={draft.connector.name} />
               </div>
-              <div className="space-y-1.5">
-                <Label className="text-xs font-medium">API key / token</Label>
-                <Input type="password" value={draft.secret} onChange={(e) => setDraft({ ...draft, secret: e.target.value })} placeholder="paste the key…" autoFocus />
-              </div>
+              {draftFields.map((f, i) => (
+                <div key={f.name} className="space-y-1.5">
+                  <Label className="text-xs font-medium">{f.label}{f.required ? '' : ' (optional)'}</Label>
+                  <Input
+                    type={f.secret ? 'password' : 'text'}
+                    value={draft.values[f.name] ?? ''}
+                    onChange={(e) => setDraft({ ...draft, values: { ...draft.values, [f.name]: e.target.value } })}
+                    placeholder={f.secret ? 'paste the value…' : ''}
+                    autoFocus={i === 0}
+                  />
+                </div>
+              ))}
+              {draftFields.length === 0 && (
+                <p className="text-xs text-muted-foreground">This connector has no form fields to configure.</p>
+              )}
             </div>
           )}
           <DialogFooter>
             <Button variant="ghost" onClick={() => setDraft(null)} disabled={saving}>Cancel</Button>
-            <Button onClick={create} disabled={saving || !draft?.secret.trim()} className="gap-1.5">
+            <Button onClick={create} disabled={saving || draftIncomplete} className="gap-1.5">
               {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plug className="h-4 w-4" />} Connect
             </Button>
           </DialogFooter>

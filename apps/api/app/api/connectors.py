@@ -103,8 +103,8 @@ async def list_connectors(slug: str, db: Session = Depends(get_db),
         ptype = p.get("pieceType")
         if ptype and ALLOWED_PIECE_TYPES and ptype not in ALLOWED_PIECE_TYPES:
             continue
-        auth = p.get("auth") or {}
-        auth_type = (auth.get("type") if isinstance(auth, dict) else None)
+        auth = p.get("auth") if isinstance(p.get("auth"), dict) else None
+        auth_type, auth_fields = ap.auth_schema(auth)
         enabled = _connector_enabled(key)
         out.append({
             "key": key,
@@ -114,10 +114,13 @@ async def list_connectors(slug: str, db: Session = Depends(get_db),
             "logo_url": p.get("logoUrl"),
             "categories": p.get("categories") or [],
             "auth_type": auth_type,
-            # Enabled = in the curated allow-list (admin-vetted). Connectable = enabled AND a
-            # SECRET_TEXT (API-key/token) connector (OAuth needs per-provider app creds first).
+            # The connect-form schema (empty for OAuth/no-auth) — the UI renders one input per field.
+            "auth_fields": auth_fields,
+            # Enabled = in the curated allow-list (admin-vetted). Connectable = enabled AND a form-based
+            # auth (SECRET_TEXT / CUSTOM_AUTH / BASIC_AUTH) we can capture directly; OAuth2 needs a
+            # per-provider app first, so it stays "needs setup".
             "enabled": enabled,
-            "connectable": enabled and auth_type == "SECRET_TEXT",
+            "connectable": enabled and auth_type in ap.FORM_AUTH_TYPES and bool(auth_fields),
             "actions": p.get("actions") if isinstance(p.get("actions"), int) else len(p.get("actions") or {}),
             "triggers": p.get("triggers") if isinstance(p.get("triggers"), int) else len(p.get("triggers") or {}),
         })
@@ -131,7 +134,9 @@ class CreateConnectionBody(BaseModel):
     connector_key: str          # short piece name, e.g. 'openai'
     piece_name: str             # '@activepieces/piece-openai'
     display_name: str
-    secret: str                 # the API key / token (SECRET_TEXT)
+    auth_type: Optional[str] = None    # SECRET_TEXT | CUSTOM_AUTH | BASIC_AUTH (default SECRET_TEXT)
+    fields: Optional[dict] = None      # credential form values keyed by field name (multi-field auth)
+    secret: Optional[str] = None       # back-compat single-secret payload (SECRET_TEXT)
 
 
 def _conn_dict(c: ConnectorConnection) -> dict:
@@ -154,9 +159,10 @@ async def list_connections(slug: str, db: Session = Depends(get_db),
 @connectors_ws_router.post("/connections", status_code=status.HTTP_201_CREATED)
 async def create_connection(slug: str, body: CreateConnectionBody, db: Session = Depends(get_db),
                             current_user: User = Depends(get_current_user)):
-    """Create a real SECRET_TEXT connection for this workspace. Human + workspace-owner only. The
-    secret goes to CE (encrypted there); we store only the mapping. The CE ``externalId`` is
-    workspace-namespaced so it can never collide with or be reached by another workspace."""
+    """Create a real form-based connection for this workspace (SECRET_TEXT / CUSTOM_AUTH / BASIC_AUTH).
+    Human + workspace-owner only. The credentials go to CE (validated + encrypted there); we store only
+    the mapping. The CE ``externalId`` is workspace-namespaced so it can never collide with or be reached
+    by another workspace."""
     _require_human(current_user)
     ws = _ws_or_404(slug, db)
     _require_owner(ws, current_user)
@@ -164,14 +170,21 @@ async def create_connection(slug: str, body: CreateConnectionBody, db: Session =
         raise HTTPException(status_code=503, detail="The connector engine is not configured")
     if not _connector_enabled(body.connector_key):
         raise HTTPException(status_code=403, detail="This connector isn’t enabled for use")
-    if not body.secret.strip():
-        raise HTTPException(status_code=422, detail="A key/token is required")
+
+    auth_type = (body.auth_type or "SECRET_TEXT").upper()
+    if auth_type not in ap.FORM_AUTH_TYPES:
+        raise HTTPException(status_code=422, detail="This connector can’t be connected with a key/form")
+    fields = dict(body.fields or {})
+    if not fields and body.secret is not None:      # back-compat single-secret payload
+        fields = {"secret_text": body.secret}
+    if not fields or any(not str(v).strip() for v in fields.values()):
+        raise HTTPException(status_code=422, detail="All fields are required")
 
     try:
         row = connector_engine.resolve_connector_engine().create_connection(
             db, ws, connector_key=body.connector_key, piece_name=body.piece_name,
             display_name=body.display_name.strip() or body.connector_key,
-            secret=body.secret, created_by_id=current_user.id,
+            auth_type=auth_type, fields=fields, created_by_id=current_user.id,
         )
     except ap.ActivepiecesError as e:
         raise HTTPException(status_code=e.status_code, detail=e.detail)

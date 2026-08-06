@@ -135,20 +135,77 @@ def list_connections(project_id: str) -> list[dict]:
     return (r.json() or {}).get("data") or []
 
 
-def create_secret_text_connection(*, project_id: str, piece_name: str, display_name: str, external_id: str, secret: str) -> dict:
-    """Create a SECRET_TEXT (API-key/token) connection in the workspace's AP project. ``external_id``
-    is our workspace-namespaced id (the tenant tag). Returns the created connection (incl. its ``id``)."""
+# Auth types whose credentials are plain form fields we can capture + pass through directly (no
+# OAuth redirect / per-provider app). AP validates + encrypts them; we only store a reference.
+FORM_AUTH_TYPES = ("SECRET_TEXT", "CUSTOM_AUTH", "BASIC_AUTH")
+
+
+def auth_schema(auth: Optional[dict]) -> tuple[Optional[str], list[dict]]:
+    """``(auth_type, fields)`` for a piece's connect form, derived from its AP ``auth`` block.
+
+    ``fields`` is ``[{name, label, type, required, secret}]`` — enough to render a generic
+    multi-field form and post it back. Returns ``(auth_type, [])`` for OAUTH2 / no-auth (those have
+    no direct form — they need a per-provider OAuth app first)."""
+    if not isinstance(auth, dict):
+        return None, []
+    atype = auth.get("type")
+    if atype == "SECRET_TEXT":
+        return atype, [{"name": "secret_text", "label": auth.get("displayName") or "API key / token",
+                        "type": "SECRET_TEXT", "required": True, "secret": True}]
+    if atype == "BASIC_AUTH":
+        props = auth.get("props") if isinstance(auth.get("props"), dict) else {}
+
+        def _label(k: str, default: str) -> str:
+            p = props.get(k) if isinstance(props.get(k), dict) else {}
+            return (p or {}).get("displayName") or default
+
+        return atype, [
+            {"name": "username", "label": _label("username", "Username"),
+             "type": "SHORT_TEXT", "required": True, "secret": False},
+            {"name": "password", "label": _label("password", "Password"),
+             "type": "SECRET_TEXT", "required": True, "secret": True},
+        ]
+    if atype == "CUSTOM_AUTH":
+        fields: list[dict] = []
+        for pn, p in (auth.get("props") or {}).items():
+            if not isinstance(p, dict):
+                continue
+            ptype = p.get("type") or "SHORT_TEXT"
+            fields.append({"name": pn, "label": p.get("displayName") or pn, "type": ptype,
+                           "required": bool(p.get("required", True)), "secret": ptype == "SECRET_TEXT"})
+        return atype, fields
+    return atype, []  # OAUTH2 / unknown → no direct form
+
+
+def _build_connection_value(auth_type: str, fields: dict) -> dict:
+    """The AP ``value`` payload for a connection of ``auth_type`` from flat form ``fields``."""
+    if auth_type == "SECRET_TEXT":
+        return {"type": "SECRET_TEXT", "secret_text": fields.get("secret_text") or fields.get("secret") or ""}
+    if auth_type == "BASIC_AUTH":
+        return {"type": "BASIC_AUTH", "username": fields.get("username") or "",
+                "password": fields.get("password") or ""}
+    if auth_type == "CUSTOM_AUTH":
+        return {"type": "CUSTOM_AUTH", "props": dict(fields)}
+    raise ActivepiecesError(f"unsupported connection auth type: {auth_type}", status_code=400)
+
+
+def create_app_connection(*, project_id: str, piece_name: str, display_name: str, external_id: str,
+                          auth_type: str, fields: dict) -> dict:
+    """Create a form-based connection (``SECRET_TEXT`` / ``CUSTOM_AUTH`` / ``BASIC_AUTH``) in the
+    workspace's AP project. ``fields`` are the raw form values keyed by field name (e.g. Jira Cloud:
+    ``instanceUrl`` / ``email`` / ``apiToken``). AP validates + encrypts the credentials; ``external_id``
+    is our workspace-namespaced tenant tag. Returns the created connection (incl. its ``id``)."""
     body = {
         "displayName": display_name,
         "pieceName": piece_name,
         "projectId": project_id,
         "externalId": external_id,
-        "type": "SECRET_TEXT",
-        "value": {"type": "SECRET_TEXT", "secret_text": secret},
+        "type": auth_type,
+        "value": _build_connection_value(auth_type, fields),
     }
     r = _request("POST", "/api/v1/app-connections", json=body)
     if r.status_code >= 400:
-        # Surface AP's validation message (e.g. a bad key) without leaking internals.
+        # Surface AP's validation message (e.g. a bad key / wrong instance URL) without leaking internals.
         detail = "could not create connection"
         try:
             j = r.json()
@@ -157,6 +214,14 @@ def create_secret_text_connection(*, project_id: str, piece_name: str, display_n
             pass
         raise ActivepiecesError(f"{detail}", status_code=400 if r.status_code < 500 else 502)
     return r.json()
+
+
+def create_secret_text_connection(*, project_id: str, piece_name: str, display_name: str,
+                                   external_id: str, secret: str) -> dict:
+    """Back-compat wrapper — a single-secret (``SECRET_TEXT``) connection. See ``create_app_connection``."""
+    return create_app_connection(project_id=project_id, piece_name=piece_name, display_name=display_name,
+                                 external_id=external_id, auth_type="SECRET_TEXT",
+                                 fields={"secret_text": secret})
 
 
 def delete_connection(connection_id: str) -> None:

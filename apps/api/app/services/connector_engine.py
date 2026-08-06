@@ -46,7 +46,10 @@ class ConnectorEngine(ABC):
 
     @abstractmethod
     def create_connection(self, db: Session, ws: Workspace, *, connector_key: str, piece_name: str,
-                          display_name: str, secret: str, created_by_id) -> ConnectorConnection: ...
+                          display_name: str, auth_type: str, fields: dict,
+                          created_by_id) -> ConnectorConnection:
+        """Create a form-based connection. ``auth_type`` ∈ SECRET_TEXT / CUSTOM_AUTH / BASIC_AUTH;
+        ``fields`` are the credential form values keyed by field name."""
 
     @abstractmethod
     def list_connections(self, db: Session, ws: Workspace) -> list[ConnectorConnection]: ...
@@ -91,13 +94,14 @@ class ActivepiecesEngine(ConnectorEngine):
         return ap.get_piece_actions(connection.piece_name)
 
     def create_connection(self, db: Session, ws: Workspace, *, connector_key: str, piece_name: str,
-                          display_name: str, secret: str, created_by_id) -> ConnectorConnection:
+                          display_name: str, auth_type: str, fields: dict,
+                          created_by_id) -> ConnectorConnection:
         from . import activepieces_client as ap, connector_provisioning as cp
         project_id = cp.get_or_create_ap_project(db, ws)
         external_id = f"ws_{ws.id.hex}__{connector_key}__{uuid.uuid4().hex[:8]}"
-        created = ap.create_secret_text_connection(
-            project_id=project_id, piece_name=piece_name,
-            display_name=display_name, external_id=external_id, secret=secret,
+        created = ap.create_app_connection(
+            project_id=project_id, piece_name=piece_name, display_name=display_name,
+            external_id=external_id, auth_type=auth_type, fields=fields,
         )
         ce_id = str(created.get("id") or "")
         row = ConnectorConnection(
