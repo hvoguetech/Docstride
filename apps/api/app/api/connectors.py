@@ -44,7 +44,7 @@ _DEFAULT_CONNECTOR_ALLOWLIST: set[str] = {
     "openai", "anthropic-claude", "slack", "gmail", "google-sheets", "google-drive",
     "google-calendar", "google-docs", "notion", "airtable", "github", "gitlab", "discord",
     "telegram-bot", "hubspot", "sendgrid", "twilio", "stripe", "trello", "asana", "clickup",
-    "todoist", "dropbox", "webhook", "http", "schedule",
+    "jira-cloud", "todoist", "dropbox", "webhook", "http", "schedule",
 }
 
 
