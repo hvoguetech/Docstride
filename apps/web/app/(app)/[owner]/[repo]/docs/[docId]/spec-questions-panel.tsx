@@ -19,7 +19,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { HelpCircle, Loader2, Sparkles, Check, ChevronRight, ChevronDown } from 'lucide-react';
+import { HelpCircle, Loader2, Sparkles, Check } from 'lucide-react';
 import { toast } from 'sonner';
 import { lineDiff } from '@/lib/line-diff';
 
@@ -46,7 +46,6 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
   const [pendingRefine, setPendingRefine] = useState<{ proposed: string; current: string } | null>(null);
   // Answered questions are decisions (also in the Decisions tab) — collapse them by default so the
   // panel stays focused on what still needs answering.
-  const [showAnswered, setShowAnswered] = useState(false);
   // When the spec was last (re)written — used to tell whether the current answers are already folded
   // into the spec (so we don't re-offer "Refine spec" for decisions that were already used).
   const [lastSpecChange, setLastSpecChange] = useState<string | null>(null);
@@ -97,7 +96,6 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
   };
 
   const openQs = questions.filter((q) => q.status === 'open');
-  const resolvedQs = questions.filter((q) => q.status !== 'open');   // answered or dismissed
   const answeredCount = questions.filter((q) => q.status === 'answered').length;
   const openCount = openQs.length;
   const at = (s?: string | null) => (s ? new Date(s).getTime() : 0);
@@ -149,8 +147,10 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
     }
   };
 
-  // Nothing to show until the agents have raised questions.
-  if (!loading && questions.length === 0) return null;
+  // The chat panel is for ACTION only: open questions to answer, or answered-but-unapplied answers
+  // to Refine. Once everything's answered and the refine has run, hide it — the resolved record
+  // lives in the Decisions tab. (Also covers "no questions raised yet".)
+  if (!loading && openCount === 0 && !pendingAnswers) return null;
 
   return (
     <>
@@ -194,29 +194,8 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
           />
         ))}
 
-        {/* Answered/dismissed questions are decisions (also in the Decisions tab) — collapsed by
-            default so the panel isn't a wall of resolved questions. */}
-        {resolvedQs.length > 0 && (
-          <div className="space-y-3">
-            <button
-              type="button"
-              onClick={() => setShowAnswered((v) => !v)}
-              className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-            >
-              {showAnswered ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-              {showAnswered ? 'Hide' : 'Show'} {resolvedQs.length} answered
-            </button>
-            {showAnswered && resolvedQs.map((q) => (
-              <QuestionItem
-                key={q.id}
-                q={q}
-                saving={savingId === q.id}
-                onSave={(answer) => saveAnswer(q, answer)}
-                onDismiss={() => dismiss(q)}
-              />
-            ))}
-          </div>
-        )}
+        {/* Answered/dismissed questions are decisions — shown in the Decisions tab, not here.
+            The chat only surfaces what still needs action. */}
       </CardContent>
     </Card>
 
