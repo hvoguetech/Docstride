@@ -25,6 +25,7 @@ import { BuilderDecisions } from './builder-decisions';
 import { BuilderRuns } from './builder-runs';
 import { BuilderContext } from './builder-context';
 import { BuilderSpec } from './builder-spec';
+import { SpecActions } from './spec-actions';
 import { SpecQuestionsPanel } from '../[owner]/[repo]/docs/[docId]/spec-questions-panel';
 import { ImportRepoDialog } from '@/components/builder/import-repo-dialog';
 import { Tabs, TabsContent } from '@/components/ui/tabs';
@@ -156,6 +157,7 @@ export default function BuilderPage() {
   const onSpecCreated = (info: { owner: string; repo: string; docId: string }) => {
     setActiveDoc(info);
     setActiveRepo(`${info.owner}/${info.repo}`);
+    setActiveTab('spec'); // land on the Spec tab (where the action toolbar lives)
     loadSpecs(); // pick up the freshly-created spec in the switcher
   };
 
@@ -720,7 +722,11 @@ export default function BuilderPage() {
             <div className="min-h-0 flex-1 overflow-y-auto p-4">
               <TabsContent value="spec" className="mt-0">
                 {owner && repo ? (
-                  <BuilderSpec owner={owner} repo={repo} docId={activeDocId || undefined} refreshTick={specRefreshTick} />
+                  <>
+                    {/* Contextual action toolbar — Review ▾ (readiness + comments), AI review, History, Share. */}
+                    {activeDocId && <SpecActions owner={owner} repo={repo} docId={activeDocId} />}
+                    <BuilderSpec owner={owner} repo={repo} docId={activeDocId || undefined} refreshTick={specRefreshTick} />
+                  </>
                 ) : (
                   <EmptyState icon={FileText} title="Spec" blurb="Generate or pick a spec to read it here." />
                 )}

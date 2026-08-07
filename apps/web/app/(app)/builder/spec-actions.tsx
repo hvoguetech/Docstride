@@ -1,0 +1,276 @@
+'use client';
+
+// Spec-pane action toolbar (contextual — lives in the Builder's Spec tab, atlas #447 follow-up).
+// ONE compact row: the readiness stage's primary action (ReadinessControls), a "Review ▾" menu
+// (request / submit / add comment / show threads), an AI-review toggle, and Share. The threads and
+// AI-review panels open BELOW the row. Absorbs the former spec-review-comments so the whole review
+// surface is a single cohesive control instead of a stack of always-visible buttons.
+
+import { useState } from 'react';
+import { apiFetch } from '@/lib/use-api';
+import { useApiQuery } from '@/lib/api-query';
+import { queryKeys } from '@/lib/query-keys';
+import { useQueryClient } from '@tanstack/react-query';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
+import { Label } from '@/components/ui/label';
+import { Checkbox } from '@/components/ui/checkbox';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
+import {
+  DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator,
+} from '@/components/ui/dropdown-menu';
+import { Sparkles, ChevronDown, Users, CheckCircle2, MessageSquare, Loader2, History, Paperclip } from 'lucide-react';
+import { toast } from 'sonner';
+import { ShareDialog } from '../[owner]/[repo]/docs/[docId]/share-dialog';
+import { SpecReviewPanel } from '../[owner]/[repo]/docs/[docId]/spec-review-panel';
+import { SpecHistory } from './spec-history';
+import { AttachmentUploader, type UploadedAttachment } from '@/components/attachments/attachment-uploader';
+
+interface ApiDoc {
+  id: string;
+  readiness?: string | null;
+  is_locked?: boolean;
+  locked_by_username?: string | null;
+  lock_reason?: string | null;
+  current_revision?: { revision_number?: number } | null;
+}
+interface Review { id: string; reviewer_username: string; status: string; body?: string | null; }
+interface DocComment { id: string; body: string; section_ref?: string | null; author_username: string; resolved: boolean; resolved_by_username?: string | null; line_start?: number | null; line_end?: number | null; attachments?: { id: string; filename: string; url?: string; is_image?: boolean }[]; }
+
+export function SpecActions({ owner, repo, docId }: { owner: string; repo: string; docId: string }) {
+  const qc = useQueryClient();
+  const base = `/repos/${owner}/${repo}/documents/${docId}`;
+  // Shares the doc page's caches so readiness transitions / comment changes refresh in place.
+  const { data: doc } = useApiQuery<ApiDoc>(queryKeys.docs.detail(owner, repo, docId), base);
+  const { data: reviews } = useApiQuery<Review[]>(queryKeys.docs.reviews(owner, repo, docId), `${base}/reviews`);
+  const { data: comments } = useApiQuery<DocComment[]>(queryKeys.docs.comments(owner, repo, docId), `${base}/comments`);
+  const revisionNumber = doc?.current_revision?.revision_number ?? 0;
+  const refetchReviews = () => qc.invalidateQueries({ queryKey: queryKeys.docs.reviews(owner, repo, docId) });
+  const refetchComments = () => qc.invalidateQueries({ queryKey: queryKeys.docs.comments(owner, repo, docId) });
+
+  const [showThreads, setShowThreads] = useState(false);
+  const [showAiReview, setShowAiReview] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [showRequest, setShowRequest] = useState(false);
+  const [showSubmit, setShowSubmit] = useState(false);
+  const [showComment, setShowComment] = useState(false);
+  const [reviewers, setReviewers] = useState('');
+  const [requestMessage, setRequestMessage] = useState('');
+  const [requesting, setRequesting] = useState(false);
+  const [decision, setDecision] = useState<'approved' | 'changes_requested'>('approved');
+  const [reviewBody, setReviewBody] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [commentBody, setCommentBody] = useState('');
+  const [commentSection, setCommentSection] = useState('');
+  const [commentAttachments, setCommentAttachments] = useState<UploadedAttachment[]>([]);
+  const [addingComment, setAddingComment] = useState(false);
+  // Readiness gate, folded into the Review menu (no bold standalone button).
+  const [showRequestChanges, setShowRequestChanges] = useState(false);
+  const [changeReason, setChangeReason] = useState('');
+
+  // Show ALL comments in the threads list — line-anchored or not — so comments are visible even
+  // for specs that were never annotated.
+  const allComments = comments || [];
+  const total = (reviews || []).length + allComments.length;
+  const r = doc?.readiness ?? 'draft';
+
+  const runReadiness = async (action: string, extra?: Record<string, unknown>) => {
+    try {
+      await apiFetch(`${base}/${action}`, { method: 'POST', ...(extra ? { body: JSON.stringify(extra) } : {}) });
+      qc.invalidateQueries({ queryKey: queryKeys.docs.detail(owner, repo, docId) });
+      qc.invalidateQueries({ queryKey: queryKeys.docs.all(owner, repo) });
+      toast.success('Readiness updated');
+    } catch (e) { toast.error(e instanceof Error ? e.message : 'Update failed'); }
+  };
+
+  const requestReview = async () => {
+    setRequesting(true);
+    try {
+      const usernames = reviewers.split(',').map((u) => u.trim()).filter(Boolean);
+      await apiFetch(`${base}/request-review`, { method: 'POST', body: JSON.stringify({ reviewer_usernames: usernames, message: requestMessage || null }) });
+      setShowRequest(false); setReviewers(''); setRequestMessage(''); refetchReviews(); toast.success('Review requested');
+    } catch (e) { toast.error(e instanceof Error ? e.message : 'Request review failed'); } finally { setRequesting(false); }
+  };
+  const submitReview = async () => {
+    setSubmitting(true);
+    try {
+      await apiFetch(`${base}/reviews`, { method: 'POST', body: JSON.stringify({ status: decision, body: reviewBody || null, revision_number: revisionNumber }) });
+      setShowSubmit(false); setReviewBody(''); setDecision('approved'); refetchReviews(); toast.success('Review submitted');
+    } catch (e) { toast.error(e instanceof Error ? e.message : 'Submit review failed'); } finally { setSubmitting(false); }
+  };
+  const addComment = async () => {
+    setAddingComment(true);
+    try {
+      await apiFetch(`${base}/comments`, { method: 'POST', body: JSON.stringify({ body: commentBody, section_ref: commentSection || null, revision_number: revisionNumber, attachment_ids: commentAttachments.map((a) => a.id) }) });
+      setShowComment(false); setCommentBody(''); setCommentSection(''); setCommentAttachments([]); refetchComments(); toast.success('Comment added');
+    } catch (e) { toast.error(e instanceof Error ? e.message : 'Add comment failed'); } finally { setAddingComment(false); }
+  };
+  const toggleResolve = async (id: string) => {
+    try { await apiFetch(`${base}/comments/${id}/resolve`, { method: 'PATCH' }); refetchComments(); refetchReviews(); }
+    catch (e) { toast.error(e instanceof Error ? e.message : 'Toggle resolve failed'); }
+  };
+
+  return (
+    <div className="mb-3 space-y-2 border-b pb-3">
+      {/* One compact row: Review menu (readiness + reviewer actions) · AI review · Share. */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button size="sm" variant="outline">
+              <MessageSquare className="mr-1.5 h-3.5 w-3.5" /> Review
+              {total > 0 && <span className="ml-1 text-muted-foreground">({total})</span>}
+              <ChevronDown className="ml-1 h-3.5 w-3.5 opacity-60" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start">
+            {/* Readiness gate — folded in (no bold standalone button), shown per current stage. */}
+            {r === 'draft' && <DropdownMenuItem onClick={() => runReadiness('submit-for-review')}>Submit for review</DropdownMenuItem>}
+            {r === 'in_review' && <DropdownMenuItem onClick={() => runReadiness('approve')}><CheckCircle2 className="mr-2 h-4 w-4" /> Approve</DropdownMenuItem>}
+            {r === 'in_review' && <DropdownMenuItem onClick={() => setShowRequestChanges(true)}>Request changes</DropdownMenuItem>}
+            {r === 'needs_rework' && <DropdownMenuItem onClick={() => runReadiness('resume-editing')}>Resume editing</DropdownMenuItem>}
+            {(r === 'draft' || r === 'in_review' || r === 'needs_rework') && <DropdownMenuSeparator />}
+            <DropdownMenuItem onClick={() => setShowRequest(true)}><Users className="mr-2 h-4 w-4" /> Request review</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => setShowSubmit(true)}><CheckCircle2 className="mr-2 h-4 w-4" /> Submit review</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => setShowComment(true)}><MessageSquare className="mr-2 h-4 w-4" /> Add comment</DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={() => setShowThreads((v) => !v)}>
+              {showThreads ? 'Hide' : 'Show'} comments{total > 0 ? ` (${total})` : ''}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <Button size="sm" variant={showAiReview ? 'secondary' : 'outline'} onClick={() => setShowAiReview((v) => !v)} title="AI review of this spec">
+          <Sparkles className="mr-1.5 h-3.5 w-3.5" /> AI review
+        </Button>
+        <Button size="sm" variant={showHistory ? 'secondary' : 'outline'} onClick={() => setShowHistory((v) => !v)} title="Version history & diff">
+          <History className="mr-1.5 h-3.5 w-3.5" /> History
+        </Button>
+        <ShareDialog owner={owner} repo={repo} docId={docId} />
+      </div>
+
+      {/* All comments in one place (reviews shown as verdicts; every inline/doc comment listed
+          once — /comments already includes review-linked ones). Opened from Review ▾. */}
+      {showThreads && (
+        <div className="max-h-72 space-y-2 overflow-y-auto">
+          {(reviews || []).map((rv) => (
+            <div key={rv.id} className="rounded-md border p-2 text-sm">
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                <span className="font-medium text-foreground">{rv.reviewer_username}</span>
+                <span className={rv.status === 'approved' ? 'text-emerald-600' : rv.status === 'changes_requested' ? 'text-amber-600' : ''}>{rv.status.replace('_', ' ')}</span>
+              </div>
+              {rv.body && <div className="mt-0.5 whitespace-pre-wrap">{rv.body}</div>}
+            </div>
+          ))}
+          {allComments.map((c) => {
+            const where = c.line_start != null
+              ? `lines ${c.line_start}${c.line_end && c.line_end !== c.line_start ? `–${c.line_end}` : ''}`
+              : (c.section_ref || '');
+            return (
+              <div key={c.id} className="flex items-start gap-2 rounded-md border p-2 text-sm">
+                <Checkbox checked={c.resolved} onCheckedChange={() => toggleResolve(c.id)} className="mt-0.5" />
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs text-muted-foreground">
+                    {c.author_username}{where ? ` · ${where}` : ''}
+                    {c.resolved && (
+                      <span className="text-emerald-600 dark:text-emerald-500">
+                        {' · '}resolved{c.resolved_by_username ? ` by ${c.resolved_by_username}` : ''}
+                      </span>
+                    )}
+                  </div>
+                  <div className={'whitespace-pre-wrap ' + (c.resolved ? 'text-muted-foreground line-through' : '')}>{c.body}</div>
+                  {c.attachments && c.attachments.length > 0 && (
+                    <div className="mt-1 flex flex-wrap gap-1.5">
+                      {c.attachments.map((a) => (
+                        <a key={a.id} href={a.url} target="_blank" rel="noreferrer"
+                           className="inline-flex items-center gap-1 rounded border bg-muted px-1.5 py-0.5 text-[11px] hover:bg-accent">
+                          <Paperclip className="h-3 w-3" /> {a.filename}
+                        </a>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+          {total === 0 && <p className="text-xs text-muted-foreground">No reviews or comments yet.</p>}
+        </div>
+      )}
+
+      {showAiReview && (
+        <div className="max-h-72 overflow-y-auto rounded-md border p-2">
+          <SpecReviewPanel owner={owner} repo={repo} docId={docId} />
+        </div>
+      )}
+
+      {showHistory && <SpecHistory owner={owner} repo={repo} docId={docId} />}
+
+      {/* Dialogs */}
+      <Dialog open={showRequest} onOpenChange={setShowRequest}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Request Review</DialogTitle></DialogHeader>
+          <div className="space-y-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="reviewers">Reviewers (comma-separated usernames)</Label>
+              <Input id="reviewers" value={reviewers} onChange={(e) => setReviewers(e.target.value)} placeholder="alice, bob" />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="request-msg">Message (optional)</Label>
+              <Textarea id="request-msg" value={requestMessage} onChange={(e) => setRequestMessage(e.target.value)} rows={3} />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowRequest(false)}>Cancel</Button>
+            <Button onClick={requestReview} disabled={requesting || !reviewers.trim()}>{requesting ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Request'}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={showSubmit} onOpenChange={setShowSubmit}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Submit Review</DialogTitle></DialogHeader>
+          <div className="space-y-3">
+            <RadioGroup value={decision} onValueChange={(v) => setDecision(v as 'approved' | 'changes_requested')}>
+              <div className="flex items-center gap-2"><RadioGroupItem value="approved" id="review-approve" /><Label htmlFor="review-approve">Approve</Label></div>
+              <div className="flex items-center gap-2"><RadioGroupItem value="changes_requested" id="review-changes" /><Label htmlFor="review-changes">Request changes</Label></div>
+            </RadioGroup>
+            <Textarea value={reviewBody} onChange={(e) => setReviewBody(e.target.value)} rows={4} placeholder="Review notes (optional)" />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowSubmit(false)}>Cancel</Button>
+            <Button onClick={submitReview} disabled={submitting}>{submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Submit review'}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={showComment} onOpenChange={setShowComment}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Add Comment</DialogTitle></DialogHeader>
+          <div className="space-y-3">
+            <Textarea value={commentBody} onChange={(e) => setCommentBody(e.target.value)} rows={4} placeholder="Your comment…" autoFocus />
+            <div className="space-y-1.5">
+              <Label htmlFor="comment-section">Section (optional)</Label>
+              <Input id="comment-section" value={commentSection} onChange={(e) => setCommentSection(e.target.value)} placeholder="e.g. Section 2: OAuth" />
+            </div>
+            <AttachmentUploader owner={owner} repo={repo} value={commentAttachments} onChange={setCommentAttachments} />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => { setShowComment(false); setCommentAttachments([]); }}>Cancel</Button>
+            <Button onClick={addComment} disabled={addingComment || (!commentBody.trim() && commentAttachments.length === 0)}>{addingComment ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Add comment'}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={showRequestChanges} onOpenChange={setShowRequestChanges}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Request Changes</DialogTitle></DialogHeader>
+          <Textarea value={changeReason} onChange={(e) => setChangeReason(e.target.value)} rows={4} placeholder="What needs to change before this can be approved?" autoFocus />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowRequestChanges(false)}>Cancel</Button>
+            <Button onClick={async () => { await runReadiness('request-changes', { reason: changeReason }); setShowRequestChanges(false); setChangeReason(''); }} disabled={!changeReason.trim()}>Request changes</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
