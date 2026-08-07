@@ -1,17 +1,15 @@
 'use client';
 
 import { useState, useRef, useEffect } from 'react';
-import { useParams, useRouter } from 'next/navigation';
+import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { useQueryClient } from '@tanstack/react-query';
 import { useApiQuery } from '@/lib/api-query';
-import { apiFetch } from '@/lib/use-api';
 import { queryKeys } from '@/lib/query-keys';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { Button } from '@/components/ui/button';
 import { DocumentEditor } from './document-editor';
 import { SpecQuestionsPanel } from './spec-questions-panel';
-import { SpecReviewPanel } from './spec-review-panel';
 import { SpecCoveragePanel } from './spec-coverage-panel';
 import { DocumentPropertiesPanel } from './document-properties-panel';
 import { DocumentGovernancePanel } from './document-governance-panel';
@@ -20,10 +18,9 @@ import { SpecLinkedIssuesPanel } from './spec-linked-issues-panel';
 import { DocsSidebar } from '../docs-sidebar';
 import { TransferOwnerDialog } from './transfer-owner-dialog';
 import { ShareDialog } from './share-dialog';
-import { PlanDialog } from './plan-dialog';
 import { SpecReferences } from './spec-references';
 import { SpecAgentPane } from './spec-agent-pane';
-import { Loader2, FileText, PanelLeftClose, PanelLeftOpen, Sparkles, Rocket, Target, MoreHorizontal, UserCog, Wand2 } from 'lucide-react';
+import { Loader2, FileText, PanelLeftClose, PanelLeftOpen, Sparkles, Target, MoreHorizontal, UserCog } from 'lucide-react';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu';
 
 interface ApiRevision {
@@ -113,32 +110,9 @@ export default function DocumentPage() {
   const owner = params.owner;
   const repo = params.repo;
   const docId = params.docId;
-  const router = useRouter();
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [transferOpen, setTransferOpen] = useState(false);  // Transfer owner, opened from the More menu
-  const [planOpen, setPlanOpen] = useState(false);          // Spec Planner dialog, opened from the More menu
-  const [creatingRelease, setCreatingRelease] = useState(false);
-  const [releaseError, setReleaseError] = useState<string | null>(null);
   const queryClient = useQueryClient();
-
-  // Create a release FROM this spec: the backend seeds the name from the spec, attaches
-  // the spec's section-linked issues as the release's scope, and links this doc as the
-  // release's reference. Then jump to the new release.
-  const createReleaseFromSpec = async () => {
-    if (creatingRelease) return;
-    setCreatingRelease(true);
-    setReleaseError(null);
-    try {
-      const rel = await apiFetch<{ id: string }>(`/repos/${owner}/${repo}/releases`, {
-        method: 'POST',
-        body: JSON.stringify({ spec_document_id: docId }),
-      });
-      router.push(`/${owner}/${repo}/releases/${rel.id}`);
-    } catch (e: any) {
-      setReleaseError(e?.message || 'Failed to create release from spec');
-      setCreatingRelease(false);
-    }
-  };
   const [treeWidth, setTreeWidth] = useState(264);
   const dragging = useRef(false);
   const startDrag = (kind: 'tree') => (e: React.MouseEvent) => {
@@ -227,16 +201,10 @@ export default function DocumentPage() {
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start">
-                  <DropdownMenuItem onClick={() => setPlanOpen(true)}>
-                    <Sparkles className="h-4 w-4 mr-2" /> Plan issues…
-                  </DropdownMenuItem>
                   <DropdownMenuItem asChild>
                     <Link href={`/${owner}/${repo}/docs/${docId}/requirements-coverage`}>
                       <Target className="h-4 w-4 mr-2" /> Coverage
                     </Link>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={createReleaseFromSpec} disabled={creatingRelease} title={releaseError || 'Create a release from this spec (attaches its section-linked issues)'}>
-                    {creatingRelease ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Rocket className="h-4 w-4 mr-2" />} Release from spec
                   </DropdownMenuItem>
                   <DropdownMenuItem onClick={() => setTransferOpen(true)}>
                     <UserCog className="h-4 w-4 mr-2" /> Transfer owner
@@ -244,7 +212,6 @@ export default function DocumentPage() {
                 </DropdownMenuContent>
               </DropdownMenu>
               <TransferOwnerDialog owner={owner} repo={repo} docId={docId} open={transferOpen} onOpenChange={setTransferOpen} showTrigger={false} />
-              <PlanDialog owner={owner} repo={repo} docId={docId} open={planOpen} onOpenChange={setPlanOpen} onLocked={() => refetchDoc()} />
               <div className="flex-1" />
               <Button
                 variant={agentOpen ? 'secondary' : 'ghost'} size="sm" className="hidden lg:inline-flex h-8 shrink-0"
@@ -252,11 +219,6 @@ export default function DocumentPage() {
                 title={agentOpen ? 'Hide Spec Agent' : 'Show Spec Agent'}
               >
                 <Sparkles className="h-4 w-4 mr-1.5" /> Agent
-              </Button>
-              <Button asChild variant="ghost" size="sm" className="h-8 shrink-0" title="Refine this spec in the Builder">
-                <Link href={`/builder?owner=${owner}&repo=${repo}&doc=${docId}`}>
-                  <Wand2 className="h-4 w-4 mr-1.5" /> Open in Builder
-                </Link>
               </Button>
             </div>
           )}
@@ -292,10 +254,9 @@ export default function DocumentPage() {
                 <SpecLinkedIssuesPanel owner={owner} repo={repo} docId={docId} />
                 <DocumentPropertiesPanel owner={owner} repo={repo} docId={docId} />
                 <DocumentGovernancePanel owner={owner} repo={repo} docId={docId} />
-                <SpecCoveragePanel owner={owner} repo={repo} docId={docId} docTitle={document.title} onPlanIssues={() => setPlanOpen(true)} />
+                <SpecCoveragePanel owner={owner} repo={repo} docId={docId} docTitle={document.title} />
                 <AcAttributionPanel owner={owner} repo={repo} docId={docId} />
                 <SpecQuestionsPanel owner={owner} repo={repo} docId={docId} />
-                <SpecReviewPanel owner={owner} repo={repo} docId={docId} />
               </div>
               <DocumentEditor
                 key={document.currentRevision.id}
@@ -304,6 +265,7 @@ export default function DocumentPage() {
                 repo={repo}
                 user={currentUser || null}
                 fullWidth
+                readOnly
               />
             </>
           )}

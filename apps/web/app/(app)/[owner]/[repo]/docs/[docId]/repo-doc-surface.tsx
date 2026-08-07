@@ -14,10 +14,8 @@
  */
 
 import { useState } from 'react';
-import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useApiQuery } from '@/lib/api-query';
-import { apiFetch } from '@/lib/use-api';
 import { queryKeys } from '@/lib/query-keys';
 import { Button } from '@/components/ui/button';
 import { DocumentEditor } from './document-editor';
@@ -25,9 +23,8 @@ import { SpecQuestionsPanel } from './spec-questions-panel';
 import { SpecLinkedIssuesPanel } from './spec-linked-issues-panel';
 import { TransferOwnerDialog } from './transfer-owner-dialog';
 import { ShareDialog } from './share-dialog';
-import { PlanDialog } from './plan-dialog';
 import { SpecReferences } from './spec-references';
-import { Loader2, FileText, Sparkles, Rocket, Target, MoreHorizontal, UserCog, Wand2 } from 'lucide-react';
+import { Loader2, FileText, Target, MoreHorizontal, UserCog } from 'lucide-react';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu';
 
 interface ApiRevision {
@@ -115,31 +112,9 @@ function mapApiDocument(d: ApiDocument, docId: string) {
 }
 
 export function RepoDocSurface({ owner, repo, docId }: { owner: string; repo: string; docId: string }) {
-  const router = useRouter();
   const [transferOpen, setTransferOpen] = useState(false);  // Transfer owner, opened from the More menu
-  const [planOpen, setPlanOpen] = useState(false);          // Spec Planner dialog, opened from the More menu
-  const [creatingRelease, setCreatingRelease] = useState(false);
-  const [releaseError, setReleaseError] = useState<string | null>(null);
 
-  // Create a release FROM this spec: the backend seeds the name from the spec, attaches the spec's
-  // section-linked issues as the release's scope, links this doc, then we jump to the new release.
-  const createReleaseFromSpec = async () => {
-    if (creatingRelease) return;
-    setCreatingRelease(true);
-    setReleaseError(null);
-    try {
-      const rel = await apiFetch<{ id: string }>(`/repos/${owner}/${repo}/releases`, {
-        method: 'POST',
-        body: JSON.stringify({ spec_document_id: docId }),
-      });
-      router.push(`/${owner}/${repo}/releases/${rel.id}`);
-    } catch (e: any) {
-      setReleaseError(e?.message || 'Failed to create release from spec');
-      setCreatingRelease(false);
-    }
-  };
-
-  const { data: apiDoc, isLoading: loading, refetch: refetchDoc } = useApiQuery<ApiDocument>(
+  const { data: apiDoc, isLoading: loading } = useApiQuery<ApiDocument>(
     queryKeys.docs.detail(owner, repo, docId),
     `/repos/${owner}/${repo}/documents/${docId}`,
   );
@@ -159,16 +134,10 @@ export function RepoDocSurface({ owner, repo, docId }: { owner: string; repo: st
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start">
-            <DropdownMenuItem onClick={() => setPlanOpen(true)}>
-              <Sparkles className="h-4 w-4 mr-2" /> Plan issues…
-            </DropdownMenuItem>
             <DropdownMenuItem asChild>
               <Link href={`/${owner}/${repo}/docs/${docId}/requirements-coverage`}>
                 <Target className="h-4 w-4 mr-2" /> Coverage
               </Link>
-            </DropdownMenuItem>
-            <DropdownMenuItem onClick={createReleaseFromSpec} disabled={creatingRelease} title={releaseError || 'Create a release from this spec (attaches its section-linked issues)'}>
-              {creatingRelease ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Rocket className="h-4 w-4 mr-2" />} Release from spec
             </DropdownMenuItem>
             <DropdownMenuItem onClick={() => setTransferOpen(true)}>
               <UserCog className="h-4 w-4 mr-2" /> Transfer owner
@@ -176,12 +145,6 @@ export function RepoDocSurface({ owner, repo, docId }: { owner: string; repo: st
           </DropdownMenuContent>
         </DropdownMenu>
         <TransferOwnerDialog owner={owner} repo={repo} docId={docId} open={transferOpen} onOpenChange={setTransferOpen} showTrigger={false} />
-        <PlanDialog owner={owner} repo={repo} docId={docId} open={planOpen} onOpenChange={setPlanOpen} onLocked={() => refetchDoc()} />
-        <Button asChild variant="ghost" size="sm" className="ml-auto h-8 shrink-0" title="Refine this spec in the Builder">
-          <Link href={`/builder?owner=${owner}&repo=${repo}&doc=${docId}`}>
-            <Wand2 className="h-4 w-4 mr-1.5" /> Open in Builder
-          </Link>
-        </Button>
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -217,6 +180,7 @@ export function RepoDocSurface({ owner, repo, docId }: { owner: string; repo: st
               repo={repo}
               user={currentUser || null}
               fullWidth
+              readOnly
             />
           </>
         )}

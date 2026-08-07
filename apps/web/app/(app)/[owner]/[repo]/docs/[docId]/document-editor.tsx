@@ -7,7 +7,8 @@ import { queryKeys } from '@/lib/query-keys';
 import { LineCommentsView } from './line-comments-view';
 import { DocAnnotationLayer } from './doc-annotation-layer';
 import { useQueryClient } from '@tanstack/react-query';
-import { ReadinessControls } from './readiness-controls';
+import Link from 'next/link';
+import { ReadinessControls, ReadinessBadge } from './readiness-controls';
 import { AcceptanceCriteriaPanel } from './acceptance-criteria-panel';
 import { SpecAdvisorPanel } from './spec-advisor-panel';
 import { SpecQualityPanel } from './spec-quality-panel';
@@ -174,6 +175,10 @@ interface DocumentEditorProps {
   repo: string;
   user: User | null;
   fullWidth?: boolean;
+  // Read-only viewer (atlas #447 follow-up): all spec actions live in the Builder, so this page
+  // hides the action layer and offers only "Open in Builder". Lower-frequency admin (lock/scope/
+  // revert) is command-driven, not surfaced here.
+  readOnly?: boolean;
 }
 
 // --- Helpers ---
@@ -1001,7 +1006,7 @@ function lineDiff(oldText: string, newText: string): DiffLine[] {
 
 // --- Document Editor ---
 
-export function DocumentEditor({ document, owner, repo, user, fullWidth }: DocumentEditorProps) {
+export function DocumentEditor({ document, owner, repo, user, fullWidth, readOnly = false }: DocumentEditorProps) {
   const [title, setTitle] = useState(document.currentRevision.title);
   const [content, setContent] = useState(document.currentRevision.contentText);
   const [isEditing, setIsEditing] = useState(false);
@@ -1494,14 +1499,24 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
                 <span className="text-amber-700 dark:text-amber-300"> Read it, leave comments, then submit your review.</span>
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                <Button size="sm" variant="outline" onClick={() => setShowAddCommentDialog(true)}>
-                  <MessageSquare className="h-4 w-4 mr-1.5" />
-                  Comment
-                </Button>
-                <Button size="sm" onClick={() => setShowSubmitReviewDialog(true)}>
-                  <CheckCircle2 className="h-4 w-4 mr-1.5" />
-                  Submit Review
-                </Button>
+                {readOnly ? (
+                  <Button asChild size="sm">
+                    <Link href={`/builder?owner=${owner}&repo=${repo}&doc=${document.id}`}>
+                      <Send className="h-4 w-4 mr-1.5" /> Review in Builder
+                    </Link>
+                  </Button>
+                ) : (
+                  <>
+                    <Button size="sm" variant="outline" onClick={() => setShowAddCommentDialog(true)}>
+                      <MessageSquare className="h-4 w-4 mr-1.5" />
+                      Comment
+                    </Button>
+                    <Button size="sm" onClick={() => setShowSubmitReviewDialog(true)}>
+                      <CheckCircle2 className="h-4 w-4 mr-1.5" />
+                      Submit Review
+                    </Button>
+                  </>
+                )}
               </div>
             </div>
           )}
@@ -1519,8 +1534,16 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
               <span className="text-foreground font-medium">{document.title}</span>
             </div>
             <div className="flex flex-wrap items-center justify-end gap-2">
-              {/* Manual editing removed (atlas #447): specs are read-only here — refine via the
-                  Builder chat ("Open in Builder"), which shows a diff + Apply. Line comments stay. */}
+              {/* Actions live in the Builder now (atlas #447 follow-up); this page is a read-only
+                  viewer. The only action offered here is jumping to the Builder to act on the spec. */}
+              {readOnly ? (
+                <Button asChild size="sm" variant="outline">
+                  <Link href={`/builder?owner=${owner}&repo=${repo}&doc=${document.id}`}>
+                    <Send className="h-4 w-4 mr-1.5" /> Open in Builder
+                  </Link>
+                </Button>
+              ) : (
+              <>
               {/* Send to Agents — visible when locked and has sections */}
               {isLocked && specSections.length > 0 && !sentToAgents && (
                 <Button
@@ -1642,11 +1665,16 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
+              </>
+              )}
             </div>
           </div>
 
-          {/* Spec readiness gate — badge, contextual transition actions,
-              and the human-accountability locked banner (agent_ready / in_progress). */}
+          {/* Spec readiness gate — badge, contextual transition actions, and the human-accountability
+              locked banner. Read-only viewer shows just the badge; transitions live in the Builder. */}
+          {readOnly ? (
+            <div><ReadinessBadge readiness={document.readiness} /></div>
+          ) : (
           <ReadinessControls
             owner={owner}
             repo={repo}
@@ -1659,6 +1687,7 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
               specSections.find((s) => s.issue_number != null)?.issue_number ?? null
             }
           />
+          )}
 
 
           {/* Lock banner */}
@@ -1855,18 +1884,20 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
           ) : (
             /* Read-only view */
             <div className="min-h-[400px]">
-              <div className="mb-3 flex items-center justify-end">
-                <Button
-                  variant={lineReview ? 'secondary' : 'outline'}
-                  size="sm"
-                  onClick={() => setLineReview((v) => !v)}
-                  title="Comment on specific lines (review)"
-                >
-                  <MessageSquare className="h-3.5 w-3.5 mr-1.5" />
-                  {lineReview ? 'Exit line review' : 'Review lines'}
-                </Button>
-              </div>
-              {lineReview ? (
+              {!readOnly && (
+                <div className="mb-3 flex items-center justify-end">
+                  <Button
+                    variant={lineReview ? 'secondary' : 'outline'}
+                    size="sm"
+                    onClick={() => setLineReview((v) => !v)}
+                    title="Comment on specific lines (review)"
+                  >
+                    <MessageSquare className="h-3.5 w-3.5 mr-1.5" />
+                    {lineReview ? 'Exit line review' : 'Review lines'}
+                  </Button>
+                </div>
+              )}
+              {lineReview && !readOnly ? (
                 <LineCommentsView
                   owner={owner}
                   repo={repo}
@@ -1886,7 +1917,7 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
           )}
 
           {/* Review panel */}
-          {showReviewPanel && (
+          {showReviewPanel && !readOnly && (
             <div className="space-y-4 mt-6">
               <Separator />
               <div className="flex items-center justify-between">
@@ -2117,14 +2148,18 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
             <CardHeader className="pb-3">
               <div className="flex items-center justify-between">
                 <CardTitle className="text-sm font-semibold">Revision History</CardTitle>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-6 px-2 text-xs"
-                  onClick={() => setShowHistory(true)}
-                >
-                  View All
-                </Button>
+                {/* Version history + revert is command-driven now (atlas #447 follow-up) — no CTA
+                    on the read-only page; the inline recent list below stays for reference. */}
+                {!readOnly && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 px-2 text-xs"
+                    onClick={() => setShowHistory(true)}
+                  >
+                    View All
+                  </Button>
+                )}
               </div>
             </CardHeader>
             <CardContent className="space-y-2">
