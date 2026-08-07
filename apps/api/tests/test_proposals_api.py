@@ -107,8 +107,9 @@ def test_get_inaccessible_is_404(client, db, make_user):
 # ── decide (human-gated) ──────────────────────────────────────────────────────
 
 def test_decide_human_accepts(client, repo, owner):
+    # roadmap_order has no enactment handler → accept is a pure record (no side-effects).
     pid = client.post("/api/v1/proposals", json={
-        "kind": "decomposition_plan", "repository_id": str(repo.id),
+        "kind": "roadmap_order", "repository_id": str(repo.id),
     }).json()["id"]
     resp = client.post(f"/api/v1/proposals/{pid}/decide",
                        json={"decision": "accepted", "reason": "looks right"})
@@ -140,7 +141,7 @@ def test_decide_forbidden_for_agent(client, repo, agent_user):
 
 def test_decide_already_decided_is_409(client, repo):
     pid = client.post("/api/v1/proposals", json={
-        "kind": "decomposition_plan", "repository_id": str(repo.id),
+        "kind": "roadmap_order", "repository_id": str(repo.id),
     }).json()["id"]
     assert client.post(f"/api/v1/proposals/{pid}/decide",
                        json={"decision": "accepted"}).status_code == 200
@@ -150,7 +151,78 @@ def test_decide_already_decided_is_409(client, repo):
 
 def test_decide_bad_decision_is_422(client, repo):
     pid = client.post("/api/v1/proposals", json={
-        "kind": "decomposition_plan", "repository_id": str(repo.id),
+        "kind": "roadmap_order", "repository_id": str(repo.id),
     }).json()["id"]
     resp = client.post(f"/api/v1/proposals/{pid}/decide", json={"decision": "maybe"})
+    assert resp.status_code == 422
+
+
+# ── on-accept enactment (decomposition_plan) ──────────────────────────────────
+
+def test_accept_decomposition_plan_creates_and_links_issues(
+    client, db, repo, make_issue, make_spec_doc, make_section
+):
+    from app.models.issue import Issue
+    from app.models.issue_dependency import IssueDependency
+
+    epic = make_issue()                       # the parent the stories hang under
+    doc = make_spec_doc()
+    sec = make_section(doc, title="Section A")
+
+    payload = {
+        "parent_issue_number": epic.number,
+        "stories": [
+            {"title": "Story one", "description": "do X", "spec_section_ids": [str(sec.id)]},
+            {"title": "Story two"},
+        ],
+    }
+    pid = client.post("/api/v1/proposals", json={
+        "kind": "decomposition_plan", "repository_id": str(repo.id),
+        "payload": payload, "rationale": "spec breakdown",
+    }).json()["id"]
+
+    resp = client.post(f"/api/v1/proposals/{pid}/decide", json={"decision": "accepted"})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "accepted"
+    enacted = body["payload"]["_enacted"]
+    assert enacted["kind"] == "decomposition_plan"
+    assert len(enacted["created_issues"]) == 2
+
+    # both child issues exist in the repo
+    titles = {i.title for i in db.query(Issue).filter(Issue.repository_id == repo.id).all()}
+    assert {"Story one", "Story two"} <= titles
+
+    # section A is now linked to the first created issue (coverage-gaps will see it as covered)
+    db.refresh(sec)
+    first_id = enacted["created_issues"][0]["issue_id"]
+    assert str(sec.linked_issue_id) == first_id
+
+    # the first child is parented under the epic
+    import uuid as _uuid
+    dep = (
+        db.query(IssueDependency)
+        .filter(IssueDependency.issue_id == _uuid.UUID(first_id), IssueDependency.type == "parent")
+        .first()
+    )
+    assert dep is not None and dep.depends_on_issue_id == epic.id
+
+
+def test_accept_decomposition_plan_no_stories_is_422_and_rolls_back(client, repo):
+    pid = client.post("/api/v1/proposals", json={
+        "kind": "decomposition_plan", "repository_id": str(repo.id),
+        "payload": {"stories": []},
+    }).json()["id"]
+    resp = client.post(f"/api/v1/proposals/{pid}/decide", json={"decision": "accepted"})
+    assert resp.status_code == 422
+    # the accept was rolled back — proposal is still pending
+    assert client.get(f"/api/v1/proposals/{pid}").json()["status"] == "pending"
+
+
+def test_accept_decomposition_plan_bad_parent_is_422(client, repo):
+    pid = client.post("/api/v1/proposals", json={
+        "kind": "decomposition_plan", "repository_id": str(repo.id),
+        "payload": {"parent_issue_number": 999999, "stories": [{"title": "X"}]},
+    }).json()["id"]
+    resp = client.post(f"/api/v1/proposals/{pid}/decide", json={"decision": "accepted"})
     assert resp.status_code == 422

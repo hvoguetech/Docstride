@@ -80,6 +80,46 @@ def test_no_workspace_context(db):
     assert res.available is False and res.source == "none"
 
 
+# ── per-provider key + per-stage model (Option-B: model decoupled from key) ──────
+
+PROVIDER = "anthropic"   # spec_scoring's default provider
+
+
+def _admin_slot(db, ws, *, key=None, model=None, disabled=False):
+    row = AIStageConfig(workspace_id=ws.id, stage=PROVIDER, provider=PROVIDER, model=model,
+                        api_key_enc=(encrypt_secret(key) if key else None), disabled=disabled)
+    db.add(row); db.flush(); return row
+
+
+def test_provider_slot_key_resolves_stage(db, support_ws):
+    _admin_slot(db, support_ws, key="slot-key")
+    res = R.resolve_stage(db, support_ws.id, STAGE)
+    assert res.available is True and res.source == "admin" and res.api_key == "slot-key"
+    assert res.model == ai_stages.get_stage(STAGE).default_model  # provider default model
+
+
+def test_per_stage_model_overrides_but_inherits_slot_key(db, support_ws):
+    _admin_slot(db, support_ws, key="slot-key")     # provider key
+    _admin(db, support_ws, model="claude-haiku")     # per-stage MODEL pin, NO key
+    res = R.resolve_stage(db, support_ws.id, STAGE)
+    assert res.available is True and res.source == "admin"
+    assert res.api_key == "slot-key"                 # key comes from the provider slot
+    assert res.model == "claude-haiku"               # model from the per-stage pin
+
+
+def test_per_stage_disable_with_slot_key(db, support_ws):
+    _admin_slot(db, support_ws, key="slot-key")
+    _admin(db, support_ws, disabled=True)            # per-stage hard-disable (no key)
+    res = R.resolve_stage(db, support_ws.id, STAGE)
+    assert res.available is False and res.source == "disabled"
+
+
+def test_effective_model_helper(db, support_ws):
+    _admin_slot(db, support_ws, key="slot-key")
+    _admin(db, support_ws, model="claude-haiku")
+    assert R.effective_model(db, support_ws.id, STAGE) == "claude-haiku"
+
+
 def test_superadmin_flag_defaults_false(db, make_user):
     u = make_user()
     db.flush()

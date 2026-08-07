@@ -16,7 +16,7 @@ from typing import Optional
 
 from sqlalchemy.orm import Session
 
-from ..models.document import Document, DocumentRevision
+from ..models.document import Document, DocumentRevision, SpecSection
 from ..models.issue import Issue
 from ..models.release import Release
 from ..models.reference import issue_document_table, release_document_table
@@ -44,14 +44,9 @@ def _seed_body(db: Session, document: Document) -> str:
 
 
 def _next_issue_number(db: Session, repository_id) -> int:
-    """The next per-repo issue number (max + 1), mirroring the issues create endpoint."""
-    row = (
-        db.query(Issue.number)
-        .filter(Issue.repository_id == repository_id)
-        .order_by(Issue.number.desc())
-        .first()
-    )
-    return (row[0] if row else 0) + 1
+    """The next per-repo issue number, atomically allocated (atlas #420)."""
+    from .issue_numbering import allocate_issue_number
+    return allocate_issue_number(db, repository_id)
 
 
 def _existing_spec_issue(db: Session, release: Release, document: Document) -> Optional[Issue]:
@@ -65,11 +60,31 @@ def _existing_spec_issue(db: Session, release: Release, document: Document) -> O
     )
 
 
+def _spec_implementing_issue_ids(db: Session, document: Document) -> set:
+    """Issues that implement this spec = its sections' linked issues ∪ any issue linked to the
+    doc (its decomposition). This is the same set the coverage/AC-checklist model uses."""
+    ids: set = set()
+    for (iid,) in (
+        db.query(SpecSection.linked_issue_id)
+        .filter(SpecSection.document_id == document.id, SpecSection.linked_issue_id.isnot(None))
+        .distinct().all()
+    ):
+        ids.add(iid)
+    for row in db.execute(
+        issue_document_table.select().with_only_columns(issue_document_table.c.issue_id)
+        .where(issue_document_table.c.document_id == document.id)
+    ).all():
+        ids.add(row[0])
+    return ids
+
+
 def seed_release_from_spec(db: Session, release: Release, document: Document, *,
                            author_id) -> Optional[Issue]:
-    """Create one issue from ``document``, attach it to ``release``, and link the doc as
-    the release's reference. Returns the created Issue, or None if this spec was already
-    seeded into this release (idempotent). Does NOT commit — the caller owns the txn."""
+    """Seed a release from a spec. Links the doc as the release's reference, then puts the spec's
+    DECOMPOSED work in scope: every issue implementing the spec (its sections' linked issues ∪
+    issues linked to the doc) that isn't already committed to a release is attached. Only when the
+    spec has NOT been decomposed yet do we fall back to a single stub "implement this spec" task,
+    so release-from-spec on a fresh spec still yields something. Idempotent; caller owns the txn."""
     # Link the document to the release as its reference (idempotent).
     linked = db.execute(
         release_document_table.select().where(
@@ -81,10 +96,24 @@ def seed_release_from_spec(db: Session, release: Release, document: Document, *,
         db.execute(release_document_table.insert().values(
             release_id=release.id, document_id=document.id))
 
-    # One issue per (release, doc): don't duplicate on re-seed.
-    if _existing_spec_issue(db, release, document) is not None:
+    # Preferred path: attach the spec's already-decomposed issues (its real scope). Only the
+    # uncommitted ones (release_id IS NULL) — never steal an issue from another release.
+    ids = _spec_implementing_issue_ids(db, document)
+    if ids:
+        issues = db.query(Issue).filter(
+            Issue.id.in_(ids), Issue.repository_id == release.repository_id).all()
+        attached = 0
+        for iss in issues:
+            if iss.release_id is None:
+                iss.release_id = release.id  # release_added_at stays NULL = seeded baseline
+                attached += 1
+        logger.info("release %s seeded from spec %s: attached %d of %d implementing issue(s)",
+                    release.id, document.id, attached, len(issues))
         return None
 
+    # Fallback (spec not decomposed): one stub issue, idempotent per (release, doc).
+    if _existing_spec_issue(db, release, document) is not None:
+        return None
     issue = Issue(
         repository_id=release.repository_id,
         number=_next_issue_number(db, release.repository_id),
@@ -98,7 +127,7 @@ def seed_release_from_spec(db: Session, release: Release, document: Document, *,
     db.flush()  # need issue.id for the doc link
     db.execute(issue_document_table.insert().values(
         issue_id=issue.id, document_id=document.id))
-    logger.info("release %s seeded from spec %s: created issue #%s",
+    logger.info("release %s seeded from spec %s: not decomposed — created stub issue #%s",
                 release.id, document.id, issue.number)
     return issue
 

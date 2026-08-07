@@ -72,6 +72,179 @@ def test_generate_unknown_repo_404(client, owner, spy_dispatch):
     assert not spy_dispatch
 
 
+def test_generate_applies_selected_category(client, db, owner, repo, spy_dispatch):
+    """The "kind of spec" (document category) flows through to the created doc — which is what
+    spec_writer keys off to pick the structure template."""
+    r = client.post("/api/v1/studio/specs/generate",
+                    json={"owner": owner.username, "repo": repo.name,
+                          "prompt": "An API spec", "category": "product-spec"})
+    assert r.status_code == 200, r.text
+    doc = db.query(Document).filter(Document.id == r.json()["document_id"]).first()
+    assert doc is not None
+    assert getattr(doc.category, "slug", None) == "product-spec"
+
+
+def test_generate_rejects_unknown_category(client, owner, repo, spy_dispatch):
+    """Guards the pass-through: an unknown category slug reaches document category resolution (which
+    rejects it) rather than being silently ignored — i.e. the field is honored, not hardcoded."""
+    r = client.post("/api/v1/studio/specs/generate",
+                    json={"owner": owner.username, "repo": repo.name,
+                          "prompt": "x", "category": "not-a-real-category-xyz"})
+    assert r.status_code >= 400
+    assert not spy_dispatch
+
+
+def test_generate_links_and_passes_reference_docs(client, db, owner, repo, make_spec_doc, spy_dispatch):
+    """Attached reference docs are linked to the new spec (backlink graph) and their ids are handed
+    to spec_writer (which folds their content into the drafting prompt)."""
+    ref = make_spec_doc()
+    r = client.post("/api/v1/studio/specs/generate",
+                    json={"owner": owner.username, "repo": repo.name,
+                          "prompt": "Build on the existing spec",
+                          "reference_document_ids": [str(ref.id)]})
+    assert r.status_code == 200, r.text
+    body = r.json()
+
+    run = db.query(AgentRun).filter(AgentRun.id == body["run_id"]).first()
+    assert run.engine_input["reference_document_ids"] == [str(ref.id)]
+
+    from app.models.reference import document_reference_table
+    link = db.execute(document_reference_table.select().where(
+        document_reference_table.c.referenced_document_id == ref.id)).first()
+    assert link is not None  # the new spec references the attached doc
+
+
+def test_generate_workspace_spec_is_repo_less(client, db, support_ws, spy_dispatch):
+    """Phase 2 (atlas #401): a workspace-level spec is born with NO project — repository_id NULL,
+    workspace_id set — and its spec_writer run is likewise repo-less + workspace-scoped."""
+    r = client.post(f"/api/v1/studio/workspaces/{support_ws.slug}/specs/generate",
+                    json={"prompt": "A cross-project standards doc", "title": "Standards"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+
+    doc = db.query(Document).filter(Document.id == body["document_id"]).first()
+    assert doc is not None and doc.repository_id is None
+    assert str(doc.workspace_id) == str(support_ws.id)
+    assert getattr(doc.category, "slug", None) == "product-spec"   # category still resolved
+
+    run = db.query(AgentRun).filter(AgentRun.id == body["run_id"]).first()
+    assert run.runtime == "spec_writer" and run.repository_id is None
+    assert str(run.workspace_id) == str(support_ws.id)
+    assert spy_dispatch == [((body["run_id"],), {})]
+
+
+def test_generate_workspace_spec_unknown_workspace_404(client, spy_dispatch):
+    r = client.post("/api/v1/studio/workspaces/no-such-ws/specs/generate", json={"prompt": "x"})
+    assert r.status_code == 404
+    assert not spy_dispatch
+
+
+def test_workspace_specs_lists_the_repo_less_spec(client, db, support_ws, spy_dispatch):
+    """A workspace-level spec born via generate appears in GET /workspaces/{slug}/specs (Phase 2)."""
+    gen = client.post(f"/api/v1/studio/workspaces/{support_ws.slug}/specs/generate",
+                      json={"prompt": "A cross-project standards doc", "title": "Standards"})
+    assert gen.status_code == 200, gen.text
+    doc_id = gen.json()["document_id"]
+
+    r = client.get(f"/api/v1/workspaces/{support_ws.slug}/specs")
+    assert r.status_code == 200, r.text
+    rows = r.json()
+    row = next((x for x in rows if x["id"] == doc_id), None)
+    assert row is not None, "the workspace spec should be listed"
+    assert row["title"] == "Standards" and row["category_slug"] == "product-spec"
+
+    # ...and it is openable via the workspace-scoped document GET (Phase 2b).
+    d = client.get(f"/api/v1/workspaces/{support_ws.slug}/documents/{doc_id}")
+    assert d.status_code == 200, d.text
+    body = d.json()
+    assert body["id"] == doc_id and body["title"] == "Standards"
+
+
+def test_workspace_document_404_for_unknown_doc(client, support_ws):
+    import uuid
+    r = client.get(f"/api/v1/workspaces/{support_ws.slug}/documents/{uuid.uuid4()}")
+    assert r.status_code == 404
+
+
+def test_route_workspace_spec_binds_to_project(client, db, support_ws, owner, spy_dispatch):
+    """Phase 3 (atlas #401): routing a repo-less workspace spec to a project in the SAME workspace
+    sets repository_id — the spec leaves the workspace's unassigned list and joins the project."""
+    from app.models.repository import Repository, RepositoryVisibility
+    proj = Repository(owner_id=owner.id, name="home-proj",
+                      visibility=RepositoryVisibility.PRIVATE, workspace_id=support_ws.id)
+    db.add(proj)
+    db.flush()
+
+    gen = client.post(f"/api/v1/studio/workspaces/{support_ws.slug}/specs/generate",
+                      json={"prompt": "A roadmap", "title": "Roadmap"})
+    doc_id = gen.json()["document_id"]
+
+    r = client.post(f"/api/v1/workspaces/{support_ws.slug}/documents/{doc_id}/route",
+                    json={"owner": owner.username, "repo": "home-proj"})
+    assert r.status_code == 200, r.text
+    assert r.json()["spec_url"] == f"/{owner.username}/home-proj/docs/{doc_id}"
+
+    doc = db.query(Document).filter(Document.id == doc_id).first()
+    assert str(doc.repository_id) == str(proj.id)   # bound to the project
+    # ...and it's no longer an unassigned workspace spec.
+    lst = client.get(f"/api/v1/workspaces/{support_ws.slug}/specs").json()
+    assert all(row["id"] != doc_id for row in lst)
+
+
+def test_route_rejects_project_in_another_workspace(client, db, support_ws, owner, repo, spy_dispatch):
+    """The target project must live in the same workspace — a foreign project is a 400, and the
+    doc stays repo-less."""
+    gen = client.post(f"/api/v1/studio/workspaces/{support_ws.slug}/specs/generate",
+                      json={"prompt": "x", "title": "Roadmap"})
+    doc_id = gen.json()["document_id"]
+    # `repo` fixture has no workspace_id → not in support_ws.
+    r = client.post(f"/api/v1/workspaces/{support_ws.slug}/documents/{doc_id}/route",
+                    json={"owner": owner.username, "repo": repo.name})
+    assert r.status_code == 400, r.text
+    doc = db.query(Document).filter(Document.id == doc_id).first()
+    assert doc.repository_id is None
+
+
+def test_intent_no_active_spec_is_generate(client, owner, repo):
+    """No spec open → nothing to refine, so a message drafts a new spec (no LLM needed)."""
+    r = client.post("/api/v1/studio/intent",
+                    json={"owner": owner.username, "repo": repo.name, "prompt": "A new billing system"})
+    assert r.status_code == 200, r.text
+    assert r.json()["intent"] == "generate"
+
+
+def test_intent_active_spec_llm_routes(client, db, owner, repo, make_spec_doc, monkeypatch):
+    """With a spec open, the LLM judge decides refine vs. new-spec; we assert both routings."""
+    from app.services import ai_stage_resolver
+    from app.services import llm as llm_mod
+
+    class _Creds:
+        api_key = "k"
+        model = "m"
+    monkeypatch.setattr(ai_stage_resolver, "effective_creds_for_repository", lambda *a, **k: _Creds())
+    doc = make_spec_doc()
+    url = "/api/v1/studio/intent"
+    payload = {"owner": owner.username, "repo": repo.name, "prompt": "add rate limiting", "document_id": str(doc.id)}
+
+    monkeypatch.setattr(llm_mod, "call_llm", lambda *a, **k: "generate")
+    assert client.post(url, json=payload).json()["intent"] == "generate"
+
+    monkeypatch.setattr(llm_mod, "call_llm", lambda *a, **k: "refine")
+    assert client.post(url, json=payload).json()["intent"] == "refine"
+
+    monkeypatch.setattr(llm_mod, "call_llm", lambda *a, **k: "unsure")   # non-committal → ask the user
+    assert client.post(url, json=payload).json()["intent"] == "unsure"
+
+    monkeypatch.setattr(llm_mod, "call_llm", lambda *a, **k: None)   # LLM unavailable → ask the user
+    assert client.post(url, json=payload).json()["intent"] == "unsure"
+
+
+def test_intent_empty_prompt_400(client, owner, repo):
+    r = client.post("/api/v1/studio/intent",
+                    json={"owner": owner.username, "repo": repo.name, "prompt": "  "})
+    assert r.status_code == 400
+
+
 def test_refine_with_instruction_skips_question_gate(client, db, owner, repo, make_spec_doc, spy_dispatch):
     """Freeform refine: a free-text instruction refines the spec with no clarifying questions, and
     the prompt carries the ID-preservation directive."""
@@ -94,6 +267,22 @@ def test_refine_without_instruction_or_questions_400(client, db, owner, repo, ma
     r = client.post(f"/api/v1/repos/{owner.username}/{repo.name}/documents/{doc.id}/refine", json={})
     assert r.status_code == 400
     assert not spy_dispatch
+
+
+def test_refine_scopes_and_passes_reference_docs(client, db, owner, repo, make_spec_doc, spy_dispatch):
+    """Refine threads same-project reference docs to the writer (authoritative context) and drops any
+    id that isn't a document in THIS project (no cross-repo content)."""
+    import uuid
+    doc = make_spec_doc()
+    ref = make_spec_doc()
+    foreign = str(uuid.uuid4())  # not a doc in this repo → must be filtered out
+    r = client.post(
+        f"/api/v1/repos/{owner.username}/{repo.name}/documents/{doc.id}/refine",
+        json={"instruction": "Fold in the referenced doc",
+              "reference_document_ids": [str(ref.id), foreign]})
+    assert r.status_code == 200, r.text
+    run = db.query(AgentRun).filter(AgentRun.id == r.json()["run_id"]).first()
+    assert run.engine_input["reference_document_ids"] == [str(ref.id)]  # foreign id scoped out
 
 
 # ── SpecWriterEngine ─────────────────────────────────────────────────────────────

@@ -109,6 +109,9 @@ from .api.groups import router as groups_router
 from .api.releases import router as releases_router
 from .api.projects import router as projects_router
 from .api.documents import router as documents_router
+from .api.document_annotations import router as document_annotations_router
+from .api.chat_sessions import router as chat_sessions_router
+from .api.document_fields import router as document_fields_router
 from .api.folders import router as folders_router
 from .api.automations import router as automations_router
 from .api.assistant import router as assistant_router
@@ -118,6 +121,9 @@ from .api.workspace_scoped import router as workspace_scoped_router
 from .api.linked_prs import router as linked_prs_router
 from .api.linked_commits import router as linked_commits_router
 from .api.document_links import router as document_links_router
+from .api.spec_context import router as spec_context_router
+from .api.locate import router as locate_router
+from .api.workflow_settings import router as workflow_settings_router, workflow_ws_router
 from .api.notifications import router as notifications_router
 from .api.inbox import router as inbox_router
 from .api.attachments import router as attachments_router
@@ -125,16 +131,23 @@ from .api.notes import router as notes_router
 from .api.gates import router as gates_router
 from .api.agent import router as agent_router
 from .api.members import router as members_router
+from .api.teams import router as teams_router
 from .api.invitations import router as invitations_router
 from .api.prompts import prompts_repo_router, prompts_ws_router
 from .api.document_categories import categories_repo_router, categories_ws_router
+from .api.document_templates import templates_ws_router
 from .api.skills import skills_repo_router, skills_ws_router
 from .api.agents import agents_ws_router, agents_repo_router
+from .api.agent_roles import agent_roles_ws_router
+from .api.agent_pipelines import agent_pipelines_ws_router
+from .api.connectors import connectors_ws_router
+from .api.spec_pipeline_graphs import spec_pipeline_graphs_ws_router
 from .api.spec_studio import router as spec_studio_router
 from .api.migration import router as migration_router
 from .api.preview import router as preview_router
 from .api.builder import router as builder_router
 from .api.reflection import router as reflection_router
+from .api.engineering_memory import router as engineering_memory_router
 from .api.plans import router as plans_router
 from .api.agent_bridge import router as agent_bridge_router
 from .api.ai_stages import admin_router as ai_stage_admin_router, owner_router as ai_stage_owner_router
@@ -169,6 +182,9 @@ app.include_router(inbox_router, prefix=f"{settings.API_V1_STR}/me/mentions", ta
 app.include_router(attachments_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}", tags=["attachments"])
 app.include_router(reviews_router, prefix=f"{settings.API_V1_STR}/reviews", tags=["reviews"])
 app.include_router(members_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/members", tags=["members"])
+app.include_router(chat_sessions_router, prefix=settings.API_V1_STR, tags=["chat-sessions"])
+app.include_router(document_fields_router, prefix=settings.API_V1_STR, tags=["document-fields"])
+app.include_router(teams_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/teams", tags=["teams"])
 app.include_router(invitations_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/invitations", tags=["invitations"])
 app.include_router(workspace_scoped_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}", tags=["workspace"])
 
@@ -178,6 +194,7 @@ app.include_router(groups_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}
 app.include_router(releases_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/releases", tags=["releases"])
 app.include_router(projects_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/projects", tags=["projects"])
 app.include_router(documents_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/documents", tags=["documents"])
+app.include_router(document_annotations_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/documents", tags=["document-annotations"])
 app.include_router(notes_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/notes", tags=["notes"])
 app.include_router(folders_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/folders", tags=["folders"])
 app.include_router(automations_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/automations", tags=["automations"])
@@ -186,20 +203,30 @@ app.include_router(mentions_router, prefix=f"{settings.API_V1_STR}/repos/{{owner
 app.include_router(linked_prs_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues/{{number}}/prs", tags=["linked-prs"])
 app.include_router(linked_commits_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues/{{number}}/commits", tags=["linked-commits"])
 app.include_router(document_links_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}", tags=["document-links"])
+app.include_router(spec_context_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}", tags=["spec-context"])
+app.include_router(locate_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}", tags=["locate"])
+app.include_router(workflow_settings_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}", tags=["workflows"])
+app.include_router(workflow_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}", tags=["workflows"])
 app.include_router(gates_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/gates", tags=["gates"])
 app.include_router(prompts_repo_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/prompts", tags=["prompts"])
 app.include_router(prompts_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/prompts", tags=["prompts"])
 app.include_router(categories_repo_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/document-categories", tags=["document-categories"])
 app.include_router(categories_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/document-categories", tags=["document-categories"])
+app.include_router(templates_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/document-templates", tags=["document-templates"])
 app.include_router(skills_repo_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/skills", tags=["skills"])
 app.include_router(skills_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/skills", tags=["skills"])
 app.include_router(agents_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/agents", tags=["agents"])
 app.include_router(agents_repo_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/agents", tags=["agents"])
+app.include_router(agent_roles_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/agent-roles", tags=["agents"])
+app.include_router(agent_pipelines_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/agent-pipelines", tags=["agents"])
+app.include_router(connectors_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/connectors", tags=["connectors"])
+app.include_router(spec_pipeline_graphs_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/spec-pipeline-graphs", tags=["spec-pipelines"])
 app.include_router(spec_studio_router, prefix=f"{settings.API_V1_STR}/studio", tags=["spec-studio"])
 app.include_router(migration_router, prefix=f"{settings.API_V1_STR}/migration", tags=["migration"])
 app.include_router(preview_router, prefix=f"{settings.API_V1_STR}/studio/preview", tags=["preview"])
 app.include_router(builder_router, prefix=f"{settings.API_V1_STR}/builder", tags=["builder"])
 app.include_router(reflection_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/lessons", tags=["reflection"])
+app.include_router(engineering_memory_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/memory", tags=["engineering-memory"])
 app.include_router(plans_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues/{{number}}/plan", tags=["plans"])
 app.include_router(ai_stage_admin_router, prefix=f"{settings.API_V1_STR}/admin/ai-stages", tags=["ai-stages-admin"])
 app.include_router(ai_stage_owner_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/ai-stages", tags=["ai-stages-owner"])
@@ -247,3 +274,9 @@ app.include_router(github_webhook_router, prefix=f"{settings.API_V1_STR}/github"
 # Artifacts: release/issue asset endpoints under the repo prefix; public share links at root.
 app.include_router(artifacts_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}", tags=["artifacts"])
 app.include_router(artifacts_public_router, tags=["artifacts-public"])
+
+# Inngest durable pipeline runtime (atlas #539 P1.5). INERT unless INNGEST_ENABLED: registers the
+# runtime on the PipelineRuntime port + mounts the serve endpoint Inngest calls back over HTTP.
+from .services import inngest_runtime  # noqa: E402
+inngest_runtime.register_if_enabled()
+inngest_runtime.mount(app)

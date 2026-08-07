@@ -30,6 +30,7 @@ from ..models.repository import Repository
 from ..models.workspace import Workspace
 from ..models.proposal import Proposal, PROPOSAL_KINDS, PROPOSAL_STATUSES
 from ..schemas.proposal import ProposalCreate, ProposalDecision, ProposalResponse
+from ..services.proposal_apply import apply_accepted_proposal
 
 logger = logging.getLogger(__name__)
 
@@ -201,9 +202,19 @@ async def decide_proposal(
     if row.status != "pending":
         raise HTTPException(status_code=409, detail=f"proposal already {row.status}")
 
+    # Auto-enact: on accept, carry out the proposal in the SAME transaction, then commit accept +
+    # enactment together. The handler validates fully BEFORE it writes anything, so a bad/
+    # inapplicable payload raises HTTPException before any mutation (nothing to undo, and we
+    # haven't committed) — you can't accept a proposal that can't be carried out. Reject never enacts.
+    enacted = None
+    if body.decision == "accepted":
+        enacted = apply_accepted_proposal(db, row, current_user)
+
     row.status = body.decision           # "accepted" | "rejected" (Literal-enforced)
     row.decided_by = current_user.id
     row.decision_reason = body.reason
+    if enacted is not None:
+        row.payload = {**(row.payload or {}), "_enacted": enacted}
     db.commit()
     db.refresh(row)
     return ProposalResponse.model_validate(row)

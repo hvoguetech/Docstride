@@ -89,6 +89,13 @@ class Settings(BaseSettings):
     ANTHROPIC_API_KEY: Optional[str] = None
     SPEC_EXTRACTION_MODEL: str = "claude-opus-4-8"  # plan default; sonnet for cost at scale
     SPEC_EXTRACTION_ENABLED: bool = True            # master switch (independent of key presence)
+    # Staged spec-generation pipeline (atlas #425). OFF → SpecWriterEngine.execute() runs its inline
+    # legacy body. ON → it delegates to the data-driven spec_pipeline (same stages, reorderable per
+    # workflow). Behavior-identical when on with the default pipeline; a no-op kill switch when off.
+    SPEC_PIPELINE_ENABLED: bool = False
+    # Pre-draft "ask-first" gate (atlas #401): before a full draft, judge whether the idea + retrieved
+    # context is enough; if not, surface blocking clarifying questions + a skeleton instead of guessing.
+    SPEC_ASK_FIRST_ENABLED: bool = True
     # Per-stage AI config rollout (epic #356). While True, an UNCONFIGURED stage
     # (no owner/admin key) falls back to the platform env key so nothing goes dark before
     # per-stage configs are seeded. Flip to False to enforce the cost policy (unconfigured =
@@ -97,6 +104,11 @@ class Settings(BaseSettings):
     # Reflection memory (atlas #259): on a task-bearing run's close, spawn a `reflect` run that
     # distills reusable lessons from its trace. Opt-in — it spends tokens + spawns a run per task.
     REFLECTION_ENABLED: bool = False
+    # Engineering Memory (atlas #519/#520): during the same `reflect` run, also distill a
+    # structured Engineering Memory Record (Task/Root Cause/Files/Decision/Tradeoffs/Tests/
+    # Components) → a governed Document(context_type=decision), on top of the atomic lessons.
+    # Opt-in on top of REFLECTION_ENABLED; when off the reflect run writes lessons only (legacy).
+    ENGINEERING_MEMORY_ENABLED: bool = False
     # LangGraph runtime (atlas #259 M5): use the Postgres checkpointer so a paused (waiting) graph
     # resumes on any worker. Off = in-process MemorySaver (correct only within one process).
     LANGGRAPH_POSTGRES_CHECKPOINTER: bool = False
@@ -113,6 +125,50 @@ class Settings(BaseSettings):
     # and Neon, not ORCHESTRATOR_URL. Unset → the preview route is disabled and only E2B is active.
     FREESTYLE_SERVICE_URL: Optional[str] = None
     FREESTYLE_SERVICE_SECRET: Optional[str] = None
+    # Activepieces connector engine (atlas #503/#504). Base URL of the self-hosted CE instance we
+    # consume connectors from. Unset → the Connections feature is disabled (endpoints return
+    # "not configured"). The catalog (/api/v1/pieces) is public; per-workspace connections + OAuth
+    # (P2/#505) will use an admin API key added later.
+    ACTIVEPIECES_URL: Optional[str] = None
+    # Service-account creds our backend signs in with to drive the CE connections API (atlas #505,
+    # P2). CE has no platform API key (that's EE), so we auth as a normal ADMIN user (sign-in → JWT)
+    # and create/list/delete connections in the single CE project, namespaced per workspace.
+    ACTIVEPIECES_SVC_EMAIL: Optional[str] = None
+    ACTIVEPIECES_SVC_PASSWORD: Optional[str] = None
+    ACTIVEPIECES_PROJECT_ID: Optional[str] = None
+    # Let agents USE a workspace's connectors at runtime (atlas #506, P3): inject the workspace's own
+    # AP-project MCP (locked to ap_run_action + reads) into a connector-capable agent's tool sources.
+    # OFF until a connector-capable agent runtime consumes it — the plumbing is inert while false.
+    CONNECTOR_AGENTS_ENABLED: bool = False
+    # Curated connector allow-list (atlas #506): which connectors are ENABLED to connect + for agents
+    # to use. Comma-separated connector keys (short piece names, e.g. "openai,slack,gmail"). Unset →
+    # a vetted built-in default; "*" → allow all official connectors. The full catalog stays
+    # browsable regardless; this only gates which can be connected/used.
+    CONNECTOR_ALLOWLIST: Optional[str] = None
+    # Which pipeline execution substrate runs a pipeline (atlas #539). ``inline`` = today's
+    # synchronous in-process executor (default — behaviour-preserving); ``langgraph`` = durable
+    # LangGraph runtime (checkpointed, crash-recoverable); ``inngest`` = durable Inngest functions.
+    # Flip per-env only after validating the target runtime on qa.
+    PIPELINE_RUNTIME: str = "inline"
+    # Inngest durable pipeline runtime (atlas #539 P1.5 — the B2 config option). INERT unless
+    # INNGEST_ENABLED; only used when PIPELINE_RUNTIME=inngest. A launch/resume becomes an Inngest
+    # EVENT and an Inngest function runs the (idempotent) executor inside a retried step — Inngest
+    # adds durable delivery + retries + observability; our DB-cursor executor gives per-node
+    # idempotency + resume-from-cursor. Self-hosted (set INNGEST_BASE_URL) or Inngest Cloud (leave it
+    # empty + set the cloud keys). No secret defaults here — keys resolve from the env at run time.
+    INNGEST_ENABLED: bool = False
+    INNGEST_APP_ID: str = "atlas-pipelines"
+    INNGEST_DEV: bool = False                     # True → dev mode (no request signing), local dev server
+    INNGEST_EVENT_KEY: Optional[str] = None       # to SEND events (Cloud); dev server ignores it
+    INNGEST_SIGNING_KEY: Optional[str] = None     # for the serve endpoint to verify Inngest requests
+    INNGEST_BASE_URL: Optional[str] = None        # self-hosted Inngest (API + event API); None = Cloud
+    INNGEST_SERVE_ORIGIN: Optional[str] = None    # our public origin Inngest calls back (https://api…)
+    INNGEST_SERVE_PATH: Optional[str] = None       # serve path; None → the SDK default (/api/inngest)
+    INNGEST_MAX_RETRIES: int = 3
+    # Highlight-to-issue (atlas #540): select a span of a document → create an issue that references
+    # the highlighted part (DocumentAnnotation + issue_documents.annotation_id). OFF by default —
+    # gates the annotation CRUD + create-issue-from-selection endpoints and the doc-viewer highlight UI.
+    DOC_ANNOTATIONS_ENABLED: bool = False
     # Attach-existing-repo builder mode (atlas #302). OFF by default — the whole connect/scan/provision
     # entry is gated here so it's unreachable until explicitly enabled (instant kill switch); nothing
     # in the spec workflow changes while it's off.
@@ -187,6 +243,29 @@ class Settings(BaseSettings):
     # How often the reconcile sweep resumes LangGraph runs whose coding delegation finished but
     # whose completion callback was missed (atlas #259 M5).
     GRAPH_RECONCILE_INTERVAL_SECS: int = 60
+    # Pipeline crash-recovery backstop (atlas #539). task_acks_late already redelivers a crashed
+    # execute_pipeline (now idempotent), so this only re-launches the residual: a run stuck
+    # 'running' past the timeout whose in-flight node has no live agent run (message truly lost /
+    # node crash without redelivery). Timeout is generous — a long node stays alive via its agent
+    # run's heartbeat, so it's never falsely reaped regardless of this value.
+    PIPELINE_REAPER_TIMEOUT_SECS: int = 900      # 15 min stuck w/ no live task ⇒ re-launch
+    PIPELINE_REAPER_INTERVAL_SECS: int = 120     # how often the pipeline reaper sweeps
+
+    # LiteLLM Proxy spend gateway (atlas #490). When enabled, platform LLM calls route through
+    # the self-hosted proxy (private URL) so every call is metered + attributed; the proxy holds
+    # the provider keys. Off by default + callers fall back to the direct provider call, so a
+    # proxy outage never breaks AI. LLM_PROXY_API_KEY is the proxy master key (P2) / a per-workspace
+    # virtual key (P3).
+    LLM_PROXY_ENABLED: bool = False
+    LLM_PROXY_URL: Optional[str] = None        # e.g. http://litellm-proxy.railway.internal:4000
+    LLM_PROXY_API_KEY: Optional[str] = None
+    # The proxy MASTER key — used only for admin ops (minting/updating per-workspace virtual keys
+    # + reading spend, atlas #493). Never a per-call key. Falls back to LLM_PROXY_API_KEY.
+    LLM_PROXY_MASTER_KEY: Optional[str] = None
+    # PUBLIC proxy URL — for the Freestyle VM agent (atlas #496), which runs off-Railway and can't
+    # reach the private URL. The VM's Claude SDK gets ANTHROPIC_BASE_URL=<this>/anthropic + the
+    # workspace virtual key. Unset → VM calls stay direct (untracked).
+    LLM_PROXY_PUBLIC_URL: Optional[str] = None
 
     # Dedup (LLM duplicate detection). No-ops without an embeddings key (fail-open).
     OPENAI_API_KEY: Optional[str] = None
@@ -239,6 +318,17 @@ class Settings(BaseSettings):
     # (document set named after the workspace) on create/revision. Set False to
     # disable the hooks (manual /onyx/reindex still works).
     ONYX_AUTO_INDEX_DOCS: bool = True
+
+    # OpenFGA (ReBAC for the documents/folders graph — the "Confluence for agents"
+    # permission layer). OFF until a store is provisioned; while off the Casbin path
+    # stays authoritative and app/rbac/fga.py is a no-op. Provision with
+    # scripts/fga_bootstrap.py (sets FGA_STORE_ID + FGA_AUTHORIZATION_MODEL_ID), then
+    # backfill tuples with scripts/fga_backfill.py before flipping RBAC_FGA_ENABLED on.
+    RBAC_FGA_ENABLED: bool = False
+    FGA_API_URL: str = "http://localhost:8080"
+    FGA_STORE_ID: Optional[str] = None
+    FGA_AUTHORIZATION_MODEL_ID: Optional[str] = None   # pin the model; None = store's latest
+    FGA_API_TOKEN: Optional[str] = None                # optional preshared-key auth (Bearer)
 
     # Development
     DEBUG: bool = True

@@ -49,3 +49,58 @@ class EffectiveStageStatus(BaseModel):
 
 class StageStatusList(BaseModel):
     stages: List[dict]
+
+
+# ── Provider-tier (Option B: config is per provider, not per stage) ─────────────────
+
+class ProviderConfigUpdate(BaseModel):
+    """Admin sets a (workspace, provider) key. None keeps current; empty key clears it."""
+    api_key: Optional[str] = None
+    disabled: Optional[bool] = None
+
+
+class ProviderOverrideUpdate(BaseModel):
+    """Owner overrides a provider key for their workspace. Empty key clears it."""
+    api_key: Optional[str] = None
+
+
+class StageBrief(BaseModel):
+    """View of one stage a provider slot covers — `model` is the effective (resolved) model."""
+    stage: str
+    label: str
+    kind: str
+    model: Optional[str] = None
+    overridden: bool = False          # true when an admin pinned a per-stage model
+    disabled: bool = False            # true when this stage is hard-disabled (stage-specific)
+
+
+class StageModelUpdate(BaseModel):
+    """Admin per-stage override: pin a model and/or hard-disable just this stage.
+    The key still comes from the provider slot — no key here."""
+    model: Optional[str] = None
+    disabled: Optional[bool] = None
+
+
+class AdminProviderStatus(BaseModel):
+    """Admin-tier view of one provider slot for a workspace (key masked)."""
+    provider: str
+    label: str
+    kinds: List[str]
+    stage_count: int
+    stages: List[StageBrief] = []
+    has_key: bool = False
+    disabled: bool = False
+
+
+class EffectiveProviderStatus(BaseModel):
+    """Owner-tier view — the effective resolution for one provider slot (key masked)."""
+    provider: str
+    label: str
+    kinds: List[str]
+    stage_count: int
+    stages: List[StageBrief] = []
+    available: bool
+    source: str                       # owner | admin | disabled | none
+    has_owner_override: bool = False
+    admin_disabled: bool = False
+    reason: Optional[str] = None

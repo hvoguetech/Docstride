@@ -49,6 +49,20 @@ def create_project(token: str, name: str, *, framework: Optional[str] = None,
     return {"id": d.get("id"), "name": d.get("name")}
 
 
+def set_env(token: str, project_id: str, key: str, value: str, *,
+            targets: tuple = ("production", "preview", "development"),
+            team_id: Optional[str] = None, env_type: str = "encrypted") -> dict:
+    """Upsert an environment variable on a Vercel project (Codemod env-only repoint, e.g. TanStack).
+    ``upsert=true`` so re-runs are idempotent. Raises httpx.HTTPStatusError on failure."""
+    params = _params(team_id)
+    params["upsert"] = "true"
+    body = {"key": key, "value": value, "type": env_type, "target": list(targets)}
+    r = httpx.post(f"{VERCEL_API}/v10/projects/{project_id}/env", params=params,
+                   headers=_headers(token), json=body, timeout=_TIMEOUT)
+    r.raise_for_status()
+    return r.json()
+
+
 def whoami(token: str) -> Optional[dict]:
     """Validate a token: GET /v2/user → the account, or None if the token is bad."""
     r = httpx.get(f"{VERCEL_API}/v2/user", headers=_headers(token), timeout=_TIMEOUT)

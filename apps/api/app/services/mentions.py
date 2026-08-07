@@ -248,6 +248,13 @@ def resolve_context(db: Session, mention: Mention) -> dict:
             verb = "commented on" if mention.source_type == "doc_comment" else "mentioned you in"
             title = f"{verb} {doc.title}"
             link = doc_link(doc_id)
+    elif mention.source_type == "doc_share":
+        # Someone shared a document with you (e.g. /invite in the Builder). source_id is the doc id;
+        # link straight to it — the doc view has an "Open in Builder" affordance to watch it live.
+        doc = db.query(Document).filter(Document.id == mention.source_id).first()
+        if doc is not None:
+            title = f"shared “{doc.title}” with you"
+            link = doc_link(mention.source_id)
 
     author = db.query(User).filter(User.id == mention.author_id).first() if mention.author_id else None
     return {

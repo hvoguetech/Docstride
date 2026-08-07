@@ -5,6 +5,7 @@ import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { apiFetch, useApi } from '@/lib/use-api';
 import { useCurrentUser } from '@/lib/use-current-user';
+import { TeamsSection } from './teams-section';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -449,6 +450,9 @@ export default function TeamPage() {
       </Card>
         </div>
       </div>
+
+      {/* Teams — workspace member groups (atlas #404) */}
+      <TeamsSection slug={slug} />
 
       <AddToProjectDialog
         slug={slug}

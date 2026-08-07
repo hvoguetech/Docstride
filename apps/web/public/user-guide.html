@@ -415,16 +415,32 @@
     <p><strong>Install must-have skills</strong> and <strong>Publish to bucket</strong> put skills in
       the server DB and the bucket that <em>managed</em> agent runs hydrate from — they do
       <strong>not</strong> touch your laptop. For your <strong>own local Claude Code</strong> sessions
-      you have two options:</p>
+      you have a few options:</p>
     <ul>
       <li><strong>On demand (nothing to install).</strong> Your local sessions already have the
         <code>ros</code> MCP wired, so Claude pulls any skill live when it needs one:
         <code>list_skills</code> → <code>get_skill(slug)</code>.</li>
-      <li><strong>As local files (auto-loaded).</strong> Materialize the workspace's skills to
-        <code>.claude/skills/&lt;slug&gt;/SKILL.md</code> so every local session loads them without an
-        MCP round-trip — using the script below.</li>
+      <li><strong>As a downloadable zip (no key, no tools, offline).</strong> Skills are baked into a
+        self-contained bundle — download, unzip, run one <code>npx</code> command. Best for a teammate
+        or a fresh machine.</li>
+      <li><strong>Scripted from the live API.</strong> Materialize the workspace's <em>current</em>
+        skills to <code>.claude/skills/&lt;slug&gt;/SKILL.md</code> with the <code>pull-skills.sh</code>
+        script (needs an agent key).</li>
     </ul>
 
+    <h4 style="font-size:14px;margin:18px 0 8px;">Easiest — download &amp; <code>npx</code> (offline)</h4>
+    <p><a class="btn" href="/ros-skills.zip" download>⬇&nbsp; Download skills bundle (.zip)</a>
+      &nbsp;<span class="kicker" style="text-transform:none;letter-spacing:normal;">self-contained —
+      no agent key, no network, just Node ≥18.</span></p>
+    <p><strong>Unzip and run</strong> — installs the baked skills into <code>~/.claude/skills/</code>:</p>
+    <pre><code>unzip ros-skills.zip -d ros
+cd ros
+npx . init --offline --global      # ~/.claude · omit --global for ./.claude · or --dir &lt;path&gt;</code></pre>
+    <div class="callout">The zip ships a <strong>point-in-time snapshot</strong> of the workspace's
+      skills (rendered exactly as managed agent runs see them). Re-download after skills change. It's
+      the same <code>ros-cli</code> tool as the scripted option, just pre-bundled for offline install.</div>
+
+    <h4 style="font-size:14px;margin:18px 0 8px;">Scripted — pull live via the API</h4>
     <p><a class="btn" href="/pull-skills.sh" download>⬇&nbsp; Download pull-skills.sh</a>
       &nbsp;<span class="kicker" style="text-transform:none;letter-spacing:normal;">or run
       <code>scripts/pull-skills.sh</code> from the repo.</span></p>

@@ -14,8 +14,9 @@ Adapters:
   INVEST stories). Unlike the sync ``/plan`` endpoint, it streams the model's reasoning + the
   proposed plan into the run timeline (live SSE + a persisted thinking row and plan row), so a
   caller can watch the planner think. Propose-only — creates no issues.
-- ``LangGraphEngine`` (``langgraph``) — lands later (design 31888b75); until then
-  ``resolve_engine('langgraph')`` raises a clear "not available yet".
+- ``LangGraphEngine`` (``langgraph``) — SCAFFOLD (atlas #375, design 31888b75): registered so
+  ``runtime='langgraph'`` resolves, but ``execute`` returns a clear not-implemented outcome until
+  the durable LangGraph + Claude Code SDK worker runtime lands (its own larger effort).
 
 Contract: an engine reads everything it needs from ``run.engine_input`` (persisted at launch) so
 the worker rehydrates the whole run from ``run_id`` — no state travels in the task payload. An
@@ -248,10 +249,35 @@ class SpecPlannerEngine(RunEngine):
         return RunOutcome(status="completed", outcome=summary[:2000], detail={"plan": plan})
 
 
+# ── langgraph — durable LangGraph + Claude Code SDK worker runtime (atlas #375) ──
+#
+# SCAFFOLD ONLY. Registered so an agent bound to runtime='langgraph' resolves here (no "not
+# registered" error), but execution is not implemented — a real LangGraph runtime is a separate,
+# larger effort. It returns a clear failed outcome rather than silently no-oping, and documents
+# exactly what a full implementation must do. A per-runtime driver swap, not a rewrite: run state
+# already lives in Postgres (engine_input + trace events), so no payload/state work is needed here.
+
+class LangGraphEngine(RunEngine):
+    runtime = "langgraph"
+
+    def execute(self, db: Session, run: AgentRun) -> RunOutcome:
+        # TODO(atlas #375): implement the durable runtime.
+        #   1. Rehydrate the graph/agent spec from run.engine_input (thin payload; no task state).
+        #   2. Build a LangGraph StateGraph whose nodes invoke the Claude Code SDK in-process
+        #      (claude-agent-sdk), pre-warmed; checkpoint state to Postgres (LangGraph checkpointer).
+        #   3. Stream reasoning/output into the run timeline via run_stream.publish (like
+        #      SpecPlannerEngine.on_delta) + persist durable rows via RunEventWriter.
+        #   4. Accountability: writes go through the ros MCP's human-gated tools only — no
+        #      approve/close/waive/ship. Return a RunOutcome mirroring the other engines.
+        logger.warning("langgraph runtime invoked but not yet implemented (run %s)", run.id)
+        return RunOutcome(
+            status="failed",
+            outcome="The LangGraph runtime is scaffolded but not yet implemented (atlas #375). "
+                    "Bind this agent to the 'spec_agent' or 'spec_planner' runtime for now.",
+        )
+
+
 register(CodingAgentEngine())
 register(SpecAgentEngine())
 register(SpecPlannerEngine())
-
-# ``langgraph`` intentionally NOT registered yet (design 31888b75). resolve_engine('langgraph')
-# raises a clear ValueError until the LangGraphEngine adapter lands — a per-runtime driver swap,
-# not a rewrite (state already lives in Postgres via engine_input + the trace events).
+register(LangGraphEngine())

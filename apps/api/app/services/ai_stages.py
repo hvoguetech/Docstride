@@ -78,3 +78,65 @@ def get_stage(key: str) -> AIStage:
 def embedding_stages() -> tuple[str, ...]:
     """Stages whose model change requires a vector re-index (see #369)."""
     return tuple(k for k, s in AI_STAGES.items() if s.kind == "embedding")
+
+
+# ── Providers ─────────────────────────────────────────────────────────────────────
+# Config is set per PROVIDER (not per stage): a workspace configures the key for each
+# provider once, and every stage on that provider inherits it. The per-stage *model*
+# still comes from the stage's registry default (so OpenAI chat vs embedding stay
+# distinct). See epic #356 / the Option-B consolidation.
+
+
+@dataclass(frozen=True)
+class AIProvider:
+    key: str            # anthropic | openai | onyx  (matches AIStage.default_provider)
+    label: str
+
+
+AI_PROVIDERS: Dict[str, AIProvider] = {
+    "anthropic": AIProvider("anthropic", "Anthropic (Claude)"),
+    "openai":    AIProvider("openai",    "OpenAI"),
+    "onyx":      AIProvider("onyx",      "Onyx (KnowledgeHub)"),
+}
+PROVIDER_KEYS = tuple(AI_PROVIDERS.keys())
+
+
+def is_provider(key: str) -> bool:
+    return key in AI_PROVIDERS
+
+
+def get_provider(key: str) -> AIProvider:
+    try:
+        return AI_PROVIDERS[key]
+    except KeyError:
+        raise ValueError(f"unknown AI provider {key!r}")
+
+
+def provider_for(stage_key: str) -> str:
+    """The provider a stage resolves its key from."""
+    return get_stage(stage_key).default_provider
+
+
+def stages_for_provider(provider: str) -> tuple[str, ...]:
+    """Stage keys whose config is drawn from this provider slot (display order)."""
+    return tuple(k for k, s in AI_STAGES.items() if s.default_provider == provider)
+
+
+def kinds_for_provider(provider: str) -> tuple[str, ...]:
+    """Distinct stage kinds this provider serves (e.g. openai → llm + embedding)."""
+    seen: list[str] = []
+    for k in stages_for_provider(provider):
+        kind = AI_STAGES[k].kind
+        if kind not in seen:
+            seen.append(kind)
+    return tuple(seen)
+
+
+def stage_briefs_for_provider(provider: str) -> list[dict]:
+    """Read-only breakdown of the stages a provider slot covers — so the config surface
+    stays per-provider while the UI can still show which activities/models it drives."""
+    out: list[dict] = []
+    for k in stages_for_provider(provider):
+        s = AI_STAGES[k]
+        out.append({"stage": k, "label": s.label, "kind": s.kind, "model": s.default_model or None})
+    return out

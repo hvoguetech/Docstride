@@ -1,0 +1,173 @@
+"""Form-based connector connections (CUSTOM_AUTH / BASIC_AUTH / SECRET_TEXT) — atlas #506 follow-up.
+
+The connection machinery lives in Activepieces; our proxy just passes the right ``value`` shape
+through and surfaces the connect-form schema. These cover the shaping helpers + the catalog
+``connectable``/``auth_fields`` flags + the create-connection routing (engine mocked; no real AP)."""
+
+from __future__ import annotations
+
+import types
+
+import pytest
+
+from app.services import activepieces_client as ap
+from app.services import connector_engine
+
+
+# ── pure: auth_schema (AP auth block → connect-form fields) ────────────────────────
+
+def test_auth_schema_secret_text():
+    atype, fields = ap.auth_schema({"type": "SECRET_TEXT", "displayName": "API Key"})
+    assert atype == "SECRET_TEXT"
+    assert fields == [{"name": "secret_text", "label": "API Key",
+                       "type": "SECRET_TEXT", "required": True, "secret": True}]
+
+
+def test_auth_schema_custom_auth_jira():
+    auth = {"type": "CUSTOM_AUTH", "props": {
+        "instanceUrl": {"type": "SHORT_TEXT", "displayName": "Instance URL", "required": True},
+        "email": {"type": "SHORT_TEXT", "displayName": "Email", "required": True},
+        "apiToken": {"type": "SECRET_TEXT", "displayName": "API Token", "required": True},
+    }}
+    atype, fields = ap.auth_schema(auth)
+    assert atype == "CUSTOM_AUTH"
+    by = {f["name"]: f for f in fields}
+    assert set(by) == {"instanceUrl", "email", "apiToken"}
+    assert by["instanceUrl"]["label"] == "Instance URL" and by["instanceUrl"]["secret"] is False
+    assert by["apiToken"]["secret"] is True          # SECRET_TEXT prop → masked field
+
+
+def test_auth_schema_basic_auth():
+    atype, fields = ap.auth_schema({"type": "BASIC_AUTH"})
+    assert atype == "BASIC_AUTH"
+    assert [f["name"] for f in fields] == ["username", "password"]
+    assert fields[1]["secret"] is True
+
+
+def test_auth_schema_oauth2_has_no_form():
+    atype, fields = ap.auth_schema({"type": "OAUTH2"})
+    assert atype == "OAUTH2" and fields == []
+
+
+# ── pure: _build_connection_value (form fields → AP value payload) ─────────────────
+
+def test_build_value_shapes():
+    assert ap._build_connection_value("SECRET_TEXT", {"secret_text": "k"}) == \
+        {"type": "SECRET_TEXT", "secret_text": "k"}
+    assert ap._build_connection_value("BASIC_AUTH", {"username": "u", "password": "p"}) == \
+        {"type": "BASIC_AUTH", "username": "u", "password": "p"}
+    cv = ap._build_connection_value("CUSTOM_AUTH", {"instanceUrl": "x", "email": "e", "apiToken": "t"})
+    assert cv == {"type": "CUSTOM_AUTH", "props": {"instanceUrl": "x", "email": "e", "apiToken": "t"}}
+
+
+def test_build_value_rejects_unsupported():
+    with pytest.raises(ap.ActivepiecesError):
+        ap._build_connection_value("OAUTH2", {})
+
+
+# ── catalog: enabled / connectable / auth_fields per auth kind ─────────────────────
+
+_PIECES = [
+    {"name": "@activepieces/piece-jira-cloud", "displayName": "Jira Cloud", "pieceType": "OFFICIAL",
+     "auth": {"type": "CUSTOM_AUTH", "props": {
+         "instanceUrl": {"type": "SHORT_TEXT", "displayName": "Instance URL", "required": True},
+         "email": {"type": "SHORT_TEXT", "displayName": "Email", "required": True},
+         "apiToken": {"type": "SECRET_TEXT", "displayName": "API Token", "required": True}}}},
+    {"name": "@activepieces/piece-openai", "displayName": "OpenAI", "pieceType": "OFFICIAL",
+     "auth": {"type": "SECRET_TEXT", "displayName": "API Key"}},
+    {"name": "@activepieces/piece-slack", "displayName": "Slack", "pieceType": "OFFICIAL",
+     "auth": {"type": "OAUTH2"}},
+    {"name": "@activepieces/piece-notion", "displayName": "Notion", "pieceType": "OFFICIAL",
+     "auth": {"type": "OAUTH2"}},
+]
+
+
+@pytest.fixture()
+def catalog(monkeypatch):
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "ACTIVEPIECES_URL", "http://ap.test")
+    # deterministic enabled-set: jira + openai + slack enabled; notion NOT enabled
+    monkeypatch.setattr(settings, "CONNECTOR_ALLOWLIST", "jira-cloud,openai,slack")
+    monkeypatch.setattr(ap, "list_pieces", lambda: list(_PIECES))
+
+
+def test_catalog_flags(client, support_ws, catalog):
+    r = client.get(f"/api/v1/workspaces/{support_ws.slug}/connectors")
+    assert r.status_code == 200
+    by = {c["key"]: c for c in r.json()["connectors"]}
+
+    # CUSTOM_AUTH, enabled → connectable, with its 3 form fields
+    jira = by["jira-cloud"]
+    assert jira["enabled"] and jira["connectable"] and jira["auth_type"] == "CUSTOM_AUTH"
+    assert {f["name"] for f in jira["auth_fields"]} == {"instanceUrl", "email", "apiToken"}
+
+    # SECRET_TEXT, enabled → connectable
+    assert by["openai"]["connectable"] and by["openai"]["auth_fields"][0]["name"] == "secret_text"
+
+    # OAUTH2, enabled → NOT connectable (needs per-provider app), no form fields → "needs setup"
+    assert by["slack"]["enabled"] and not by["slack"]["connectable"] and by["slack"]["auth_fields"] == []
+
+    # not in allow-list → not enabled (→ "not enabled")
+    assert by["notion"]["enabled"] is False and by["notion"]["connectable"] is False
+
+
+# ── create: routes auth_type + fields to the engine; validates ─────────────────────
+
+@pytest.fixture()
+def mock_engine(monkeypatch):
+    seen = {}
+
+    class _FakeEngine:
+        def create_connection(self, db, ws, *, connector_key, piece_name, display_name,
+                              auth_type, fields, created_by_id):
+            seen.update(connector_key=connector_key, piece_name=piece_name, display_name=display_name,
+                        auth_type=auth_type, fields=fields)
+            return types.SimpleNamespace(id="conn-1", connector_key=connector_key,
+                                         piece_name=piece_name, display_name=display_name, created_at=None)
+
+    monkeypatch.setattr(ap, "is_configured", lambda: True)
+    monkeypatch.setattr(connector_engine, "resolve_connector_engine", lambda engine=None: _FakeEngine())
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "CONNECTOR_ALLOWLIST", "jira-cloud,openai")
+    return seen
+
+
+def _post(client, slug, body):
+    return client.post(f"/api/v1/workspaces/{slug}/connectors/connections", json=body)
+
+
+def test_create_custom_auth_routes_fields(client, support_ws, mock_engine):
+    r = _post(client, support_ws.slug, {
+        "connector_key": "jira-cloud", "piece_name": "@activepieces/piece-jira-cloud",
+        "display_name": "My Jira", "auth_type": "CUSTOM_AUTH",
+        "fields": {"instanceUrl": "https://x.atlassian.net", "email": "a@b.com", "apiToken": "tok"},
+    })
+    assert r.status_code == 201, r.text
+    assert mock_engine["auth_type"] == "CUSTOM_AUTH"
+    assert mock_engine["fields"] == {"instanceUrl": "https://x.atlassian.net", "email": "a@b.com", "apiToken": "tok"}
+
+
+def test_create_backcompat_secret(client, support_ws, mock_engine):
+    r = _post(client, support_ws.slug, {
+        "connector_key": "openai", "piece_name": "@activepieces/piece-openai",
+        "display_name": "OpenAI", "secret": "sk-123",
+    })
+    assert r.status_code == 201, r.text
+    assert mock_engine["auth_type"] == "SECRET_TEXT" and mock_engine["fields"] == {"secret_text": "sk-123"}
+
+
+def test_create_missing_required_field_422(client, support_ws, mock_engine):
+    r = _post(client, support_ws.slug, {
+        "connector_key": "jira-cloud", "piece_name": "@activepieces/piece-jira-cloud",
+        "display_name": "My Jira", "auth_type": "CUSTOM_AUTH",
+        "fields": {"instanceUrl": "https://x.atlassian.net", "email": "  ", "apiToken": "tok"},
+    })
+    assert r.status_code == 422
+
+
+def test_create_rejects_oauth2(client, support_ws, mock_engine):
+    r = _post(client, support_ws.slug, {
+        "connector_key": "jira-cloud", "piece_name": "@activepieces/piece-jira-cloud",
+        "display_name": "x", "auth_type": "OAUTH2", "fields": {"a": "b"},
+    })
+    assert r.status_code == 422

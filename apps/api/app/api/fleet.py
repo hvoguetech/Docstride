@@ -123,22 +123,13 @@ def _blocked_bead_count(db: Session, repo_ids) -> int:
 
 
 def _accessible_repo_ids(db: Session, user: User) -> set:
-    """Repository ids the caller may see in the fleet: repos they own + repos in workspaces
-    they're a member of — mirrors core.access.ensure_repo_access (owner OR workspace role).
-    Tenant-scoping for the fleet view so it never leaks other tenants' running agents."""
-    ids = {
-        rid for (rid,) in db.query(Repository.id).filter(Repository.owner_id == user.id).all()
-    }
-    for ws in db.query(Workspace).all():
-        try:
-            if get_user_roles(user.username, ws.slug):
-                ids.update(
-                    rid for (rid,) in
-                    db.query(Repository.id).filter(Repository.workspace_id == ws.id).all()
-                )
-        except Exception:  # pragma: no cover - RBAC lookup is best-effort
-            pass
-    return ids
+    """Repository ids the caller may see in the fleet. Delegates to the shared, FGA-aware
+    accessor so fleet scoping stays consistent with every other read path (identical to the
+    old owner-OR-workspace-role logic while FGA is off). Tenant-scopes the fleet view so it
+    never leaks other tenants' running agents."""
+    from ..core.access import accessible_repo_ids_for_user
+
+    return accessible_repo_ids_for_user(db, user)
 
 
 def _fleet_frame_allowed(payload: dict, accessible_repo_ids: set) -> bool:

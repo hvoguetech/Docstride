@@ -537,3 +537,58 @@ def test_reindex_code_posts(api):
     req = api.requests[0]
     assert req.method == "POST"
     assert req.url.path == "/api/v1/repos/alice/repo/code-index/reindex"
+
+
+# ── proposals: governance tools (atlas #361) ─────────────────────────────────
+
+def test_create_proposal_resolves_repo_then_posts(api):
+    api.respond(json={"id": "repo-uuid-1"})   # both the repo-GET and the POST return this
+    server.create_proposal(
+        kind="decomposition_plan",
+        payload={"parent_issue_number": 5, "stories": [{"title": "A"}]},
+        rationale="split it",
+        owner="alice", repo="repo",
+    )
+    assert len(api.requests) == 2
+    # 1) resolve owner/repo -> repository_id
+    assert api.requests[0].method == "GET"
+    assert api.requests[0].url.path == "/api/v1/repos/alice/repo"
+    # 2) create the proposal with the resolved repository_id
+    post = api.requests[1]
+    assert post.method == "POST"
+    assert post.url.path == "/api/v1/proposals"
+    body = _body(post)
+    assert body["kind"] == "decomposition_plan"
+    assert body["repository_id"] == "repo-uuid-1"
+    assert body["rationale"] == "split it"
+    assert body["payload"] == {"parent_issue_number": 5, "stories": [{"title": "A"}]}
+
+
+def test_create_proposal_short_circuits_on_repo_error(api):
+    api.respond(status=404, json={"detail": "Repository not found"})
+    result = server.create_proposal(kind="roadmap_order", owner="alice", repo="repo")
+    assert len(api.requests) == 1          # only the repo GET; no proposal POST
+    assert result["error"] is True and result["status"] == 404
+
+
+def test_list_proposals_sends_repo_and_filters(api):
+    api.respond(json={"id": "repo-uuid-1"})
+    server.list_proposals(status="pending", kind="decomposition_plan", limit=10,
+                          owner="alice", repo="repo")
+    assert len(api.requests) == 2
+    get = api.requests[1]
+    assert get.method == "GET"
+    assert get.url.path == "/api/v1/proposals"
+    assert get.url.params["repository_id"] == "repo-uuid-1"
+    assert get.url.params["status"] == "pending"
+    assert get.url.params["kind"] == "decomposition_plan"
+    assert get.url.params["limit"] == "10"
+
+
+def test_decide_proposal_posts_decision(api):
+    server.decide_proposal("prop-1", "accepted", reason="looks right")
+    assert len(api.requests) == 1          # decide is by id; no repo resolution
+    post = api.requests[0]
+    assert post.method == "POST"
+    assert post.url.path == "/api/v1/proposals/prop-1/decide"
+    assert _body(post) == {"decision": "accepted", "reason": "looks right"}

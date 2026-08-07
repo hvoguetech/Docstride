@@ -51,3 +51,26 @@ def get_project(token: str, ref: str) -> Optional[dict]:
     """Fetch a project (for status polling: 'ACTIVE_HEALTHY' | 'COMING_UP' | …), or None."""
     r = httpx.get(f"{SUPABASE_MGMT_API}/v1/projects/{ref}", headers=_headers(token), timeout=_TIMEOUT)
     return r.json() if r.status_code == 200 else None
+
+
+def get_api_keys(token: str, ref: str) -> list[dict]:
+    """[{name, api_key, …}] for the project — the target's client + service keys (Codemod repoint).
+    ``name`` is 'anon'/'service_role' (legacy) or a 'sb_publishable_'/'sb_secret_' key (new scheme).
+    Raises httpx.HTTPStatusError on failure."""
+    r = httpx.get(f"{SUPABASE_MGMT_API}/v1/projects/{ref}/api-keys",
+                  headers=_headers(token), timeout=_TIMEOUT)
+    r.raise_for_status()
+    return r.json() or []
+
+
+def anon_key(keys: list[dict]) -> Optional[str]:
+    """The publishable (client-safe) key from ``get_api_keys()`` output, across both key schemes:
+    legacy name=='anon', or a new-scheme publishable key. Never the service_role/secret key."""
+    for k in keys:
+        if k.get("name") == "anon":
+            return k.get("api_key")
+    for k in keys:
+        v = k.get("api_key") or ""
+        if v.startswith("sb_publishable_") or "publishable" in (k.get("name") or "").lower():
+            return v
+    return None

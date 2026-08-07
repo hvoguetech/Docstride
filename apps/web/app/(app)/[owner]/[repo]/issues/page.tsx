@@ -2,8 +2,9 @@
 import { formatDate, formatDateTime } from '@/lib/format-date';
 
 import { useState, useMemo, useEffect, Fragment } from 'react';
-import { useParams } from 'next/navigation';
+import { useParams, useSearchParams } from 'next/navigation';
 import { apiFetch, useApi } from '@/lib/use-api';
+import { toast } from 'sonner';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { IssueTypeBadge } from '@/components/issue-type-badge';
@@ -41,6 +42,10 @@ import {
   Zap,
   Lock,
   Loader2,
+  Rocket,
+  Inbox,
+  Boxes,
+  X,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -68,6 +73,8 @@ interface Issue {
   // The epic/parent this issue rolls up to (issue_dependencies type='parent'), or null
   // for a top-level issue. Drives the collapsible epic→children tree.
   parentNumber: number | null;
+  // The release this issue is committed to, or null = backlog (uncommitted).
+  releaseId: string | null;
 }
 
 // Maps a raw API issue (snake_case) to the client Issue shape. Shared by the
@@ -95,6 +102,7 @@ function mapIssue(iss: any): Issue {
     isLocked: !!iss.is_locked,
     lockedAt: iss.locked_at ?? null,
     parentNumber: iss.parent?.number ?? null,
+    releaseId: iss.release_id ?? null,
   };
 }
 
@@ -142,7 +150,8 @@ const sortLabels: Record<SortKey, string> = {
   'most-commented': 'Most commented',
 };
 
-const ITEMS_PER_PAGE = 5;
+// Rows per page is user-configurable (see pageSize state); options below.
+const PAGE_SIZE_OPTIONS = [10, 20, 50, 100];
 // The API returns issues in windows (skip/limit + total). We load up to MAX_LOADED
 // issues so the client-side filters, tab counts, and pagination below operate over
 // the whole repo instead of a silent first-100 window (#214). Repos larger than
@@ -162,8 +171,17 @@ export default function IssuesPage() {
   const [labelFilter, setLabelFilter] = useState<string | null>(null);
   const [assigneeFilter, setAssigneeFilter] = useState<string | null>(null);
   const [milestoneFilter, setMilestoneFilter] = useState<string | null>(null);
+  // Release filter: null = all, '__backlog__' = no release (uncommitted), else a release id.
+  const [releaseFilter, setReleaseFilter] = useState<string | null>(null);
+  const [movingNum, setMovingNum] = useState<number | null>(null);  // per-row release change in flight
+  // Spec filter (deep-linked from a spec's coverage panel): scope the list to one document's
+  // issues. `specNumbers` null = still loading / not set; a Set = the doc's issue numbers.
+  const [specDocId, setSpecDocId] = useState<string | null>(null);
+  const [specTitle, setSpecTitle] = useState<string | null>(null);
+  const [specNumbers, setSpecNumbers] = useState<Set<number> | null>(null);
   const [sortBy, setSortBy] = useState<SortKey>('newest');
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);   // rows per page — user-configurable (10/20/50/100)
   const [apiIssues, setApiIssues] = useState<Issue[] | null>(null);
   const [totalAvailable, setTotalAvailable] = useState(0);
 
@@ -177,11 +195,11 @@ export default function IssuesPage() {
   const [devDoneMode, setDevDoneMode] = useState(false);
   const [claimingNum, setClaimingNum] = useState<number | null>(null);
   const [claimError, setClaimError] = useState<string | null>(null);
-  // Epics/parents whose children are hidden. Empty = everything expanded (default), so the
-  // hierarchy is visible on load; users collapse the epics they don't care about.
-  const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
-  const toggleCollapse = (n: number) =>
-    setCollapsed((prev) => {
+  // Epics/parents the user has expanded. Empty = everything COLLAPSED (default), so the list opens
+  // compact with epics as single rows; expand the ones you want to drill into.
+  const [expandedEpics, setExpandedEpics] = useState<Set<number>>(new Set());
+  const toggleExpand = (n: number) =>
+    setExpandedEpics((prev) => {
       const next = new Set(prev);
       next.has(n) ? next.delete(n) : next.add(n);
       return next;
@@ -226,6 +244,29 @@ export default function IssuesPage() {
       cancelled = true;
     };
   }, [owner, repo]);
+
+  // Deep-link filters from the URL (e.g. a spec's "unscheduled" list links here as
+  // ?release=backlog&spec=<docId>&specTitle=<name>). Read once on mount.
+  const searchParams = useSearchParams();
+  useEffect(() => {
+    if (searchParams.get('release') === 'backlog') setReleaseFilter('__backlog__');
+    const spec = searchParams.get('spec');
+    if (spec) {
+      setSpecDocId(spec);
+      setSpecTitle(searchParams.get('specTitle'));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // When scoping to a spec, resolve its issue numbers (reverse of the issue→spec link).
+  useEffect(() => {
+    if (!specDocId) { setSpecNumbers(null); return; }
+    let cancelled = false;
+    apiFetch<any[]>(`/repos/${owner}/${repo}/documents/${specDocId}/issues`)
+      .then((rows) => { if (!cancelled) setSpecNumbers(new Set((rows || []).map((r) => r.number))); })
+      .catch(() => { if (!cancelled) setSpecNumbers(new Set()); });
+    return () => { cancelled = true; };
+  }, [owner, repo, specDocId]);
 
   // Ready-to-work queue (lazy: only fetched once Ready mode is on, and after a claim).
   const loadReady = useMemo(
@@ -284,8 +325,34 @@ export default function IssuesPage() {
   // Real filter-option data (these endpoints return bare arrays).
   const { data: realLabels } = useApi<any[]>(`/repos/${owner}/${repo}/issues/labels`);
   const { data: realMilestones } = useApi<any[]>(`/repos/${owner}/${repo}/issues/milestones`);
+  const { data: releasesResp } = useApi<{ releases: any[] }>(`/repos/${owner}/${repo}/releases`);
   const allLabels = (realLabels ?? []).map((l: any) => ({ name: l.name, color: l.color, description: l.description || '' }));
   const allMilestones = (realMilestones ?? []).map((m: any) => ({ title: m.title, dueOn: m.due_date || null }));
+  const allReleases: { id: string; name: string }[] = (releasesResp?.releases ?? []).map((r: any) => ({ id: r.id, name: r.name }));
+  const releaseNameById = useMemo(
+    () => new Map(allReleases.map((r) => [r.id, r.name])),
+    [releasesResp],
+  );
+
+  // Promote/demote a single issue: set its release (or null = send to backlog). Reuses the
+  // same PATCH the issue page uses; updates the local list so the row + backlog filter react.
+  const handleSetIssueRelease = async (issueNumber: number, releaseId: string | null) => {
+    setMovingNum(issueNumber);
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/issues/${issueNumber}`, {
+        method: 'PATCH', body: JSON.stringify({ release_id: releaseId }),
+      });
+      setApiIssues((cur) =>
+        (cur ?? []).map((i) => (i.number === issueNumber ? { ...i, releaseId } : i)),
+      );
+      toast.success(releaseId ? 'Added to release.' : 'Moved to backlog.');
+    } catch (e: any) {
+      // e.g. 409 when the current release's scope is locked — surface the server reason.
+      toast.error(e?.message || 'Could not change the release for this issue.');
+    } finally {
+      setMovingNum(null);
+    }
+  };
 
   const isLoading = readyMode ? readyIssues === null : apiIssues === null;  // fetch still in flight
   const issues = apiIssues ?? [];  // full list — drives Open/Closed counts + assignee options
@@ -347,6 +414,18 @@ export default function IssuesPage() {
       result = result.filter((i) => i.milestone?.title === milestoneFilter);
     }
 
+    // Release / backlog filter. '__backlog__' = uncommitted (no release); else a release id.
+    if (releaseFilter === '__backlog__') {
+      result = result.filter((i) => i.releaseId == null);
+    } else if (releaseFilter) {
+      result = result.filter((i) => i.releaseId === releaseFilter);
+    }
+
+    // Spec scope — only this document's issues (deep-linked from its coverage panel).
+    if (specDocId && specNumbers) {
+      result = result.filter((i) => specNumbers.has(i.number));
+    }
+
     // Sort — skipped in Ready mode to preserve the server's priority-then-age order.
     if (!readyMode) {
       result.sort((a, b) => {
@@ -366,7 +445,7 @@ export default function IssuesPage() {
     }
 
     return result;
-  }, [baseList, readyMode, devDoneMode, stateFilter, searchQuery, labelFilter, assigneeFilter, milestoneFilter, sortBy]);
+  }, [baseList, readyMode, devDoneMode, stateFilter, searchQuery, labelFilter, assigneeFilter, milestoneFilter, releaseFilter, specDocId, specNumbers, sortBy]);
 
   // Epic→children tree. Only in the normal state views — Ready mode keeps the server's
   // priority order and Dev Done is a flat review queue, so both render flat.
@@ -402,11 +481,11 @@ export default function IssuesPage() {
   }, [filteredAndSorted, presentNumbers, treeMode]);
 
   // Pagination pages over top-level rows; children ride along under their parent.
-  const totalPages = Math.max(1, Math.ceil(roots.length / ITEMS_PER_PAGE));
+  const totalPages = Math.max(1, Math.ceil(roots.length / pageSize));
   const currentPage = Math.min(page, totalPages);
   const paginatedRoots = roots.slice(
-    (currentPage - 1) * ITEMS_PER_PAGE,
-    currentPage * ITEMS_PER_PAGE
+    (currentPage - 1) * pageSize,
+    currentPage * pageSize
   );
 
   // Reset page when filters change
@@ -429,7 +508,7 @@ export default function IssuesPage() {
         <button
           type="button"
           aria-label={isCollapsed ? 'Expand child issues' : 'Collapse child issues'}
-          onClick={(e) => { e.preventDefault(); e.stopPropagation(); toggleCollapse(issue.number); }}
+          onClick={(e) => { e.preventDefault(); e.stopPropagation(); toggleExpand(issue.number); }}
           className="mt-1 flex-shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
         >
           {isCollapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
@@ -529,6 +608,50 @@ export default function IssuesPage() {
           </Button>
         )}
 
+        {/* Release / backlog — inline promote (backlog → release) or demote (→ backlog) */}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              onClick={(e) => { e.preventDefault(); e.stopPropagation(); }}
+              title={issue.releaseId ? 'Release — click to move' : 'In the backlog — click to schedule'}
+              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition-colors hover:bg-accent ${
+                issue.releaseId ? 'text-foreground' : 'text-muted-foreground border-dashed'
+              }`}
+            >
+              {movingNum === issue.number ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : issue.releaseId ? (
+                <Rocket className="h-3 w-3" />
+              ) : (
+                <Inbox className="h-3 w-3" />
+              )}
+              <span className="max-w-[110px] truncate">
+                {issue.releaseId ? releaseNameById.get(issue.releaseId) ?? 'Release' : 'Backlog'}
+              </span>
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
+            <DropdownMenuItem
+              className="cursor-pointer"
+              disabled={issue.releaseId == null}
+              onClick={(e) => { e.preventDefault(); e.stopPropagation(); handleSetIssueRelease(issue.number, null); }}
+            >
+              <Inbox className="mr-2 h-3.5 w-3.5" /> Backlog (no release)
+            </DropdownMenuItem>
+            {allReleases.length > 0 && <DropdownMenuSeparator />}
+            {allReleases.map((r) => (
+              <DropdownMenuItem
+                key={r.id}
+                className={`cursor-pointer ${issue.releaseId === r.id ? 'font-semibold' : ''}`}
+                onClick={(e) => { e.preventDefault(); e.stopPropagation(); handleSetIssueRelease(issue.number, r.id); }}
+              >
+                <Rocket className="mr-2 h-3.5 w-3.5" /> {r.name}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+
         {/* Priority */}
         <div title={`Priority: ${issue.priority}`}>
           <PriorityIcon priority={issue.priority} />
@@ -566,7 +689,7 @@ export default function IssuesPage() {
   // Recursively render an issue and (unless collapsed) its children, indented one level deeper.
   const renderNode = (issue: Issue, depth: number) => {
     const kids = childrenByParent.get(issue.number) ?? [];
-    const isCollapsed = collapsed.has(issue.number);
+    const isCollapsed = !expandedEpics.has(issue.number);  // collapsed by default until expanded
     return (
       <Fragment key={issue.id}>
         {renderIssueRow(issue, depth, kids.length, isCollapsed)}
@@ -582,7 +705,7 @@ export default function IssuesPage() {
     { title: 'Issues', isCurrentPage: true },
   ];
 
-  const hasActiveFilters = labelFilter || assigneeFilter || milestoneFilter || searchQuery.trim();
+  const hasActiveFilters = labelFilter || assigneeFilter || milestoneFilter || releaseFilter || specDocId || searchQuery.trim();
 
   return (
     <div className="space-y-6">
@@ -797,6 +920,33 @@ export default function IssuesPage() {
             </DropdownMenuContent>
           </DropdownMenu>
 
+          {/* Release / Backlog filter */}
+          <DropdownMenu>
+            <DropdownMenuTrigger className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-sm font-medium hover:bg-accent transition-colors">
+              <Rocket className="h-3.5 w-3.5" />
+              {releaseFilter === '__backlog__'
+                ? 'Backlog'
+                : releaseFilter
+                  ? releaseNameById.get(releaseFilter) ?? 'Release'
+                  : 'Release'}
+              <ChevronDown className="h-3.5 w-3.5 opacity-50" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              <DropdownMenuItem className="cursor-pointer" onClick={() => handleFilterChange(setReleaseFilter, null)}>
+                All releases
+              </DropdownMenuItem>
+              <DropdownMenuItem className="cursor-pointer" onClick={() => handleFilterChange(setReleaseFilter, '__backlog__')}>
+                <Inbox className="mr-2 h-3.5 w-3.5" /> Backlog (no release)
+              </DropdownMenuItem>
+              {allReleases.length > 0 && <DropdownMenuSeparator />}
+              {allReleases.map((r) => (
+                <DropdownMenuItem key={r.id} className="cursor-pointer" onClick={() => handleFilterChange(setReleaseFilter, r.id)}>
+                  {r.name}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+
           {/* Sort */}
           <DropdownMenu>
             <DropdownMenuTrigger className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-sm font-medium hover:bg-accent transition-colors ml-auto">
@@ -817,6 +967,20 @@ export default function IssuesPage() {
             </DropdownMenuContent>
           </DropdownMenu>
 
+          {/* Spec scope chip (deep-linked). Clearing it drops back to the full list. */}
+          {specDocId && (
+            <button
+              type="button"
+              onClick={() => { setSpecDocId(null); setSpecTitle(null); setSpecNumbers(null); setPage(1); }}
+              title="Clear spec scope"
+              className="inline-flex items-center gap-1.5 rounded-md border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-sm font-medium text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-300"
+            >
+              <Boxes className="h-3.5 w-3.5" />
+              Spec: {specTitle || 'selected'}
+              <X className="h-3.5 w-3.5 opacity-70" />
+            </button>
+          )}
+
           {/* Clear filters */}
           {hasActiveFilters && (
             <Button
@@ -828,6 +992,10 @@ export default function IssuesPage() {
                 setLabelFilter(null);
                 setAssigneeFilter(null);
                 setMilestoneFilter(null);
+                setReleaseFilter(null);
+                setSpecDocId(null);
+                setSpecTitle(null);
+                setSpecNumbers(null);
                 setPage(1);
               }}
             >
@@ -895,47 +1063,61 @@ export default function IssuesPage() {
           )}
         </div>
 
-        {/* Pagination */}
-        {totalPages > 1 && (
-          <div className="flex items-center justify-between pt-2">
-            <p className="text-sm text-muted-foreground">
-              Showing {(currentPage - 1) * ITEMS_PER_PAGE + 1}-
-              {Math.min(currentPage * ITEMS_PER_PAGE, roots.length)} of{' '}
-              {roots.length}
-              {treeMode && roots.length !== filteredAndSorted.length &&
-                ` top-level (${filteredAndSorted.length} total)`}
-            </p>
-            <div className="flex items-center gap-1">
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={currentPage <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-              >
-                <ChevronLeft className="h-4 w-4" />
-                Previous
-              </Button>
-              {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
-                <Button
-                  key={p}
-                  variant={p === currentPage ? 'default' : 'outline'}
-                  size="sm"
-                  className="w-9"
-                  onClick={() => setPage(p)}
-                >
-                  {p}
-                </Button>
-              ))}
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={currentPage >= totalPages}
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              >
-                Next
-                <ChevronRight className="h-4 w-4" />
-              </Button>
+        {/* Pagination + per-page selector (shown whenever there are results) */}
+        {roots.length > 0 && (
+          <div className="flex flex-col gap-3 pt-2 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-wrap items-center gap-3">
+              <p className="text-sm text-muted-foreground">
+                Showing {(currentPage - 1) * pageSize + 1}-
+                {Math.min(currentPage * pageSize, roots.length)} of{' '}
+                {roots.length}
+                {treeMode && roots.length !== filteredAndSorted.length &&
+                  ` top-level (${filteredAndSorted.length} total)`}
+              </p>
+              {/* Rows per page */}
+              <DropdownMenu>
+                <DropdownMenuTrigger className="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-sm font-medium hover:bg-accent transition-colors">
+                  {pageSize} / page
+                  <ChevronDown className="h-3.5 w-3.5 opacity-50" />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start">
+                  {PAGE_SIZE_OPTIONS.map((n) => (
+                    <DropdownMenuItem
+                      key={n}
+                      className={`cursor-pointer ${n === pageSize ? 'font-semibold' : ''}`}
+                      onClick={() => { setPageSize(n); setPage(1); }}
+                    >
+                      {n} per page
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
+            {totalPages > 1 && (
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={currentPage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                  Previous
+                </Button>
+                <span className="px-1 text-sm text-muted-foreground">
+                  Page {currentPage} of {totalPages}
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={currentPage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                >
+                  Next
+                  <ChevronRight className="h-4 w-4" />
+                </Button>
+              </div>
+            )}
           </div>
         )}
         </>)}

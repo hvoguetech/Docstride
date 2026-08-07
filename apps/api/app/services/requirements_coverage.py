@@ -170,6 +170,7 @@ def _gather(db: Session, repository_id, doc_ids: list) -> _CoverageData:
 
     all_issue_ids = {iid for ids in doc_issue_ids_by_doc.values() for iid in ids}
     all_issue_ids |= {s.linked_issue_id for s in sections if s.linked_issue_id}
+    all_issue_ids |= {ac.linked_issue_id for ac in all_acs if ac.linked_issue_id}
     merged_issue_ids: set = set()
     if all_issue_ids:
         for (iid,) in (
@@ -218,8 +219,11 @@ def _resolve_tests(ac: AcceptanceCriterion, data: _CoverageData) -> list[dict]:
 
 
 def _ac_merged(ac: AcceptanceCriterion, section: SpecSection, doc_id, data: _CoverageData) -> bool:
-    """Is the clause's implementing work merged to trunk? Prefer the section's linked
-    issue; otherwise fall back to any issue linked to the document."""
+    """Is the clause's implementing work merged to trunk? Prefer the AC's own linked issue
+    (AC-level attribution), then the section's linked issue; otherwise fall back to any
+    issue linked to the document."""
+    if ac.linked_issue_id:
+        return ac.linked_issue_id in data.merged_issue_ids
     if section is not None and section.linked_issue_id:
         return section.linked_issue_id in data.merged_issue_ids
     return bool(data.doc_issue_ids_by_doc.get(doc_id, set()) & data.merged_issue_ids)

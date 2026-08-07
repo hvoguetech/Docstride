@@ -9,6 +9,8 @@ import { useCurrentUser } from '@/lib/use-current-user';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { FolderShareDialog } from './folder-share-dialog';
+import { DocumentImportTypeDialog } from './document-import-type-dialog';
+import { PdfAnnotator } from './pdf-annotator';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -22,7 +24,7 @@ import {
 import {
   ChevronRight, ChevronDown, Folder, FolderOpen, FileText, File, Image, FileCode,
   FolderPlus, FilePlus, Upload, MoreHorizontal, Edit, Trash2, Loader2, Rocket, X,
-  Eye, Download, Share2,
+  Eye, Download, Share2, Highlighter,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -40,6 +42,20 @@ interface DocumentsTreeViewProps {
   folders: FolderNode[]; documents: DocumentItem[]; files: FileItem[];
   owner: string; repo: string;
   activeFolderId?: string | null; activeDocId?: string | null;
+  // Reuse outside the repo docs surface (atlas #437): `linkBase` overrides the doc/folder href base
+  // (default `/{owner}/{repo}/docs`); `readOnly` makes it a navigation-only tree (hides every
+  // mutating action + the release/footer/upload controls) so it works against scopes — e.g. the
+  // workspace Documents view — that don't have the repo-only endpoints. Defaults preserve behavior.
+  linkBase?: string; readOnly?: boolean;
+  // Master-detail without navigation (atlas #445): when provided, clicking a document calls this
+  // instead of routing to `linkBase/{id}` — the caller shows the doc in a right pane, URL unchanged.
+  onSelectDoc?: (id: string) => void;
+  // Per-row Share affordances (atlas #437): when provided, a Share button appears on each doc /
+  // folder row (even in readOnly nav mode) and calls back — so a scope that manages its OWN sharing
+  // (the workspace Documents hub) can open its own dialog against workspace endpoints. Repo docs
+  // pass neither, so their tree is unchanged.
+  onShareDoc?: (id: string, title: string) => void;
+  onShareFolder?: (id: string, name: string) => void;
 }
 
 type MoveTarget = { kind: 'document' | 'file'; id: string; name: string; folderId: string | null };
@@ -48,6 +64,10 @@ type MoveTarget = { kind: 'document' | 'file'; id: string; name: string; folderI
 
 interface TreeActions {
   owner: string; repo: string;
+  linkBase: string; readOnly: boolean;
+  onSelectDoc?: (id: string) => void;
+  onShareDoc?: (id: string, title: string) => void;
+  onShareFolder?: (id: string, name: string) => void;
   busy: string | null;
   openFolder: (id: string) => void;
   newDoc: (folderId: string) => void;
@@ -136,13 +156,23 @@ function FolderNodeComponent({
         {isExpanded ? <FolderOpen className="h-4 w-4 text-primary shrink-0" />
                     : <Folder className="h-4 w-4 text-primary shrink-0" />}
 
-        <Link
-          href={`/${owner}/${repo}/docs?folder=${folder.id}`}
-          className="flex-1 text-sm font-medium truncate hover:underline"
-          onClick={() => { if (!isExpanded) onToggle(folder.id); }}
-        >
-          {folder.name}
-        </Link>
+        {a.readOnly ? (
+          <button
+            type="button"
+            className="flex-1 text-sm font-medium truncate text-left"
+            onClick={() => onToggle(folder.id)}
+          >
+            {folder.name}
+          </button>
+        ) : (
+          <Link
+            href={`${a.linkBase}?folder=${folder.id}`}
+            className="flex-1 text-sm font-medium truncate hover:underline"
+            onClick={() => { if (!isExpanded) onToggle(folder.id); }}
+          >
+            {folder.name}
+          </Link>
+        )}
 
         {folder.documentCount > 0 && (
           <Badge variant="secondary" className="h-5 px-1.5 text-[10px] font-normal shrink-0">
@@ -150,6 +180,18 @@ function FolderNodeComponent({
           </Badge>
         )}
 
+        {a.onShareFolder && (
+          <Button
+            variant="ghost" size="sm"
+            className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0"
+            title="Share folder"
+            onClick={(e) => { e.stopPropagation(); a.onShareFolder!(folder.id, folder.name); }}
+          >
+            <Share2 className="h-3.5 w-3.5" />
+          </Button>
+        )}
+
+        {!a.readOnly && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="sm" className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0">
@@ -181,6 +223,7 @@ function FolderNodeComponent({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+        )}
       </div>
 
       {isExpanded && (
@@ -232,11 +275,26 @@ function DocRow({ doc, owner, repo, level, activeDocId }: {
         <button type="button" onClick={() => a.toggleDoc(doc.id)} className="flex-1 text-sm truncate text-left">
           {doc.title}
         </button>
+      ) : a.onSelectDoc ? (
+        <button type="button" onClick={() => a.onSelectDoc!(doc.id)} className="flex-1 text-sm truncate text-left hover:underline">
+          {doc.title}
+        </button>
       ) : (
-        <Link href={`/${owner}/${repo}/docs/${doc.id}`} className="flex-1 text-sm truncate hover:underline">
+        <Link href={`${a.linkBase}/${doc.id}`} className="flex-1 text-sm truncate hover:underline">
           {doc.title}
         </Link>
       )}
+      {a.onShareDoc && (
+        <Button
+          variant="ghost" size="sm"
+          className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0"
+          title="Share document"
+          onClick={(e) => { e.stopPropagation(); a.onShareDoc!(doc.id, doc.title); }}
+        >
+          <Share2 className="h-3.5 w-3.5" />
+        </Button>
+      )}
+      {!a.readOnly && (
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button variant="ghost" size="sm" className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0">
@@ -256,6 +314,7 @@ function DocRow({ doc, owner, repo, level, activeDocId }: {
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      )}
     </div>
   );
 }
@@ -278,6 +337,7 @@ function FileRow({ file, level }: { file: FileItem; level: number }) {
         {file.name}
       </button>
       <Badge variant="outline" className="text-[9px] px-1 py-0 shrink-0 text-muted-foreground border-muted-foreground/30" title="Uploaded attachment (not a spec)">File</Badge>
+      {!a.readOnly && (
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button variant="ghost" size="sm" className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0">
@@ -304,6 +364,7 @@ function FileRow({ file, level }: { file: FileItem; level: number }) {
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      )}
     </div>
   );
 }
@@ -337,12 +398,13 @@ export function FileViewerDialog({ file, owner, repo, onClose }: {
   const [text, setText] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [annotating, setAnnotating] = useState(false);
 
   useEffect(() => {
     if (!file) return;
     let objectUrl: string | null = null;
     let cancelled = false;
-    setLoading(true); setError(null); setUrl(null); setText(null);
+    setLoading(true); setError(null); setUrl(null); setText(null); setAnnotating(false);
     (async () => {
       try {
         const token = getToken();
@@ -381,6 +443,11 @@ export function FileViewerDialog({ file, owner, repo, onClose }: {
           </div>
           {url && (
             <div className="flex items-center gap-2 pr-6">
+              {isPdf && (
+                <Button variant={annotating ? 'default' : 'outline'} size="sm" onClick={() => setAnnotating((v) => !v)}>
+                  <Highlighter className="h-4 w-4 mr-1.5" />{annotating ? 'Preview' : 'Annotate'}
+                </Button>
+              )}
               <Button variant="outline" size="sm" asChild>
                 <a href={url} target="_blank" rel="noopener noreferrer">Open in new tab</a>
               </Button>
@@ -401,7 +468,11 @@ export function FileViewerDialog({ file, owner, repo, onClose }: {
           )}
           {!loading && !error && url && (
             isPdf ? (
-              <iframe src={url} title={file?.name} className="h-full w-full border-0" />
+              annotating && file ? (
+                <PdfAnnotator owner={owner} repo={repo} fileId={file.id} fileName={file.name} blobUrl={url} />
+              ) : (
+                <iframe src={url} title={file?.name} className="h-full w-full border-0" />
+              )
             ) : isImage ? (
               <div className="flex h-full items-center justify-center p-4">
                 {/* object URL preview; next/image adds no value for a blob */}
@@ -426,7 +497,9 @@ export function FileViewerDialog({ file, owner, repo, onClose }: {
 
 export function DocumentsTreeView({
   folders, documents, files, owner, repo, activeFolderId, activeDocId,
+  linkBase, readOnly = false, onSelectDoc, onShareDoc, onShareFolder,
 }: DocumentsTreeViewProps) {
+  const docsBase = linkBase ?? `/${owner}/${repo}/docs`;
   const router = useRouter();
   const queryClient = useQueryClient();
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set());
@@ -448,6 +521,8 @@ export function DocumentsTreeView({
   const { user } = useCurrentUser();
   const isOwner = !!user && user.username === owner;
   const [backfilling, setBackfilling] = useState(false);
+  // A file chosen for spec-import, awaiting its document TYPE (opens the type-picker dialog).
+  const [pendingImport, setPendingImport] = useState<File | null>(null);
   // Import / Import all CTAs hidden per product request. Flip to true to re-enable
   // (import machinery + handlers below are left intact).
   const SHOW_IMPORT_CTAS = false;
@@ -521,6 +596,7 @@ export function DocumentsTreeView({
 
   const actions: TreeActions = {
     owner, repo, busy,
+    linkBase: docsBase, readOnly, onSelectDoc, onShareDoc, onShareFolder,
     selectMode, selectedDocs, toggleDoc,
     openFolder: (id) => router.push(`/${owner}/${repo}/docs?folder=${id}`),
     newDoc: (folderId) => router.push(folderId ? `/${owner}/${repo}/docs?folder=${folderId}&new=document` : `/${owner}/${repo}/docs?new=document`),
@@ -591,18 +667,22 @@ export function DocumentsTreeView({
     }
   }
 
-  // Import a parseable file (.md/.html/.pdf/.docx) AS A SPEC DOCUMENT (not a file
-  // attachment) so it shows up in Specs. Posts to /documents/import, which parses the
-  // file server-side and creates a Document, then navigates to it.
-  async function handleImportSpec(e: React.ChangeEvent<HTMLInputElement>) {
+  // Import a parseable file (.md/.html/.pdf/.docx) AS A SPEC DOCUMENT (not a file attachment) so it
+  // shows up in Specs. On file-select we first ask the document TYPE (category) — that choice drives
+  // the per-type structure linter — then runImport() POSTs to /documents/import with the category.
+  function handleImportSpec(e: React.ChangeEvent<HTMLInputElement>) {
     const list = e.target.files;
-    if (!list || list.length === 0) return;
-    const file = list[0];
+    if (list && list.length > 0) setPendingImport(list[0]);
+    if (importInputRef.current) importInputRef.current.value = '';
+  }
+
+  async function runImport(file: File, categorySlug: string | null) {
     const token = typeof window !== 'undefined' ? localStorage.getItem('authToken') : null;
     setBusy('root');
     try {
       const fd = new FormData();
       fd.append('file', file);
+      if (categorySlug) fd.append('category', categorySlug);
       const res = await fetch(`${API_URL}/api/v1/repos/${owner}/${repo}/documents/import`, {
         method: 'POST', headers: token ? { Authorization: `Bearer ${token}` } : undefined, body: fd,
       });
@@ -612,14 +692,27 @@ export function DocumentsTreeView({
         throw new Error(detail);
       }
       const doc = await res.json();
-      toast.success('Imported as spec document');
+      toast.success(categorySlug ? `Imported as ${categorySlug.replace(/-/g, ' ')}` : 'Imported as spec document');
       refresh();
-      if (doc?.id) router.push(`/${owner}/${repo}/docs/${doc.id}`);
+      if (doc?.id) {
+        router.push(`/${owner}/${repo}/docs/${doc.id}`);
+        // Surface the per-type structure linter (computed on read; atlas #372) as a toast.
+        apiFetch<{ checked: boolean; conforms: boolean; missing?: string[]; issues?: unknown[] }>(
+          `${base}/documents/${doc.id}/structure-lint`,
+        ).then((r) => {
+          if (!r?.checked) return;
+          if (r.conforms) { toast.success('Structure ✓ — all required sections present'); return; }
+          const n = r.issues?.length ?? r.missing?.length ?? 0;
+          const miss = r.missing?.length
+            ? ` — missing: ${r.missing.slice(0, 3).join(', ')}${r.missing.length > 3 ? '…' : ''}`
+            : '';
+          toast.warning(`Structure: ${n} issue${n === 1 ? '' : 's'}${miss}`);
+        }).catch(() => { /* linter is best-effort */ });
+      }
     } catch (err: any) {
       toast.error(err?.message || 'Import failed');
     } finally {
       setBusy(null);
-      if (importInputRef.current) importInputRef.current.value = '';
     }
   }
 
@@ -676,6 +769,14 @@ export function DocumentsTreeView({
     <TreeActionsContext.Provider value={actions}>
       <input ref={fileInputRef} type="file" multiple className="hidden" onChange={handleUpload} />
       <input ref={importInputRef} type="file" accept=".md,.markdown,.txt,.html,.htm,.pdf,.docx" className="hidden" onChange={handleImportSpec} />
+      <DocumentImportTypeDialog
+        owner={owner}
+        repo={repo}
+        fileName={pendingImport?.name}
+        open={pendingImport !== null}
+        onPick={(slug) => { const f = pendingImport; setPendingImport(null); if (f) runImport(f, slug); }}
+        onCancel={() => setPendingImport(null)}
+      />
       <FileViewerDialog file={viewFile} owner={owner} repo={repo} onClose={() => setViewFile(null)} />
       <FolderShareDialog
         owner={owner}
@@ -710,7 +811,7 @@ export function DocumentsTreeView({
         </div>
 
         {/* Multi-select → New release from specs */}
-        {selectMode ? (
+        {!readOnly && (selectMode ? (
           <div className="flex items-center gap-1 px-1 py-1 rounded-md bg-muted/50">
             <Button size="sm" className="h-6 px-2 text-xs flex-1"
                     disabled={selectedDocs.size === 0 || creatingRelease}
@@ -727,14 +828,14 @@ export function DocumentsTreeView({
                   onClick={() => setSelectMode(true)}>
             <Rocket className="h-3.5 w-3.5 mr-2" /> New release from specs
           </Button>
-        )}
+        ))}
 
         <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
           {selectMode ? 'Select specs to include' : 'Documents'}
         </div>
         <div className="space-y-0.5">
           <Link
-            href={`/${owner}/${repo}/docs`}
+            href={docsBase}
             className={`flex items-center space-x-1 py-1 px-1 rounded-md text-sm font-medium transition-colors ${
               !activeFolderId && !activeDocId ? 'bg-accent text-accent-foreground' : 'hover:bg-muted/50'
             }`}
@@ -771,6 +872,7 @@ export function DocumentsTreeView({
           </div>
         )}
 
+        {!readOnly && (
         <div className="space-y-1 pt-3 border-t">
           <Button variant="ghost" size="sm" className="w-full justify-start h-7 text-xs text-muted-foreground"
                   onClick={() => actions.newDoc('')}>
@@ -785,6 +887,7 @@ export function DocumentsTreeView({
             <Upload className="h-3.5 w-3.5 mr-2" /> Upload File
           </Button>
         </div>
+        )}
       </div>
 
       {/* Move dialog — folder picker */}

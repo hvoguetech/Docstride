@@ -29,7 +29,21 @@ interface Repo {
   owner?: { username: string } | null;
 }
 
-export function ProjectSwitcher({ owner, repo }: { owner: string; repo: string }) {
+export function ProjectSwitcher({
+  owner,
+  repo,
+  variant = 'button',
+  expanded = false,
+}: {
+  owner: string;
+  repo: string;
+  // 'button' — the pill in the Issues header. 'rail' — the header of the collapsible left project
+  // rail: icon-only when collapsed, name + chevron fade in as the rail expands on hover.
+  variant?: 'button' | 'rail';
+  // 'rail' only: when the rail is pinned open, keep the name + chevron always visible rather than
+  // gating them behind the rail's hover.
+  expanded?: boolean;
+}) {
   const router = useRouter();
   const { data } = useApi<{ repositories: Repo[] }>('/repos');
   const repos = useMemo(
@@ -49,15 +63,36 @@ export function ProjectSwitcher({ owner, repo }: { owner: string; repo: string }
     router.push(`/${o}/${r}/issues`);
   };
 
+  const trigger =
+    variant === 'rail' ? (
+      // Fits the w-14 → w-56 rail: icon always shows; name + chevron reveal on the rail's hover
+      // (the parent <nav class="group">), matching the other rail items.
+      <button
+        type="button"
+        title={`${repo} — switch project`}
+        className="flex h-14 w-full shrink-0 items-center gap-2 border-b px-[1.125rem] outline-none hover:bg-muted focus-visible:bg-muted"
+      >
+        <FolderOpen className="h-5 w-5 shrink-0 text-muted-foreground" />
+        {expanded && (
+          <>
+            <span className="min-w-0 flex-1 truncate whitespace-nowrap text-left font-semibold">
+              {repo}
+            </span>
+            <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
+          </>
+        )}
+      </button>
+    ) : (
+      <Button variant="outline" className="max-w-[260px] gap-2">
+        <FolderOpen className="h-4 w-4 shrink-0 text-muted-foreground" />
+        <span className="truncate">{repo}</span>
+        <ChevronDown className="h-4 w-4 shrink-0 opacity-60" />
+      </Button>
+    );
+
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button variant="outline" className="max-w-[260px] gap-2">
-          <FolderOpen className="h-4 w-4 shrink-0 text-muted-foreground" />
-          <span className="truncate">{repo}</span>
-          <ChevronDown className="h-4 w-4 shrink-0 opacity-60" />
-        </Button>
-      </DropdownMenuTrigger>
+      <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="max-h-80 w-64 overflow-y-auto">
         <DropdownMenuLabel className="text-[11px] uppercase tracking-wide text-muted-foreground">
           Switch project

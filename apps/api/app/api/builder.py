@@ -13,15 +13,18 @@ from __future__ import annotations
 import json
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
+from ..core.access import listable_repo_ids_for_user
 from ..core.config import settings
 from ..core.crypto import decrypt_secret, encrypt_secret
 from ..core.database import get_db
-from ..middleware.auth import get_current_user
+from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.connected_repo import ConnectedRepo
+from ..models.document import Document, ContextStatus
+from ..models.repository import Repository
 from ..models.user import User
 from ..services import github_scan
 from .documents import get_repository_or_404
@@ -307,3 +310,77 @@ def promote(body: PromoteRequest, db: Session = Depends(get_db),
                                             title=title, body="Opened from the builder live preview.")
         pr_url = (pr or {}).get("html_url")
     return {"pushed": True, "branch": branch, "pr_url": pr_url}
+
+
+@router.get("/specs")
+async def builder_specs(
+    limit: int = Query(300, ge=1, le=1000),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Every spec the user can see, across projects — powers the Builder's category-grouped spec
+    switcher (which replaces the project dropdown). Each row carries its project (owner/repo) and
+    category {slug, name} so the client can group by category and, on select, bind both the active
+    doc and its project. Not gated by BUILDER_ATTACH_REPO_ENABLED — this is plain read data."""
+    visible_ids = listable_repo_ids_for_user(db, current_user)
+    if not visible_ids:
+        return {"specs": []}
+
+    rows = (
+        db.query(Document, Repository.name, User.username)
+        .join(Repository, Repository.id == Document.repository_id)
+        .join(User, User.id == Repository.owner_id)
+        .options(joinedload(Document.category))
+        .filter(
+            Document.repository_id.in_(visible_ids),
+            Document.context_status == ContextStatus.active,
+        )
+        .order_by(Document.updated_at.desc())
+        .limit(limit)
+        .all()
+    )
+
+    specs = []
+    for d, repo_name, owner_username in rows:
+        cat = d.category
+        specs.append({
+            "id": str(d.id),
+            "title": d.title,
+            "readiness": d.readiness.value if hasattr(d.readiness, "value") else d.readiness,
+            "owner": owner_username,
+            "repo": repo_name,
+            "category": {"slug": cat.slug, "name": cat.name} if cat else None,
+            "updated_at": d.updated_at.isoformat() if d.updated_at else None,
+        })
+    return {"specs": specs}
+
+
+@router.get("/documents")
+async def builder_documents(
+    limit: int = Query(500, ge=1, le=2000),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Every document the user can access, across projects — the reference-doc (@ / +) picker in the
+    Builder composer. You can reference any doc you can see, not just the active project's, so each
+    row carries its project (owner/repo) for disambiguation. Plain read data (ungated)."""
+    visible_ids = listable_repo_ids_for_user(db, current_user)
+    if not visible_ids:
+        return {"documents": []}
+
+    rows = (
+        db.query(Document.id, Document.title, Repository.name, User.username)
+        .join(Repository, Repository.id == Document.repository_id)
+        .join(User, User.id == Repository.owner_id)
+        .filter(
+            Document.repository_id.in_(visible_ids),
+            Document.context_status == ContextStatus.active,
+        )
+        .order_by(Document.updated_at.desc())
+        .limit(limit)
+        .all()
+    )
+    return {"documents": [
+        {"id": str(i), "title": t or "Untitled", "owner": o, "repo": rn}
+        for i, t, rn, o in rows
+    ]}

@@ -1,0 +1,145 @@
+# Model logic tests for the docs/folders ReBAC model.
+#   fga model test --tests app/rbac/model.test.fga.yaml   (run from apps/api)
+# Covers: additive folder-share cascade, workspace-role inheritance, confined
+# grants, public share, and the human-vs-agent can_release gate.
+name: atlas docs/folders model
+model_file: ./model.fga
+
+tuples:
+  # workspace roles
+  - { user: "user:bob",   relation: owner,  object: "workspace:acme" }
+  - { user: "user:alice", relation: admin,  object: "workspace:acme" }
+  - { user: "user:carol", relation: member, object: "workspace:acme" }
+  - { user: "user:greg",  relation: member, object: "workspace:acme" }
+  - { user: "user:aibot", relation: agent,  object: "workspace:acme" }
+  # humanness gate seed
+  - user: "user:*"
+    relation: human
+    object: "workspace:acme"
+    condition: { name: actor_is_human }
+
+  # project + tree:  proj1 → F1 → F2 → D1
+  - { user: "workspace:acme", relation: workspace,       object: "repository:proj1" }
+  - { user: "user:bob",       relation: owner,           object: "repository:proj1" }
+  - { user: "user:carol",     relation: confined_member, object: "repository:proj1" }
+  - { user: "repository:proj1", relation: repository, object: "folder:F1" }
+  - { user: "repository:proj1", relation: repository, object: "folder:F2" }
+  - { user: "folder:F1",        relation: parent,     object: "folder:F2" }
+  - { user: "folder:F2",        relation: folder,     object: "document:D1" }
+  - { user: "user:dave",        relation: author,     object: "document:D1" }
+
+  # additive shares
+  - { user: "user:frank", relation: shared_viewer, object: "folder:F1" }    # cascades to D1
+  - { user: "user:erin",  relation: shared_editor, object: "document:D1" }
+  - { user: "workspace:acme", relation: shared_workspace, object: "document:D2" }  # workspace-scoped public
+
+  # agent principal owned by (created by) carol — its authority ceiling
+  - { user: "user:carol", relation: owner, object: "agent:carolbot" }
+
+  # workspace-level doc (project-independent, #421/#422) + workspace doc-space grants
+  - { user: "workspace:acme", relation: workspace,   object: "document:WSDOC" }
+  - { user: "user:heidi",     relation: docs_viewer, object: "workspace:acme" }
+  - { user: "user:ivan",      relation: docs_editor, object: "workspace:acme" }
+
+tests:
+  - name: folder-share cascades down to a doc in a subfolder
+    check:
+      - user: "user:frank"
+        object: "document:D1"
+        context: { actor_type: human }
+        assertions: { viewer: true, editor: false, can_release: false }
+
+  - name: doc editor share grants edit; release only as a human
+    check:
+      - user: "user:erin"
+        object: "document:D1"
+        context: { actor_type: human }
+        assertions: { viewer: true, editor: true, can_release: true }
+      - user: "user:erin"
+        object: "document:D1"
+        context: { actor_type: agent }
+        assertions: { can_release: false }
+
+  - name: confined member sees the project only with an explicit grant
+    check:
+      - user: "user:carol"        # granted proj1
+        object: "document:D1"
+        context: { actor_type: human }
+        assertions: { viewer: true, editor: false }
+      - user: "user:greg"         # workspace member, no proj1 grant
+        object: "document:D1"
+        context: { actor_type: human }
+        assertions: { viewer: false }
+
+  - name: admin has full access; agent reads but cannot edit or release
+    check:
+      - user: "user:alice"
+        object: "document:D1"
+        context: { actor_type: human }
+        assertions: { viewer: true, editor: true, can_release: true }
+      - user: "user:aibot"
+        object: "document:D1"
+        context: { actor_type: agent }
+        assertions: { viewer: true, editor: false, can_release: false }
+
+  - name: author can edit and (as human) release
+    check:
+      - user: "user:dave"
+        object: "document:D1"
+        context: { actor_type: human }
+        assertions: { viewer: true, editor: true, can_release: true }
+
+  - name: workspace-scoped public — members see it, non-members do NOT (no cross-tenant)
+    check:
+      - user: "user:carol"        # member of acme
+        object: "document:D2"
+        context: { actor_type: human }
+        assertions: { viewer: true }
+      - user: "user:nobody"       # no role in acme
+        object: "document:D2"
+        context: { actor_type: human }
+        assertions: { viewer: false }
+
+  - name: agent#owner records the creating user (ceiling resolved by check_as_agent)
+    check:
+      - user: "user:carol"
+        object: "agent:carolbot"
+        assertions: { owner: true }
+      - user: "user:dave"
+        object: "agent:carolbot"
+        assertions: { owner: false }
+
+  - name: workspace doc-space grants — grant-based access to a project-independent doc (#421)
+    check:
+      - user: "user:heidi"       # granted docs_viewer on the workspace
+        object: "document:WSDOC"
+        context: { actor_type: human }
+        assertions: { viewer: true, editor: false }
+      - user: "user:ivan"        # granted docs_editor
+        object: "document:WSDOC"
+        context: { actor_type: human }
+        assertions: { viewer: true, editor: true }
+      - user: "user:alice"       # workspace admin → full_access → sees all docs (management)
+        object: "document:WSDOC"
+        context: { actor_type: human }
+        assertions: { viewer: true }
+      - user: "user:carol"       # plain member, no doc grant → NOT visible (grant-based, hard cutover)
+        object: "document:WSDOC"
+        context: { actor_type: human }
+        assertions: { viewer: false }
+      - user: "user:nobody"      # no role at all
+        object: "document:WSDOC"
+        context: { actor_type: human }
+        assertions: { viewer: false }
+      - user: "user:heidi"       # doc-space grant does NOT leak into repo-bound docs
+        object: "document:D1"
+        context: { actor_type: human }
+        assertions: { viewer: false }
+
+  - name: reverse index — frank sees D1 (folder cascade) only; not D2 (not an acme member)
+    list_objects:
+      - user: "user:frank"
+        type: document
+        context: { actor_type: human }
+        assertions:
+          viewer: ["document:D1"]

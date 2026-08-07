@@ -124,3 +124,97 @@ def test_folder_share_endpoint_and_cascade(client, owner, repo, make_spec_doc, m
     r = client.post(_fshares(owner, repo, parent.id), json={"username": v.username, "role": "editor"})
     assert r.status_code == 201, r.text
     assert doc_access.effective_role(db, repo, d, v) == "editor"  # folder editor grant reaches the doc
+
+
+def test_share_notifies_grantee_inbox(client, owner, repo, make_spec_doc, make_user, db):
+    """Granting a doc share drops a doc_share notification into the grantee's inbox (atlas #272),
+    idempotently — a role change re-grant does not duplicate the inbox row."""
+    from app.models.mention import Mention
+    doc = make_spec_doc()
+    grantee = make_user()  # unique username → collision-proof under concurrent runs
+    assert client.post(_shares(owner, repo, doc.id),
+                       json={"username": grantee.username, "role": "viewer"}).status_code == 201
+    m = (db.query(Mention)
+         .filter(Mention.source_type == "doc_share", Mention.source_id == doc.id,
+                 Mention.mentioned_user_id == grantee.id).first())
+    assert m is not None and m.author_id == owner.id
+    # Re-grant at a new role → still exactly one inbox row (idempotent per (doc, user)).
+    assert client.post(_shares(owner, repo, doc.id),
+                       json={"username": grantee.username, "role": "editor"}).status_code == 201
+    cnt = (db.query(Mention)
+           .filter(Mention.source_type == "doc_share", Mention.source_id == doc.id,
+                   Mention.mentioned_user_id == grantee.id).count())
+    assert cnt == 1
+
+
+def test_share_link_claim_on_open_and_revoke(client, owner, repo, make_spec_doc, make_user, db):
+    """A share link grants viewer to any signed-in opener (claim-on-open); revoke kills every copy
+    (atlas #272). Mint is idempotent (one active link per doc)."""
+    doc = make_spec_doc()
+    # Owner mints the link (default client user = owner has manage authority).
+    r = client.post(f"{_doc(owner, repo, doc.id)}/share-link")
+    assert r.status_code == 201, r.text
+    token = r.json()["link"]["token"]
+    assert token and "/builder?" in r.json()["link"]["url"] and f"s={token}" in r.json()["link"]["url"]
+    # Idempotent: minting again returns the SAME link, not a rotated one.
+    assert client.post(f"{_doc(owner, repo, doc.id)}/share-link").json()["link"]["token"] == token
+
+    # A different, non-member user redeems it → becomes a viewer.
+    outsider = make_user()
+    assert doc_access.effective_role(db, repo, doc, outsider) is None
+    client.set_user(outsider)
+    assert client.post(f"{_doc(owner, repo, doc.id)}/share-link/redeem", json={"token": token}).status_code == 200
+    assert doc_access.effective_role(db, repo, doc, outsider) == "viewer"
+    # Redeeming again is a harmless no-op (no duplicate grant).
+    assert client.post(f"{_doc(owner, repo, doc.id)}/share-link/redeem", json={"token": token}).status_code == 200
+    assert db.query(DocumentShare).filter(
+        DocumentShare.document_id == doc.id, DocumentShare.user_id == outsider.id).count() == 1
+
+    # Owner disables the link → every copy stops working; a fresh user can't redeem.
+    client.set_user(owner)
+    assert client.delete(f"{_doc(owner, repo, doc.id)}/share-link").status_code == 204
+    other = make_user()
+    client.set_user(other)
+    assert client.post(f"{_doc(owner, repo, doc.id)}/share-link/redeem", json={"token": token}).status_code == 404
+    assert doc_access.effective_role(db, repo, doc, other) is None
+
+
+def test_share_link_manage_authority_required(client, owner, repo, make_spec_doc, make_user):
+    """Only a manager (owner/admin/author) can mint or revoke a share link."""
+    doc = make_spec_doc()
+    rando = make_user()
+    client.set_user(rando)
+    assert client.post(f"{_doc(owner, repo, doc.id)}/share-link").status_code == 403
+    assert client.delete(f"{_doc(owner, repo, doc.id)}/share-link").status_code == 403
+
+
+def test_spec_session_shared_conversation(client, owner, repo, make_spec_doc, make_user, db):
+    """The spec session is a shared, persisted conversation: any reader posts + replays it,
+    authors resolved, ordered by time (atlas #464 P2)."""
+    doc = make_spec_doc()
+    base = f"{_doc(owner, repo, doc.id)}/session"
+    r = client.post(f"{base}/messages", json={"role": "user", "content": "spec the auth flow"})
+    assert r.status_code == 201, r.text
+    mid = r.json()["id"]
+    # A shared viewer sees it on replay and can post their own turn.
+    viewer = make_user()
+    db.add(DocumentShare(document_id=doc.id, user_id=viewer.id, role="viewer")); db.flush()
+    client.set_user(viewer)
+    msgs = client.get(f"{base}/messages").json()["messages"]
+    assert any(m["id"] == mid and m["content"] == "spec the auth flow" for m in msgs)
+    assert client.post(f"{base}/messages", json={"role": "user", "content": "add rate limiting"}).status_code == 201
+    # Owner now sees both turns in order, with the viewer's authorship resolved.
+    client.set_user(owner)
+    msgs = client.get(f"{base}/messages").json()["messages"]
+    assert [m["content"] for m in msgs] == ["spec the auth flow", "add rate limiting"]
+    assert msgs[1]["author_username"] == viewer.username
+
+
+def test_spec_session_denied_without_access(client, owner, repo, make_spec_doc, make_user):
+    """A non-member with no grant can neither read nor post the session."""
+    doc = make_spec_doc()
+    outsider = make_user()
+    client.set_user(outsider)
+    assert client.get(f"{_doc(owner, repo, doc.id)}/session/messages").status_code in (403, 404)
+    assert client.post(f"{_doc(owner, repo, doc.id)}/session/messages",
+                       json={"content": "hi"}).status_code in (403, 404)

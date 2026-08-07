@@ -115,7 +115,8 @@ async def create_agent(slug: str, body: AgentCreate, db: Session = Depends(get_d
                             detail=f"An agent with key '{key}' already exists")
     row = AgentDefinition(
         workspace_id=ws.id, key=key, display_name=body.display_name,
-        description=body.description or "", node_type=body.node_type, prompt_key=body.prompt_key,
+        description=body.description or "", node_type=body.node_type, role_key=body.role_key,
+        prompt_key=body.prompt_key,
         skill_slugs=body.skill_slugs, model=body.model, tool_policy=body.tool_policy,
         enabled=body.enabled, runtime=body.runtime, is_builtin=False,
         created_by_id=current_user.id,
@@ -143,7 +144,8 @@ async def update_agent(slug: str, key: str, body: AgentUpdate, db: Session = Dep
         b = BUILTIN_AGENTS[key]
         row = AgentDefinition(
             workspace_id=ws.id, key=key, display_name=b["display_name"],
-            description=b["description"], node_type=b["node_type"], prompt_key=b.get("prompt_key"),
+            description=b["description"], node_type=b["node_type"], role_key=b["node_type"],
+            prompt_key=b.get("prompt_key"),
             skill_slugs=[], model=None, tool_policy=list(b.get("tool_policy", [])),
             enabled=True, runtime=b.get("runtime", "spec_agent"), is_builtin=True,
             created_by_id=current_user.id,

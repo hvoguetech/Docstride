@@ -33,6 +33,7 @@ import {
 } from '@/components/ui/dialog';
 import { DocumentsTreeView } from './documents-tree-view';
 import { DocsOverview } from './docs-overview';
+import { WorkflowPicker } from './workflow-picker';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   DropdownMenu,
@@ -51,7 +52,6 @@ import {
   FolderPlus,
   Upload,
   Search,
-  ChevronDown,
 } from 'lucide-react';
 import Link from 'next/link';
 import { toast } from 'sonner';
@@ -263,12 +263,6 @@ export default function DocsPage() {
   const [newFolderName, setNewFolderName] = useState('');
   const [creatingFolder, setCreatingFolder] = useState(false);
 
-  // Built-in spec templates offered in the New Document dropdown.
-  const { data: specTemplates } = useApiQuery<{ key: string; name: string; description: string; content: string }[]>(
-    ['spec-templates', owner, repo],
-    `/repos/${owner}/${repo}/documents/templates`,
-  );
-
   const createDocWithContent = async (
     title: string,
     content: string,
@@ -299,28 +293,53 @@ export default function DocsPage() {
   const [newDocTitle, setNewDocTitle] = useState('Untitled Document');
   const [newDocCategory, setNewDocCategory] = useState<string>('none');
   const [newDocIsTemplate, setNewDocIsTemplate] = useState(false);
+  // The active workflow's primary spec category (from WorkflowPicker) — the New Document default.
+  const [activeSpecCat, setActiveSpecCat] = useState<string | undefined>(undefined);
+  // Optional file uploaded from within the New Document dialog (becomes the doc's content).
+  const [newDocUpload, setNewDocUpload] = useState<{ name: string; content: string } | null>(null);
+  const newDocFileRef = useRef<HTMLInputElement>(null);
 
   const openNewDoc = () => {
     setNewDocTitle('Untitled Document');
-    setNewDocCategory('none');
+    setNewDocCategory(activeSpecCat || 'none');
     setNewDocIsTemplate(false);
+    setNewDocUpload(null);
     setShowNewDoc(true);
   };
-  const submitNewDoc = () => {
-    setShowNewDoc(false);
-    createDocWithContent(newDocTitle.trim() || 'Untitled Document', '', {
-      category: newDocCategory === 'none' ? undefined : newDocCategory,
-      isTemplate: newDocIsTemplate,
-    });
+  const readNewDocFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    try {
+      const content = await f.text();
+      setNewDocUpload({ name: f.name, content });
+      const base = f.name.replace(/\.(md|markdown|mdx|txt)$/i, '');
+      if (!newDocTitle.trim() || newDocTitle === 'Untitled Document') {
+        setNewDocTitle(base || 'Untitled Document');
+      }
+    } catch {
+      toast.error('Could not read that file');
+    }
   };
-
-  // Template dropdown keeps creating from a skeleton; carry the chosen category if one is set.
-  const handleCreateFromTemplate = (tmpl: { name: string; content: string }) => {
-    const title = 'Untitled Document';
-    createDocWithContent(title, (tmpl.content || '').replace(/\{title\}/g, title), {
-      category: newDocCategory === 'none' ? undefined : newDocCategory,
-      isTemplate: newDocIsTemplate,
-    });
+  const submitNewDoc = async () => {
+    setShowNewDoc(false);
+    const cat = newDocCategory === 'none' ? undefined : newDocCategory;
+    const title = newDocTitle.trim() || 'Untitled Document';
+    let content = '';
+    if (newDocUpload) {
+      content = newDocUpload.content;  // an uploaded .md/.txt file becomes the document content
+    } else if (cat) {
+      // Scaffold the body from the document type's structure template (atlas #372).
+      try {
+        const tpls = await apiFetch<{ key: string; content: string }[]>(
+          `/repos/${owner}/${repo}/documents/templates?category=${encodeURIComponent(cat)}`,
+        );
+        const skel = tpls.find((t) => t.key.startsWith('category:'));
+        if (skel?.content) content = skel.content.replace(/\{title\}/g, title);
+      } catch {
+        /* fall back to a blank doc */
+      }
+    }
+    createDocWithContent(title, content, { category: cat, isTemplate: newDocIsTemplate });
   };
 
   // Fetch documents and folders from API (TanStack Query is the single data layer).
@@ -369,6 +388,7 @@ export default function DocsPage() {
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
+
 
   const handleCreateFolder = async () => {
     const name = newFolderName.trim();
@@ -473,45 +493,21 @@ export default function DocsPage() {
               <FolderPlus className="h-4 w-4 mr-2" />
               New Folder
             </Button>
+            <WorkflowPicker owner={owner} repo={repo} onActive={setActiveSpecCat} />
             <Button
               variant="outline"
               size="sm"
               onClick={() => fileInputRef.current?.click()}
               disabled={uploading}
+              title="Attach a binary file (image, PDF, …) — stored as an attachment. To bring in a spec, use New Document → Upload a file."
             >
               <Upload className="h-4 w-4 mr-2" />
-              {uploading ? 'Uploading...' : 'Upload File'}
+              {uploading ? 'Uploading...' : 'Upload file'}
             </Button>
-            <div className="flex items-center">
-              <Button size="sm" className="rounded-r-none" onClick={openNewDoc} disabled={creatingDoc}>
-                <FilePlus className="h-4 w-4 mr-2" />
-                {creatingDoc ? 'Creating...' : 'New Document'}
-              </Button>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button size="sm" className="rounded-l-none border-l border-primary-foreground/20 px-1.5"
-                          disabled={creatingDoc} aria-label="Choose a template">
-                    <ChevronDown className="h-4 w-4" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-64">
-                  {(specTemplates || []).map((t) => (
-                    <DropdownMenuItem key={t.key} onClick={() => (
-                      t.key === 'blank' ? openNewDoc() : handleCreateFromTemplate(t)
-                    )}>
-                      <FileText className="h-4 w-4 mr-2 mt-0.5 shrink-0" />
-                      <div className="flex flex-col">
-                        <span className="text-sm">{t.name}</span>
-                        <span className="text-[11px] text-muted-foreground">{t.description}</span>
-                      </div>
-                    </DropdownMenuItem>
-                  ))}
-                  {(!specTemplates || specTemplates.length === 0) && (
-                    <DropdownMenuItem disabled>No templates</DropdownMenuItem>
-                  )}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
+            <Button size="sm" onClick={openNewDoc} disabled={creatingDoc}>
+              <FilePlus className="h-4 w-4 mr-2" />
+              {creatingDoc ? 'Creating...' : 'New Document'}
+            </Button>
           </div>
         </div>
 
@@ -623,7 +619,8 @@ export default function DocsPage() {
             <DialogHeader>
               <DialogTitle>New Document</DialogTitle>
               <DialogDescription>
-                Give it a title and (optionally) a category, then start editing.
+                Pick a document type (defaults to your active methodology), then start from its
+                structure or upload a .md/.txt file as the content.
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-4 py-2">
@@ -637,13 +634,13 @@ export default function DocsPage() {
                 />
               </div>
               <div className="space-y-1.5">
-                <Label>Category</Label>
+                <Label>Document type</Label>
                 <Select value={newDocCategory} onValueChange={setNewDocCategory}>
                   <SelectTrigger>
-                    <SelectValue placeholder="No category" />
+                    <SelectValue placeholder="No type" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="none">No category</SelectItem>
+                    <SelectItem value="none">No type</SelectItem>
                     {categories.map((c) => (
                       <SelectItem key={c.id} value={c.slug}>
                         {c.name}
@@ -651,6 +648,33 @@ export default function DocsPage() {
                     ))}
                   </SelectContent>
                 </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Upload a file (optional)</Label>
+                <input
+                  ref={newDocFileRef}
+                  type="file"
+                  accept=".md,.markdown,.mdx,.txt,text/markdown,text/plain"
+                  onChange={readNewDocFile}
+                  className="block w-full text-xs file:mr-2 file:rounded file:border file:bg-muted file:px-2 file:py-1 file:text-xs"
+                />
+                {newDocUpload ? (
+                  <p className="text-[11px] text-muted-foreground">
+                    Using <span className="font-medium">{newDocUpload.name}</span> as the content.
+                    <button
+                      type="button"
+                      className="ml-1 underline"
+                      onClick={() => { setNewDocUpload(null); if (newDocFileRef.current) newDocFileRef.current.value = ''; }}
+                    >
+                      clear
+                    </button>
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-muted-foreground">
+                    Leave empty to start from the type&rsquo;s structure; a .md/.txt file becomes this
+                    document&rsquo;s content (structured into sections + draft acceptance criteria).
+                  </p>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 <Checkbox

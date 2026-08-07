@@ -55,6 +55,7 @@ import {
   Unlock,
 } from 'lucide-react';
 import Link from 'next/link';
+import { ReleaseAcChecklist } from './release-ac-checklist';
 
 // Map Dolt bead response to the shape the UI expects
 function mapDoltBead(bead: any, dependencies: any[], activity: any[], releaseId: string): any {
@@ -934,6 +935,9 @@ export default function ReleaseDetailPage() {
                 </CardContent>
               </Card>
             )}
+
+            {/* AC exit-checklist — derived precisely from this release's issues */}
+            <ReleaseAcChecklist owner={owner} repo={repo} releaseId={releaseId} />
 
             {/* Requirements coverage rollup (spec → test → merged) */}
             <Card>

@@ -260,6 +260,7 @@ async def create_agent(
         user_type="agent",
         agent_config={"display_name": name, **({"model": data.model} if data.model else {})},
         api_key=key,
+        created_by_id=current_user.id,  # the creator — the agent's authority ceiling (atlas #392)
     )
     db.add(agent)
     db.commit()
@@ -267,6 +268,14 @@ async def create_agent(
     # Structural 'agent' role → full-access in this workspace, so its runs surface
     # in the owner/admin's Fleet view (see fleet._accessible_repo_ids).
     assign_role(username, "agent", slug)
+
+    # Record the agent→creator edge in FGA so an agent's authority can be ceilinged to its
+    # creating user (atlas #392). Best-effort; no-op while FGA is off.
+    try:
+        from ..rbac import fga
+        fga.set_agent_owner(username, current_user.username)
+    except Exception:
+        pass
 
     return AgentCreatedResponse(
         username=username,
@@ -417,6 +426,11 @@ async def assign_member_project(
             )
         )
         db.commit()
+        try:  # mirror the per-project grant into FGA (no-op while off)
+            from ..rbac import fga
+            fga.grant_repo_member(user.username, repo.id)
+        except Exception:
+            pass
     return {"status": "assigned", "repository_id": str(repo.id), "username": username}
 
 
@@ -438,6 +452,11 @@ async def unassign_member_project(
         RepositoryMember.user_id == user.id,
     ).delete()
     db.commit()
+    try:  # mirror the revoke into FGA (no-op while off)
+        from ..rbac import fga
+        fga.revoke_repo_member(user.username, repository_id)
+    except Exception:
+        pass
     return {"status": "unassigned", "repository_id": repository_id, "username": username}
 
 

@@ -16,7 +16,9 @@
     "node": ">=18"
   },
   "scripts": {
-    "start": "node bin/cli.mjs"
+    "start": "node bin/cli.mjs",
+    "pack:zip": "bash scripts/pack-zip.sh",
+    "dist": "bash scripts/pack-zip.sh"
   },
   "keywords": [
     "claude-code",

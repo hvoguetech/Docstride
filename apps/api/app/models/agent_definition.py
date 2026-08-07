@@ -28,9 +28,11 @@ from ..core.database import Base
 # Pipeline node roles (spec 6162984c). ``custom`` = a user-authored, non-pipeline agent.
 NODE_TYPES = ("spec_writer", "reviewer", "architecture_planner", "test_case_planner", "custom")
 # Where an agent executes. ``spec_agent`` = today's in-process conversational runtime;
-# ``spec_planner`` = the streamed spec→epic+stories planner (services/run_engine); ``langgraph``
-# = the LangGraph + Claude Code SDK worker (design 31888b75). Migrated node-by-node.
-AGENT_RUNTIMES = ("spec_agent", "spec_planner", "langgraph")
+# ``spec_planner`` = the streamed spec→epic+stories planner (services/run_engine); ``agent_task``
+# = the general "agent + instruction → output" runtime (services/agent_task_engine, atlas #536) —
+# the doc-less node for general agentic pipelines; ``langgraph`` = the LangGraph + Claude Code SDK
+# worker (design 31888b75). Migrated node-by-node.
+AGENT_RUNTIMES = ("spec_agent", "spec_planner", "agent_task", "langgraph")
 
 # Built-in spec-pipeline agents, seeded from code. ``prompt_key`` points at an existing
 # prompt_registry key (or None where a node supplies its own prompt); ``tool_policy`` is a
@@ -92,6 +94,9 @@ class AgentDefinition(Base):
     display_name = Column(String(160), nullable=False)
     description = Column(Text, nullable=False, default="", server_default="")
     node_type = Column(String(40), nullable=False, default="custom", server_default="custom")  # NODE_TYPES
+    # Assigned agent role (agent_role.BUILTIN_ROLES / agent_roles). The agent INHERITS this role's
+    # capabilities as its effective tool_policy; null or 'custom' → use this row's own tool_policy.
+    role_key = Column(String(80), nullable=True)
     # Editable system prompt resolves from this prompt_registry key (per-repo/workspace override
     # chain); null = the node supplies its own prompt. No prompt content is stored here.
     prompt_key = Column(String(80), nullable=True)

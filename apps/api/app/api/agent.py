@@ -569,10 +569,13 @@ async def claim_issue(
     """Agent claims an issue — assigns itself and sets state to in_progress."""
     repository = get_repository_or_404(owner, repo, db, current_user)
 
+    # Row-lock the issue for the duration of the claim so concurrent claims SERIALIZE (atlas #347):
+    # a second claimant blocks on SELECT ... FOR UPDATE until the first commits, then reads the
+    # now-held lock below and is rejected — exactly one of two racing claims wins.
     issue = db.query(Issue).filter(
         Issue.repository_id == repository.id,
         Issue.number == issue_number,
-    ).first()
+    ).with_for_update().first()
     if not issue:
         raise HTTPException(status_code=404, detail="Issue not found")
 
@@ -860,6 +863,15 @@ async def mark_dev_done(
     )
 
     db.commit()
+    # #346 state-transition integrity: assert on a fresh read — dev_done takes effect or errors,
+    # never reports success while the status/lock is unchanged.
+    db.refresh(issue)
+    if issue.status != "dev_done" or issue.is_locked:
+        raise HTTPException(
+            status_code=500,
+            detail=(f"mark-dev-done did not take effect for issue #{issue_number} "
+                    f"(status={issue.status}, is_locked={issue.is_locked})"),
+        )
 
     # Surface the hand-off on the live fleet view. Best-effort.
     from ..services import run_stream
@@ -873,10 +885,10 @@ async def mark_dev_done(
         logger.debug("fleet dev_done publish skipped for issue %s", issue.number)
 
     return {
-        "status": "dev_done",
+        "status": issue.status,   # authoritative post-state (re-read)
         "issue_number": issue.number,
         "state": issue.state.value if hasattr(issue.state, "value") else issue.state,
-        "locked": False,
+        "locked": bool(issue.is_locked),
     }
 
 
@@ -1313,6 +1325,14 @@ async def update_ac_status_on_bead(
                 comment=f"AC {str(data.ac_id)[:8]} → {data.status}" + (f" — {data.evidence}" if data.evidence else ""),
             )
             db.commit()
+            # #346 state-transition integrity: assert the status stuck on a fresh read.
+            db.refresh(pg_ac)
+            _post = pg_ac.status.value if hasattr(pg_ac.status, "value") else str(pg_ac.status)
+            if _post != data.status:
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"AC status update did not take effect for {data.ac_id} (status={_post})",
+                )
 
             # Compute all_met across the sibling ACs in the same section.
             siblings = db.query(ACModel).filter(ACModel.section_id == pg_ac.section_id).all()
@@ -1323,7 +1343,7 @@ async def update_ac_status_on_bead(
             return {
                 "bead_id": bead_id,
                 "ac_id": data.ac_id,
-                "status": data.status,
+                "status": _post,   # authoritative post-state (re-read)
                 "evidence": data.evidence,
                 "all_met": all_met,
                 "source": "postgres",

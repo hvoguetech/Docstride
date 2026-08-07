@@ -14,7 +14,7 @@ def test_structural_tail_locks_requirement_id_conventions():
     assert "G-1" in tail and "NG-1" in tail, "Goals/Non-goals get stable IDs"
     assert "AC-1" in tail, "acceptance criteria get stable IDs"
     assert "verifies FR-1" in tail, "each AC references the requirement it verifies (traceability)"
-    assert "Requirements" in tail
+    assert "requirements" in tail.lower()   # FR/NFR requirement conventions stay in the locked tail
     assert "Output ONLY" in tail, "the output-format contract (markdown only) must be locked"
 
 
@@ -36,3 +36,18 @@ def test_compose_appends_locked_tail_to_any_rubric():
     # The code default composes to rubric + tail too.
     default_composed = spec_writer._compose_system(prompt_registry.DEFAULTS["spec.writer"]["system_text"])
     assert spec_writer._STRUCTURAL_TAIL in default_composed
+
+
+def test_compose_injects_per_type_sections():
+    """When a document type's structure sections are passed, they're injected into the prompt (in
+    order) while the locked tail still applies (atlas #372)."""
+    sections = [
+        {"key": "purpose", "title": "Purpose", "hint": "why", "required": True},
+        {"key": "extras", "title": "Extras", "hint": "", "required": False},
+    ]
+    composed = spec_writer._compose_system("RUBRIC", sections)
+    assert "Structure the document with these sections" in composed
+    assert "Purpose" in composed and "Extras" in composed
+    assert spec_writer._STRUCTURAL_TAIL in composed
+    # No sections → the generic default ordering clause.
+    assert spec_writer._DEFAULT_STRUCTURE_CLAUSE in spec_writer._compose_system("RUBRIC")

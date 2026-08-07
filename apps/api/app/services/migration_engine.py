@@ -202,6 +202,10 @@ def classify(paths: set[str], files: dict) -> dict:
         result["needs_credentials"] = result["situation"] != "own"
     elif backend == "custom_api":
         result["needs_credentials"] = False
+        # Capture the hardcoded API base URL(s) so Codemod can repoint them (AC-29).
+        envts = files.get("src/config/environments.ts", "")
+        urls = re.findall(r"https?://[^\s\"'`)]+", envts)
+        result["api_base_urls"] = sorted(set(urls))[:5]
         result["notes"] = "Custom external API — repoint hardcoded base URL; backend out of scope."
     else:
         result["needs_credentials"] = False

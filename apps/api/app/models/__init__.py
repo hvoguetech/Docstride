@@ -15,8 +15,9 @@ from .note import Note, NOTE_SOURCES
 from .group import Group
 from .release import Release, ReleaseEvent
 from .project import Project, ProjectColumn, ProjectCard
-from .document import Folder, Document, DocumentRevision, DocumentLockLog, DocumentReview, DocumentComment, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, SpecSection, DocumentChunk, DocumentVerification, SpecQuestion, SPEC_QUESTION_SOURCES, SPEC_QUESTION_STATUSES
+from .document import Folder, Document, DocumentRevision, DocumentLockLog, DocumentReview, DocumentComment, DocumentAnnotation, ANNOTATION_STATUSES, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, SpecSection, DocumentChunk, DocumentVerification, DocumentSignoff, SpecQuestion, SPEC_QUESTION_SOURCES, SPEC_QUESTION_STATUSES
 from .file import FileAsset, FileVersion
+from .pdf_annotation import PdfAnnotation, ANNOTATION_TYPES
 from .artifact import Artifact, ARTIFACT_OWNER_TYPES, ARTIFACT_KINDS, ARTIFACT_STATES
 from .reference import (
     issue_document_table,
@@ -35,17 +36,44 @@ from .spec_quality_score import SpecQualityScore, SPEC_QUALITY_ATTRIBUTES
 from .spec_structure import SpecStructureCheck, STRUCTURE_STATUSES
 from .prompt_template import PromptTemplate, PROMPT_SCOPES
 from .document_category import DocumentCategory, BUILTIN_CATEGORIES
+from .document_field_definition import DocumentFieldDefinition, FIELD_TYPES
 from .skill import Skill, render_skill_md
 from .agent_definition import AgentDefinition, NODE_TYPES, AGENT_RUNTIMES, BUILTIN_AGENTS
+from .agent_role import AgentRole, BUILTIN_ROLES, CUSTOM_ROLE_KEY
+from .agent_pipeline import AgentPipeline
+from .pipeline_run import PipelineRun, PIPELINE_RUN_STATUSES
+from .connector_connection import ConnectorConnection
+from .activepieces_project import ActivepiecesProject
+from .spec_pipeline_graph import SpecPipelineGraph
+from .document_template import DocumentTemplate, TEMPLATE_SCOPES
 from .ai_stage import AIStageConfig, AIStageOverride
+from .workflow_setting import WorkflowSetting, WORKFLOW_SETTING_SCOPES
 from .invitation import Invitation, INVITATION_STATUSES
 from .tech_stack import TechStackProfile
 from .repository_github_link import RepositoryGitHubLink
 from .document_share import DocumentShare, SHARE_ROLES
+from .document_share_link import DocumentShareLink
+from .session_message import SessionMessage, SESSION_MESSAGE_ROLES
+from .spec_chat_session import SpecChatSession
+from .chat_session import ChatSession
+from .spec_review_finding import SpecReviewFinding, REVIEW_LENSES, REVIEW_STATUSES
+from .team import Team, TeamMember
 from .code_chunk import CodeChunk
 from .github_integration import WorkspaceGitHubConfig, WorkspaceGitHubInstall, WorkspaceGitHubOAuth
+from .sync_integration import (
+    WorkspaceLinearConnection,
+    IssueSyncLink,
+    ProjectSyncMapping,
+    SYNC_PROVIDERS,
+    SYNC_ENTITY_TYPES,
+    SYNC_ORIGINS,
+    SYNC_DIRECTIONS,
+    MAPPING_DIRECTIONS,
+    AUTO_CLOSE_POLICIES,
+)
 from .gate import TransitionGate
 from .agent_trace import AgentRun, AgentTraceEvent, RunBead, AgentEventAnnotation, RUN_STATUSES, EVENT_TYPES
+from .run_file_change import RunFileChange, FILE_CHANGE_KINDS
 from .migration import Migration, MIGRATION_STAGES, MIGRATION_STATUSES, MIGRATION_PHASES
 from .ci import (
     CIRun,
@@ -121,15 +149,19 @@ __all__ = [
     "DocumentLockLog",
     "DocumentReview",
     "DocumentComment",
+    "DocumentAnnotation",
+    "ANNOTATION_STATUSES",
     "ReviewStatus",
     "SpecReadiness",
     "SPEC_READINESS_TRANSITIONS",
     "SpecSection",
     "DocumentChunk",
     "DocumentVerification",
+    "DocumentSignoff",
     "SpecQuestion",
     "FileAsset",
     "FileVersion",
+    "PdfAnnotation",
     "Artifact",
     "ARTIFACT_OWNER_TYPES",
     "ARTIFACT_KINDS",
@@ -170,7 +202,18 @@ __all__ = [
     "WorkspaceGitHubConfig",
     "WorkspaceGitHubInstall",
     "WorkspaceGitHubOAuth",
+    "WorkspaceLinearConnection",
+    "IssueSyncLink",
+    "ProjectSyncMapping",
+    "SYNC_PROVIDERS",
+    "SYNC_ENTITY_TYPES",
+    "SYNC_ORIGINS",
+    "SYNC_DIRECTIONS",
+    "MAPPING_DIRECTIONS",
+    "AUTO_CLOSE_POLICIES",
     "TransitionGate",
+    "Team",
+    "TeamMember",
     "AgentRun",
     "AgentTraceEvent",
     "RunBead",

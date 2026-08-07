@@ -651,9 +651,8 @@ async def promote_ticket(slug: str, ticket_id: str, data: PromoteTicketRequest,
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository not found")
     ensure_repo_access(repository, current_user, db)
 
-    max_number = (db.query(Issue.number).filter(Issue.repository_id == repository.id)
-                  .order_by(Issue.number.desc()).first())
-    next_number = (max_number[0] if max_number else 0) + 1
+    from ..services.issue_numbering import allocate_issue_number
+    next_number = allocate_issue_number(db, repository.id)
 
     analysis = (db.query(TicketAnalysis)
                 .filter(TicketAnalysis.ticket_id == ticket.id).first())

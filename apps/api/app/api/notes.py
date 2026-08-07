@@ -322,6 +322,12 @@ def _promote_to_document(note: Note, repository: Repository, db: Session, curren
     db.add(document)
     db.flush()  # get document.id
 
+    try:  # FGA placement: author + repository. No-op while off.
+        from ..rbac import fga
+        fga.set_document_placement(document.id, current_user.username, repo_id=repository.id)
+    except Exception:
+        pass
+
     revision = DocumentRevision(
         document_id=document.id,
         revision_number=1,
@@ -362,13 +368,8 @@ async def _promote_to_issue(note: Note, repository: Repository, db: Session, cur
             return _promote_result(note, current_user, target="issue",
                                    already_promoted=True, issue=existing)
 
-    max_number = (
-        db.query(Issue.number)
-        .filter(Issue.repository_id == repository.id)
-        .order_by(Issue.number.desc())
-        .first()
-    )
-    next_number = (max_number[0] if max_number else 0) + 1
+    from ..services.issue_numbering import allocate_issue_number
+    next_number = allocate_issue_number(db, repository.id)
     is_agent = getattr(current_user, "user_type", "human") == "agent"
     issue = Issue(
         repository_id=repository.id,

@@ -1,0 +1,144 @@
+'use client';
+
+/**
+ * Workspace Documents master-detail (atlas #445) — tree left, spec right, in ONE workspace-scoped
+ * page (/workspaces/{slug}/docs, so the workspace is always in the URL). Selecting a document swaps
+ * the right pane in place (state, no URL redirect); `initialDocId` deep-links a doc pre-selected.
+ * The toolbar carries the actions the old /documents hub had — workspace switch, manage access,
+ * new folder, new document — so nothing was lost when /documents became a redirect here.
+ */
+
+import { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { useQueryClient } from '@tanstack/react-query';
+import { apiFetch } from '@/lib/use-api';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { ManageAccessDialog } from '@/app/(app)/documents/manage-access-dialog';
+import { ScrollText, FolderPlus, Plus, Loader2 } from 'lucide-react';
+import { WorkspaceDocsSidebar } from './workspace-docs-sidebar';
+import { WorkspaceDocReader } from './workspace-doc-reader';
+
+const ACTIVE_WS_KEY = 'settings.workspaceSlug';
+interface Workspace { id: string; slug: string; name?: string }
+
+export function WorkspaceDocsExplorer({ slug, initialDocId = null }: {
+  slug: string; initialDocId?: string | null;
+}) {
+  const router = useRouter();
+  const qc = useQueryClient();
+  const [selectedId, setSelectedId] = useState<string | null>(initialDocId);
+  const [wsList, setWsList] = useState<Workspace[]>([]);
+  const [isManager, setIsManager] = useState(false);
+  const [folderOpen, setFolderOpen] = useState(false);
+  const [folderName, setFolderName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [dialogError, setDialogError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch<{ workspaces: Workspace[] }>('/workspaces')
+      .then((r) => { if (!cancelled) setWsList(r?.workspaces ?? []); })
+      .catch(() => { if (!cancelled) setWsList([]); });
+    // Manager probe: GET /doc-grants is owner/admin-only → success means we can manage access.
+    apiFetch(`/workspaces/${slug}/doc-grants`)
+      .then(() => { if (!cancelled) setIsManager(true); })
+      .catch(() => { if (!cancelled) setIsManager(false); });
+    return () => { cancelled = true; };
+  }, [slug]);
+
+  const switchWorkspace = (s: string) => {
+    if (typeof window !== 'undefined') localStorage.setItem(ACTIVE_WS_KEY, s);
+    router.push(`/workspaces/${s}/docs`);
+  };
+
+  const createFolder = async () => {
+    const name = folderName.trim();
+    if (!name) return;
+    setBusy(true); setDialogError(null);
+    try {
+      await apiFetch(`/workspaces/${slug}/folders`, {
+        method: 'POST', body: JSON.stringify({ name, parent_id: null }),
+      });
+      setFolderOpen(false); setFolderName('');
+      qc.invalidateQueries({ queryKey: ['ws-folders', slug] });
+    } catch (e: unknown) {
+      setDialogError((e as Error)?.message || 'Failed to create folder');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex h-[calc(100vh-4rem)] flex-col">
+      <div className="flex flex-wrap items-center gap-2 border-b px-4 py-3">
+        <h1 className="text-lg font-semibold">Documents</h1>
+        {wsList.length > 1 && (
+          <select
+            value={slug}
+            onChange={(e) => switchWorkspace(e.target.value)}
+            className="h-8 rounded-md border bg-background px-2 text-sm"
+            aria-label="Active workspace"
+          >
+            {wsList.map((w) => <option key={w.id} value={w.slug}>{w.name || w.slug}</option>)}
+          </select>
+        )}
+        <div className="ml-auto flex items-center gap-2">
+          {isManager && <ManageAccessDialog slug={slug} />}
+          <Button variant="outline" size="sm" onClick={() => { setFolderName(''); setDialogError(null); setFolderOpen(true); }}>
+            <FolderPlus className="mr-1.5 h-4 w-4" /> Folder
+          </Button>
+          <Button size="sm" onClick={() => router.push('/builder?new=workspace')}>
+            <Plus className="mr-1.5 h-4 w-4" /> New
+          </Button>
+        </div>
+      </div>
+
+      <div className="flex min-h-0 flex-1 gap-6 px-4 py-4">
+        <aside className="w-64 shrink-0 overflow-y-auto border-r pr-4">
+          <WorkspaceDocsSidebar slug={slug} activeDocId={selectedId} onSelectDoc={setSelectedId} canManage={isManager} />
+        </aside>
+        <div className="min-w-0 flex-1 overflow-y-auto">
+          {selectedId ? (
+            <WorkspaceDocReader slug={slug} docId={selectedId} />
+          ) : (
+            <div className="flex h-full items-center justify-center text-center text-sm text-muted-foreground">
+              <div>
+                <ScrollText className="mx-auto h-8 w-8 opacity-40" />
+                <p className="mt-3">Select a document from the tree to view it.</p>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <Dialog open={folderOpen} onOpenChange={(o) => { if (!o) { setFolderOpen(false); setDialogError(null); } }}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>New folder</DialogTitle></DialogHeader>
+          <div className="space-y-3 py-1">
+            <div className="space-y-1">
+              <Label htmlFor="ws-folder-name">Folder name</Label>
+              <Input
+                id="ws-folder-name"
+                value={folderName}
+                onChange={(e) => setFolderName(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !busy) createFolder(); }}
+                placeholder="e.g. Architecture"
+                autoFocus
+              />
+            </div>
+            {dialogError && <p className="text-sm text-destructive">{dialogError}</p>}
+            <div className="flex justify-end gap-2">
+              <Button variant="ghost" onClick={() => setFolderOpen(false)} disabled={busy}>Cancel</Button>
+              <Button onClick={createFolder} disabled={busy || !folderName.trim()}>
+                {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Create'}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

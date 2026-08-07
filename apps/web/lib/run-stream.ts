@@ -34,15 +34,26 @@ export async function subscribeRunStream(
   runId: string,
   opts: { onFrame: (frame: RunFrame) => void; signal?: AbortSignal },
 ): Promise<void> {
+  return subscribeEventStream(`/api/v1/runs/${runId}/stream`, opts);
+}
+
+/**
+ * Generic SSE subscription over `fetch` for any `text/event-stream` endpoint (run stream, spec
+ * session stream, …). Same transport/parsing as the run stream; the path is caller-supplied.
+ */
+export async function subscribeEventStream(
+  path: string,
+  opts: { onFrame: (frame: RunFrame) => void; signal?: AbortSignal },
+): Promise<void> {
   const token = getToken();
-  const res = await fetch(`${API_URL}/api/v1/runs/${runId}/stream`, {
+  const res = await fetch(`${API_URL}${path}`, {
     headers: {
       Accept: 'text/event-stream',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
     signal: opts.signal,
   });
-  if (!res.ok || !res.body) throw new Error(`run stream failed (${res.status})`);
+  if (!res.ok || !res.body) throw new Error(`event stream failed (${res.status})`);
 
   const events = res.body
     .pipeThrough(new TextDecoderStream())

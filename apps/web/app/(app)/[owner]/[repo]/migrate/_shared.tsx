@@ -27,6 +27,7 @@ export interface StageInfo {
   reason?: string;   // Detect read-failure reason: not_github | private_or_missing | no_access | auth | error
   message?: string;
   note?: string;     // human note (e.g. Transfer no-op / done summary)
+  rolled_back?: boolean;  // Deploy: a human recorded a rollback (production alias unchanged)
 }
 
 // Step-by-step for connecting GitHub, written for non-technical users.
@@ -86,6 +87,7 @@ export interface Detected {
   needs_credentials?: boolean;
   services?: { edge_functions?: boolean; migrations?: boolean; storage?: boolean };
   edge_secrets?: string[];   // third-party secret names the edge functions read (values needed)
+  api_base_urls?: string[];  // custom-API backend: hardcoded base URL(s) to repoint (out of scope)
   notes?: string;
   source_ref?: string;
 }
@@ -96,6 +98,8 @@ export interface Target {
   supabase_ref?: string;
   supabase_url?: string;
   supabase_pending?: boolean;
+  vercel_url?: string;              // latest deployment URL (preview or production)
+  vercel_production_url?: string;   // set once gone live
 }
 
 export interface Migration {
@@ -175,6 +179,22 @@ export const migrationApi = {
   transfer: (id: string, owner: string, repo: string) =>
     apiFetch<{ run_id: string }>(
       `/migration/migrations/${id}/transfer?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}`,
+      { method: 'POST' }),
+  codemod: (id: string, owner: string, repo: string) =>
+    apiFetch<{ run_id: string }>(
+      `/migration/migrations/${id}/codemod?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}`,
+      { method: 'POST' }),
+  deploy: (id: string, owner: string, repo: string) =>
+    apiFetch<{ run_id: string }>(
+      `/migration/migrations/${id}/deploy?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}`,
+      { method: 'POST' }),
+  goLive: (id: string, owner: string, repo: string) =>
+    apiFetch<{ run_id: string }>(
+      `/migration/migrations/${id}/go-live?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}`,
+      { method: 'POST' }),
+  rollback: (id: string, owner: string, repo: string) =>
+    apiFetch<Migration>(
+      `/migration/migrations/${id}/rollback?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}`,
       { method: 'POST' }),
   setFunctionSecrets: (id: string, owner: string, repo: string, secrets: Record<string, string>) =>
     apiFetch<Migration>(`/migration/migrations/${id}/function-secrets`,

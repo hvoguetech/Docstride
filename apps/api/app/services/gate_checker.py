@@ -274,20 +274,33 @@ class GateChecker:
         if not docs:
             return {"passed": False, "message": "No spec document linked to this issue"}
 
-        doc_ids = [d.id for d in docs]
-        sections = db.query(SpecSection).filter(
-            SpecSection.document_id.in_(doc_ids)
-        ).all()
-        if not sections:
-            return {"passed": False, "message": "Linked spec has no sections"}
+        # Prose/narrative sections (Goal, Risks, Open questions, …) carry no testable behavior, and
+        # sections a document type's template marks OPTIONAL are exempt too — only requirement
+        # sections must have ACs (spec #372). Classified per document (each may be a different type).
+        import re as _re
+        from .spec_body_parse import is_prose_section
+        from . import document_template as _dt
 
+        any_section = False
         missing = []
-        for sec in sections:
-            ac_count = db.query(AcceptanceCriterion).filter(
-                AcceptanceCriterion.section_id == sec.id
-            ).count()
-            if ac_count == 0:
-                missing.append(sec.title)
+        for doc in docs:
+            slug = doc.category.slug if getattr(doc, "category", None) else None
+            all_titles, required_titles = _dt.template_title_sets(
+                db, slug, getattr(doc, "repository", None))
+            for sec in db.query(SpecSection).filter(SpecSection.document_id == doc.id).all():
+                any_section = True
+                if is_prose_section(sec.title):
+                    continue
+                n = _re.sub(r"\s+", " ", (sec.title or "").strip().lower())
+                if n in all_titles and n not in required_titles:   # optional in the type's template
+                    continue
+                ac_count = db.query(AcceptanceCriterion).filter(
+                    AcceptanceCriterion.section_id == sec.id
+                ).count()
+                if ac_count == 0:
+                    missing.append(sec.title)
+        if not any_section:
+            return {"passed": False, "message": "Linked spec has no sections"}
 
         if missing:
             names = ", ".join(missing[:3])

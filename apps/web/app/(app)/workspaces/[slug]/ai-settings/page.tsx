@@ -10,64 +10,63 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
-  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
-} from '@/components/ui/select';
-import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
 } from '@/components/ui/dialog';
 import { Sparkles, Loader2, Ban, KeyRound, AlertTriangle } from 'lucide-react';
 import { toast } from 'sonner';
+import { LlmBudgetCard } from './llm-budget-card';
 
-interface EffStage {
-  stage: string; label: string; kind: string;
+interface StageBrief {
+  stage: string; label: string; kind: string; model: string | null;
+  overridden: boolean; disabled: boolean;
+}
+interface EffProvider {
+  provider: string; label: string; kinds: string[]; stage_count: number; stages: StageBrief[];
   available: boolean; source: string;            // owner | admin | disabled | none
-  provider: string | null; model: string | null;
   has_owner_override: boolean; admin_disabled: boolean; reason: string | null;
 }
 
-const PROVIDERS = ['anthropic', 'openai', 'onyx'];
-
 const SOURCE_BADGE: Record<string, { label: string; cls: string }> = {
-  owner:    { label: 'your key',        cls: 'border-emerald-500 text-emerald-600' },
+  owner:    { label: 'your key',         cls: 'border-emerald-500 text-emerald-600' },
   admin:    { label: 'platform-managed', cls: 'border-blue-400 text-blue-600' },
-  disabled: { label: 'disabled',        cls: 'border-red-400 text-red-600' },
-  none:     { label: 'needs a key',     cls: 'border-amber-400 text-amber-600' },
+  disabled: { label: 'disabled',         cls: 'border-red-400 text-red-600' },
+  none:     { label: 'needs a key',      cls: 'border-amber-400 text-amber-600' },
 };
 
-interface Draft { provider: string; model: string; api_key: string }
-const EMPTY: Draft = { provider: '', model: '', api_key: '' };
+interface Draft { api_key: string }
+const EMPTY: Draft = { api_key: '' };
 
 export default function WorkspaceAISettingsPage() {
   const { slug } = useParams<{ slug: string }>();
   const qc = useQueryClient();
-  const [editing, setEditing] = useState<EffStage | null>(null);
+  const [editing, setEditing] = useState<EffProvider | null>(null);
   const [draft, setDraft] = useState<Draft>(EMPTY);
 
-  const key = ['ws-ai-stages', slug] as const;
-  const { data, isLoading, isError, error } = useQuery<EffStage[]>({
+  const key = ['ws-ai-providers', slug] as const;
+  const { data, isLoading, isError, error } = useQuery<EffProvider[]>({
     queryKey: key,
-    queryFn: () => apiFetch<EffStage[]>(`/workspaces/${slug}/ai-stages`),
+    queryFn: () => apiFetch<EffProvider[]>(`/workspaces/${slug}/ai-stages`),
   });
   const invalidate = () => qc.invalidateQueries({ queryKey: key });
 
   const save = useMutation({
-    mutationFn: (vars: { stage: string; body: Partial<Draft> }) =>
-      apiFetch(`/workspaces/${slug}/ai-stages/${vars.stage}`, { method: 'PUT', body: JSON.stringify(vars.body) }),
+    mutationFn: (vars: { provider: string; body: Partial<Draft> }) =>
+      apiFetch(`/workspaces/${slug}/ai-stages/${vars.provider}`, { method: 'PUT', body: JSON.stringify(vars.body) }),
     onSuccess: () => { toast.success('Saved'); setEditing(null); invalidate(); },
     onError: (e: any) => toast.error(e.message || 'Save failed'),
   });
   const clear = useMutation({
-    mutationFn: (stage: string) => apiFetch(`/workspaces/${slug}/ai-stages/${stage}`, { method: 'DELETE' }),
+    mutationFn: (provider: string) => apiFetch(`/workspaces/${slug}/ai-stages/${provider}`, { method: 'DELETE' }),
     onSuccess: () => { toast.success('Override cleared'); setEditing(null); invalidate(); },
     onError: (e: any) => toast.error(e.message || 'Clear failed'),
   });
 
-  function openEdit(s: EffStage) {
-    setEditing(s);
-    setDraft({ provider: s.source === 'owner' ? (s.provider || '') : '', model: s.source === 'owner' ? (s.model || '') : '', api_key: '' });
+  function openEdit(p: EffProvider) {
+    setEditing(p);
+    setDraft(EMPTY);
   }
   function saveBody(): Partial<Draft> {
-    const b: any = { provider: draft.provider || '', model: draft.model || '' };
+    const b: any = {};
     if (draft.api_key.trim()) b.api_key = draft.api_key.trim();
     return b;
   }
@@ -87,40 +86,58 @@ export default function WorkspaceAISettingsPage() {
   return (
     <div className="mx-auto max-w-3xl space-y-6 p-6">
       <div>
-        <h1 className="flex items-center gap-2 text-2xl font-bold"><Sparkles className="h-6 w-6" /> AI settings</h1>
+        <h1 className="flex items-center gap-2 text-2xl font-bold"><Sparkles className="h-6 w-6" /> AI Models</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Bring your own key + model per AI activity. Stages your platform admin has set run automatically;
-          you can override any of them with your own key. Disabled stages can't be turned on here.
+          For <strong>this workspace only</strong>. Bring your own API key per provider to override the platform
+          default set by the admin — every AI stage on that provider uses it. Precedence: admin&nbsp;disable → your
+          override → admin key. You can&apos;t enable a provider the admin disabled. Platform-wide defaults live in the
+          admin &ldquo;Platform&nbsp;AI&rdquo; console.
         </p>
       </div>
+
+      <LlmBudgetCard slug={slug} />
 
       {isLoading && (
         <div className="flex justify-center py-12 text-muted-foreground"><Loader2 className="mr-2 h-5 w-5 animate-spin" /> Loading…</div>
       )}
 
       <div className="space-y-2">
-        {(data ?? []).map((s) => {
-          const b = SOURCE_BADGE[s.source] ?? SOURCE_BADGE.none;
+        {(data ?? []).map((p) => {
+          const b = SOURCE_BADGE[p.source] ?? SOURCE_BADGE.none;
           return (
-            <Card key={s.stage} className={s.admin_disabled ? 'border-red-200 dark:border-red-900' : undefined}>
+            <Card key={p.provider} className={p.admin_disabled ? 'border-red-200 dark:border-red-900' : undefined}>
               <CardContent className="flex flex-wrap items-center gap-3 py-3">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
-                    <span className="font-medium">{s.label}</span>
-                    <Badge variant="secondary" className="text-[10px]">{s.kind}</Badge>
+                    <span className="font-medium">{p.label}</span>
+                    {p.kinds.map((k) => <Badge key={k} variant="secondary" className="text-[10px]">{k}</Badge>)}
                     <Badge variant="outline" className={`gap-1 text-[10px] ${b.cls}`}>
-                      {s.source === 'disabled' && <Ban className="h-3 w-3" />}
-                      {s.source === 'owner' && <KeyRound className="h-3 w-3" />}
+                      {p.source === 'disabled' && <Ban className="h-3 w-3" />}
+                      {p.source === 'owner' && <KeyRound className="h-3 w-3" />}
                       {b.label}
                     </Badge>
                   </div>
-                  <div className="mt-0.5 text-xs text-muted-foreground">
-                    {s.available ? `${s.provider || '—'} · ${s.model || 'default model'}` : (s.reason || 'not available')}
-                  </div>
+                  <details className="mt-1 text-xs text-muted-foreground">
+                    <summary className="cursor-pointer select-none hover:text-foreground">
+                      {p.stage_count} stage{p.stage_count === 1 ? '' : 's'}
+                      {!p.available && p.reason ? ` · ${p.reason}` : ''}
+                    </summary>
+                    <ul className="mt-1 space-y-1 pl-4">
+                      {(p.stages ?? []).map((s) => (
+                        <li key={s.stage} className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-foreground/80">{s.label}</span>
+                          <Badge variant="secondary" className="text-[9px]">{s.kind}</Badge>
+                          <span className="text-[10px]">{s.model || 'default model'}</span>
+                          {s.overridden && <Badge variant="outline" className="border-blue-400 text-[9px] text-blue-600">custom</Badge>}
+                          {s.disabled && <Badge variant="outline" className="gap-0.5 border-red-400 text-[9px] text-red-600"><Ban className="h-2.5 w-2.5" />off</Badge>}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
                 </div>
-                <Button size="sm" variant="outline" disabled={s.admin_disabled} onClick={() => openEdit(s)}
-                        title={s.admin_disabled ? 'Disabled by the platform admin' : undefined}>
-                  {s.has_owner_override ? 'Edit key' : 'Use my key'}
+                <Button size="sm" variant="outline" disabled={p.admin_disabled} onClick={() => openEdit(p)}
+                        title={p.admin_disabled ? 'Disabled by the platform admin' : undefined}>
+                  {p.has_owner_override ? 'Edit key' : 'Use my key'}
                 </Button>
               </CardContent>
             </Card>
@@ -133,30 +150,19 @@ export default function WorkspaceAISettingsPage() {
           <DialogHeader><DialogTitle>{editing?.label} — your key</DialogTitle></DialogHeader>
           <div className="space-y-3 py-1">
             <div className="space-y-1">
-              <Label className="text-xs">Provider</Label>
-              <Select value={draft.provider} onValueChange={(v) => setDraft({ ...draft, provider: v })}>
-                <SelectTrigger className="h-9"><SelectValue placeholder="Select provider…" /></SelectTrigger>
-                <SelectContent>{PROVIDERS.map((p) => <SelectItem key={p} value={p}>{p}</SelectItem>)}</SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1">
-              <Label className="text-xs">Model <span className="text-muted-foreground">(blank = default)</span></Label>
-              <Input value={draft.model} onChange={(e) => setDraft({ ...draft, model: e.target.value })} placeholder="e.g. claude-sonnet-5" />
-            </div>
-            <div className="space-y-1">
               <Label className="text-xs">API key</Label>
               <Input type="password" value={draft.api_key} onChange={(e) => setDraft({ ...draft, api_key: e.target.value })}
-                     placeholder={editing?.has_owner_override ? 'blank = keep existing' : 'your provider API key'} />
+                     placeholder={editing?.has_owner_override ? 'blank = keep existing' : `your ${editing?.label} API key`} />
             </div>
           </div>
           <DialogFooter className="justify-between sm:justify-between">
             {editing?.has_owner_override
               ? <Button variant="ghost" className="text-red-600" disabled={clear.isPending}
-                        onClick={() => editing && clear.mutate(editing.stage)}>Remove my key</Button>
+                        onClick={() => editing && clear.mutate(editing.provider)}>Remove my key</Button>
               : <span />}
             <div className="flex gap-2">
               <Button variant="ghost" onClick={() => setEditing(null)}>Cancel</Button>
-              <Button disabled={save.isPending} onClick={() => editing && save.mutate({ stage: editing.stage, body: saveBody() })}>
+              <Button disabled={save.isPending} onClick={() => editing && save.mutate({ provider: editing.provider, body: saveBody() })}>
                 {save.isPending && <Loader2 className="mr-1 h-4 w-4 animate-spin" />} Save
               </Button>
             </div>

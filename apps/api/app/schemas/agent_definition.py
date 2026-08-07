@@ -20,6 +20,7 @@ class AgentSummary(BaseModel):
 
 
 class AgentResponse(AgentSummary):
+    role_key: Optional[str] = None
     prompt_key: Optional[str] = None
     skill_slugs: list[str] = Field(default_factory=list)
     model: Optional[str] = None
@@ -31,6 +32,7 @@ class AgentCreate(BaseModel):
     display_name: str
     description: str = ""
     node_type: str = "custom"
+    role_key: Optional[str] = None
     prompt_key: Optional[str] = None
     skill_slugs: list[str] = Field(default_factory=list)
     model: Optional[str] = None
@@ -43,6 +45,7 @@ class AgentUpdate(BaseModel):
     display_name: Optional[str] = None
     description: Optional[str] = None
     node_type: Optional[str] = None
+    role_key: Optional[str] = None
     prompt_key: Optional[str] = None
     skill_slugs: Optional[list[str]] = None
     model: Optional[str] = None

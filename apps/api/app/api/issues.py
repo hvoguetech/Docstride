@@ -251,13 +251,9 @@ async def create_issue(
     API-key request is recorded as agent-created (created_via='agent')."""
     repository = get_repository_or_404(owner, repo, db, current_user)
 
-    # Get next issue number for this repository
-    max_number = db.query(Issue.number)\
-        .filter(Issue.repository_id == repository.id)\
-        .order_by(Issue.number.desc())\
-        .first()
-
-    next_number = (max_number[0] if max_number else 0) + 1
+    # Next issue number — atomically allocated per repo (serialized advisory lock, atlas #420).
+    from ..services.issue_numbering import allocate_issue_number
+    next_number = allocate_issue_number(db, repository.id)
 
     # Create issue
     issue_dict = issue_data.dict()
@@ -904,6 +900,28 @@ async def get_issue(
     return resp
 
 
+@router.get("/{number}/lifecycle")
+async def get_lifecycle(
+    owner: str,
+    repo: str,
+    number: int,
+    workflow: str | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The lifecycle phase rail for this issue under the active (or ?workflow=<slug>) methodology
+    profile — computed from its spec/ACs/runs/PRs/release/status. Advisory (atlas #384/#387)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    issue = db.query(Issue).filter(
+        Issue.repository_id == repository.id, Issue.number == number
+    ).first()
+    if not issue:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Issue not found")
+    from ..services import lifecycle
+    return {"issue_number": number,
+            **lifecycle.summary_for_issue(db, issue, workflow_slug=workflow, repository=repository)}
+
+
 @router.patch("/{number}", response_model=IssueResponse)
 async def update_issue(
     owner: str,
@@ -958,6 +976,19 @@ async def update_issue(
     label_ids = update_dict.pop('label_ids', None)
     assignee_ids = update_dict.pop('assignee_ids', None)
     group_ids = update_dict.pop('group_ids', None)
+
+    # Optimistic concurrency (atlas #347): if the caller sent expected_version, reject a stale
+    # write (based on a version other agents have since moved past) with 409 instead of silently
+    # overwriting. On any applied edit below, bump the version. Opt-in — omitting it is unchanged.
+    expected_version = update_dict.pop('expected_version', None)
+    if expected_version is not None and expected_version != (issue.version or 1):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(f"Stale update: issue #{number} is at version {issue.version}, you sent "
+                    f"{expected_version}. Re-read the issue and retry."),
+        )
+    if update_dict or label_ids is not None or assignee_ids is not None or group_ids is not None:
+        issue.version = (issue.version or 1) + 1
 
     # Release scope-lock — freeze scope, allow progress (atlas #231). If this issue is in a
     # scope-locked release, its scope-defining fields (title/body) and release membership are
@@ -1062,8 +1093,9 @@ async def update_issue(
         # Gate passed — apply the state change.
         issue.state = update_dict['state']
 
-    # Release the lock when the holder closes the issue.
-    if closing and issue.is_locked and issue.locked_by_id == current_user.id:
+    # Release the claim lock on close — unconditionally, not only when the closer is the holder
+    # (a closed issue must never remain locked/claimed; atlas #346 state-transition integrity).
+    if closing and issue.is_locked:
         issue.is_locked = False
         issue.locked_by_id = None
         issue.locked_at = None

@@ -158,6 +158,11 @@ def _provision_tenant(db: Session, user: User, domain: str) -> Workspace:
         db.flush()
         seed_workspace_roles(ws.slug)  # per-workspace editable role policies
         assign_role(user.username, "owner", ws.slug)  # first user from the domain = owner/admin
+        try:  # seed the FGA humanness gate (best-effort; no-op while FGA is off)
+            from ..rbac import fga
+            fga.seed_workspace_human(ws.slug)
+        except Exception:
+            pass
     elif not get_user_roles(user.username, ws.slug):
         # Subsequent domain users auto-join as 'user' (the former 'member' tier).
         assign_role(user.username, "user", ws.slug)

@@ -36,7 +36,7 @@ def test_scorer_uses_per_stage_key_over_env(db, repo, support_ws, make_spec_doc,
     db.flush()
 
     captured = {}
-    def fake_llm(system, user, model=None, api_key=None):
+    def fake_llm(system, user, model=None, api_key=None, **kw):
         captured["api_key"] = api_key
         return _canned()
     monkeypatch.setattr(spec_scoring, "call_llm", fake_llm)

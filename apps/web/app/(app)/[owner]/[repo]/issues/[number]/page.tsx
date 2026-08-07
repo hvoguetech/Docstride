@@ -21,6 +21,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { RichTextEditor } from '@/components/rich-text-editor';
 import { IssueFoldersSection } from './issue-folders-section';
 import { IssueLinksSection } from './issue-links-section';
+import { LifecycleSection } from './lifecycle-section';
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -1472,6 +1473,9 @@ export default function IssuePage() {
                 <p className="text-sm text-muted-foreground">No groups</p>
               )}
             </div>
+
+            {/* Sprint lifecycle (gstack 7-phase rail — atlas #384) */}
+            <LifecycleSection owner={owner} repo={repo} issueNumber={issueNumber} />
 
             {/* Linked issues (blocks / blocked-by / parent / children / related) */}
             <IssueLinksSection owner={owner} repo={repo} issueNumber={issueNumber} />

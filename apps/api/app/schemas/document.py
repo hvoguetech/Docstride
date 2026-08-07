@@ -1,7 +1,7 @@
 """Document and Folder related Pydantic schemas."""
 
 from datetime import datetime
-from typing import Optional, List, Any
+from typing import Optional, List, Any, Literal
 from pydantic import BaseModel, Field, model_validator, field_validator
 import uuid
 
@@ -22,7 +22,10 @@ class FolderUpdate(BaseModel):
 class FolderResponse(BaseModel):
     """Schema for folder response."""
     id: uuid.UUID
-    repository_id: uuid.UUID
+    # repository_id is nullable now that folders can live directly under a workspace,
+    # independent of any project (docs decoupling, atlas #421/#423).
+    repository_id: Optional[uuid.UUID] = None
+    workspace_id: Optional[uuid.UUID] = None
     parent_id: Optional[uuid.UUID] = None
     name: str
     path: Optional[str] = None
@@ -36,11 +39,15 @@ class FolderResponse(BaseModel):
 # ── Document Revision schemas ──────────────────────────────────────────────
 
 class DocumentRevisionCreate(BaseModel):
-    """Schema for creating a new document revision."""
-    content_json: Any = Field(..., description="TipTap/ProseMirror JSON content")
-    content_html: str = Field(..., min_length=1)
+    """Schema for creating a new document revision. Send either full content (content_json/html/text)
+    OR a section-scoped splice (section_title + section_content) — the server splices that section into
+    the current revision (atlas — Spec Agent §3), so content_* may be omitted in that case."""
+    content_json: Any = Field(default=None, description="TipTap/ProseMirror JSON content")
+    content_html: str = Field(default="")
     content_text: str = Field(default="")
     summary: Optional[str] = Field(None, max_length=500)
+    section_title: Optional[str] = Field(None, description="Section-scoped apply: which section to splice")
+    section_content: Optional[str] = Field(None, description="Section-scoped apply: the section's new markdown (incl. heading)")
 
 
 class DocumentRevisionResponse(BaseModel):
@@ -167,6 +174,18 @@ class DocumentResponse(BaseModel):
     category_slug: Optional[str] = None
     category_name: Optional[str] = None
     is_template: bool = False
+    # What project context the writer grounded the last generation on (atlas #401): {specs, code, issues}.
+    grounding: Optional[dict] = None
+    # Custom metadata values (DMS governance): { field_key: value }.
+    properties: Optional[dict] = None
+    # Records management (DMS governance)
+    legal_hold: bool = False
+    legal_hold_reason: Optional[str] = None
+    retention_until: Optional[datetime] = None
+    retention_reason: Optional[str] = None
+    # Routed sign-off (DMS governance approval workflow)
+    signoff_status: Optional[str] = None  # None | "pending" | "approved" | "rejected"
+    signed_off_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
 
@@ -221,6 +240,14 @@ class DocumentDetailResponse(DocumentResponse):
     # Real revision history (newest first), so the UI surfaces authored revisions
     # instead of mock data. Content is omitted here — fetch a specific revision for it.
     revisions: List[DocumentRevisionSummaryResponse] = []
+    # Repo coordinates for repo-bound docs (null for repo-less workspace specs). Lets workspace-scoped
+    # UIs reuse the repo-keyed doc actions (share/plan/coverage/release/readiness/comments/…) by
+    # calling /repos/{owner}/{repo}/documents/{id}/… without a second lookup (atlas #449).
+    owner: Optional[str] = None
+    repo: Optional[str] = None
+    # Workspace slug (for custom-metadata field definitions, which are workspace-scoped). Null when
+    # the doc belongs to no workspace.
+    workspace_slug: Optional[str] = None
 
 
 class DocumentListResponse(BaseModel):
@@ -238,6 +265,55 @@ class DocumentRevertRequest(BaseModel):
 class DocumentLockRequest(BaseModel):
     """Schema for locking a document."""
     reason: Optional[str] = Field(None, max_length=500)
+
+
+class LegalHoldRequest(BaseModel):
+    """Place or release a legal hold (DMS governance). ``on=False`` releases it."""
+    on: bool = True
+    reason: Optional[str] = Field(None, max_length=500)
+
+
+class RetentionRequest(BaseModel):
+    """Set/clear a retention date (DMS governance). ``retention_until=None`` clears retention."""
+    retention_until: Optional[datetime] = None
+    reason: Optional[str] = Field(None, max_length=500)
+
+
+# ── Routed sign-off schemas (DMS governance approval workflow) ───────────────
+
+class SignoffRequestInput(BaseModel):
+    """Route a document to one or more human approvers for formal sign-off."""
+    approver_usernames: List[str] = Field(..., min_length=1)
+    note: Optional[str] = Field(None, max_length=2000)
+
+
+class SignoffDecisionInput(BaseModel):
+    """A routed approver's decision on a document."""
+    decision: Literal["approved", "rejected"]
+    note: Optional[str] = Field(None, max_length=2000)
+
+
+class DocumentSignoffResponse(BaseModel):
+    """One routed approver's sign-off row."""
+    id: uuid.UUID
+    approver_id: uuid.UUID
+    approver_username: Optional[str] = None
+    status: str
+    note: Optional[str] = None
+    decided_at: Optional[datetime] = None
+    requested_by_id: Optional[uuid.UUID] = None
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _populate_approver_username(cls, values, handler):
+        obj = handler(values)
+        if hasattr(values, "approver") and values.approver is not None:
+            obj.approver_username = values.approver.username
+        return obj
 
 
 class DocumentUnlockRequest(BaseModel):
@@ -320,12 +396,58 @@ class RequestReviewInput(BaseModel):
 # ── Spec Section schemas ──────────────────────────────────────────────
 
 
+# ── Custom document metadata (DMS governance) ──────────────────────────
+
+
+class DocumentFieldDefinitionCreate(BaseModel):
+    """Define a custom metadata field for a workspace (optionally scoped to one document type)."""
+    key: str = Field(..., min_length=1, max_length=80, description="Value key stored on the doc")
+    label: str = Field(..., min_length=1, max_length=200)
+    field_type: str = Field("text", description="text | number | date | select | boolean")
+    options: Optional[List[str]] = None            # for select
+    required: bool = False
+    category_slug: Optional[str] = None            # None = all document types
+    sort_order: int = 0
+
+
+class DocumentFieldDefinitionResponse(BaseModel):
+    id: uuid.UUID
+    workspace_id: uuid.UUID
+    category_slug: Optional[str] = None
+    key: str
+    label: str
+    field_type: str
+    options: Optional[List[str]] = None
+    required: bool
+    sort_order: int
+
+    class Config:
+        from_attributes = True
+
+
+class DocumentPropertiesUpdate(BaseModel):
+    """Set custom metadata VALUES on a document. Merged into Document.properties by key; a null
+    value clears that key."""
+    properties: dict = Field(default_factory=dict)
+
+
 class SpecSectionCreate(BaseModel):
     """Schema for creating a spec section."""
     title: str = Field(..., min_length=1)
     content: str = ""
     position: int = 0
     assigned_agent: Optional[str] = None
+
+
+class ADRSectionCreate(BaseModel):
+    """Add an inline Architecture Decision Record section. Only the title is required; the ADR
+    fields default to blank placeholders (Status defaults to 'Proposed'). Server auto-numbers."""
+    title: str = Field(..., min_length=1, max_length=200)
+    status: Optional[str] = None
+    context: Optional[str] = None
+    decision: Optional[str] = None
+    consequences: Optional[str] = None
+    alternatives: Optional[str] = None
 
 
 class SpecSectionUpdate(BaseModel):
@@ -403,6 +525,18 @@ class AcceptanceCriterionSetStatus(BaseModel):
         return self
 
 
+class AcceptanceCriterionLinkIssue(BaseModel):
+    """Attribute a single AC to a specific implementing issue (overrides the section's
+    linked issue). ``issue_id=None`` clears the override → the AC inherits its section."""
+    issue_id: Optional[uuid.UUID] = None
+
+
+class ACAttributionApply(BaseModel):
+    """Apply evidence-derived AC→issue attribution proposals. ``ac_ids=None`` applies all
+    current proposals; the server recomputes and picks the target issue (not the client)."""
+    ac_ids: Optional[List[str]] = None
+
+
 class AcceptanceCriterionResponse(BaseModel):
     """Schema for acceptance criterion response."""
     id: uuid.UUID
@@ -414,6 +548,8 @@ class AcceptanceCriterionResponse(BaseModel):
     verified_by: Optional[uuid.UUID] = None
     evidence: Optional[str] = None
     verification_method: Optional[str] = None
+    # AC-level implementing issue (overrides the section's). NULL = inherit the section.
+    linked_issue_id: Optional[uuid.UUID] = None
     position: int
     created_at: datetime
     updated_at: datetime

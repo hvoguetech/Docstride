@@ -1,10 +1,13 @@
 'use client';
 
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/use-api';
+import { useCurrentUser } from '@/lib/use-current-user';
 import { cn } from '@/lib/utils';
+import { ProjectSwitcher } from '@/components/navigation/project-switcher';
 import {
   FolderOpen,
   GitBranch,
@@ -12,7 +15,6 @@ import {
   LayoutGrid,
   Target,
   FileText,
-  Tags,
   Calendar,
   Settings,
   Zap,
@@ -33,6 +35,11 @@ import {
   StickyNote,
   Compass,
   Rocket,
+  Cpu,
+  SlidersHorizontal,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plug,
 } from 'lucide-react';
 
 interface NavItem {
@@ -50,13 +57,25 @@ const navigation: NavItem[] = [
     title: 'Builder',
     href: '/builder',
     icon: Sparkles,
-    description: 'Chat → spec, plan, and preview in one workspace; project actions live on each row'
+    description: 'Chat → spec, plan, and preview in one workspace'
   },
   {
     title: 'Projects',
     href: '/projects',
     icon: FolderOpen,
-    description: 'Jump into a project’s issues (switch projects from the Issues header)'
+    description: 'Browse, create, and manage every project and its team'
+  },
+  {
+    title: 'Documents',
+    href: '/documents',
+    icon: FileText,
+    description: 'Workspace knowledge — docs & folders, independent of projects'
+  },
+  {
+    title: 'Migrate',
+    href: '/migrate',
+    icon: Rocket,
+    description: 'Import an external repo (e.g. a Lovable app) into a project'
   },
   {
     title: 'Reviews',
@@ -88,13 +107,9 @@ const navigation: NavItem[] = [
     icon: BookOpen,
     description: 'Product documentation (user guide)',
     external: true
-  },
-  {
-    title: 'Settings',
-    href: '/settings',
-    icon: Settings,
-    description: 'Workspace settings — storage, integrations, keys'
   }
+  // 'Settings' moved into the workspace nav — settings are workspace-scoped (storage,
+  // integrations, keys), so they live under Workspace › Settings.
 ];
 
 // Project-specific navigation (shown when inside a project)
@@ -141,11 +156,6 @@ export function getRepoNavigation(owner: string, repo: string): NavItem[] {
       icon: Bot
     },
     {
-      title: 'Migrate',
-      href: `/${owner}/${repo}/migrate`,
-      icon: Rocket
-    },
-    {
       title: 'Runs',
       href: `/${owner}/${repo}/runs`,
       icon: Activity
@@ -154,6 +164,11 @@ export function getRepoNavigation(owner: string, repo: string): NavItem[] {
       title: 'Directions',
       href: `/${owner}/${repo}/directions`,
       icon: Compass
+    },
+    {
+      title: 'Proposals',
+      href: `/${owner}/${repo}/proposals`,
+      icon: Inbox
     },
     {
       title: 'CI',
@@ -185,6 +200,7 @@ export function getRepoNavigation(owner: string, repo: string): NavItem[] {
 
 export function MainNav() {
   const pathname = usePathname();
+  const { user } = useCurrentUser();
 
   // Live unread @mention count for the Inbox badge (polls; fails silently).
   const { data: mentionUnread } = useQuery<{ count: number }>({
@@ -195,9 +211,19 @@ export function MainNav() {
   });
   const unread = mentionUnread?.count ?? 0;
 
+  // Platform superadmins get the cross-workspace AI stage config console.
+  const items: NavItem[] = user?.isSuperadmin
+    ? [...navigation, {
+        title: 'Platform AI',
+        href: '/admin/ai-config',
+        icon: SlidersHorizontal,
+        description: 'Platform-admin AI config across all workspaces (superadmin)',
+      }]
+    : navigation;
+
   return (
     <nav className="flex items-center space-x-6 lg:space-x-8">
-      {navigation.map((item) => {
+      {items.map((item) => {
         const Icon = item.icon;
         const isActive = pathname === item.href ||
           (item.href !== '/' && pathname.startsWith(item.href));
@@ -262,9 +288,9 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
       icon: ShieldCheck,
     },
     {
-      title: 'Doc Categories',
-      href: `/workspaces/${slug}/document-categories`,
-      icon: Tags,
+      title: 'Document Types',
+      href: `/workspaces/${slug}/document-templates`,
+      icon: FileText,
     },
     {
       title: 'Skills',
@@ -272,10 +298,51 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
       icon: Sparkles,
     },
     {
+      title: 'Agents',
+      href: `/workspaces/${slug}/agents`,
+      icon: Bot,
+    },
+    {
+      title: 'Pipelines',
+      href: `/workspaces/${slug}/pipelines`,
+      icon: GitBranch,
+    },
+    {
+      title: 'Connections',
+      href: `/workspaces/${slug}/connections`,
+      icon: Plug,
+    },
+    {
+      title: 'AI Models',
+      href: `/workspaces/${slug}/ai-settings`,
+      icon: Cpu,
+    },
+    {
       title: 'Support',
       href: `/workspaces/${slug}/support`,
       icon: LifeBuoy,
     },
+    {
+      title: 'Settings',
+      href: `/workspaces/${slug}/settings`,
+      icon: Settings,
+    },
+  ];
+}
+
+// The workspace items surfaced INLINE in the app left rail (atlas #530), under an expandable
+// "Workspace" group pointed at the active workspace. A curated subset (Capabilities · People &
+// access · Config & support); Connections / AI Models stay under the in-workspace tabs for now.
+export function getWorkspaceRailItems(slug: string): NavItem[] {
+  return [
+    { title: 'Agents', href: `/workspaces/${slug}/agents`, icon: Bot },
+    { title: 'Skills', href: `/workspaces/${slug}/skills`, icon: Sparkles },
+    { title: 'Pipelines', href: `/workspaces/${slug}/pipelines`, icon: GitBranch },
+    { title: 'Team', href: `/workspaces/${slug}/team`, icon: Users },
+    { title: 'Roles', href: `/workspaces/${slug}/roles`, icon: ShieldCheck },
+    { title: 'Document Types', href: `/workspaces/${slug}/document-templates`, icon: FileText },
+    { title: 'Settings', href: `/workspaces/${slug}/settings`, icon: Settings },
+    { title: 'Support', href: `/workspaces/${slug}/support`, icon: LifeBuoy },
   ];
 }
 
@@ -328,54 +395,277 @@ export function WorkspaceNav({ slug }: { slug: string }) {
   );
 }
 
-// Vertical, collapsible left rail. Collapsed it shows only icons (w-14); on
-// hover the rail expands into a drawer (w-56) revealing labels. The expanded
-// panel is absolutely positioned so it overlays the page content instead of
-// reflowing it — the w-14 slot below stays reserved. Sits under the global
-// h-16 top header (sticky top-16).
+const REPO_NAV_COLLAPSED_KEY = 'repo-nav-collapsed';
+
+// Vertical left rail with a clean expand/collapse toggle, remembered in localStorage:
+//   • open (default): full width (w-56), labels shown.
+//   • collapsed: icon-only (w-14), labels hidden — hover a row for its tooltip.
+// Either way the rail STAYS put (no hover-peek) and its width pushes page content (the layout is a
+// flex row). Sits under the global h-16 top header (sticky top-16).
 export function RepoNav({ owner, repo }: { owner: string; repo: string }) {
   const pathname = usePathname();
   const repoNav = getRepoNavigation(owner, repo);
 
+  // Open by default; hydrate the saved preference after mount (SSR has no localStorage).
+  const [collapsed, setCollapsed] = useState(false);
+  useEffect(() => {
+    try { setCollapsed(window.localStorage.getItem(REPO_NAV_COLLAPSED_KEY) === '1'); } catch { /* ignore */ }
+  }, []);
+  const toggleCollapsed = () =>
+    setCollapsed((prev) => {
+      const next = !prev;
+      try { window.localStorage.setItem(REPO_NAV_COLLAPSED_KEY, next ? '1' : '0'); } catch { /* ignore */ }
+      return next;
+    });
+
+  const width = collapsed ? 'w-14' : 'w-56';
+
+  // ONE in-flow flex child (no wrapper div, no absolute, no z-index): it reserves its width in the
+  // layout's flex row, so changing the width PUSHES the content column (which is flex-1 min-w-0)
+  // rather than overlaying it. Sticky keeps it visible while the page scrolls.
   return (
-    <div className="sticky top-16 h-[calc(100vh-4rem)] w-14 shrink-0 z-40">
-      <nav
-        className="group absolute inset-y-0 left-0 flex w-14 flex-col overflow-hidden border-r bg-background transition-[width] duration-200 ease-out hover:w-56 hover:shadow-lg"
-      >
-        {/* Repo header */}
-        <div className="flex h-14 shrink-0 items-center gap-2 px-[1.125rem] border-b">
-          <FolderOpen className="h-5 w-5 shrink-0 text-muted-foreground" />
-          <span className="whitespace-nowrap font-semibold opacity-0 transition-opacity duration-200 group-hover:opacity-100">
-            {repo}
-          </span>
-        </div>
+    <nav
+      className={cn(
+        'sticky top-16 flex h-[calc(100vh-4rem)] shrink-0 flex-col overflow-hidden border-r bg-background transition-[width] duration-200 ease-out',
+        width,
+      )}
+    >
+      {/* Repo header — a project switcher (dropdown) instead of static text */}
+      <ProjectSwitcher owner={owner} repo={repo} variant="rail" expanded={!collapsed} />
 
-        {/* Items */}
-        <div className="flex flex-1 flex-col gap-1 overflow-y-auto py-2">
-          {repoNav.map((item) => {
+      {/* Items */}
+      <div className="flex flex-1 flex-col gap-1 overflow-y-auto py-2">
+        {repoNav.map((item) => {
+          const Icon = item.icon;
+          const isActive = pathname === item.href ||
+            (item.href !== `/${owner}/${repo}` && pathname.startsWith(item.href));
+
+          return (
+            <Link
+              key={item.href}
+              href={item.href}
+              title={item.title}
+              className={cn(
+                "mx-2 flex items-center gap-3 rounded-md px-[0.625rem] py-2 text-sm font-medium transition-colors hover:bg-muted",
+                isActive ? "bg-muted text-primary" : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <Icon className="h-5 w-5 shrink-0" />
+              {!collapsed && <span className="whitespace-nowrap">{item.title}</span>}
+            </Link>
+          );
+        })}
+      </div>
+
+      {/* Expand / collapse toggle */}
+      <div className="shrink-0 border-t p-2">
+        <button
+          type="button"
+          onClick={toggleCollapsed}
+          title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          aria-pressed={!collapsed}
+          className="flex w-full items-center gap-3 rounded-md px-[0.625rem] py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+        >
+          {collapsed ? <PanelLeftOpen className="h-5 w-5 shrink-0" /> : <PanelLeftClose className="h-5 w-5 shrink-0" />}
+          {!collapsed && <span className="whitespace-nowrap">Collapse</span>}
+        </button>
+      </div>
+    </nav>
+  );
+}
+
+const APP_NAV_COLLAPSED_KEY = 'app-nav-collapsed';
+
+// Top-level app navigation as a vertical left rail (the sections that used to live in the
+// horizontal MainNav: Builder, Projects, Documents, …). Mirrors RepoNav exactly —
+// collapsible (w-56 ↔ w-14, preference in localStorage), sits under the global h-16 header
+// (sticky top-16), and is an in-flow flex child so its width PUSHES the page content.
+export function AppNav() {
+  const pathname = usePathname();
+  const { user } = useCurrentUser();
+
+  // Live unread @mention count for the Inbox badge (polls; fails silently).
+  const { data: mentionUnread } = useQuery<{ count: number }>({
+    queryKey: ['mentions-unread'],
+    queryFn: () => apiFetch('/me/mentions/unread-count'),
+    retry: false,
+    refetchInterval: 60000,
+  });
+  const unread = mentionUnread?.count ?? 0;
+
+  // Open by default; hydrate the saved preference after mount (SSR has no localStorage).
+  const [collapsed, setCollapsed] = useState(false);
+  useEffect(() => {
+    try { setCollapsed(window.localStorage.getItem(APP_NAV_COLLAPSED_KEY) === '1'); } catch { /* ignore */ }
+  }, []);
+  const toggleCollapsed = () =>
+    setCollapsed((prev) => {
+      const next = !prev;
+      try { window.localStorage.setItem(APP_NAV_COLLAPSED_KEY, next ? '1' : '0'); } catch { /* ignore */ }
+      return next;
+    });
+
+  // Active workspace (shared 'settings.workspaceSlug' key — stays in sync with Builder/Documents).
+  // Resolved: remembered slug → the workspace the user OWNS → the first.
+  const { data: wsData } = useQuery<{ workspaces: { slug: string; name?: string; owner_id?: string }[] }>({
+    queryKey: ['workspaces-nav'],
+    queryFn: () => apiFetch('/workspaces'),
+    retry: false,
+  });
+  const workspaces = wsData?.workspaces ?? [];
+  const [activeWs, setActiveWs] = useState('');
+  useEffect(() => {
+    if (!workspaces.length || activeWs) return;
+    let saved = '';
+    try { saved = window.localStorage.getItem('settings.workspaceSlug') || ''; } catch { /* ignore */ }
+    const owned = user?.id ? workspaces.find((w) => w.owner_id === user.id) : undefined;
+    const pick = workspaces.find((w) => w.slug === saved) || owned || workspaces[0];
+    if (pick) setActiveWs(pick.slug);
+  }, [wsData, user?.id, activeWs]);
+  const switchWs = (slug: string) => {
+    setActiveWs(slug);
+    try { window.localStorage.setItem('settings.workspaceSlug', slug); } catch { /* ignore */ }
+  };
+  // Inside a /workspaces/{slug} URL, that slug is the live context — keep the rail in sync with the page.
+  const pathWs = pathname.match(/^\/workspaces\/([^/]+)/)?.[1] ?? '';
+  useEffect(() => {
+    if (pathWs) switchWs(pathWs);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pathWs]);
+  const effectiveWs = pathWs || activeWs;
+  const activeName = workspaces.find((w) => w.slug === effectiveWs)?.name || effectiveWs;
+
+  // Rail zones: workspace-scoped pages (top) vs a cross-workspace "Account" section (bottom).
+  // "Workspace" itself becomes the switcher, so it's dropped from the flat list.
+  const wsTopHrefs = ['/builder', '/projects', '/documents', '/migrate'];
+  const wsTop = navigation.filter((i) => wsTopHrefs.includes(i.href));
+  const wsAdmin = effectiveWs ? getWorkspaceNavigation(effectiveWs) : [];
+  const accountItems: NavItem[] = [
+    ...navigation.filter((i) => i.href !== '/workspaces' && !wsTopHrefs.includes(i.href)),
+    ...(user?.isSuperadmin
+      ? [{ title: 'Platform AI', href: '/admin/ai-config', icon: SlidersHorizontal } as NavItem]
+      : []),
+  ];
+
+  const width = collapsed ? 'w-14' : 'w-56';
+
+  // One row renderer for the flat lists (handles the Inbox badge + external docs link).
+  const renderLink = (item: NavItem) => {
+    const Icon = item.icon;
+    const isActive = pathname === item.href || (item.href !== '/' && pathname.startsWith(item.href));
+    const showBadge = item.title === 'Inbox' && unread > 0;
+    const className = cn(
+      'mx-2 flex items-center gap-3 rounded-md px-[0.625rem] py-2 text-sm font-medium transition-colors hover:bg-muted',
+      isActive ? 'bg-muted text-primary' : 'text-muted-foreground hover:text-foreground',
+    );
+    const inner = (
+      <>
+        <span className="relative inline-flex shrink-0">
+          <Icon className="h-5 w-5" />
+          {showBadge && (
+            <span className="absolute -right-2 -top-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold leading-none text-primary-foreground">
+              {unread > 9 ? '9+' : unread}
+            </span>
+          )}
+        </span>
+        {!collapsed && <span className="whitespace-nowrap">{item.title}</span>}
+      </>
+    );
+    // The docs site is a separate app behind a rewrite — full navigation, no RSC transition.
+    if (item.external) {
+      return <a key={item.href} href={item.href} title={item.title} className={className}>{inner}</a>;
+    }
+    return <Link key={item.href} href={item.href} title={item.title} className={className}>{inner}</Link>;
+  };
+
+  return (
+    <nav
+      className={cn(
+        'sticky top-16 flex h-[calc(100vh-4rem)] shrink-0 flex-col overflow-hidden border-r bg-background transition-[width] duration-200 ease-out',
+        width,
+      )}
+    >
+      {/* Workspace switcher */}
+      <div className="shrink-0 border-b p-2">
+        {collapsed ? (
+          <Link
+            href={effectiveWs ? `/workspaces/${effectiveWs}` : '/workspaces'}
+            title={activeName || 'Workspace'}
+            className="flex items-center justify-center rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            <Building2 className="h-5 w-5 shrink-0" />
+          </Link>
+        ) : (
+          <div className="flex items-center gap-2 px-1">
+            <Building2 className="h-5 w-5 shrink-0 text-muted-foreground" />
+            {workspaces.length > 1 ? (
+              <select
+                value={effectiveWs}
+                onChange={(e) => switchWs(e.target.value)}
+                title="Switch workspace"
+                className="h-8 w-full min-w-0 rounded-md border bg-background px-1.5 text-sm font-semibold"
+              >
+                {workspaces.map((w) => <option key={w.slug} value={w.slug}>{w.name || w.slug}</option>)}
+              </select>
+            ) : (
+              <Link
+                href={effectiveWs ? `/workspaces/${effectiveWs}` : '/workspaces'}
+                className="truncate text-sm font-semibold hover:underline"
+              >
+                {activeName || 'Workspace'}
+              </Link>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Scrollable nav: workspace pages, then a cross-workspace Account section */}
+      <div className="flex flex-1 flex-col overflow-y-auto py-2">
+        <div className="flex flex-col gap-1">
+          {wsTop.map(renderLink)}
+          {wsAdmin.map((item) => {
             const Icon = item.icon;
-            const isActive = pathname === item.href ||
-              (item.href !== `/${owner}/${repo}` && pathname.startsWith(item.href));
-
+            const isActive = pathname === item.href || pathname.startsWith(item.href);
             return (
               <Link
                 key={item.href}
                 href={item.href}
                 title={item.title}
                 className={cn(
-                  "mx-2 flex items-center gap-3 rounded-md px-[0.625rem] py-2 text-sm font-medium transition-colors hover:bg-muted",
-                  isActive ? "bg-muted text-primary" : "text-muted-foreground hover:text-foreground"
+                  'mx-2 flex items-center gap-3 rounded-md px-[0.625rem] py-2 text-sm font-medium transition-colors hover:bg-muted',
+                  isActive ? 'bg-muted text-primary' : 'text-muted-foreground hover:text-foreground',
                 )}
               >
                 <Icon className="h-5 w-5 shrink-0" />
-                <span className="whitespace-nowrap opacity-0 transition-opacity duration-200 group-hover:opacity-100">
-                  {item.title}
-                </span>
+                {!collapsed && <span className="whitespace-nowrap">{item.title}</span>}
               </Link>
             );
           })}
         </div>
-      </nav>
-    </div>
+
+        <div className="mt-4 flex flex-col gap-1 border-t pt-3">
+          {!collapsed && (
+            <span className="mx-3 mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground/60">
+              Account
+            </span>
+          )}
+          {accountItems.map(renderLink)}
+        </div>
+      </div>
+
+      {/* Expand / collapse toggle */}
+      <div className="shrink-0 border-t p-2">
+        <button
+          type="button"
+          onClick={toggleCollapsed}
+          title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          aria-pressed={!collapsed}
+          className="flex w-full items-center gap-3 rounded-md px-[0.625rem] py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+        >
+          {collapsed ? <PanelLeftOpen className="h-5 w-5 shrink-0" /> : <PanelLeftClose className="h-5 w-5 shrink-0" />}
+          {!collapsed && <span className="whitespace-nowrap">Collapse</span>}
+        </button>
+      </div>
+    </nav>
   );
 }

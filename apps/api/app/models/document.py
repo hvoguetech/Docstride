@@ -3,10 +3,14 @@
 import enum
 
 from sqlalchemy import Column, String, DateTime, Text, ForeignKey, Integer, JSON, Boolean, Float, UniqueConstraint, Enum
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import UUID, JSONB
+from pgvector.sqlalchemy import Vector
 from .ltree_type import LTREE
+
+# Doc-chunk embedding dim — OpenAI text-embedding-3-small (matches CodeChunk.EMBEDDING_DIM).
+DOC_EMBEDDING_DIM = 1536
 from sqlalchemy.sql import func
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import relationship, backref
 import uuid
 
 from ..core.database import Base
@@ -72,10 +76,19 @@ class Folder(Base):
         default=uuid.uuid4,
         index=True
     )
+    # Legacy repo binding — nullable now that folders can live directly under a workspace
+    # (docs decoupling, atlas #421/#422). Kept during the transition.
     repository_id = Column(
         UUID(as_uuid=True),
         ForeignKey("repositories.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
+        index=True
+    )
+    # Workspace-level folder home (project-independent). Set for new/migrated folders.
+    workspace_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=True,
         index=True
     )
     parent_id = Column(
@@ -279,6 +292,39 @@ class Document(Base):
         nullable=True,
         index=True,
     )
+    # What project context the writer grounded the last generation on (atlas #401): {specs, code,
+    # issues} counts — powers the "Grounded on N specs · M code · K issues" chip.
+    grounding = Column(JSONB, nullable=True)
+    # ── Scan target (atlas #501): a GitHub repo the spec-writer VM clones + reads for GROUNDING,
+    # independent of the owning project (repository_id). Lets a workspace-level (project-less) spec
+    # attach a repo to scan without turning it into a project. NULL = nothing to scan (unless the doc
+    # belongs to a project, whose repo is used). Resolved by spec_writer_sdk.resolve_scan_source.
+    scan_github_url = Column(String(512), nullable=True)
+    scan_github_owner = Column(String(512), nullable=True)
+    scan_github_repo = Column(String(512), nullable=True)
+    scan_github_branch = Column(String(512), nullable=True)
+    # A LIST of repos to scan (atlas #502): [{owner, repo, github_url, branch}]. Supersedes the single
+    # scan_github_* above (kept as legacy). A project-bound spec grounds on the project repo PLUS these.
+    scan_repos = Column(JSONB, nullable=True)
+    # Custom metadata field VALUES (DMS governance) — { field_key: value } keyed by the workspace's
+    # DocumentFieldDefinition keys. Free-form JSONB so adding a field never needs a migration; the
+    # definitions (label/type/options/required) live in document_field_definitions.
+    properties = Column(JSONB, nullable=True)
+    # ── Records management (DMS governance) ──
+    # Legal hold: while True, the doc cannot be hard-deleted OR expire, regardless of retention —
+    # for litigation/audit. Retention: must be kept until retention_until; deletion before then is
+    # blocked (after it, the doc may be disposed). Hold overrides everything.
+    legal_hold = Column(Boolean, nullable=False, server_default="false", default=False)
+    legal_hold_reason = Column(Text, nullable=True)
+    retention_until = Column(DateTime(timezone=True), nullable=True)
+    retention_reason = Column(Text, nullable=True)
+    # ── Routed sign-off (DMS governance approval workflow) ──
+    # A doc can be routed to one or more human approvers who each formally sign off. When ALL
+    # routed approvers approve, the doc is approved-of-record (signoff_status='approved') and
+    # locked/frozen; any rejection flips it to 'rejected'. NULL = never routed. Distinct from the
+    # spec gate (readiness→agent_ready, engineer-owned); sign-off applies to ANY document type.
+    signoff_status = Column(String(20), nullable=True)  # None | "pending" | "approved" | "rejected"
+    signed_off_at = Column(DateTime(timezone=True), nullable=True)
     # Orthogonal to category: this doc is a reusable template/skeleton, not real content.
     is_template = Column(
         Boolean,
@@ -518,6 +564,9 @@ class DocumentComment(Base):
     line_start = Column(Integer, nullable=True)
     line_end = Column(Integer, nullable=True)
     resolved = Column(Boolean, default=False, nullable=False)
+    # Who resolved it + when (atlas #447 follow-up) — powers "resolved by <name>" in the comments view.
+    resolved_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
+    resolved_at = Column(DateTime(timezone=True), nullable=True)
     revision_number = Column(Integer, nullable=True)
     created_at = Column(
         DateTime(timezone=True),
@@ -525,13 +574,68 @@ class DocumentComment(Base):
         nullable=False,
     )
 
-    # Relationships
+    # Relationships. Two FKs to users (author + resolver), so foreign_keys must be explicit.
     document = relationship("Document", backref="doc_comments")
     review = relationship("DocumentReview", backref="comments")
-    author = relationship("User", backref="doc_comments_authored")
+    author = relationship("User", foreign_keys=[author_id], backref="doc_comments_authored")
+    resolver = relationship("User", foreign_keys=[resolved_by_id])
 
     def __repr__(self) -> str:
         return f"<DocumentComment(id={self.id}, document_id={self.document_id})>"
+
+
+# Annotation status: active (anchored) | stale (span not found at the current revision — needs
+# re-anchor) | resolved (dismissed). See DOC_ANNOTATIONS_ENABLED + api/documents annotations.
+ANNOTATION_STATUSES = ("active", "stale", "resolved")
+
+
+class DocumentAnnotation(Base):
+    """A highlighted SPAN of a document (atlas #540), the anchor a highlight-scoped issue points at.
+
+    Complements the line-range DocumentComment (#254): this is a CHARACTER-level anchor stored
+    OUT-OF-BAND (the editor round-trips markdown, not ProseMirror JSON, and the read-only spec view is
+    rendered markdown — so an inline TipTap mark would neither serialize nor display). The anchor is
+    two layers over ``content_text``: ``from_pos``/``to_pos`` are character offsets into the revision's
+    ``content_text`` (the fast path), and ``quoted_text`` + ``prefix``/``suffix`` are the W3C
+    text-quote fallback used to re-locate the span when the doc is edited (the robust path). Pinned to
+    the ``revision_id`` it was made against, so it can be flagged ``stale`` when the doc moves on and
+    the quote no longer resolves. The frontend renders the highlight as an overlay from these fields.
+
+    An annotation may back zero or more issues (the link lives on ``issue_documents.annotation_id``),
+    so it can also stand alone as a pure highlight/comment later (P3)."""
+
+    __tablename__ = "document_annotations"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    document_id = Column(
+        UUID(as_uuid=True), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True)
+    workspace_id = Column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="SET NULL"), nullable=True, index=True)
+    # The revision this span was anchored against (staleness = document.current_revision_id moved on).
+    revision_id = Column(
+        UUID(as_uuid=True), ForeignKey("document_revisions.id", ondelete="SET NULL"), nullable=True)
+    # Character offsets into the revision's content_text at creation — the fast path (re-verified
+    # against quoted_text on read; the text-quote is the durable anchor if the doc was edited).
+    from_pos = Column(Integer, nullable=False)
+    to_pos = Column(Integer, nullable=False)
+    # W3C text-quote anchor: the selected text + a short window of surrounding context to re-locate by.
+    quoted_text = Column(Text, nullable=False)
+    prefix = Column(String(200), nullable=True)
+    suffix = Column(String(200), nullable=True)
+    status = Column(String(20), nullable=False, default="active", server_default="active", index=True)
+    created_by_id = Column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    # passive_deletes → let the DB's ondelete=CASCADE remove annotations when a doc is deleted,
+    # rather than the ORM trying to NULL the NOT-NULL document_id.
+    document = relationship("Document", backref=backref("annotations", passive_deletes=True))
+    created_by = relationship("User")
+
+    def __repr__(self) -> str:
+        return f"<DocumentAnnotation(id={self.id}, document_id={self.document_id}, status={self.status})>"
 
 
 class ACCategory(str, enum.Enum):
@@ -595,6 +699,21 @@ class SpecSection(Base):
         String(500),
         nullable=True
     )
+    # Nesting (atlas #410): a subsection points at its parent section; level = heading depth
+    # (2 = ##, 3 = ###, …). Top-level sections have parent_id NULL, level 2. Additive — existing
+    # rows default to top-level, so flat consumers are unaffected.
+    parent_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("spec_sections.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    level = Column(
+        Integer,
+        nullable=False,
+        server_default="2",
+        default=2,
+    )
     created_at = Column(
         DateTime(timezone=True),
         server_default=func.now()
@@ -655,12 +774,23 @@ class AcceptanceCriterion(Base):
     # NULL is treated as "manual". The agent that extracts AC proposes the mapping;
     # a human ratifies it at approve_spec.
     verification_method = Column(Text, nullable=True)
+    # AC-level implementing issue. Overrides the section's linked issue for THIS clause,
+    # so one section's ACs can be attributed to different issues — a release can then
+    # express "satisfies AC-5, AC-6 but not AC-7" precisely. NULL = inherit the section's
+    # linked_issue_id (the common case; most sections map 1:1 to an issue).
+    linked_issue_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("issues.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     position = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
     # Relationships
     verifier = relationship("User", backref="verified_criteria")
+    linked_issue = relationship("Issue", backref="linked_acceptance_criteria")
 
     def __repr__(self) -> str:
         return f"<AcceptanceCriterion(id={self.id}, status={self.status})>"
@@ -780,6 +910,55 @@ class DocumentVerification(Base):
         return f"<DocumentVerification(doc={self.document_id}, verifier={self.verifier_id}, type={self.verifier_type})>"
 
 
+class DocumentSignoff(Base):
+    """One routed approver's formal sign-off on a document (DMS governance approval).
+
+    A document is routed to one or more human approvers; each records an approve/reject
+    decision with an optional note. When every routed approver has approved, the document
+    becomes approved-of-record (Document.signoff_status='approved') and is locked/frozen; a
+    single rejection flips the document to 'rejected'. One row per (document, approver) —
+    re-routing to the same approver resets that row to pending. Accountability sits with
+    humans, so only humans are routed as approvers."""
+
+    __tablename__ = "document_signoffs"
+    __table_args__ = (
+        UniqueConstraint(
+            "document_id", "approver_id",
+            name="uq_document_signoffs_document_id_approver_id",
+        ),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    document_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("documents.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    approver_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    requested_by_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    status = Column(String(20), nullable=False, default="pending")  # pending | approved | rejected
+    note = Column(Text, nullable=True)
+    decided_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    document = relationship("Document", backref="signoffs")
+    approver = relationship("User", foreign_keys=[approver_id])
+    requested_by = relationship("User", foreign_keys=[requested_by_id])
+
+    def __repr__(self) -> str:
+        return f"<DocumentSignoff(doc={self.document_id}, approver={self.approver_id}, status={self.status})>"
+
+
 class DocumentChunk(Base):
     """Retrieval-ready sub-unit of a document (context supply chain, Phase 1).
 
@@ -807,6 +986,10 @@ class DocumentChunk(Base):
     heading = Column(String(500), nullable=True)  # nearest section heading, if any
     content = Column(Text, nullable=False)
     token_count = Column(Integer, nullable=False, default=0)
+    # pgvector semantic index (atlas #263 Phase 3) — NULL when no embed key; lexical retrieval still
+    # works. Mirrors CodeChunk.embedding so context_assembly can do hybrid (cosine + term-overlap).
+    embedding = Column(Vector(DOC_EMBEDDING_DIM), nullable=True)
+    embedding_model = Column(String(64), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     document = relationship("Document", backref="chunks")

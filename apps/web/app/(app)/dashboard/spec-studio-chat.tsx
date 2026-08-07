@@ -19,8 +19,9 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
-import { Sparkles, Upload, Loader2, FileText, Activity, Plus, Github } from 'lucide-react';
-import { subscribeRunStream } from '@/lib/run-stream';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Sparkles, Upload, Loader2, FileText, Activity, Plus, X, Send, Check, UserPlus, GitBranch } from 'lucide-react';
+import { subscribeRunStream, subscribeEventStream } from '@/lib/run-stream';
 import { Reasoning } from '@/components/ai/reasoning';
 import { Response } from '@/components/ai/response';
 
@@ -41,12 +42,94 @@ interface LaunchResponse {
 
 type Launch = LaunchResponse & { owner: string; repo: string };
 
+// Minimal LCS line diff for the refine proposal preview (atlas #446).
+function lineDiff(a: string, b: string): { t: 'ctx' | 'add' | 'del'; s: string }[] {
+  const al = a.split('\n'); const bl = b.split('\n');
+  const m = al.length; const n = bl.length;
+  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
+  for (let i = m - 1; i >= 0; i--) for (let j = n - 1; j >= 0; j--)
+    dp[i][j] = al[i] === bl[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  const out: { t: 'ctx' | 'add' | 'del'; s: string }[] = [];
+  let i = 0; let j = 0;
+  while (i < m && j < n) {
+    if (al[i] === bl[j]) { out.push({ t: 'ctx', s: al[i] }); i++; j++; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) { out.push({ t: 'del', s: al[i] }); i++; }
+    else { out.push({ t: 'add', s: bl[j] }); j++; }
+  }
+  while (i < m) { out.push({ t: 'del', s: al[i] }); i++; }
+  while (j < n) { out.push({ t: 'add', s: bl[j] }); j++; }
+  return out;
+}
+
+interface PendingRefine { proposed: string; current: string; owner: string; repo: string; docId: string }
+
+// A turn in the shared, persisted spec-session conversation (atlas #464 P2). Seeded from the server
+// on open, streamed live to every participant, and posted back when the local user contributes.
+interface SessionMsg {
+  id: string;
+  role: 'user' | 'assistant' | 'system' | string;
+  author_username?: string | null;
+  content: string;
+  meta?: { kind?: string; q?: string; citations?: string[]; [k: string]: unknown } | null;
+  created_at?: string | null;
+}
+
+// Chat slash-commands — a keyboard-navigable menu appears while typing "/".
+const COMMANDS = [
+  { cmd: '/spec', args: '<type> — <what to build>', hint: 'draft a new spec of a given type',
+    usage: 'Usage: /spec <type> — <what to build>  ·  e.g. /spec Product Spec — a billing dashboard' },
+  { cmd: '/ask', args: '<question>', hint: 'answer from the spec + its decision trail (read-only)',
+    usage: 'Usage: /ask <question> — e.g. /ask what did we decide about auth?' },
+  { cmd: '/refine', args: '<section> - <change>', hint: 'rewrite just that section',
+    usage: 'Usage: /refine <section> - <change>  ·  e.g. /refine Goals - add scalability requirements' },
+  { cmd: '/invite', args: '@member | link', hint: 'share this spec — a member, or a link anyone signed-in can open',
+    usage: 'Usage: /invite @username (share with a member)  ·  /invite link (a link anyone signed in can open to watch)' },
+  { cmd: '/plan', args: '', hint: 'break this spec into an epic + user stories (opens the Plan tab)',
+    usage: 'Usage: /plan — decompose the active spec into an epic + INVEST stories to review in the Plan tab' },
+  { cmd: '/review', args: '', hint: 'submit this spec for review (draft → in review)',
+    usage: 'Usage: /review — submit the active spec for engineering review (every section needs ≥1 acceptance criterion)' },
+];
+
+// A node of a document type's structure template (atlas #372) — title + hint, optional flag, nesting.
+interface TplSection { title: string; hint?: string; required?: boolean; children?: TplSection[] }
+
+// Render a template's section tree as a compact outline (the "this is what we'll draft" preview).
+function TemplateOutline({ sections, level = 0 }: { sections: TplSection[]; level?: number }) {
+  return (
+    <ul className={level ? 'ml-3 mt-0.5 space-y-1 border-l pl-3' : 'space-y-1.5'}>
+      {sections.map((s, i) => (
+        <li key={`${s.title}-${i}`}>
+          <div className="flex items-baseline gap-1.5">
+            <span className="text-sm font-medium">{s.title}</span>
+            {s.required === false && (
+              <span className="text-[10px] uppercase tracking-wide text-muted-foreground">optional</span>
+            )}
+          </div>
+          {s.hint && <div className="text-xs text-muted-foreground">{s.hint}</div>}
+          {s.children?.length ? <TemplateOutline sections={s.children} level={level + 1} /> : null}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function SpecStudioChat({
   repos: initialRepos,
   onSpecCreated,
+  onWorkspaceSpecCreated,
+  workspaceSlug,
   activeRepo,
-  onAttachRepo,
-  onSpecSelected,
+  activeDocId,
+  activeSpecTitle,
+  onClearActiveSpec,
+  onSpecEdited,
+  onOpenPlan,
+  presetCategory,
+  presetPrompt,
+  branch,
+  scanRepos,
+  onOpenScanPicker,
+  onRemoveScanRepo,
   layout = 'card',
   children,
 }: {
@@ -54,11 +137,38 @@ export function SpecStudioChat({
   // Fired when a generate/upload run finishes and a spec doc exists — lets a host (the Builder)
   // surface the doc's captured clarifying questions as separate answerable cards.
   onSpecCreated?: (info: { owner: string; repo: string; docId: string }) => void;
-  // Builder host context: when set, the project is chosen upstream (left rail), so we drop the
-  // redundant project picker and show a SPEC picker instead; the GitHub attach CTA lives here too.
+  // Fired when a project-less generate drafts a WORKSPACE-level spec (atlas #401 Phase 2b): there
+  // is no owner/repo, only the workspace + the new doc. Host routes to the workspace doc-view.
+  onWorkspaceSpecCreated?: (info: { slug: string; docId: string; specUrl?: string | null }) => void;
+  // The Builder's active workspace — enables the repo-less "draft without a project" path.
+  workspaceSlug?: string;
+  // Builder host context: when set, the project is chosen upstream, so we drop the redundant
+  // project picker; the GitHub attach CTA lives here too.
   activeRepo?: string;
-  onAttachRepo?: (text: string) => void;
-  onSpecSelected?: (docId: string) => void;
+  // The active spec is chosen in the Builder's TOP-BAR switcher (not here). We reflect it as an
+  // @-reference chip in the composer and key refine/build/intent-routing off it; the title and a
+  // clear-callback (chip ✕ → "New spec") come with it.
+  activeDocId?: string;
+  activeSpecTitle?: string;
+  onClearActiveSpec?: () => void;
+  // Fired after a chat slash-command edits the spec (e.g. /refine) so the host can refresh the Spec tab.
+  onSpecEdited?: () => void;
+  // Fired when a free-text message is classified as a "plan" intent (atlas #495) so the host opens
+  // the Plan tab (the planner lives there).
+  onOpenPlan?: () => void;
+  // The document type to draft the NEXT new spec as — the Builder's "+ New" menu sets this when the
+  // user picks a doc type. Seeds the composer's category (which they can still change).
+  presetCategory?: string;
+  // The Builder's "+ New → Spec → <type>" seeds the composer with a "/spec <type> — " command line
+  // so the user can see and complete the spec-creation command (they can still edit it).
+  presetPrompt?: string;
+  // The active PROJECT repo's branch — shown as the base chip in the "repos in scope" bar (panel).
+  branch?: string;
+  // Repos attached to SCAN for grounding (atlas #502) — EXTRA sources beyond the project repo, no
+  // project created. Shown as removable chips in the scope bar; ride the workspace-generate call.
+  scanRepos?: { owner: string; repo: string; github_url: string; branch: string | null }[];
+  onOpenScanPicker?: () => void;             // open the multi-select "attach repos to scan" picker
+  onRemoveScanRepo?: (githubUrl: string) => void;  // detach one scan repo
   // 'card'  → the dashboard widget (bordered Card, everything stacked).
   // 'panel' → the Builder middle pane: a full-height chat column whose transcript (empty-state,
   //           streamed run, and `children` such as the clarifying-questions panel) scrolls above
@@ -73,29 +183,150 @@ export function SpecStudioChat({
   const usable = repos.filter((r) => r.owner?.username);
   const [target, setTarget] = useState<string>(''); // "owner/name"
   useEffect(() => {
-    if (!activeRepo && !target && usable.length) setTarget(`${usable[0].owner!.username}/${usable[0].name}`);
-  }, [usable, target, activeRepo]);
-  // Builder controls the project via the left rail → keep target in sync.
-  useEffect(() => { if (activeRepo) setTarget(activeRepo); }, [activeRepo]);
-
-  // Specs of the active project — the composer's picker in Builder context.
-  const [specs, setSpecs] = useState<{ id: string; title: string }[]>([]);
-  const [pickedSpec, setPickedSpec] = useState('');
+    // Auto-pick a project ONLY in the standalone dashboard card. In the Builder panel the host
+    // owns the project (incl. the deliberate "no project → workspace spec" mode), so we never
+    // second-guess it with a default — else the repo-less draft path would be unreachable.
+    if (layout !== 'panel' && !activeRepo && !target && usable.length) {
+      setTarget(`${usable[0].owner!.username}/${usable[0].name}`);
+    }
+  }, [usable, target, activeRepo, layout]);
+  // Builder controls the project via the top-bar switcher → mirror it, and clear on "no project".
   useEffect(() => {
-    if (!activeRepo) { setSpecs([]); return; }
-    const [o, ...rest] = activeRepo.split('/');
-    const r = rest.join('/');
-    let cancelled = false;
-    apiFetch<{ id: string; title: string }[]>(`/repos/${o}/${r}/documents/specs-overview`)
-      .then((res) => { if (!cancelled) setSpecs(Array.isArray(res) ? res : []); })
-      .catch(() => { if (!cancelled) setSpecs([]); });
-    setPickedSpec('');
-    return () => { cancelled = true; };
-  }, [activeRepo]);
+    if (activeRepo) setTarget(activeRepo);
+    else if (layout === 'panel') setTarget('');
+  }, [activeRepo, layout]);
+
+  // The active spec is chosen in the Builder's top-bar switcher and passed in as activeDocId;
+  // refine / build / intent-routing all key off it.
+  const pickedSpec = activeDocId || '';
 
   const [prompt, setPrompt] = useState('');
+  // "Kind of spec" = the target project's document category. Drives which structure template the
+  // backend spec_writer drafts against (product-spec by default). Fetched per project.
+  const [category, setCategory] = useState('product-spec');
+  const [categories, setCategories] = useState<{ slug: string; name: string }[]>([]);
+  // Resolved structure templates per document type — used to PREVIEW the selected type's structure
+  // in the intro so you see what you're about to draft (atlas #372).
+  const [templates, setTemplates] = useState<{ category_slug: string; name: string; sections: TplSection[] }[]>([]);
+  // Upload flow: a picked file waits here until the user confirms its document TYPE (atlas #372) — we
+  // no longer assume an upload is a product spec and send it to the planner blind.
+  const [pendingUpload, setPendingUpload] = useState<File | null>(null);
+  const [uploadCat, setUploadCat] = useState('product-spec');
+  useEffect(() => {
+    const [o, r] = target.split('/');
+    if (!o || !r) { setCategories([]); return; }
+    let cancelled = false;
+    apiFetch<{ slug: string; name: string }[]>(`/repos/${o}/${r}/document-categories`)
+      .then((rows) => {
+        if (cancelled) return;
+        const list = Array.isArray(rows) ? rows : [];
+        setCategories(list);
+        // Keep a valid selection: prefer product-spec, else the first category.
+        setCategory((cur) =>
+          list.some((c) => c.slug === cur)
+            ? cur
+            : (list.find((c) => c.slug === 'product-spec')?.slug ?? list[0]?.slug ?? 'product-spec'),
+        );
+      })
+      .catch(() => { if (!cancelled) setCategories([]); });
+    return () => { cancelled = true; };
+  }, [target]);
+
+  // The Builder's "+ New" menu picks a doc type → seed the composer's category with it (the user can
+  // still change it in the composer). Runs when the host changes presetCategory.
+  useEffect(() => {
+    if (presetCategory) setCategory(presetCategory);
+  }, [presetCategory]);
+
+  // "+ New → Spec → <type>" also seeds the composer with the "/spec <type> — " command line, so the
+  // spec-creation command is visible and ready to complete. Keyed on presetPrompt.
+  useEffect(() => {
+    if (presetPrompt) setPrompt(presetPrompt);
+  }, [presetPrompt]);
+
+  // Resolved structure templates for this workspace's document types — to preview the selected type.
+  useEffect(() => {
+    if (!workspaceSlug) { setTemplates([]); return; }
+    let cancelled = false;
+    apiFetch<{ category_slug: string; name: string; sections: TplSection[] }[]>(
+      `/workspaces/${encodeURIComponent(workspaceSlug)}/document-templates`)
+      .then((rows) => { if (!cancelled) setTemplates(Array.isArray(rows) ? rows : []); })
+      .catch(() => { if (!cancelled) setTemplates([]); });
+    return () => { cancelled = true; };
+  }, [workspaceSlug]);
+
+  // Reference documents (@ mention / + picker): ANY doc the user can access, across projects — not
+  // just the active project's — so each carries its project (owner/repo) for disambiguation.
+  const [docs, setDocs] = useState<{ id: string; title: string; owner: string; repo: string }[]>([]);
+  const [refs, setRefs] = useState<{ id: string; title: string; owner?: string; repo?: string }[]>([]);
+  // Mentionable workspace members — powers the @-picker in /invite context (vs the doc picker).
+  const [members, setMembers] = useState<{ username: string; avatar_url?: string | null; user_type?: string }[]>([]);
+  const [mention, setMention] = useState<{ open: boolean; query: string; start: number }>({ open: false, query: '', start: -1 });
+  const [mentionIdx, setMentionIdx] = useState(0);
+  const [cmdIdx, setCmdIdx] = useState(0);
+  const [sectionIdx, setSectionIdx] = useState(0);
+  const [specSections, setSpecSections] = useState<string[]>([]);   // active spec's headings — power /refine intellisense
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch<{ documents: { id: string; title: string; owner: string; repo: string }[] }>('/builder/documents')
+      .then((d) => { if (!cancelled) setDocs(Array.isArray(d?.documents) ? d.documents : []); })
+      .catch(() => { if (!cancelled) setDocs([]); });
+    return () => { cancelled = true; };
+  }, []);
+
+  // Fetch mentionable workspace members while the @-picker is open in /invite context — prefix-searched
+  // server-side (repo's workspace members + owner) so /invite @ suggests people, not documents.
+  useEffect(() => {
+    if (!mention.open || !/^\/invite\b/.test(prompt)) { setMembers([]); return; }
+    const [o, ...rest] = (target || '').split('/');
+    const r = rest.join('/');
+    if (!o || !r) { setMembers([]); return; }
+    let cancelled = false;
+    apiFetch<{ users: { username: string; avatar_url?: string | null; user_type?: string }[] }>(
+      `/repos/${encodeURIComponent(o)}/${encodeURIComponent(r)}/mentions/suggest?q=${encodeURIComponent(mention.query)}`)
+      .then((d) => { if (!cancelled) setMembers(Array.isArray(d?.users) ? d.users : []); })
+      .catch(() => { if (!cancelled) setMembers([]); });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mention.open, mention.query, prompt, target]);
+
+  // The active spec's section headings (## and deeper) — the known values that power /refine's
+  // argument intellisense, so the section is *selected* from a list rather than delimiter-parsed.
+  useEffect(() => {
+    const [o, ...rest] = (target || '').split('/');
+    const r = rest.join('/');
+    if (!pickedSpec || !o || !r) { setSpecSections([]); return; }
+    let cancelled = false;
+    apiFetch<{ content_text?: string; current_revision?: { content_text?: string } }>(
+      `/repos/${o}/${r}/documents/${pickedSpec}`)
+      .then((d) => {
+        if (cancelled) return;
+        const body = d.content_text || d.current_revision?.content_text || '';
+        const heads: string[] = [];
+        for (const line of body.split('\n')) {
+          const m = line.match(/^#{2,6}\s+(.+?)\s*#*\s*$/);
+          if (m) heads.push(m[1].trim());
+        }
+        setSpecSections(heads);
+      })
+      .catch(() => { if (!cancelled) setSpecSections([]); });
+    return () => { cancelled = true; };
+  }, [pickedSpec, target]);
+
+  // Attached references are context-specific — clear them when the project or active spec changes.
+  useEffect(() => { setRefs([]); }, [activeDocId, target]);
+
   const [busy, setBusy] = useState(false);
+  const [routing, setRouting] = useState(false);   // classifying intent for the unified Send
+  const [askIntent, setAskIntent] = useState(false); // classifier was unsure → ask refine vs new
+  // Chat slash-commands: /ask answers (read-only Q&A over the spec + its decision trail) accumulate here.
+  const [askAnswers, setAskAnswers] = useState<{ q: string; a: string; citations: string[] }[]>([]);
+  const [asking, setAsking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The shared, persisted spec-session conversation (atlas #464 P2) — seeded on open + streamed live.
+  const [sessionMsgs, setSessionMsgs] = useState<SessionMsg[]>([]);
+  const sessionAbortRef = useRef<AbortController | null>(null);
 
   // Inline "create new project" — name + optional stack (drives code-gen scaffolding).
   const [creating, setCreating] = useState(false);
@@ -107,12 +338,16 @@ export function SpecStudioChat({
   const [thinking, setThinking] = useState('');
   const [output, setOutput] = useState('');
   const [streaming, setStreaming] = useState(false);
+  const [following, setFollowing] = useState(false);   // this stream is someone else's run we're watching
+  const [pendingRefine, setPendingRefine] = useState<PendingRefine | null>(null);
+  const [applying, setApplying] = useState(false);
   const [done, setDone] = useState(false);
   // Transport + rAF-batched buffers: token deltas accumulate in a ref and flush to state once per
   // frame so a fast stream doesn't trigger a re-render storm.
   const abortRef = useRef<AbortController | null>(null);
   const bufRef = useRef({ thinking: '', output: '' });
   const rafRef = useRef<number | null>(null);
+  const followRef = useRef<string | null>(null);   // run id we're already following (watch-along)
 
   useEffect(() => () => {
     abortRef.current?.abort();
@@ -240,14 +475,141 @@ export function SpecStudioChat({
     }
   }
 
-  async function run(mode: 'generate' | 'upload' | 'refine' | 'build', file?: File) {
+  // Watch-along (atlas #272): when a spec is open in the Builder and we're NOT the one running it,
+  // poll for an active authoring run on that doc and follow it live — an invited member then sees the
+  // owner's draft stream in real time (the run stream fans out to every subscriber). Guarded off while
+  // we have our own run going (launch/streaming/busy) so the initiator never double-subscribes.
+  useEffect(() => {
+    if (layout !== 'panel' || !pickedSpec || streaming || busy || launch) return;
+    const { owner, repo } = splitTarget();
+    if (!owner || !repo) return;
+    let stop = false;
+    // The interval only ticks while we're idle (the effect early-returns and tears the interval down
+    // once streaming starts), so a tick attaches to at most one run; when it ends we resume and can
+    // attach to the next. followRef holds the last-followed id so we never re-subscribe to the same run.
+    const tick = async () => {
+      if (stop) return;
+      try {
+        const res = await apiFetch<{ runs: Array<{ run_id: string; status?: string; started_at?: string }> }>(
+          `/runs?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}&document_id=${pickedSpec}&limit=5`);
+        const now = Date.now();
+        const live = (res.runs || []).find((r) => {
+          const s = (r.status || '').toLowerCase();
+          if (s !== 'running' && s !== 'queued' && s !== 'pending') return false;
+          // Ignore stale "running" rows that never closed — only follow a recently-started run.
+          const started = r.started_at ? Date.parse(r.started_at) : now;
+          return Number.isNaN(started) || now - started < 15 * 60_000;
+        });
+        if (live && !stop && live.run_id !== followRef.current) {
+          followRef.current = live.run_id;
+          const l: Launch = {
+            run_id: live.run_id, status: live.status || 'running',
+            stream_url: `/api/v1/runs/${live.run_id}/stream`,
+            document_id: pickedSpec, spec_url: `/${owner}/${repo}/docs/${pickedSpec}`,
+            owner, repo,
+          };
+          setFollowing(true);
+          setLaunch(l);                                  // render the live-run panel for the watcher too
+          startStream(l).finally(() => setFollowing(false));
+        }
+      } catch { /* transient — retry next tick */ }
+    };
+    tick();
+    const iv = setInterval(tick, 5000);
+    return () => { stop = true; clearInterval(iv); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pickedSpec, target, layout, streaming, busy, launch]);
+
+  // A fresh spec / project clears any prior follow so we can attach to that doc's own live run.
+  useEffect(() => { followRef.current = null; setFollowing(false); }, [pickedSpec, target]);
+
+  // Append a session message, de-duped by id (the poster gets it from the POST response AND the SSE
+  // echo; remote participants only from SSE — id-dedupe keeps exactly one).
+  const appendSessionMsg = (m: SessionMsg) =>
+    setSessionMsgs((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
+
+  // Persist a turn to the shared session (server broadcasts it to every participant). Best-effort:
+  // a failure to record the conversation must never block the actual action.
+  const postSessionMessage = async (role: SessionMsg['role'], content: string, meta?: SessionMsg['meta']) => {
+    const { owner, repo } = splitTarget();
+    if (!pickedSpec || !owner || !repo) return;
+    try {
+      const m = await apiFetch<SessionMsg>(
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/session/messages`,
+        { method: 'POST', body: JSON.stringify({ role, content, meta: meta ?? null }) });
+      if (m?.id) appendSessionMsg(m);
+    } catch { /* conversation record is best-effort */ }
+  };
+
+  // Shared session: seed the conversation (late-join replay) then subscribe to its live SSE feed, so
+  // every participant viewing this spec sees the same messages in real time (atlas #464 P2).
+  useEffect(() => {
+    sessionAbortRef.current?.abort();
+    setSessionMsgs([]);
+    const { owner, repo } = splitTarget();
+    if (layout !== 'panel' || !pickedSpec || !owner || !repo) return;
+    const ac = new AbortController();
+    sessionAbortRef.current = ac;
+    const bd = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/session`;
+    apiFetch<{ messages: SessionMsg[] }>(`${bd}/messages`)
+      .then((d) => { if (!ac.signal.aborted) setSessionMsgs(Array.isArray(d?.messages) ? d.messages : []); })
+      .catch(() => { /* no access / none yet */ });
+    subscribeEventStream(`/api/v1${bd}/stream`, {
+      signal: ac.signal,
+      onFrame: (f) => {
+        if (f.type === 'session_message' && f.message) appendSessionMsg(f.message as SessionMsg);
+      },
+    }).catch(() => { /* stream drops are non-fatal — the seeded list still holds */ });
+    return () => { ac.abort(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pickedSpec, target, layout]);
+
+  async function run(mode: 'generate' | 'upload' | 'refine' | 'build', file?: File, uploadCategory?: string,
+                     promptOverride?: string, categoryOverride?: string) {
     if (busy) return;
     const { owner, repo } = splitTarget();
+    // /spec passes a clean description + resolved type; otherwise use the composer + category state.
+    const effPrompt = promptOverride ?? prompt;
+    const effCategory = categoryOverride ?? category;
+    // Repo-less path (#401 Phase 2b): no project attached, but a workspace is active → draft a
+    // WORKSPACE-level spec. It streams server-side; we hand the new doc to the host to open in the
+    // read-only workspace doc-view (the repo-keyed panes don't apply until a project is bound).
+    if (mode === 'generate' && (!owner || !repo) && workspaceSlug) {
+      if (!effPrompt.trim()) { setError('Describe the spec you want'); return; }
+      setBusy(true); setError(null); setLaunch(null);
+      try {
+        const res = await apiFetch<{ document_id: string; spec_url?: string | null }>(
+          `/studio/workspaces/${encodeURIComponent(workspaceSlug)}/specs/generate`,
+          { method: 'POST', body: JSON.stringify({
+            prompt: effPrompt, category: effCategory,
+            // Attach repos to SCAN for grounding (atlas #502) — the spec stays project-less.
+            ...(scanRepos?.length ? { scan_repos: scanRepos } : {}),
+          }) });
+        onWorkspaceSpecCreated?.({ slug: workspaceSlug, docId: res.document_id, specUrl: res.spec_url });
+      } catch (e: any) {
+        setError(e?.message || 'Something went wrong');
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     if (!owner || !repo) { setError('Pick or create a project first'); return; }
-    if (mode === 'generate' && !prompt.trim()) { setError('Describe the spec you want'); return; }
+    if (mode === 'generate' && !effPrompt.trim()) { setError('Describe the spec you want'); return; }
     if (mode === 'refine') {
       if (!pickedSpec) { setError('Select a spec to refine'); return; }
       if (!prompt.trim()) { setError('Describe the change to make'); return; }
+      // Propose-only (atlas #446): preview the revised spec (ID-preserving), show a diff + Apply
+      // gate — no direct write. Apply persists via POST .../revisions (recomputes structure/conformance).
+      setBusy(true); setError(null);
+      try {
+        const pr = await apiFetch<{ proposed_body: string; current_body: string }>(
+          `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/refine`,
+          { method: 'POST', body: JSON.stringify({ instruction: prompt, reference_document_ids: refs.map((r) => r.id), preview: true }) });
+        setPendingRefine({ proposed: pr.proposed_body, current: pr.current_body, owner, repo, docId: pickedSpec });
+      } catch (e: any) {
+        setError(e?.message || 'Refine failed');
+      } finally { setBusy(false); }
+      return;
     }
     if (mode === 'build' && !pickedSpec) { setError('Select a spec to build'); return; }
     setBusy(true); setError(null); setLaunch(null);
@@ -255,15 +617,9 @@ export function SpecStudioChat({
       let res: LaunchResponse;
       if (mode === 'generate') {
         res = await apiFetch<LaunchResponse>('/studio/specs/generate', {
-          method: 'POST', body: JSON.stringify({ owner, repo, prompt }),
+          method: 'POST',
+          body: JSON.stringify({ owner, repo, prompt: effPrompt, category: effCategory, reference_document_ids: refs.map((r) => r.id) }),
         });
-      } else if (mode === 'refine') {
-        // Freeform refine: fold the typed change into the selected spec (preserves stable IDs).
-        const rr = await apiFetch<{ run_id: string; stream_url: string }>(
-          `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/refine`,
-          { method: 'POST', body: JSON.stringify({ instruction: prompt }) });
-        res = { run_id: rr.run_id, status: 'running', stream_url: rr.stream_url,
-                document_id: pickedSpec, spec_url: `/${owner}/${repo}/docs/${pickedSpec}` };
       } else if (mode === 'build') {
         // Build the selected spec — the execution router picks preview vs autonomous.
         const br = await apiFetch<{ run_id: string; stream_url: string; route?: string }>(
@@ -276,6 +632,7 @@ export function SpecStudioChat({
         fd.append('file', file!);
         fd.append('owner', owner);
         fd.append('repo', repo);
+        fd.append('category', uploadCategory || category);  // the type the user picked on upload
         const token = getToken();
         const r = await fetch(`${API_URL}/api/v1/studio/specs/upload`, {
           method: 'POST', headers: token ? { Authorization: `Bearer ${token}` } : {}, body: fd,
@@ -284,8 +641,13 @@ export function SpecStudioChat({
         res = await r.json();
       }
       const l = { ...res, owner, repo };
-      setLaunch(l);
-      startStream(l);
+      if (mode === 'upload' && !(res as any).run_id) {
+        // A non-product-spec upload is imported (no planner run) — open the doc, don't stream a run.
+        if ((res as any).document_id) onSpecCreated?.({ owner, repo, docId: (res as any).document_id });
+      } else {
+        setLaunch(l);
+        startStream(l);
+      }
     } catch (e: any) {
       setError(e?.message || 'Something went wrong');
     } finally {
@@ -293,23 +655,101 @@ export function SpecStudioChat({
     }
   }
 
+  // Apply a previewed refine as a new revision (atlas #446) — POST .../revisions recomputes
+  // structure/ACs/conformance; the host refreshes the Spec tab via onSpecEdited.
+  async function applyRefine() {
+    if (!pendingRefine) return;
+    setApplying(true);
+    try {
+      await apiFetch(
+        `/repos/${encodeURIComponent(pendingRefine.owner)}/${encodeURIComponent(pendingRefine.repo)}/documents/${pendingRefine.docId}/revisions`,
+        { method: 'POST', body: JSON.stringify({
+          content_json: { type: 'doc', format: 'markdown', source: pendingRefine.proposed },
+          content_html: '', content_text: pendingRefine.proposed, summary: 'Refined via Builder chat',
+        }) });
+      setPendingRefine(null); setPrompt('');
+      onSpecEdited?.();
+    } catch (e: any) {
+      setError(e?.message || 'Failed to apply the change');
+    } finally { setApplying(false); }
+  }
+
+  // Pick the document TYPE before an upload is processed — so we don't assume it's a product spec
+  // (which drives its structure template + whether it's decomposed into stories) (atlas #372).
+  const uploadTypeDialog = (
+    <Dialog open={pendingUpload !== null} onOpenChange={(o) => { if (!o && !busy) setPendingUpload(null); }}>
+      <DialogContent className="max-w-md">
+        <DialogHeader><DialogTitle>What kind of document is this?</DialogTitle></DialogHeader>
+        <p className="text-sm text-muted-foreground">
+          Importing <span className="font-medium text-foreground">{pendingUpload?.name}</span>. Its type sets the
+          structure it&apos;s checked against — and only a Product Spec is decomposed into an epic + user stories.
+        </p>
+        <select
+          value={uploadCat}
+          onChange={(e) => setUploadCat(e.target.value)}
+          className="h-9 w-full rounded-md border bg-background px-2 text-sm"
+        >
+          {categories.length === 0 && <option value="product-spec">Product Spec</option>}
+          {categories.map((c) => <option key={c.slug} value={c.slug}>{c.name}</option>)}
+        </select>
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={() => setPendingUpload(null)} disabled={busy}>Cancel</Button>
+          <Button
+            onClick={() => { const f = pendingUpload; setPendingUpload(null); if (f) run('upload', f, uploadCat); }}
+            disabled={busy}
+            className="gap-1.5"
+          >
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />} Import
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+
+  const refineDialog = (
+    <Dialog open={pendingRefine !== null} onOpenChange={(o) => { if (!o && !applying) setPendingRefine(null); }}>
+      <DialogContent className="max-w-3xl w-[92vw]">
+        <DialogHeader><DialogTitle>Review proposed changes</DialogTitle></DialogHeader>
+        <div className="max-h-[60vh] overflow-auto rounded-md border p-2 font-mono text-[11px] leading-relaxed">
+          {pendingRefine && lineDiff(pendingRefine.current, pendingRefine.proposed).map((d, idx) => (
+            <div
+              key={idx}
+              className={d.t === 'add'
+                ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                : d.t === 'del' ? 'bg-red-500/10 text-red-700 dark:text-red-300'
+                : 'text-muted-foreground'}
+            >
+              <span className="select-none pr-2 opacity-60">{d.t === 'add' ? '+' : d.t === 'del' ? '−' : ' '}</span>
+              {d.s || ' '}
+            </div>
+          ))}
+        </div>
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={() => setPendingRefine(null)} disabled={applying}>Discard</Button>
+          <Button onClick={applyRefine} disabled={applying} className="gap-1.5">
+            {applying ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />} Apply
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+
   // Stage-aware: with a spec selected, the primary action is to build it (+ refine); otherwise draft.
   const specSelected = Boolean(activeRepo && pickedSpec);
 
   // ── Reusable pieces (shared by the card + panel layouts) ───────────────────
-  // Target: Builder shows a Spec picker (project is chosen in the left rail); the dashboard
-  // shows the Project picker.
-  const pickerRow = activeRepo ? (
-    <div className="flex items-center gap-2 flex-wrap">
-      <span className="text-sm text-muted-foreground">Spec</span>
-      <select
-        value={pickedSpec}
-        onChange={(e) => { const id = e.target.value; setPickedSpec(id); if (id) onSpecSelected?.(id); }}
-        className="h-8 max-w-[280px] rounded-md border bg-background px-2 text-sm"
-      >
-        <option value="">New spec…</option>
-        {specs.map((s) => <option key={s.id} value={s.id}>{s.title || 'Untitled'}</option>)}
-      </select>
+  // Deliberate "no project" mode (Builder chose it + a workspace exists): the draft lands at the
+  // workspace scope, so show that state instead of a project picker (#401 Phase 2b).
+  const noProjectMode = layout === 'panel' && !activeRepo && Boolean(workspaceSlug);
+  // Builder picks the active spec in the top-bar switcher (no in-chat picker); the dashboard still
+  // shows a Project picker.
+  const pickerRow = activeRepo ? null : noProjectMode ? (
+    <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+      <span className="inline-flex items-center gap-1.5 rounded-md bg-muted px-2 py-1 text-xs">
+        <FileText className="h-3 w-3" /> Workspace spec — no project
+      </span>
+      {/* Repos to scan live in the "repos in scope" bar atop the chat (atlas #502). */}
+      <span className="text-xs">Drafts to the workspace; attach repos to scan above.</span>
     </div>
   ) : (
     <div className="flex items-center gap-2 flex-wrap">
@@ -348,64 +788,507 @@ export function SpecStudioChat({
               return <option key={key} value={key}>{key}</option>;
             })}
           </select>
-          <Button size="sm" variant="outline" onClick={() => setCreating(true)}>
-            <Plus className="h-3.5 w-3.5 mr-1" /> New
-          </Button>
         </>
       )}
     </div>
   );
 
+  // Reference-doc autocomplete: available whenever a project is active — references seed a NEW draft
+  // OR add authoritative context to a refine. The active spec itself is excluded (already in play).
+  const refsEnabled = Boolean(target);
+  // @ is context-aware: inside an /invite command it picks a workspace MEMBER; otherwise a reference
+  // document. This is how we differentiate the two — same key, different known-value list.
+  const mentionIsMember = mention.open && /^\/invite\b/.test(prompt);
+  const mentionMatches = mention.open && refsEnabled && !mentionIsMember
+    ? docs.filter((d) => d.id !== pickedSpec && !refs.some((r) => r.id === d.id) &&
+        (!mention.query ||
+          d.title.toLowerCase().includes(mention.query.toLowerCase()) ||
+          `${d.owner}/${d.repo}`.toLowerCase().includes(mention.query.toLowerCase()))).slice(0, 8)
+    : [];
+  const memberMatches = mentionIsMember ? members.slice(0, 8) : [];   // server already prefix-filtered by q
+  const addRef = (doc: { id: string; title: string; owner?: string; repo?: string }) =>
+    setRefs((prev) => (prev.some((r) => r.id === doc.id) ? prev : [...prev, doc]));
+  const removeRef = (id: string) => setRefs((prev) => prev.filter((r) => r.id !== id));
+  const closeMention = () => setMention({ open: false, query: '', start: -1 });
+  // Pick a member in /invite context: replace the @token with "@username " so Send parses it.
+  const pickMember = (username: string) => {
+    const pos = textareaRef.current?.selectionStart ?? prompt.length;
+    if (mention.start >= 0) {
+      setPrompt(prompt.slice(0, mention.start) + `@${username} ` + prompt.slice(pos));
+    } else {
+      setPrompt((p) => `${p}@${username} `);
+    }
+    closeMention();
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  };
+
+  // Command menu: open while typing a BARE command (no space/args yet) — "/", "/a", "/refine".
+  const cmdMatch = !mention.open ? prompt.match(/^\/(\w*)$/) : null;
+  const cmdMatches = cmdMatch ? COMMANDS.filter((c) => c.cmd.startsWith(`/${cmdMatch[1]}`)) : [];
+  const cmdSel = Math.min(cmdIdx, Math.max(0, cmdMatches.length - 1));
+  const pickCmd = (c: typeof COMMANDS[number]) => {
+    setPrompt(`${c.cmd} `);   // insert the command; the user types the argument next
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  };
+
+  // /refine section intellisense (atlas #401): once "/refine " is typed, the SECTION argument is
+  // chosen from the spec's known headings — so we identify it by matching a known heading (no
+  // delimiter needed), and offer an autocomplete while it's still being typed.
+  const sectionsByLen = [...specSections].sort((a, b) => b.length - a.length);
+  const matchKnownSection = (arg: string): string | null => {
+    const q = arg.toLowerCase();
+    return sectionsByLen.find((s) => q === s.toLowerCase() || q.startsWith(`${s.toLowerCase()} `)) || null;
+  };
+  const refineArg = (!mention.open && /^\/refine\s+/.test(prompt)) ? prompt.replace(/^\/refine\s+/, '') : null;
+  // A section is "chosen" once its known title is followed by a space (i.e. the user moved on to the change).
+  const chosenSection = refineArg != null
+    ? (sectionsByLen.find((s) => refineArg.toLowerCase().startsWith(`${s.toLowerCase()} `)) || null)
+    : null;
+  const sectionSuggest = (refineArg != null && !chosenSection && specSections.length)
+    ? specSections.filter((s) => !refineArg.trim() || s.toLowerCase().includes(refineArg.trim().toLowerCase())).slice(0, 8)
+    : [];
+  const sectionSel = Math.min(sectionIdx, Math.max(0, sectionSuggest.length - 1));
+  const pickSection = (s: string) => {
+    setPrompt(`/refine ${s} `);   // section chosen → user types the change next
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  };
+
+  function onPromptChange(e: React.ChangeEvent<HTMLTextAreaElement>) {
+    const val = e.target.value;
+    setPrompt(val);
+    if (askIntent) setAskIntent(false);   // editing the message invalidates the pending choice
+    if (/^\/\w*$/.test(val)) setCmdIdx(0);      // typing a command filter → reset the highlight
+    if (/^\/refine\s/.test(val)) setSectionIdx(0); // typing the section arg → reset the section highlight
+    if (!refsEnabled) return;
+    const pos = e.target.selectionStart ?? val.length;
+    const m = val.slice(0, pos).match(/(?:^|\s)@([\w .\-]{0,40})$/);
+    if (m) { setMention({ open: true, query: m[1], start: pos - m[1].length - 1 }); setMentionIdx(0); }
+    else if (mention.open) closeMention();
+  }
+
+  function pickDoc(doc: { id: string; title: string; owner?: string; repo?: string }) {
+    addRef(doc);
+    if (mention.start >= 0) {   // came from an @-token in the text → strip it back out
+      const pos = textareaRef.current?.selectionStart ?? prompt.length;
+      setPrompt(prompt.slice(0, mention.start) + prompt.slice(pos));
+    }
+    closeMention();
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  }
+
+  function onComposerKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    const activeMention = mentionIsMember ? memberMatches : mentionMatches;
+    if (mention.open && activeMention.length) {
+      if (e.key === 'ArrowDown') { e.preventDefault(); setMentionIdx((i) => Math.min(i + 1, activeMention.length - 1)); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); setMentionIdx((i) => Math.max(i - 1, 0)); return; }
+      if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        const idx = Math.min(mentionIdx, activeMention.length - 1);
+        if (mentionIsMember) pickMember(memberMatches[idx].username); else pickDoc(mentionMatches[idx]);
+        return;
+      }
+      if (e.key === 'Escape') { e.preventDefault(); closeMention(); return; }
+    }
+    if (cmdMatches.length) {
+      if (e.key === 'ArrowDown') { e.preventDefault(); setCmdIdx((i) => Math.min(i + 1, cmdMatches.length - 1)); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); setCmdIdx((i) => Math.max(i - 1, 0)); return; }
+      if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+        e.preventDefault();
+        // Enter EXECUTES a fully-typed no-arg command (/plan, /review) right away; for a command
+        // that still needs an argument (or a partial the user is filtering), it completes it first.
+        const typed = prompt.trim();
+        const exact = COMMANDS.find((c) => c.cmd === typed);
+        if (exact && !exact.args) handleSend();
+        else pickCmd(exact || cmdMatches[cmdSel]);
+        return;
+      }
+      if (e.key === 'Escape') { e.preventDefault(); setPrompt(''); return; }
+    }
+    if (sectionSuggest.length) {
+      if (e.key === 'ArrowDown') { e.preventDefault(); setSectionIdx((i) => Math.min(i + 1, sectionSuggest.length - 1)); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); setSectionIdx((i) => Math.max(i - 1, 0)); return; }
+      if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) { e.preventDefault(); pickSection(sectionSuggest[sectionSel]); return; }
+    }
+    // A fully-typed slash command with its argument (menu closed) — plain Enter runs it, so commands
+    // feel like commands. Normal prose still sends on ⌘/Ctrl+Enter (Enter = newline) below.
+    if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !mention.open && /^\/\S+\s/.test(prompt)) {
+      e.preventDefault(); handleSend(); return;
+    }
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); handleSend(); }
+  }
+
+  // Unified "Send": no active spec → draft a new one; active spec → let the LLM judge whether the
+  // message refines THAT spec or describes a new one, then dispatch to the matching flow.
+  async function handleSend() {
+    if (busy || routing || asking) return;
+    const text = prompt.trim();
+    if (!text) { setError('Type a message'); return; }
+    const { owner, repo } = splitTarget();
+
+    // /spec <type> — <what to build> : draft a NEW spec of a given type. The Builder's
+    // "+ New → Spec → <type>" seeds this command; the type resolves to a category (falling back to
+    // the current one), and only the description after the dash is sent as the spec prompt.
+    if (text === '/spec' || text.startsWith('/spec ')) {
+      const arg = text.slice(5).trim();
+      let desc = arg, typeName = '';
+      const m = arg.match(/^(.+?)\s+(?:—|--|-)\s+([\s\S]+)$/);
+      if (m) { typeName = m[1].trim(); desc = m[2].trim(); }
+      if (!desc) { setError(COMMANDS[0].usage); return; }
+      let catSlug = category;
+      if (typeName) {
+        const found = categories.find(
+          (c) => c.slug === typeName.toLowerCase() || c.name.toLowerCase() === typeName.toLowerCase());
+        if (found) catSlug = found.slug;
+      }
+      setCategory(catSlug);
+      setPrompt('');
+      run('generate', undefined, undefined, desc, catSlug);
+      return;
+    }
+
+    // Slash-commands (chat-native). /ask = read-only Q&A; /refine = section-scoped edit.
+    if (text === '/ask' || text.startsWith('/ask ')) {
+      const q = text.slice(4).trim();
+      if (!q) { setError(COMMANDS[1].usage); return; }
+      if (!pickedSpec || !owner || !repo) { setError('Open a spec first, then /ask about it'); return; }
+      setAsking(true); setError(null);
+      try {
+        const res = await apiFetch<{ answer: string; citations: string[] }>(
+          `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/ask`,
+          { method: 'POST', body: JSON.stringify({ question: q }) });
+        // Share the Q&A with the whole session (persisted + broadcast), not just this browser.
+        await postSessionMessage('assistant', res.answer, { kind: 'ask', q, citations: res.citations || [] });
+        setPrompt('');
+      } catch (e: any) { setError(e?.message || 'Ask failed'); }
+      finally { setAsking(false); }
+      return;
+    }
+    if (text === '/refine' || text.startsWith('/refine ')) {
+      if (!pickedSpec || !owner || !repo) { setError('Open a spec first, then /refine a section'); return; }
+      const arg = text.slice(7).trim();
+      // Prefer matching a KNOWN section heading (chosen from the intellisense list) — no delimiter
+      // needed; the remainder is the change.
+      let section = matchKnownSection(arg);
+      let change = section ? arg.slice(section.length).trim() : '';
+      if (!section) {
+        // Fallback when sections aren't loaded / the section is unknown: split on a colon or a spaced
+        // dash/em-dash (spaced so a hyphenated title like "Non-goals" isn't split at its own hyphen).
+        const m = arg.match(/^(.+?)(?:\s*:\s*|\s+(?:—|--|-)\s+)([\s\S]+)$/);
+        if (m) { section = m[1].trim(); change = m[2].trim(); }
+      }
+      if (!section || !change) { setError(COMMANDS[2].usage); return; }
+      setAsking(true); setError(null);
+      try {
+        await apiFetch(
+          `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/sections/refine`,
+          { method: 'POST', body: JSON.stringify({ section_title: section, instruction: change }) });
+        await postSessionMessage('system', `Refined the “${section}” section — only that section changed.`,
+          { kind: 'refine', section });
+        setPrompt('');
+        onSpecEdited?.();  // let the host refresh the Spec tab
+      } catch (e: any) { setError(e?.message || `Couldn't refine “${section}” — check the section name`); }
+      finally { setAsking(false); }
+      return;
+    }
+    if (text === '/invite' || text.startsWith('/invite ')) {
+      if (!pickedSpec || !owner || !repo) { setError('Open a spec first, then /invite a member — or /invite link'); return; }
+      const arg = text.slice(7).trim();
+      const base = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}`;
+      // "/invite link" (or bare "/invite") → mint a shareable link anyone signed-in can open to watch.
+      if (arg === '' || arg.toLowerCase() === 'link') {
+        setAsking(true); setError(null);
+        try {
+          const res = await apiFetch<{ link: { token: string; url: string } }>(`${base}/share-link`, { method: 'POST' });
+          // Build the link from the current origin (reliable regardless of the API's configured base URL).
+          const url = typeof window !== 'undefined'
+            ? `${window.location.origin}/builder?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}&doc=${pickedSpec}&s=${res.link.token}`
+            : res.link.url;
+          try { if (navigator?.clipboard) await navigator.clipboard.writeText(url); } catch { /* clipboard optional */ }
+          setAskAnswers((prev) => [...prev, {
+            q: '/invite link',
+            a: `✓ Created a share link for this spec — link copied. Anyone signed in who opens it is granted view access and can watch it live as you draft. It stays active until you disable it (run /invite link again anytime to copy it).`,
+            citations: [url],
+          }]);
+          setPrompt('');
+        } catch (e: any) {
+          setError(e?.message || 'Could not create a share link');
+        } finally { setAsking(false); }
+        return;
+      }
+      const who = arg.replace(/^@/, '');   // "@jane" or "jane"
+      if (!who) { setError(COMMANDS[3].usage); return; }
+      setAsking(true); setError(null);
+      try {
+        // Reuse the doc-share grant — a viewer grant lets a workspace member open the spec and
+        // (being a member) follow its live authoring run. Idempotent if they already have access.
+        await apiFetch(`${base}/shares`, { method: 'POST', body: JSON.stringify({ username: who, role: 'viewer' }) });
+        const link = typeof window !== 'undefined'
+          ? `${window.location.origin}/builder?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}&doc=${pickedSpec}`
+          : '';
+        try { if (link && navigator?.clipboard) await navigator.clipboard.writeText(link); } catch { /* clipboard optional */ }
+        setAskAnswers((prev) => [...prev, {
+          q: `/invite @${who}`,
+          a: `✓ Shared this spec with @${who} — it's in their inbox now, and they can open it and watch it live as you draft. Link also copied to your clipboard.`,
+          citations: link ? [link] : [],
+        }]);
+        setPrompt('');
+      } catch (e: any) {
+        setError(e?.message || `Couldn't invite @${who} — check the username is a workspace member`);
+      } finally { setAsking(false); }
+      return;
+    }
+    // /plan — decompose the active spec into an epic + INVEST stories. Reuses the Plan tab, which
+    // launches (or restores) the spec_planner run on open (POST /plan/stream) — so this is the
+    // explicit, discoverable twin of the free-text "plan" intent. Propose-only; a human confirms.
+    if (text === '/plan' || text.startsWith('/plan ')) {
+      if (!pickedSpec || !owner || !repo) { setError('Open a project spec first, then /plan to break it down'); return; }
+      await postSessionMessage('system', 'Breaking the spec into an epic + user stories — review it in the Plan tab.',
+        { kind: 'plan' });
+      setPrompt('');
+      onOpenPlan?.();   // switch to the Plan tab → it launches/restores the planner run
+      return;
+    }
+    // /review — submit the active spec for engineering review (readiness draft → in_review). Gated
+    // server-side: the transition must be allowed and every section needs ≥1 acceptance criterion.
+    if (text === '/review' || text.startsWith('/review ')) {
+      if (!pickedSpec || !owner || !repo) { setError('Open a project spec first, then /review to submit it'); return; }
+      setAsking(true); setError(null);
+      try {
+        await apiFetch(
+          `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/submit-for-review`,
+          { method: 'POST', body: JSON.stringify({}) });
+        await postSessionMessage('system', 'Submitted this spec for review — readiness is now “In review”.',
+          { kind: 'review' });
+        setPrompt('');
+        onSpecEdited?.();   // let the host refresh the spec (status/readiness)
+      } catch (e: any) {
+        setError(e?.message || 'Could not submit for review — every section needs at least one acceptance criterion');
+      } finally { setAsking(false); }
+      return;
+    }
+    if (text.startsWith('/')) {
+      setError('Unknown command. Type / to see available commands (/ask, /refine, /invite, /plan, /review).');
+      return;
+    }
+
+    if (!specSelected) {
+      // A fresh draft needs a project OR an active workspace — run('generate') routes a project-less
+      // draft to the workspace endpoint (#401 Phase 2b). Only block when there's neither.
+      if ((!owner || !repo) && !workspaceSlug) { setError('Pick or create a project first'); return; }
+      setAskIntent(false);
+      run('generate');
+      return;
+    }
+    // Routing/refining an existing spec needs the project it belongs to.
+    if (!owner || !repo) { setError('Pick or create a project first'); return; }
+    setAskIntent(false);
+    // Share this prompt with the session so every participant sees what was asked (the draft/refine
+    // result itself streams via the run + the spec pane).
+    postSessionMessage('user', text);
+    setRouting(true); setError(null);
+    let intent = 'unsure';
+    try {
+      const res = await apiFetch<{ intent: string }>('/studio/intent', {
+        method: 'POST', body: JSON.stringify({ owner, repo, prompt, document_id: pickedSpec }),
+      });
+      intent = res?.intent || 'unsure';
+    } catch { intent = 'unsure'; } finally { setRouting(false); }
+    if (intent === 'generate') run('generate');
+    else if (intent === 'refine') run('refine');
+    else if (intent === 'plan') {
+      // "break this into issues" → the planner lives in the Plan tab; open it (atlas #495).
+      onOpenPlan?.();
+      await postSessionMessage('assistant', 'Opening the planner to break this spec into an epic + issues.',
+        { kind: 'route', intent: 'plan' });
+      setPrompt('');
+    } else if (intent === 'qa') {
+      // A question about the spec → read-only answer (same engine as /ask), shared to the session.
+      setAsking(true);
+      try {
+        const res = await apiFetch<{ answer: string; citations: string[] }>(
+          `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/ask`,
+          { method: 'POST', body: JSON.stringify({ question: text }) });
+        await postSessionMessage('assistant', res.answer, { kind: 'ask', q: text, citations: res.citations || [] });
+        setPrompt('');
+      } catch (e: any) { setError(e?.message || 'Ask failed'); }
+      finally { setAsking(false); }
+    } else setAskIntent(true);   // genuinely ambiguous → let the user decide
+  }
+
   const composer = (
     <>
-      <Textarea
-        value={prompt}
-        onChange={(e) => setPrompt(e.target.value)}
-        placeholder={specSelected
-          ? 'Describe a change to this spec (e.g. add rate-limiting to FR-2), then Refine…'
-          : 'e.g. A Slack integration that posts an alert to a channel when a run fails…'}
-        rows={3}
-        disabled={busy}
-        onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) run(specSelected ? 'refine' : 'generate'); }}
-      />
+      {(specSelected || refs.length > 0) && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* The spec picked in the top-bar switcher, reflected as an @-reference chip. ✕ = "New spec". */}
+          {specSelected && (
+            <span className="inline-flex items-center gap-1 rounded-full border border-[hsl(var(--copper-border))] bg-[hsl(var(--copper-soft))]/60 px-2 py-0.5 text-xs text-[hsl(var(--copper))]">
+              <FileText className="h-3 w-3" />
+              <span className="max-w-[220px] truncate">@{activeSpecTitle || 'spec'}</span>
+              {onClearActiveSpec && (
+                <button type="button" onClick={onClearActiveSpec} className="opacity-70 hover:opacity-100" aria-label="Clear spec (start a new one)">
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </span>
+          )}
+          {/* Additional attached references — seed a new draft, or add context to the refine. */}
+          {refs.map((r) => (
+            <span key={r.id} className="inline-flex items-center gap-1 rounded-full border bg-muted/50 px-2 py-0.5 text-xs">
+              <FileText className="h-3 w-3 text-muted-foreground" />
+              <span className="max-w-[180px] truncate">{r.title || 'Untitled'}</span>
+              <button type="button" onClick={() => removeRef(r.id)} className="text-muted-foreground hover:text-foreground" aria-label="Remove reference">
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ))}
+          {specSelected && (
+            <span className="text-[11px] text-muted-foreground">refines this spec — type @ or use + to add references</span>
+          )}
+        </div>
+      )}
+      <div className="relative">
+        <Textarea
+          ref={textareaRef}
+          value={prompt}
+          onChange={onPromptChange}
+          placeholder={specSelected
+            ? 'Describe a change or addition to this spec (type @ to add a reference), or a new spec — then Send…'
+            : 'e.g. A Slack integration that posts an alert to a channel when a run fails…  (type @ to reference a doc)'}
+          rows={3}
+          disabled={busy}
+          onKeyDown={onComposerKeyDown}
+          onBlur={() => requestAnimationFrame(closeMention)}
+        />
+        {mention.open && mentionMatches.length > 0 && (
+          <div className="absolute left-0 right-0 bottom-full z-50 mb-1 max-h-56 overflow-y-auto rounded-md border bg-popover p-1 shadow-lg">
+            <div className="px-2 py-1 text-[11px] uppercase tracking-wide text-muted-foreground">Reference a document</div>
+            {mentionMatches.map((d, i) => (
+              <button
+                key={d.id}
+                type="button"
+                // onMouseDown (not onClick) so it fires before the textarea's onBlur closes the menu.
+                onMouseDown={(e) => { e.preventDefault(); pickDoc(d); }}
+                className={`flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm ${i === mentionIdx ? 'bg-muted' : 'hover:bg-muted'}`}
+              >
+                <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 flex-1 truncate">{d.title || 'Untitled'}</span>
+                <span className="shrink-0 truncate text-[11px] text-muted-foreground">{d.owner}/{d.repo}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        {mention.open && mentionIsMember && (
+          <div className="absolute left-0 right-0 bottom-full z-50 mb-1 max-h-56 overflow-y-auto rounded-md border bg-popover p-1 shadow-lg">
+            <div className="px-2 py-1 text-[11px] uppercase tracking-wide text-muted-foreground">Invite a member · ↑↓ Enter</div>
+            {memberMatches.length > 0 ? memberMatches.map((u, i) => (
+              <button
+                key={u.username}
+                type="button"
+                onMouseDown={(e) => { e.preventDefault(); pickMember(u.username); }}
+                className={`flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm ${i === mentionIdx ? 'bg-muted' : 'hover:bg-muted'}`}
+              >
+                <UserPlus className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 flex-1 truncate">@{u.username}</span>
+                {u.user_type === 'agent' && <span className="shrink-0 text-[10px] uppercase text-muted-foreground">agent</span>}
+              </button>
+            )) : (
+              <div className="px-2 py-1.5 text-xs text-muted-foreground">
+                {mention.query ? `No member matching “${mention.query}”` : 'Type a name to find a workspace member'}
+              </div>
+            )}
+          </div>
+        )}
+        {cmdMatches.length > 0 && (
+          <div className="absolute left-0 right-0 bottom-full z-40 mb-1 max-h-48 overflow-y-auto rounded-md border bg-popover p-1 text-xs shadow-lg">
+            <div className="px-2 py-1 text-[11px] uppercase tracking-wide text-muted-foreground">Commands · ↑↓ Enter</div>
+            {cmdMatches.map((c, i) => (
+              <button
+                key={c.cmd}
+                type="button"
+                // onMouseDown (not onClick) so it fires before the textarea's onBlur.
+                onMouseDown={(e) => { e.preventDefault(); pickCmd(c); }}
+                className={`flex w-full flex-col items-start gap-0.5 rounded-sm px-2 py-1.5 text-left ${i === cmdSel ? 'bg-muted' : 'hover:bg-muted'}`}
+              >
+                <span><code className="text-primary">{c.cmd}</code> <span className="text-muted-foreground">{c.args}</span></span>
+                <span className="text-[11px] text-muted-foreground">{c.hint}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        {sectionSuggest.length > 0 && (
+          <div className="absolute left-0 right-0 bottom-full z-40 mb-1 max-h-48 overflow-y-auto rounded-md border bg-popover p-1 text-xs shadow-lg">
+            <div className="px-2 py-1 text-[11px] uppercase tracking-wide text-muted-foreground">Section to refine · ↑↓ Enter, then type the change</div>
+            {sectionSuggest.map((s, i) => (
+              <button
+                key={s}
+                type="button"
+                onMouseDown={(e) => { e.preventDefault(); pickSection(s); }}
+                className={`flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left ${i === sectionSel ? 'bg-muted' : 'hover:bg-muted'}`}
+              >
+                <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                <span className="truncate">{s}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {askIntent && specSelected && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm dark:border-amber-800 dark:bg-amber-950/40">
+          <span className="text-amber-800 dark:text-amber-200">Not sure what you meant — update the current spec, or start a new one?</span>
+          <Button size="sm" variant="outline" onClick={() => { setAskIntent(false); run('refine'); }} disabled={busy}>
+            Refine / extend this spec
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => { setAskIntent(false); run('generate'); }} disabled={busy}>
+            New spec
+          </Button>
+          <button type="button" className="ml-auto text-muted-foreground hover:text-foreground" onClick={() => setAskIntent(false)} aria-label="Dismiss">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
 
       <div className="flex items-center gap-2">
-        {onAttachRepo && (
+        {refsEnabled && (
           <Button
-            variant="outline" size="icon" title="Attach an existing GitHub repo"
-            onClick={() => {
-              const p = prompt.trim();
-              // If the prompt is a repo ref (owner/repo or a github URL) attach it; otherwise
-              // just open the attach picker in the pane.
-              const isRepo = /github\.com\//.test(p) || /^[\w.-]+\/[\w.-]+$/.test(p);
-              onAttachRepo(isRepo ? p : '');
-            }}
-            disabled={busy}
+            variant="outline" size="icon" title="Reference an existing document (or type @)"
+            onClick={() => { setMention({ open: true, query: '', start: -1 }); setMentionIdx(0); textareaRef.current?.focus(); }}
+            disabled={busy || !target}
           >
-            <Github className="h-4 w-4" />
+            <Plus className="h-4 w-4" />
           </Button>
         )}
         {specSelected ? (
           <>
-            <Button onClick={() => run('build')} disabled={busy}>
-              {busy ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Sparkles className="h-4 w-4 mr-1" />}
-              Generate code
+            <Button onClick={handleSend} disabled={busy || routing || !prompt.trim()}>
+              {busy || routing ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Send className="h-4 w-4 mr-1" />}
+              {routing ? 'Routing…' : 'Send'}
             </Button>
-            <Button variant="outline" onClick={() => run('refine')} disabled={busy || !prompt.trim()}>
-              Refine spec
+            <Button variant="outline" onClick={() => run('build')} disabled={busy || routing} title="Build code from this spec">
+              <Sparkles className="h-4 w-4 mr-1" /> Generate code
             </Button>
           </>
         ) : (
           <>
-            <Button onClick={() => run('generate')} disabled={busy || !target}>
-              {busy ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Sparkles className="h-4 w-4 mr-1" />}
-              Generate spec
+            <select
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              disabled={busy || !target}
+              title="Kind of spec — picks the structure template the draft follows"
+              className="h-9 max-w-[180px] rounded-md border bg-background px-2 text-sm"
+            >
+              {categories.length === 0 && <option value="product-spec">Product Spec</option>}
+              {categories.map((c) => <option key={c.slug} value={c.slug}>{c.name}</option>)}
+            </select>
+            <Button onClick={handleSend} disabled={busy || routing || !target || !prompt.trim()}>
+              {busy || routing ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Send className="h-4 w-4 mr-1" />}
+              Send
             </Button>
             <label className="inline-flex">
               <input
                 type="file" className="hidden" accept=".md,.markdown,.txt,.html,.pdf,.docx"
                 disabled={busy || !target}
-                onChange={(e) => { const f = e.target.files?.[0]; if (f) run('upload', f); e.currentTarget.value = ''; }}
+                onChange={(e) => { const f = e.target.files?.[0]; if (f) { setPendingUpload(f); setUploadCat(category); } e.currentTarget.value = ''; }}
               />
               <Button asChild variant="outline" disabled={busy || !target}>
                 <span><Upload className="h-4 w-4 mr-1" /> Upload spec</span>
@@ -414,7 +1297,7 @@ export function SpecStudioChat({
           </>
         )}
         <span className="text-xs text-muted-foreground ml-auto">
-          {specSelected ? 'Type a change → Refine · or Generate code to build' : '⌘/Ctrl+Enter to generate'}
+          {specSelected ? 'Send — refine/extend or new spec · Generate code to build' : '⌘/Ctrl+Enter to send'}
         </span>
       </div>
     </>
@@ -422,14 +1305,73 @@ export function SpecStudioChat({
 
   const errorNode = error ? <p className="text-sm text-destructive">{error}</p> : null;
 
+  // Read-only /ask results (grounded on the spec + its decision trail) — accumulate in the transcript.
+  // The shared session conversation (atlas #464 P2) — everyone viewing this spec sees these turns.
+  const sessionNode = sessionMsgs.length > 0 ? (
+    <div className="space-y-2">
+      {sessionMsgs.map((m) => {
+        const cites = Array.isArray(m.meta?.citations) ? (m.meta!.citations as string[]) : [];
+        return (
+          <div key={m.id} className={`rounded-lg border p-3 text-sm ${m.role === 'user' ? 'bg-background' : 'bg-muted/20'}`}>
+            <div className="mb-1 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+              {m.role === 'assistant' ? (
+                <><Sparkles className="h-3.5 w-3.5 shrink-0" />{m.meta?.q ? <span className="min-w-0 truncate">{m.meta.q as string}</span> : <span>Assistant</span>}</>
+              ) : m.role === 'system' ? (
+                <><Check className="h-3.5 w-3.5 shrink-0" /><span>Update</span></>
+              ) : (
+                <span className="rounded bg-muted px-1.5 py-0.5">@{m.author_username || 'someone'}</span>
+              )}
+            </div>
+            <div className="whitespace-pre-wrap">{m.content}</div>
+            {cites.length > 0 && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+                Sources: {cites.map((c) => (
+                  <span key={c} className="rounded border bg-background px-1.5 py-0.5">{c}</span>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  ) : null;
+
+  const askNode = (askAnswers.length > 0 || asking) ? (
+    <div className="space-y-2">
+      {askAnswers.map((it, i) => (
+        <div key={i} className="rounded-lg border bg-muted/20 p-3 text-sm">
+          <div className="mb-1 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+            <Sparkles className="h-3.5 w-3.5" /> {it.q}
+          </div>
+          <div className="whitespace-pre-wrap">{it.a}</div>
+          {it.citations.length > 0 && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+              Sources: {it.citations.map((c) => (
+                <span key={c} className="rounded border bg-background px-1.5 py-0.5">{c}</span>
+              ))}
+            </div>
+          )}
+        </div>
+      ))}
+      {asking && (
+        <div className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin" /> Answering…
+        </div>
+      )}
+    </div>
+  ) : null;
+
   const liveRunNode = launch ? (
     <div className="rounded-xl border bg-muted/30 p-3 space-y-2">
       <div className="flex items-center gap-2 text-sm">
         {streaming
-          ? <><Loader2 className="h-4 w-4 animate-spin text-primary" /> <span>Orchestrator running…</span></>
+          ? <><Loader2 className="h-4 w-4 animate-spin text-primary" /> <span>{following ? 'Watching live draft…' : 'Orchestrator running…'}</span></>
           : done
-            ? <><Activity className="h-4 w-4 text-green-600" /> <span>Done</span></>
-            : <span>Starting…</span>}
+            ? <><Activity className="h-4 w-4 text-green-600" /> <span>{following ? 'Live draft updated' : 'Done'}</span></>
+            : <span>{following ? 'Connecting to live draft…' : 'Starting…'}</span>}
+        {following && (
+          <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">watching</span>
+        )}
         <div className="ml-auto flex items-center gap-3 text-xs">
           <Link className="underline" href={`/${launch.owner}/${launch.repo}/docs/${launch.document_id}`}>
             <FileText className="h-3.5 w-3.5 inline mr-1" />Open spec
@@ -451,23 +1393,85 @@ export function SpecStudioChat({
   // ── Panel layout: full-height chat column with a sticky composer (Builder) ──
   if (layout === 'panel') {
     const showIntro = !launch && !children;
+    // The structure the selected document type will be drafted with — previewed in the intro.
+    const currentTemplate = templates.find((t) => t.category_slug === category) || null;
     return (
       <div className="flex h-full flex-col">
+        {/* "Repos in scope" bar (atlas #499/#500/#501/#502) — every repo the spec is grounded in: the
+            bound PROJECT's repo (base, non-removable) plus any attached SCAN repos (removable), and a
+            "+ repo" to attach more. Works with OR without a project. */}
+        {(target || (scanRepos && scanRepos.length > 0) || onOpenScanPicker) && (
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b px-4 py-1.5 text-[11px] text-muted-foreground">
+            <span className="shrink-0 opacity-70">Repos in scope</span>
+            {target && (
+              <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5" title="This spec's project repo">
+                <GitBranch className="h-3 w-3 opacity-70" />
+                <span className="font-medium text-foreground/70">{target}</span>
+                <span className="font-mono text-[10px] opacity-70">{branch || 'main'}</span>
+              </span>
+            )}
+            {(scanRepos || []).map((r) => (
+              <span key={r.github_url}
+                    className="inline-flex items-center gap-1 rounded border border-[hsl(var(--copper-border))] bg-[hsl(var(--copper-soft))] px-1.5 py-0.5 text-[hsl(var(--copper))]">
+                <GitBranch className="h-3 w-3 opacity-80" />
+                <span className="font-medium">{r.owner}/{r.repo}</span>
+                <span className="font-mono text-[10px] opacity-80">{r.branch || 'main'}</span>
+                {onRemoveScanRepo && (
+                  <button type="button" onClick={() => onRemoveScanRepo(r.github_url)}
+                          className="ml-0.5 rounded hover:bg-black/10" title="Detach this scan repo">
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </span>
+            ))}
+            {onOpenScanPicker && (
+              <button type="button" onClick={onOpenScanPicker}
+                      className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 hover:bg-accent hover:text-accent-foreground"
+                      title="Attach repos for the agent to scan — no project is created">
+                <Plus className="h-3 w-3" /> repo
+              </button>
+            )}
+            {!target && !(scanRepos && scanRepos.length > 0) && (
+              <span className="opacity-70">— attach a repo so the agent can ground the spec in code</span>
+            )}
+          </div>
+        )}
         <div className="flex-1 space-y-4 overflow-y-auto p-4">
           {showIntro && (
-            <div className="flex h-full flex-col items-center justify-center px-6 text-center">
-              <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-[hsl(var(--copper))] to-[hsl(var(--terracotta))] text-white shadow-lg shadow-[hsl(var(--copper))]/20">
-                <Sparkles className="h-7 w-7" />
+            currentTemplate && currentTemplate.sections?.length ? (
+              <div className="mx-auto max-w-md space-y-3 py-4">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[hsl(var(--copper))] to-[hsl(var(--terracotta))] text-white shadow">
+                    <Sparkles className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-sm font-semibold">New {currentTemplate.name}</h2>
+                    <p className="text-xs text-muted-foreground">Describe your idea below — it'll be drafted with this structure:</p>
+                  </div>
+                </div>
+                <div className="rounded-lg border bg-muted/20 p-3">
+                  <TemplateOutline sections={currentTemplate.sections} />
+                </div>
               </div>
-              <h2 className="text-base font-semibold">Start with a spec</h2>
-              <p className="mt-1 max-w-sm text-sm text-muted-foreground">
-                Describe an idea to draft a spec, upload one, or resume an existing spec —
-                then watch the orchestrator take it from there.
-              </p>
-            </div>
+            ) : (
+              <div className="flex h-full flex-col items-center justify-center px-6 text-center">
+                <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-[hsl(var(--copper))] to-[hsl(var(--terracotta))] text-white shadow-lg shadow-[hsl(var(--copper))]/20">
+                  <Sparkles className="h-7 w-7" />
+                </div>
+                <h2 className="text-base font-semibold">Start with a spec</h2>
+                <p className="mt-1 max-w-sm text-sm text-muted-foreground">
+                  Describe an idea to draft a spec, upload one, or resume an existing spec —
+                  then watch the orchestrator take it from there.
+                </p>
+              </div>
+            )
           )}
+          {sessionNode}
+          {askNode}
           {liveRunNode}
           {children}
+          {refineDialog}
+          {uploadTypeDialog}
         </div>
         <div className="shrink-0 space-y-2 border-t bg-background/80 p-3 backdrop-blur supports-[backdrop-filter]:bg-background/60">
           {pickerRow}
@@ -493,7 +1497,10 @@ export function SpecStudioChat({
         {pickerRow}
         {composer}
         {errorNode}
+        {askNode}
         {liveRunNode}
+        {refineDialog}
+        {uploadTypeDialog}
       </CardContent>
     </Card>
   );

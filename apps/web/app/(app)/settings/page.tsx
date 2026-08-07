@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import { useParams } from 'next/navigation';
 import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -80,6 +81,8 @@ interface GitHubRepo {
 
 export default function SettingsPage() {
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
+  // Workspace-scoped route: lock settings to the URL's [slug] (bare /settings has no slug).
+  const routeSlug = useParams<{ slug?: string }>()?.slug;
   const [repos, setRepos] = useState<Repository[]>([]);
   const [showLinkDialog, setShowLinkDialog] = useState(false);
   const [linkingRepo, setLinkingRepo] = useState<Repository | null>(null);
@@ -293,16 +296,23 @@ export default function SettingsPage() {
     finally { setStorageBusy(false); }
   };
 
-  // Fetch the current user's workspace from our API
+  // Resolve which workspace to configure: on /workspaces/[slug]/settings lock to the route's
+  // workspace; on the bare /settings route fall back to the remembered choice, else the first.
   useEffect(() => {
     apiFetch<{ workspaces: Workspace[] }>('/workspaces')
       .then((data) => {
-        if (data.workspaces?.length > 0) {
-          setWorkspace(data.workspaces[0]);
-        }
+        const list = data.workspaces ?? [];
+        if (list.length === 0) return;
+        let savedSlug: string | null = null;
+        try { savedSlug = localStorage.getItem('settings.workspaceSlug'); } catch {}
+        setWorkspace(
+          list.find((w) => w.slug === routeSlug)
+          ?? list.find((w) => w.slug === savedSlug)
+          ?? list[0],
+        );
       })
       .catch(() => {});
-  }, []);
+  }, [routeSlug]);
 
   // Fetch repos from our API
   useEffect(() => {
@@ -830,73 +840,6 @@ export default function SettingsPage() {
               </div>
             </div>
           )}
-        </CardContent>
-      </Card>
-
-      {/* Linked Repositories */}
-      <Card>
-        <CardHeader>
-          <div className="flex items-center justify-between">
-            <div>
-              <CardTitle className="flex items-center gap-2"><FolderOpen className="h-5 w-5" /> Projects</CardTitle>
-              <CardDescription>Your projects and their GitHub repository links.</CardDescription>
-            </div>
-            <Badge variant="secondary">{linkedCount}/{repos.length} linked</Badge>
-          </div>
-        </CardHeader>
-        <CardContent>
-          <div className="space-y-3">
-            {repos.map((repo) => (
-              <div key={repo.id} className="flex items-center justify-between p-4 border rounded-lg hover:bg-muted/30 transition-colors">
-                <div className="flex items-center gap-3">
-                  <FolderOpen className="h-5 w-5 text-muted-foreground" />
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-medium">{repo.name}</span>
-                      <Badge variant={repo.visibility === 'public' ? 'default' : 'secondary'} className="text-xs">
-                        {repo.visibility === 'public' ? <Globe className="h-3 w-3 mr-1" /> : <Lock className="h-3 w-3 mr-1" />}
-                        {repo.visibility}
-                      </Badge>
-                    </div>
-                    {repo.description && <p className="text-xs text-muted-foreground mt-0.5">{repo.description}</p>}
-                  </div>
-                </div>
-                <div className="flex items-center gap-3">
-                  {repo.github_url ? (
-                    <>
-                      <div className="flex items-center gap-2 text-sm">
-                        <CheckCircle className="h-4 w-4 text-green-500" />
-                        <a href={repo.github_url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 text-primary hover:underline">
-                          <Github className="h-3.5 w-3.5" />
-                          {repo.github_owner}/{repo.github_repo}
-                          <ExternalLink className="h-3 w-3" />
-                        </a>
-                      </div>
-                      <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={() => handleUnlink(repo.id)}>
-                        <Unlink className="h-4 w-4" />
-                      </Button>
-                    </>
-                  ) : (
-                    <Button variant="outline" size="sm" onClick={() => {
-                      setLinkingRepo(repo);
-                      setGithubOwner('');
-                      setGithubRepo(repo.name);
-                      setShowLinkDialog(true);
-                    }}>
-                      <Link2 className="h-4 w-4 mr-1" />
-                      Link to GitHub
-                    </Button>
-                  )}
-                </div>
-              </div>
-            ))}
-            {repos.length === 0 && (
-              <div className="py-8 text-center text-muted-foreground">
-                <FolderOpen className="h-8 w-8 mx-auto mb-2" />
-                <p>No projects yet. {githubConnected ? 'Import repos from GitHub above.' : 'Connect GitHub to import repos.'}</p>
-              </div>
-            )}
-          </div>
         </CardContent>
       </Card>
 

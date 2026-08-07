@@ -17,6 +17,7 @@ from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
 from .access import ensure_repo_access
+from ..rbac import fga
 from ..models.document import Folder
 from ..models.document_share import DocumentShare
 
@@ -67,11 +68,24 @@ def share_role(db: Session, document, user) -> Optional[str]:
 def effective_role(db: Session, repository, document, user) -> Optional[str]:
     """'editor' | 'viewer' | None. Repo members resolve to 'editor' (they can edit unlocked
     docs, subject to the lock/readiness gates checked by the endpoint)."""
+    # Repo membership ⇒ editor (unchanged — this preserves member⇒editor even under FGA).
     try:
         ensure_repo_access(repository, user, db)
         return "editor"
     except HTTPException:
         pass
+    # Non-member share access. Resolve through FGA when enabled — this is what lets a
+    # PUBLIC (user:*) or TEAM (group#member) grant, plus inherited folder shares, grant
+    # access (the DB share table can't represent those). Falls back to the DB table when
+    # FGA is off (prod today), so behavior there is unchanged.
+    if fga.enabled():
+        u = fga.user_ref(user.username)
+        doc = fga.doc(document.id)
+        if fga.check(u, "editor", doc):
+            return "editor"
+        if fga.check(u, "viewer", doc):
+            return "viewer"
+        return None
     return share_role(db, document, user)
 
 
@@ -87,6 +101,18 @@ def shared_doc_ids_in_repo(db: Session, repository, user) -> set:
     """Doc ids in this repo the user can reach via a share (direct doc grant, or any doc under
     a shared folder — recursively). Used to scope the doc list for a non-member grantee."""
     from ..models.document import Document
+
+    # FGA path: the reverse index already accounts for per-user, team, public and inherited
+    # folder shares. Scope its global viewer set to this repo's docs.
+    if fga.enabled():
+        visible = set(fga.list_objects(fga.user_ref(user.username), "viewer", "document"))
+        if not visible:
+            return set()
+        return {
+            did
+            for (did,) in db.query(Document.id).filter(Document.repository_id == repository.id).all()
+            if str(did) in visible
+        }
 
     ids: set = set()
     for (did,) in (

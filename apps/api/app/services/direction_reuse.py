@@ -403,6 +403,13 @@ def promote_direction(
     )
     db.add(document)
     db.flush()
+
+    try:  # FGA placement: author + repository. No-op while off.
+        from ..rbac import fga
+        fga.set_document_placement(document.id, author.username, repo_id=repository.id)
+    except Exception:
+        pass
+
     rev = DocumentRevision(
         document_id=document.id, revision_number=1, editor_id=author.id, title=title,
         content_json=content_json, content_html=content_html, content_text=content_text,

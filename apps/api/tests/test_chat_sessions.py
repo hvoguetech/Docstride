@@ -1,0 +1,92 @@
+"""First-class chat sessions (atlas #527): create, list, message, and the unification
+invariant that a spec's own /session/ thread is backed by a ChatSession with session_id set."""
+
+from app.models.chat_session import ChatSession
+from app.models.session_message import SessionMessage
+
+
+def test_create_list_and_message(client, owner, support_ws, db):
+    slug = support_ws.slug
+    r = client.post(f"/api/v1/workspaces/{slug}/chat-sessions", json={})
+    assert r.status_code == 201, r.text
+    sid = r.json()["id"]
+    assert r.json()["workspace_id"] == str(support_ws.id)
+    assert r.json()["document_id"] is None  # a general, spec-less chat
+
+    m = client.post(f"/api/v1/chat-sessions/{sid}/messages",
+                    json={"role": "user", "content": "Kick off a spec about billing"})
+    assert m.status_code == 201, m.text
+    assert m.json()["session_id"] == sid
+
+    # First user turn names an untitled session, and the list surfaces it with a preview + count.
+    assert client.get(f"/api/v1/chat-sessions/{sid}").json()["title"] == "Kick off a spec about billing"
+    lst = client.get(f"/api/v1/workspaces/{slug}/chat-sessions").json()["sessions"]
+    row = next(s for s in lst if s["id"] == sid)
+    assert row["message_count"] == 1 and row["last_message"].startswith("Kick off")
+
+    msgs = client.get(f"/api/v1/chat-sessions/{sid}/messages").json()["messages"]
+    assert [x["content"] for x in msgs] == ["Kick off a spec about billing"]
+
+
+def test_empty_message_rejected(client, owner, support_ws, db):
+    sid = client.post(f"/api/v1/workspaces/{support_ws.slug}/chat-sessions", json={}).json()["id"]
+    assert client.post(f"/api/v1/chat-sessions/{sid}/messages", json={"content": "   "}).status_code == 422
+
+
+def test_doc_session_message_is_unified_under_a_chat_session(client, owner, repo, make_spec_doc, db):
+    """Posting to a doc's legacy /session/ thread now also binds session_id to a ChatSession
+    created for that document — so every message is part of a session (the unification)."""
+    doc = make_spec_doc()
+    r = client.post(
+        f"/api/v1/repos/{owner.username}/{repo.name}/documents/{doc.id}/session/messages",
+        json={"role": "user", "content": "spec chat"},
+    )
+    assert r.status_code == 201, r.text
+
+    cs = db.query(ChatSession).filter(ChatSession.document_id == doc.id).first()
+    assert cs is not None
+    msg = db.query(SessionMessage).filter(SessionMessage.document_id == doc.id).first()
+    assert msg.session_id is not None and str(msg.session_id) == str(cs.id)
+
+
+def test_stranger_cannot_access_session(client, owner, support_ws, make_user, db):
+    sid = client.post(f"/api/v1/workspaces/{support_ws.slug}/chat-sessions", json={}).json()["id"]
+    client.set_user(make_user())  # not the creator, not a member
+    assert client.get(f"/api/v1/chat-sessions/{sid}/messages").status_code in (403, 404)
+
+
+def test_promote_creates_blank_spec_and_attaches_transcript(client, owner, support_ws, db):
+    slug = support_ws.slug
+    sid = client.post(f"/api/v1/workspaces/{slug}/chat-sessions", json={"title": "Billing idea"}).json()["id"]
+    client.post(f"/api/v1/chat-sessions/{sid}/messages", json={"content": "we need invoicing"})
+
+    r = client.post(f"/api/v1/chat-sessions/{sid}/promote", json={})
+    assert r.status_code == 200, r.text
+    doc_id = r.json()["document_id"]
+
+    assert client.get(f"/api/v1/chat-sessions/{sid}").json()["document_id"] == doc_id
+    # the conversation is re-pointed onto the new spec
+    msgs = db.query(SessionMessage).filter(SessionMessage.session_id == sid).all()
+    assert msgs and all(str(m.document_id) == doc_id for m in msgs)
+    # idempotent: promoting again returns the same doc, doesn't make a second
+    again = client.post(f"/api/v1/chat-sessions/{sid}/promote", json={}).json()
+    assert again["document_id"] == doc_id and again.get("already_promoted") is True
+
+
+def test_promote_unknown_type_is_422(client, owner, support_ws, db):
+    sid = client.post(f"/api/v1/workspaces/{support_ws.slug}/chat-sessions", json={}).json()["id"]
+    r = client.post(f"/api/v1/chat-sessions/{sid}/promote", json={"category_slug": "nope-not-a-real-type"})
+    assert r.status_code == 422
+
+
+def test_assistant_reply_persists_and_reads_back(client, owner, support_ws, db, monkeypatch):
+    from app.services import llm_router
+    monkeypatch.setattr(llm_router, "complete", lambda *a, **k: "Here is a plan.")
+    sid = client.post(f"/api/v1/workspaces/{support_ws.slug}/chat-sessions", json={}).json()["id"]
+    client.post(f"/api/v1/chat-sessions/{sid}/messages", json={"content": "help me scope this"})
+
+    r = client.post(f"/api/v1/chat-sessions/{sid}/assistant", json={})
+    assert r.status_code == 201, r.text
+    assert r.json()["role"] == "assistant" and r.json()["content"] == "Here is a plan."
+    roles = [m["role"] for m in client.get(f"/api/v1/chat-sessions/{sid}/messages").json()["messages"]]
+    assert roles == ["user", "assistant"]

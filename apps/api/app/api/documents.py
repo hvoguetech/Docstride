@@ -1,9 +1,11 @@
 """Document API routes."""
 
 import asyncio
+import json
 import logging
+import secrets
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form
+from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form, Request
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
@@ -12,18 +14,30 @@ from ..core.database import get_db
 from ..core.access import ensure_repo_access
 from ..core import doc_access
 from ..models.document_share import DocumentShare, SHARE_ROLES
-from ..middleware.auth import get_current_user, get_current_user_or_api_key
+from ..models.document_share_link import DocumentShareLink
+from ..models.session_message import SessionMessage, SESSION_MESSAGE_ROLES
+from ..models.spec_review_finding import SpecReviewFinding
+from ..middleware.auth import get_current_user, get_current_user_or_api_key, get_current_user_optional
+from ..core.security import verify_token
+from starlette.responses import StreamingResponse
+from ..services import run_stream
 from ..services import activity_log
 from ..services import mentions
 from ..services import attachments
 from ..models.user import User
 from ..models.repository import Repository
-from ..models.document import Document, DocumentRevision, DocumentLockLog, Folder, DocumentReview, DocumentComment, SpecSection, AcceptanceCriterion, ACStatus, ContextType, ContextStatus, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, DocumentVerification, SpecQuestion, next_ac_ref
+from ..models.document import Document, DocumentRevision, DocumentLockLog, Folder, DocumentReview, DocumentComment, SpecSection, AcceptanceCriterion, ACStatus, ContextType, ContextStatus, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, DocumentVerification, DocumentSignoff, SpecQuestion, next_ac_ref
 from ..services import context_taxonomy
 from ..services import document_categories
 from ..schemas.document import (
     DocumentCreate,
     DocumentUpdate,
+    DocumentPropertiesUpdate,
+    LegalHoldRequest,
+    RetentionRequest,
+    SignoffRequestInput,
+    SignoffDecisionInput,
+    DocumentSignoffResponse,
     DocumentResponse,
     DocumentDetailResponse,
     DocumentListResponse,
@@ -42,10 +56,13 @@ from ..schemas.document import (
     DocumentCommentCreate,
     RequestReviewInput,
     SpecSectionCreate,
+    ADRSectionCreate,
     SpecSectionUpdate,
     AcceptanceCriterionCreate,
     AcceptanceCriterionUpdate,
     AcceptanceCriterionSetStatus,
+    AcceptanceCriterionLinkIssue,
+    ACAttributionApply,
     AcceptanceCriterionResponse,
     TestCaseSpecResponse,
     TestCaseSpecStatusUpdate,
@@ -63,7 +80,7 @@ from ..services import spec_scoring
 from ..schemas.spec_quality_score import SpecQualityScoreResponse, SpecQualityReport
 from ..schemas.spec_advisor import SpecAdvisorReport
 from ..rbac.enforcer import get_user_roles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 router = APIRouter()
 
@@ -99,6 +116,17 @@ def _schedule_spec_structure(document_id) -> None:
         asyncio.create_task(asyncio.to_thread(run_for_document, str(document_id)))
     except RuntimeError:
         logger.debug("no running loop; skipping background spec structure analysis")
+
+
+def _schedule_doc_embedding(document_id) -> None:
+    """Compute pgvector embeddings for the doc's retrieval chunks (atlas #263 Phase 3) off the
+    request path — so hybrid (semantic) retrieval improves without slowing the write. Best-effort:
+    no-ops when there's no running loop or no embed key (chunks stay lexical-only)."""
+    from ..services.chunking import run_embed_for_document
+    try:
+        asyncio.create_task(asyncio.to_thread(run_embed_for_document, str(document_id)))
+    except RuntimeError:
+        logger.debug("no running loop; skipping background document embedding")
 
 
 def _schedule_onyx_index(document_id) -> None:
@@ -245,14 +273,31 @@ async def list_documents(
 async def list_spec_templates(
     owner: str,
     repo: str,
+    category: Optional[str] = Query(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Built-in spec templates (skeletons) offered when creating a document. Defined BEFORE
-    the /{doc_id} route so 'templates' isn't captured as a document id."""
-    get_repository_or_404(owner, repo, db, current_user)
-    from ..services import spec_templates
-    return spec_templates.list_templates()
+    the /{doc_id} route so 'templates' isn't captured as a document id.
+
+    When ``category`` is given, a skeleton for that document TYPE (derived from its structure
+    template — repo → workspace → platform → code) is prepended, so a new doc of that type is
+    scaffolded with the right sections (atlas #372)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    from ..services import spec_templates, document_template
+    result = list(spec_templates.list_templates())
+    if category:
+        slug_used, sections = document_template.resolve_sections(db, category, repository)
+        body = "# {title}\n\n" + "\n\n".join(
+            f"## {s['title']}" + (f"\n_{s['hint']}_" if s.get("hint") else "") for s in sections
+        ) + "\n"
+        result.insert(0, {
+            "key": f"category:{slug_used}",
+            "name": f"{slug_used.replace('-', ' ').title()} structure",
+            "description": "Recommended structure for this document type.",
+            "content": body,
+        })
+    return result
 
 
 @router.get("/specs-overview")
@@ -330,6 +375,51 @@ async def specs_overview(
     return out
 
 
+@router.get("/linked", response_model=DocumentListResponse)
+async def list_project_linked_documents(
+    owner: str,
+    repo: str,
+    include_archived: bool = Query(False, description="Include superseded/deprecated documents"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Docs DERIVED for this project via its issues (docs decoupling #421/#423): every document
+    linked to an issue in this repo — through the issue↔document link OR a spec section's
+    linked_issue_id. This is the project 'Docs tab' as a filtered view once documents are
+    workspace-level and no longer repo-owned. Additive — the default repo docs list (GET "") is
+    unchanged until the phase-4 cutover. Defined before /{doc_id} so 'linked' isn't read as an id."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    issue_ids = [i for (i,) in db.query(Issue.id).filter(Issue.repository_id == repository.id).all()]
+    if not issue_ids:
+        return DocumentListResponse(documents=[], total=0)
+
+    doc_ids: set = set()
+    for row in db.execute(
+        issue_document_table.select()
+        .with_only_columns(issue_document_table.c.document_id)
+        .where(issue_document_table.c.issue_id.in_(issue_ids))
+    ).all():
+        doc_ids.add(row[0])
+    for (did,) in (
+        db.query(SpecSection.document_id)
+        .filter(SpecSection.linked_issue_id.in_(issue_ids))
+        .distinct()
+        .all()
+    ):
+        doc_ids.add(did)
+    if not doc_ids:
+        return DocumentListResponse(documents=[], total=0)
+
+    query = db.query(Document).filter(Document.id.in_(doc_ids))
+    if not include_archived:
+        query = query.filter(Document.context_status == ContextStatus.active)
+    docs = query.order_by(Document.updated_at.desc()).all()
+    return DocumentListResponse(
+        documents=[DocumentResponse.model_validate(d) for d in docs],
+        total=len(docs),
+    )
+
+
 @router.get("/{doc_id}/coverage-gaps")
 async def document_coverage_gaps(
     owner: str,
@@ -338,9 +428,12 @@ async def document_coverage_gaps(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Decomposition coverage gaps (AI-PM Phase 1, atlas #361): spec sections of this document with
-    NO implementing issue (``SpecSection.linked_issue_id is null``). One call answers "which spec
-    sections have zero implementing issues?" — the first slice of the decomposition lint."""
+    """Decomposition coverage gaps (AI-PM Phase 1, atlas #361): REQUIREMENT-bearing spec sections of
+    this document with NO implementing issue (``SpecSection.linked_issue_id is null``) — the sections
+    that would be silently out of every release's scope. Prose/narrative sections (Goals, Overview,
+    Risks, Open questions, …) are excluded: they carry no buildable requirement, so 'no issue' is fine."""
+    from ..services.spec_body_parse import is_prose_section
+
     repository = get_repository_or_404(owner, repo, db, current_user)
     document = db.query(Document).filter(
         Document.id == doc_id, Document.repository_id == repository.id
@@ -354,15 +447,69 @@ async def document_coverage_gaps(
         .order_by(SpecSection.position)
         .all()
     )
-    gaps = [s for s in sections if s.linked_issue_id is None]
+    # A section needs an implementing issue only if it's a requirement section (not prose).
+    requirement_sections = [s for s in sections if not is_prose_section(s.title)]
+    gaps = [s for s in requirement_sections if s.linked_issue_id is None]
+
+    # Of the sections that HAVE an issue, which are actually scheduled? A section is only
+    # "scheduled to ship" if its implementing issue is in some release. An issue detached to
+    # the backlog (release_id NULL) leaves its requirement covered-but-unscheduled — planned,
+    # yet in no release's scope. Surfacing this is the reverse of the release AC checklist:
+    # de-scoping issues can never silently drop a requirement off the radar.
+    covered_sections = [s for s in requirement_sections if s.linked_issue_id is not None]
+    issue_ids = {s.linked_issue_id for s in covered_sections}
+    release_by_issue: dict = {}
+    if issue_ids:
+        for iid, rel_id in db.query(Issue.id, Issue.release_id).filter(Issue.id.in_(issue_ids)).all():
+            release_by_issue[iid] = rel_id
+    # None here = issue is in no release, or the link dangles — either way, not scheduled.
+    unscheduled = [s for s in covered_sections if release_by_issue.get(s.linked_issue_id) is None]
+
     return {
         "document_id": str(document.id),
         "sections_total": len(sections),
+        "requirement_sections_total": len(requirement_sections),
+        "covered_count": len(requirement_sections) - len(gaps),
         "uncovered_count": len(gaps),
+        # Of the covered sections: how many are in a release vs. floating in the backlog.
+        "scheduled_count": len(covered_sections) - len(unscheduled),
+        "unscheduled_count": len(unscheduled),
         "gaps": [
             {"section_id": str(s.id), "title": s.title, "position": s.position, "status": s.status}
             for s in gaps
         ],
+        "unscheduled": [
+            {"section_id": str(s.id), "title": s.title, "position": s.position, "status": s.status}
+            for s in unscheduled
+        ],
+    }
+
+
+@router.get("/{doc_id}/structure-lint")
+async def document_structure_lint(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Structure conformance of a spec against its document type's template (atlas #372) — powers the
+    "Structure ✓ / N issues" readiness badge. Computed ON READ from the current revision, so it
+    reflects live human edits. Uses the UNIFIED conformance engine (atlas #408): the same
+    presence + content-rule pass the structure report uses, so the badge and the docs panel always
+    agree, and it now covers subsections + content rules (not just top-level presence).
+    ``checked=false`` when the type has no template."""
+    from ..services import doc_rules
+
+    _repository, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
+    conf = doc_rules.conformance_for_document(db, document)
+    return {
+        "checked": conf["checked"],
+        "template_slug": conf["template_slug"],
+        "conforms": conf["conforms"],
+        "missing": [m["title"] for m in conf["missing"]],
+        "rule_violations": conf["rule_violations"],
+        "issues": conf["issues"],
     }
 
 
@@ -680,6 +827,15 @@ async def create_document(
     db.add(document)
     db.flush()  # get document.id
 
+    try:  # FGA placement: document#author (+ folder or repository). No-op while off.
+        from ..rbac import fga
+        fga.set_document_placement(
+            document.id, current_user.username,
+            folder_id=doc_data.folder_id, repo_id=repository.id,
+        )
+    except Exception:
+        pass
+
     # Audit (gpm / MCP): log document creation to the shared activity trail (repo-scoped).
     activity_log.record_event(
         db, "document_created", repository_id=repository.id,
@@ -716,6 +872,7 @@ async def create_document(
     _schedule_spec_extraction(document.id)  # draft AC + test specs for human review
     _schedule_spec_scoring(document.id)     # advisory quality scores (non-blocking)
     _schedule_spec_structure(document.id)   # required-structure coverage for the spec type
+    _schedule_doc_embedding(document.id)    # pgvector-embed the new chunks for hybrid retrieval
     _schedule_onyx_index(document.id)        # index into the workspace KB (per-workspace project)
 
     # @mentions in the spec/document body (from the first revision's text).
@@ -759,6 +916,11 @@ async def get_document(
             DocumentRevision.document_id == document.id,
         ).order_by(DocumentRevision.revision_number.desc()).all()
     ]
+
+    # Workspace slug so the UI can resolve this doc's custom-metadata field definitions.
+    ws = getattr(document, "workspace", None) or getattr(repository, "workspace", None)
+    if ws is not None:
+        resp.workspace_slug = ws.slug
 
     return resp
 
@@ -807,8 +969,9 @@ def _resolve_doc_for_read(owner: str, repo: str, doc_id: str, db: Session, curre
         DocumentReview.document_id == doc_id, DocumentReview.reviewer_id == current_user.id,
     ).first():
         return repository, document
-    # share grantee (viewer or editor)?
-    if doc_access.share_role(db, document, current_user) is not None:
+    # share grantee (viewer/editor) — via FGA when enabled, so per-user, team and public
+    # grants (and inherited folder shares) all resolve; DB share table otherwise.
+    if doc_access.effective_role(db, repository, document, current_user) is not None:
         return repository, document
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
@@ -888,6 +1051,7 @@ async def get_document_linked_issues(
     for i in issues:
         parent = issue_graph.get_parent(db, i.id)
         out.append({
+            "id": str(i.id),
             "number": i.number,
             "title": i.title,
             "state": i.state.value if hasattr(i.state, "value") else str(i.state),
@@ -898,6 +1062,76 @@ async def get_document_linked_issues(
         })
     out.sort(key=lambda x: x["number"])
     return out
+
+
+@router.get("/{doc_id}/ac-attribution-suggestions")
+async def get_ac_attribution_suggestions(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Evidence-derived AC→issue attribution proposals for this spec (atlas #361).
+
+    Each proposal comes from an AC whose evidence is a PR URL that ``LinkedPullRequest``
+    maps to a single issue differing from the AC's current attribution. Proposals only —
+    apply them via the sibling POST (a human click is the accountable act)."""
+    from ..services import ac_attribution
+    document = _resolve_document_or_404(owner, repo, doc_id, db, current_user)
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    suggestions = ac_attribution.suggest_for_document(db, document, repository)
+    # How many issues this spec could attribute to — the UI offers the (LLM) "by similarity"
+    # path only when there are ≥2 to disambiguate; with 0-1, section inheritance is enough.
+    candidate_issue_count = len(ac_attribution._doc_candidate_issues(db, document, repository))
+    return {
+        "document_id": str(document.id),
+        "suggestions": suggestions,
+        "count": len(suggestions),
+        "candidate_issue_count": candidate_issue_count,
+    }
+
+
+@router.post("/{doc_id}/ac-attribution-suggestions/apply")
+async def apply_ac_attribution_suggestions(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: ACAttributionApply,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Apply evidence-derived attribution proposals (all, or the given ``ac_ids``).
+
+    The server recomputes proposals and writes ``linked_issue_id`` itself, so the client
+    can't attribute an AC to an arbitrary issue — it only chooses which proposals to accept."""
+    from ..services import ac_attribution
+    document = _resolve_document_or_404(owner, repo, doc_id, db, current_user)
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    applied = ac_attribution.apply_for_document(db, document, repository, data.ac_ids)
+    db.commit()
+    return {"document_id": str(document.id), "applied": applied, "count": len(applied)}
+
+
+@router.post("/{doc_id}/ac-attribution-suggestions/semantic")
+async def get_ac_attribution_semantic_suggestions(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """On-demand, LLM-assisted AC→issue attribution proposals for the no-evidence case
+    (atlas #361). Matches each criterion to the best-fitting candidate issue by meaning.
+
+    POST because it triggers an LLM call. Proposals only — the client applies each accepted
+    one through the per-AC link-issue endpoint (which validates the issue), so the model
+    never writes state itself. Returns an empty list when the LLM is unavailable."""
+    from ..services import ac_attribution
+    document = _resolve_document_or_404(owner, repo, doc_id, db, current_user)
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    suggestions = ac_attribution.suggest_semantic(db, document, repository)
+    return {"document_id": str(document.id), "suggestions": suggestions, "count": len(suggestions)}
 
 
 @router.post("/{doc_id}/quality-score", response_model=SpecQualityReport)
@@ -922,23 +1156,34 @@ async def score_quality_now(
 def _build_structure_report(db: Session, document: Document) -> dict:
     from ..services import spec_structure
     slug = document.category.slug if getattr(document, "category", None) else None
-    slug_used, rubric = spec_structure.get_rubric(slug)
+    slug_used, rubric = spec_structure.get_rubric(slug, db=db, repository=getattr(document, "repository", None))
     checks = {c.element_key: c for c in spec_structure.latest_checks(db, document.id)}
+    # Deterministic (keyless) presence — which template sections the doc actually has, by title —
+    # so the structure report is useful even with no LLM key (atlas #372).
+    import re as _re
+    doc_titles = {
+        _re.sub(r"\s+", " ", (s.title or "").strip().lower())
+        for s in db.query(SpecSection).filter(SpecSection.document_id == document.id).all()
+    }
     elements = []
     present = 0
     for pos, e in enumerate(rubric):
         c = checks.get(e["key"])
-        st = c.status if c else None
+        if c is not None:
+            st = c.status  # LLM verdict: present | weak | missing
+        else:
+            st = "present" if _re.sub(r"\s+", " ", (e["title"] or "").strip().lower()) in doc_titles else "missing"
         if st == "present":
             present += 1
         elements.append({
             "key": e["key"], "title": e["title"], "hint": e["hint"], "position": pos,
-            "status": st,  # present | weak | missing | None (not yet analyzed)
+            "required": e.get("required", True),
+            "status": st,  # present | weak | missing
             "rationale": c.rationale if c else None,
             "suggestion": c.suggestion if c else None,
             "evidence_span": c.evidence_span if c else None,
         })
-    return {
+    report = {
         "document_id": str(document.id),
         "category_slug": slug_used,
         "present": present,
@@ -946,6 +1191,20 @@ def _build_structure_report(db: Session, document: Document) -> dict:
         "analyzed": bool(checks),
         "elements": elements,
     }
+    # EARS requirement-syntax lint (atlas #381) — advisory, deterministic, ears-prd only.
+    if slug_used == "ears-prd":
+        from ..services import ears
+        report["ears"] = ears.findings_for_document(db, document)
+    # Unified structure conformance (atlas #408) — one engine (doc_rules.conformance) drives BOTH
+    # this report and the #372 Builder /structure-lint badge, so presence + content rules agree.
+    from ..services import doc_rules
+    conf = doc_rules.conformance_for_document(db, document)
+    report["rules"] = {"violations": len(conf["rule_violations"]), "findings": conf["rule_violations"]}
+    report["conformance"] = {
+        "checked": conf["checked"], "conforms": conf["conforms"],
+        "missing": [m["title"] for m in conf["missing"]], "issues": conf["issues"],
+    }
+    return report
 
 
 @router.get("/{doc_id}/structure")
@@ -958,6 +1217,58 @@ async def get_structure(
     suggestions). The rubric is resolved from the document's category; advisory only."""
     document = _resolve_document_or_404(owner, repo, doc_id, db, current_user)
     return _build_structure_report(db, document)
+
+
+class ImportSpecRequest(BaseModel):
+    format: str                       # one of spec_import.FORMATS (== category slug)
+    text: str                         # the external file body (Spec Kit spec.md / gstack plan / …)
+    title: Optional[str] = None
+
+
+@router.post("/import")
+async def import_spec(
+    owner: str, repo: str,
+    body: ImportSpecRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Import an external SDD file (Spec Kit / gstack / EARS) as a governed Document + SpecSections
+    + draft ACs (incl. test-matrix table rows → ACs). `format` picks the category (atlas #382)."""
+    from ..services import spec_import
+    if body.format not in spec_import.FORMATS:
+        raise HTTPException(status_code=422,
+                            detail=f"format must be one of {list(spec_import.FORMATS)}")
+    if not (body.text or "").strip():
+        raise HTTPException(status_code=422, detail="text is empty")
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    document, counts = spec_import.import_file(db, repository, current_user, body.format, body.text, body.title)
+    return {
+        "document_id": str(document.id),
+        "title": document.title,
+        "category_slug": body.format,
+        "url": f"/{owner}/{repo}/docs/{document.id}",
+        **counts,
+    }
+
+
+@router.get("/{doc_id}/export")
+async def export_spec(
+    owner: str, repo: str, doc_id: str,
+    format: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Render this spec back to an external SDD file (`format`) — body sections preserved, the
+    acceptance-criteria section regenerated from the governed ACs (a test-matrix table for gstack)."""
+    from ..services import spec_import, spec_export
+    if format not in spec_import.FORMATS:
+        raise HTTPException(status_code=422,
+                            detail=f"format must be one of {list(spec_import.FORMATS)}")
+    document = _resolve_document_or_404(owner, repo, doc_id, db, current_user)
+    content = spec_export.export_document(db, document, format)
+    fname = {"spec-kit-spec": "spec.md", "spec-kit-plan": "plan.md", "spec-kit-tasks": "tasks.md",
+             "gstack-plan": "plan.md", "ears-prd": "prd.md"}.get(format, "spec.md")
+    return {"format": format, "filename": fname, "content": content}
 
 
 class AgentChatMessage(BaseModel):
@@ -976,6 +1287,9 @@ class AgentChatRef(BaseModel):
 class AgentChatRequest(BaseModel):
     messages: list[AgentChatMessage]
     refs: Optional[list[AgentChatRef]] = None
+    # Section-scoped ask (atlas — Spec Agent §3): a section title to focus on; when set, the response
+    # also carries `proposed_section` (that section only), so the pane diffs/applies just it.
+    target_section: Optional[str] = None
 
 
 @router.post("/{doc_id}/agent/chat")
@@ -989,9 +1303,55 @@ async def agent_chat(
     enabled, resolved_refs}. Referenced issues (`#N`) / specs (picker refs) are resolved
     repo-scoped and injected as context (atlas #238). Generates only — applying a proposal
     creates a revision via the normal save path (human applies)."""
-    from ..services import spec_agent
+    from ..services import spec_agent, spec_chat
     document = _resolve_document_or_404(owner, repo, doc_id, db, current_user)
-    return spec_agent.chat(
+    msgs = [m.model_dump() for m in body.messages]
+    refs = [r.model_dump() for r in body.refs] if body.refs else None
+    # Grounded, session-resumed reply from the VM agent when enabled (atlas #481); falls back to the
+    # in-process spec_agent on disable / repo-less docs / any failure — same {reply, proposed_content}
+    # contract either way, so the Builder chat is unchanged.
+    try:
+        result = spec_chat.reply(db, document, msgs, refs=refs)
+    except Exception:
+        result = None
+    if result is None:
+        result = spec_agent.chat(db, document, msgs, refs=refs)
+    # Section-scoped (atlas — Spec Agent §3): when a section is targeted, extract JUST that section
+    # from the full proposal (and the current doc) so the pane diffs + applies only it — unrelated
+    # sections stay byte-for-byte. Best-effort; falls back to the full proposal when not found.
+    if body.target_section and isinstance(result, dict) and result.get("proposed_content"):
+        from ..services import doc_rules
+        new_sec = doc_rules.extract_section(result["proposed_content"], body.target_section)
+        if new_sec:
+            cur = db.query(DocumentRevision).filter(
+                DocumentRevision.id == document.current_revision_id
+            ).first()
+            cur_md = (cur.content_text if cur else "") or ""
+            result = {
+                **result,
+                "proposed_section": {
+                    "title": body.target_section,
+                    "content": new_sec,
+                    "current": doc_rules.extract_section(cur_md, body.target_section) or "",
+                },
+            }
+    return result
+
+
+@router.post("/{doc_id}/assistant")
+async def assistant(
+    owner: str, repo: str, doc_id: str,
+    body: AgentChatRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Intent router (atlas #495, P1): classify the prompt and dispatch to the engine that owns it —
+    spec_edit / qa / plan / clarify — returning a unified ``{intent, reply, …}`` the Builder renders.
+    Propose-only: spec_edit yields a proposed revision (human applies), plan hands back an
+    ``action`` to open the planner. The router never mutates."""
+    from ..services import intent_router
+    document = _resolve_document_or_404(owner, repo, doc_id, db, current_user)
+    return intent_router.route(
         db, document,
         [m.model_dump() for m in body.messages],
         refs=[r.model_dump() for r in body.refs] if body.refs else None,
@@ -1083,6 +1443,284 @@ async def update_document(
     return DocumentResponse.model_validate(document)
 
 
+@router.patch("/{doc_id}/properties", response_model=DocumentResponse)
+async def update_document_properties(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: DocumentPropertiesUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Set custom metadata VALUES on a document (DMS governance). Merged by key into
+    ``document.properties``; a null value clears that key. NOT lock-gated — metadata is
+    governance data about the doc, not the frozen spec structure."""
+    repository = _repo_only_or_404(owner, repo, db)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    doc_access.ensure_doc_write(db, repository, document, current_user)
+
+    current = dict(document.properties or {})
+    for k, v in (data.properties or {}).items():
+        if v is None:
+            current.pop(k, None)
+        else:
+            current[k] = v
+    document.properties = current
+    db.commit()
+    db.refresh(document)
+    return DocumentResponse.model_validate(document)
+
+
+@router.post("/{doc_id}/legal-hold", response_model=DocumentResponse)
+async def set_document_legal_hold(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: LegalHoldRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Place or release a legal hold (DMS governance). Under hold, the doc cannot be hard-deleted
+    (nor expired) regardless of retention. Write access required."""
+    repository = _repo_only_or_404(owner, repo, db)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    doc_access.ensure_doc_write(db, repository, document, current_user)
+    document.legal_hold = bool(data.on)
+    document.legal_hold_reason = (data.reason or None) if data.on else None
+    db.commit()
+    db.refresh(document)
+    return DocumentResponse.model_validate(document)
+
+
+@router.post("/{doc_id}/retention", response_model=DocumentResponse)
+async def set_document_retention(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: RetentionRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Set or clear a retention date (DMS governance). Before the date the doc cannot be deleted;
+    after it, the doc may be disposed. ``retention_until=None`` clears retention."""
+    repository = _repo_only_or_404(owner, repo, db)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    doc_access.ensure_doc_write(db, repository, document, current_user)
+    document.retention_until = data.retention_until
+    document.retention_reason = (data.reason or None) if data.retention_until else None
+    db.commit()
+    db.refresh(document)
+    return DocumentResponse.model_validate(document)
+
+
+# ── Routed sign-off (DMS governance approval workflow) ───────────────────────
+
+def _get_doc_in_repo_or_404(repository, doc_id: str, db: Session) -> Document:
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    return document
+
+
+def _recompute_signoff_rollup(document: Document, db: Session) -> None:
+    """Roll the per-approver sign-off rows up into Document.signoff_status: any rejection →
+    'rejected'; all approved (>=1 row) → 'approved'; otherwise 'pending'. NULL when nothing is
+    routed. Lock + signed_off_at are applied by the decision endpoint on the transition to approved."""
+    rows = db.query(DocumentSignoff).filter(DocumentSignoff.document_id == document.id).all()
+    if not rows:
+        document.signoff_status = None
+        document.signed_off_at = None
+    elif any(r.status == "rejected" for r in rows):
+        document.signoff_status = "rejected"
+        document.signed_off_at = None
+    elif all(r.status == "approved" for r in rows):
+        document.signoff_status = "approved"
+    else:
+        document.signoff_status = "pending"
+        document.signed_off_at = None
+
+
+@router.post("/{doc_id}/signoff/request", response_model=DocumentResponse)
+async def request_signoff(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: SignoffRequestInput,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Route a document to human approvers for formal sign-off (DMS governance). The given set is
+    authoritative: approvers no longer listed are dropped and listed approvers are (re)set to
+    pending — so re-routing after changes starts a fresh round. Write access + human required."""
+    repository = _repo_only_or_404(owner, repo, db)
+    document = _get_doc_in_repo_or_404(repository, doc_id, db)
+    doc_access.ensure_doc_write(db, repository, document, current_user)
+    _require_human(current_user)
+
+    users = db.query(User).filter(User.username.in_(data.approver_usernames)).all()
+    humans = [u for u in users if getattr(u, "user_type", "human") != "agent"]
+    if not humans:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No valid human approvers found for the given usernames",
+        )
+    approver_ids = {u.id for u in humans}
+    existing = {
+        r.approver_id: r
+        for r in db.query(DocumentSignoff).filter(DocumentSignoff.document_id == document.id).all()
+    }
+    for aid, row in existing.items():
+        if aid not in approver_ids:
+            db.delete(row)
+    for u in humans:
+        row = existing.get(u.id)
+        if row is None:
+            db.add(DocumentSignoff(
+                document_id=document.id,
+                approver_id=u.id,
+                requested_by_id=current_user.id,
+                status="pending",
+            ))
+        else:
+            row.status = "pending"
+            row.note = None
+            row.decided_at = None
+            row.requested_by_id = current_user.id
+    document.signoff_status = "pending"
+    document.signed_off_at = None
+    db.flush()
+    _recompute_signoff_rollup(document, db)
+    db.commit()
+    db.refresh(document)
+
+    await event_bus.emit("signoff_requested", {
+        "document": {"id": str(document.id), "title": document.title},
+        "approver_ids": [str(a) for a in approver_ids],
+        "note": data.note,
+        "actor": {"id": str(current_user.id), "username": current_user.username},
+        "repository": {"id": str(repository.id)},
+    })
+    return DocumentResponse.model_validate(document)
+
+
+@router.post("/{doc_id}/signoff/decision", response_model=DocumentResponse)
+async def submit_signoff_decision(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: SignoffDecisionInput,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """A routed approver records their approve/reject decision (DMS governance). Only the routed
+    human approver may act, on their own row. When every routed approver has approved, the document
+    becomes approved-of-record — LOCKED (frozen) and human-attested; any rejection flips it to
+    'rejected'."""
+    repository = _repo_only_or_404(owner, repo, db)
+    document = _get_doc_in_repo_or_404(repository, doc_id, db)
+    _require_human(current_user)
+
+    row = db.query(DocumentSignoff).filter(
+        DocumentSignoff.document_id == document.id,
+        DocumentSignoff.approver_id == current_user.id,
+    ).first()
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are not a routed approver for this document",
+        )
+    row.status = data.decision
+    row.note = (data.note or None)
+    row.decided_at = func.now()
+
+    # An approval is also a human attestation of correctness (raises the verified_by_human tier).
+    if data.decision == "approved":
+        exists = db.query(DocumentVerification).filter(
+            DocumentVerification.document_id == document.id,
+            DocumentVerification.verifier_id == current_user.id,
+        ).first()
+        if exists is None:
+            db.add(DocumentVerification(
+                document_id=document.id,
+                verifier_id=current_user.id,
+                verifier_type="human",
+            ))
+            db.flush()
+        _recompute_human_verification(document, db)
+
+    db.flush()
+    _recompute_signoff_rollup(document, db)
+    if document.signoff_status == "approved" and document.signed_off_at is None:
+        document.signed_off_at = func.now()
+        if not document.is_locked:
+            document.is_locked = True
+            document.locked_by_id = current_user.id
+            document.locked_at = func.now()
+            document.lock_reason = "Signed off (approved of record)"
+            db.add(DocumentLockLog(
+                document_id=document.id, action="lock", user_id=current_user.id,
+                reason="signoff: approved of record",
+            ))
+    db.commit()
+    db.refresh(document)
+    return DocumentResponse.model_validate(document)
+
+
+@router.get("/{doc_id}/signoffs")
+async def list_signoffs(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List the routed approvers + their decisions, plus the document's rollup sign-off status."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    document = _get_doc_in_repo_or_404(repository, doc_id, db)
+    rows = db.query(DocumentSignoff).filter(
+        DocumentSignoff.document_id == document.id,
+    ).order_by(DocumentSignoff.created_at).all()
+    return {
+        "signoff_status": document.signoff_status,
+        "signed_off_at": document.signed_off_at,
+        "signoffs": [DocumentSignoffResponse.model_validate(r) for r in rows],
+    }
+
+
+@router.post("/{doc_id}/signoff/cancel", response_model=DocumentResponse)
+async def cancel_signoff(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Clear a document's sign-off routing (DMS governance): removes all approver rows and resets
+    signoff_status. Does not unlock a doc that was already signed off — use /unlock for that. Write
+    access + human required."""
+    repository = _repo_only_or_404(owner, repo, db)
+    document = _get_doc_in_repo_or_404(repository, doc_id, db)
+    doc_access.ensure_doc_write(db, repository, document, current_user)
+    _require_human(current_user)
+    db.query(DocumentSignoff).filter(DocumentSignoff.document_id == document.id).delete()
+    document.signoff_status = None
+    document.signed_off_at = None
+    db.commit()
+    db.refresh(document)
+    return DocumentResponse.model_validate(document)
+
+
 @router.delete("/{doc_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_document(
     owner: str,
@@ -1138,6 +1776,20 @@ async def delete_document(
                 "Deprecate it instead (soft delete)."
             ),
         )
+
+    # Records management (DMS governance): legal hold blocks deletion outright; active retention
+    # blocks it until the retention date passes. Hold overrides everything.
+    if document.legal_hold:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Document is under legal hold and cannot be deleted — release the hold first.")
+    if document.retention_until is not None:
+        from datetime import datetime, timezone as _tz
+        if document.retention_until > datetime.now(_tz.utc):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(f"Document is under retention until "
+                        f"{document.retention_until.date().isoformat()} and cannot be deleted yet."))
 
     # Delete all revisions first (cascade should handle, but be explicit)
     db.query(DocumentRevision).filter(
@@ -1378,11 +2030,15 @@ async def set_document_scope(
 
 
 def _resolve_user(db: Session, ident: str):
-    """Resolve a user by id (UUID) or username. Returns the User or None."""
+    """Resolve a user by id (UUID), EMAIL (contains @), or username. Returns the User or None.
+    The share dialogs invite by 'username or email', so email must resolve too."""
     ident = (ident or "").strip()
     if not ident:
         return None
     import uuid as _uuid
+    from sqlalchemy import func
+    if "@" in ident:
+        return db.query(User).filter(func.lower(User.email) == ident.lower()).first()
     try:
         return db.query(User).filter(User.id == _uuid.UUID(ident)).first()
     except (ValueError, AttributeError):
@@ -1504,15 +2160,34 @@ async def create_revision(
         DocumentRevision.document_id == document.id,
     ).scalar() or 0
 
+    # Section-scoped apply (atlas — Spec Agent §3): splice the one section into the current revision
+    # server-side (single source of truth) so only that section changes; content_* may be omitted.
+    if rev_data.section_title and rev_data.section_content is not None:
+        from ..services import doc_rules
+        cur = db.query(DocumentRevision).filter(
+            DocumentRevision.id == document.current_revision_id
+        ).first()
+        base_md = (cur.content_text if cur else "") or ""
+        spliced = doc_rules.splice_section(base_md, rev_data.section_title, rev_data.section_content)
+        content_text = spliced
+        content_html = spliced
+        content_json = {"type": "doc", "format": "markdown", "source": spliced}
+        summary = rev_data.summary or f'Applied Spec Agent change to "{rev_data.section_title}"'
+    else:
+        content_text = rev_data.content_text
+        content_html = rev_data.content_html
+        content_json = rev_data.content_json
+        summary = rev_data.summary
+
     revision = DocumentRevision(
         document_id=document.id,
         revision_number=max_rev + 1,
         editor_id=current_user.id,
         title=document.title,
-        content_json=rev_data.content_json,
-        content_html=rev_data.content_html,
-        content_text=rev_data.content_text,
-        summary=rev_data.summary,
+        content_json=content_json,
+        content_html=content_html,
+        content_text=content_text,
+        summary=summary,
     )
     db.add(revision)
     db.flush()
@@ -1526,6 +2201,7 @@ async def create_revision(
     _schedule_spec_extraction(document.id)  # re-draft AC + test specs for human review
     _schedule_spec_scoring(document.id)     # re-score quality for the new revision
     _schedule_spec_structure(document.id)   # re-check required-structure coverage
+    _schedule_doc_embedding(document.id)    # pgvector-embed the new chunks for hybrid retrieval
     _schedule_onyx_index(document.id)        # re-index new content into the workspace KB
 
     # Emit automation event so document_revised rules fire.
@@ -1669,6 +2345,7 @@ async def revert_document(
     db.commit()
     db.refresh(new_revision)
 
+    _schedule_doc_embedding(document.id)  # re-embed reverted content for hybrid retrieval
     _schedule_onyx_index(document.id)  # re-index reverted content into the workspace KB
 
     return DocumentRevisionResponse.model_validate(new_revision)
@@ -2027,6 +2704,8 @@ async def list_reviews(
                     "section_ref": c.section_ref,
                     "author_username": c.author.username,
                     "resolved": c.resolved,
+                    "resolved_by_username": c.resolver.username if c.resolver else None,
+                    "resolved_at": str(c.resolved_at) if c.resolved_at else None,
                     "created_at": str(c.created_at),
                 }
                 for c in r.comments
@@ -2092,6 +2771,8 @@ async def add_document_comment(
         "line_end": comment.line_end,
         "author_username": current_user.username,
         "resolved": comment.resolved,
+        "resolved_by_username": None,
+        "resolved_at": None,
         "revision_number": comment.revision_number,
         "created_at": str(comment.created_at),
         "attachments": attachments.serialized_for(db, "doc_comment", comment.id, owner, repo),
@@ -2136,6 +2817,8 @@ async def list_document_comments(
             "line_end": c.line_end,
             "author_username": c.author.username,
             "resolved": c.resolved,
+            "resolved_by_username": c.resolver.username if c.resolver else None,
+            "resolved_at": str(c.resolved_at) if c.resolved_at else None,
             "revision_number": c.revision_number,
             "created_at": str(c.created_at),
             "attachments": attachments.serialized_for(db, "doc_comment", c.id, owner, repo),
@@ -2178,10 +2861,22 @@ async def resolve_comment(
             detail="Comment not found",
         )
 
+    from datetime import datetime, timezone
     comment.resolved = not comment.resolved
+    if comment.resolved:
+        comment.resolved_by_id = current_user.id
+        comment.resolved_at = datetime.now(timezone.utc)
+    else:
+        comment.resolved_by_id = None
+        comment.resolved_at = None
     db.commit()
+    db.refresh(comment)
 
-    return {"resolved": comment.resolved}
+    return {
+        "resolved": comment.resolved,
+        "resolved_by_username": comment.resolver.username if comment.resolver else None,
+        "resolved_at": str(comment.resolved_at) if comment.resolved_at else None,
+    }
 
 
 # ── Spec Sections ────────────────────────────────────────────────────────
@@ -2372,6 +3067,61 @@ async def create_section(
     return {"id": str(section.id), "title": section.title, "status": section.status}
 
 
+@router.post("/{doc_id}/adr-section")
+async def add_adr_section(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: ADRSectionCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Add an inline Architecture Decision Record as a numbered section (ADR-1, ADR-2, …).
+
+    Deliberately NOT lock-gated: an architecture decision can be taken AFTER a spec is locked, and
+    an ADR is append-only/additive — it records a new decision without mutating the frozen structure
+    of the existing spec (same spirit as recording AC status on a locked spec). Write access is
+    still required. Numbering is server-authoritative (max existing ADR-N + 1)."""
+    import re
+    repository = _repo_only_or_404(owner, repo, db)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    doc_access.ensure_doc_write(db, repository, document, current_user)
+
+    existing = db.query(SpecSection).filter(SpecSection.document_id == doc_id).all()
+    nums = []
+    for s in existing:
+        m = re.match(r"ADR-(\d+)\b", (s.title or "").strip(), re.IGNORECASE)
+        if m:
+            nums.append(int(m.group(1)))
+    n = (max(nums) + 1) if nums else 1
+    position = max((s.position or 0 for s in existing), default=-1) + 1
+
+    def _f(v):
+        return (v or "").strip()
+
+    content = (
+        f"**Status:** {_f(data.status) or 'Proposed'}\n\n"
+        f"**Context:** {_f(data.context)}\n\n"
+        f"**Decision:** {_f(data.decision)}\n\n"
+        f"**Consequences:** {_f(data.consequences)}\n\n"
+        f"**Alternatives Considered:** {_f(data.alternatives)}"
+    )
+    section = SpecSection(
+        document_id=doc_id,
+        title=f"ADR-{n}: {data.title.strip()}",
+        content=content,
+        position=position,
+    )
+    db.add(section)
+    db.commit()
+    db.refresh(section)
+    return {"id": str(section.id), "title": section.title, "adr_number": n, "status": section.status}
+
+
 @router.patch("/{doc_id}/sections/{section_id}")
 async def update_section(
     owner: str,
@@ -2502,11 +3252,9 @@ async def generate_issues_from_spec(
     if not sections:
         return {"issues_created": 0, "created": 0, "issues": [], "message": "No unlinked sections found"}
 
-    # Get next issue number
-    max_num = db.query(Issue.number).filter(
-        Issue.repository_id == repository.id,
-    ).order_by(Issue.number.desc()).first()
-    next_number = (max_num[0] if max_num else 0) + 1
+    # Next issue number — atomically allocated per repo (serialized advisory lock, atlas #420).
+    from ..services.issue_numbering import allocate_issue_number
+    next_number = allocate_issue_number(db, repository.id)
 
     created = []
     for i, section in enumerate(sections):
@@ -2695,6 +3443,51 @@ async def set_acceptance_criterion_status(
     return AcceptanceCriterionResponse.model_validate(ac)
 
 
+@router.post("/{doc_id}/sections/{section_id}/acceptance-criteria/{ac_id}/link-issue", response_model=AcceptanceCriterionResponse)
+async def link_acceptance_criterion_issue(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    section_id: str,
+    ac_id: str,
+    data: AcceptanceCriterionLinkIssue,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Attribute a single AC to a specific implementing issue, overriding the section's
+    linked issue for this clause only. ``issue_id=None`` clears it (inherit the section).
+
+    Deliberately NOT lock-gated: attributing which issue implements a clause is planning
+    metadata that's most useful WHILE the work is in flight (the locked state). It touches
+    no spec structure — the AC's text/set is unchanged — so the structure-freeze that
+    locking enforces does not apply. Like setting AC status, it's allowed on a locked spec.
+    """
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    _get_section_or_404(doc_id, section_id, db)
+
+    ac = db.query(AcceptanceCriterion).filter(
+        AcceptanceCriterion.id == ac_id,
+        AcceptanceCriterion.section_id == section_id,
+    ).first()
+    if not ac:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Acceptance criterion not found")
+
+    if data.issue_id is not None:
+        issue = db.query(Issue).filter(
+            Issue.id == data.issue_id,
+            Issue.repository_id == repository.id,
+        ).first()
+        if not issue:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Issue not found in this repository")
+        ac.linked_issue_id = issue.id
+    else:
+        ac.linked_issue_id = None
+
+    db.commit()
+    db.refresh(ac)
+    return AcceptanceCriterionResponse.model_validate(ac)
+
+
 @router.delete("/{doc_id}/sections/{section_id}/acceptance-criteria/{ac_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_acceptance_criterion(
     owner: str,
@@ -2850,15 +3643,29 @@ def _require_human(current_user: User) -> None:
 
 
 def _sections_missing_ac(document: Document, db: Session):
-    """Return None if the spec has no sections, else a list of section titles that
-    have zero acceptance criteria (empty list = every section has >=1 AC)."""
+    """Return None if the spec has no sections, else a list of *requirement* section titles that
+    have zero acceptance criteria (empty list = the bar is satisfied). A section is exempt if it's
+    narrative/prose (``is_prose_section``) OR the document type's structure template marks it
+    OPTIONAL (atlas #372) — so prose + explicitly-optional sections never block submission."""
+    import re as _re
+    from ..services.spec_body_parse import is_prose_section
+    from ..services import document_template as _dt
     sections = db.query(SpecSection).filter(SpecSection.document_id == document.id).all()
     if not sections:
         return None
-    return [
-        s.title for s in sections
-        if db.query(AcceptanceCriterion).filter(AcceptanceCriterion.section_id == s.id).count() == 0
-    ]
+    slug = document.category.slug if getattr(document, "category", None) else None
+    all_titles, required_titles = _dt.template_title_sets(
+        db, slug, getattr(document, "repository", None))
+    missing = []
+    for s in sections:
+        if is_prose_section(s.title):
+            continue
+        n = _re.sub(r"\s+", " ", (s.title or "").strip().lower())
+        if n in all_titles and n not in required_titles:   # explicitly optional in the type's template
+            continue
+        if db.query(AcceptanceCriterion).filter(AcceptanceCriterion.section_id == s.id).count() == 0:
+            missing.append(s.title)
+    return missing
 
 
 def _enforce_ac_bar(document: Document, db: Session) -> None:
@@ -3051,8 +3858,11 @@ async def resume_spec_editing(
 # ── Per-document sharing (viewer / editor grants) — atlas #259 ───────────────
 
 class DocumentShareRequest(BaseModel):
-    """Grant a teammate access to a document."""
-    username: str
+    """Grant access to a document. Provide exactly one grantee: username, team_id, or public.
+    team/public grants are FGA-only (require the authorization service enabled)."""
+    username: Optional[str] = None
+    team_id: Optional[str] = None
+    public: bool = False
     role: str = "viewer"  # viewer | editor
 
 
@@ -3080,7 +3890,49 @@ def _share_row(db: Session, share: DocumentShare) -> dict:
         "role": share.role,
         "granted_by": granter.username if granter else None,
         "created_at": str(share.created_at),
+        "kind": "user",
     }
+
+
+def _fga_extra_share_rows(db: Session, doc_id: str) -> list:
+    """Public + team grants for a doc — FGA-only (no DB row), rendered as share rows so the
+    dialog can show/revoke them. Empty when FGA is off. Per-user grants are skipped here
+    (they come from the DB table)."""
+    from ..rbac import fga
+    from ..models.team import Team
+
+    rows = []
+    for g in fga.list_object_grants(fga.doc(doc_id)):
+        u = g["user"]
+        if g["role"] == "workspace" or u == "user:*":   # workspace-scoped public (user:* = legacy)
+            rows.append({"id": "public", "user_id": "public", "username": "Anyone in the workspace",
+                         "role": "viewer", "granted_by": None, "created_at": None, "kind": "public"})
+        elif u.startswith("group:") and u.endswith("#member"):
+            tid = u[len("group:"):-len("#member")]
+            team = db.query(Team).filter(Team.id == tid).first()
+            rows.append({"id": f"team:{tid}", "user_id": f"team:{tid}",
+                         "username": f"Team: {team.name}" if team else f"Team {tid}",
+                         "role": g["role"], "granted_by": None, "created_at": None, "kind": "team"})
+    return rows
+
+
+def _fga_set_share(doc_id, role, *, public=False, group=None) -> None:
+    """Write an FGA-only share grant (public/team); tolerate an already-existing tuple."""
+    from ..rbac import fga
+    try:
+        fga.share_document(doc_id, role, public=public, group=group)
+    except Exception as e:  # noqa: BLE001
+        if "duplicate" not in str(e).lower() and "already" not in str(e).lower():
+            raise HTTPException(status_code=502, detail="Failed to write the share to the authorization service")
+
+
+def _fga_unset_share(doc_id, role, *, public=False, group=None) -> None:
+    """Best-effort delete of an FGA-only share tuple (may not exist)."""
+    from ..rbac import fga
+    try:
+        fga.unshare_document(doc_id, role, public=public, group=group)
+    except Exception:
+        pass
 
 
 @router.get("/{doc_id}/shares")
@@ -3099,7 +3951,7 @@ async def list_document_shares(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Only the repo owner, a workspace owner/admin, or the doc author can view shares")
     shares = db.query(DocumentShare).filter(DocumentShare.document_id == doc_id).all()
-    return [_share_row(db, s) for s in shares]
+    return [_share_row(db, s) for s in shares] + _fga_extra_share_rows(db, doc_id)
 
 
 @router.post("/{doc_id}/shares", status_code=status.HTTP_201_CREATED)
@@ -3122,6 +3974,52 @@ async def add_document_share(
     if not _can_manage_doc_shares(repository, document, current_user, db):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Only the repo owner, a workspace owner/admin, or the doc author can share")
+
+    # Public / team grants live ONLY in FGA (no DB row) — require the service enabled.
+    if data.public or data.team_id:
+        from ..rbac import fga
+        from ..models.team import Team
+        if not fga.enabled():
+            raise HTTPException(status_code=400,
+                                detail="Public and team sharing require the authorization service (FGA) to be enabled")
+        if data.public:
+            if data.role != "viewer":
+                raise HTTPException(status_code=422, detail="Public sharing is viewer-only")
+            if not repository.workspace_id:
+                raise HTTPException(status_code=400,
+                                    detail="This document's project is not in a workspace; public sharing is unavailable")
+            wsp = db.query(Workspace).filter(Workspace.id == repository.workspace_id).first()
+            if not wsp:
+                raise HTTPException(status_code=400, detail="Workspace not found")
+            try:  # workspace-scoped: everyone in THIS workspace (not cross-tenant)
+                fga.share_document_workspace(doc_id, wsp.slug)
+            except Exception:
+                raise HTTPException(status_code=502, detail="Failed to write the share to the authorization service")
+            label, row = f"workspace:{wsp.slug}:viewer", {
+                "id": "public", "user_id": "public", "username": "Anyone in the workspace",
+                "role": "viewer", "granted_by": None, "created_at": None, "kind": "public",
+            }
+        else:
+            if not repository.workspace_id:
+                raise HTTPException(status_code=400,
+                                    detail="This document's project is not in a workspace; team sharing is unavailable")
+            team = db.query(Team).filter(
+                Team.id == data.team_id, Team.workspace_id == repository.workspace_id).first()
+            if not team:
+                raise HTTPException(status_code=404, detail="Team not found in this workspace")
+            _fga_unset_share(doc_id, "editor" if data.role == "viewer" else "viewer", group=str(team.id))
+            _fga_set_share(doc_id, data.role, group=str(team.id))
+            label, row = f"team:{team.name}:{data.role}", {
+                "id": f"team:{team.id}", "user_id": f"team:{team.id}", "username": f"Team: {team.name}",
+                "role": data.role, "granted_by": None, "created_at": None, "kind": "team",
+            }
+        activity_log.record_event(
+            db, "document_shared", repository_id=repository.id,
+            actor=current_user.username, actor_id=current_user.id,
+            new_value=label, comment=document.title,
+        )
+        return row
+
     target = _resolve_user(db, data.username)
     if target is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target user not found")
@@ -3130,6 +4028,7 @@ async def add_document_share(
 
     existing = db.query(DocumentShare).filter(
         DocumentShare.document_id == doc_id, DocumentShare.user_id == target.id).first()
+    old_role = existing.role if existing else None
     if existing:
         existing.role = data.role
         share = existing
@@ -3139,11 +4038,37 @@ async def add_document_share(
         db.add(share)
     db.commit()
     db.refresh(share)
+    try:  # mirror the document share into FGA (no-op while off)
+        from ..rbac import fga
+        if old_role and old_role != data.role:
+            fga.unshare_document(doc_id, old_role, username=target.username, mirror=True)
+        fga.share_document(doc_id, data.role, username=target.username, mirror=True)
+    except Exception:
+        pass
     activity_log.record_event(
         db, "document_shared", repository_id=repository.id,
         actor=current_user.username, actor_id=current_user.id,
         new_value=f"{target.username}:{data.role}", comment=document.title,
     )
+    # Tell the grantee: drop an inbox notification (best-effort, idempotent per (doc, user) via the
+    # mentions unique constraint) so a share/invite actually reaches them instead of relying on a
+    # pasted link. Never let a notification failure break the share.
+    try:
+        from ..models.mention import Mention
+        already = db.query(Mention).filter(
+            Mention.source_type == "doc_share",
+            Mention.source_id == document.id,
+            Mention.mentioned_user_id == target.id,
+        ).first()
+        if already is None:
+            db.add(Mention(
+                source_type="doc_share", source_id=document.id,
+                repository_id=repository.id, workspace_id=repository.workspace_id,
+                mentioned_user_id=target.id, author_id=current_user.id,
+            ))
+            db.commit()
+    except Exception:
+        db.rollback()
     return _share_row(db, share)
 
 
@@ -3162,14 +4087,399 @@ async def remove_document_share(
     if not _can_manage_doc_shares(repository, document, current_user, db):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Only the repo owner, a workspace owner/admin, or the doc author can revoke shares")
+
+    # FGA-only grants (public / team) — no DB row; drop the tuple(s) for the grantee.
+    if user_id == "public" or user_id.startswith("team:"):
+        from ..rbac import fga
+        if user_id == "public":
+            wsp = db.query(Workspace).filter(Workspace.id == repository.workspace_id).first() if repository.workspace_id else None
+            if wsp:
+                try:
+                    fga.unshare_document_workspace(doc_id, wsp.slug)
+                except Exception:
+                    pass
+        else:
+            for r in ("viewer", "editor"):
+                _fga_unset_share(doc_id, r, group=user_id[len("team:"):])
+        activity_log.record_event(
+            db, "document_unshared", repository_id=repository.id,
+            actor=current_user.username, actor_id=current_user.id,
+            new_value=user_id, comment=document.title,
+        )
+        return
+
+    row = db.query(DocumentShare).filter(
+        DocumentShare.document_id == doc_id, DocumentShare.user_id == user_id).first()
+    revoked_role = row.role if row else None
     db.query(DocumentShare).filter(
         DocumentShare.document_id == doc_id, DocumentShare.user_id == user_id).delete()
     db.commit()
+    if revoked_role:
+        try:  # mirror the revoke into FGA (no-op while off)
+            from ..rbac import fga
+            u = db.query(User).filter(User.id == user_id).first()
+            if u:
+                fga.unshare_document(doc_id, revoked_role, username=u.username, mirror=True)
+        except Exception:
+            pass
     activity_log.record_event(
         db, "document_unshared", repository_id=repository.id,
         actor=current_user.username, actor_id=current_user.id,
         new_value=str(user_id), comment=document.title,
     )
+
+
+# ── Share links — a secret, revocable link that grants viewer on open (atlas #272) ──
+# Unlike a per-user share, ANY signed-in user who opens the link is granted viewer access
+# to this doc (claim-on-open), much like a doc share link.
+
+class ShareLinkRedeem(BaseModel):
+    token: str
+
+
+def _share_link_url(owner: str, repo: str, doc_id: str, token: str) -> str:
+    base = (settings.FRONTEND_BASE_URL or "").rstrip("/")
+    return f"{base}/builder?owner={owner}&repo={repo}&doc={doc_id}&s={token}"
+
+
+def _active_share_link(db: Session, doc_id: str) -> Optional[DocumentShareLink]:
+    return (db.query(DocumentShareLink)
+            .filter(DocumentShareLink.document_id == doc_id, DocumentShareLink.revoked_at.is_(None))
+            .order_by(DocumentShareLink.created_at.desc())
+            .first())
+
+
+@router.get("/{doc_id}/share-link")
+async def get_document_share_link(
+    owner: str, repo: str, doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return this doc's active share link (or ``{link: null}``). Manage-authority only."""
+    repository = _repo_only_or_404(owner, repo, db)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    if not _can_manage_doc_shares(repository, document, current_user, db):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the repo owner, a workspace owner/admin, or the doc author can manage the share link")
+    link = _active_share_link(db, doc_id)
+    if not link:
+        return {"link": None}
+    return {"link": {"url": _share_link_url(owner, repo, doc_id, link.token),
+                     "token": link.token, "role": link.role, "created_at": link.created_at}}
+
+
+@router.post("/{doc_id}/share-link", status_code=status.HTTP_201_CREATED)
+async def create_document_share_link(
+    owner: str, repo: str, doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Mint (or return the existing) share link for this doc. Manage-authority only. Idempotent:
+    one active link per doc — re-calling returns the same link rather than rotating it."""
+    repository = _repo_only_or_404(owner, repo, db)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    if not _can_manage_doc_shares(repository, document, current_user, db):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the repo owner, a workspace owner/admin, or the doc author can create a share link")
+    link = _active_share_link(db, doc_id)
+    if not link:
+        link = DocumentShareLink(
+            document_id=document.id, token=secrets.token_urlsafe(32),
+            role="viewer", created_by=current_user.id)
+        db.add(link)
+        db.commit()
+        db.refresh(link)
+        activity_log.record_event(
+            db, "document_shared", repository_id=repository.id,
+            actor=current_user.username, actor_id=current_user.id,
+            new_value="share-link:viewer", comment=document.title,
+        )
+    return {"link": {"url": _share_link_url(owner, repo, doc_id, link.token),
+                     "token": link.token, "role": link.role, "created_at": link.created_at}}
+
+
+@router.delete("/{doc_id}/share-link", status_code=status.HTTP_204_NO_CONTENT)
+async def revoke_document_share_link(
+    owner: str, repo: str, doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Disable the doc's share link — every existing copy stops working immediately."""
+    repository = _repo_only_or_404(owner, repo, db)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    if not _can_manage_doc_shares(repository, document, current_user, db):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the repo owner, a workspace owner/admin, or the doc author can revoke the share link")
+    now = func.now()
+    db.query(DocumentShareLink).filter(
+        DocumentShareLink.document_id == doc_id, DocumentShareLink.revoked_at.is_(None)
+    ).update({DocumentShareLink.revoked_at: now}, synchronize_session=False)
+    db.commit()
+    activity_log.record_event(
+        db, "document_unshared", repository_id=repository.id,
+        actor=current_user.username, actor_id=current_user.id,
+        new_value="share-link", comment=document.title,
+    )
+    return
+
+
+@router.post("/{doc_id}/share-link/redeem")
+async def redeem_document_share_link(
+    owner: str, repo: str, doc_id: str,
+    data: ShareLinkRedeem,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Open a share link: the signed-in caller is granted viewer access to the doc (claim-on-open).
+    Deliberately NOT gated on prior doc access — a valid, unrevoked token IS the authorization.
+    Idempotent per (doc, user); the doc author / an existing grantee just no-ops through."""
+    repository = _repo_only_or_404(owner, repo, db)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    link = (db.query(DocumentShareLink)
+            .filter(DocumentShareLink.token == data.token,
+                    DocumentShareLink.document_id == document.id,
+                    DocumentShareLink.revoked_at.is_(None))
+            .first())
+    if not link:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="This share link is invalid or has been disabled")
+    # The author already has full access; anyone else gets a viewer grant if they don't have one.
+    if current_user.id != document.author_id:
+        existing = db.query(DocumentShare).filter(
+            DocumentShare.document_id == document.id, DocumentShare.user_id == current_user.id).first()
+        if not existing:
+            db.add(DocumentShare(document_id=document.id, user_id=current_user.id,
+                                 role=link.role, granted_by=link.created_by))
+            db.commit()
+            try:  # mirror into FGA (no-op while off)
+                from ..rbac import fga
+                fga.share_document(str(document.id), link.role, username=current_user.username, mirror=True)
+            except Exception:
+                pass
+    return {"ok": True, "doc_id": str(document.id), "role": link.role,
+            "spec_url": f"/{owner}/{repo}/docs/{document.id}"}
+
+
+# ── Shared spec session — a persisted, live-fanned-out conversation per spec (atlas #464 P2) ──
+# A "session" is the spec doc: everyone who can read it shares one conversation. Turns are stored
+# and published on the run_stream topic ``specsession:{doc_id}`` for live delivery + late-join replay.
+
+_SESSION_KEEPALIVE_SECS = 15.0
+
+
+class SessionMessageIn(BaseModel):
+    role: str = "user"
+    content: str = ""
+    meta: Optional[dict] = None
+
+
+def _session_topic(doc_id) -> str:
+    return f"specsession:{doc_id}"
+
+
+def _session_msg_dict(m: SessionMessage, author_name: Optional[str]) -> dict:
+    return {
+        "id": str(m.id),
+        "document_id": str(m.document_id),
+        "author_id": str(m.author_id) if m.author_id else None,
+        "author_username": author_name,
+        "role": m.role,
+        "content": m.content or "",
+        "meta": m.meta or {},
+        "created_at": m.created_at.isoformat() if m.created_at else None,
+    }
+
+
+def _doc_for_session(owner: str, repo: str, doc_id: str, db: Session):
+    repository = _repo_only_or_404(owner, repo, db)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    return repository, document
+
+
+@router.get("/{doc_id}/session/messages")
+async def list_session_messages(
+    owner: str, repo: str, doc_id: str,
+    limit: int = Query(300, le=1000),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Replay the spec's shared conversation (late-join). Any reader of the doc can see it."""
+    repository, document = _doc_for_session(owner, repo, doc_id, db)
+    doc_access.ensure_doc_read(db, repository, document, current_user)
+    rows = (db.query(SessionMessage)
+            .filter(SessionMessage.document_id == document.id)
+            .order_by(SessionMessage.created_at.asc())
+            .limit(limit).all())
+    ids = {r.author_id for r in rows if r.author_id}
+    names = {}
+    if ids:
+        for u in db.query(User).filter(User.id.in_(ids)).all():
+            names[u.id] = u.username
+    return {"messages": [_session_msg_dict(m, names.get(m.author_id)) for m in rows]}
+
+
+@router.post("/{doc_id}/session/messages", status_code=status.HTTP_201_CREATED)
+async def post_session_message(
+    owner: str, repo: str, doc_id: str,
+    data: SessionMessageIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Add a turn to the spec's shared conversation and fan it out live to every participant.
+    Any reader may post (participation) — a chat message doesn't mutate the spec."""
+    repository, document = _doc_for_session(owner, repo, doc_id, db)
+    doc_access.ensure_doc_read(db, repository, document, current_user)
+    role = data.role if data.role in SESSION_MESSAGE_ROLES else "user"
+    content = (data.content or "").strip()
+    if not content and not (data.meta or {}):
+        raise HTTPException(status_code=422, detail="Empty message")
+    # Unify (atlas #527): the doc's thread IS a ChatSession — bind the turn to it so
+    # session_id is always set, even via this legacy per-doc endpoint.
+    from ..services import chat_sessions as chat_session_svc
+    session = chat_session_svc.get_or_create_for_document(db, document)
+    msg = SessionMessage(session_id=session.id, document_id=document.id, author_id=current_user.id,
+                         role=role, content=content, meta=data.meta or None)
+    db.add(msg); db.commit(); db.refresh(msg)
+    payload = _session_msg_dict(msg, current_user.username)
+    try:  # best-effort live fan-out; the stored row is the source of truth for replay
+        run_stream.publish(_session_topic(document.id),
+                           {"type": "session_message", "message": payload}, repo_id=repository.id)
+    except Exception:  # pragma: no cover
+        pass
+    return payload
+
+
+@router.get("/{doc_id}/session/stream")
+async def stream_session(
+    owner: str, repo: str, doc_id: str,
+    request: Request,
+    token: Optional[str] = Query(None, description="JWT access token for EventSource clients"),
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_current_user_optional),
+):
+    """Live SSE feed of the spec's shared conversation — mirrors the run stream. Accepts ``?token=``
+    for EventSource; any reader of the doc may subscribe."""
+    if current_user is None and token:
+        uid = verify_token(token, token_type="access")
+        if uid:
+            current_user = db.query(User).filter(User.id == uid).first()
+    if current_user is None:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    repository, document = _doc_for_session(owner, repo, doc_id, db)
+    doc_access.ensure_doc_read(db, repository, document, current_user)
+    topic = _session_topic(document.id)
+    db.close()  # don't hold the session open for the life of the stream
+
+    async def event_generator():
+        queue = run_stream.subscribe(topic)
+        try:
+            yield f"data: {json.dumps({'type': 'connected', 'topic': topic})}\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    payload = await asyncio.wait_for(queue.get(), timeout=_SESSION_KEEPALIVE_SECS)
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                yield f"data: {json.dumps(payload, default=str)}\n\n"
+        finally:
+            run_stream.unsubscribe(topic, queue)
+
+    return StreamingResponse(
+        event_generator(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"})
+
+
+# ── Advisory spec review — judgmental reviewer lenses + conflict arbitration (atlas #263 §3) ──
+# The JUDGMENTAL layer, kept separate from the deterministic lints (readiness badge). Findings
+# ADVISE only — they never gate release; a human resolves each (accept/dismiss), recording the call.
+
+class ReviewResolve(BaseModel):
+    action: str            # "accept" | "dismiss"
+    note: str = ""
+
+
+def _review_to_dict(r: SpecReviewFinding) -> dict:
+    return {"id": str(r.id), "lens": r.lens, "severity": r.severity, "title": r.title,
+            "detail": r.detail or "", "status": r.status, "resolution": r.resolution,
+            "resolved_at": r.resolved_at.isoformat() if r.resolved_at else None}
+
+
+@router.get("/{doc_id}/review")
+async def list_spec_review(
+    owner: str, repo: str, doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Advisory review findings for this spec (open + resolved). Any reader may see them."""
+    repository, document = _doc_for_session(owner, repo, doc_id, db)
+    doc_access.ensure_doc_read(db, repository, document, current_user)
+    rows = (db.query(SpecReviewFinding)
+            .filter(SpecReviewFinding.document_id == document.id)
+            .order_by(SpecReviewFinding.created_at.desc()).all())
+    return {"findings": [_review_to_dict(r) for r in rows]}
+
+
+@router.post("/{doc_id}/review")
+async def run_spec_review(
+    owner: str, repo: str, doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Run the advisory reviewer lenses (in parallel) + a conflict pass; returns fresh OPEN findings.
+    Editor authority (it's an authoring action + costs an LLM call). Findings never gate release."""
+    repository, document = _doc_for_session(owner, repo, doc_id, db)
+    doc_access.ensure_doc_write(db, repository, document, current_user)
+    from ..services import ai_stage_resolver, spec_review
+    creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_writer")
+    if not creds.api_key:
+        raise HTTPException(status_code=400, detail=(
+            "The reviewer isn't configured for this workspace yet — set an Anthropic API key in "
+            "workspace settings to enable it."))
+    findings = await spec_review.run_review(db, document, creds)
+    return {"findings": findings}
+
+
+@router.post("/{doc_id}/review/{finding_id}/resolve")
+async def resolve_spec_review(
+    owner: str, repo: str, doc_id: str, finding_id: str,
+    data: ReviewResolve,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Record the human decision on a finding (accept / dismiss + an optional note) — the explicit
+    arbitration the essay calls for. A dismissed finding won't re-surface on the next review run."""
+    repository, document = _doc_for_session(owner, repo, doc_id, db)
+    doc_access.ensure_doc_write(db, repository, document, current_user)
+    action = (data.action or "").lower()
+    if action not in ("accept", "dismiss"):
+        raise HTTPException(status_code=422, detail="action must be 'accept' or 'dismiss'")
+    row = db.query(SpecReviewFinding).filter(
+        SpecReviewFinding.id == finding_id, SpecReviewFinding.document_id == document.id).first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Finding not found")
+    row.status = "accepted" if action == "accept" else "dismissed"
+    row.resolution = (data.note or "").strip() or None
+    row.resolved_by = current_user.id
+    row.resolved_at = func.now()
+    db.commit()
+    db.refresh(row)
+    return _review_to_dict(row)
 
 
 # ── Spec Planner (SDLC refiner) — propose an epic + INVEST user stories (atlas #planner) ──
@@ -3260,6 +4570,33 @@ async def stream_spec_plan(
             "revision_number": pinned_rev.revision_number if pinned_rev else None}
 
 
+@router.get("/{doc_id}/plan/latest")
+async def latest_spec_plan(
+    owner: str, repo: str, doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The most recent spec_planner run for this doc, so the Plan UI can RESTORE the last proposal
+    instead of launching a fresh (spec-locking) run every time it opens (atlas #463). Returns the
+    run id — the caller hydrates the proposal from its timeline (GET /runs/{id}/events) exactly like
+    the live path — plus the pinned revision + lock state. ``run_id`` is null when the planner has
+    never run for this document."""
+    from ..models.agent_trace import AgentRun
+    _, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
+    run = (
+        db.query(AgentRun)
+        .filter(AgentRun.runtime == "spec_planner",
+                AgentRun.engine_input["document_id"].astext == str(document.id))
+        .order_by(AgentRun.started_at.desc())
+        .first()
+    )
+    if run is None:
+        return {"run_id": None, "status": None, "revision_number": None, "locked": document.is_locked}
+    ei = run.engine_input or {}
+    return {"run_id": str(run.id), "status": run.status,
+            "revision_number": ei.get("revision_number"), "locked": document.is_locked}
+
+
 # ── Clarifying / open questions: answer them, then refine the spec (atlas #263) ──
 
 def _question_dict(q: SpecQuestion) -> dict:
@@ -3338,6 +4675,13 @@ class RefineRequest(BaseModel):
     # Optional free-text change ("add rate-limiting to FR-2"). Without it, refine folds in the
     # answered clarifying questions (the guided loop).
     instruction: Optional[str] = None
+    # Extra reference documents (same project) whose content is fed to the refiner as authoritative
+    # context — the "attach additional reference" affordance in the Builder composer.
+    reference_document_ids: Optional[list[str]] = None
+    # Propose-only (atlas #446): compute the revised spec SYNCHRONOUSLY and return it WITHOUT
+    # persisting, so the Builder can show a diff and apply on confirm (via POST .../revisions).
+    # Uses the same ID-preserving prompt as the run path, so conformance is unaffected.
+    preview: Optional[bool] = None
 
 
 @router.post("/{doc_id}/refine")
@@ -3387,19 +4731,199 @@ async def refine_spec(
                  "reference consistent. This keeps requirements trackable across revisions.")
     parts.append(f"Current spec:\n\"\"\"\n{content}\n\"\"\"")
     prompt = "\n\n".join(parts)
+
+    # Validate attached reference docs against everything the user can access (any project, not just
+    # this one), then hand them to the writer engine, which prepends their content as authoritative
+    # context (the same path generate uses).
+    ref_ids: list[str] = []
+    if body and body.reference_document_ids:
+        from ..core.access import listable_repo_ids_for_user
+        allowed = listable_repo_ids_for_user(db, current_user)
+        valid = {str(r[0]) for r in db.query(Document.id).filter(
+            Document.id.in_(body.reference_document_ids),
+            Document.repository_id.in_(allowed) if allowed else False).all()}
+        ref_ids = [str(rid) for rid in body.reference_document_ids if str(rid) in valid]
+
+    # Propose-only preview (atlas #446): synchronously produce the revised spec WITHOUT persisting,
+    # so the Builder shows a diff + Apply gate (Apply = POST .../revisions). Honors the document
+    # type's structure like the generate/run path — injects the type's section clause AND auto-repairs
+    # a dropped required section before the human reviews the diff (atlas #372).
+    if body and body.preview:
+        import re as _re
+        from ..services import ai_stage_resolver, document_template
+        from ..services.llm import call_llm
+        from ..services.spec_writer import (
+            _reference_context, _structure_clause, _missing_sections, _repair_structure)
+        creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_writer")
+        if not creds.api_key:
+            raise HTTPException(status_code=400, detail=(
+                "The spec writer isn't configured for this workspace yet — set an Anthropic API key "
+                "in workspace settings to enable it."))
+        # Resolve THIS doc type's structure template (repo → workspace → platform → code default).
+        _slug = getattr(getattr(document, "category", None), "slug", None)
+        _slug_used, _tmpl_sections = document_template.resolve_sections(db, _slug, repository)
+        system = (
+            "You revise an existing product specification. Apply the requested change and fold in any "
+            "answered clarifying questions, PRESERVING every stable identifier (G-N, NG-N, FR-N, NFR-N, "
+            "AC-N) exactly, keeping all sections and each acceptance criterion's '(verifies FR-N)' "
+            "reference. Output ONLY the revised Markdown spec — no preamble, no code fence.\n\n"
+            + _structure_clause(_tmpl_sections))
+        user = prompt
+        refs_block = _reference_context(db, ref_ids)
+        if refs_block:
+            user = f"{refs_block}\n\n{user}"
+        revised = (call_llm(system, user, model=creds.model, api_key=creds.api_key) or "").strip()
+        if revised.startswith("```"):
+            revised = _re.sub(r"^```[a-zA-Z]*\n?", "", revised)
+            revised = _re.sub(r"\n?```$", "", revised).strip()
+        if not revised:
+            raise HTTPException(status_code=502, detail="The refiner returned no content.")
+        # Structure auto-repair (atlas #372): if the refine dropped a section this document type
+        # requires, re-add it before the human reviews the diff — so preview-refine honors the type
+        # like generation does. Best-effort + guarded (repair must reduce the gap, not degrade).
+        _missing = _missing_sections(revised, _tmpl_sections)
+        if _missing:
+            try:
+                _repaired = _repair_structure(revised, _missing, system,
+                                              model=creds.model, api_key=creds.api_key)
+                if (_repaired and len(_repaired) >= 0.6 * len(revised)
+                        and len(_missing_sections(_repaired, _tmpl_sections)) < len(_missing)):
+                    revised = _repaired.strip()
+            except Exception:  # pragma: no cover - repair is best-effort
+                logger.debug("refine-preview structure auto-repair skipped", exc_info=True)
+        # Drop any acceptance criteria the refiner re-emitted (same AC-N twice) before the human
+        # reviews the diff — so applying the preview can't reintroduce duplicates (atlas #263).
+        from ..services import spec_body_parse
+        revised = spec_body_parse.dedupe_acceptance_criteria(revised)
+        return {"preview": True, "proposed_body": revised, "current_body": content}
+
     run = AgentRun(
         agent_user_id=current_user.id, agent_name="spec-writer",
         model=settings.SPEC_EXTRACTION_MODEL,
         repository_id=repository.id, workspace_id=repository.workspace_id,
         runtime="spec_writer",
         engine_input={"document_id": str(document.id), "prompt": prompt,
-                      "model": settings.SPEC_EXTRACTION_MODEL, "mode": "refine"},
+                      "model": settings.SPEC_EXTRACTION_MODEL, "mode": "refine",
+                      "reference_document_ids": ref_ids},
         status="running",
     )
     db.add(run); db.commit(); db.refresh(run)
     agent_dispatcher.get_dispatcher().dispatch(str(run.id))
     return {"run_id": str(run.id), "status": run.status,
             "stream_url": f"/api/v1/runs/{run.id}/stream"}
+
+
+class SectionRefineRequest(BaseModel):
+    section_title: str = Field(..., min_length=1, description="Heading text of the section to refine")
+    instruction: str = Field(..., min_length=1, description="What to change in that section")
+
+
+def _locate_section(content: str, title: str):
+    """(start_line, end_line, level, heading_text) of the FIRST heading matching ``title``, or None.
+    The block runs from the heading up to — but not including — the next heading of the same-or-higher
+    level, so a section owns its subsections."""
+    import re
+    heading = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+
+    def norm(t: str) -> str:
+        return re.sub(r"[^a-z0-9]+", " ", (t or "").lower()).strip()
+
+    lines = content.split("\n")
+    want = norm(title)
+    heads = []  # (line_index, level, text)
+    for i, ln in enumerate(lines):
+        m = heading.match(ln)
+        if m:
+            heads.append((i, len(m.group(1)), m.group(2).strip()))
+    for pos, (idx, level, text) in enumerate(heads):
+        if norm(text) == want:
+            end = len(lines)
+            for j in range(pos + 1, len(heads)):
+                if heads[j][1] <= level:
+                    end = heads[j][0]
+                    break
+            return idx, end, level, text
+    return None
+
+
+@router.post("/{doc_id}/sections/refine")
+async def refine_section(
+    owner: str, repo: str, doc_id: str,
+    body: SectionRefineRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Section-scoped refine (atlas #401): rewrite exactly ONE section with AI and splice it back,
+    leaving every other section byte-for-byte identical (the whole-doc refine can't promise that).
+    Synchronous — returns the updated body. Persists a new revision + re-chunk + re-extract / score /
+    structure / KB-index, exactly like any other spec edit."""
+    import re
+    from ..services import ai_stage_resolver
+    from ..services.llm import call_llm
+
+    repository, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
+    rev = db.query(DocumentRevision).filter(DocumentRevision.id == document.current_revision_id).first()
+    content = (rev.content_text if rev else "") or ""
+    loc = _locate_section(content, body.section_title)
+    if loc is None:
+        raise HTTPException(status_code=404, detail=f"Section '{body.section_title}' not found in the spec")
+    start, end, _level, heading = loc
+
+    creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_writer")
+    if not creds or not getattr(creds, "api_key", None):
+        raise HTTPException(status_code=400,
+                            detail="The spec writer isn't configured for this workspace yet.")
+
+    lines = content.split("\n")
+    block = "\n".join(lines[start:end]).strip("\n")
+    system = (
+        "You are editing ONE section of a product specification. Rewrite ONLY the section you are "
+        "given, applying the instruction. Keep its Markdown heading (same level and title unless the "
+        "instruction changes the title). PRESERVE every existing stable identifier (G-N, NG-N, FR-N, "
+        "NFR-N, AC-N) EXACTLY and keep each acceptance criterion's '(verifies FR-N)' reference. Output "
+        "ONLY the rewritten section's Markdown, starting with its heading — no other sections, no "
+        "preamble, no surrounding code fence."
+    )
+    user = (f"Document: {document.title}\n\nInstruction: {body.instruction}\n\n"
+            f"Section to rewrite:\n\"\"\"\n{block}\n\"\"\"")
+    new_block = (call_llm(system, user, model=creds.model, api_key=creds.api_key) or "").strip()
+    if not new_block:
+        raise HTTPException(status_code=502, detail="The writer returned no content for that section.")
+    # Strip an accidental ```-fence wrapper if the model added one.
+    if new_block.startswith("```"):
+        new_block = re.sub(r"^```[a-zA-Z0-9]*\n?", "", new_block)
+        new_block = re.sub(r"\n?```\s*$", "", new_block).strip()
+
+    new_content = "\n".join(lines[:start] + new_block.split("\n") + lines[end:])
+
+    max_rev = db.query(func.max(DocumentRevision.revision_number)).filter(
+        DocumentRevision.document_id == document.id).scalar() or 0
+    revision = DocumentRevision(
+        document_id=document.id, revision_number=max_rev + 1,
+        editor_id=current_user.id, title=document.title,
+        content_json={"type": "doc", "format": "markdown", "source": new_content},
+        content_html="", content_text=new_content,
+        summary=f"Refined section: {heading}",
+    )
+    db.add(revision)
+    db.flush()
+    document.current_revision_id = revision.id
+    chunking.reindex_document(db, document)  # rebuild retrieval chunks for the new content
+    db.commit()
+    db.refresh(revision)
+
+    _schedule_spec_extraction(document.id)  # re-draft AC + test specs for human review
+    _schedule_spec_scoring(document.id)     # re-score quality for the new revision
+    _schedule_spec_structure(document.id)   # re-check required-structure coverage (the badge)
+    _schedule_doc_embedding(document.id)    # pgvector-embed the new chunks for hybrid retrieval
+    _schedule_onyx_index(document.id)        # re-index new content into the workspace KB
+
+    return {
+        "document_id": str(document.id),
+        "revision_number": revision.revision_number,
+        "section": heading,
+        "content_text": new_content,
+    }
 
 
 # ── Spec Planner: confirm a reviewed plan -> create the epic + user-story issues ──
@@ -3514,9 +5038,10 @@ async def create_from_plan(
     if not body.stories and not (body.create_epic and body.epic):
         raise HTTPException(status_code=422, detail="Nothing to create")
 
-    max_num = db.query(Issue.number).filter(
-        Issue.repository_id == repository.id).order_by(Issue.number.desc()).first()
-    n = (max_num[0] if max_num else 0)
+    # Acquire the per-repo allocation lock + base number once; the advisory lock is held for the
+    # whole transaction, so the in-loop increments below are collision-free (atlas #420).
+    from ..services.issue_numbering import allocate_issue_number
+    n = allocate_issue_number(db, repository.id) - 1
 
     def _new_issue(title: str, bodytext: str, itype: str, priority: str) -> Issue:
         nonlocal n

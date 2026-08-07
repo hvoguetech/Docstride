@@ -5,6 +5,7 @@ import { apiFetch } from '@/lib/use-api';
 import { useApiQuery } from '@/lib/api-query';
 import { queryKeys } from '@/lib/query-keys';
 import { LineCommentsView } from './line-comments-view';
+import { DocAnnotationLayer } from './doc-annotation-layer';
 import { useQueryClient } from '@tanstack/react-query';
 import { ReadinessControls } from './readiness-controls';
 import { AcceptanceCriteriaPanel } from './acceptance-criteria-panel';
@@ -44,7 +45,6 @@ import {
   Info,
   Eye,
   EyeOff,
-  Edit,
   MoreHorizontal,
   Clock,
   FileText,
@@ -79,6 +79,7 @@ import {
   Bot,
   Loader2,
   Upload,
+  ScrollText,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -380,6 +381,11 @@ function SpecSectionsPanel({
   const [newAgent, setNewAgent] = useState('');
   const [isAddingSection, setIsAddingSection] = useState(false);
 
+  // Add ADR (inline Architecture Decision Record section) state
+  const [showAdrDialog, setShowAdrDialog] = useState(false);
+  const [adrTitle, setAdrTitle] = useState('');
+  const [isAddingAdr, setIsAddingAdr] = useState(false);
+
   // Edit section form state
   const [editTitle, setEditTitle] = useState('');
   const [editContent, setEditContent] = useState('');
@@ -391,6 +397,13 @@ function SpecSectionsPanel({
   // Generate issues state
   const [isGeneratingIssues, setIsGeneratingIssues] = useState(false);
   const [generateResult, setGenerateResult] = useState<GenerateIssuesResult | null>(null);
+
+  // The doc's implementing issues — candidates for AC-level attribution. Fetched once here
+  // and passed to every section's AC panel (rather than N per-section fetches).
+  const { data: candidateIssues } = useApiQuery<{ id: string; number: number; title: string }[]>(
+    ['docs', 'linked-issues', owner, repo, docId],
+    `/repos/${owner}/${repo}/documents/${docId}/issues`,
+  );
 
   const basePath = `/repos/${owner}/${repo}/documents/${docId}/sections`;
 
@@ -442,6 +455,29 @@ function SpecSectionsPanel({
       toast.error(error instanceof Error ? error.message : 'Failed to add section');
     } finally {
       setIsAddingSection(false);
+    }
+  };
+
+  // Add an inline Architecture Decision Record as a numbered section (ADR-1, ADR-2, …). An ADR
+  // may be decided at any time during a spec's life — including after it's LOCKED — so it goes
+  // through a dedicated endpoint that is NOT lock-gated (the server auto-numbers + structures it).
+  const handleAddADR = async () => {
+    const title = adrTitle.trim();
+    if (!title) return;
+    setIsAddingAdr(true);
+    try {
+      const res = await apiFetch<{ title: string; adr_number: number }>(
+        `/repos/${owner}/${repo}/documents/${docId}/adr-section`,
+        { method: 'POST', body: JSON.stringify({ title }) },
+      );
+      setShowAdrDialog(false);
+      setAdrTitle('');
+      onRefresh();
+      toast.success(`${res?.title || 'ADR'} added`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Failed to add ADR');
+    } finally {
+      setIsAddingAdr(false);
     }
   };
 
@@ -524,6 +560,10 @@ function SpecSectionsPanel({
           <Button variant="outline" size="sm" onClick={() => setShowAddDialog(true)}>
             <Plus className="h-4 w-4 mr-1.5" />
             Add Section
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => setShowAdrDialog(true)} title="Add an Architecture Decision Record section">
+            <ScrollText className="h-4 w-4 mr-1.5" />
+            Add ADR
           </Button>
           <Button
             variant="outline"
@@ -724,6 +764,8 @@ function SpecSectionsPanel({
                     repo={repo}
                     docId={docId}
                     sectionId={section.id}
+                    sectionIssueNumber={section.issue_number ?? null}
+                    candidateIssues={candidateIssues ?? []}
                   />
                 </div>
               )}
@@ -796,6 +838,38 @@ function SpecSectionsPanel({
             >
               <Plus className="h-4 w-4 mr-1.5" />
               {isAddingSection ? 'Adding...' : 'Add Section'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Add ADR Dialog — inserts a numbered ADR section with the canonical structure */}
+      <Dialog open={showAdrDialog} onOpenChange={setShowAdrDialog}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Add Architecture Decision Record</DialogTitle>
+            <DialogDescription>
+              Adds a numbered ADR section (Status · Context · Decision · Consequences · Alternatives)
+              to this document. Fill in the fields inline after it&apos;s added.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 py-2">
+            <Label htmlFor="adr-title" className="text-sm font-medium">Decision title</Label>
+            <Input
+              id="adr-title"
+              placeholder="e.g., Use event sourcing for orders"
+              value={adrTitle}
+              onChange={(e) => setAdrTitle(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleAddADR(); } }}
+              autoFocus
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowAdrDialog(false)} disabled={isAddingAdr}>
+              Cancel
+            </Button>
+            <Button onClick={handleAddADR} disabled={isAddingAdr || !adrTitle.trim()}>
+              {isAddingAdr ? 'Adding…' : 'Add ADR'}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -958,6 +1032,14 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
     setLockedByUsername(document.lockedByUsername ?? null);
     setLockReason(document.lockReason ?? null);
   }, [document.isLocked, document.lockedByUsername, document.lockReason]);
+
+  // Deep-link: /docs/<id>?history=1 opens the version-history panel on load — used by the Spec
+  // Board's row ⋯ menu ("Version history") to jump straight into a spec's revisions.
+  useEffect(() => {
+    try {
+      if (new URLSearchParams(window.location.search).get('history') === '1') setShowHistory(true);
+    } catch { /* ignore */ }
+  }, []);
 
   // Resolve [[Title]] wiki-links rendered by renderMarkdown as <a data-spec-link="Title">: look
   // each title up in the repo's documents and set the anchor's href (or leave it plain if there's
@@ -1437,28 +1519,8 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
               <span className="text-foreground font-medium">{document.title}</span>
             </div>
             <div className="flex flex-wrap items-center justify-end gap-2">
-              {!isLocked && (
-                <Button
-                  variant={isEditing ? 'default' : 'outline'}
-                  size="sm"
-                  onClick={() => {
-                    setIsEditing(!isEditing);
-                    if (!isEditing) setShowPreview(false);
-                  }}
-                >
-                  {isEditing ? (
-                    <>
-                      <Eye className="h-4 w-4 mr-1.5" />
-                      Done Editing
-                    </>
-                  ) : (
-                    <>
-                      <Edit className="h-4 w-4 mr-1.5" />
-                      Edit
-                    </>
-                  )}
-                </Button>
-              )}
+              {/* Manual editing removed (atlas #447): specs are read-only here — refine via the
+                  Builder chat ("Open in Builder"), which shows a diff + Apply. Line comments stay. */}
               {/* Send to Agents — visible when locked and has sections */}
               {isLocked && specSections.length > 0 && !sentToAgents && (
                 <Button
@@ -1813,11 +1875,11 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
                   revisionNumber={document.currentRevision.revisionNumber}
                 />
               ) : (
-                <div
-                  className="prose prose-sm dark:prose-invert max-w-none"
-                  dangerouslySetInnerHTML={{
-                    __html: renderMarkdown(content),
-                  }}
+                <DocAnnotationLayer
+                  owner={owner}
+                  repo={repo}
+                  docId={document.id}
+                  html={renderMarkdown(content)}
                 />
               )}
             </div>

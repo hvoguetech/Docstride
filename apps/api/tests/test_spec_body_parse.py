@@ -149,3 +149,69 @@ def test_structure_from_body_persists_draft_sections_and_acs(db, make_spec_doc):
 
     # Idempotent: re-running the same body creates nothing new.
     assert structure_from_body(db, doc)["acs_created"] == 0
+
+
+def test_dedupe_acceptance_criteria_drops_repeats():
+    """A writer/refiner re-emitting an AC (same AC-N, or same text under a new ref) is de-duped;
+    prose mentions and unique ACs are preserved (atlas #263)."""
+    from app.services.spec_body_parse import dedupe_acceptance_criteria
+    md = "\n".join([
+        "## Acceptance Criteria",
+        "**AC-1** (verifies FR-1): Given X When Y Then Z",
+        "**AC-2** (verifies FR-2): Something else happens",
+        "**AC-1** (verifies FR-1): Given X When Y Then Z",   # exact duplicate — same ref
+        "**AC-3** (verifies FR-3): Something else happens",  # same text as AC-2, different ref
+        "See AC-1 for the full flow.",                       # prose mention — must be untouched
+    ])
+    out = dedupe_acceptance_criteria(md).splitlines()
+    assert out.count("**AC-1** (verifies FR-1): Given X When Y Then Z") == 1
+    assert "**AC-2** (verifies FR-2): Something else happens" in out
+    assert not any(l.lstrip().upper().startswith("**AC-3**") or l.lstrip().upper().startswith("AC-3")
+                   for l in out)  # dup-by-description removed
+    assert "See AC-1 for the full flow." in out
+
+
+def test_dedupe_acceptance_criteria_noop_when_unique():
+    from app.services.spec_body_parse import dedupe_acceptance_criteria
+    md = "## Acceptance Criteria\n**AC-1**: alpha\n**AC-2**: beta\n"
+    assert dedupe_acceptance_criteria(md) == md
+
+
+def test_reparse_prunes_stale_draft_acs_but_keeps_confirmed(db, make_spec_doc):
+    """Re-parse drift fix (atlas #263): on re-extract, an auto-drafted criterion whose text left the
+    body is pruned — but a human-confirmed (met) one survives even when it drifts out."""
+    doc = make_spec_doc()
+    rev = db.query(DocumentRevision).filter(DocumentRevision.id == doc.current_revision_id).first()
+    rev.content_text = (
+        "## Acceptance criteria\n"
+        "- AC: The endpoint returns 200 on success.\n"
+        "- AC: A missing id returns 404.\n"
+    )
+    db.flush()
+    assert structure_from_body(db, doc)["acs_created"] == 2
+
+    def descs():
+        rows = (db.query(AcceptanceCriterion)
+                .join(SpecSection, AcceptanceCriterion.section_id == SpecSection.id)
+                .filter(SpecSection.document_id == doc.id).all())
+        return [a.description for a in rows], rows
+
+    _, rows = descs()
+    confirmed = next(a for a in rows if "404" in a.description)
+    confirmed.status = ACStatus.met            # human confirms this one → must be preserved
+    db.flush()
+
+    # New revision: reword the 200 criterion (new text) and drop BOTH originals from the body.
+    rev.content_text = (
+        "## Acceptance criteria\n"
+        "- AC: The endpoint responds with a 200 status when the request is valid.\n"
+    )
+    db.flush()
+    res = structure_from_body(db, doc)
+    db.flush()
+
+    d, _ = descs()
+    assert not any("returns 200 on success" in x for x in d)      # stale draft pruned
+    assert any("responds with a 200 status" in x for x in d)      # reworded one added
+    assert any("404" in x for x in d)                             # human-confirmed one preserved
+    assert res.get("pruned", 0) >= 1

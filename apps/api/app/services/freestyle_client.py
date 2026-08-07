@@ -119,3 +119,43 @@ def run_commands(*, repo_url: str, commands: list[str], env: Optional[dict] = No
     if timeout_ms_per_command:
         body["timeoutMsPerCommand"] = timeout_ms_per_command
     return _api("POST", "/exec", body, timeout=http_timeout)
+
+
+def run_agent_turn(*, user_prompt: str, system_prompt: str, anthropic_api_key: str,
+                   anthropic_base_url: Optional[str] = None,
+                   model: Optional[str] = None, repo_url: Optional[str] = None,
+                   git_token: Optional[str] = None, ref: Optional[str] = None,
+                   subdir: Optional[str] = None, extra_repos: Optional[list] = None,
+                   allowed_tools: Optional[list] = None, execute_allow: Optional[list] = None,
+                   mcp_servers: Optional[dict] = None, max_turns: Optional[int] = None,
+                   reuse_vm_id: Optional[str] = None, session_id: Optional[str] = None,
+                   keep_warm: bool = False, timeout_ms: Optional[int] = None,
+                   run_id: Optional[str] = None, http_timeout: float = 900.0) -> Optional[dict]:
+    """Run ONE spec-writer agent turn inside a Freestyle VM (atlas #478) via freestyle-svc
+    ``POST /agent/run`` — the Claude Agent SDK executes IN the VM (where the repo checkout + tools
+    live), not here. Returns ``{ok, vmId, spec, frames, error}`` (``vmId`` is returned so the caller
+    can warm-reuse the VM on the next turn), or ``None`` when disabled / on transport error.
+
+    Synchronous (one turn) → a long ``http_timeout``. Secrets (``anthropic_api_key``, ``git_token``,
+    and any tracker tokens embedded in ``mcp_servers`` headers) travel in the JSON body, never the URL.
+    ``mcp_servers`` are remote-http MCP configs the VM driver hands to the SDK (the in-process
+    ``emit_spec`` tool is added in-VM)."""
+    if not is_enabled():
+        logger.info("freestyle_client: FREESTYLE_SERVICE_URL unset — run_agent_turn is a no-op")
+        return None
+    body: dict = {
+        "userPrompt": user_prompt, "systemPrompt": system_prompt,
+        "anthropicApiKey": anthropic_api_key, "anthropicBaseUrl": anthropic_base_url, "model": model,
+        "repoUrl": repo_url, "gitToken": git_token, "ref": ref, "subdir": subdir,
+        # Additional repos to clone + scan (atlas #502) — normalized to the service's camelCase.
+        "extraRepos": ([{"repoUrl": r.get("repo_url"), "gitToken": r.get("git_token"),
+                         "ref": r.get("ref"), "label": r.get("label")} for r in extra_repos]
+                       if extra_repos else None),
+        "allowedTools": allowed_tools, "executeAllow": execute_allow,
+        "mcpServers": mcp_servers or {},
+        "maxTurns": max_turns, "reuseVmId": reuse_vm_id, "sessionId": session_id,
+        "keepWarm": keep_warm, "timeoutMs": timeout_ms, "runId": run_id,
+    }
+    # Drop None so the service applies its own defaults (mirrors the TS AgentRunInput optionals).
+    body = {k: v for k, v in body.items() if v is not None}
+    return _api("POST", "/agent/run", body, timeout=http_timeout)

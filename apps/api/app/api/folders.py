@@ -18,6 +18,7 @@ from ..models.user import User
 from ..models.repository import Repository
 from ..models.document import Document, Folder
 from ..models.file import FileAsset, FileVersion
+from ..models.pdf_annotation import PdfAnnotation, ANNOTATION_TYPES
 from ..models.document_share import DocumentShare, SHARE_ROLES
 from ..rbac.enforcer import get_user_roles
 from ..services import activity_log
@@ -152,6 +153,12 @@ async def create_folder(
     db.add(folder)
     db.commit()
     db.refresh(folder)
+
+    try:  # FGA placement: folder#repository (+ folder#parent). No-op while off.
+        from ..rbac import fga
+        fga.set_folder_placement(folder.id, repository.id, parent_id=folder_data.parent_id)
+    except Exception:
+        pass
 
     return FolderResponse.model_validate(folder)
 
@@ -444,6 +451,196 @@ async def download_file(
     )
 
 
+# ── PDF annotations (DMS content-capture: PDF manager overlay + burn-in) ──────
+
+class AnnotationInput(BaseModel):
+    """Create/replace a PDF overlay annotation. Coords are normalized to the page (0..1,
+    origin top-left)."""
+    page: int = 0
+    type: str = "note"          # highlight | note | text
+    x: float = 0.0
+    y: float = 0.0
+    w: float = 0.0
+    h: float = 0.0
+    color: Optional[str] = None
+    body: Optional[str] = None
+
+
+class AnnotationPatch(BaseModel):
+    """Edit an annotation's placement/content. Omitted fields are unchanged."""
+    x: Optional[float] = None
+    y: Optional[float] = None
+    w: Optional[float] = None
+    h: Optional[float] = None
+    color: Optional[str] = None
+    body: Optional[str] = None
+
+
+def _clamp01(v: float) -> float:
+    return 0.0 if v < 0 else 1.0 if v > 1 else float(v)
+
+
+def _current_version(asset: FileAsset, db: Session) -> Optional[FileVersion]:
+    version = None
+    if asset.current_version_id:
+        version = db.query(FileVersion).filter(FileVersion.id == asset.current_version_id).first()
+    if version is None:
+        version = db.query(FileVersion).filter(
+            FileVersion.file_asset_id == asset.id,
+        ).order_by(FileVersion.version_number.desc()).first()
+    return version
+
+
+def _serialize_annotation(a: PdfAnnotation) -> dict:
+    return {
+        "id": str(a.id),
+        "file_asset_id": str(a.file_asset_id),
+        "page": a.page,
+        "type": a.type,
+        "x": a.x, "y": a.y, "w": a.w, "h": a.h,
+        "color": a.color,
+        "body": a.body,
+        "author_id": str(a.author_id) if a.author_id else None,
+        "author_username": a.author.username if getattr(a, "author", None) else None,
+        "created_at": a.created_at.isoformat() if a.created_at else None,
+    }
+
+
+@router.get("/files/{file_id}/annotations")
+async def list_annotations(
+    owner: str,
+    repo: str,
+    file_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List the overlay annotations on a PDF file (any repo member with access)."""
+    _repository, asset = _get_file_or_404(owner, repo, file_id, db, current_user)
+    rows = db.query(PdfAnnotation).filter(
+        PdfAnnotation.file_asset_id == asset.id,
+    ).order_by(PdfAnnotation.page, PdfAnnotation.created_at).all()
+    return {"annotations": [_serialize_annotation(a) for a in rows]}
+
+
+@router.post("/files/{file_id}/annotations", status_code=status.HTTP_201_CREATED)
+async def create_annotation(
+    owner: str,
+    repo: str,
+    file_id: str,
+    data: AnnotationInput,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Add an overlay annotation to a PDF page. The original file is never modified."""
+    _repository, asset = _get_file_or_404(owner, repo, file_id, db, current_user)
+    atype = (data.type or "note").lower()
+    if atype not in ANNOTATION_TYPES:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail=f"type must be one of {', '.join(ANNOTATION_TYPES)}")
+    version = _current_version(asset, db)
+    ann = PdfAnnotation(
+        file_asset_id=asset.id,
+        version_number=version.version_number if version else None,
+        page=max(0, int(data.page)),
+        type=atype,
+        x=_clamp01(data.x), y=_clamp01(data.y), w=_clamp01(data.w), h=_clamp01(data.h),
+        color=(data.color or None),
+        body=(data.body or None),
+        author_id=current_user.id,
+    )
+    db.add(ann)
+    db.commit()
+    db.refresh(ann)
+    return _serialize_annotation(ann)
+
+
+@router.patch("/files/{file_id}/annotations/{ann_id}")
+async def update_annotation(
+    owner: str,
+    repo: str,
+    file_id: str,
+    ann_id: str,
+    data: AnnotationPatch,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Move or edit an annotation (placement / color / body)."""
+    _repository, asset = _get_file_or_404(owner, repo, file_id, db, current_user)
+    ann = db.query(PdfAnnotation).filter(
+        PdfAnnotation.id == ann_id, PdfAnnotation.file_asset_id == asset.id,
+    ).first()
+    if not ann:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Annotation not found")
+    fields = data.model_dump(exclude_unset=True)
+    for k in ("x", "y", "w", "h"):
+        if k in fields and fields[k] is not None:
+            setattr(ann, k, _clamp01(fields[k]))
+    if "color" in fields:
+        ann.color = fields["color"] or None
+    if "body" in fields:
+        ann.body = fields["body"] or None
+    db.commit()
+    db.refresh(ann)
+    return _serialize_annotation(ann)
+
+
+@router.delete("/files/{file_id}/annotations/{ann_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_annotation(
+    owner: str,
+    repo: str,
+    file_id: str,
+    ann_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Delete an overlay annotation."""
+    _repository, asset = _get_file_or_404(owner, repo, file_id, db, current_user)
+    ann = db.query(PdfAnnotation).filter(
+        PdfAnnotation.id == ann_id, PdfAnnotation.file_asset_id == asset.id,
+    ).first()
+    if ann:
+        db.delete(ann)
+        db.commit()
+    return None
+
+
+@router.get("/files/{file_id}/annotations/export")
+async def export_annotated_pdf(
+    owner: str,
+    repo: str,
+    file_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Burn the overlay annotations into a flattened copy of the PDF and stream it (the original
+    is left untouched)."""
+    _repository, asset = _get_file_or_404(owner, repo, file_id, db, current_user)
+    version = _current_version(asset, db)
+    if version is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File content not found")
+    if (version.mime_type or "").lower() != "application/pdf" and not asset.name.lower().endswith(".pdf"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="File is not a PDF")
+
+    try:
+        src = blob_store.get_bytes(version.storage_key)
+    except Exception:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File content not found")
+
+    rows = db.query(PdfAnnotation).filter(PdfAnnotation.file_asset_id == asset.id).all()
+    from ..services.pdf_annotate import burn_in
+    flattened = burn_in(src, [{
+        "page": a.page, "type": a.type, "x": a.x, "y": a.y, "w": a.w, "h": a.h,
+        "color": a.color, "body": a.body,
+    } for a in rows])
+
+    out_name = asset.name[:-4] if asset.name.lower().endswith(".pdf") else asset.name
+    return StreamingResponse(
+        io.BytesIO(flattened),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{out_name}-annotated.pdf"'},
+    )
+
+
 @router.get("/{folder_id}", response_model=FolderResponse)
 async def get_folder(
     owner: str,
@@ -611,7 +808,9 @@ async def delete_folder(
 # or a workspace owner/admin (folders have no author).
 
 class FolderShareRequest(BaseModel):
-    username: str
+    username: Optional[str] = None
+    team_id: Optional[str] = None
+    public: bool = False
     role: str = "viewer"  # viewer | editor
 
 
@@ -635,7 +834,27 @@ def _fshare_row(db: Session, share: DocumentShare) -> dict:
     grantee = db.query(User).filter(User.id == share.user_id).first()
     return {"id": str(share.id), "user_id": str(share.user_id),
             "username": grantee.username if grantee else None, "role": share.role,
-            "created_at": str(share.created_at)}
+            "created_at": str(share.created_at), "kind": "user"}
+
+
+def _fga_extra_folder_share_rows(db: Session, folder_id: str) -> list:
+    """Team + workspace-public grants on a folder — FGA-only (no DB row). Empty when off."""
+    from ..rbac import fga
+    from ..models.team import Team
+
+    rows = []
+    for g in fga.list_object_grants(fga.folder(folder_id)):
+        u = g["user"]
+        if g["role"] == "workspace" or u == "user:*":
+            rows.append({"id": "public", "user_id": "public", "username": "Anyone in the workspace",
+                         "role": "viewer", "created_at": None, "kind": "public"})
+        elif u.startswith("group:") and u.endswith("#member"):
+            tid = u[len("group:"):-len("#member")]
+            team = db.query(Team).filter(Team.id == tid).first()
+            rows.append({"id": f"team:{tid}", "user_id": f"team:{tid}",
+                         "username": f"Team: {team.name}" if team else f"Team {tid}",
+                         "role": g["role"], "created_at": None, "kind": "team"})
+    return rows
 
 
 @router.get("/{folder_id}/shares")
@@ -649,7 +868,8 @@ async def list_folder_shares(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Only the repo owner or a workspace owner/admin can view folder shares")
     return [_fshare_row(db, s) for s in
-            db.query(DocumentShare).filter(DocumentShare.folder_id == folder_id).all()]
+            db.query(DocumentShare).filter(DocumentShare.folder_id == folder_id).all()] \
+        + _fga_extra_folder_share_rows(db, folder_id)
 
 
 @router.post("/{folder_id}/shares", status_code=status.HTTP_201_CREATED)
@@ -665,11 +885,56 @@ async def add_folder_share(
     if not _can_manage_folder_shares(repository, owner, current_user, db):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Only the repo owner or a workspace owner/admin can share a folder")
-    target = db.query(User).filter(User.username == data.username).first()
+
+    # Public / team grants live ONLY in FGA (no DB row) — require the service enabled.
+    if data.public or data.team_id:
+        from ..rbac import fga
+        from ..models.team import Team
+        from ..models.workspace import Workspace
+        if not fga.enabled():
+            raise HTTPException(status_code=400, detail="Public and team sharing require FGA enabled")
+        if not repository.workspace_id:
+            raise HTTPException(status_code=400, detail="This project is not in a workspace")
+        if data.public:
+            if data.role != "viewer":
+                raise HTTPException(status_code=422, detail="Public sharing is viewer-only")
+            wsp = db.query(Workspace).filter(Workspace.id == repository.workspace_id).first()
+            try:
+                fga.share_folder_workspace(folder_id, wsp.slug)
+            except Exception:
+                raise HTTPException(status_code=502, detail="Failed to write the share")
+            row = {"id": "public", "user_id": "public", "username": "Anyone in the workspace",
+                   "role": "viewer", "created_at": None, "kind": "public"}
+        else:
+            team = db.query(Team).filter(
+                Team.id == data.team_id, Team.workspace_id == repository.workspace_id).first()
+            if not team:
+                raise HTTPException(status_code=404, detail="Team not found in this workspace")
+            try:
+                fga.unshare_folder(folder_id, "editor" if data.role == "viewer" else "viewer", group=str(team.id))
+                fga.share_folder(folder_id, data.role, group=str(team.id))
+            except Exception:
+                raise HTTPException(status_code=502, detail="Failed to write the share")
+            row = {"id": f"team:{team.id}", "user_id": f"team:{team.id}", "username": f"Team: {team.name}",
+                   "role": data.role, "created_at": None, "kind": "team"}
+        activity_log.record_event(
+            db, "folder_shared", repository_id=repository.id,
+            actor=current_user.username, actor_id=current_user.id,
+            new_value=str(row["username"]), comment=folder.name)
+        return row
+
+    # Resolve by email (contains @) or username — the dialog invites by 'username or email'.
+    _ident = (data.username or "").strip()
+    if "@" in _ident:
+        from sqlalchemy import func as _func
+        target = db.query(User).filter(_func.lower(User.email) == _ident.lower()).first()
+    else:
+        target = db.query(User).filter(User.username == _ident).first()
     if target is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target user not found")
     existing = db.query(DocumentShare).filter(
         DocumentShare.folder_id == folder_id, DocumentShare.user_id == target.id).first()
+    old_role = existing.role if existing else None
     if existing:
         existing.role = data.role
         share = existing
@@ -679,6 +944,13 @@ async def add_folder_share(
         db.add(share)
     db.commit()
     db.refresh(share)
+    try:  # mirror the folder share into FGA (no-op while off)
+        from ..rbac import fga
+        if old_role and old_role != data.role:
+            fga.unshare_folder(folder_id, old_role, username=target.username, mirror=True)
+        fga.share_folder(folder_id, data.role, username=target.username, mirror=True)
+    except Exception:
+        pass
     activity_log.record_event(
         db, "folder_shared", repository_id=repository.id,
         actor=current_user.username, actor_id=current_user.id,
@@ -696,9 +968,42 @@ async def remove_folder_share(
     if not _can_manage_folder_shares(repository, owner, current_user, db):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Only the repo owner or a workspace owner/admin can revoke folder shares")
+
+    # FGA-only grants (public / team) — no DB row.
+    if user_id == "public" or user_id.startswith("team:"):
+        from ..rbac import fga
+        from ..models.workspace import Workspace
+        try:
+            if user_id == "public":
+                wsp = db.query(Workspace).filter(Workspace.id == repository.workspace_id).first() if repository.workspace_id else None
+                if wsp:
+                    fga.unshare_folder_workspace(folder_id, wsp.slug)
+            else:
+                tid = user_id[len("team:"):]
+                for r in ("viewer", "editor"):
+                    fga.unshare_folder(folder_id, r, group=tid)
+        except Exception:
+            pass
+        activity_log.record_event(
+            db, "folder_unshared", repository_id=repository.id,
+            actor=current_user.username, actor_id=current_user.id,
+            new_value=user_id, comment=folder.name)
+        return
+
+    row = db.query(DocumentShare).filter(
+        DocumentShare.folder_id == folder_id, DocumentShare.user_id == user_id).first()
+    revoked_role = row.role if row else None
     db.query(DocumentShare).filter(
         DocumentShare.folder_id == folder_id, DocumentShare.user_id == user_id).delete()
     db.commit()
+    if revoked_role:
+        try:  # mirror the revoke into FGA (no-op while off)
+            from ..rbac import fga
+            u = db.query(User).filter(User.id == user_id).first()
+            if u:
+                fga.unshare_folder(folder_id, revoked_role, username=u.username, mirror=True)
+        except Exception:
+            pass
     activity_log.record_event(
         db, "folder_unshared", repository_id=repository.id,
         actor=current_user.username, actor_id=current_user.id,

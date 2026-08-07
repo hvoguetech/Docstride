@@ -15,13 +15,15 @@ const HELP = `${c.bold('ros')} — install a repo's Claude Code skills + hooks i
 
 ${c.bold('Usage')}
   npx ros-cli init   [owner/repo] [options]   install skills + hooks into .claude/
-  npx ros-cli bundle [owner/repo] [options]   snapshot the repo's skills into the package
+  npx ros-cli bundle [owner/repo] [options]   snapshot skills into the package
+  ${c.dim('# from a downloaded + unzipped copy (not published to npm), run it as: npx . init --offline')}
 
 ${c.bold('Options')}
   --api <url>       API base URL (default $ROS_API_URL or the platform default)
   --key <gpc_…>     Agent API key (default $ROS_API_KEY, $CLAUDE_TRACE_TOKEN, or .mcp.json)
   --owner <name>    Repo owner (alternative to the owner/repo positional)
   --repo <name>     Repo name
+  --from <dir>      (bundle) Snapshot skills from a local <slug>/SKILL.md dir — no key/network
   --offline         (init) Install skills from the bundled snapshot, not the API
   --global          Install into ~/.claude instead of ./.claude
   --dir <path>      Install into <path>/.claude
@@ -35,14 +37,16 @@ ${c.bold('Examples')}
   npx ros-cli init marut/atlas --key gpc_…
   npx ros-cli init --skills-only        ${c.dim('# owner/repo read from ./.mcp.json')}
   npx ros-cli init --offline            ${c.dim('# skills from the bundle; hooks are always offline')}
-  npx ros-cli bundle marut/atlas --key gpc_…   ${c.dim('# bake skills into the package, then commit/publish')}
+  npx . init --offline --global         ${c.dim('# from an unzipped download → ~/.claude, no network/key')}
+  npx ros-cli bundle marut/atlas --key gpc_…   ${c.dim('# bake live skills into the package')}
+  npx ros-cli bundle --from ./.claude/skills   ${c.dim('# bake local skills — no key/network')}
 `;
 
 function parseArgs(argv) {
   const opts = { _: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
-    const takesValue = ['--api', '--key', '--owner', '--repo', '--dir'];
+    const takesValue = ['--api', '--key', '--owner', '--repo', '--dir', '--from'];
     if (takesValue.includes(a)) { opts[a.slice(2)] = argv[++i]; continue; }
     if (a === '-y' || a === '--yes') { opts.yes = true; continue; }
     if (a === '--global') { opts.global = true; continue; }
@@ -90,16 +94,21 @@ export async function main(argv) {
   if (opts.help || !cmd) { log(HELP); return opts.help ? 0 : 2; }
   if (cmd !== 'init' && cmd !== 'bundle') { err(`Unknown command: ${cmd}`); log(); log(HELP); return 2; }
 
-  // ── bundle: snapshot the repo's live skills into the package ──────────────────
+  // ── bundle: snapshot skills into the package (live API, or a local dir via --from) ──
   if (cmd === 'bundle') {
-    const repo = await resolveRepo(opts, cwd);
-    if (!repo) {
-      err('Could not determine owner/repo. Pass "owner/repo", or --owner/--repo, or run where a .mcp.json declares the ros server.');
-      return 2;
-    }
-    const key = await resolveKey(opts, cwd);
     try {
-      const { count } = await bundleSkills({ apiBase: opts.api || DEFAULT_API, owner: repo.owner, repo: repo.repo, key, dryRun: opts.dryRun });
+      let count;
+      if (opts.from) {
+        ({ count } = await bundleSkills({ from: opts.from, dryRun: opts.dryRun }));
+      } else {
+        const repo = await resolveRepo(opts, cwd);
+        if (!repo) {
+          err('Could not determine owner/repo. Pass "owner/repo", or --owner/--repo, run where a .mcp.json declares the ros server, or bundle from a local dir with --from <dir>.');
+          return 2;
+        }
+        const key = await resolveKey(opts, cwd);
+        ({ count } = await bundleSkills({ apiBase: opts.api || DEFAULT_API, owner: repo.owner, repo: repo.repo, key, dryRun: opts.dryRun }));
+      }
       log();
       ok(opts.dryRun ? `Dry run — would bundle ${count} skill(s).` : `Bundled ${count} skill(s) into the package.`);
       return 0;

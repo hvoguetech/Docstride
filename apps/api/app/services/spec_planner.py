@@ -122,6 +122,26 @@ def _build_user(title: str, content: str, answers: Optional[list[dict]]) -> str:
     )
 
 
+def _unconfigured_reason(db: Session, ws_id) -> str:
+    """An ACTIONABLE 'planner not configured' message: name the workspace whose Anthropic key is
+    missing (the project's workspace), so the user knows exactly where to set it — the generic
+    'set a key in workspace settings' left multi-workspace users guessing which workspace."""
+    if not ws_id:
+        return ("This spec isn't linked to a workspace with an AI key — open it under a project whose "
+                "workspace has an Anthropic key, then plan.")
+    name = None
+    try:
+        from ..models.workspace import Workspace
+        ws = db.query(Workspace).filter(Workspace.id == ws_id).first()
+        name = getattr(ws, "name", None) or getattr(ws, "slug", None)
+    except Exception:  # pragma: no cover — naming is best-effort
+        name = None
+    where = f"workspace “{name}”" if name else "this project's workspace"
+    return (f"The planner isn't configured for {where} — set an Anthropic API key in its AI settings "
+            "to enable planning. (The spec writer and planner use that same workspace key, so a spec "
+            "you can draft here should also plan once its workspace has the key.)")
+
+
 def propose_plan(db: Session, document: Document, answers: Optional[list[dict]] = None,
                  model: Optional[str] = None,
                  on_delta: Optional[Callable[[str, str], None]] = None) -> dict:
@@ -136,12 +156,15 @@ def propose_plan(db: Session, document: Document, answers: Optional[list[dict]] 
     content = _spec_text(db, document)
     repository = db.query(Repository).filter(Repository.id == document.repository_id).first()
 
-    creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_planner")
+    # Resolve the planner key by the spec's workspace — the project repo's workspace, else the doc's
+    # own (workspace-level specs). This mirrors the spec-WRITER's resolution, so "drafting works but
+    # planning says unconfigured" can't happen for a keyed workspace. When it still resolves empty the
+    # spec simply belongs to a workspace with no Anthropic key — name it so the fix is obvious.
+    ws_id = (repository.workspace_id if repository is not None else None) or getattr(document, "workspace_id", None)
+    creds = ai_stage_resolver.effective_creds(db, ws_id, "spec_planner")
     if not creds.api_key:
         return {"enabled": False, "epic": {"title": "", "summary": ""}, "stories": [],
-                "clarifying_questions": [],
-                "reason": "The planner isn't configured for this workspace yet — set an "
-                          "Anthropic API key in workspace settings to enable it."}
+                "clarifying_questions": [], "reason": _unconfigured_reason(db, ws_id)}
 
     user = _build_user(document.title, content, answers)
     if on_delta is not None:

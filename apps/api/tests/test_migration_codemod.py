@@ -1,0 +1,108 @@
+"""Codemod planner + client.ts rewrite, and the Detect helpers Codemod depends on (atlas #333, #327).
+
+Pure/deterministic — no VM, no network. Guards the repoint decision per detected cell and the
+literal-only client.ts rewrite (never touches unrelated code; never leaks the service key).
+"""
+
+from app.services.migration_codemod import plan_codemod, rewrite_client_ts, oauth_checklist
+from app.services.migration_engine import classify, _edge_secrets
+from app.services.supabase_mgmt import anon_key
+
+
+# ── plan_codemod: one assertion per matrix cell ─────────────────────────────
+def test_situation_a_own_supabase_is_noop():
+    plan = plan_codemod({"backend": "supabase", "situation": "own", "archetype": "classic_spa"}, {})
+    assert plan["mode"] == "noop"
+    assert plan["needs_anon_key"] is False
+
+
+def test_tanstack_lovable_cloud_is_env_only():
+    plan = plan_codemod(
+        {"backend": "supabase", "situation": "lovable_cloud", "archetype": "tanstack_ssr"},
+        {"supabase_url": "https://newref.supabase.co"})
+    assert plan["mode"] == "env_only"
+    assert plan["needs_anon_key"] is True
+    assert "VITE_SUPABASE_URL" in plan["env_names"]
+
+
+def test_classic_hardcoded_lovable_cloud_is_source_edit():
+    plan = plan_codemod(
+        {"backend": "supabase", "situation": "lovable_cloud", "archetype": "classic_spa",
+         "client_hardcoded": True}, {})
+    assert plan["mode"] == "source_edit"
+    assert plan["source_edits"] == ["src/integrations/supabase/client.ts"]
+    assert plan["needs_anon_key"] is True
+
+
+def test_classic_env_reading_lovable_cloud_is_env_only():
+    plan = plan_codemod(
+        {"backend": "supabase", "situation": "lovable_cloud", "archetype": "classic_spa",
+         "client_hardcoded": False}, {})
+    assert plan["mode"] == "env_only"
+
+
+def test_custom_api_is_manual_with_urls():
+    plan = plan_codemod({"backend": "custom_api", "api_base_urls": ["https://api.example.com"]}, {})
+    assert plan["mode"] == "manual"
+    assert "https://api.example.com" in plan["notes"][0]
+
+
+def test_no_backend_is_noop():
+    assert plan_codemod({"backend": "none"}, {})["mode"] == "noop"
+
+
+# ── rewrite_client_ts: literal-only, surgical ───────────────────────────────
+CLIENT_TS = '''import { createClient } from "@supabase/supabase-js";
+const SUPABASE_URL = "https://oldref.supabase.co";
+const SUPABASE_PUBLISHABLE_KEY = "eyJ_old_key";
+export const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
+'''
+
+
+def test_rewrite_repoints_url_and_key():
+    out = rewrite_client_ts(CLIENT_TS, "https://newref.supabase.co", "sb_publishable_new")
+    assert 'SUPABASE_URL = "https://newref.supabase.co"' in out
+    assert 'SUPABASE_PUBLISHABLE_KEY = "sb_publishable_new"' in out
+    assert "oldref" not in out and "eyJ_old_key" not in out
+    # unrelated code (the import + createClient call) is untouched
+    assert 'from "@supabase/supabase-js"' in out
+    assert "createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY)" in out
+
+
+def test_rewrite_noop_when_no_literals():
+    src = "export const supabase = createClient(import.meta.env.VITE_SUPABASE_URL, x);"
+    assert rewrite_client_ts(src, "https://new.supabase.co", "k") == src
+
+
+# ── anon_key: both key schemes, never the secret key ────────────────────────
+def test_anon_key_prefers_legacy_anon():
+    keys = [{"name": "service_role", "api_key": "eyJ_service"},
+            {"name": "anon", "api_key": "eyJ_anon"}]
+    assert anon_key(keys) == "eyJ_anon"
+
+
+def test_anon_key_new_scheme_publishable():
+    keys = [{"name": "sb_secret_x", "api_key": "sb_secret_val"},
+            {"name": "sb_publishable_x", "api_key": "sb_publishable_val"}]
+    assert anon_key(keys) == "sb_publishable_val"
+
+
+# ── oauth_checklist references the concrete target ref ──────────────────────
+def test_oauth_checklist_has_target_callback():
+    items = oauth_checklist({"backend": "supabase"}, {"supabase_ref": "newref"})
+    assert any("newref.supabase.co/auth/v1/callback" in it for it in items)
+
+
+# ── Detect helpers Codemod consumes ─────────────────────────────────────────
+def test_edge_secrets_excludes_supabase_auto_env():
+    files = {"supabase/functions/create-user/index.ts":
+             "Deno.env.get('SUPABASE_SERVICE_ROLE_KEY'); Deno.env.get('STRIPE_SECRET_KEY')"}
+    assert _edge_secrets(files) == ["STRIPE_SECRET_KEY"]
+
+
+def test_classify_custom_api_captures_base_url():
+    paths = {"src/config/environments.ts"}
+    files = {"src/config/environments.ts": 'export const API_BASE = "https://api.acme.io/v1";'}
+    det = classify(paths, files)
+    assert det["backend"] == "custom_api"
+    assert "https://api.acme.io/v1" in det["api_base_urls"]

@@ -31,6 +31,11 @@ ENVIRONMENT="${ENVIRONMENT:-production}"   # override: ENVIRONMENT=qa scripts/de
 REF="${REF:-HEAD}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ALL_SERVICES=(api mcp worker web)
+# The ONLY ref `web` may ship to PRODUCTION — enforced by the mainline guard in main (every prod-web
+# clobber this session came from deploying a stale/feature worktree). Override branch with MAINLINE=…,
+# bypass entirely with ALLOW_NONMAINLINE=1.
+MAINLINE="${MAINLINE:-context-supply-chain-and-ui-fixes}"
+ALLOW_NONMAINLINE="${ALLOW_NONMAINLINE:-0}"
 
 WT=""
 cleanup() { [ -n "$WT" ] && git -C "$REPO" worktree remove "$WT" --force >/dev/null 2>&1 || true; }
@@ -38,14 +43,16 @@ trap cleanup EXIT
 
 up_args() {   # `railway up` args, run from INSIDE the worktree
   case "$1" in
-    # freestyle-svc has no rootDirectory set (source {}) — upload ONLY its own dir as root.
-    freestyle-svc)      echo "freestyle-svc --path-as-root --service freestyle-svc" ;;
-    # web now ships its OWN apps/web/Dockerfile + railway.json (builder=DOCKERFILE) and a pinned
-    # rootDirectory=/apps/web — so it builds from a repo-root upload exactly like api/mcp/worker
-    # (Railway descends into /apps/web and builds the Dockerfile there). A --path-as-root upload
-    # would make Railway look for apps/web INSIDE the already-scoped snapshot → "lstat apps: no
-    # such file" build failure. Do NOT re-add --path-as-root for web.
-    api|mcp|worker|web) echo "--service $1" ;;
+    # web + freestyle-svc ship their OWN Dockerfile + a pinned rootDirectory (/apps/web,
+    # /freestyle-svc) — so they build from a repo-root upload exactly like api/mcp/worker (Railway
+    # descends into rootDirectory and builds the Dockerfile there). A --path-as-root upload would
+    # make Railway look for that subdir INSIDE the already-scoped snapshot → "lstat …/snapshot-
+    # target-unpack/<dir>: no such file" build failure (web 2026-07-21; freestyle-svc 2026-07-28).
+    # Do NOT re-add --path-as-root for these.
+    api|mcp|worker|web|freestyle-svc) echo "--service $1" ;;
+    # litellm-proxy (atlas #490): own apps/litellm-proxy/Dockerfile + pinned rootDirectory, builds
+    # from a repo-root upload like api/web. Not in ALL_SERVICES (infra, deploy explicitly).
+    litellm-proxy)      echo "--service $1" ;;
     *)                  echo "__ERR__" ;;
   esac
 }
@@ -83,6 +90,29 @@ deploy_one() {
 # ── main ──────────────────────────────────────────────────────────────────────
 [ $# -eq 0 ] && { echo "usage: [REF=<ref>] scripts/deploy.sh <api|mcp|worker|web|all>…"; exit 2; }
 services=(); for a in "$@"; do [ "$a" = "all" ] && services=("${ALL_SERVICES[@]}") || services+=("$a"); done
+
+# ── Mainline guard ──────────────────────────────────────────────────────────────
+# Deploying `web` to production from a feature/stale worktree clobbered prod repeatedly. So: a
+# prod `web` deploy must ship origin/$MAINLINE's tip — nothing else. Land your change on $MAINLINE
+# and push first, then `REF=origin/$MAINLINE scripts/deploy.sh web`. Bypass with ALLOW_NONMAINLINE=1.
+if [ "$ENVIRONMENT" = "production" ] && [ "$ALLOW_NONMAINLINE" != "1" ]; then
+  for s in "${services[@]}"; do
+    [ "$s" = "web" ] || continue
+    git -C "$REPO" fetch origin "$MAINLINE" --quiet 2>/dev/null || true
+    reftip="$(git -C "$REPO" rev-parse --verify --quiet "$REF^{commit}" 2>/dev/null || true)"
+    mltip="$(git -C "$REPO" rev-parse --verify --quiet "origin/$MAINLINE^{commit}" 2>/dev/null || true)"
+    if [ -z "$mltip" ]; then
+      echo "⚠️  mainline guard: cannot resolve origin/$MAINLINE — proceeding without it"
+    elif [ "$reftip" != "$mltip" ]; then
+      echo "❌ refusing to deploy 'web' to production from '$REF' ($(git -C "$REPO" rev-parse --short "$REF" 2>/dev/null || echo '?'))."
+      echo "   Prod web must ship origin/$MAINLINE ($(git -C "$REPO" rev-parse --short "$mltip"))."
+      echo "   → land it on $MAINLINE and push, then:  REF=origin/$MAINLINE scripts/deploy.sh web"
+      echo "   → deliberate exception:                 ALLOW_NONMAINLINE=1 scripts/deploy.sh web"
+      exit 1
+    fi
+    break
+  done
+fi
 
 WT="$(mktemp -d)"; rmdir "$WT"          # unique path; git worktree add re-creates it
 git -C "$REPO" worktree add --detach "$WT" "$REF" >/dev/null 2>&1 \

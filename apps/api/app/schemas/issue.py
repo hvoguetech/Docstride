@@ -100,6 +100,9 @@ class IssueUpdate(BaseModel):
     milestone_id: Optional[uuid.UUID] = None
     release_id: Optional[uuid.UUID] = None
     group_ids: Optional[List[uuid.UUID]] = None
+    # Optimistic concurrency (atlas #347): if provided, the update is rejected 409 unless it
+    # matches the issue's current version. Omit it to opt out (backward compatible).
+    expected_version: Optional[int] = None
 
 
 class AssigneeResponse(BaseModel):
@@ -143,6 +146,7 @@ class IssueResponse(IssueBase):
     created_via: Optional[str] = None  # "agent" | "human" — how the issue was created
     created_at: datetime
     updated_at: datetime
+    version: int = 1   # optimistic-concurrency version (echo back as expected_version to update safely)
 
     # Lock state (agent working an issue)
     is_locked: bool = False
