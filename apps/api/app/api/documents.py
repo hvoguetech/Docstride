@@ -2704,6 +2704,8 @@ async def list_reviews(
                     "section_ref": c.section_ref,
                     "author_username": c.author.username,
                     "resolved": c.resolved,
+                    "resolved_by_username": c.resolver.username if c.resolver else None,
+                    "resolved_at": str(c.resolved_at) if c.resolved_at else None,
                     "created_at": str(c.created_at),
                 }
                 for c in r.comments
@@ -2769,6 +2771,8 @@ async def add_document_comment(
         "line_end": comment.line_end,
         "author_username": current_user.username,
         "resolved": comment.resolved,
+        "resolved_by_username": None,
+        "resolved_at": None,
         "revision_number": comment.revision_number,
         "created_at": str(comment.created_at),
         "attachments": attachments.serialized_for(db, "doc_comment", comment.id, owner, repo),
@@ -2813,6 +2817,8 @@ async def list_document_comments(
             "line_end": c.line_end,
             "author_username": c.author.username,
             "resolved": c.resolved,
+            "resolved_by_username": c.resolver.username if c.resolver else None,
+            "resolved_at": str(c.resolved_at) if c.resolved_at else None,
             "revision_number": c.revision_number,
             "created_at": str(c.created_at),
             "attachments": attachments.serialized_for(db, "doc_comment", c.id, owner, repo),
@@ -2855,10 +2861,22 @@ async def resolve_comment(
             detail="Comment not found",
         )
 
+    from datetime import datetime, timezone
     comment.resolved = not comment.resolved
+    if comment.resolved:
+        comment.resolved_by_id = current_user.id
+        comment.resolved_at = datetime.now(timezone.utc)
+    else:
+        comment.resolved_by_id = None
+        comment.resolved_at = None
     db.commit()
+    db.refresh(comment)
 
-    return {"resolved": comment.resolved}
+    return {
+        "resolved": comment.resolved,
+        "resolved_by_username": comment.resolver.username if comment.resolver else None,
+        "resolved_at": str(comment.resolved_at) if comment.resolved_at else None,
+    }
 
 
 # ── Spec Sections ────────────────────────────────────────────────────────

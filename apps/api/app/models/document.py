@@ -564,6 +564,9 @@ class DocumentComment(Base):
     line_start = Column(Integer, nullable=True)
     line_end = Column(Integer, nullable=True)
     resolved = Column(Boolean, default=False, nullable=False)
+    # Who resolved it + when (atlas #447 follow-up) — powers "resolved by <name>" in the comments view.
+    resolved_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
+    resolved_at = Column(DateTime(timezone=True), nullable=True)
     revision_number = Column(Integer, nullable=True)
     created_at = Column(
         DateTime(timezone=True),
@@ -571,10 +574,11 @@ class DocumentComment(Base):
         nullable=False,
     )
 
-    # Relationships
+    # Relationships. Two FKs to users (author + resolver), so foreign_keys must be explicit.
     document = relationship("Document", backref="doc_comments")
     review = relationship("DocumentReview", backref="comments")
-    author = relationship("User", backref="doc_comments_authored")
+    author = relationship("User", foreign_keys=[author_id], backref="doc_comments_authored")
+    resolver = relationship("User", foreign_keys=[resolved_by_id])
 
     def __repr__(self) -> str:
         return f"<DocumentComment(id={self.id}, document_id={self.document_id})>"
