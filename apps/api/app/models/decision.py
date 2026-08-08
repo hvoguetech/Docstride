@@ -36,7 +36,11 @@ from sqlalchemy.sql import func
 from ..core.database import Base
 
 # Where a decision came from (validated at the API/service layer; no DB enum).
-DECISION_SOURCES = ("askuserquestion", "spec_mcq", "proposal", "steer")
+# ``manual`` — a human authored a decision-to-make directly in the workspace (decision-graph plan).
+DECISION_SOURCES = ("askuserquestion", "spec_mcq", "proposal", "steer", "manual")
+
+# A stakeholder's verdict on a decision (decision_approvals.status).
+APPROVAL_STATUSES = ("pending", "approved", "changes_requested")
 
 # ``decided`` — a human (or, for a captured MCQ, the human in-session) has chosen.
 # ``pending`` — awaiting a human decision (e.g. an undecided proposal).
@@ -90,6 +94,10 @@ class Decision(Base):
     rationale = Column(Text, nullable=True)                   # agent rationale / decision note
     status = Column(String(16), nullable=False, default="decided", index=True)  # DECISION_STATUSES
 
+    # The accountable OWNER of the decision (who is responsible for it being made) — distinct from
+    # ``decided_by`` (who actually chose). Decision-graph plan Increment 1.
+    owner_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+
     decided_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     decided_at = Column(DateTime(timezone=True), nullable=True)
 
@@ -101,6 +109,12 @@ class Decision(Base):
     repository = relationship("Repository")
     workspace = relationship("Workspace")
     run = relationship("AgentRun")
+    owner = relationship("User", foreign_keys=[owner_id])
+    decider = relationship("User", foreign_keys=[decided_by])
+    approvals = relationship(
+        "DecisionApproval", back_populates="decision",
+        cascade="all, delete-orphan", passive_deletes=True,
+    )
 
     __table_args__ = (
         # Idempotent capture/dual-write: one decision per (source, origin id). Postgres treats
@@ -112,3 +126,37 @@ class Decision(Base):
 
     def __repr__(self) -> str:
         return f"<Decision(id={self.id}, source={self.source}, status={self.status})>"
+
+
+class DecisionApproval(Base):
+    """A stakeholder's verdict on a decision — the '@Raj approves' collaboration primitive.
+
+    One row per (decision, user): a workspace member records ``approved`` / ``changes_requested``
+    (or ``pending`` while requested-but-not-acted), with an optional comment. Unique per user per
+    decision (a re-vote updates the row). See docs/decision-graph-plan.md."""
+
+    __tablename__ = "decision_approvals"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    decision_id = Column(
+        UUID(as_uuid=True), ForeignKey("decisions.id", ondelete="CASCADE"), nullable=False, index=True,
+    )
+    user_id = Column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True,
+    )
+    status = Column(String(24), nullable=False, default="pending")  # APPROVAL_STATUSES
+    comment = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False,
+    )
+
+    decision = relationship("Decision", back_populates="approvals")
+    user = relationship("User")
+
+    __table_args__ = (
+        UniqueConstraint("decision_id", "user_id", name="uq_decision_approval_user"),
+    )
+
+    def __repr__(self) -> str:
+        return f"<DecisionApproval(decision_id={self.decision_id}, user_id={self.user_id}, status={self.status})>"
