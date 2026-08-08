@@ -277,6 +277,16 @@ class Settings(BaseSettings):
     DEDUP_CANDIDATE_K: int = 10             # top-K candidates fed to adjudication
     DEDUP_WINDOW_DAYS: int = 90             # only consider tickets created within this window
 
+    # Cross-encoder reranking for retrieval precision (atlas #263). A bi-encoder (embedding cosine)
+    # is fast but coarse; reranking the top-K candidates with a cross-encoder is the biggest single
+    # lever on /ask relevance. Provider-agnostic via LiteLLM's rerank API. FAIL-OPEN: no key → the
+    # rerank stage no-ops and retrieval keeps its bi-encoder + lexical ordering. Set RERANK_API_KEY
+    # (a Cohere/Jina/Voyage key matching RERANK_MODEL's provider) to activate it.
+    RERANK_ENABLED: bool = True
+    RERANK_MODEL: str = "cohere/rerank-english-v3.0"   # LiteLLM rerank model id
+    RERANK_API_KEY: Optional[str] = None
+    RERANK_MIN_SCORE: float = 0.30          # drop candidates below this rerank relevance (noise floor)
+
     # Known-Issue agent — an autonomous tool-using LLM loop (LiteLLM/OpenAI) that
     # searches tickets + KB to decide if a ticket matches a known incident. No-ops
     # without OPENAI_API_KEY (triage falls back to the single-shot dedup verdict).

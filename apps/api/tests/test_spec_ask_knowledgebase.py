@@ -90,6 +90,55 @@ def test_ask_drops_loosely_related_docs(client, db, owner, repo, make_spec_doc, 
     assert "Order Management System" not in r.json().get("citations", [])
 
 
+def test_ask_rerank_orders_related_context(client, db, owner, repo, make_spec_doc, monkeypatch):
+    """When a cross-encoder reranker is configured, /ask's related-context is ordered by rerank score
+    and candidates below the floor are dropped — regardless of the bi-encoder ordering (atlas #263)."""
+    from app.models.document import DocumentRevision
+    from app.services import ai_stage_resolver, reranker
+    from app.services import llm as llm_mod
+
+    a = make_spec_doc()
+    ar = db.query(DocumentRevision).filter(DocumentRevision.id == a.current_revision_id).first()
+    ar.content_text = "# Alpha\n\nalpha refund content"
+    a.title = "Alpha Doc"
+    b = make_spec_doc()
+    br = db.query(DocumentRevision).filter(DocumentRevision.id == b.current_revision_id).first()
+    br.content_text = "# Beta\n\nbeta refund content"
+    b.title = "Beta Doc"
+
+    doc = make_spec_doc()
+    drev = db.query(DocumentRevision).filter(DocumentRevision.id == doc.current_revision_id).first()
+    drev.content_text = "# Checkout\n\nShip checkout."
+    db.flush()
+
+    # Stand in for the cross-encoder: rank Beta high, Alpha below the floor (0.30) so it's dropped.
+    def fake_rerank(query, documents, *, top_n=None):
+        scored = []
+        for i, d in enumerate(documents):
+            if "beta" in d.lower():
+                scored.append((i, 0.95))
+            elif "alpha" in d.lower():
+                scored.append((i, 0.10))          # below RERANK_MIN_SCORE
+        return sorted(scored, key=lambda x: -x[1])
+    monkeypatch.setattr(reranker, "rerank", fake_rerank)
+
+    monkeypatch.setattr(ai_stage_resolver, "effective_creds_for_repository",
+                        lambda _db, repository, stage: _Creds())
+    captured = {}
+
+    def fake_call(system, user, *, model=None, api_key=None, **k):
+        captured["user"] = user
+        return "ok"
+    monkeypatch.setattr(llm_mod, "call_llm", fake_call)
+
+    r = client.post(f"/api/v1/repos/{owner.username}/{repo.name}/documents/{doc.id}/ask",
+                    json={"question": "refund"})
+    assert r.status_code == 200, r.text
+    u = captured["user"]
+    assert "beta refund content" in u             # top-ranked candidate kept
+    assert "alpha refund content" not in u        # below the rerank floor → dropped
+
+
 def test_ask_grounds_on_related_issues(client, db, owner, repo, make_spec_doc, make_issue, monkeypatch):
     from app.models.document import DocumentRevision
     from app.services import ai_stage_resolver, issue_similarity
