@@ -858,6 +858,13 @@ class SpecQuestion(Base):
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True,
     )
     answered_at = Column(DateTime(timezone=True), nullable=True)
+    # When a refine folded this answer into the spec + which revision it produced (atlas #263
+    # follow-up). NULL = answered but not yet applied → the panel still offers "Refine spec".
+    # A true record (immune to unrelated revisions), replacing the answered_at-vs-revision proxy.
+    applied_at = Column(DateTime(timezone=True), nullable=True)
+    applied_revision_id = Column(
+        UUID(as_uuid=True), ForeignKey("document_revisions.id", ondelete="SET NULL"), nullable=True,
+    )
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False,
