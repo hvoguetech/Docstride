@@ -21,6 +21,7 @@ import { Button } from '@/components/ui/button';
 import { DocumentEditor } from './document-editor';
 import { SpecQuestionsPanel } from './spec-questions-panel';
 import { SpecLinkedIssuesPanel } from './spec-linked-issues-panel';
+import { SpecCoveragePanel } from './spec-coverage-panel';
 import { TransferOwnerDialog } from './transfer-owner-dialog';
 import { ShareDialog } from './share-dialog';
 import { SpecReferences } from './spec-references';
@@ -168,10 +169,13 @@ export function RepoDocSurface({ owner, repo, docId }: { owner: string; repo: st
 
         {!loading && document && (
           <>
-            {/* Linked epics/issues + clarifying questions (each self-hides when empty). */}
+            {/* Linked epics/issues + clarifying questions + decomposition coverage (each self-hides
+                when empty / no requirement sections) — so the workspace docs surface reaches the
+                same "nothing silently out of scope" parity as the repo doc page. */}
             <div className="px-1 pt-3 space-y-3 empty:hidden">
               <SpecLinkedIssuesPanel owner={owner} repo={repo} docId={docId} />
               <SpecQuestionsPanel owner={owner} repo={repo} docId={docId} />
+              <SpecCoveragePanel owner={owner} repo={repo} docId={docId} docTitle={document.title} />
             </div>
             <DocumentEditor
               key={document.currentRevision.id}
