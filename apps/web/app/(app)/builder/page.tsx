@@ -37,11 +37,14 @@ import {
 import {
   Sparkles, Plus, LayoutGrid, PenTool, ClipboardCheck, Monitor, Activity, ArrowRight,
   ScrollText, Github, Search, ChevronDown, ExternalLink, Network, FileText, MessageSquare,
-  Rocket, MoreHorizontal, Loader2,
+  Rocket, MoreHorizontal, Loader2, SlidersHorizontal,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { SessionChat } from '@/components/builder/session-chat';
 import { ShareDialog } from '@/app/(app)/[owner]/[repo]/docs/[docId]/share-dialog';
+import { DocumentPropertiesPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/document-properties-panel';
+import { AcAttributionPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/ac-attribution-panel';
+import { DocumentGovernancePanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/document-governance-panel';
 
 interface Repo {
   id?: string;
@@ -95,6 +98,7 @@ const PRIMARY_TABS = [
   { v: 'preview', label: 'Preview', icon: Monitor },
 ] as const;
 const MORE_TABS = [
+  { v: 'details', label: 'Properties', icon: SlidersHorizontal },
   { v: 'design', label: 'Design', icon: PenTool },
   { v: 'test', label: 'Test Report', icon: ClipboardCheck },
 ] as const;
@@ -773,6 +777,18 @@ export default function BuilderPage() {
                   blurb="A live preview of the built app runs here (the preview environment)."
                   links={repoBase ? [{ href: `${repoBase}/preview`, label: 'Open preview', icon: Monitor }] : []}
                 />
+              </TabsContent>
+
+              <TabsContent value="details" className="mt-0">
+                {owner && repo && activeDocId ? (
+                  <div className="space-y-3">
+                    <DocumentPropertiesPanel owner={owner} repo={repo} docId={activeDocId} />
+                    <AcAttributionPanel owner={owner} repo={repo} docId={activeDocId} />
+                    <DocumentGovernancePanel owner={owner} repo={repo} docId={activeDocId} />
+                  </div>
+                ) : (
+                  <EmptyState icon={SlidersHorizontal} title="Properties" blurb="Pick or draft a spec to manage its properties, AC attribution, and retention / legal hold here." />
+                )}
               </TabsContent>
 
               <TabsContent value="design" className="mt-0">
