@@ -15,6 +15,8 @@ import { FileText, Loader2, ExternalLink, ShieldCheck, AlertTriangle, Wand2, X, 
 import { DocumentPropertiesPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/document-properties-panel';
 import { DocumentGovernancePanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/document-governance-panel';
 import { LineCommentsView } from '@/app/(app)/[owner]/[repo]/docs/[docId]/line-comments-view';
+import { DocAnnotationLayer } from '@/app/(app)/[owner]/[repo]/docs/[docId]/doc-annotation-layer';
+import { renderMarkdown } from '@/lib/render-markdown';
 
 interface Doc {
   id: string;
@@ -58,7 +60,7 @@ const MD_CLASS =
   '[&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_blockquote]:text-muted-foreground ' +
   '[&_table]:my-2 [&_table]:w-full [&_th]:border [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_td]:border [&_td]:px-2 [&_td]:py-1';
 
-export function BuilderSpec({ owner, repo, docId, refreshTick }: { owner: string; repo: string; docId?: string; refreshTick?: number }) {
+export function BuilderSpec({ owner, repo, docId, refreshTick, annotate: annotateProp, onAnnotateChange }: { owner: string; repo: string; docId?: string; refreshTick?: number; annotate?: boolean; onAnnotateChange?: (v: boolean) => void }) {
   const [doc, setDoc] = useState<Doc | null>(null);
   const [loading, setLoading] = useState(false);
   const [lint, setLint] = useState<Lint | null>(null);
@@ -76,7 +78,10 @@ export function BuilderSpec({ owner, repo, docId, refreshTick }: { owner: string
   const [reverting, setReverting] = useState(false);
   // Annotate mode (atlas #254): swap the rendered spec for the line-comment view (the "+" gutter),
   // so you can leave line-anchored comments/annotations on the spec without leaving the Builder.
-  const [annotate, setAnnotate] = useState(false);
+  // Controllable: when the parent (SpecActions toolbar) drives it, use that; else keep local state.
+  const [internalAnnotate, setInternalAnnotate] = useState(false);
+  const annotate = annotateProp ?? internalAnnotate;
+  const setAnnotate = onAnnotateChange ?? setInternalAnnotate;
 
   useEffect(() => {
     if (!docId) { setDoc(null); return; }
@@ -231,10 +236,10 @@ export function BuilderSpec({ owner, repo, docId, refreshTick }: { owner: string
             <Wand2 className="h-3.5 w-3.5" /> Refine
           </button>
         )}
-        {body && (
+        {body && !onAnnotateChange && (
           <button
             type="button"
-            onClick={() => setAnnotate((a) => !a)}
+            onClick={() => setAnnotate(!annotate)}
             className={
               'inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs ' +
               (annotate ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-accent hover:text-foreground')
@@ -377,9 +382,10 @@ export function BuilderSpec({ owner, repo, docId, refreshTick }: { owner: string
             revisionNumber={doc.current_revision?.revision_number ?? 0}
           />
         ) : (
-          <div className={MD_CLASS}>
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{body}</ReactMarkdown>
-          </div>
+          // Read view = the span-annotation layer (#540): existing highlight-to-issue annotations
+          // show inline, and selecting text offers "Create issue from selection". Fail-open — if the
+          // annotations endpoint is off it just renders the spec. Toggle "Annotate" for line comments.
+          <DocAnnotationLayer owner={owner} repo={repo} docId={doc.id} html={renderMarkdown(body)} />
         )
       ) : (
         <div className="text-sm text-muted-foreground">
