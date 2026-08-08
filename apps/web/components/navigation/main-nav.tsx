@@ -121,11 +121,6 @@ export function getRepoNavigation(owner: string, repo: string): NavItem[] {
       icon: FileText
     },
     {
-      title: 'Spec Board',
-      href: `/${owner}/${repo}/specs`,
-      icon: LayoutGrid
-    },
-    {
       title: 'Issues',
       href: `/${owner}/${repo}/issues`,
       icon: CircleDot

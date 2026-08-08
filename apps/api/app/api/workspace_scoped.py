@@ -728,6 +728,109 @@ async def workspace_specs(
     return out
 
 
+@router.get("/specs-overview")
+async def workspace_specs_overview(
+    slug: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Workspace-wide spec rollup — one row per active spec across ALL the workspace's projects PLUS
+    the repo-less workspace specs — with the same governed columns as the repo Specs board
+    (readiness · AC coverage · enforced · quality · updated) plus owner/repo so each row links to its
+    doc. This is what lets the workspace Documents page carry the portfolio view the per-repo Specs
+    tab used to provide."""
+    from ..models.document import SpecSection, AcceptanceCriterion, ACStatus, ContextStatus
+    from ..models.spec_quality_score import SpecQualityScore
+    from ..services import requirements_coverage
+
+    ws = get_workspace_or_404(slug, db, current_user)
+
+    # Projects the caller can see in this workspace + owners (for building each row's doc link).
+    visible = accessible_repo_ids(db, ws, current_user)
+    if visible is not None and not visible:
+        repo_rows = []
+    else:
+        rq = (
+            db.query(Repository, User.username)
+            .join(User, Repository.owner_id == User.id)
+            .filter(Repository.workspace_id == ws.id)
+        )
+        if visible is not None:
+            rq = rq.filter(Repository.id.in_(visible))
+        repo_rows = rq.all()
+    owner_by_repo = {r.id: username for (r, username) in repo_rows}
+    name_by_repo = {r.id: r.name for (r, _u) in repo_rows}
+    repo_ids = list(owner_by_repo.keys())
+
+    # Active specs: repo-bound (in a visible project) OR repo-less workspace specs.
+    conds = [(Document.workspace_id == ws.id) & (Document.repository_id.is_(None))]
+    if repo_ids:
+        conds.append(Document.repository_id.in_(repo_ids))
+    docs = (
+        db.query(Document)
+        .filter(Document.context_status == ContextStatus.active, or_(*conds))
+        .order_by(Document.updated_at.desc())
+        .all()
+    )
+    if not docs:
+        return []
+    doc_ids = [d.id for d in docs]
+
+    # AC coverage (met/total) + quality aggregate — repo-agnostic over the whole set.
+    ac_total: dict = {}
+    ac_met: dict = {}
+    for did, st in (
+        db.query(SpecSection.document_id, AcceptanceCriterion.status)
+        .join(AcceptanceCriterion, AcceptanceCriterion.section_id == SpecSection.id)
+        .filter(SpecSection.document_id.in_(doc_ids)).all()
+    ):
+        ac_total[did] = ac_total.get(did, 0) + 1
+        if st in (ACStatus.met, ACStatus.waived):
+            ac_met[did] = ac_met.get(did, 0) + 1
+
+    cur_rev = {d.id: d.current_revision_id for d in docs}
+    q_sum: dict = {}
+    q_cnt: dict = {}
+    for did, rid, score in (
+        db.query(SpecQualityScore.document_id, SpecQualityScore.revision_id, SpecQualityScore.score)
+        .filter(SpecQualityScore.document_id.in_(doc_ids)).all()
+    ):
+        if rid == cur_rev.get(did):
+            q_sum[did] = q_sum.get(did, 0) + score
+            q_cnt[did] = q_cnt.get(did, 0) + 1
+
+    # Enforcement % is computed per-repo; merge across projects (repo-less specs → None).
+    pct_enforced: dict = {}
+    by_repo: dict = {}
+    for d in docs:
+        if d.repository_id is not None:
+            by_repo.setdefault(d.repository_id, []).append(d)
+    for rid, rdocs in by_repo.items():
+        try:
+            pct_enforced.update(requirements_coverage.pct_enforced_by_document(db, rid, rdocs))
+        except Exception:  # best-effort — one repo's coverage hiccup shouldn't blank the board
+            pass
+
+    out = []
+    for d in docs:
+        cnt = q_cnt.get(d.id, 0)
+        out.append({
+            "id": str(d.id),
+            "title": d.title,
+            "readiness": d.readiness.value if hasattr(d.readiness, "value") else d.readiness,
+            "is_locked": bool(d.is_locked),
+            "ac_met": ac_met.get(d.id, 0),
+            "ac_total": ac_total.get(d.id, 0),
+            "pct_enforced": pct_enforced.get(str(d.id)),
+            "quality_aggregate": round(q_sum[d.id] / cnt) if cnt else None,
+            "updated_at": d.updated_at.isoformat() if d.updated_at else None,
+            "repository_id": str(d.repository_id) if d.repository_id else None,
+            "owner": owner_by_repo.get(d.repository_id),
+            "repo": name_by_repo.get(d.repository_id),
+        })
+    return out
+
+
 @router.get("/documents/{doc_id}", response_model=DocumentDetailResponse)
 async def workspace_document(
     slug: str,
