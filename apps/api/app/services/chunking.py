@@ -132,6 +132,42 @@ def embed_document_chunks(db: Session, document) -> int:
     return n
 
 
+def embed_missing_chunks(db: Session, document_ids, cap: int = 512) -> int:
+    """Batch-embed retrieval chunks lacking an embedding across the given documents, in ONE call
+    (atlas #263). Self-healing safety net for context_assembly: chunks are rebuilt synchronously on
+    every write, but embedded off-request (best-effort async) — so a just-edited doc's fresh chunks
+    can be NULL-embedded and thus invisible to semantic search until that async pass runs (and it can
+    silently fail/race/never run in prod). This lets retrieval heal on read. Bounded by ``cap`` so a
+    cold corpus doesn't stall one request (the rest heal on subsequent calls). Best-effort +
+    fail-open: no embed key / failure → embeddings stay NULL and lexical retrieval still works. Sets
+    the caller's session dirty; the caller owns the commit. Returns the number of chunks embedded."""
+    from ..models.document import DocumentChunk
+    from . import llm_router
+    from ..core.config import settings
+
+    ids = list(document_ids or [])
+    if not ids:
+        return 0
+    rows = (db.query(DocumentChunk)
+            .filter(DocumentChunk.document_id.in_(ids), DocumentChunk.embedding.is_(None))
+            .order_by(DocumentChunk.document_id, DocumentChunk.chunk_index)
+            .limit(cap).all())
+    if not rows:
+        return 0
+    texts = [f"{r.heading}\n{r.content}" if r.heading else (r.content or "") for r in rows]
+    vecs = llm_router.embed_many(texts)
+    if not vecs:
+        return 0
+    model = getattr(settings, "DEDUP_EMBEDDING_MODEL", None)
+    n = 0
+    for r, v in zip(rows, vecs):
+        if v is not None:
+            r.embedding = v
+            r.embedding_model = model
+            n += 1
+    return n
+
+
 def run_embed_for_document(document_id: str) -> dict:
     """Own-session entry point (background/CLI): embed a document's chunks + commit. Never raises —
     embedding is best-effort and must not affect the request/run that triggered it."""

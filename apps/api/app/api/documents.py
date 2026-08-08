@@ -758,6 +758,7 @@ async def create_document(
         _schedule_spec_extraction(existing.id)
         _schedule_spec_scoring(existing.id)
         _schedule_spec_structure(existing.id)
+        _schedule_doc_embedding(existing.id)  # re-embed the rebuilt chunks for hybrid retrieval
         resp = DocumentDetailResponse.model_validate(existing)
         resp.current_revision = DocumentRevisionResponse.model_validate(new_rev)
         return resp

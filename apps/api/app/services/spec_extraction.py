@@ -307,8 +307,44 @@ def persist_extraction(db, document: Document, parsed: dict) -> dict:
     if pruned:
         db.flush()
 
+    # Section pile-up (atlas #263): a section is created per distinct title but was NEVER removed, so
+    # re-runs with drifted section titles (plus the AC prune above) leave empty sections behind — the
+    # "N ACs across M sections" count inflates M and skews the Context tab. Clean them here (and
+    # one-off via scripts/prune_empty_sections.py for docs that piled up before this landed).
+    sections_pruned = prune_empty_sections(db, document.id)
+
     return {"acs_created": counts["acs"], "specs_created": counts["specs"],
-            "dropped": counts["dropped"], "pruned": pruned}
+            "dropped": counts["dropped"], "pruned": pruned,
+            "sections_pruned": sections_pruned}
+
+
+def prune_empty_sections(db, document_id) -> int:
+    """Delete extraction-created SpecSections for a document that hold no ACs, no test specs, and no
+    surviving subsection. Deepest-first, so a parent emptied by pruning its children is caught in the
+    same pass (autoflush reflects pending deletes). Only the agent's OWN drafts (assigned_agent) are
+    touched — human-authored sections are never removed. Idempotent: a doc with no empty agent
+    sections prunes nothing. FK-safe (only childless, item-less sections are deleted). The caller owns
+    the commit. Returns the number of sections deleted."""
+    own_sections = (
+        db.query(SpecSection)
+        .filter(SpecSection.document_id == document_id,
+                SpecSection.assigned_agent == "spec-extraction-agent")
+        .all()
+    )
+    own_sections.sort(key=lambda s: (s.level or 0), reverse=True)
+    pruned = 0
+    for sec in own_sections:
+        if db.query(AcceptanceCriterion.id).filter(AcceptanceCriterion.section_id == sec.id).first():
+            continue
+        if db.query(TestCaseSpec.id).filter(TestCaseSpec.section_id == sec.id).first():
+            continue
+        if db.query(SpecSection.id).filter(SpecSection.parent_id == sec.id).first():
+            continue
+        db.delete(sec)
+        pruned += 1
+    if pruned:
+        db.flush()
+    return pruned
 
 
 def run_extraction_for_document(document_id: str) -> dict:
