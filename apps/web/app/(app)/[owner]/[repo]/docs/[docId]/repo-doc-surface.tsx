@@ -13,7 +13,7 @@
  * specs never mount this — they stay on the minimal reader + "Attach to a project" path.
  */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useApiQuery } from '@/lib/api-query';
 import { queryKeys } from '@/lib/query-keys';
@@ -22,10 +22,11 @@ import { DocumentEditor } from './document-editor';
 import { SpecQuestionsPanel } from './spec-questions-panel';
 import { SpecLinkedIssuesPanel } from './spec-linked-issues-panel';
 import { SpecCoveragePanel } from './spec-coverage-panel';
+import { SpecAgentPane } from './spec-agent-pane';
 import { TransferOwnerDialog } from './transfer-owner-dialog';
 import { ShareDialog } from './share-dialog';
 import { SpecReferences } from './spec-references';
-import { Loader2, FileText, Target, MoreHorizontal, UserCog } from 'lucide-react';
+import { Loader2, FileText, Target, MoreHorizontal, UserCog, Sparkles } from 'lucide-react';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu';
 
 interface ApiRevision {
@@ -115,7 +116,17 @@ function mapApiDocument(d: ApiDocument, docId: string) {
 export function RepoDocSurface({ owner, repo, docId }: { owner: string; repo: string; docId: string }) {
   const [transferOpen, setTransferOpen] = useState(false);  // Transfer owner, opened from the More menu
 
-  const { data: apiDoc, isLoading: loading } = useApiQuery<ApiDocument>(
+  // Spec Agent side rail — chat that proposes diffs you Apply as revisions (parity with the repo doc
+  // page; remembered open/closed). Ported so the workspace Documents surface has the agent too.
+  const [agentOpen, setAgentOpen] = useState(true);
+  useEffect(() => { try { setAgentOpen(window.localStorage.getItem('spec-agent-open') !== '0'); } catch { /* ignore */ } }, []);
+  const toggleAgent = () => setAgentOpen((v) => {
+    const n = !v;
+    try { window.localStorage.setItem('spec-agent-open', n ? '1' : '0'); } catch { /* ignore */ }
+    return n;
+  });
+
+  const { data: apiDoc, isLoading: loading, refetch: refetchDoc } = useApiQuery<ApiDocument>(
     queryKeys.docs.detail(owner, repo, docId),
     `/repos/${owner}/${repo}/documents/${docId}`,
   );
@@ -146,8 +157,19 @@ export function RepoDocSurface({ owner, repo, docId }: { owner: string; repo: st
           </DropdownMenuContent>
         </DropdownMenu>
         <TransferOwnerDialog owner={owner} repo={repo} docId={docId} open={transferOpen} onOpenChange={setTransferOpen} showTrigger={false} />
+        <div className="flex-1" />
+        <Button
+          variant={agentOpen ? 'secondary' : 'ghost'}
+          size="sm"
+          className="hidden h-8 shrink-0 lg:inline-flex"
+          onClick={toggleAgent}
+          title={agentOpen ? 'Hide Spec Agent' : 'Show Spec Agent'}
+        >
+          <Sparkles className="mr-1.5 h-4 w-4" /> Agent
+        </Button>
       </div>
 
+      <div className="flex min-h-0 flex-1">
       <div className="min-h-0 flex-1 overflow-y-auto">
         {loading && (
           <div className="flex items-center justify-center py-12">
@@ -188,6 +210,21 @@ export function RepoDocSurface({ owner, repo, docId }: { owner: string; repo: st
             />
           </>
         )}
+      </div>
+      {/* Spec Agent rail — parity with the repo doc page: chat proposes diffs you Apply as
+          revisions; Apply refetches the doc. lg+ only, toggled from the toolbar. */}
+      {document && agentOpen && (
+        <aside className="hidden w-[360px] shrink-0 flex-col overflow-hidden border-l bg-background lg:flex">
+          <SpecAgentPane
+            owner={owner}
+            repo={repo}
+            docId={docId}
+            currentContent={document.currentRevision.contentText}
+            isLocked={!!document.isLocked}
+            onApplied={() => refetchDoc()}
+          />
+        </aside>
+      )}
       </div>
     </div>
   );
