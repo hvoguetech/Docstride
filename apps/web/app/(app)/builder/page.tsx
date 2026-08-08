@@ -95,10 +95,10 @@ const PRIMARY_TABS = [
   { v: 'context', label: 'Context', icon: Network },
   { v: 'runs', label: 'Runs', icon: Activity },
   { v: 'decisions', label: 'Decisions', icon: ScrollText },
-  { v: 'preview', label: 'Preview', icon: Monitor },
+  { v: 'details', label: 'Governance', icon: SlidersHorizontal },
 ] as const;
 const MORE_TABS = [
-  { v: 'details', label: 'Properties', icon: SlidersHorizontal },
+  { v: 'preview', label: 'Preview', icon: Monitor },
   { v: 'design', label: 'Design', icon: PenTool },
   { v: 'test', label: 'Test Report', icon: ClipboardCheck },
 ] as const;
@@ -787,7 +787,7 @@ export default function BuilderPage() {
                     <DocumentGovernancePanel owner={owner} repo={repo} docId={activeDocId} />
                   </div>
                 ) : (
-                  <EmptyState icon={SlidersHorizontal} title="Properties" blurb="Pick or draft a spec to manage its properties, AC attribution, and retention / legal hold here." />
+                  <EmptyState icon={SlidersHorizontal} title="Governance" blurb="Pick or draft a spec to manage its properties, AC attribution, and retention / legal hold here." />
                 )}
               </TabsContent>
 
