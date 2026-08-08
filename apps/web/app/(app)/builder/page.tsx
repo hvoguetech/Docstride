@@ -133,6 +133,9 @@ export default function BuilderPage() {
   const [allSpecs, setAllSpecs] = useState<BuilderSpecRow[]>([]);
   // Bumped when a chat slash-command (/refine) edits the active spec → refetch the Spec tab.
   const [specRefreshTick, setSpecRefreshTick] = useState(0);
+  // Line-comment "Annotate" mode for the Spec tab — lifted here so the SpecActions toolbar hosts the
+  // toggle while BuilderSpec renders the view (BuilderSpec still auto-opens it when the doc has comments).
+  const [specAnnotate, setSpecAnnotate] = useState(false);
   const [specSearch, setSpecSearch] = useState('');
 
   // Chat sessions (atlas #527) — pre-spec conversations that live in the Builder. Only the
@@ -727,9 +730,9 @@ export default function BuilderPage() {
               <TabsContent value="spec" className="mt-0">
                 {owner && repo ? (
                   <>
-                    {/* Contextual action toolbar — Review ▾ (readiness + comments), AI review, History, Share. */}
-                    {activeDocId && <SpecActions owner={owner} repo={repo} docId={activeDocId} />}
-                    <BuilderSpec owner={owner} repo={repo} docId={activeDocId || undefined} refreshTick={specRefreshTick} />
+                    {/* Contextual action toolbar — Review ▾ (readiness + comments), AI review, History, Annotate, Share. */}
+                    {activeDocId && <SpecActions owner={owner} repo={repo} docId={activeDocId} annotate={specAnnotate} onAnnotateChange={setSpecAnnotate} />}
+                    <BuilderSpec owner={owner} repo={repo} docId={activeDocId || undefined} refreshTick={specRefreshTick} annotate={specAnnotate} onAnnotateChange={setSpecAnnotate} />
                   </>
                 ) : (
                   <EmptyState icon={FileText} title="Spec" blurb="Generate or pick a spec to read it here." />

@@ -39,7 +39,7 @@ interface ApiDoc {
 interface Review { id: string; reviewer_username: string; status: string; body?: string | null; }
 interface DocComment { id: string; body: string; section_ref?: string | null; author_username: string; resolved: boolean; resolved_by_username?: string | null; line_start?: number | null; line_end?: number | null; attachments?: { id: string; filename: string; url?: string; is_image?: boolean }[]; }
 
-export function SpecActions({ owner, repo, docId }: { owner: string; repo: string; docId: string }) {
+export function SpecActions({ owner, repo, docId, annotate, onAnnotateChange }: { owner: string; repo: string; docId: string; annotate?: boolean; onAnnotateChange?: (v: boolean) => void }) {
   const qc = useQueryClient();
   const base = `/repos/${owner}/${repo}/documents/${docId}`;
   // Shares the doc page's caches so readiness transitions / comment changes refresh in place.
@@ -146,6 +146,16 @@ export function SpecActions({ owner, repo, docId }: { owner: string; repo: strin
         <Button size="sm" variant={showHistory ? 'secondary' : 'outline'} onClick={() => setShowHistory((v) => !v)} title="Version history & diff">
           <History className="mr-1.5 h-3.5 w-3.5" /> History
         </Button>
+        {onAnnotateChange && (
+          <Button
+            size="sm"
+            variant={annotate ? 'secondary' : 'outline'}
+            onClick={() => onAnnotateChange(!annotate)}
+            title="Line-by-line comments on the spec"
+          >
+            <MessageSquare className="mr-1.5 h-3.5 w-3.5" /> {annotate ? 'Exit annotate' : 'Annotate'}
+          </Button>
+        )}
         <ShareDialog owner={owner} repo={repo} docId={docId} />
       </div>
 
