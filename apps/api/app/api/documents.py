@@ -4605,6 +4605,7 @@ def _question_dict(q: SpecQuestion) -> dict:
         "status": q.status, "source": q.source,
         "options": q.options or [], "multi": bool(q.multi),
         "answered_at": str(q.answered_at) if q.answered_at else None,
+        "applied_at": str(q.applied_at) if q.applied_at else None,
     }
 
 
@@ -4669,6 +4670,34 @@ async def dismiss_spec_question(
         q.answered_at = None
     db.commit(); db.refresh(q)
     return _question_dict(q)
+
+
+@router.post("/{doc_id}/questions/mark-applied")
+async def mark_questions_applied(
+    owner: str, repo: str, doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Mark answered-but-unapplied clarifying questions as folded into the spec (atlas #263).
+
+    Called by the Builder after a refine is applied (a new revision is written): stamps each
+    ``answered`` question that has no ``applied_at`` with now + the doc's current revision. Gives a
+    true "refine ran after answering" record — so the panel hides the Refine action and the resolved
+    questions — instead of the answered_at-vs-revision timestamp proxy (which unrelated revisions
+    could fool). Idempotent: already-applied questions are left untouched."""
+    from datetime import datetime, timezone
+    _, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
+    rows = (db.query(SpecQuestion)
+            .filter(SpecQuestion.document_id == document.id,
+                    SpecQuestion.status == "answered",
+                    SpecQuestion.applied_at.is_(None))
+            .all())
+    now = datetime.now(timezone.utc)
+    for q in rows:
+        q.applied_at = now
+        q.applied_revision_id = document.current_revision_id
+    db.commit()
+    return {"marked": len(rows)}
 
 
 class RefineRequest(BaseModel):

@@ -32,6 +32,7 @@ interface Question {
   options: string[];
   multi: boolean;
   answered_at: string | null;
+  applied_at: string | null;   // set when a refine folded this answer into the spec
 }
 
 export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo: string; docId: string }) {
@@ -44,21 +45,11 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
   const [applying, setApplying] = useState(false);       // committing the accepted revision
   // The previewed refine awaiting accept/reject (atlas #446 flow): proposed vs current spec body.
   const [pendingRefine, setPendingRefine] = useState<{ proposed: string; current: string } | null>(null);
-  // Answered questions are decisions (also in the Decisions tab) — collapse them by default so the
-  // panel stays focused on what still needs answering.
-  // When the spec was last (re)written — used to tell whether the current answers are already folded
-  // into the spec (so we don't re-offer "Refine spec" for decisions that were already used).
-  const [lastSpecChange, setLastSpecChange] = useState<string | null>(null);
-
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [res, doc] = await Promise.all([
-        apiFetch<{ questions: Question[] }>(`${base}/questions`),
-        apiFetch<{ updated_at?: string; current_revision?: { created_at?: string } }>(base).catch(() => null),
-      ]);
+      const res = await apiFetch<{ questions: Question[] }>(`${base}/questions`);
       setQuestions(res.questions || []);
-      setLastSpecChange(doc?.current_revision?.created_at || doc?.updated_at || null);
     } catch (e) {
       console.error('Failed to load clarifying questions', e);
     } finally {
@@ -98,11 +89,10 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
   const openQs = questions.filter((q) => q.status === 'open');
   const answeredCount = questions.filter((q) => q.status === 'answered').length;
   const openCount = openQs.length;
-  const at = (s?: string | null) => (s ? new Date(s).getTime() : 0);
-  // A refine is worthwhile only when some answer is NEWER than the last spec write — i.e. there are
-  // decisions not yet folded in. Once the spec has been refined from them, they're "used" → no button.
-  const pendingAnswers = answeredCount >= 1 &&
-    questions.some((q) => q.status === 'answered' && at(q.answered_at) > at(lastSpecChange));
+  // A refine is worthwhile only when there are answered questions not yet folded into the spec —
+  // tracked explicitly by applied_at (stamped when a refine is applied), so it's immune to
+  // unrelated revisions that the old answered_at-vs-last-revision proxy would misread.
+  const pendingAnswers = questions.some((q) => q.status === 'answered' && !q.applied_at);
   // Refine unlocks only when EVERY question is resolved AND there are unapplied answers (server also
   // enforces the all-resolved gate). Shown only when it would actually do something.
   const showRefine = openCount === 0 && pendingAnswers;
@@ -135,6 +125,9 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
           summary: 'Refined from clarifying answers',
         }),
       });
+      // Stamp the answered questions as folded into this new revision — the explicit "refine ran
+      // after answering" record (best-effort; the panel still functions if it fails).
+      await apiFetch(`${base}/questions/mark-applied`, { method: 'POST' }).catch(() => {});
       setPendingRefine(null);
       toast.success('Spec updated from your answers.');
       await load();
