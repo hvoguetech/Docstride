@@ -114,6 +114,12 @@ _VIEWS = {
 
 
 def upgrade() -> None:
+    # Self-heal: the kb.spec_sections view selects s.level (added by 0068). On DBs where 0068's
+    # column-add didn't take (lineage divergence — observed on qa), the view creation below fails
+    # with "column s.level does not exist". Ensure the column exists first, matching the model
+    # (Integer NOT NULL DEFAULT 2). Idempotent — a no-op where the column is already present.
+    op.execute("ALTER TABLE spec_sections ADD COLUMN IF NOT EXISTS level integer NOT NULL DEFAULT 2;")
+
     op.execute("CREATE SCHEMA IF NOT EXISTS kb;")
     for name, body in _VIEWS.items():
         op.execute(f"CREATE OR REPLACE VIEW kb.{name} WITH (security_barrier=true) AS {body};")
