@@ -41,6 +41,55 @@ def test_ask_pulls_unlinked_doc_from_knowledgebase(client, db, owner, repo, make
     assert "Billing Handbook" in body["citations"]
 
 
+def test_ask_drops_loosely_related_docs(client, db, owner, repo, make_spec_doc, monkeypatch):
+    """Precision guard (atlas #263): a doc that only weakly matches the question (partial
+    term overlap → relevance below the floor) is NOT dragged into the grounding as noise,
+    while a strongly-matching doc still is. Sibling specs share generic vocabulary, so a low
+    relevance bar surfaces unrelated docs (e.g. 'Order Management System') as noise."""
+    from app.models.document import DocumentRevision
+    from app.services import ai_stage_resolver, llm_router
+    from app.services import llm as llm_mod
+
+    # Force pure-lexical retrieval so the relevance floor is what's under test (no embed key in CI;
+    # pinned here so a local key can't make the semantic path perturb the negative assertion).
+    monkeypatch.setattr(llm_router, "embed", lambda *a, **k: None)
+    monkeypatch.setattr(llm_router, "embed_many", lambda *a, **k: [])
+
+    # Strongly-related: matches all three query terms → high relevance → kept.
+    strong = make_spec_doc()
+    srev = db.query(DocumentRevision).filter(DocumentRevision.id == strong.current_revision_id).first()
+    srev.content_text = "# Billing\n\n## Refunds\nOur refund policy timeline is fourteen days."
+    strong.title = "Refund Policy"
+
+    # Loosely-related: matches only 'policy' → relevance below the floor → dropped as noise.
+    noise = make_spec_doc()
+    nrev = db.query(DocumentRevision).filter(DocumentRevision.id == noise.current_revision_id).first()
+    nrev.content_text = "# Overview\n\nThis document describes our general policy approach and shipping logistics."
+    noise.title = "Order Management System"
+
+    doc = make_spec_doc()
+    drev = db.query(DocumentRevision).filter(DocumentRevision.id == doc.current_revision_id).first()
+    drev.content_text = "# Checkout\n\n## Goals\nShip checkout."
+    db.flush()
+
+    monkeypatch.setattr(ai_stage_resolver, "effective_creds_for_repository",
+                        lambda _db, repository, stage: _Creds())
+    captured = {}
+
+    def fake_call(system, user, *, model=None, api_key=None, **k):
+        captured["user"] = user
+        return "The refund policy timeline is fourteen days (Refund Policy)."
+    monkeypatch.setattr(llm_mod, "call_llm", fake_call)
+
+    r = client.post(f"/api/v1/repos/{owner.username}/{repo.name}/documents/{doc.id}/ask",
+                    json={"question": "what is the refund policy timeline?"})
+    assert r.status_code == 200, r.text
+    # The strong match is grounded; the loosely-related doc is filtered out of the prompt.
+    assert "fourteen days" in captured["user"]
+    assert "shipping logistics" not in captured["user"]
+    assert "Order Management System" not in r.json().get("citations", [])
+
+
 def test_ask_grounds_on_related_issues(client, db, owner, repo, make_spec_doc, make_issue, monkeypatch):
     from app.models.document import DocumentRevision
     from app.services import ai_stage_resolver, issue_similarity

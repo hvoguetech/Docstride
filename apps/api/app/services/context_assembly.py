@@ -199,6 +199,19 @@ def assemble(
     if backfilled:
         db.commit()
 
+    # Self-healing embeddings (atlas #263): chunks are rebuilt synchronously on every write, but
+    # embedded off-request (best-effort async) — so a just-edited doc's fresh chunks can be
+    # NULL-embedded and thus invisible to semantic search, letting stale/other docs dominate the
+    # ranking ("changes didn't get reflected in the index"). Backfill missing embeddings for the
+    # candidate set here (bounded, batched, fail-open) so retrieval reflects current content
+    # regardless of whether the write-path async embed actually ran.
+    if query and query.strip():
+        try:
+            if chunking.embed_missing_chunks(db, doc_ids):
+                db.commit()
+        except Exception:  # pragma: no cover - embedding is best-effort; never break retrieval
+            db.rollback()
+
     q_terms = _tokenize_query(query)
 
     # Hybrid retrieval (atlas #263 Phase 3): embed the query and pull the nearest embedded chunks by

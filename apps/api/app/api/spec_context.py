@@ -220,12 +220,14 @@ def _acceptance_criteria(db: Session, doc: Document) -> tuple[list, list]:
 
 def _retrieved_context(
     db: Session, repository: Repository, doc: Document, ref_ids: list, question: str,
-    budget_tokens: int = 3000, max_items: int = 8,
+    budget_tokens: int = 3000, max_items: int = 8, min_relevance: float = 0.5,
 ) -> tuple[list, list]:
     """Corpus-wide grounding for /ask (atlas #263): the most relevant chunks from across the repo's
     document knowledgebase (hybrid pgvector-cosine + keyword, via context_assembly), so /ask can
     answer from any relevant doc — not only this spec's direct reference graph. Excludes the spec and
-    its references (already included in full). Best-effort + fail-open: any error → ([], [])."""
+    its references (already included in full). ``min_relevance`` drops loosely-related cross-doc
+    chunks (sibling specs share generic vocabulary — "acceptance criteria", "audit" — so a low bar
+    surfaces unrelated docs as noise). Best-effort + fail-open: any error → ([], [])."""
     try:
         from ..services import context_assembly
         result = context_assembly.assemble(
@@ -240,6 +242,9 @@ def _retrieved_context(
         sid = it.get("source_document_id")
         if not sid or str(sid) in exclude:
             continue  # skip pinned (no id) + the spec/references already included in full
+        rel = it.get("relevance")
+        if rel is not None and rel < min_relevance:
+            continue  # precision guard: drop loosely-related cross-doc chunks (noise)
         title = it.get("document_title") or "Untitled"
         heading = it.get("heading")
         label = f"{title} — {heading}" if heading else title
