@@ -217,6 +217,19 @@ def assemble_context(query: str, budget_tokens: int = 6000, owner: str = "", rep
 
 
 @mcp.tool()
+def query_project_data(question: str, owner: str = "", repo: str = "") -> Any:
+    """Answer a RELATIONAL/AGGREGATE question about this project's structured graph by generating and
+    running a read-only SQL query at runtime — exact counts, attribution and joins that grepping files
+    or semantic search can't give. Use this for "which user made which comment, how many, who resolved
+    them", "list unresolved review threads", "issues per author", "activity by user last week", etc.
+
+    Scope is this repository; the query is read-only and tenant-isolated. Returns {answer, sql,
+    columns, rows, row_count}. (For "what does the spec say / summarize" use assemble_context instead.)"""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/kb/ask", json={"question": question})
+
+
+@mcp.tool()
 def get_prior_directions(owner: str = "", repo: str = "", subtypes: str = "steer,interrupt",
                          min_occurrences: int = 1, limit: int = 50, since_days: int = 0) -> Any:
     """Pull the recurring directions humans have already given agents working THIS repo —
