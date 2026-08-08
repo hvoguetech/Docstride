@@ -307,8 +307,35 @@ def persist_extraction(db, document: Document, parsed: dict) -> dict:
     if pruned:
         db.flush()
 
+    # Section pile-up (atlas #263): a section is created per distinct title but was NEVER removed, so
+    # re-runs with drifted section titles (plus the AC prune above) leave empty sections behind — the
+    # "N ACs across M sections" count inflates M and skews the Context tab. Delete extraction-created
+    # sections that now hold no ACs, no test specs, and no surviving subsection. Deepest-first so a
+    # parent emptied by pruning its children is caught in the same pass (autoflush reflects pending
+    # deletes). Only our own drafts (assigned_agent) — human-authored sections are never touched.
+    sections_pruned = 0
+    own_sections = (
+        db.query(SpecSection)
+        .filter(SpecSection.document_id == document.id,
+                SpecSection.assigned_agent == "spec-extraction-agent")
+        .all()
+    )
+    own_sections.sort(key=lambda s: (s.level or 0), reverse=True)
+    for sec in own_sections:
+        if db.query(AcceptanceCriterion.id).filter(AcceptanceCriterion.section_id == sec.id).first():
+            continue
+        if db.query(TestCaseSpec.id).filter(TestCaseSpec.section_id == sec.id).first():
+            continue
+        if db.query(SpecSection.id).filter(SpecSection.parent_id == sec.id).first():
+            continue
+        db.delete(sec)
+        sections_pruned += 1
+    if sections_pruned:
+        db.flush()
+
     return {"acs_created": counts["acs"], "specs_created": counts["specs"],
-            "dropped": counts["dropped"], "pruned": pruned}
+            "dropped": counts["dropped"], "pruned": pruned,
+            "sections_pruned": sections_pruned}
 
 
 def run_extraction_for_document(document_id: str) -> dict:

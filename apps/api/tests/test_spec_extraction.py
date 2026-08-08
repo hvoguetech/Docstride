@@ -138,6 +138,43 @@ def test_ac_deduped_across_sections(db, doc_with_content):
     assert [s.title for s in sections] == ["Authentication"]   # dup-only section not created
 
 
+def test_empty_sections_pruned_on_reextract(db, doc_with_content):
+    """atlas #263: a re-extraction that drops a criterion prunes the stale AC AND the now-empty
+    extraction-created section, so the "N ACs across M sections" count stops inflating M."""
+    def parsed(title, desc, span):
+        return {"sections": [{
+            "title": title,
+            "acceptance_criteria": [{
+                "description": desc, "category": "functional",
+                "verification_method": "manual", "source_span": span,
+            }],
+            "test_case_specs": [],
+        }]}
+
+    # First parse: section "Authentication" with the login AC.
+    spec_extraction.persist_extraction(
+        db, doc_with_content,
+        parsed("Authentication", "Users can log in with email and password",
+               "log in with email and password"))
+    db.flush()
+
+    # Second parse: a different section + criterion; the login AC is absent this time.
+    summary = spec_extraction.persist_extraction(
+        db, doc_with_content,
+        parsed("Reporting", "Reports export to CSV within five seconds",
+               "export to CSV within five seconds"))
+    db.flush()
+
+    assert summary["pruned"] >= 1              # the stale login AC was pruned
+    assert summary["sections_pruned"] >= 1     # its now-empty "Authentication" section too
+    sections = db.query(SpecSection).filter(SpecSection.document_id == doc_with_content.id).all()
+    assert [s.title for s in sections] == ["Reporting"]   # empty section gone, only live one remains
+    acs = db.query(AcceptanceCriterion).join(
+        SpecSection, AcceptanceCriterion.section_id == SpecSection.id
+    ).filter(SpecSection.document_id == doc_with_content.id).all()
+    assert [a.description for a in acs] == ["Reports export to CSV within five seconds"]
+
+
 def test_test_case_spec_is_proposed_and_linked(db, doc_with_content, monkeypatch):
     monkeypatch.setattr(spec_extraction, "call_llm", lambda *a, **k: _LLM_JSON)
     parsed = spec_extraction.extract_from_text(doc_with_content.title, _DOC_TEXT)
