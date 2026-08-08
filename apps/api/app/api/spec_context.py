@@ -194,6 +194,30 @@ def _decision_trail(db: Session, doc: Document) -> tuple[list, list]:
     return blocks, cites
 
 
+def _acceptance_criteria(db: Session, doc: Document) -> tuple[list, list]:
+    """The spec's structured sections + acceptance criteria (atlas #263 follow-up), so /ask can
+    answer precisely about ACs (how many, which, status) even when the spec body is long enough to be
+    truncated or the ACs live as structured rows rather than inline text. Returns (blocks, citations)."""
+    secs = (db.query(SpecSection)
+            .filter(SpecSection.document_id == doc.id)
+            .order_by(SpecSection.position).all())
+    lines, total = [], 0
+    for sec in secs:
+        acs = (db.query(AcceptanceCriterion)
+               .filter(AcceptanceCriterion.section_id == sec.id)
+               .order_by(AcceptanceCriterion.ref).all())
+        for ac in acs:
+            total += 1
+            status = ac.status.value if hasattr(ac.status, "value") else str(ac.status)
+            ref = (ac.ref or f"AC-{total}").strip()
+            lines.append(f"- {ref} · {sec.title} [{status}]: {ac.description}")
+    if total == 0:
+        return [], []
+    block = (f"### Acceptance criteria ({total} total, across {len(secs)} sections)\n"
+             + "\n".join(lines))
+    return [block], ["Acceptance criteria"]
+
+
 @router.post("/documents/{doc_id}/ask")
 async def spec_ask(
     owner: str, repo: str, doc_id: str,
@@ -201,8 +225,9 @@ async def spec_ask(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Grounded Q&A: answer using ONLY the spec + its referenced docs + the AI's build-time decision
-    trail (clarifying Q&A, grounding, writer reasoning), cited by title. Read-only — never modifies."""
+    """Grounded Q&A: answer using ONLY the spec + its referenced docs + its structured acceptance
+    criteria + the AI's build-time decision trail (clarifying Q&A, grounding, writer reasoning),
+    cited by title. Read-only — never modifies."""
     repository = _repo_or_404(owner, repo, db, current_user)
     doc = _doc_or_404(db, repository, doc_id)
     question = (body.question or "").strip()
@@ -221,8 +246,14 @@ async def spec_ask(
         text = (text or "").strip()
         if not text:
             continue
-        blocks.append(f"### {title}\n{text[:4000]}")
+        blocks.append(f"### {title}\n{text[:12000]}")
         citations.append(title)
+
+    # Structured sections + acceptance criteria — authoritative for AC count/list/status, and robust
+    # when the spec body is long enough to be truncated above.
+    ac_blocks, ac_cites = _acceptance_criteria(db, doc)
+    blocks += ac_blocks
+    citations += ac_cites
 
     # Widen grounding to the AI's decision trail so /ask can answer "why/what did we decide".
     trail_blocks, trail_cites = _decision_trail(db, doc)
@@ -242,8 +273,9 @@ async def spec_ask(
 
     system = (
         "You answer questions about a product spec AND how it was built, using ONLY the provided "
-        "material — the spec, its references, and its decision trail (answered clarifying questions, "
-        "what it was grounded on, and the writer's reasoning). Be concise, cite the sources you used "
+        "material — the spec, its references, its acceptance criteria, and its decision trail "
+        "(answered clarifying questions, what it was grounded on, and the writer's reasoning). Be "
+        "concise, cite the sources you used "
         "inline like (Title), and if the answer isn't in the material, say so plainly — do not invent."
     )
     user = f"Material:\n\n{chr(10).join(blocks)}\n\n---\nQuestion: {question}"
