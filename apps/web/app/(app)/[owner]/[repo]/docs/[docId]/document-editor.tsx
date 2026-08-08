@@ -1809,26 +1809,30 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth, readOnl
           ) : (
             /* Read-only view */
             <div className="min-h-[400px]">
-              {!readOnly && (
-                <div className="mb-3 flex items-center justify-end">
-                  <Button
-                    variant={lineReview ? 'secondary' : 'outline'}
-                    size="sm"
-                    onClick={() => setLineReview((v) => !v)}
-                    title="Comment on specific lines (review)"
-                  >
-                    <MessageSquare className="h-3.5 w-3.5 mr-1.5" />
-                    {lineReview ? 'Exit line review' : 'Review lines'}
-                  </Button>
-                </div>
-              )}
-              {lineReview && !readOnly ? (
+              {/* Toggle between span highlight-to-issue annotations and line-by-line comment threads.
+                  In read-only mode the threads render view-only (no +/composer/resolve — add in the
+                  Builder); when editable this is the "Review lines" composer. */}
+              <div className="mb-3 flex items-center justify-end">
+                <Button
+                  variant={lineReview ? 'secondary' : 'outline'}
+                  size="sm"
+                  onClick={() => setLineReview((v) => !v)}
+                  title={readOnly ? 'View line-by-line comment threads' : 'Comment on specific lines (review)'}
+                >
+                  <MessageSquare className="h-3.5 w-3.5 mr-1.5" />
+                  {readOnly
+                    ? (lineReview ? 'Show annotations' : 'Show comments')
+                    : (lineReview ? 'Exit line review' : 'Review lines')}
+                </Button>
+              </div>
+              {lineReview ? (
                 <LineCommentsView
                   owner={owner}
                   repo={repo}
                   docId={document.id}
                   content={content}
                   revisionNumber={document.currentRevision.revisionNumber}
+                  readOnly={readOnly}
                 />
               ) : (
                 <DocAnnotationLayer
