@@ -5,8 +5,8 @@ was (or should be) recorded — the substrate for the unified Governance surface
 decision capture. Idempotent create: no-op where the table already exists (fresh/CI DBs), a real
 create on the adopted prod DB. Additive only.
 
-Revision ID: 0097
-Revises: 0096
+Revision ID: 0098
+Revises: 0097
 """
 
 from alembic import op
@@ -14,8 +14,8 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 
-revision = "0097"
-down_revision = "0096"
+revision = "0098"
+down_revision = "0097"
 branch_labels = None
 depends_on = None
 
