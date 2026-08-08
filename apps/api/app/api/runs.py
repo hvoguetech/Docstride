@@ -8,6 +8,7 @@ run envelope itself.
 
 import asyncio
 import json
+import logging
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
@@ -21,15 +22,19 @@ from ..core.security import verify_token
 from ..middleware.auth import get_current_user_optional, get_current_user_or_api_key
 from ..models.user import User
 from ..models.agent_trace import AgentRun, AgentTraceEvent, RunBead
+from ..models.decision import Decision
 from ..models.issue import Issue
 from ..models.repository import Repository
 from ..models.workspace import Workspace
 from ..rbac.enforcer import get_user_roles
 from ..services import run_lifecycle
 from ..services import transcript_parser
+from ..services import decision_capture
 from ..services import run_stream
 from ..services import run_control
 from ..services.object_store import blob_store, truncate_preview, PREVIEW_LIMIT
+
+logger = logging.getLogger(__name__)
 
 # Heartbeat cadence for idle SSE connections — keeps proxies/load balancers from
 # reaping the connection and lets the client notice a dead server.
@@ -654,6 +659,16 @@ async def ingest_transcript(
     db.flush()
     run_lifecycle.apply_event_rollups(db, run)
 
+    # Forward-only decision capture: turn AskUserQuestion results (options + choice) into
+    # first-class Decision rows in the same transaction. Idempotent by (source, source_ref), so
+    # this rides the authoritative-replace contract above. Best-effort — a capture hiccup must
+    # never fail the transcript ingest itself.
+    try:
+        decisions_captured = decision_capture.capture_transcript_decisions(db, run, parsed)
+    except Exception:  # pragma: no cover - defensive; capture is non-critical
+        logger.exception("decision capture failed for run %s", run.id)
+        decisions_captured = 0
+
     db.commit()
 
     events_total = (
@@ -664,6 +679,7 @@ async def ingest_transcript(
         "events_ingested": len(inserted),
         "events_total": events_total,
         "deduped": deduped,
+        "decisions_captured": decisions_captured,
     }
 
 
@@ -708,6 +724,28 @@ async def get_run(
         raise HTTPException(status_code=404, detail="Run not found")
     _require_run_access(db, run, current_user)
     return _run_summary(db, run)
+
+
+@router.get("/{run_id}/decisions")
+async def run_decisions(
+    run_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The decisions captured in this run — the options an agent surfaced + the choice made —
+    for the run inspector's Decisions panel. Run-access-scoped (same guard as the timeline)."""
+    run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+    _require_run_access(db, run, current_user)
+    from ..schemas.decision import DecisionResponse
+    rows = (
+        db.query(Decision)
+        .filter(Decision.run_id == run.id)
+        .order_by(Decision.decided_at.asc().nullslast(), Decision.created_at.asc())
+        .all()
+    )
+    return [DecisionResponse.model_validate(r) for r in rows]
 
 
 @router.get("/{run_id}/stream")

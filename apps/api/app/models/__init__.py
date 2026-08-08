@@ -30,6 +30,7 @@ from .reference import (
 )
 from .automation import AutomationRule, AutomationExecution
 from .proposal import Proposal, PROPOSAL_KINDS, PROPOSAL_STATUSES
+from .decision import Decision, DECISION_SOURCES, DECISION_STATUSES
 from .linked_pr import LinkedPullRequest
 from .linked_commit import LinkedCommit
 from .spec_quality_score import SpecQualityScore, SPEC_QUALITY_ATTRIBUTES
@@ -178,6 +179,9 @@ __all__ = [
     "Proposal",
     "PROPOSAL_KINDS",
     "PROPOSAL_STATUSES",
+    "Decision",
+    "DECISION_SOURCES",
+    "DECISION_STATUSES",
     "LinkedPullRequest",
     "LinkedCommit",
     "SpecQualityScore",

@@ -4645,6 +4645,15 @@ async def answer_spec_question(
     q.status = "answered" if text else "open"
     q.answered_by_id = current_user.id if text else None
     q.answered_at = func.now() if text else None
+    # Flush + refresh so answered_at (set via func.now()) reads back as a real datetime for the
+    # decision mirror rather than an unresolved SQL clause.
+    db.flush(); db.refresh(q)
+    # Mirror into the unified decisions surface (best-effort; must not fail answering).
+    try:
+        from ..services import decision_capture
+        decision_capture.record_spec_question_decision(db, q, document)
+    except Exception:
+        logger.exception("spec-question decision mirror failed for question %s", q.id)
     db.commit(); db.refresh(q)
     return _question_dict(q)
 

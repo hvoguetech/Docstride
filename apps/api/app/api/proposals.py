@@ -215,6 +215,13 @@ async def decide_proposal(
     row.decision_reason = body.reason
     if enacted is not None:
         row.payload = {**(row.payload or {}), "_enacted": enacted}
+    # Mirror the decision into the unified decisions surface (best-effort; must not fail the
+    # decision itself). Idempotent by proposal id.
+    try:
+        from ..services import decision_capture
+        decision_capture.record_proposal_decision(db, row)
+    except Exception:
+        logger.exception("proposal decision mirror failed for proposal %s", row.id)
     db.commit()
     db.refresh(row)
     return ProposalResponse.model_validate(row)

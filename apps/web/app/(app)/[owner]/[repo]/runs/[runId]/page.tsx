@@ -26,6 +26,7 @@ import {
   Repeat,
 } from 'lucide-react';
 import { ChurnBadge } from '@/components/runs/churn-badge';
+import { RunDecisionsPanel } from '@/components/runs/decisions-panel';
 import type { EventNode, Run, RunEvent, RunEventsResponse } from '../types';
 import { buildEventTree } from '../types';
 import { EventStep } from '../event-step';
@@ -379,6 +380,9 @@ export default function RunDetailPage() {
           </CardContent>
         </Card>
       ) : null}
+
+      {/* Decisions made in this run — options surfaced + the choice made (hidden when none). */}
+      <RunDecisionsPanel runId={runId} />
 
       {/* Timeline */}
       <Card>
