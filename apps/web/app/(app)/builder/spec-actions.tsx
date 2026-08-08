@@ -23,6 +23,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Sparkles, ChevronDown, Users, CheckCircle2, MessageSquare, Loader2, History, Paperclip } from 'lucide-react';
 import { toast } from 'sonner';
+import { relativeTime } from '@/lib/relative-time';
 import { ShareDialog } from '../[owner]/[repo]/docs/[docId]/share-dialog';
 import { SpecReviewPanel } from '../[owner]/[repo]/docs/[docId]/spec-review-panel';
 import { SpecHistory } from './spec-history';
@@ -37,7 +38,7 @@ interface ApiDoc {
   current_revision?: { revision_number?: number } | null;
 }
 interface Review { id: string; reviewer_username: string; status: string; body?: string | null; }
-interface DocComment { id: string; body: string; section_ref?: string | null; author_username: string; resolved: boolean; resolved_by_username?: string | null; line_start?: number | null; line_end?: number | null; attachments?: { id: string; filename: string; url?: string; is_image?: boolean }[]; }
+interface DocComment { id: string; body: string; section_ref?: string | null; author_username: string; resolved: boolean; resolved_by_username?: string | null; resolved_at?: string | null; created_at?: string | null; line_start?: number | null; line_end?: number | null; attachments?: { id: string; filename: string; url?: string; is_image?: boolean }[]; }
 
 export function SpecActions({ owner, repo, docId, annotate, onAnnotateChange }: { owner: string; repo: string; docId: string; annotate?: boolean; onAnnotateChange?: (v: boolean) => void }) {
   const qc = useQueryClient();
@@ -182,9 +183,13 @@ export function SpecActions({ owner, repo, docId, annotate, onAnnotateChange }: 
                 <div className="min-w-0 flex-1">
                   <div className="text-xs text-muted-foreground">
                     {c.author_username}{where ? ` · ${where}` : ''}
+                    {c.created_at && (
+                      <span title={relativeTime(c.created_at).abs}>{' · '}{relativeTime(c.created_at).rel}</span>
+                    )}
                     {c.resolved && (
-                      <span className="text-emerald-600 dark:text-emerald-500">
+                      <span className="text-emerald-600 dark:text-emerald-500" title={relativeTime(c.resolved_at).abs}>
                         {' · '}resolved{c.resolved_by_username ? ` by ${c.resolved_by_username}` : ''}
+                        {relativeTime(c.resolved_at).rel ? ` ${relativeTime(c.resolved_at).rel}` : ''}
                       </span>
                     )}
                   </div>
