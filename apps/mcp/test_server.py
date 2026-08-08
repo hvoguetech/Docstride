@@ -124,6 +124,14 @@ def test_get_issue_context_passes_issue_number_query(api):
     assert req.url.params["issue_number"] == "7"
 
 
+def test_query_project_data_path_and_body(api):
+    server.query_project_data(question="how many comments did ana leave?", owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/repos/alice/repo/kb/ask"
+    assert _body(req) == {"question": "how many comments did ana leave?"}
+
+
 def test_close_work_puts_reason_in_query_not_body(api):
     server.close_work(bead_id="bd-1", reason="all done", owner="alice", repo="repo")
     req = api.requests[0]

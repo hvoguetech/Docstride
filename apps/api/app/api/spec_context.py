@@ -11,6 +11,9 @@ Two endpoints powering the Builder's "Context" tab for a spec document:
 
 from __future__ import annotations
 
+import logging
+import re
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -26,6 +29,32 @@ from ..models.linked_pr import LinkedPullRequest
 from ..models.reference import issue_document_table, document_reference_table
 
 router = APIRouter()
+
+logger = logging.getLogger(__name__)
+
+# Route a question to the structured graph (exact SQL over kb.* views) instead of RAG when it is BOTH
+# an aggregate/attribution/enumeration intent AND about an entity the graph serves — and is NOT about
+# acceptance criteria / sections (those are doc-scoped and answered by the semantic path's spec-vs-
+# story AC block). Deliberately conservative: a miss just uses the normal RAG path.
+_KB_INTENT = re.compile(
+    r"\b(how many|number of|count|which user|who (made|wrote|left|resolved|created|commented|reviewed|"
+    r"authored|opened|closed)|list (all|the|every|each)|most|fewest|top \d+|average|avg|per (user|"
+    r"author|day|week|month)|unresolved|resolved by|how much)\b",
+    re.IGNORECASE,
+)
+_KB_ENTITY = re.compile(
+    r"\b(comment|comments|reply|replies|issue|issues|review|reviews|reviewer|activity|event|events|"
+    r"mention|mentions|user|users|author|authors|contributor|contributors|assignee)\b",
+    re.IGNORECASE,
+)
+_KB_EXCLUDE = re.compile(r"(acceptance crit|\bac[- ]?\d|\bacs?\b|\bsection)", re.IGNORECASE)
+
+
+def _looks_structured(question: str) -> bool:
+    q = question or ""
+    if _KB_EXCLUDE.search(q):
+        return False
+    return bool(_KB_INTENT.search(q) and _KB_ENTITY.search(q))
 
 
 def _repo_or_404(owner: str, repo: str, db: Session, user: User) -> Repository:
@@ -373,6 +402,21 @@ async def spec_ask(
     if not question:
         raise HTTPException(status_code=400, detail="empty question")
 
+    # Router: a "how many / who / which user / list …" question is relational, not semantic — answer it
+    # from the structured project graph (exact SQL over kb.* views) instead of RAG. Guarded + fail-open:
+    # on any error / no result we fall through to the semantic path below, so /ask never regresses.
+    if _looks_structured(question):
+        try:
+            from ..services import ai_stage_resolver, kb_query
+            creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_writer")
+            data = kb_query.answer(db, question, repository, creds=creds, document=doc)
+            if not data.get("error"):
+                return {"answer": data.get("answer", ""),
+                        "citations": data.get("citations", ["Project data"]),
+                        "sql": data.get("sql"), "row_count": data.get("row_count"), "mode": "data"}
+        except Exception:  # pragma: no cover - structured path is best-effort; fall back to semantic
+            logger.debug("structured /ask path failed; falling back to semantic", exc_info=True)
+
     # Sources: the spec itself + its outgoing references (bounded).
     sources = [(doc.title, _content_text(db, doc))]
     ref_ids = _ref_ids(db, doc)
@@ -434,3 +478,23 @@ async def spec_ask(
     user = f"Material:\n\n{chr(10).join(blocks)}\n\n---\nQuestion: {question}"
     answer = (call_llm(system, user, model=creds.model, api_key=creds.api_key) or "").strip()
     return {"answer": answer or "Couldn't produce an answer right now — try again.", "citations": citations}
+
+
+@router.post("/kb/ask")
+async def kb_ask(
+    owner: str, repo: str,
+    body: AskRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Runtime NL->SQL over the structured project graph (atlas #263): answer a relational/aggregate
+    question ("which user made which comment, how many, who resolved them") by having the model write a
+    read-only SELECT over the tenant-scoped kb.* views, execute it, and summarize the rows. Repo-scoped
+    (RBAC via _repo_or_404); read-only. Returns {answer, sql, columns, rows, row_count, citations}."""
+    repository = _repo_or_404(owner, repo, db, current_user)
+    question = (body.question or "").strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="empty question")
+    from ..services import ai_stage_resolver, kb_query
+    creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_writer")
+    return kb_query.answer(db, question, repository, creds=creds)
