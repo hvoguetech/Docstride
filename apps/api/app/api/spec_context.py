@@ -194,28 +194,75 @@ def _decision_trail(db: Session, doc: Document) -> tuple[list, list]:
     return blocks, cites
 
 
-def _acceptance_criteria(db: Session, doc: Document) -> tuple[list, list]:
-    """The spec's structured sections + acceptance criteria (atlas #263 follow-up), so /ask can
-    answer precisely about ACs (how many, which, status) even when the spec body is long enough to be
-    truncated or the ACs live as structured rows rather than inline text. Returns (blocks, citations)."""
+def _acceptance_criteria(db: Session, doc: Document, story_cap: int = 80) -> tuple[list, list]:
+    """The spec's structured acceptance criteria (atlas #263 follow-up), so /ask can answer precisely
+    about ACs (how many, which, status) even when the body is truncated or the ACs live as structured
+    rows rather than inline text.
+
+    Crucially, this SEPARATES two different notions that otherwise get conflated into one misleading
+    count: the spec's OWN acceptance criteria (sections with no linked issue) vs. the per-story
+    criteria produced when the spec is decomposed into a plan (each story is a SpecSection with
+    ``linked_issue_id`` set — see documents._persist_story_acs). Asked "how many ACs does this spec
+    have?", the answer is the former; the latter are plan/build-unit criteria. Returns (blocks, cites)."""
+    def _status(ac) -> str:
+        return ac.status.value if hasattr(ac.status, "value") else str(ac.status)
+
+    def _acs_for(sec):
+        return (db.query(AcceptanceCriterion)
+                .filter(AcceptanceCriterion.section_id == sec.id)
+                .order_by(AcceptanceCriterion.ref).all())
+
     secs = (db.query(SpecSection)
             .filter(SpecSection.document_id == doc.id)
             .order_by(SpecSection.position).all())
-    lines, total = [], 0
-    for sec in secs:
-        acs = (db.query(AcceptanceCriterion)
-               .filter(AcceptanceCriterion.section_id == sec.id)
-               .order_by(AcceptanceCriterion.ref).all())
-        for ac in acs:
-            total += 1
-            status = ac.status.value if hasattr(ac.status, "value") else str(ac.status)
-            ref = (ac.ref or f"AC-{total}").strip()
-            lines.append(f"- {ref} · {sec.title} [{status}]: {ac.description}")
-    if total == 0:
+    spec_secs = [s for s in secs if s.linked_issue_id is None]
+    story_secs = [s for s in secs if s.linked_issue_id is not None]
+
+    # Spec-level ACs (the contract): sections not tied to a decomposed story.
+    spec_lines, spec_total = [], 0
+    for sec in spec_secs:
+        for ac in _acs_for(sec):
+            spec_total += 1
+            ref = (ac.ref or f"AC-{spec_total}").strip()
+            spec_lines.append(f"- {ref} · {sec.title} [{_status(ac)}]: {ac.description}")
+
+    # Story-level ACs (the plan): per build-unit, tagged with their issue number for traceability.
+    issue_no = {}
+    if story_secs:
+        ids = [s.linked_issue_id for s in story_secs]
+        issue_no = {i.id: i.number for i in db.query(Issue).filter(Issue.id.in_(ids)).all()}
+    story_lines, story_total = [], 0
+    for sec in story_secs:
+        tag = f" (Issue #{issue_no[sec.linked_issue_id]})" if sec.linked_issue_id in issue_no else ""
+        for ac in _acs_for(sec):
+            story_total += 1
+            if len(story_lines) < story_cap:
+                ref = (ac.ref or f"AC-{story_total}").strip()
+                story_lines.append(f"- {ref} · {sec.title}{tag} [{_status(ac)}]: {ac.description}")
+
+    if spec_total == 0 and story_total == 0:
         return [], []
-    block = (f"### Acceptance criteria ({total} total, across {len(secs)} sections)\n"
-             + "\n".join(lines))
-    return [block], ["Acceptance criteria"]
+
+    parts = []
+    if story_total:
+        parts.append(
+            f"### Acceptance criteria\nThis spec defines **{spec_total}** acceptance criteria of its "
+            f"own. It is also decomposed into **{len(story_secs)}** planned build units carrying "
+            f"**{story_total}** story-level criteria. When asked simply how many ACs the spec has, the "
+            f"answer is the {spec_total} spec-level criteria below.")
+    else:
+        parts.append(f"### Acceptance criteria\nThis spec defines **{spec_total}** acceptance criteria.")
+
+    if spec_lines:
+        parts.append(f"#### Spec acceptance criteria ({spec_total})\n" + "\n".join(spec_lines))
+    if story_lines:
+        omitted = story_total - len(story_lines)
+        head = f"#### Story-level criteria ({story_total} across {len(story_secs)} planned build units)"
+        if omitted > 0:
+            head += f" — showing {len(story_lines)}, {omitted} more omitted"
+        parts.append(head + "\n" + "\n".join(story_lines))
+
+    return ["\n\n".join(parts)], ["Acceptance criteria"]
 
 
 def _retrieved_context(
