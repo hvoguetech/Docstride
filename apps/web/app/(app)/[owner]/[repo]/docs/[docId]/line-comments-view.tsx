@@ -7,7 +7,7 @@ import { queryKeys } from '@/lib/query-keys';
 import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
-import { Loader2 } from 'lucide-react';
+import { Loader2, Plus } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 
@@ -144,7 +144,7 @@ export function LineCommentsView({
       onMouseLeave={endDrag}
     >
       <div className="border-b bg-muted/30 px-3 py-1.5 font-sans text-xs text-muted-foreground">
-        Reviewing v{revisionNumber} — drag line numbers to select a range, then comment.
+        Reviewing v{revisionNumber} — click the <Plus className="inline h-3 w-3 align-text-bottom" /> on a line to comment, or drag line numbers to select a range.
       </div>
 
       {lines.map((text, i) => {
@@ -153,15 +153,27 @@ export function LineCommentsView({
         return (
           <div key={ln}>
             <div className={cn('group flex items-start', inSel(ln) ? 'bg-primary/10' : 'hover:bg-accent/30')}>
-              <button
-                type="button"
-                onMouseDown={(e) => { e.preventDefault(); dragging.current = true; setSel({ start: ln, end: ln }); }}
-                onMouseEnter={() => { if (dragging.current) setSel((p) => (p ? { ...p, end: ln } : { start: ln, end: ln })); }}
-                className="w-12 shrink-0 select-none border-r py-0.5 pr-2 text-right text-muted-foreground hover:bg-accent hover:text-foreground"
-                title="Drag to select lines"
-              >
-                {ln}
-              </button>
+              <div className="flex w-16 shrink-0 select-none items-center gap-1 border-r py-0.5 pr-1.5">
+                {/* GitHub-style "+" — persistent (subtle), brightens on hover; opens the composer on this line. */}
+                <button
+                  type="button"
+                  onClick={() => { setSel({ start: ln, end: ln }); }}
+                  className="flex h-4 w-4 shrink-0 items-center justify-center rounded bg-primary text-primary-foreground opacity-40 transition-opacity hover:opacity-100 group-hover:opacity-100"
+                  title="Comment on this line"
+                  aria-label={`Comment on line ${ln}`}
+                >
+                  <Plus className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => { e.preventDefault(); dragging.current = true; setSel({ start: ln, end: ln }); }}
+                  onMouseEnter={() => { if (dragging.current) setSel((p) => (p ? { ...p, end: ln } : { start: ln, end: ln })); }}
+                  className="flex-1 py-0.5 pr-1 text-right text-muted-foreground hover:text-foreground"
+                  title="Drag to select a range"
+                >
+                  {ln}
+                </button>
+              </div>
               <pre className="flex-1 overflow-x-auto whitespace-pre-wrap px-3 py-0.5">{text || ' '}</pre>
             </div>
 
