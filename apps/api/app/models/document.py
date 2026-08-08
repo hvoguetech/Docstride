@@ -563,6 +563,11 @@ class DocumentComment(Base):
     # this comment pins to. Both null for doc/section-level comments.
     line_start = Column(Integer, nullable=True)
     line_end = Column(Integer, nullable=True)
+    # Text-quote anchor (atlas #254 hardening): the verbatim text of the commented line span at
+    # creation. Line numbers drift across revisions, so on render we re-locate the comment by
+    # matching this quote in the current content (GitHub/#540 model) rather than trusting the raw
+    # line numbers — and mark it "outdated" (showing this snapshot) when no match is found.
+    anchor_text = Column(Text, nullable=True)
     resolved = Column(Boolean, default=False, nullable=False)
     # Who resolved it + when (atlas #447 follow-up) — powers "resolved by <name>" in the comments view.
     resolved_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)

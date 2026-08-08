@@ -23,9 +23,25 @@ type LineComment = {
   resolved: boolean;
   line_start: number | null;
   line_end: number | null;
+  anchor_text: string | null;
   revision_number: number | null;
   created_at: string;
 };
+
+// Re-locate a comment's anchor text in the current content by exact line-block match. Returns the
+// 1-based span, or null when the quoted text no longer appears (the comment is then "outdated").
+function locate(anchor: string | null, lines: string[]): { start: number; end: number } | null {
+  if (!anchor) return null;
+  const needle = anchor.split('\n');
+  for (let i = 0; i + needle.length <= lines.length; i++) {
+    let ok = true;
+    for (let j = 0; j < needle.length; j++) {
+      if (lines[i + j] !== needle[j]) { ok = false; break; }
+    }
+    if (ok) return { start: i + 1, end: i + needle.length };
+  }
+  return null;
+}
 
 export function LineCommentsView({
   owner,
@@ -47,17 +63,34 @@ export function LineCommentsView({
   );
   const lines = useMemo(() => content.split('\n'), [content]);
 
-  // Line-anchored comments grouped by their end line (where the thread renders).
-  const byLine = useMemo(() => {
-    const m = new Map<number, LineComment[]>();
+  // Resolve every line-anchored comment against the CURRENT content. A comment on the revision being
+  // viewed trusts its stored line numbers; one from an older revision is re-located by matching its
+  // anchor text (line numbers drift). Anything we can't place is "outdated" — surfaced separately
+  // (with its original snapshot) rather than mis-rendered on unrelated lines or silently dropped.
+  type Placed = LineComment & { at: { start: number; end: number }; moved: boolean };
+  const { byLine, outdated } = useMemo(() => {
+    const m = new Map<number, Placed[]>();
+    const out: LineComment[] = [];
     for (const c of comments || []) {
       if (c.line_start == null || c.line_end == null) continue;
-      const arr = m.get(c.line_end) ?? [];
-      arr.push(c);
-      m.set(c.line_end, arr);
+      let at: { start: number; end: number } | null = null;
+      let moved = false;
+      if (c.revision_number === revisionNumber && c.line_end <= lines.length) {
+        at = { start: c.line_start, end: c.line_end }; // same revision — stored lines are valid
+      } else {
+        at = locate(c.anchor_text, lines); // drifted — re-anchor by the quoted text
+        moved = at != null;
+      }
+      if (at) {
+        const arr = m.get(at.end) ?? [];
+        arr.push({ ...c, at, moved });
+        m.set(at.end, arr);
+      } else {
+        out.push(c);
+      }
     }
-    return m;
-  }, [comments]);
+    return { byLine: m, outdated: out };
+  }, [comments, lines, revisionNumber]);
 
   const [sel, setSel] = useState<{ start: number; end: number } | null>(null);
   const dragging = useRef(false);
@@ -72,9 +105,15 @@ export function LineCommentsView({
     if (!s || !draft.trim() || busy) return;
     setBusy(true);
     try {
+      // Capture the verbatim text of the selected span as the durable anchor, so the comment can be
+      // re-located after later revisions shift line numbers.
+      const anchorText = lines.slice(s.start - 1, s.end).join('\n');
       await apiFetch(`/repos/${owner}/${repo}/documents/${docId}/comments`, {
         method: 'POST',
-        body: JSON.stringify({ body: draft.trim(), line_start: s.start, line_end: s.end, revision_number: revisionNumber }),
+        body: JSON.stringify({
+          body: draft.trim(), line_start: s.start, line_end: s.end,
+          anchor_text: anchorText, revision_number: revisionNumber,
+        }),
       });
       setDraft('');
       setSel(null);
@@ -157,11 +196,14 @@ export function LineCommentsView({
                     <div className="mb-0.5 flex items-center gap-2 text-[11px] text-muted-foreground">
                       <span className="font-medium text-foreground">{c.author_username}</span>
                       <span>
-                        lines {c.line_start}{c.line_end !== c.line_start ? `–${c.line_end}` : ''}
+                        lines {c.at.start}{c.at.end !== c.at.start ? `–${c.at.end}` : ''}
                       </span>
-                      {c.revision_number !== revisionNumber && (
-                        <span className="rounded bg-muted px-1" title="Anchored to a different revision — line numbers may have shifted">
-                          v{c.revision_number}
+                      {c.moved && (
+                        <span
+                          className="rounded bg-amber-100 px-1 text-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
+                          title={`Re-anchored to the current text — originally lines ${c.line_start}–${c.line_end} of v${c.revision_number}`}
+                        >
+                          re-anchored
                         </span>
                       )}
                       {c.resolved && <span className="text-green-600 dark:text-green-500">resolved</span>}
@@ -177,6 +219,34 @@ export function LineCommentsView({
           </div>
         );
       })}
+
+      {/* Outdated: comments whose anchored text no longer appears in the current content. Shown with
+          their original snapshot so they're never mis-placed on unrelated lines or silently lost. */}
+      {outdated.length > 0 && (
+        <div className="border-t bg-amber-50/40 p-3 font-sans dark:bg-amber-950/20">
+          <div className="mb-2 text-[11px] font-medium uppercase tracking-wide text-amber-800 dark:text-amber-200">
+            Outdated ({outdated.length}) — the text these referred to has changed
+          </div>
+          <div className="space-y-2">
+            {outdated.map((c) => (
+              <div key={c.id} className={cn('rounded border bg-background p-2', c.resolved && 'opacity-60')}>
+                <div className="mb-0.5 flex items-center gap-2 text-[11px] text-muted-foreground">
+                  <span className="font-medium text-foreground">{c.author_username}</span>
+                  <span>orig. lines {c.line_start}{c.line_end !== c.line_start ? `–${c.line_end}` : ''} · v{c.revision_number}</span>
+                  {c.resolved && <span className="text-green-600 dark:text-green-500">resolved</span>}
+                  <button type="button" className="ml-auto hover:text-foreground" onClick={() => toggleResolve(c.id)}>
+                    {c.resolved ? 'Reopen' : 'Resolve'}
+                  </button>
+                </div>
+                {c.anchor_text && (
+                  <pre className="mb-1 overflow-x-auto whitespace-pre-wrap rounded bg-muted px-2 py-1 text-[11px] text-muted-foreground">{c.anchor_text}</pre>
+                )}
+                <div className="whitespace-pre-wrap text-sm">{c.body}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

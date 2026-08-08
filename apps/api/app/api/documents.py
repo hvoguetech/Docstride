@@ -2746,6 +2746,7 @@ async def add_document_comment(
         section_ref=data.section_ref,
         line_start=data.line_start,
         line_end=data.line_end,
+        anchor_text=data.anchor_text,
         revision_number=data.revision_number,
     )
     db.add(comment)
@@ -2769,6 +2770,7 @@ async def add_document_comment(
         "section_ref": comment.section_ref,
         "line_start": comment.line_start,
         "line_end": comment.line_end,
+        "anchor_text": comment.anchor_text,
         "author_username": current_user.username,
         "resolved": comment.resolved,
         "resolved_by_username": None,
@@ -2815,6 +2817,7 @@ async def list_document_comments(
             "section_ref": c.section_ref,
             "line_start": c.line_start,
             "line_end": c.line_end,
+            "anchor_text": c.anchor_text,
             "author_username": c.author.username,
             "resolved": c.resolved,
             "resolved_by_username": c.resolver.username if c.resolver else None,
