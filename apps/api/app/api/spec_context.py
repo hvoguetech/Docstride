@@ -218,6 +218,75 @@ def _acceptance_criteria(db: Session, doc: Document) -> tuple[list, list]:
     return [block], ["Acceptance criteria"]
 
 
+def _retrieved_context(
+    db: Session, repository: Repository, doc: Document, ref_ids: list, question: str,
+    budget_tokens: int = 3000, max_items: int = 8,
+) -> tuple[list, list]:
+    """Corpus-wide grounding for /ask (atlas #263): the most relevant chunks from across the repo's
+    document knowledgebase (hybrid pgvector-cosine + keyword, via context_assembly), so /ask can
+    answer from any relevant doc — not only this spec's direct reference graph. Excludes the spec and
+    its references (already included in full). Best-effort + fail-open: any error → ([], [])."""
+    try:
+        from ..services import context_assembly
+        result = context_assembly.assemble(
+            db, repository_id=repository.id, workspace_id=repository.workspace_id,
+            query=question, budget_tokens=budget_tokens,
+        )
+    except Exception:  # pragma: no cover - retrieval is best-effort; never break /ask
+        return [], []
+    exclude = {str(doc.id), *(str(r) for r in ref_ids)}
+    lines, cites = [], []
+    for it in result.get("items", []):
+        sid = it.get("source_document_id")
+        if not sid or str(sid) in exclude:
+            continue  # skip pinned (no id) + the spec/references already included in full
+        title = it.get("document_title") or "Untitled"
+        heading = it.get("heading")
+        label = f"{title} — {heading}" if heading else title
+        lines.append(f"#### {label}\n{it.get('content') or ''}")
+        if title not in cites:
+            cites.append(title)
+        if len(lines) >= max_items:
+            break
+    if not lines:
+        return [], []
+    return ["### Related context from the knowledgebase\n" + "\n\n".join(lines)], cites
+
+
+def _related_issues(
+    db: Session, repository: Repository, question: str,
+    top_k: int = 5, min_score: float = 0.6, max_body: int = 1200,
+) -> tuple[list, list]:
+    """Issue-side grounding for /ask (atlas #204): the issues most semantically related to the
+    question (embedding cosine), so /ask can answer from tracked work — bugs, tasks, their
+    discussion. Embeddings-only + fail-open: no embed key / no issue embeddings → ([], [])."""
+    try:
+        from ..services import issue_similarity
+        hits = issue_similarity.similar_to_text(db, repository.id, question, None, top_k=top_k, min_score=min_score)
+    except Exception:  # pragma: no cover - best-effort; never break /ask
+        return [], []
+    if not hits:
+        return [], []
+    numbers = [h["number"] for h in hits]
+    by_number = {
+        iss.number: iss for iss in db.query(Issue).filter(
+            Issue.repository_id == repository.id, Issue.number.in_(numbers)
+        ).all()
+    }
+    lines, cites = [], []
+    for h in hits:
+        iss = by_number.get(h["number"])
+        if iss is None:
+            continue
+        head = f"#### Issue #{iss.number}: {iss.title} [{h.get('status') or 'open'}]"
+        body = (getattr(iss, "body", None) or "").strip()
+        lines.append(f"{head}\n{body[:max_body]}" if body else head)
+        cites.append(f"Issue #{iss.number}")
+    if not lines:
+        return [], []
+    return ["### Related issues\n" + "\n\n".join(lines)], cites
+
+
 @router.post("/documents/{doc_id}/ask")
 async def spec_ask(
     owner: str, repo: str, doc_id: str,
@@ -225,9 +294,10 @@ async def spec_ask(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Grounded Q&A: answer using ONLY the spec + its referenced docs + its structured acceptance
-    criteria + the AI's build-time decision trail (clarifying Q&A, grounding, writer reasoning),
-    cited by title. Read-only — never modifies."""
+    """Grounded Q&A: answer using the spec + its referenced docs + its structured acceptance criteria
+    + the AI's build-time decision trail + the most relevant chunks retrieved from across the repo's
+    document knowledgebase + the issues most related to the question, cited by title / issue number.
+    Read-only — never modifies."""
     repository = _repo_or_404(owner, repo, db, current_user)
     doc = _doc_or_404(db, repository, doc_id)
     question = (body.question or "").strip()
@@ -260,6 +330,19 @@ async def spec_ask(
     blocks += trail_blocks
     citations += trail_cites
 
+    # Widen to the whole repo knowledgebase: hybrid (semantic + keyword) retrieval over every doc, so
+    # /ask can answer from context beyond this spec's direct reference graph.
+    retrieved_blocks, retrieved_cites = _retrieved_context(db, repository, doc, ref_ids, question)
+    blocks += retrieved_blocks
+
+    # And from tracked work: the issues most semantically related to the question.
+    issue_blocks, issue_cites = _related_issues(db, repository, question)
+    blocks += issue_blocks
+
+    for c in retrieved_cites + issue_cites:
+        if c not in citations:
+            citations.append(c)
+
     if not blocks:
         return {"answer": "There's no content in this spec, its references, or its decision trail yet "
                           "to answer from.", "citations": []}
@@ -273,9 +356,10 @@ async def spec_ask(
 
     system = (
         "You answer questions about a product spec AND how it was built, using ONLY the provided "
-        "material — the spec, its references, its acceptance criteria, and its decision trail "
-        "(answered clarifying questions, what it was grounded on, and the writer's reasoning). Be "
-        "concise, cite the sources you used "
+        "material — the spec, its references, its acceptance criteria, its decision trail (answered "
+        "clarifying questions, what it was grounded on, and the writer's reasoning), related context "
+        "retrieved from the repository's document knowledgebase, and related issues (tracked work). "
+        "Be concise, cite the sources you used "
         "inline like (Title), and if the answer isn't in the material, say so plainly — do not invent."
     )
     user = f"Material:\n\n{chr(10).join(blocks)}\n\n---\nQuestion: {question}"
