@@ -63,6 +63,10 @@ redis>=5.0
 pgvector>=0.2.5
 litellm>=1.40
 
+# Runtime NL->SQL query layer (kb_query): parse + validate model-generated SQL (SELECT-only,
+# kb.* schema only) before executing it read-only. A real parser, not regex, is the safety boundary.
+sqlglot>=25,<28
+
 # Rate limiting
 slowapi==0.1.9
 
