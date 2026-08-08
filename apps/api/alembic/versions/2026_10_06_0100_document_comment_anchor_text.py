@@ -4,16 +4,16 @@ Stores the verbatim text of a comment's line span so the annotate view can re-lo
 matching the quote in the current content across revisions (GitHub/#540 model), instead of trusting
 raw line numbers that drift. Additive, nullable, idempotent.
 
-Revision ID: 0099
-Revises: 0098
+Revision ID: 0100
+Revises: 0099
 """
 
 from alembic import op
 import sqlalchemy as sa
 
 
-revision = "0099"
-down_revision = "0098"
+revision = "0100"
+down_revision = "0099"
 branch_labels = None
 depends_on = None
 
