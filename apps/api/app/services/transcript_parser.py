@@ -174,6 +174,28 @@ def _extract_token_split(usage: Any) -> dict | None:
     return split if any(split.values()) else None
 
 
+def _extract_decision(line: dict) -> dict | None:
+    """Structured AskUserQuestion result from a user line's top-level ``toolUseResult``.
+
+    Claude Code writes the answered question(s) as ``toolUseResult = {questions, answers,
+    annotations}`` on the *line* — NOT inside ``message.content`` (which only holds a lossy prose
+    summary). ``questions`` carries the full options (label/description/preview) and ``answers``
+    maps each question text to the chosen value, so this single object is enough to reconstruct
+    the decision losslessly. Returns ``None`` for any other tool_result (Bash stdout, etc.)."""
+    tur = line.get("toolUseResult")
+    if not isinstance(tur, dict):
+        return None
+    questions = tur.get("questions")
+    answers = tur.get("answers")
+    if not isinstance(questions, list) or not isinstance(answers, dict):
+        return None
+    return {
+        "questions": questions,
+        "answers": answers,
+        "annotations": tur.get("annotations") if isinstance(tur.get("annotations"), dict) else {},
+    }
+
+
 def _base_event(line: dict, role: str, etype: str) -> dict:
     """Build the common envelope shared by every event from a line."""
     ev: dict[str, Any] = {
@@ -295,6 +317,12 @@ def _parse_user(line: dict, tool_names: dict[str, str]) -> list[dict]:
                 if name:
                     ev["tool_name"] = name
             ev["is_error"] = is_error
+            # AskUserQuestion decision capture: read the self-contained structured result off the
+            # line (options + choice + annotations) and ride it along for lossless Decision
+            # capture at ingest. Absent/other tools → no-op.
+            decision = _extract_decision(line)
+            if decision is not None:
+                ev["decision"] = decision
             events.append(ev)
         elif btype == "text":
             text = block.get("text")
@@ -523,6 +551,42 @@ def _self_test() -> None:
     assert classify_user_message("hi", is_first=True) == "kickoff"
     assert classify_user_message("hi", is_first=False) == "steer"
     assert classify_user_message("[Request interrupted by user]", is_first=True) == "interrupt"
+
+    # AskUserQuestion decision capture: the structured {questions, answers, annotations} rides on
+    # the line's top-level toolUseResult (NOT message.content), and is attached to the tool_result
+    # event as ``decision`` for lossless Decision capture at ingest.
+    auq = "\n".join(
+        [
+            json.dumps({"type": "assistant", "uuid": "q1",
+                        "message": {"role": "assistant", "id": "m1", "content": [
+                            {"type": "tool_use", "id": "tu1", "name": "AskUserQuestion",
+                             "input": {"questions": [{"question": "DB?", "header": "Store",
+                                                      "options": [{"label": "Postgres"}, {"label": "SQLite"}]}]}}]}}),
+            json.dumps({"type": "user", "uuid": "q2",
+                        "message": {"role": "user", "content": [
+                            {"type": "tool_result", "tool_use_id": "tu1",
+                             "content": "Your questions have been answered: \"DB?\"=\"Postgres\"."}]},
+                        "toolUseResult": {
+                            "questions": [{"question": "DB?", "header": "Store",
+                                           "options": [{"label": "Postgres"}, {"label": "SQLite"}]}],
+                            "answers": {"DB?": "Postgres"},
+                            "annotations": {}}}),
+        ]
+    )
+    aevents = parse_transcript(auq)
+    tr = next(e for e in aevents if e["type"] == "tool_result")
+    assert tr["tool_name"] == "AskUserQuestion", tr.get("tool_name")
+    assert tr["decision"]["answers"] == {"DB?": "Postgres"}, tr.get("decision")
+    assert tr["decision"]["questions"][0]["options"][0]["label"] == "Postgres"
+    # A plain Bash tool_result (toolUseResult without questions/answers) carries no decision.
+    plain = "\n".join([
+        json.dumps({"type": "user", "uuid": "p1",
+                    "message": {"role": "user", "content": [
+                        {"type": "tool_result", "tool_use_id": "b1", "content": "ok"}]},
+                    "toolUseResult": {"stdout": "ok", "stderr": ""}}),
+    ])
+    assert "decision" not in parse_transcript(plain)[0], "bash result must not carry a decision"
+
     print("self-test: OK ({} events)".format(len(events)))
 
 

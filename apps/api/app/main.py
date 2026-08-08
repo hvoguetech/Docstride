@@ -159,6 +159,7 @@ from .api.context import router as context_router
 from .api.runs import router as runs_router
 from .api.run_analysis import router as run_analysis_router
 from .api.proposals import router as proposals_router
+from .api.decisions import router as decisions_router
 from .api.activity import router as activity_router
 from .api.telemetry import router as telemetry_router
 from .api.rework import router as rework_router
@@ -247,6 +248,7 @@ app.include_router(run_analysis_router, prefix=f"{settings.API_V1_STR}/runs", ta
 app.include_router(runs_router, prefix=f"{settings.API_V1_STR}/runs", tags=["runs"])
 app.include_router(agent_bridge_router, prefix=f"{settings.API_V1_STR}/runs", tags=["agent-bridge"])
 app.include_router(proposals_router, prefix=f"{settings.API_V1_STR}/proposals", tags=["proposals"])
+app.include_router(decisions_router, prefix=f"{settings.API_V1_STR}/decisions", tags=["decisions"])
 app.include_router(telemetry_router, prefix=f"{settings.API_V1_STR}/telemetry", tags=["telemetry"])
 app.include_router(fleet_router, prefix=f"{settings.API_V1_STR}/fleet", tags=["fleet"])
 app.include_router(activity_router, prefix=f"{settings.API_V1_STR}/activity", tags=["activity"])

@@ -161,14 +161,9 @@ export function getRepoNavigation(owner: string, repo: string): NavItem[] {
       icon: Activity
     },
     {
-      title: 'Directions',
-      href: `/${owner}/${repo}/directions`,
+      title: 'Governance',
+      href: `/${owner}/${repo}/governance`,
       icon: Compass
-    },
-    {
-      title: 'Proposals',
-      href: `/${owner}/${repo}/proposals`,
-      icon: Inbox
     },
     {
       title: 'CI',
