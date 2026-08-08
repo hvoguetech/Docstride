@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Loader2, Plus } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { relativeTime as when } from '@/lib/relative-time';
 import { toast } from 'sonner';
 
 // GitHub-style line-range review comments (atlas #254). Renders the current revision's content with a
@@ -223,6 +224,7 @@ export function LineCommentsView({
                       <span>
                         lines {c.at.start}{c.at.end !== c.at.start ? `–${c.at.end}` : ''}
                       </span>
+                      {c.created_at && <span title={when(c.created_at).abs}>· {when(c.created_at).rel}</span>}
                       {c.moved && (
                         <span
                           className="rounded bg-amber-100 px-1 text-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
@@ -260,6 +262,7 @@ export function LineCommentsView({
                 <div className="mb-0.5 flex items-center gap-2 text-[11px] text-muted-foreground">
                   <span className="font-medium text-foreground">{c.author_username}</span>
                   <span>orig. lines {c.line_start}{c.line_end !== c.line_start ? `–${c.line_end}` : ''} · v{c.revision_number}</span>
+                  {c.created_at && <span title={when(c.created_at).abs}>· {when(c.created_at).rel}</span>}
                   {c.resolved && <span className="text-green-600 dark:text-green-500">resolved</span>}
                   {!readOnly && (
                     <button type="button" className="ml-auto hover:text-foreground" onClick={() => toggleResolve(c.id)}>
