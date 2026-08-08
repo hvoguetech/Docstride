@@ -116,11 +116,6 @@ const navigation: NavItem[] = [
 export function getRepoNavigation(owner: string, repo: string): NavItem[] {
   return [
     {
-      title: 'Specs',
-      href: `/${owner}/${repo}/docs`,
-      icon: FileText
-    },
-    {
       title: 'Issues',
       href: `/${owner}/${repo}/issues`,
       icon: CircleDot
