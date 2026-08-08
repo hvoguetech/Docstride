@@ -19,7 +19,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { HelpCircle, Loader2, Sparkles, Check, ChevronRight, ChevronDown } from 'lucide-react';
+import { HelpCircle, Loader2, Sparkles, Check } from 'lucide-react';
 import { toast } from 'sonner';
 import { lineDiff } from '@/lib/line-diff';
 
@@ -32,6 +32,7 @@ interface Question {
   options: string[];
   multi: boolean;
   answered_at: string | null;
+  applied_at: string | null;   // set when a refine folded this answer into the spec
 }
 
 export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo: string; docId: string }) {
@@ -44,22 +45,11 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
   const [applying, setApplying] = useState(false);       // committing the accepted revision
   // The previewed refine awaiting accept/reject (atlas #446 flow): proposed vs current spec body.
   const [pendingRefine, setPendingRefine] = useState<{ proposed: string; current: string } | null>(null);
-  // Answered questions are decisions (also in the Decisions tab) — collapse them by default so the
-  // panel stays focused on what still needs answering.
-  const [showAnswered, setShowAnswered] = useState(false);
-  // When the spec was last (re)written — used to tell whether the current answers are already folded
-  // into the spec (so we don't re-offer "Refine spec" for decisions that were already used).
-  const [lastSpecChange, setLastSpecChange] = useState<string | null>(null);
-
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [res, doc] = await Promise.all([
-        apiFetch<{ questions: Question[] }>(`${base}/questions`),
-        apiFetch<{ updated_at?: string; current_revision?: { created_at?: string } }>(base).catch(() => null),
-      ]);
+      const res = await apiFetch<{ questions: Question[] }>(`${base}/questions`);
       setQuestions(res.questions || []);
-      setLastSpecChange(doc?.current_revision?.created_at || doc?.updated_at || null);
     } catch (e) {
       console.error('Failed to load clarifying questions', e);
     } finally {
@@ -97,14 +87,12 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
   };
 
   const openQs = questions.filter((q) => q.status === 'open');
-  const resolvedQs = questions.filter((q) => q.status !== 'open');   // answered or dismissed
   const answeredCount = questions.filter((q) => q.status === 'answered').length;
   const openCount = openQs.length;
-  const at = (s?: string | null) => (s ? new Date(s).getTime() : 0);
-  // A refine is worthwhile only when some answer is NEWER than the last spec write — i.e. there are
-  // decisions not yet folded in. Once the spec has been refined from them, they're "used" → no button.
-  const pendingAnswers = answeredCount >= 1 &&
-    questions.some((q) => q.status === 'answered' && at(q.answered_at) > at(lastSpecChange));
+  // A refine is worthwhile only when there are answered questions not yet folded into the spec —
+  // tracked explicitly by applied_at (stamped when a refine is applied), so it's immune to
+  // unrelated revisions that the old answered_at-vs-last-revision proxy would misread.
+  const pendingAnswers = questions.some((q) => q.status === 'answered' && !q.applied_at);
   // Refine unlocks only when EVERY question is resolved AND there are unapplied answers (server also
   // enforces the all-resolved gate). Shown only when it would actually do something.
   const showRefine = openCount === 0 && pendingAnswers;
@@ -137,6 +125,9 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
           summary: 'Refined from clarifying answers',
         }),
       });
+      // Stamp the answered questions as folded into this new revision — the explicit "refine ran
+      // after answering" record (best-effort; the panel still functions if it fails).
+      await apiFetch(`${base}/questions/mark-applied`, { method: 'POST' }).catch(() => {});
       setPendingRefine(null);
       toast.success('Spec updated from your answers.');
       await load();
@@ -149,8 +140,10 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
     }
   };
 
-  // Nothing to show until the agents have raised questions.
-  if (!loading && questions.length === 0) return null;
+  // The chat panel is for ACTION only: open questions to answer, or answered-but-unapplied answers
+  // to Refine. Once everything's answered and the refine has run, hide it — the resolved record
+  // lives in the Decisions tab. (Also covers "no questions raised yet".)
+  if (!loading && openCount === 0 && !pendingAnswers) return null;
 
   return (
     <>
@@ -194,29 +187,8 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
           />
         ))}
 
-        {/* Answered/dismissed questions are decisions (also in the Decisions tab) — collapsed by
-            default so the panel isn't a wall of resolved questions. */}
-        {resolvedQs.length > 0 && (
-          <div className="space-y-3">
-            <button
-              type="button"
-              onClick={() => setShowAnswered((v) => !v)}
-              className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-            >
-              {showAnswered ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-              {showAnswered ? 'Hide' : 'Show'} {resolvedQs.length} answered
-            </button>
-            {showAnswered && resolvedQs.map((q) => (
-              <QuestionItem
-                key={q.id}
-                q={q}
-                saving={savingId === q.id}
-                onSave={(answer) => saveAnswer(q, answer)}
-                onDismiss={() => dismiss(q)}
-              />
-            ))}
-          </div>
-        )}
+        {/* Answered/dismissed questions are decisions — shown in the Decisions tab, not here.
+            The chat only surfaces what still needs action. */}
       </CardContent>
     </Card>
 
