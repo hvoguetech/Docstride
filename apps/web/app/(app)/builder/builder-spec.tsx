@@ -11,16 +11,17 @@ import remarkGfm from 'remark-gfm';
 import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
-import { FileText, Loader2, ExternalLink, ShieldCheck, AlertTriangle, Wand2, X, Boxes, History, RotateCcw, ArrowLeft } from 'lucide-react';
+import { FileText, Loader2, ExternalLink, ShieldCheck, AlertTriangle, Wand2, X, Boxes, History, RotateCcw, ArrowLeft, MessageSquare } from 'lucide-react';
 import { DocumentPropertiesPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/document-properties-panel';
 import { DocumentGovernancePanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/document-governance-panel';
+import { LineCommentsView } from '@/app/(app)/[owner]/[repo]/docs/[docId]/line-comments-view';
 
 interface Doc {
   id: string;
   title: string;
   readiness?: string;
   content_text?: string;
-  current_revision?: { content_text?: string } | null;
+  current_revision?: { content_text?: string; revision_number?: number } | null;
   // What project context the writer grounded the last generation on (atlas #401).
   grounding?: { specs?: number; code?: number; issues?: number } | null;
 }
@@ -73,6 +74,9 @@ export function BuilderSpec({ owner, repo, docId, refreshTick }: { owner: string
   const [revisions, setRevisions] = useState<Rev[] | null>(null);
   const [viewingRev, setViewingRev] = useState<{ n: number; content: string } | null>(null);
   const [reverting, setReverting] = useState(false);
+  // Annotate mode (atlas #254): swap the rendered spec for the line-comment view (the "+" gutter),
+  // so you can leave line-anchored comments/annotations on the spec without leaving the Builder.
+  const [annotate, setAnnotate] = useState(false);
 
   useEffect(() => {
     if (!docId) { setDoc(null); return; }
@@ -97,6 +101,20 @@ export function BuilderSpec({ owner, repo, docId, refreshTick }: { owner: string
 
   // Switching spec resets the history view.
   useEffect(() => { setHistoryOpen(false); setViewingRev(null); setRevisions(null); }, [docId]);
+
+  // If the doc already has line-anchored comments, open the annotate view automatically so existing
+  // annotations are visible without toggling. Reset per doc; the user can still toggle back to read.
+  useEffect(() => {
+    setAnnotate(false);
+    if (!docId) return;
+    let cancelled = false;
+    apiFetch<Array<{ line_start?: number | null }>>(`/repos/${owner}/${repo}/documents/${docId}/comments`)
+      .then((cs) => {
+        if (!cancelled && Array.isArray(cs) && cs.some((c) => c.line_start != null)) setAnnotate(true);
+      })
+      .catch(() => { /* best-effort — annotate stays a manual toggle if this fails */ });
+    return () => { cancelled = true; };
+  }, [owner, repo, docId]);
 
   // Load the revision list when history opens (and after a revert).
   useEffect(() => {
@@ -211,6 +229,19 @@ export function BuilderSpec({ owner, repo, docId, refreshTick }: { owner: string
             className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-[hsl(var(--copper))] hover:bg-[hsl(var(--copper-soft))]"
           >
             <Wand2 className="h-3.5 w-3.5" /> Refine
+          </button>
+        )}
+        {body && (
+          <button
+            type="button"
+            onClick={() => setAnnotate((a) => !a)}
+            className={
+              'inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs ' +
+              (annotate ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-accent hover:text-foreground')
+            }
+            title="Comment on specific lines"
+          >
+            <MessageSquare className="h-3.5 w-3.5" /> {annotate ? 'Exit annotate' : 'Annotate'}
           </button>
         )}
         <button
@@ -337,9 +368,19 @@ export function BuilderSpec({ owner, repo, docId, refreshTick }: { owner: string
           )}
         </div>
       ) : body ? (
-        <div className={MD_CLASS}>
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>{body}</ReactMarkdown>
-        </div>
+        annotate ? (
+          <LineCommentsView
+            owner={owner}
+            repo={repo}
+            docId={doc.id}
+            content={body}
+            revisionNumber={doc.current_revision?.revision_number ?? 0}
+          />
+        ) : (
+          <div className={MD_CLASS}>
+            <ReactMarkdown remarkPlugins={[remarkGfm]}>{body}</ReactMarkdown>
+          </div>
+        )
       ) : (
         <div className="text-sm text-muted-foreground">
           This spec is still empty — it fills in as the writer drafts it (live drafting streams in the chat).
