@@ -272,36 +272,53 @@ def _retrieved_context(
     """Corpus-wide grounding for /ask (atlas #263): the most relevant chunks from across the repo's
     document knowledgebase (hybrid pgvector-cosine + keyword, via context_assembly), so /ask can
     answer from any relevant doc — not only this spec's direct reference graph. Excludes the spec and
-    its references (already included in full). ``min_relevance`` drops loosely-related cross-doc
-    chunks (sibling specs share generic vocabulary — "acceptance criteria", "audit" — so a low bar
-    surfaces unrelated docs as noise). Best-effort + fail-open: any error → ([], [])."""
+    its references (already included in full). A cross-encoder reranker (services.reranker) sharpens
+    precision when configured; ``min_relevance`` is the fallback floor when it isn't (sibling specs
+    share generic vocabulary — "acceptance criteria", "audit" — so a low bar surfaces unrelated docs
+    as noise). Best-effort + fail-open: any error → ([], [])."""
     try:
         from ..services import context_assembly
+        # Fetch a LARGER candidate pool than we'll emit, so the cross-encoder reranker has room to
+        # reorder (it trims back to max_items). With rerank off we fall back to relevance ordering.
         result = context_assembly.assemble(
             db, repository_id=repository.id, workspace_id=repository.workspace_id,
-            query=question, budget_tokens=budget_tokens,
+            query=question, budget_tokens=max(budget_tokens, 8000),
         )
     except Exception:  # pragma: no cover - retrieval is best-effort; never break /ask
         return [], []
+
     exclude = {str(doc.id), *(str(r) for r in ref_ids)}
+    cands = [it for it in result.get("items", [])
+             if it.get("source_document_id") and str(it["source_document_id"]) not in exclude]
+    if not cands:
+        return [], []
+
+    # Cross-encoder rerank (atlas #263): re-score each (question, chunk) pair jointly for precision,
+    # so loosely-related chunks that merely share vocabulary drop out. Fail-open — when rerank is
+    # unconfigured or errors it returns None and we fall back to the bi-encoder relevance floor.
+    from ..services import reranker
+    from ..core.config import settings
+    texts = [
+        "\n".join(p for p in (it.get("document_title"), it.get("heading"), it.get("content")) if p)
+        for it in cands
+    ]
+    ranked = reranker.rerank(question, texts, top_n=max_items)
+    if ranked is not None:
+        chosen = [cands[i] for i, score in ranked if score >= settings.RERANK_MIN_SCORE][:max_items]
+    else:
+        chosen = [it for it in cands
+                  if it.get("relevance") is None or it.get("relevance") >= min_relevance][:max_items]
+    if not chosen:
+        return [], []
+
     lines, cites = [], []
-    for it in result.get("items", []):
-        sid = it.get("source_document_id")
-        if not sid or str(sid) in exclude:
-            continue  # skip pinned (no id) + the spec/references already included in full
-        rel = it.get("relevance")
-        if rel is not None and rel < min_relevance:
-            continue  # precision guard: drop loosely-related cross-doc chunks (noise)
+    for it in chosen:
         title = it.get("document_title") or "Untitled"
         heading = it.get("heading")
         label = f"{title} — {heading}" if heading else title
         lines.append(f"#### {label}\n{it.get('content') or ''}")
         if title not in cites:
             cites.append(title)
-        if len(lines) >= max_items:
-            break
-    if not lines:
-        return [], []
     return ["### Related context from the knowledgebase\n" + "\n\n".join(lines)], cites
 
 
