@@ -802,11 +802,12 @@ async def create_document(
     # Scope: "workspace" shares the doc across the repo's workspace; "repo" keeps it local.
     if doc_data.scope not in ("repo", "workspace"):
         raise HTTPException(status_code=422, detail="scope must be 'repo' or 'workspace'")
-    workspace_id = None
-    if doc_data.scope == "workspace":
-        if not repository.workspace_id:
-            raise HTTPException(status_code=422, detail="Repository is not in a workspace; cannot create workspace-scoped doc")
-        workspace_id = repository.workspace_id
+    if doc_data.scope == "workspace" and not repository.workspace_id:
+        raise HTTPException(status_code=422, detail="Repository is not in a workspace; cannot create workspace-scoped doc")
+    # Docs are surfaced through the workspace Documents page, so stamp the repo's workspace on EVERY
+    # doc that has one (both scopes) — that's what makes a repo-bound doc visible/openable there.
+    # (None only when the repo isn't in a workspace.)
+    workspace_id = repository.workspace_id
 
     # Create the document
     document = Document(
