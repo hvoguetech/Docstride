@@ -11,10 +11,12 @@ import { Loader2, Plus } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 
-// GitHub-style line-range review comments (atlas #254). Renders the current revision's content
-// with a line-number gutter; drag across line numbers to select a span, then leave a comment
-// anchored to (document, revision, line_start–line_end). Existing line-anchored comments render
-// inline as threads with a resolve toggle. Reuses the existing doc-comments query + endpoints.
+// GitHub-style line-range review comments (atlas #254). Renders the current revision's content with a
+// line-number gutter; click a line's "+" (or click/drag anywhere across the rows) to select a span,
+// then leave a comment anchored to (document, revision, line_start–line_end) + the verbatim span text
+// so it re-anchors across later revisions. Existing comments render inline as threads with a resolve
+// toggle; a `readOnly` variant shows them without any add/resolve affordances (for read-only pages).
+// Reuses the existing doc-comments query + endpoints.
 
 type LineComment = {
   id: string;
@@ -49,12 +51,16 @@ export function LineCommentsView({
   docId,
   content,
   revisionNumber,
+  readOnly = false,
 }: {
   owner: string;
   repo: string;
   docId: string;
   content: string;
   revisionNumber: number;
+  // Read-only: render existing annotation threads but no "+", composer, or resolve toggle — adding
+  // happens in the Builder. Used by the read-only doc page.
+  readOnly?: boolean;
 }) {
   const qc = useQueryClient();
   const { data: comments } = useApiQuery<LineComment[]>(
@@ -144,7 +150,11 @@ export function LineCommentsView({
       onMouseLeave={endDrag}
     >
       <div className="border-b bg-muted/30 px-3 py-1.5 font-sans text-xs text-muted-foreground">
-        Reviewing v{revisionNumber} — click the <Plus className="inline h-3 w-3 align-text-bottom" /> on a line to comment, or drag line numbers to select a range.
+        {readOnly ? (
+          `Comments on v${revisionNumber} — annotate in the Builder to add.`
+        ) : (
+          <>Reviewing v{revisionNumber} — click the <Plus className="inline h-3 w-3 align-text-bottom" /> on a line (or drag across lines) to comment.</>
+        )}
       </div>
 
       {lines.map((text, i) => {
@@ -152,33 +162,36 @@ export function LineCommentsView({
         const threads = byLine.get(ln) || [];
         return (
           <div key={ln}>
-            <div className={cn('group flex items-start', inSel(ln) ? 'bg-primary/10' : 'hover:bg-accent/30')}>
-              <div className="flex w-16 shrink-0 select-none items-center gap-1 border-r py-0.5 pr-1.5">
-                {/* GitHub-style "+" — persistent (subtle), brightens on hover; opens the composer on this line. */}
-                <button
-                  type="button"
-                  onClick={() => { setSel({ start: ln, end: ln }); }}
-                  className="flex h-4 w-4 shrink-0 items-center justify-center rounded bg-primary text-primary-foreground opacity-40 transition-opacity hover:opacity-100 group-hover:opacity-100"
-                  title="Comment on this line"
-                  aria-label={`Comment on line ${ln}`}
-                >
-                  <Plus className="h-3 w-3" />
-                </button>
-                <button
-                  type="button"
-                  onMouseDown={(e) => { e.preventDefault(); dragging.current = true; setSel({ start: ln, end: ln }); }}
-                  onMouseEnter={() => { if (dragging.current) setSel((p) => (p ? { ...p, end: ln } : { start: ln, end: ln })); }}
-                  className="flex-1 py-0.5 pr-1 text-right text-muted-foreground hover:text-foreground"
-                  title="Drag to select a range"
-                >
-                  {ln}
-                </button>
+            {/* The whole row (gutter + text) is the select target when editable, so clicking/dragging
+                anywhere — not just the narrow gutter — opens the composer (atlas #254). */}
+            <div
+              className={cn('flex items-start',
+                !readOnly && 'group cursor-pointer select-none',
+                inSel(ln) ? 'bg-primary/10' : (!readOnly && 'hover:bg-accent/30'))}
+              onMouseDown={readOnly ? undefined : (e) => { e.preventDefault(); dragging.current = true; setSel({ start: ln, end: ln }); }}
+              onMouseEnter={readOnly ? undefined : () => { if (dragging.current) setSel((p) => (p ? { ...p, end: ln } : { start: ln, end: ln })); }}
+              title={readOnly ? undefined : 'Click a line or drag across lines to comment'}
+            >
+              <div className="flex w-16 shrink-0 items-center gap-1 border-r py-0.5 pr-1.5">
+                {/* GitHub-style "+" — persistent (subtle), brightens on hover; opens the composer here. */}
+                {!readOnly && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => { e.stopPropagation(); e.preventDefault(); dragging.current = true; setSel({ start: ln, end: ln }); }}
+                    className="flex h-4 w-4 shrink-0 items-center justify-center rounded bg-primary text-primary-foreground opacity-40 transition-opacity hover:opacity-100 group-hover:opacity-100"
+                    title="Comment on this line"
+                    aria-label={`Comment on line ${ln}`}
+                  >
+                    <Plus className="h-3 w-3" />
+                  </button>
+                )}
+                <span className="flex-1 py-0.5 pr-1 text-right text-muted-foreground">{ln}</span>
               </div>
               <pre className="flex-1 overflow-x-auto whitespace-pre-wrap px-3 py-0.5">{text || ' '}</pre>
             </div>
 
             {/* Composer, anchored just after the end of the current selection */}
-            {s && s.end === ln && (
+            {!readOnly && s && s.end === ln && (
               <div className="border-y bg-muted/20 p-2 font-sans">
                 <div className="mb-1 text-[11px] text-muted-foreground">
                   Comment on lines {s.start}{s.end !== s.start ? `–${s.end}` : ''}
@@ -219,9 +232,11 @@ export function LineCommentsView({
                         </span>
                       )}
                       {c.resolved && <span className="text-green-600 dark:text-green-500">resolved</span>}
-                      <button type="button" className="ml-auto hover:text-foreground" onClick={() => toggleResolve(c.id)}>
-                        {c.resolved ? 'Reopen' : 'Resolve'}
-                      </button>
+                      {!readOnly && (
+                        <button type="button" className="ml-auto hover:text-foreground" onClick={() => toggleResolve(c.id)}>
+                          {c.resolved ? 'Reopen' : 'Resolve'}
+                        </button>
+                      )}
                     </div>
                     <div className="whitespace-pre-wrap text-sm">{c.body}</div>
                   </div>
@@ -246,9 +261,11 @@ export function LineCommentsView({
                   <span className="font-medium text-foreground">{c.author_username}</span>
                   <span>orig. lines {c.line_start}{c.line_end !== c.line_start ? `–${c.line_end}` : ''} · v{c.revision_number}</span>
                   {c.resolved && <span className="text-green-600 dark:text-green-500">resolved</span>}
-                  <button type="button" className="ml-auto hover:text-foreground" onClick={() => toggleResolve(c.id)}>
-                    {c.resolved ? 'Reopen' : 'Resolve'}
-                  </button>
+                  {!readOnly && (
+                    <button type="button" className="ml-auto hover:text-foreground" onClick={() => toggleResolve(c.id)}>
+                      {c.resolved ? 'Reopen' : 'Resolve'}
+                    </button>
+                  )}
                 </div>
                 {c.anchor_text && (
                   <pre className="mb-1 overflow-x-auto whitespace-pre-wrap rounded bg-muted px-2 py-1 text-[11px] text-muted-foreground">{c.anchor_text}</pre>
