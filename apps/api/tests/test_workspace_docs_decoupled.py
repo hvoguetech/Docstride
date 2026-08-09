@@ -276,3 +276,91 @@ def test_ws_share_team_and_public_require_fga(client, support_ws, owner, db):
     base = f"{_docs(support_ws.slug)}/{doc.id}/shares"
     assert client.post(base, json={"team_id": str(uuid.uuid4()), "role": "viewer"}).status_code == 400
     assert client.post(base, json={"public": True, "role": "viewer"}).status_code == 400
+
+
+# ── Workspace document rename / move / delete (atlas #437 follow-up) ───────────
+
+
+def test_rename_workspace_document(client, support_ws, owner, db):
+    doc = _make_ws_doc(db, support_ws, owner, repository_id=None)
+    r = client.patch(f"{_docs(support_ws.slug)}/{doc.id}", json={"title": "Renamed WS Doc"})
+    assert r.status_code == 200, r.text
+    assert r.json()["title"] == "Renamed WS Doc"
+    db.refresh(doc)
+    assert doc.title == "Renamed WS Doc"
+
+
+def test_rename_workspace_document_empty_title_rejected(client, support_ws, owner, db):
+    doc = _make_ws_doc(db, support_ws, owner, repository_id=None)
+    assert client.patch(f"{_docs(support_ws.slug)}/{doc.id}", json={"title": "   "}).status_code == 422
+
+
+def test_move_workspace_document_between_folder_and_root(client, support_ws, owner, db):
+    doc = _make_ws_doc(db, support_ws, owner, repository_id=None)
+    folder = client.post(_folders(support_ws.slug), json={"name": "Dest"}).json()
+    # Into a folder.
+    r = client.patch(f"{_docs(support_ws.slug)}/{doc.id}", json={"folder_id": folder["id"]})
+    assert r.status_code == 200, r.text
+    db.refresh(doc)
+    assert str(doc.folder_id) == folder["id"]
+    # Back to root (explicit null).
+    r = client.patch(f"{_docs(support_ws.slug)}/{doc.id}", json={"folder_id": None})
+    assert r.status_code == 200, r.text
+    db.refresh(doc)
+    assert doc.folder_id is None
+
+
+def test_move_workspace_document_foreign_folder_rejected(client, support_ws, owner, db):
+    from app.models.workspace import Workspace
+
+    doc = _make_ws_doc(db, support_ws, owner, repository_id=None)
+    other = Workspace(name="Other2", slug=f"other-{uuid.uuid4().hex[:6]}", owner_id=owner.id)
+    db.add(other); db.flush()
+    foreign = Folder(workspace_id=other.id, name="FF", path="FF")
+    db.add(foreign); db.flush()
+    r = client.patch(f"{_docs(support_ws.slug)}/{doc.id}", json={"folder_id": str(foreign.id)})
+    assert r.status_code == 404
+
+
+def test_patch_document_not_in_workspace_404(client, support_ws):
+    assert client.patch(f"{_docs(support_ws.slug)}/{uuid.uuid4()}", json={"title": "X"}).status_code == 404
+
+
+def test_delete_workspace_document_succeeds(client, support_ws, owner, db):
+    from app.models.document import Document as _Doc
+
+    doc = _make_ws_doc(db, support_ws, owner, repository_id=None)
+    doc_id = doc.id
+    assert client.delete(f"{_docs(support_ws.slug)}/{doc_id}").status_code == 204
+    assert db.query(_Doc).filter(_Doc.id == doc_id).first() is None
+
+
+def test_delete_workspace_document_blocked_when_user_shared(client, support_ws, owner, db, make_user):
+    doc = _make_ws_doc(db, support_ws, owner, repository_id=None)
+    target = make_user(username="ws_del_share_t")
+    share = client.post(f"{_docs(support_ws.slug)}/{doc.id}/shares",
+                        json={"username": target.username, "role": "viewer"})
+    assert share.status_code == 201, share.text
+    # A doc shared with specific users can't be hard-deleted — deprecate instead.
+    assert client.delete(f"{_docs(support_ws.slug)}/{doc.id}").status_code == 409
+
+
+def test_delete_workspace_document_blocked_when_locked(client, support_ws, owner, db):
+    doc = _make_ws_doc(db, support_ws, owner, repository_id=None)
+    doc.is_locked = True
+    db.flush()
+    assert client.delete(f"{_docs(support_ws.slug)}/{doc.id}").status_code == 409
+
+
+def test_delete_workspace_document_blocked_under_legal_hold(client, support_ws, owner, db):
+    doc = _make_ws_doc(db, support_ws, owner, repository_id=None)
+    doc.legal_hold = True
+    db.flush()
+    assert client.delete(f"{_docs(support_ws.slug)}/{doc.id}").status_code == 409
+
+
+def test_delete_workspace_document_outsider_forbidden(client, support_ws, owner, db, make_user):
+    doc = _make_ws_doc(db, support_ws, owner, repository_id=None)
+    client.set_user(make_user(username="ws_del_outsider"))
+    assert client.delete(f"{_docs(support_ws.slug)}/{doc.id}").status_code == 403
+    assert client.patch(f"{_docs(support_ws.slug)}/{doc.id}", json={"title": "X"}).status_code == 403

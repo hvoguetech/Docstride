@@ -105,6 +105,29 @@ export function WorkspaceDocsSidebar({ slug, activeDocId, onSelectDoc, canManage
       .catch((e: unknown) => toast.error((e as Error)?.message || 'Failed to delete folder'));
   } : undefined;
 
+  const onRenameDoc = canManage ? (id: string, current: string) => {
+    const title = window.prompt('Rename document:', current)?.trim();
+    if (!title || title === current) return;
+    apiFetch(`/workspaces/${slug}/documents/${id}`, { method: 'PATCH', body: JSON.stringify({ title }) })
+      .then(() => { toast.success('Document renamed'); invalidate(); })
+      .catch((e: unknown) => toast.error((e as Error)?.message || 'Failed to rename document'));
+  } : undefined;
+  const onMoveDoc = canManage ? (id: string, destFolderId: string | null) => {
+    apiFetch(`/workspaces/${slug}/documents/${id}`, { method: 'PATCH', body: JSON.stringify({ folder_id: destFolderId }) })
+      .then(() => { toast.success('Document moved'); invalidate(); })
+      .catch((e: unknown) => toast.error((e as Error)?.message || 'Failed to move document'));
+  } : undefined;
+  const onDeleteDoc = canManage ? (id: string, name: string) => {
+    if (!window.confirm(`Delete document "${name}"? This cannot be undone.`)) return;
+    apiFetch(`/workspaces/${slug}/documents/${id}`, { method: 'DELETE' })
+      .then(() => {
+        toast.success('Document deleted');
+        if (activeDocId === id) onSelectDoc?.('');  // clear the right pane if the open doc is gone
+        invalidate();
+      })
+      .catch((e: unknown) => toast.error((e as Error)?.message || 'Failed to delete document'));
+  } : undefined;
+
   if (lf || ld) {
     return (
       <div className="flex items-center justify-center py-8 text-muted-foreground">
@@ -180,6 +203,9 @@ export function WorkspaceDocsSidebar({ slug, activeDocId, onSelectDoc, canManage
           onNewSubfolder={onNewSubfolder}
           onRenameFolder={onRenameFolder}
           onDeleteFolder={onDeleteFolder}
+          onRenameDoc={onRenameDoc}
+          onMoveDoc={onMoveDoc}
+          onDeleteDoc={onDeleteDoc}
         />
       )}
       <WorkspaceShareDialog slug={slug} target={shareTarget} onClose={() => setShareTarget(null)} />

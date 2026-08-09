@@ -949,6 +949,115 @@ async def route_workspace_document(
     }
 
 
+def _ws_doc_or_403(slug: str, doc_id: str, db: Session, current_user: User, *, need_edit: bool = False):
+    """(workspace, document) if the caller may read (or edit) this workspace document. Manager or
+    the doc author → always; else FGA viewer/editor on the doc (when on) or workspace membership
+    (FGA off). Mirrors ``_ws_folder_or_403`` so the doc write endpoints share the folder auth model."""
+    from ..rbac import fga
+    workspace, is_member, is_manager = _ws_access(slug, db, current_user)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.workspace_id == workspace.id).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    if is_manager or document.author_id == current_user.id:
+        return workspace, document
+    if fga.enabled():
+        rel = "editor" if need_edit else "viewer"
+        if fga.check(fga.user_ref(current_user.username), rel, fga.doc(document.id)):
+            return workspace, document
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    if is_member:
+        return workspace, document
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+
+class WorkspaceDocumentUpdate(BaseModel):
+    """Metadata-only patch from the workspace Documents hub — rename (title) and/or move (folder_id).
+    ``folder_id`` unset = leave in place; explicit null = move to workspace root; otherwise a
+    workspace-level folder id. Content edits go through the repo/editor revision flow, not here."""
+    title: Optional[str] = None
+    folder_id: Optional[str] = None
+
+
+@router.patch("/documents/{doc_id}", response_model=DocumentResponse)
+async def update_workspace_document(
+    slug: str, doc_id: str, data: WorkspaceDocumentUpdate,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Rename and/or move a workspace document (edit access required). A folder move must target a
+    workspace-level folder in THIS workspace (or root). (FGA folder-inheritance edges aren't
+    re-pointed on move — the repo doc move behaves the same; grant management stays explicit.)"""
+    workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user, need_edit=True)
+    update = data.model_dump(exclude_unset=True)
+
+    if "folder_id" in update and update["folder_id"] is not None:
+        folder = db.query(Folder).filter(
+            Folder.id == update["folder_id"], Folder.workspace_id == workspace.id).first()
+        if not folder:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                                detail="Folder not found in this workspace")
+
+    if "title" in update and update["title"] is not None:
+        title = update["title"].strip()
+        if not title:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                detail="Title cannot be empty")
+        document.title = title
+
+    if "folder_id" in update:
+        document.folder_id = update["folder_id"]
+
+    db.commit()
+    db.refresh(document)
+    return DocumentResponse.model_validate(document)
+
+
+@router.delete("/documents/{doc_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_workspace_document(
+    slug: str, doc_id: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Delete a workspace document and its revisions (edit access required).
+
+    Governance guards mirror the repo delete, minus the "workspace-scoped" block (every doc here is
+    workspace-homed, so that would forbid all deletes): a doc that is picked up by an agent, shared
+    with specific users, under legal hold, or under active retention cannot be hard-deleted —
+    deprecate it instead so history survives for consumers. Otherwise the doc + its revisions go."""
+    from datetime import datetime, timezone as _tz
+    from ..models.agent_trace import AgentRun
+
+    _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user, need_edit=True)
+
+    if document.legal_hold:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="Document is under legal hold and cannot be deleted — release the hold first.")
+    if document.retention_until is not None and document.retention_until > datetime.now(_tz.utc):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=(f"Document is under retention until "
+                                    f"{document.retention_until.date().isoformat()} and cannot be deleted yet."))
+
+    picked_up = bool(document.is_locked) or db.query(AgentRun.id).join(
+        DocumentRevision, AgentRun.spec_revision_id == DocumentRevision.id
+    ).filter(DocumentRevision.document_id == document.id).first() is not None
+    user_shared = db.query(DocumentShare.id).filter(
+        DocumentShare.document_id == document.id).first() is not None
+    if picked_up or user_shared:
+        reasons = []
+        if picked_up:
+            reasons.append("picked up by an agent")
+        if user_shared:
+            reasons.append("shared with specific users")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(f"Document is {' and '.join(reasons)} and cannot be hard-deleted. "
+                    "Deprecate it instead (soft delete)."),
+        )
+
+    db.query(DocumentRevision).filter(DocumentRevision.document_id == document.id).delete()
+    db.delete(document)
+    db.commit()
+
+
 # ── Workspace Folders (project-independent, docs decoupling #421/#423) ──────────
 
 
