@@ -16,6 +16,7 @@ import { Loader2 } from 'lucide-react';
 
 interface WsFolder { id: string; name: string; parent_id: string | null; path?: string | null }
 interface WsDoc { id: string; title: string; folder_id: string | null }
+interface WsFile { id: string; name: string; folderId: string | null; mimeType: string }
 interface FolderNode {
   id: string; name: string; path: string; parentId: string | null;
   documentCount: number; children: FolderNode[];
@@ -47,6 +48,8 @@ export function WorkspaceDocsSidebar({ slug, activeDocId, onSelectDoc, canManage
     ['ws-docs', slug], `/workspaces/${slug}/documents`);
   const { data: folders, isLoading: lf } = useApiQuery<WsFolder[]>(
     ['ws-folders', slug], `/workspaces/${slug}/folders`);
+  const { data: wsFiles } = useApiQuery<WsFile[]>(
+    ['ws-files', slug], `/workspaces/${slug}/files`);
 
   const documents = useMemo(
     () => (docsResp?.documents ?? []).map((d) => ({ id: d.id, title: d.title, folderId: d.folder_id ?? null })),
@@ -67,10 +70,11 @@ export function WorkspaceDocsSidebar({ slug, activeDocId, onSelectDoc, canManage
       <DocumentsTreeView
         folders={tree}
         documents={documents}
-        files={[]}
+        files={wsFiles ?? []}
         owner={slug}
         repo={slug}
         linkBase={`/workspaces/${slug}/docs`}
+        fileDownloadBase={`/workspaces/${slug}/files`}
         readOnly
         activeDocId={activeDocId}
         onSelectDoc={onSelectDoc}

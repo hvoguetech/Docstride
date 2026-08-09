@@ -47,6 +47,10 @@ interface DocumentsTreeViewProps {
   // mutating action + the release/footer/upload controls) so it works against scopes — e.g. the
   // workspace Documents view — that don't have the repo-only endpoints. Defaults preserve behavior.
   linkBase?: string; readOnly?: boolean;
+  // File download/preview API base (path after /api/v1, no trailing slash). Defaults to the repo
+  // files endpoint `/repos/{owner}/{repo}/folders/files`; the workspace Documents view passes
+  // `/workspaces/{slug}/files` so its files download from the workspace-scoped endpoint.
+  fileDownloadBase?: string;
   // Master-detail without navigation (atlas #445): when provided, clicking a document calls this
   // instead of routing to `linkBase/{id}` — the caller shows the doc in a right pane, URL unchanged.
   onSelectDoc?: (id: string) => void;
@@ -390,10 +394,11 @@ function fileKind(file: { name: string; mimeType: string }) {
 // Fetches the bytes with the Authorization header (a browser <iframe>/<a> nav can't send
 // it), forcing ?inline=true so the API streams same-origin — no dependency on S3 CORS.
 
-export function FileViewerDialog({ file, owner, repo, onClose }: {
+export function FileViewerDialog({ file, owner, repo, fileDownloadBase, onClose }: {
   file: { id: string; name: string; mimeType: string } | null;
-  owner: string; repo: string; onClose: () => void;
+  owner: string; repo: string; fileDownloadBase?: string; onClose: () => void;
 }) {
+  const dlBase = fileDownloadBase ?? `/repos/${owner}/${repo}/folders/files`;
   const [url, setUrl] = useState<string | null>(null);
   const [text, setText] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -409,7 +414,7 @@ export function FileViewerDialog({ file, owner, repo, onClose }: {
       try {
         const token = getToken();
         const res = await fetch(
-          `${API_URL}/api/v1/repos/${owner}/${repo}/folders/files/${file.id}/download?inline=true`,
+          `${API_URL}/api/v1${dlBase}/${file.id}/download?inline=true`,
           { headers: token ? { Authorization: `Bearer ${token}` } : undefined },
         );
         if (!res.ok) throw new Error(`Could not load file (${res.status})`);
@@ -497,9 +502,10 @@ export function FileViewerDialog({ file, owner, repo, onClose }: {
 
 export function DocumentsTreeView({
   folders, documents, files, owner, repo, activeFolderId, activeDocId,
-  linkBase, readOnly = false, onSelectDoc, onShareDoc, onShareFolder,
+  linkBase, readOnly = false, fileDownloadBase, onSelectDoc, onShareDoc, onShareFolder,
 }: DocumentsTreeViewProps) {
   const docsBase = linkBase ?? `/${owner}/${repo}/docs`;
+  const dlBase = fileDownloadBase ?? `/repos/${owner}/${repo}/folders/files`;
   const router = useRouter();
   const queryClient = useQueryClient();
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set());
@@ -561,7 +567,7 @@ export function DocumentsTreeView({
     try {
       const token = getToken();
       const res = await fetch(
-        `${API_URL}/api/v1/repos/${owner}/${repo}/folders/files/${file.id}/download?inline=true`,
+        `${API_URL}/api/v1${dlBase}/${file.id}/download?inline=true`,
         { headers: token ? { Authorization: `Bearer ${token}` } : undefined },
       );
       if (!res.ok) throw new Error(`Download failed (${res.status})`);
@@ -777,7 +783,7 @@ export function DocumentsTreeView({
         onPick={(slug) => { const f = pendingImport; setPendingImport(null); if (f) runImport(f, slug); }}
         onCancel={() => setPendingImport(null)}
       />
-      <FileViewerDialog file={viewFile} owner={owner} repo={repo} onClose={() => setViewFile(null)} />
+      <FileViewerDialog file={viewFile} owner={owner} repo={repo} fileDownloadBase={dlBase} onClose={() => setViewFile(null)} />
       <FolderShareDialog
         owner={owner}
         repo={repo}

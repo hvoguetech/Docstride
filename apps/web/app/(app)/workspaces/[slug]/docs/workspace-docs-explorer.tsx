@@ -8,16 +8,17 @@
  * new folder, new document — so nothing was lost when /documents became a redirect here.
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
-import { apiFetch } from '@/lib/use-api';
+import { apiFetch, getToken, API_URL } from '@/lib/use-api';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { ManageAccessDialog } from '@/app/(app)/documents/manage-access-dialog';
-import { ScrollText, FolderPlus, Plus, Loader2 } from 'lucide-react';
+import { ScrollText, FolderPlus, Plus, Upload, Loader2 } from 'lucide-react';
 import { WorkspaceDocsSidebar } from './workspace-docs-sidebar';
 import { WorkspaceDocReader } from './workspace-doc-reader';
 
@@ -36,6 +37,8 @@ export function WorkspaceDocsExplorer({ slug, initialDocId = null }: {
   const [folderName, setFolderName] = useState('');
   const [busy, setBusy] = useState(false);
   const [dialogError, setDialogError] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -71,6 +74,33 @@ export function WorkspaceDocsExplorer({ slug, initialDocId = null }: {
     }
   };
 
+  // Multipart upload to the workspace (root folder) — apiFetch forces JSON, so use raw fetch with
+  // FormData + the same auth header. Lands as a workspace-scoped FileAsset; refresh the tree's files.
+  const uploadFile = async (file: File) => {
+    setUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const token = getToken();
+      const res = await fetch(`${API_URL}/api/v1/workspaces/${slug}/files`, {
+        method: 'POST',
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        body: fd,
+      });
+      if (!res.ok) {
+        let detail = `Upload failed (${res.status})`;
+        try { detail = (await res.json()).detail || detail; } catch { /* ignore */ }
+        throw new Error(detail);
+      }
+      toast.success(`Uploaded ${file.name}`);
+      qc.invalidateQueries({ queryKey: ['ws-files', slug] });
+    } catch (e: unknown) {
+      toast.error((e as Error)?.message || 'Upload failed');
+    } finally {
+      setUploading(false);
+    }
+  };
+
   return (
     <div className="flex h-[calc(100vh-4rem)] flex-col">
       <div className="flex flex-wrap items-center gap-2 border-b px-4 py-3">
@@ -87,6 +117,19 @@ export function WorkspaceDocsExplorer({ slug, initialDocId = null }: {
         )}
         <div className="ml-auto flex items-center gap-2">
           {isManager && <ManageAccessDialog slug={slug} />}
+          <input
+            ref={fileInputRef}
+            type="file"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) uploadFile(f);
+              e.target.value = ''; // allow re-selecting the same file
+            }}
+          />
+          <Button variant="outline" size="sm" disabled={uploading} onClick={() => fileInputRef.current?.click()}>
+            {uploading ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Upload className="mr-1.5 h-4 w-4" />} Upload
+          </Button>
           <Button variant="outline" size="sm" onClick={() => { setFolderName(''); setDialogError(null); setFolderOpen(true); }}>
             <FolderPlus className="mr-1.5 h-4 w-4" /> Folder
           </Button>
