@@ -51,3 +51,26 @@ def test_suggest_types_filter_scopes_to_issues(client, db, owner, repo, make_iss
     body = r.json()
     assert body["items"] and all(i["type"] == "issue" for i in body["items"])
     assert body["users"] == []
+
+
+def test_suggest_is_workspace_wide(client, db, owner, repo, support_ws):
+    """Issues in a SIBLING repo of the same workspace are referenceable, linked to their own repo."""
+    from app.models.repository import Repository, RepositoryVisibility
+    from app.models.issue import Issue, IssueState
+
+    repo.workspace_id = support_ws.id                      # current repo joins the workspace
+    other = Repository(owner_id=owner.id, name=f"r2-{support_ws.slug}",
+                       visibility=RepositoryVisibility.PRIVATE, workspace_id=support_ws.id)
+    db.add(other)
+    db.flush()
+    iss = Issue(repository_id=other.id, number=7, title="Cross-project refund fix",
+                author_id=owner.id, state=IssueState.OPEN)
+    db.add(iss)
+    db.flush()
+
+    r = client.get(f"/api/v1/repos/{owner.username}/{repo.name}/mentions/suggest?q=refund&types=issue")
+    assert r.status_code == 200, r.text
+    match = [i for i in r.json()["items"] if "Cross-project refund fix" in i["label"]]
+    assert match, r.json()["items"]
+    assert match[0]["href"] == f"/{owner.username}/{other.name}/issues/7"   # linked to ITS OWN repo
+    assert other.name in match[0]["sublabel"]                               # shows the project
