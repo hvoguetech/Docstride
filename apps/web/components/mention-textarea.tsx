@@ -19,6 +19,15 @@ type RefItem = {
   href?: string | null;
 };
 
+// Per-type presentation for the popup: a group header + a color-coded badge, so a mixed list of
+// people / issues / docs is easy to scan at a glance.
+const TYPE_META: Record<string, { label: string; badge: string; glyph?: string }> = {
+  user: { label: 'People', badge: 'bg-blue-100 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300' },
+  issue: { label: 'Issues', badge: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300', glyph: '#' },
+  doc: { label: 'Docs', badge: 'bg-violet-100 text-violet-700 dark:bg-violet-950/50 dark:text-violet-300', glyph: '¶' },
+};
+const DEFAULT_META = { label: 'Other', badge: 'bg-muted text-muted-foreground' };
+
 // Mirrors the backend handle grammar: a handle char run ending at the caret, preceded by "@",
 // which itself must not follow a word char or another "@" (so emails like a@b.com don't trigger).
 const HANDLE_CHAR = /[A-Za-z0-9._-]/;
@@ -129,26 +138,35 @@ export function MentionTextarea({ owner, repo, value, onChange, onKeyDown, ...re
         {...rest}
       />
       {open && items.length > 0 && (
-        <div className="absolute left-0 top-full z-50 mt-1 max-h-56 w-80 overflow-y-auto rounded-md border bg-popover shadow-md">
+        <div className="absolute left-0 top-full z-50 mt-1 max-h-64 w-80 overflow-y-auto rounded-md border bg-popover py-1 shadow-md">
           {items.map((it, i) => {
-            const glyph = it.type === 'issue' ? '#' : it.type === 'doc' ? '¶' : it.label.charAt(0);
+            const meta = TYPE_META[it.type] ?? DEFAULT_META;
+            // Group header when the type changes (items arrive grouped: people → issues → docs).
+            const showHeader = i === 0 || items[i - 1].type !== it.type;
+            const glyph = meta.glyph ?? it.label.charAt(0);
             return (
-              <button
-                type="button"
-                key={`${it.type}:${it.label}:${i}`}
-                onMouseDown={(e) => { e.preventDefault(); insert(it); }}
-                onMouseEnter={() => setActive(i)}
-                className={cn(
-                  'flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm',
-                  i === active ? 'bg-accent' : 'hover:bg-accent/50',
+              <div key={`${it.type}:${it.label}:${i}`}>
+                {showHeader && (
+                  <div className="px-3 pb-0.5 pt-1.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                    {meta.label}
+                  </div>
                 )}
-              >
-                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-muted text-[10px] font-medium uppercase">
-                  {glyph}
-                </span>
-                <span className="truncate">{it.type === 'user' ? `@${it.label}` : it.label}</span>
-                {it.sublabel && <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">{it.sublabel}</span>}
-              </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => { e.preventDefault(); insert(it); }}
+                  onMouseEnter={() => setActive(i)}
+                  className={cn(
+                    'flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm',
+                    i === active ? 'bg-accent' : 'hover:bg-accent/50',
+                  )}
+                >
+                  <span className={cn('flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-medium uppercase', meta.badge)}>
+                    {glyph}
+                  </span>
+                  <span className="truncate">{it.type === 'user' ? `@${it.label}` : it.label}</span>
+                  {it.sublabel && <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">{it.sublabel}</span>}
+                </button>
+              </div>
             );
           })}
         </div>
