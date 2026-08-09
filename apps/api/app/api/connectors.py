@@ -35,11 +35,10 @@ connectors_ws_router = APIRouter()
 # Community/unverified pieces are excluded from the catalog (only officially-supported connectors).
 ALLOWED_PIECE_TYPES = {"OFFICIAL"}
 
-# Curated connector allow-list (atlas #506). The full OFFICIAL catalog (~280) stays BROWSABLE — the
-# earlier ask was to show everything, and browsing is harmless. This list gates which connectors are
-# ENABLED: what an owner can actually CONNECT and, therefore, what a connector agent can ever use
-# (an agent only acts on existing connections). A vetted default, env-expandable via
-# ``CONNECTOR_ALLOWLIST`` (comma-separated keys), or ``"*"`` to enable all official connectors.
+# Connector enablement (atlas #506). The full OFFICIAL catalog (~280) is BROWSABLE and, by default,
+# ENABLED (connectable + agent-usable). ``CONNECTOR_ALLOWLIST`` narrows that only when you want to:
+# a comma-separated key list restricts to those; the sentinel ``"vetted"`` restricts to the curated
+# set below; unset or ``"*"`` means all official connectors (the default posture).
 _DEFAULT_CONNECTOR_ALLOWLIST: set[str] = {
     "openai", "anthropic-claude", "slack", "gmail", "google-sheets", "google-drive",
     "google-calendar", "google-docs", "notion", "airtable", "github", "gitlab", "discord",
@@ -49,12 +48,14 @@ _DEFAULT_CONNECTOR_ALLOWLIST: set[str] = {
 
 
 def _allowed_connector_keys() -> Optional[set[str]]:
-    """The enabled-connector allow-list, or ``None`` when everything is enabled (``CONNECTOR_ALLOWLIST='*'``).
-    Unset env → the vetted default."""
+    """The enabled-connector allow-list, or ``None`` when everything is enabled.
+
+    Default posture is ALL official connectors enabled — unset env or ``"*"`` → ``None``. To narrow:
+    ``"vetted"`` → the curated built-in set; any other value → that comma-separated key list."""
     raw = (settings.CONNECTOR_ALLOWLIST or "").strip()
-    if raw == "*":
+    if raw in ("", "*"):
         return None
-    if not raw:
+    if raw == "vetted":
         return set(_DEFAULT_CONNECTOR_ALLOWLIST)
     return {k.strip() for k in raw.split(",") if k.strip()}
 
