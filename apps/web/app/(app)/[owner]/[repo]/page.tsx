@@ -2,7 +2,6 @@
 
 import { useEffect } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import { useRepoDocsRedirect } from '@/lib/use-repo-docs-redirect';
 
 export default function RepoPage() {
   const params = useParams();
@@ -10,13 +9,11 @@ export default function RepoPage() {
   const owner = params.owner as string;
   const repo = params.repo as string;
 
-  // Docs live at the workspace level now — clicking a project lands on the workspace Documents page.
-  // useRepoDocsRedirect sends us to /workspaces/{slug}/docs; if the repo has no workspace it returns
-  // pending=false and we fall back to the (legacy) repo docs page.
-  const { pending } = useRepoDocsRedirect(owner, repo);
+  // A project's default view is Issues — the first tab in the project nav. (Docs live at the
+  // workspace level now: /workspaces/{slug}/docs, reached via the workspace surface, not here.)
   useEffect(() => {
-    if (!pending) router.replace(`/${owner}/${repo}/docs`);
-  }, [pending, owner, repo, router]);
+    router.replace(`/${owner}/${repo}/issues`);
+  }, [owner, repo, router]);
 
   return null;
 }
