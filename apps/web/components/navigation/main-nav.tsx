@@ -263,11 +263,6 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
     // "Overview" tab intentionally omitted — it duplicated the workspace landing (clicking the
     // workspace already opens the overview), so the tab was redundant.
     {
-      title: 'Decisions',
-      href: `/workspaces/${slug}/decisions`,
-      icon: Compass,
-    },
-    {
       title: 'Team',
       href: `/workspaces/${slug}/team`,
       icon: Users,

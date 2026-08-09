@@ -53,6 +53,9 @@ class Settings(BaseSettings):
     GOOGLE_OAUTH_REDIRECT_URI: Optional[str] = None   # e.g. https://<api>/api/v1/auth/google/callback
     FRONTEND_BASE_URL: str = "http://localhost:3000"  # where the callback returns the user with a token
     # Consumer providers (no business hd) are rejected; allow-list extra domains if needed.
+    # DM the @mentioned person on Slack when a comment/mention names them (best-effort; needs the
+    # workspace's Slack install + a matching email). Off-switch for the whole behavior.
+    MENTION_SLACK_NOTIFY: bool = True
 
     # Database
     DATABASE_URL: str = "postgresql://postgres:postgres@localhost:5432/gh_projects_clone"
