@@ -201,3 +201,30 @@ def test_create_rejects_oauth2(client, support_ws, mock_engine):
         "display_name": "x", "auth_type": "OAUTH2", "fields": {"a": "b"},
     })
     assert r.status_code == 422
+
+
+# ── enablement posture: all-enabled by default, narrowable via env ─────────────────
+
+def test_enablement_default_all(monkeypatch):
+    from app.core.config import settings
+    from app.api import connectors as c
+    for raw in ("", "*"):
+        monkeypatch.setattr(settings, "CONNECTOR_ALLOWLIST", raw)
+        assert c._allowed_connector_keys() is None          # None → everything enabled
+        assert c._connector_enabled("some-random-connector") is True
+
+
+def test_enablement_vetted_sentinel(monkeypatch):
+    from app.core.config import settings
+    from app.api import connectors as c
+    monkeypatch.setattr(settings, "CONNECTOR_ALLOWLIST", "vetted")
+    assert c._connector_enabled("jira-cloud") is True        # in the curated set
+    assert c._connector_enabled("cashfree-payments") is False  # not in the curated set
+
+
+def test_enablement_explicit_list(monkeypatch):
+    from app.core.config import settings
+    from app.api import connectors as c
+    monkeypatch.setattr(settings, "CONNECTOR_ALLOWLIST", "openai, slack")
+    assert c._connector_enabled("openai") is True and c._connector_enabled("slack") is True
+    assert c._connector_enabled("jira-cloud") is False
