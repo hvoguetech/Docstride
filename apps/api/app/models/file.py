@@ -20,10 +20,19 @@ class FileAsset(Base):
         default=uuid.uuid4,
         index=True
     )
+    # A file belongs to a repo OR (docs-decoupling) directly to a workspace — exactly one is set.
+    # Nullable repository_id mirrors folders/documents (migration 0071); workspace-scoped files live
+    # in workspace folders and surface in the workspace Documents page.
     repository_id = Column(
         UUID(as_uuid=True),
         ForeignKey("repositories.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
+        index=True
+    )
+    workspace_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=True,
         index=True
     )
     folder_id = Column(
@@ -63,6 +72,7 @@ class FileAsset(Base):
 
     # Relationships
     repository = relationship("Repository", backref="file_assets")
+    workspace = relationship("Workspace", backref="file_assets")
     folder = relationship("Folder", backref="file_assets")
     uploader = relationship("User", backref="uploaded_files")
     # current_version will be added after FileVersion

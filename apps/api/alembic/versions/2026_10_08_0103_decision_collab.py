@@ -9,16 +9,20 @@ URL-addressable object (see docs/decision-graph-plan.md, Increment 1):
 
 Idempotent + additive, matching the 0099 decisions convention (guards for fresh/CI create_all DBs).
 
-Revision ID: 0102
-Revises: 0101
+Revision ID: 0103
+Revises: 0102
+
+(Renumbered 0102→0103 to resolve a duplicate-0102 collision with
+0102_backfill_doc_workspace_id, which was merged + deployed to prod first. This migration is
+idempotent and had not been deployed, so it simply chains after the backfill.)
 """
 
 from alembic import op
 import sqlalchemy as sa
 
 
-revision = "0102"
-down_revision = "0101"
+revision = "0103"
+down_revision = "0102"
 branch_labels = None
 depends_on = None
 
