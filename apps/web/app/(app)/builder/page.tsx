@@ -41,7 +41,6 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { SessionChat } from '@/components/builder/session-chat';
-import { ShareDialog } from '@/app/(app)/[owner]/[repo]/docs/[docId]/share-dialog';
 import { DocumentPropertiesPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/document-properties-panel';
 import { AcAttributionPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/ac-attribution-panel';
 import { DocumentGovernancePanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/document-governance-panel';
@@ -652,7 +651,6 @@ export default function BuilderPage() {
           {/* Important spec CTAs — reachable without leaving the Builder (atlas). */}
           {activeDocId && repoBase && (
             <>
-              <ShareDialog owner={owner} repo={repo} docId={activeDocId} />
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button size="sm" variant="ghost" className="h-8 px-2" title="More spec actions">
