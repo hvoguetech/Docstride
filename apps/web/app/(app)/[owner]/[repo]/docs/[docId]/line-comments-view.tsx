@@ -6,10 +6,11 @@ import { useApiQuery } from '@/lib/api-query';
 import { queryKeys } from '@/lib/query-keys';
 import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
-import { Textarea } from '@/components/ui/textarea';
 import { Loader2, Plus } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { relativeTime as when } from '@/lib/relative-time';
+import { MentionTextarea } from '@/components/mention-textarea';
+import { MarkdownText } from '@/components/markdown-text';
 import { toast } from 'sonner';
 
 // GitHub-style line-range review comments (atlas #254). Renders the current revision's content with a
@@ -197,12 +198,14 @@ export function LineCommentsView({
                 <div className="mb-1 text-[11px] text-muted-foreground">
                   Comment on lines {s.start}{s.end !== s.start ? `–${s.end}` : ''}
                 </div>
-                <Textarea
+                <MentionTextarea
+                  owner={owner}
+                  repo={repo}
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
                   rows={2}
                   autoFocus
-                  placeholder="Leave a review comment…"
+                  placeholder="Leave a comment… @ to reference people, issues, or docs"
                   className="text-sm"
                 />
                 <div className="mt-1.5 flex justify-end gap-2">
@@ -240,7 +243,7 @@ export function LineCommentsView({
                         </button>
                       )}
                     </div>
-                    <div className="whitespace-pre-wrap text-sm">{c.body}</div>
+                    <MarkdownText content={c.body} className="text-sm" />
                   </div>
                 ))}
               </div>
@@ -273,7 +276,7 @@ export function LineCommentsView({
                 {c.anchor_text && (
                   <pre className="mb-1 overflow-x-auto whitespace-pre-wrap rounded bg-muted px-2 py-1 text-[11px] text-muted-foreground">{c.anchor_text}</pre>
                 )}
-                <div className="whitespace-pre-wrap text-sm">{c.body}</div>
+                <MarkdownText content={c.body} className="text-sm" />
               </div>
             ))}
           </div>
