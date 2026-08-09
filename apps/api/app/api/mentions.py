@@ -69,7 +69,9 @@ async def suggest_mentions(
     if want("issue"):
         iq = db.query(Issue).filter(Issue.repository_id == repository.id)
         if ql:
-            conds = [Issue.title.ilike(f"%{ql}%")]
+            # Search title AND body — so "#refund" finds refund work even when the title doesn't
+            # literally say "refund" (a common cause of a "blank" #-list).
+            conds = [Issue.title.ilike(f"%{ql}%"), Issue.body.ilike(f"%{ql}%")]
             if ql.isdigit():
                 conds.append(Issue.number == int(ql))
             iq = iq.filter(or_(*conds))
