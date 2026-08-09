@@ -78,6 +78,29 @@ def post_message(bot_token: str, channel: str, text: str) -> bool:
     return True
 
 
+def lookup_user_by_email(bot_token: str, email: str) -> Optional[str]:
+    """Resolve a Slack user id from their email via users.lookupByEmail — so we can DM the person
+    who was @mentioned. Returns the Slack user id (usable as a chat.postMessage channel) or None
+    (not on this Slack / no scope / error). Best-effort; never raises."""
+    if not bot_token or not email:
+        return None
+    try:
+        resp = httpx.get(
+            f"{SLACK_API_BASE}/users.lookupByEmail",
+            headers={"Authorization": f"Bearer {bot_token}"},
+            params={"email": email},
+            timeout=15.0,
+        )
+        data = resp.json()
+    except (httpx.HTTPError, ValueError):
+        logger.exception("slack users.lookupByEmail failed")
+        return None
+    if not data.get("ok"):
+        logger.debug("slack users.lookupByEmail not ok: %s", data.get("error"))
+        return None
+    return (data.get("user") or {}).get("id")
+
+
 def list_channels(bot_token: str, *, types: str = "public_channel,private_channel",
                   limit: int = 1000) -> list[dict]:
     """List conversations the bot can see (paginated). Returns
