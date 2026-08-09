@@ -42,7 +42,13 @@ const STATUS_STYLE: Record<string, string> = {
 };
 
 export function DecisionDetail() {
-  const { owner, repo, id } = useParams<{ owner: string; repo: string; id: string }>();
+  // Scope-agnostic: the decision is fetched by its global id; the route params only decide the "back"
+  // link — workspace-level (/workspaces/{slug}/decisions) or product-level (repo governance).
+  const params = useParams<{ owner?: string; repo?: string; slug?: string; id: string }>();
+  const id = params.id;
+  const backHref = params.slug
+    ? `/workspaces/${params.slug}/decisions`
+    : `/${params.owner}/${params.repo}/governance?tab=decisions`;
   const qc = useQueryClient();
   const base = `/decisions/${id}`;
 
@@ -93,7 +99,7 @@ export function DecisionDetail() {
 
   return (
     <div className="mx-auto max-w-3xl space-y-5">
-      <Link href={`/${owner}/${repo}/governance?tab=decisions`} className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
+      <Link href={backHref} className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
         <ArrowLeft className="h-3.5 w-3.5" /> Decisions
       </Link>
 
