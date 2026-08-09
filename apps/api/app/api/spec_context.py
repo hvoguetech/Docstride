@@ -38,16 +38,30 @@ logger = logging.getLogger(__name__)
 # story AC block). Deliberately conservative: a miss just uses the normal RAG path.
 _KB_INTENT = re.compile(
     r"\b(how many|number of|count|which user|who (made|wrote|left|resolved|created|commented|reviewed|"
-    r"authored|opened|closed)|list (all|the|every|each)|most|fewest|top \d+|average|avg|per (user|"
-    r"author|day|week|month)|unresolved|resolved by|how much)\b",
+    r"authored|opened|closed)|list (all|the|every|each)|most|fewest|top \d+|average|avg|earliest|latest|"
+    r"(per|by) (user|author|date|day|week|month)|unresolved|resolved by|how much|"
+    r"when (did|was|were|has|have|do|does)|(on )?(what|which) (date|day|week|month)|over time|"
+    r"since|before|after|between)\b",
     re.IGNORECASE,
 )
+# Every entity the kb.* views expose (migration 0101): issues/comments, documents, doc reviews,
+# spec sections, acceptance criteria, activity/events, mentions, and the people/agents on them.
 _KB_ENTITY = re.compile(
-    r"\b(comment|comments|reply|replies|issue|issues|review|reviews|reviewer|activity|event|events|"
-    r"mention|mentions|user|users|author|authors|contributor|contributors|assignee)\b",
+    r"\b(comment|comments|reply|replies|issue|issues|ticket|tickets|review|reviews|reviewer|reviewers|"
+    r"resolver|activity|event|events|mention|mentions|user|users|author|authors|contributor|contributors|"
+    r"assignee|assignees|agent|agents|document|documents|doc|docs|spec|specs|section|sections|"
+    r"milestone|milestones|criteri(?:on|a)|acs?)\b",
     re.IGNORECASE,
 )
-_KB_EXCLUDE = re.compile(r"(acceptance crit|\bac[- ]?\d|\bacs?\b|\bsection)", re.IGNORECASE)
+# Keep genuinely semantic / authoring questions on the RAG path even when they mention an entity and
+# an intent-ish word — a content VERB ("explain/summarize/rewrite/what does…say") signals the reader
+# wants prose from the spec, not a row count. (Replaces the old entity-based exclude of section/AC,
+# which wrongly blocked AC/section *analytics* like "how many ACs are unmet".)
+_KB_EXCLUDE = re.compile(
+    r"\b(explain|describe|summari[sz]e|rewrite|draft|clarify|improve|what does|why should|why would|"
+    r"how should)\b",
+    re.IGNORECASE,
+)
 
 
 def _looks_structured(question: str) -> bool:
