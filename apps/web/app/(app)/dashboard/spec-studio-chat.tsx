@@ -88,7 +88,15 @@ const COMMANDS = [
     usage: 'Usage: /plan — decompose the active spec into an epic + INVEST stories to review in the Plan tab' },
   { cmd: '/review', args: '', hint: 'submit this spec for review (draft → in review)',
     usage: 'Usage: /review — submit the active spec for engineering review (every section needs ≥1 acceptance criterion)' },
+  { cmd: '/finalize', args: '', hint: 'finalize the outline into a complete spec (refine the active spec)',
+    usage: 'Usage: /finalize — flesh the current outline into a complete spec (sections + acceptance criteria), as a reviewable diff' },
 ];
+
+// The instruction /finalize sends to the refine engine — unambiguous "complete this outline" path.
+const FINALIZE_INSTRUCTION =
+  'Finalize this spec: expand the current outline into a complete, well-structured spec — ' +
+  'flesh out every section with concrete detail and add acceptance criteria where missing. ' +
+  'Keep the existing intent and structure; do not start over.';
 
 // A node of a document type's structure template (atlas #372) — title + hint, optional flag, nesting.
 interface TplSection { title: string; hint?: string; required?: boolean; children?: TplSection[] }
@@ -597,14 +605,14 @@ export function SpecStudioChat({
     if (mode === 'generate' && !effPrompt.trim()) { setError('Describe the spec you want'); return; }
     if (mode === 'refine') {
       if (!pickedSpec) { setError('Select a spec to refine'); return; }
-      if (!prompt.trim()) { setError('Describe the change to make'); return; }
+      if (!effPrompt.trim()) { setError('Describe the change to make'); return; }
       // Propose-only (atlas #446): preview the revised spec (ID-preserving), show a diff + Apply
       // gate — no direct write. Apply persists via POST .../revisions (recomputes structure/conformance).
       setBusy(true); setError(null);
       try {
         const pr = await apiFetch<{ proposed_body: string; current_body: string }>(
           `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/refine`,
-          { method: 'POST', body: JSON.stringify({ instruction: prompt, reference_document_ids: refs.map((r) => r.id), preview: true }) });
+          { method: 'POST', body: JSON.stringify({ instruction: effPrompt, reference_document_ids: refs.map((r) => r.id), preview: true }) });
         setPendingRefine({ proposed: pr.proposed_body, current: pr.current_body, owner, repo, docId: pickedSpec });
       } catch (e: any) {
         setError(e?.message || 'Refine failed');
@@ -1066,8 +1074,18 @@ export function SpecStudioChat({
       } finally { setAsking(false); }
       return;
     }
+    // /finalize — the explicit, unambiguous "complete this outline into a full spec" path: refine the
+    // active spec with a finalize instruction (propose-only diff), so the user never has to rely on
+    // the classifier reading "finalize and create it" correctly.
+    if (text === '/finalize' || text.startsWith('/finalize ')) {
+      if (!pickedSpec || !owner || !repo) { setError('Open or start a spec first, then /finalize to complete it'); return; }
+      setAskIntent(false);
+      run('refine', undefined, undefined, FINALIZE_INSTRUCTION);
+      setPrompt('');
+      return;
+    }
     if (text.startsWith('/')) {
-      setError('Unknown command. Type / to see available commands (/ask, /refine, /invite, /plan, /review).');
+      setError('Unknown command. Type / to see available commands (/ask, /refine, /invite, /plan, /review, /finalize).');
       return;
     }
 
@@ -1089,7 +1107,12 @@ export function SpecStudioChat({
     let intent = 'unsure';
     try {
       const res = await apiFetch<{ intent: string }>('/studio/intent', {
-        method: 'POST', body: JSON.stringify({ owner, repo, prompt, document_id: pickedSpec }),
+        method: 'POST', body: JSON.stringify({
+          owner, repo, prompt, document_id: pickedSpec,
+          // Recent turns so the classifier routes on the whole thread (e.g. "finalize and create it"
+          // after outlining → refine THIS spec, not a new one / unsure).
+          conversation: sessionMsgs.slice(-8).map((m) => ({ role: m.role, content: m.content })),
+        }),
       });
       intent = res?.intent || 'unsure';
     } catch { intent = 'unsure'; } finally { setRouting(false); }

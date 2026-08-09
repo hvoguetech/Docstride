@@ -379,12 +379,20 @@ class IntentRequest(BaseModel):
     repo: str
     prompt: str
     document_id: str | None = None   # the currently-active spec, if any
+    # Recent conversation turns ([{role, content}], oldest→newest) so routing considers the whole
+    # thread, not just the last line — e.g. after outlining a spec, "finalize and create it" is a
+    # refine of THIS spec, not a new one.
+    conversation: list[dict] | None = None
 
 
-def _classify_intent(db: Session, repository, document, prompt: str) -> str:
+def _classify_intent(db: Session, repository, document, prompt: str, conversation=None) -> str:
     """LLM judge: is the message a change to the ACTIVE spec ('refine'), a brand-new spec
     ('generate'), or genuinely ambiguous ('unsure')? Returns 'unsure' when the model is
-    unavailable or non-committal — the UI then asks the user which they meant."""
+    unavailable or non-committal — the UI then asks the user which they meant.
+
+    ``conversation`` (recent [{role, content}] turns) is folded into the judge's context so a
+    follow-up that only makes sense against the thread — e.g. "finalize and create it" after
+    outlining a spec — routes correctly instead of reading as ambiguous."""
     from ..services import ai_stage_resolver, intent_router
 
     creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_writer")
@@ -393,16 +401,28 @@ def _classify_intent(db: Session, repository, document, prompt: str) -> str:
     # One shared classifier (atlas #495) — the Builder's active-spec menu. `generate` (a separate
     # new spec) is Builder-specific, so we pass our own menu rather than the router's default.
     intents = {
-        "refine": "CHANGES, FIXES, or EXTENDS the active spec (adding requirements/sections/scope is refine)",
+        "refine": "CHANGES, FIXES, EXTENDS, COMPLETES, or FINALIZES the active spec — including "
+                  "'finalize', 'create it', 'make the spec', 'go ahead' when they refer to the spec/"
+                  "outline being discussed (adding requirements/sections/scope is refine)",
         "plan": "break the spec into issues/epics/stories (decompose, 'plan issues', 'create tasks')",
         "qa": "asks a QUESTION about the spec or codebase and requests NO change",
-        "generate": "describes a SEPARATE, unrelated spec that should not live in the active one",
-        "unsure": "genuinely ambiguous",
+        "generate": "describes a SEPARATE, unrelated NEW spec that should NOT live in the active one",
+        "unsure": "genuinely ambiguous even given the conversation",
     }
     ctx = f"Active spec title: {document.title!r}"
+    if conversation:
+        # Last few turns, oldest→newest, so the judge routes on the whole thread. Bounded so a long
+        # session can't blow the classifier prompt.
+        lines = [
+            f"{(m.get('role') or 'user')}: {str(m.get('content') or '')[:500]}"
+            for m in conversation[-8:]
+            if isinstance(m, dict) and str(m.get('content') or '').strip()
+        ]
+        if lines:
+            ctx += "\n\nRecent conversation (oldest→newest):\n" + "\n".join(lines)
     return intent_router.classify(
         (prompt or "")[:1500], model=creds.model, api_key=creds.api_key,
-        intents=intents, context=ctx, fallback="unsure",
+        intents=intents, context=ctx[:4000], fallback="unsure",
     )["intent"]
 
 
@@ -424,7 +444,7 @@ async def classify_intent(
         ).first()
     if document is None:
         return {"intent": "generate"}
-    return {"intent": _classify_intent(db, repository, document, body.prompt),
+    return {"intent": _classify_intent(db, repository, document, body.prompt, body.conversation),
             "document_id": str(document.id)}
 
 
