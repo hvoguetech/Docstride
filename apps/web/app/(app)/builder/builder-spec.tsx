@@ -12,8 +12,6 @@ import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
 import { FileText, Loader2, ExternalLink, ShieldCheck, AlertTriangle, Wand2, X, Boxes, History, RotateCcw, ArrowLeft, MessageSquare } from 'lucide-react';
-import { DocumentPropertiesPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/document-properties-panel';
-import { DocumentGovernancePanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/document-governance-panel';
 import { LineCommentsView } from '@/app/(app)/[owner]/[repo]/docs/[docId]/line-comments-view';
 import { DocAnnotationLayer } from '@/app/(app)/[owner]/[repo]/docs/[docId]/doc-annotation-layer';
 import { renderMarkdown } from '@/lib/render-markdown';
@@ -392,10 +390,6 @@ export function BuilderSpec({ owner, repo, docId, refreshTick, annotate: annotat
           This spec is still empty — it fills in as the writer drafts it (live drafting streams in the chat).
         </div>
       )}
-
-      {/* Custom metadata (DMS governance) — reachable in the Builder, not just the doc page. */}
-      {docId && !historyOpen && <DocumentPropertiesPanel owner={owner} repo={repo} docId={docId} />}
-      {docId && !historyOpen && <DocumentGovernancePanel owner={owner} repo={repo} docId={docId} />}
     </div>
   );
 }
