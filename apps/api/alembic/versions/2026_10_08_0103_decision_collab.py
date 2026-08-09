@@ -9,16 +9,16 @@ URL-addressable object (see docs/decision-graph-plan.md, Increment 1):
 
 Idempotent + additive, matching the 0099 decisions convention (guards for fresh/CI create_all DBs).
 
-Revision ID: 0102
-Revises: 0101
+Revision ID: 0103
+Revises: 0102
 """
 
 from alembic import op
 import sqlalchemy as sa
 
 
-revision = "0102"
-down_revision = "0101"
+revision = "0103"
+down_revision = "0102"
 branch_labels = None
 depends_on = None
 
