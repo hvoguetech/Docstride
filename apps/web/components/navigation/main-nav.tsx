@@ -263,6 +263,11 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
     // "Overview" tab intentionally omitted — it duplicated the workspace landing (clicking the
     // workspace already opens the overview), so the tab was redundant.
     {
+      title: 'Decisions',
+      href: `/workspaces/${slug}/decisions`,
+      icon: Compass,
+    },
+    {
       title: 'Team',
       href: `/workspaces/${slug}/team`,
       icon: Users,
@@ -320,7 +325,6 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
 // access · Config & support); Connections / AI Models stay under the in-workspace tabs for now.
 export function getWorkspaceRailItems(slug: string): NavItem[] {
   return [
-    { title: 'Decisions', href: `/workspaces/${slug}/decisions`, icon: Compass },
     { title: 'Agents', href: `/workspaces/${slug}/agents`, icon: Bot },
     { title: 'Skills', href: `/workspaces/${slug}/skills`, icon: Sparkles },
     { title: 'Pipelines', href: `/workspaces/${slug}/pipelines`, icon: GitBranch },
