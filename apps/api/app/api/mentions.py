@@ -50,6 +50,7 @@ async def suggest_mentions(
     from ..services import mentions
     from ..models.issue import Issue
     from ..models.document import Document
+    from .proposals import _accessible_repo_ids
 
     repository = _get_repo(owner, repo, db, current_user)
     requested = {t.strip() for t in (types or "").split(",") if t.strip()}
@@ -57,7 +58,24 @@ async def suggest_mentions(
         return not requested or t in requested
 
     ql = (q or "").strip().lstrip("@#").strip()
-    base = f"/{owner}/{repo}"
+
+    # Workspace-wide scope: reference issues/docs across ALL accessible repos in this repo's workspace
+    # (cross-project referencing is the workspace-level value), falling back to just this repo when it
+    # isn't in a workspace. Each result's link is built with ITS OWN repo's owner/name.
+    repo_meta: dict = {}
+    if repository.workspace_id:
+        accessible = _accessible_repo_ids(db, current_user)
+        rows = (db.query(Repository.id, Repository.name, User.username)
+                .join(User, Repository.owner_id == User.id)
+                .filter(Repository.workspace_id == repository.workspace_id).all())
+        repo_meta = {rid: (uname, rname) for (rid, rname, uname) in rows if rid in accessible}
+    repo_meta.setdefault(repository.id, (owner, repo))  # always include the current repo
+    repo_ids = list(repo_meta.keys())
+    multi = len(repo_ids) > 1
+
+    def _base(rid) -> str:
+        o, r = repo_meta.get(rid, (owner, repo))
+        return f"/{o}/{r}"
 
     users = mentions.suggest_mentionable(db, repository, q=q) if want("user") else []
     items: list[dict] = [
@@ -67,7 +85,7 @@ async def suggest_mentions(
     ]
 
     if want("issue"):
-        iq = db.query(Issue).filter(Issue.repository_id == repository.id)
+        iq = db.query(Issue).filter(Issue.repository_id.in_(repo_ids))
         if ql:
             # Search title AND body — so "#refund" finds refund work even when the title doesn't
             # literally say "refund" (a common cause of a "blank" #-list).
@@ -75,23 +93,28 @@ async def suggest_mentions(
             if ql.isdigit():
                 conds.append(Issue.number == int(ql))
             iq = iq.filter(or_(*conds))
-        for iss in iq.order_by(Issue.number.desc()).limit(5).all():
+        for iss in iq.order_by(Issue.updated_at.desc()).limit(8).all():
+            b = _base(iss.repository_id)
             st = iss.state.value if hasattr(iss.state, "value") else str(iss.state)
+            rname = repo_meta.get(iss.repository_id, (owner, repo))[1]
             items.append({
-                "type": "issue", "label": f"#{iss.number} {iss.title}", "sublabel": st,
-                "insert": f"[#{iss.number} {iss.title}]({base}/issues/{iss.number}) ",
-                "href": f"{base}/issues/{iss.number}",
+                "type": "issue", "label": f"#{iss.number} {iss.title}",
+                "sublabel": f"{rname} · {st}" if multi else st,
+                "insert": f"[#{iss.number} {iss.title}]({b}/issues/{iss.number}) ",
+                "href": f"{b}/issues/{iss.number}",
             })
 
     if want("doc"):
-        dq = db.query(Document).filter(Document.repository_id == repository.id)
+        dq = db.query(Document).filter(Document.repository_id.in_(repo_ids))
         if ql:
             dq = dq.filter(Document.title.ilike(f"%{ql}%"))
-        for d in dq.order_by(Document.updated_at.desc()).limit(5).all():
+        for d in dq.order_by(Document.updated_at.desc()).limit(8).all():
+            b = _base(d.repository_id)
             title = d.title or "Untitled"
+            rname = repo_meta.get(d.repository_id, (owner, repo))[1]
             items.append({
-                "type": "doc", "label": title, "sublabel": "doc",
-                "insert": f"[{title}]({base}/docs/{d.id}) ", "href": f"{base}/docs/{d.id}",
+                "type": "doc", "label": title, "sublabel": rname if multi else "doc",
+                "insert": f"[{title}]({b}/docs/{d.id}) ", "href": f"{b}/docs/{d.id}",
             })
 
     return {"users": users, "items": items}
