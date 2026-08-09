@@ -140,15 +140,25 @@ def list_connections(project_id: str) -> list[dict]:
 FORM_AUTH_TYPES = ("SECRET_TEXT", "CUSTOM_AUTH", "BASIC_AUTH")
 
 
-def auth_schema(auth: Optional[dict]) -> tuple[Optional[str], list[dict]]:
+def auth_schema(auth) -> tuple[Optional[str], list[dict]]:
     """``(auth_type, fields)`` for a piece's connect form, derived from its AP ``auth`` block.
 
-    ``fields`` is ``[{name, label, type, required, secret}]`` — enough to render a generic
-    multi-field form and post it back. Returns ``(auth_type, [])`` for OAUTH2 / no-auth (those have
-    no direct form — they need a per-provider OAuth app first)."""
+    ``fields`` is ``[{name, label, type, required, secret}]``. For OAUTH2 (self-hosted CE has no
+    platform OAuth app) the fields are the per-connection ``client_id`` / ``client_secret`` the owner
+    supplies before the consent redirect. ``auth`` may be a dict or a list of options (some pieces,
+    e.g. Slack/Google, expose a list) — we take the first typed option."""
+    if isinstance(auth, list):
+        auth = next((a for a in auth if isinstance(a, dict) and a.get("type")), None)
     if not isinstance(auth, dict):
         return None, []
     atype = auth.get("type")
+    if atype == "OAUTH2":
+        return atype, [
+            {"name": "client_id", "label": "Client ID", "type": "SHORT_TEXT",
+             "required": True, "secret": False},
+            {"name": "client_secret", "label": "Client secret", "type": "SECRET_TEXT",
+             "required": True, "secret": True},
+        ]
     if atype == "SECRET_TEXT":
         return atype, [{"name": "secret_text", "label": auth.get("displayName") or "API key / token",
                         "type": "SECRET_TEXT", "required": True, "secret": True}]
@@ -195,17 +205,21 @@ def create_app_connection(*, project_id: str, piece_name: str, display_name: str
     workspace's AP project. ``fields`` are the raw form values keyed by field name (e.g. Jira Cloud:
     ``instanceUrl`` / ``email`` / ``apiToken``). AP validates + encrypts the credentials; ``external_id``
     is our workspace-namespaced tenant tag. Returns the created connection (incl. its ``id``)."""
-    body = {
+    return _post_app_connection({
         "displayName": display_name,
         "pieceName": piece_name,
         "projectId": project_id,
         "externalId": external_id,
         "type": auth_type,
         "value": _build_connection_value(auth_type, fields),
-    }
+    })
+
+
+def _post_app_connection(body: dict) -> dict:
+    """POST an app-connection to AP; surface AP's validation message (bad key/URL, OAuth exchange
+    failure) without leaking internals."""
     r = _request("POST", "/api/v1/app-connections", json=body)
     if r.status_code >= 400:
-        # Surface AP's validation message (e.g. a bad key / wrong instance URL) without leaking internals.
         detail = "could not create connection"
         try:
             j = r.json()
@@ -222,6 +236,65 @@ def create_secret_text_connection(*, project_id: str, piece_name: str, display_n
     return create_app_connection(project_id=project_id, piece_name=piece_name, display_name=display_name,
                                  external_id=external_id, auth_type="SECRET_TEXT",
                                  fields={"secret_text": secret})
+
+
+def create_oauth2_connection(*, project_id: str, piece_name: str, display_name: str, external_id: str,
+                             client_id: str, client_secret: str, code: str, redirect_url: str,
+                             scope: str, authorization_method: Optional[str] = None,
+                             code_verifier: Optional[str] = None, props: Optional[dict] = None) -> dict:
+    """Create an OAUTH2 connection. AP exchanges the authorization ``code`` at the piece's token URL
+    using ``client_id``/``client_secret`` + ``redirect_url`` and stores the resulting tokens — we
+    only keep a reference, never the tokens. ``code_verifier`` is sent for PKCE providers (Google
+    web OAuth uses none). ``scope`` is space-separated."""
+    value: dict = {
+        "type": "OAUTH2",
+        "client_id": client_id,
+        "client_secret": client_secret,
+        "code": code,
+        "redirect_url": redirect_url,
+        "scope": scope,
+    }
+    if authorization_method:
+        value["authorization_method"] = authorization_method
+    if code_verifier:
+        value["code_challenge"] = code_verifier
+    if props:
+        value["props"] = props
+    return _post_app_connection({
+        "displayName": display_name,
+        "pieceName": piece_name,
+        "projectId": project_id,
+        "externalId": external_id,
+        "type": "OAUTH2",
+        "value": value,
+    })
+
+
+def piece_oauth2_meta(piece_name: str) -> Optional[dict]:
+    """The OAuth2 authorize URL / scope / PKCE flag for a piece, from AP's public metadata — used to
+    build the consent redirect. Returns ``None`` when the piece isn't OAuth2. The piece ``auth`` may
+    be a dict or a list of auth options; we take the first OAUTH2 one."""
+    base = _base()
+    if not base or not piece_name:
+        return None
+    try:
+        r = httpx.get(f"{base}/api/v1/pieces/{piece_name}", timeout=20)
+        r.raise_for_status()
+        piece = r.json()
+    except httpx.HTTPError:
+        return None
+    auth = piece.get("auth") if isinstance(piece, dict) else None
+    options = auth if isinstance(auth, list) else [auth]
+    for a in options:
+        if isinstance(a, dict) and a.get("type") == "OAUTH2":
+            scope = a.get("scope")
+            return {
+                "auth_url": a.get("authUrl"),
+                "scope": " ".join(scope) if isinstance(scope, list) else (scope or ""),
+                "pkce": bool(a.get("pkce")),
+                "authorization_method": a.get("authorizationMethod"),
+            }
+    return None
 
 
 def delete_connection(connection_id: str) -> None:

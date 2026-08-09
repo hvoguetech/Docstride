@@ -141,6 +141,7 @@ from .api.agents import agents_ws_router, agents_repo_router
 from .api.agent_roles import agent_roles_ws_router
 from .api.agent_pipelines import agent_pipelines_ws_router
 from .api.connectors import connectors_ws_router
+from .api.connector_oauth import connector_oauth_router
 from .api.spec_pipeline_graphs import spec_pipeline_graphs_ws_router
 from .api.spec_studio import router as spec_studio_router
 from .api.migration import router as migration_router
@@ -221,6 +222,7 @@ app.include_router(agents_repo_router, prefix=f"{settings.API_V1_STR}/repos/{{ow
 app.include_router(agent_roles_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/agent-roles", tags=["agents"])
 app.include_router(agent_pipelines_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/agent-pipelines", tags=["agents"])
 app.include_router(connectors_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/connectors", tags=["connectors"])
+app.include_router(connector_oauth_router, prefix=f"{settings.API_V1_STR}/connector-oauth", tags=["connectors"])
 app.include_router(spec_pipeline_graphs_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/spec-pipeline-graphs", tags=["spec-pipelines"])
 app.include_router(spec_studio_router, prefix=f"{settings.API_V1_STR}/studio", tags=["spec-studio"])
 app.include_router(migration_router, prefix=f"{settings.API_V1_STR}/migration", tags=["migration"])

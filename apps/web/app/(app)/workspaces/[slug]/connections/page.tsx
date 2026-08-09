@@ -29,7 +29,7 @@ interface AuthField { name: string; label: string; type: string; required: boole
 interface Connector {
   key: string; piece_name: string; name: string; description: string;
   logo_url: string | null; categories: string[]; auth_type: string | null;
-  auth_fields?: AuthField[];
+  auth_fields?: AuthField[]; oauth?: boolean;
   enabled?: boolean; connectable: boolean; actions: number; triggers: number;
 }
 interface ConnectorsResponse { configured: boolean; reachable?: boolean; connectors: Connector[] }
@@ -69,9 +69,36 @@ export default function ConnectionsPage() {
   const draftFields = draft?.connector.auth_fields ?? [];
   const draftIncomplete = draftFields.some((f) => f.required && !(draft?.values[f.name] ?? '').trim());
 
+  // OAuth2 connectors: exchange client creds for a consent URL, open a popup, wait for the callback.
+  const startOAuth = async () => {
+    if (!draft) return;
+    setSaving(true);
+    try {
+      const { authorize_url } = await apiFetch<{ authorize_url: string }>(`/connector-oauth/start`, {
+        method: 'POST',
+        body: JSON.stringify({
+          slug, connector_key: draft.connector.key, piece_name: draft.connector.piece_name,
+          display_name: draft.display_name.trim() || draft.connector.name,
+          client_id: draft.values.client_id ?? '', client_secret: draft.values.client_secret ?? '',
+        }),
+      });
+      const popup = window.open(authorize_url, 'connector-oauth', 'width=600,height=780');
+      const onMsg = (e: MessageEvent) => {
+        if (e?.data?.source !== 'connector-oauth') return;
+        window.removeEventListener('message', onMsg);
+        setSaving(false);
+        if (e.data.ok) { toast.success(`Connected ${draft.connector.name}`); setDraft(null); refresh(); }
+        else { toast.error(e.data.message || 'Connection failed'); }
+      };
+      window.addEventListener('message', onMsg);
+      if (!popup) { window.removeEventListener('message', onMsg); setSaving(false); toast.error('Popup blocked — allow popups and retry'); }
+    } catch (e: any) { toast.error(e?.message || 'Failed to start authorization'); setSaving(false); }
+  };
+
   const create = async () => {
     if (!draft) return;
     if (draftIncomplete) { toast.error('Fill in all required fields'); return; }
+    if (draft.connector.oauth) { return startOAuth(); }
     setSaving(true);
     try {
       await apiFetch(`/workspaces/${slug}/connectors/connections`, {
@@ -282,7 +309,9 @@ export default function ConnectionsPage() {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2"><Plug className="h-4 w-4" /> Connect {draft?.connector.name}</DialogTitle>
             <DialogDescription>
-              Enter this app’s credentials. They’re validated and stored encrypted by the connector engine; we keep only a reference, scoped to this workspace.
+              {draft?.connector.oauth
+                ? 'Enter your OAuth app’s Client ID and secret, then authorize in the popup. Tokens are stored encrypted by the connector engine; we keep only a reference.'
+                : 'Enter this app’s credentials. They’re validated and stored encrypted by the connector engine; we keep only a reference, scoped to this workspace.'}
             </DialogDescription>
           </DialogHeader>
           {draft && (
@@ -311,7 +340,8 @@ export default function ConnectionsPage() {
           <DialogFooter>
             <Button variant="ghost" onClick={() => setDraft(null)} disabled={saving}>Cancel</Button>
             <Button onClick={create} disabled={saving || draftIncomplete} className="gap-1.5">
-              {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plug className="h-4 w-4" />} Connect
+              {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plug className="h-4 w-4" />}
+              {draft?.connector.oauth ? 'Authorize' : 'Connect'}
             </Button>
           </DialogFooter>
         </DialogContent>

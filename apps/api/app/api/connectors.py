@@ -127,9 +127,9 @@ async def list_connectors(slug: str, db: Session = Depends(get_db),
 
     out = []
     for key, p in best.items():
-        auth = p.get("auth") if isinstance(p.get("auth"), dict) else None
-        auth_type, auth_fields = ap.auth_schema(auth)
+        auth_type, auth_fields = ap.auth_schema(p.get("auth"))   # auth may be a dict or a list
         enabled = _connector_enabled(key)
+        is_oauth = auth_type == "OAUTH2"
         out.append({
             "key": key,
             "piece_name": p.get("name"),
@@ -138,13 +138,17 @@ async def list_connectors(slug: str, db: Session = Depends(get_db),
             "logo_url": p.get("logoUrl"),
             "categories": p.get("categories") or [],
             "auth_type": auth_type,
-            # The connect-form schema (empty for OAuth/no-auth) — the UI renders one input per field.
+            # The connect-form schema — for OAuth2 these are the per-connection client_id/secret the
+            # owner supplies before the consent redirect (CE has no platform OAuth app).
             "auth_fields": auth_fields,
-            # Enabled = in the curated allow-list (admin-vetted). Connectable = enabled AND a form-based
-            # auth (SECRET_TEXT / CUSTOM_AUTH / BASIC_AUTH) we can capture directly; OAuth2 needs a
-            # per-provider app first, so it stays "needs setup".
+            # True → route the UI through the OAuth consent flow (/connector-oauth) instead of a
+            # direct form POST.
+            "oauth": is_oauth,
+            # Enabled = allow-list. Connectable = enabled AND either a form-based auth we POST
+            # directly (SECRET_TEXT/CUSTOM_AUTH/BASIC_AUTH) OR OAuth2 (via the consent flow).
             "enabled": enabled,
-            "connectable": enabled and auth_type in ap.FORM_AUTH_TYPES and bool(auth_fields),
+            "connectable": enabled and bool(auth_fields)
+                           and (auth_type in ap.FORM_AUTH_TYPES or is_oauth),
             "actions": p.get("actions") if isinstance(p.get("actions"), int) else len(p.get("actions") or {}),
             "triggers": p.get("triggers") if isinstance(p.get("triggers"), int) else len(p.get("triggers") or {}),
         })

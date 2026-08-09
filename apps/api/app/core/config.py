@@ -148,6 +148,10 @@ class Settings(BaseSettings):
     # built-in set; or a comma-separated key list (short piece names, e.g. "openai,slack,gmail"). The
     # full catalog stays browsable regardless; this only gates which can be connected/used.
     CONNECTOR_ALLOWLIST: Optional[str] = None
+    # Public base URL of THIS api for the connector OAuth2 redirect (atlas #506). The callback is
+    # ``{base}/api/v1/connector-oauth/callback`` — it must be registered verbatim in each provider's
+    # OAuth app. Unset → derived from the incoming request (works, but pin it in prod for stability).
+    CONNECTOR_OAUTH_REDIRECT_BASE: Optional[str] = None
     # Which pipeline execution substrate runs a pipeline (atlas #539). ``inline`` = today's
     # synchronous in-process executor (default — behaviour-preserving); ``langgraph`` = durable
     # LangGraph runtime (checkpointed, crash-recoverable); ``inngest`` = durable Inngest functions.

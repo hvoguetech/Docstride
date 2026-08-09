@@ -52,6 +52,15 @@ class ConnectorEngine(ABC):
         ``fields`` are the credential form values keyed by field name."""
 
     @abstractmethod
+    def create_oauth2_connection(self, db: Session, ws: Workspace, *, connector_key: str,
+                                 piece_name: str, display_name: str, client_id: str, client_secret: str,
+                                 code: str, redirect_url: str, scope: str,
+                                 authorization_method: Optional[str] = None,
+                                 code_verifier: Optional[str] = None, created_by_id=None) -> ConnectorConnection:
+        """Create an OAUTH2 connection from a completed consent (``code`` + client creds). The engine
+        exchanges the code for tokens and stores them; we keep only a reference."""
+
+    @abstractmethod
     def list_connections(self, db: Session, ws: Workspace) -> list[ConnectorConnection]: ...
 
     @abstractmethod
@@ -93,6 +102,18 @@ class ActivepiecesEngine(ConnectorEngine):
         from . import activepieces_client as ap
         return ap.get_piece_actions(connection.piece_name)
 
+    def _record(self, db: Session, ws: Workspace, *, connector_key: str, piece_name: str,
+                display_name: str, created: dict, external_id: str, created_by_id) -> ConnectorConnection:
+        """Persist our mapping row for an already-created AP connection (the tenant boundary)."""
+        ce_id = str(created.get("id") or "")
+        row = ConnectorConnection(
+            workspace_id=ws.id, connector_key=connector_key, piece_name=piece_name,
+            display_name=display_name, ce_connection_id=ce_id, ce_external_id=external_id,
+            engine=self.name, native_ref=ce_id, created_by_id=created_by_id,
+        )
+        db.add(row); db.commit(); db.refresh(row)
+        return row
+
     def create_connection(self, db: Session, ws: Workspace, *, connector_key: str, piece_name: str,
                           display_name: str, auth_type: str, fields: dict,
                           created_by_id) -> ConnectorConnection:
@@ -103,14 +124,27 @@ class ActivepiecesEngine(ConnectorEngine):
             project_id=project_id, piece_name=piece_name, display_name=display_name,
             external_id=external_id, auth_type=auth_type, fields=fields,
         )
-        ce_id = str(created.get("id") or "")
-        row = ConnectorConnection(
-            workspace_id=ws.id, connector_key=connector_key, piece_name=piece_name,
-            display_name=display_name, ce_connection_id=ce_id, ce_external_id=external_id,
-            engine=self.name, native_ref=ce_id, created_by_id=created_by_id,
+        return self._record(db, ws, connector_key=connector_key, piece_name=piece_name,
+                            display_name=display_name, created=created, external_id=external_id,
+                            created_by_id=created_by_id)
+
+    def create_oauth2_connection(self, db: Session, ws: Workspace, *, connector_key: str,
+                                 piece_name: str, display_name: str, client_id: str, client_secret: str,
+                                 code: str, redirect_url: str, scope: str,
+                                 authorization_method: Optional[str] = None,
+                                 code_verifier: Optional[str] = None, created_by_id=None) -> ConnectorConnection:
+        from . import activepieces_client as ap, connector_provisioning as cp
+        project_id = cp.get_or_create_ap_project(db, ws)
+        external_id = f"ws_{ws.id.hex}__{connector_key}__{uuid.uuid4().hex[:8]}"
+        created = ap.create_oauth2_connection(
+            project_id=project_id, piece_name=piece_name, display_name=display_name,
+            external_id=external_id, client_id=client_id, client_secret=client_secret, code=code,
+            redirect_url=redirect_url, scope=scope, authorization_method=authorization_method,
+            code_verifier=code_verifier,
         )
-        db.add(row); db.commit(); db.refresh(row)
-        return row
+        return self._record(db, ws, connector_key=connector_key, piece_name=piece_name,
+                            display_name=display_name, created=created, external_id=external_id,
+                            created_by_id=created_by_id)
 
     def list_connections(self, db: Session, ws: Workspace) -> list[ConnectorConnection]:
         return (

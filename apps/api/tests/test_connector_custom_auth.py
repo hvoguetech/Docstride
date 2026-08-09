@@ -44,9 +44,10 @@ def test_auth_schema_basic_auth():
     assert fields[1]["secret"] is True
 
 
-def test_auth_schema_oauth2_has_no_form():
+def test_auth_schema_oauth2_client_creds():
     atype, fields = ap.auth_schema({"type": "OAUTH2"})
-    assert atype == "OAUTH2" and fields == []
+    assert atype == "OAUTH2"
+    assert [f["name"] for f in fields] == ["client_id", "client_secret"]
 
 
 # ── pure: _build_connection_value (form fields → AP value payload) ─────────────────
@@ -104,8 +105,9 @@ def test_catalog_flags(client, support_ws, catalog):
     # SECRET_TEXT, enabled → connectable
     assert by["openai"]["connectable"] and by["openai"]["auth_fields"][0]["name"] == "secret_text"
 
-    # OAUTH2, enabled → NOT connectable (needs per-provider app), no form fields → "needs setup"
-    assert by["slack"]["enabled"] and not by["slack"]["connectable"] and by["slack"]["auth_fields"] == []
+    # OAUTH2, enabled → connectable via the consent flow (client_id/secret fields), oauth=True
+    assert by["slack"]["enabled"] and by["slack"]["connectable"] and by["slack"]["oauth"] is True
+    assert [f["name"] for f in by["slack"]["auth_fields"]] == ["client_id", "client_secret"]
 
     # not in allow-list → not enabled (→ "not enabled")
     assert by["notion"]["enabled"] is False and by["notion"]["connectable"] is False
@@ -228,3 +230,81 @@ def test_enablement_explicit_list(monkeypatch):
     monkeypatch.setattr(settings, "CONNECTOR_ALLOWLIST", "openai, slack")
     assert c._connector_enabled("openai") is True and c._connector_enabled("slack") is True
     assert c._connector_enabled("jira-cloud") is False
+
+
+# ── OAuth2: schema, catalog flag, start/callback consent flow ──────────────────────
+
+def test_auth_schema_oauth2_list_form():
+    atype, fields = ap.auth_schema([{"type": "OAUTH2", "authUrl": "x", "scope": ["a"]}])
+    assert atype == "OAUTH2"
+    assert [f["name"] for f in fields] == ["client_id", "client_secret"]
+    assert fields[1]["secret"] is True
+
+
+def test_catalog_marks_oauth2(client, support_ws, monkeypatch):
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "ACTIVEPIECES_URL", "http://ap.test")
+    monkeypatch.setattr(settings, "CONNECTOR_ALLOWLIST", "*")
+    pieces = [{"name": "@activepieces/piece-google-sheets", "displayName": "Google Sheets",
+               "pieceType": "OFFICIAL",
+               "auth": [{"type": "OAUTH2", "authUrl": "https://g/auth", "scope": ["s1", "s2"]}]}]
+    monkeypatch.setattr(ap, "list_pieces", lambda: list(pieces))
+    r = client.get(f"/api/v1/workspaces/{support_ws.slug}/connectors")
+    g = next(c for c in r.json()["connectors"] if c["key"] == "google-sheets")
+    assert g["auth_type"] == "OAUTH2" and g["oauth"] is True and g["connectable"] is True
+    assert [f["name"] for f in g["auth_fields"]] == ["client_id", "client_secret"]
+
+
+@pytest.fixture()
+def oauth_env(monkeypatch):
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "CONNECTOR_ALLOWLIST", "*")
+    monkeypatch.setattr(settings, "CONNECTOR_OAUTH_REDIRECT_BASE", "https://api.test")
+    monkeypatch.setattr(ap, "is_configured", lambda: True)
+    monkeypatch.setattr(ap, "piece_oauth2_meta", lambda pn: {
+        "auth_url": "https://accounts.google.com/o/oauth2/auth", "scope": "s1 s2",
+        "pkce": False, "authorization_method": None})
+
+
+def _start(client, slug, **over):
+    body = {"slug": slug, "connector_key": "google-sheets",
+            "piece_name": "@activepieces/piece-google-sheets", "display_name": "Sheets",
+            "client_id": "cid", "client_secret": "csecret"}
+    body.update(over)
+    return client.post("/api/v1/connector-oauth/start", json=body)
+
+
+def test_oauth_start_returns_authorize_url(client, support_ws, oauth_env):
+    r = _start(client, support_ws.slug)
+    assert r.status_code == 200, r.text
+    url = r.json()["authorize_url"]
+    assert url.startswith("https://accounts.google.com/o/oauth2/auth?")
+    assert "client_id=cid" in url and "state=" in url
+    assert "redirect_uri=https%3A%2F%2Fapi.test%2Fapi%2Fv1%2Fconnector-oauth%2Fcallback" in url
+
+
+def test_oauth_start_requires_creds(client, support_ws, oauth_env):
+    r = _start(client, support_ws.slug, client_id="  ", client_secret="")
+    assert r.status_code == 422
+
+
+def test_oauth_callback_completes(client, support_ws, oauth_env, monkeypatch):
+    import types
+    from urllib.parse import parse_qs, urlsplit
+    seen = {}
+
+    class _Eng:
+        def create_oauth2_connection(self, db, ws, **kw):
+            seen.update(kw); return types.SimpleNamespace(id="c1")
+
+    monkeypatch.setattr(connector_engine, "resolve_connector_engine", lambda engine=None: _Eng())
+    state = parse_qs(urlsplit(_start(client, support_ws.slug).json()["authorize_url"]).query)["state"][0]
+    cb = client.get(f"/api/v1/connector-oauth/callback?code=AUTHCODE&state={state}")
+    assert cb.status_code == 200 and "connected" in cb.text.lower()
+    assert seen["code"] == "AUTHCODE" and seen["client_id"] == "cid" and seen["client_secret"] == "csecret"
+    assert seen["redirect_url"].endswith("/api/v1/connector-oauth/callback")
+
+
+def test_oauth_callback_rejects_bad_state(client, oauth_env):
+    cb = client.get("/api/v1/connector-oauth/callback?code=x&state=not-a-valid-token")
+    assert cb.status_code == 200 and "fail" in cb.text.lower()
