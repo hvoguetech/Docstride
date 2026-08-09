@@ -1492,6 +1492,15 @@ export function SpecStudioChat({
           {sessionNode}
           {askNode}
           {liveRunNode}
+          {/* In-transcript activity indicator: the button spinner alone left the chat window looking
+              idle between Send and the first streamed token (classifier + run startup). Show a working
+              bubble whenever we're routing/generating and the live run hasn't started streaming yet. */}
+          {(routing || busy || asking) && !launch && (
+            <div className="flex items-center gap-2 rounded-lg bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+              <span>{routing ? 'Understanding your request…' : asking ? 'Looking that up…' : 'Working on it…'}</span>
+            </div>
+          )}
           {children}
           {refineDialog}
           {uploadTypeDialog}
