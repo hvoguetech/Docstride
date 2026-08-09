@@ -24,6 +24,8 @@ import {
 import { Sparkles, ChevronDown, Users, CheckCircle2, MessageSquare, Loader2, History, Paperclip } from 'lucide-react';
 import { toast } from 'sonner';
 import { relativeTime } from '@/lib/relative-time';
+import { MentionTextarea } from '@/components/mention-textarea';
+import { MarkdownText } from '@/components/markdown-text';
 import { ShareDialog } from '../[owner]/[repo]/docs/[docId]/share-dialog';
 import { SpecReviewPanel } from '../[owner]/[repo]/docs/[docId]/spec-review-panel';
 import { SpecHistory } from './spec-history';
@@ -193,7 +195,7 @@ export function SpecActions({ owner, repo, docId, annotate, onAnnotateChange }: 
                       </span>
                     )}
                   </div>
-                  <div className={'whitespace-pre-wrap ' + (c.resolved ? 'text-muted-foreground line-through' : '')}>{c.body}</div>
+                  <MarkdownText content={c.body} className={c.resolved ? 'text-muted-foreground line-through' : ''} />
                   {c.attachments && c.attachments.length > 0 && (
                     <div className="mt-1 flex flex-wrap gap-1.5">
                       {c.attachments.map((a) => (
@@ -262,7 +264,7 @@ export function SpecActions({ owner, repo, docId, annotate, onAnnotateChange }: 
         <DialogContent>
           <DialogHeader><DialogTitle>Add Comment</DialogTitle></DialogHeader>
           <div className="space-y-3">
-            <Textarea value={commentBody} onChange={(e) => setCommentBody(e.target.value)} rows={4} placeholder="Your comment…" autoFocus />
+            <MentionTextarea owner={owner} repo={repo} value={commentBody} onChange={(e) => setCommentBody(e.target.value)} rows={4} placeholder="Your comment… @ people, issues, docs · # issues" autoFocus />
             <div className="space-y-1.5">
               <Label htmlFor="comment-section">Section (optional)</Label>
               <Input id="comment-section" value={commentSection} onChange={(e) => setCommentSection(e.target.value)} placeholder="e.g. Section 2: OAuth" />

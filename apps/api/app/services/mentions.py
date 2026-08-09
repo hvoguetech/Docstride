@@ -113,7 +113,8 @@ def sync_mentions(
 
     Idempotent: adds newly-mentioned users, deletes ones no longer present, leaves
     surviving rows (and their read-state) untouched. Flushes but does NOT commit —
-    the caller owns the transaction. Returns the recipient user-ids after sync."""
+    the caller owns the transaction. Returns the ids of the NEWLY-created mention rows
+    (so the caller can notify them after commit)."""
     if source_type not in MENTION_SOURCE_TYPES:
         raise ValueError(f"unknown mention source_type: {source_type}")
 
@@ -131,31 +132,100 @@ def sync_mentions(
             db.delete(m)
 
     ws_id = getattr(repository, "workspace_id", None)
+    new_mentions = []
     for uid in desired - existing_ids:
-        db.add(
-            Mention(
-                source_type=source_type,
-                source_id=source_id,
-                repository_id=repository.id,
-                workspace_id=ws_id,
-                mentioned_user_id=uid,
-                author_id=author_id,
-            )
+        m = Mention(
+            source_type=source_type,
+            source_id=source_id,
+            repository_id=repository.id,
+            workspace_id=ws_id,
+            mentioned_user_id=uid,
+            author_id=author_id,
         )
+        db.add(m)
+        new_mentions.append(m)
     db.flush()
-    return list(desired)
+    return [m.id for m in new_mentions]
 
 
 def sync_mentions_safe(db: Session, **kwargs) -> None:
     """Best-effort ``sync_mentions`` for call sites where the primary write is already
     committed — a mention failure must never break commenting/editing. On error, roll
-    back only the (uncommitted) mention work and log."""
+    back only the (uncommitted) mention work and log. After commit, ping each newly-
+    mentioned person on Slack (best-effort) so "@Raj, do we still require B?" reaches
+    them where they work, not just the in-app inbox."""
+    new_ids: list = []
     try:
-        sync_mentions(db, **kwargs)
+        new_ids = sync_mentions(db, **kwargs)
         db.commit()
     except Exception:
         db.rollback()
         logger.warning("mention sync failed for %s", kwargs.get("source_type"), exc_info=True)
+        return
+    for mid in new_ids:
+        _schedule_slack_dm(mid)
+
+
+def _schedule_slack_dm(mention_id) -> None:
+    """Fire-and-forget Slack DM for a newly-created mention, off the request path (own session).
+    Gated by MENTION_SLACK_NOTIFY; never raises. Skipped under pytest — a background thread opening
+    its own session would fight the transactional test harness (delivery logic is tested directly)."""
+    import os
+    from ..core.config import settings
+    if not getattr(settings, "MENTION_SLACK_NOTIFY", True) or os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    try:
+        import threading
+        threading.Thread(target=notify_mention_slack, args=(mention_id,), daemon=True).start()
+    except Exception:  # pragma: no cover - scheduling is best-effort
+        logger.debug("could not schedule slack DM for mention %s", mention_id, exc_info=True)
+
+
+def notify_mention_slack(mention_id, db: Optional[Session] = None) -> None:
+    """DM the @mentioned user on Slack (runs post-commit). Fail-open: no Slack install for the
+    workspace / the user isn't on that Slack (email lookup miss) / any error → silently skip; the
+    in-app inbox mention still stands. The Slack id is resolved from the user's email. Opens its own
+    session unless ``db`` is provided (the background path passes none; tests can pass the test db)."""
+    from ..core.database import SessionLocal
+    from ..core.config import settings
+    from . import slack_install
+    from .connectors import slack_api
+
+    own = db is None
+    if own:
+        db = SessionLocal()
+    try:
+        mention = db.query(Mention).filter(Mention.id == mention_id).first()
+        if mention is None:
+            return
+        ws_id = mention.workspace_id
+        if ws_id is None and mention.repository_id:
+            repo = db.query(Repository).filter(Repository.id == mention.repository_id).first()
+            ws_id = repo.workspace_id if repo else None
+        if ws_id is None:
+            return
+        bot = slack_install.bot_token_for_workspace(db, ws_id)
+        if not bot:
+            return
+        user = db.query(User).filter(User.id == mention.mentioned_user_id).first()
+        email = getattr(user, "email", None)
+        if not email:
+            return
+        slack_uid = slack_api.lookup_user_by_email(bot, email)
+        if not slack_uid:
+            return
+        ctx = resolve_context(db, mention)
+        author = ctx.get("author_username") or "Someone"
+        title = ctx.get("title") or "mentioned you"
+        link = ctx.get("link")
+        base = (settings.FRONTEND_BASE_URL or "").rstrip("/")
+        url = f"{base}{link}" if link else f"{base}/inbox"
+        slack_api.post_message(bot, slack_uid, f"*@{author}* {title}\n{url}")
+    except Exception:  # pragma: no cover - delivery is best-effort
+        logger.debug("slack mention DM failed for %s", mention_id, exc_info=True)
+    finally:
+        if own:
+            db.close()
 
 
 # ── Inbox ───────────────────────────────────────────────────────────────────

@@ -111,6 +111,36 @@ def test_catalog_flags(client, support_ws, catalog):
     assert by["notion"]["enabled"] is False and by["notion"]["connectable"] is False
 
 
+# ── catalog: de-dup packages that collapse to the same key (Cashfree) ──────────────
+
+def test_piece_preference_prefers_canonical_then_version():
+    from app.api import connectors as c
+    stray = {"name": "@activepieces/cashfree-payments", "version": "0.0.1"}
+    canon = {"name": "@activepieces/piece-cashfree-payments", "version": "0.1.7"}
+    assert c._piece_preference(canon) > c._piece_preference(stray)         # canonical wins
+    lo = {"name": "@activepieces/piece-x", "version": "1.2.0"}
+    hi = {"name": "@activepieces/piece-x", "version": "1.10.0"}
+    assert c._piece_preference(hi) > c._piece_preference(lo)               # 1.10 > 1.2 numerically
+
+
+def test_catalog_collapses_duplicate_key(client, support_ws, monkeypatch):
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "ACTIVEPIECES_URL", "http://ap.test")
+    monkeypatch.setattr(settings, "CONNECTOR_ALLOWLIST", "cashfree-payments")
+    pieces = [
+        {"name": "@activepieces/cashfree-payments", "displayName": "Cashfree Payments",
+         "pieceType": "OFFICIAL", "version": "0.0.1", "auth": {"type": "SECRET_TEXT"}},
+        {"name": "@activepieces/piece-cashfree-payments", "displayName": "Cashfree Payments",
+         "pieceType": "OFFICIAL", "version": "0.1.7", "auth": {"type": "SECRET_TEXT"}},
+    ]
+    monkeypatch.setattr(ap, "list_pieces", lambda: list(pieces))
+    r = client.get(f"/api/v1/workspaces/{support_ws.slug}/connectors")
+    assert r.status_code == 200
+    cf = [c for c in r.json()["connectors"] if c["key"] == "cashfree-payments"]
+    assert len(cf) == 1                                              # rendered once, not twice
+    assert cf[0]["piece_name"] == "@activepieces/piece-cashfree-payments"  # canonical/highest ver
+
+
 # ── create: routes auth_type + fields to the engine; validates ─────────────────────
 
 @pytest.fixture()
