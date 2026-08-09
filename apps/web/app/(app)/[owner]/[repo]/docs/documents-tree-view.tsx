@@ -67,6 +67,12 @@ interface DocumentsTreeViewProps {
   onNewSubfolder?: (parentId: string) => void;
   onRenameFolder?: (id: string, current: string) => void;
   onDeleteFolder?: (id: string, name: string) => void;
+  // External DOCUMENT management (same follow-up): rename / delete / move for docs in readOnly nav
+  // mode. onMoveDoc reuses the built-in move dialog (workspace folder picker) — on confirm the tree
+  // calls back with the chosen destination folder id (null = root) instead of hitting a repo endpoint.
+  onRenameDoc?: (id: string, current: string) => void;
+  onDeleteDoc?: (id: string, name: string) => void;
+  onMoveDoc?: (id: string, destFolderId: string | null) => void;
 }
 
 type MoveTarget = { kind: 'document' | 'file'; id: string; name: string; folderId: string | null };
@@ -82,6 +88,9 @@ interface TreeActions {
   onNewSubfolder?: (parentId: string) => void;
   onRenameFolder?: (id: string, current: string) => void;
   onDeleteFolder?: (id: string, name: string) => void;
+  onRenameDoc?: (id: string, current: string) => void;
+  onDeleteDoc?: (id: string, name: string) => void;
+  onMoveDoc?: (id: string, destFolderId: string | null) => void;
   busy: string | null;
   openFolder: (id: string) => void;
   newDoc: (folderId: string) => void;
@@ -335,7 +344,8 @@ function DocRow({ doc, owner, repo, level, activeDocId }: {
           {doc.title}
         </Link>
       )}
-      {a.onShareDoc && (
+      {/* Standalone Share hides when the readOnly "…" menu is present (Share lives inside it). */}
+      {a.onShareDoc && !(a.readOnly && (a.onRenameDoc || a.onDeleteDoc || a.onMoveDoc)) && (
         <Button
           variant="ghost" size="sm"
           className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0"
@@ -344,6 +354,40 @@ function DocRow({ doc, owner, repo, level, activeDocId }: {
         >
           <Share2 className="h-3.5 w-3.5" />
         </Button>
+      )}
+      {a.readOnly && (a.onRenameDoc || a.onDeleteDoc || a.onMoveDoc || a.onShareDoc) && (
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="ghost" size="sm" className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0">
+            {a.busy === doc.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <MoreHorizontal className="h-3.5 w-3.5" />}
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {a.onRenameDoc && (
+            <DropdownMenuItem onClick={() => a.onRenameDoc!(doc.id, doc.title)}>
+              <Edit className="h-4 w-4 mr-2" /> Rename
+            </DropdownMenuItem>
+          )}
+          {a.onMoveDoc && (
+            <DropdownMenuItem onClick={() => a.startMove({ kind: 'document', id: doc.id, name: doc.title, folderId: doc.folderId })}>
+              <Folder className="h-4 w-4 mr-2" /> Move
+            </DropdownMenuItem>
+          )}
+          {a.onShareDoc && (
+            <DropdownMenuItem onClick={() => a.onShareDoc!(doc.id, doc.title)}>
+              <Share2 className="h-4 w-4 mr-2" /> Share
+            </DropdownMenuItem>
+          )}
+          {a.onDeleteDoc && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem className="text-red-600" onClick={() => a.onDeleteDoc!(doc.id, doc.title)}>
+                <Trash2 className="h-4 w-4 mr-2" /> Delete
+              </DropdownMenuItem>
+            </>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
       )}
       {!a.readOnly && (
       <DropdownMenu>
@@ -551,6 +595,7 @@ export function DocumentsTreeView({
   folders, documents, files, owner, repo, activeFolderId, activeDocId,
   linkBase, readOnly = false, fileDownloadBase, onSelectDoc, onShareDoc, onShareFolder,
   onNewSubfolder, onRenameFolder, onDeleteFolder,
+  onRenameDoc, onDeleteDoc, onMoveDoc,
 }: DocumentsTreeViewProps) {
   const docsBase = linkBase ?? `/${owner}/${repo}/docs`;
   const dlBase = fileDownloadBase ?? `/repos/${owner}/${repo}/folders/files`;
@@ -652,6 +697,7 @@ export function DocumentsTreeView({
     owner, repo, busy,
     linkBase: docsBase, readOnly, onSelectDoc, onShareDoc, onShareFolder,
     onNewSubfolder, onRenameFolder, onDeleteFolder,
+    onRenameDoc, onDeleteDoc, onMoveDoc,
     selectMode, selectedDocs, toggleDoc,
     openFolder: (id) => router.push(`/${owner}/${repo}/docs?folder=${id}`),
     newDoc: (folderId) => router.push(folderId ? `/${owner}/${repo}/docs?folder=${folderId}&new=document` : `/${owner}/${repo}/docs?new=document`),
@@ -798,6 +844,12 @@ export function DocumentsTreeView({
     if (!moveTarget) return;
     const t = moveTarget;
     setMoveTarget(null);
+    // readOnly (workspace) scope: docs move via the external callback (workspace endpoint); the
+    // built-in repo PATCH path is only used in repo mode.
+    if (readOnly && t.kind === 'document' && onMoveDoc) {
+      onMoveDoc(t.id, destFolderId);
+      return;
+    }
     await run(t.id, async () => {
       const path = t.kind === 'document' ? `${base}/documents/${t.id}` : `${base}/folders/files/${t.id}`;
       await apiFetch(path, { method: 'PATCH', body: JSON.stringify({ folder_id: destFolderId }) });
