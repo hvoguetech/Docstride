@@ -157,9 +157,17 @@ async def create_decision(
     if body.workspace_id and body.workspace_id not in ws_ids:
         raise HTTPException(status_code=403, detail="no access to that workspace")
 
+    # The workspace is the unit (decision-graph plan, B): a repo/product is an optional tag, so a
+    # repo-scoped decision also carries its repo's workspace_id → it rolls up to the workspace list.
+    workspace_id = body.workspace_id
+    if body.repository_id and not workspace_id:
+        from ..models.repository import Repository
+        repo = db.query(Repository).filter(Repository.id == body.repository_id).first()
+        workspace_id = repo.workspace_id if repo else None
+
     decision = Decision(
         repository_id=body.repository_id,
-        workspace_id=body.workspace_id,
+        workspace_id=workspace_id,
         source="manual",
         header=(body.header or None),
         prompt=body.prompt,
