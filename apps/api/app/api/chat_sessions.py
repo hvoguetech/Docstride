@@ -42,6 +42,10 @@ class PromoteIn(BaseModel):
     category_slug: Optional[str] = None  # the spec TYPE to create (blank of that type)
 
 
+class ChatSessionUpdate(BaseModel):
+    title: Optional[str] = None
+
+
 def _topic(session_id) -> str:
     return f"chatsession:{session_id}"
 
@@ -154,6 +158,41 @@ async def get_chat_session(
 ):
     s = _session_or_404(session_id, db, current_user)
     return _session_dict(s)
+
+
+@router.patch("/chat-sessions/{session_id}")
+async def rename_chat_session(
+    session_id: str,
+    data: ChatSessionUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Rename a chat session (its title in the Chats rail)."""
+    s = _session_or_404(session_id, db, current_user)
+    if data.title is not None:
+        s.title = ((data.title or "").strip()[:200]) or None
+        db.commit()
+        db.refresh(s)
+    return _session_dict(s)
+
+
+@router.delete("/chat-sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_chat_session(
+    session_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Delete a chat session (its messages cascade). A session already promoted to a spec backs a
+    real document — refuse here so deleting a chat can't silently orphan/remove a spec."""
+    s = _session_or_404(session_id, db, current_user)
+    if s.document_id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This chat was promoted to a spec — delete the spec instead.",
+        )
+    db.delete(s)  # messages cascade via the relationship's delete-orphan
+    db.commit()
+    return None
 
 
 @router.get("/chat-sessions/{session_id}/messages")

@@ -37,7 +37,7 @@ import {
 import {
   Sparkles, Plus, LayoutGrid, PenTool, ClipboardCheck, Monitor, Activity, ArrowRight,
   ScrollText, Github, Search, ChevronDown, ExternalLink, Network, FileText, MessageSquare,
-  Rocket, MoreHorizontal, Loader2, SlidersHorizontal,
+  Rocket, MoreHorizontal, Loader2, SlidersHorizontal, Pencil, Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { SessionChat } from '@/components/builder/session-chat';
@@ -58,6 +58,24 @@ interface ReposResponse {
 }
 // A repo attached to a spec purely for the agent to SCAN/ground on (atlas #502) — no project created.
 type ScanRepo = { owner: string; repo: string; github_url: string; branch: string | null };
+
+// Compact "3m ago" style stamp for the Chats rail; falls back to a local date past a week.
+function relTime(iso?: string | null): string {
+  if (!iso) return '';
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return '';
+  const secs = Math.max(0, Math.round((Date.now() - then) / 1000));
+  if (secs < 45) return 'just now';
+  const mins = Math.round(secs / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.round(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.round(hrs / 24);
+  if (days < 7) return `${days}d ago`;
+  const weeks = Math.round(days / 7);
+  if (weeks < 5) return `${weeks}w ago`;
+  return new Date(iso).toLocaleDateString();
+}
 // "Attach repos to scan" (#502) is hidden per product decision — it served no clear purpose in the
 // Builder. The backend (scan-repos endpoints, scan_repos on generate) is left intact; flip this to
 // re-enable the UI (the menu item, the picker dialog, and the scope-bar attach chips/button).
@@ -140,7 +158,7 @@ export default function BuilderPage() {
 
   // Chat sessions (atlas #527) — pre-spec conversations that live in the Builder. Only the
   // NOT-yet-promoted ones (no document_id) are "chats"; promoted ones appear as specs above.
-  const [sessions, setSessions] = useState<{ id: string; title: string | null }[]>([]);
+  const [sessions, setSessions] = useState<{ id: string; title: string | null; updated_at?: string | null; last_message?: string | null }[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
 
   const loadSpecs = useCallback(() => {
@@ -151,10 +169,10 @@ export default function BuilderPage() {
 
   const loadSessions = useCallback((slug: string) => {
     if (!slug) { setSessions([]); return; }
-    apiFetch<{ sessions: { id: string; title: string | null; document_id: string | null }[] }>(
+    apiFetch<{ sessions: { id: string; title: string | null; document_id: string | null; updated_at?: string | null; last_message?: string | null }[] }>(
       `/workspaces/${slug}/chat-sessions`)
       .then((r) => setSessions((r?.sessions ?? []).filter((s) => !s.document_id)
-        .map((s) => ({ id: s.id, title: s.title }))))
+        .map((s) => ({ id: s.id, title: s.title, updated_at: s.updated_at, last_message: s.last_message }))))
       .catch(() => setSessions([]));
   }, []);
 
@@ -191,6 +209,45 @@ export default function BuilderPage() {
   };
 
   const pickSession = (id: string) => { setActiveDoc(null); setActiveSessionId(id); };
+
+  // Rail row actions — rename / delete / promote-to-spec, so a chat is manageable in place.
+  const renameSession = async (id: string, current: string | null) => {
+    const next = window.prompt('Rename chat', current || '');
+    if (next === null) return;                       // cancelled
+    const title = next.trim();
+    // optimistic: reflect the new title immediately, then persist
+    setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, title: title || null } : s)));
+    try {
+      await apiFetch(`/chat-sessions/${id}`, { method: 'PATCH', body: JSON.stringify({ title }) });
+    } catch {
+      toast.error('Could not rename chat');
+      loadSessions(workspaceSlug);                   // reconcile on failure
+    }
+  };
+
+  const deleteSession = async (id: string) => {
+    if (!window.confirm('Delete this chat and its conversation? This cannot be undone.')) return;
+    try {
+      await apiFetch(`/chat-sessions/${id}`, { method: 'DELETE' });
+      setSessions((prev) => prev.filter((s) => s.id !== id));
+      if (activeSessionId === id) setActiveSessionId(null);
+    } catch (e) {
+      // 409 = promoted to a spec; other = generic
+      toast.error(e instanceof Error && /promoted/i.test(e.message)
+        ? 'This chat was promoted to a spec — delete the spec instead.'
+        : 'Could not delete chat');
+    }
+  };
+
+  const promoteSession = async (id: string) => {
+    try {
+      const r = await apiFetch<{ document_id: string }>(
+        `/chat-sessions/${id}/promote`, { method: 'POST', body: '{}' });
+      handleSessionPromoted(r.document_id);
+    } catch {
+      toast.error('Could not promote chat to a spec');
+    }
+  };
 
   // Promote a session → a spec: leave session mode, focus the new spec (repo-bound if it shows in
   // the switcher, else open the workspace doc view). Reload both lists.
@@ -669,22 +726,61 @@ export default function BuilderPage() {
                 <p className="px-2 py-4 text-center text-xs text-muted-foreground">
                   No chats yet. Start one with +, or describe an idea below.
                 </p>
-              ) : sessions.map((s) => (
-                <button
-                  key={s.id}
-                  type="button"
-                  onClick={() => pickSession(s.id)}
-                  className={cn(
-                    'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm',
-                    s.id === activeSessionId && !activeDocId
-                      ? 'bg-[hsl(var(--copper-soft))] text-[hsl(var(--copper))]'
-                      : 'hover:bg-muted',
-                  )}
-                >
-                  <MessageSquare className="h-3.5 w-3.5 shrink-0 opacity-70" />
-                  <span className="truncate">{s.title || 'Untitled chat'}</span>
-                </button>
-              ))}
+              ) : sessions.map((s) => {
+                const active = s.id === activeSessionId && !activeDocId;
+                return (
+                  <div
+                    key={s.id}
+                    className={cn(
+                      'group relative rounded-md',
+                      active ? 'bg-[hsl(var(--copper-soft))]' : 'hover:bg-muted',
+                    )}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => pickSession(s.id)}
+                      className="flex w-full flex-col gap-0.5 rounded-md px-2 py-1.5 pr-7 text-left"
+                    >
+                      <span className="flex items-center gap-2">
+                        <MessageSquare className={cn('h-3.5 w-3.5 shrink-0', active ? 'text-[hsl(var(--copper))]' : 'opacity-70')} />
+                        <span className={cn('truncate text-sm', active && 'text-[hsl(var(--copper))]')}>{s.title || 'Untitled chat'}</span>
+                      </span>
+                      {s.last_message ? (
+                        <span className="truncate pl-[22px] text-[11px] leading-tight text-muted-foreground">{s.last_message}</span>
+                      ) : null}
+                      {s.updated_at ? (
+                        <span className="pl-[22px] text-[10px] leading-tight text-muted-foreground/70">{relTime(s.updated_at)}</span>
+                      ) : null}
+                    </button>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <button
+                          type="button"
+                          title="Chat actions"
+                          onClick={(e) => e.stopPropagation()}
+                          className="absolute right-1 top-1 rounded p-1 text-muted-foreground opacity-0 hover:bg-background/60 focus:opacity-100 group-hover:opacity-100 data-[state=open]:opacity-100"
+                        >
+                          <MoreHorizontal className="h-3.5 w-3.5" />
+                        </button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="w-44">
+                        <DropdownMenuItem onClick={() => promoteSession(s.id)} className="gap-2">
+                          <FileText className="h-4 w-4" /> Promote to spec
+                        </DropdownMenuItem>
+                        <DropdownMenuItem onClick={() => renameSession(s.id, s.title)} className="gap-2">
+                          <Pencil className="h-4 w-4" /> Rename
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onClick={() => deleteSession(s.id)}
+                          className="gap-2 text-destructive focus:text-destructive"
+                        >
+                          <Trash2 className="h-4 w-4" /> Delete
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </div>
+                );
+              })}
             </div>
           </aside>
         )}
