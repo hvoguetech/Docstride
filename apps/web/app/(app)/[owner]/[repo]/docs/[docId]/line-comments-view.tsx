@@ -205,7 +205,7 @@ export function LineCommentsView({
                   onChange={(e) => setDraft(e.target.value)}
                   rows={2}
                   autoFocus
-                  placeholder="Leave a comment… @ to reference people, issues, or docs"
+                  placeholder="Leave a comment… @ people, issues, docs · # issues"
                   className="text-sm"
                 />
                 <div className="mt-1.5 flex justify-end gap-2">

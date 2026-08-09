@@ -28,17 +28,19 @@ const TYPE_META: Record<string, { label: string; badge: string; glyph?: string }
 };
 const DEFAULT_META = { label: 'Other', badge: 'bg-muted text-muted-foreground' };
 
-// Mirrors the backend handle grammar: a handle char run ending at the caret, preceded by "@",
-// which itself must not follow a word char or another "@" (so emails like a@b.com don't trigger).
+// Mirrors the backend handle grammar: a handle char run ending at the caret, preceded by a trigger
+// ('@' = everything, '#' = issues-only fast path), which itself must not follow a word char or
+// another trigger (so emails like a@b.com don't fire). Returns the trigger so refresh can scope.
 const HANDLE_CHAR = /[A-Za-z0-9._-]/;
+const TRIGGERS = new Set(['@', '#']);
 
-function activeMention(value: string, caret: number): { start: number; query: string } | null {
+function activeTrigger(value: string, caret: number): { start: number; query: string; sigil: string } | null {
   let i = caret - 1;
   while (i >= 0 && HANDLE_CHAR.test(value[i])) i--;
-  if (i < 0 || value[i] !== '@') return null;
+  if (i < 0 || !TRIGGERS.has(value[i])) return null;
   const before = i === 0 ? '' : value[i - 1];
-  if (before && (/\w/.test(before) || before === '@')) return null;
-  return { start: i, query: value.slice(i + 1, caret) };
+  if (before && (/\w/.test(before) || TRIGGERS.has(before))) return null;
+  return { start: i, query: value.slice(i + 1, caret), sigil: value[i] };
 }
 
 type Props = Omit<React.ComponentProps<'textarea'>, 'onChange'> & {
@@ -66,12 +68,14 @@ export function MentionTextarea({ owner, repo, value, onChange, onKeyDown, ...re
   }, []);
 
   const refresh = useCallback((val: string, caret: number) => {
-    const m = activeMention(val, caret);
+    const m = activeTrigger(val, caret);
     if (!m) { close(); return; }
     startRef.current = m.start;
     const id = ++reqId.current;
+    // '#' scopes to issues (the fast path); '@' searches everything.
+    const typesParam = m.sigil === '#' ? '&types=issue' : '';
     apiFetch<{ items: RefItem[] }>(
-      `/repos/${owner}/${repo}/mentions/suggest?q=${encodeURIComponent(m.query)}`,
+      `/repos/${owner}/${repo}/mentions/suggest?q=${encodeURIComponent(m.query)}${typesParam}`,
     )
       .then((res) => {
         if (id !== reqId.current) return; // stale response

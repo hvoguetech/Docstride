@@ -39,3 +39,15 @@ def test_suggest_back_compat_users_key(client, owner, repo):
     assert r.status_code == 200
     body = r.json()
     assert "users" in body and "items" in body
+
+
+def test_suggest_types_filter_scopes_to_issues(client, db, owner, repo, make_issue, make_spec_doc):
+    """The '#' fast path passes types=issue → only issues (no people/docs)."""
+    make_issue()
+    make_spec_doc()
+    db.flush()
+    r = client.get(f"/api/v1/repos/{owner.username}/{repo.name}/mentions/suggest?q=&types=issue")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["items"] and all(i["type"] == "issue" for i in body["items"])
+    assert body["users"] == []
