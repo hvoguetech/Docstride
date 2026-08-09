@@ -27,6 +27,7 @@ const SOURCE_LABEL: Record<string, string> = {
   spec_mcq: 'Spec question',
   proposal: 'Proposal',
   steer: 'Direction',
+  manual: 'Authored',
 };
 
 function fmt(ts: string | null): string {
