@@ -77,6 +77,18 @@ def _short_name(piece_name: str) -> str:
     return tail[len("piece-"):] if tail.startswith("piece-") else tail
 
 
+def _piece_preference(piece: dict) -> tuple:
+    """Rank for de-duping two packages that collapse to the same connector key. Some AP instances
+    carry a connector twice — a stray ``@activepieces/<name>`` beside the canonical
+    ``@activepieces/piece-<name>`` (observed for Cashfree Payments). Prefer the canonical
+    ``piece-``-named package, then the higher version."""
+    tail = (piece.get("name") or "").rsplit("/", 1)[-1]
+    canonical = 1 if tail.startswith("piece-") else 0
+    ver = tuple(int("".join(ch for ch in seg if ch.isdigit()) or 0)
+                for seg in str(piece.get("version") or "0").split("."))
+    return (canonical, ver)
+
+
 @connectors_ws_router.get("")
 async def list_connectors(slug: str, db: Session = Depends(get_db),
                           current_user: User = Depends(get_current_user_or_api_key)):
@@ -94,15 +106,26 @@ async def list_connectors(slug: str, db: Session = Depends(get_db),
         # The connector engine is unreachable — degrade gracefully, don't 500 our workspace page.
         return {"configured": True, "reachable": False, "connectors": []}
 
-    out = []
+    # Collapse duplicate short-keys before shaping: some AP instances carry a connector twice — a
+    # stray '@activepieces/<name>' beside the canonical '@activepieces/piece-<name>' — which reduce
+    # to the same key and would render twice (observed for Cashfree Payments). Keep the canonical,
+    # highest-version package per key.
+    best: dict[str, dict] = {}
     for p in pieces if isinstance(pieces, list) else []:
-        key = _short_name(p.get("name", ""))
-        # Officially-supported connectors only (skip community/unverified). Pieces without a type
-        # are kept (defensive). The full official set stays browsable; the allow-list only gates
-        # ``enabled`` (what can be connected/used) — atlas #506.
+        # Officially-supported connectors only (skip community/unverified); pieces without a type are
+        # kept (defensive). The full official set stays browsable; the allow-list only gates enabled.
         ptype = p.get("pieceType")
         if ptype and ALLOWED_PIECE_TYPES and ptype not in ALLOWED_PIECE_TYPES:
             continue
+        key = _short_name(p.get("name", ""))
+        if not key:
+            continue
+        cur = best.get(key)
+        if cur is None or _piece_preference(p) > _piece_preference(cur):
+            best[key] = p
+
+    out = []
+    for key, p in best.items():
         auth = p.get("auth") if isinstance(p.get("auth"), dict) else None
         auth_type, auth_fields = ap.auth_schema(auth)
         enabled = _connector_enabled(key)
