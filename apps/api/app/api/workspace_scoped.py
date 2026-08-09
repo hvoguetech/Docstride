@@ -1,8 +1,13 @@
 """Workspace-scoped API routes for cross-repo projects, releases, and milestones."""
 
+import hashlib
+import io
+import os
+import uuid
 from typing import Optional
 from pydantic import BaseModel
-from fastapi import APIRouter, Depends, HTTPException, status, Query
+from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form
+from fastapi.responses import FileResponse, StreamingResponse, RedirectResponse
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import func, or_
 
@@ -16,7 +21,10 @@ from ..models.project import Project, ProjectColumn, ProjectState
 from ..models.release import Release, ReleaseState
 from ..models.issue import Issue, IssueState, Milestone
 from ..models.document import Document, DocumentRevision, Folder, ContextStatus
+from ..models.file import FileAsset, FileVersion
 from ..models.document_share import DocumentShare, SHARE_ROLES
+from ..services.object_store import blob_store, make_key
+from ..services.event_bus import event_bus
 from ..schemas.document import (
     DocumentCreate,
     DocumentResponse,
@@ -1076,11 +1084,163 @@ async def get_workspace_folder_contents(
         child_folders = [f for f in child_folders if str(f.id) in vf]
         documents = [d for d in documents if str(d.id) in vd]
 
+    files = (
+        db.query(FileAsset)
+        .filter(FileAsset.folder_id == folder.id, FileAsset.workspace_id == workspace.id)
+        .order_by(FileAsset.name).all()
+    )
     return {
         "folder": FolderResponse.model_validate(folder),
         "folders": [FolderResponse.model_validate(f) for f in child_folders],
         "documents": [DocumentResponse.model_validate(d) for d in documents],
+        "files": [_serialize_ws_file(f) for f in files],
     }
+
+
+# ── Workspace-scoped files (docs-decoupling) ─────────────────────────────────────────────────────
+# Files can live directly under a workspace (FileAsset.workspace_id, repository_id NULL) in a
+# workspace folder — mirroring the repo /folders/files flow so the workspace Documents page has
+# upload/list/download parity with the old per-repo docs index. Authorized by workspace access.
+
+def _serialize_ws_file(f: FileAsset) -> dict:
+    return {
+        "id": str(f.id),
+        "name": f.name,
+        "folderId": str(f.folder_id) if f.folder_id else None,
+        "mimeType": f.name.rsplit(".", 1)[-1] if "." in f.name else "unknown",
+        "uploadedBy": str(f.uploader_id),
+        "createdAt": str(f.created_at),
+    }
+
+
+@router.get("/files")
+async def list_workspace_files(
+    slug: str,
+    folder_id: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Workspace-scoped file assets (optionally within a folder)."""
+    ws = get_workspace_or_404(slug, db, current_user)
+    q = db.query(FileAsset).filter(FileAsset.workspace_id == ws.id)
+    if folder_id:
+        q = q.filter(FileAsset.folder_id == folder_id)
+    return [_serialize_ws_file(f) for f in q.order_by(FileAsset.name).all()]
+
+
+@router.post("/files", status_code=status.HTTP_201_CREATED)
+async def upload_workspace_file(
+    slug: str,
+    file: UploadFile = File(...),
+    folder_id: Optional[str] = Form(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Upload a workspace-scoped file — a FileAsset with workspace_id set (repository_id NULL) plus a
+    first FileVersion, bytes in the shared object store. Same-name upload appends a version."""
+    ws = get_workspace_or_404(slug, db, current_user)
+    if folder_id:
+        folder = db.query(Folder).filter(
+            Folder.id == folder_id, Folder.workspace_id == ws.id,
+        ).first()
+        if not folder:
+            raise HTTPException(status_code=404, detail="Folder not found in this workspace")
+
+    contents = await file.read()
+    checksum = hashlib.sha256(contents).hexdigest()
+    mime_type = file.content_type or "application/octet-stream"
+    name = file.filename or "untitled"
+    storage_key = make_key(f"files/ws/{ws.id}/{uuid.uuid4()}", name)
+    blob_store.put_bytes(storage_key, contents, mime_type)
+
+    existing = db.query(FileAsset).filter(
+        FileAsset.workspace_id == ws.id,
+        FileAsset.name == name,
+        (FileAsset.folder_id == folder_id) if folder_id else FileAsset.folder_id.is_(None),
+    ).first()
+    if existing is not None:
+        asset = existing
+    else:
+        asset = FileAsset(
+            workspace_id=ws.id, repository_id=None,
+            folder_id=folder_id if folder_id else None,
+            name=name, uploader_id=current_user.id,
+        )
+        db.add(asset)
+        db.flush()
+
+    next_version = (db.query(func.max(FileVersion.version_number))
+                    .filter(FileVersion.file_asset_id == asset.id).scalar() or 0) + 1
+    version = FileVersion(
+        file_asset_id=asset.id, version_number=next_version, storage_key=storage_key,
+        mime_type=mime_type, size_bytes=len(contents), checksum=checksum,
+        uploader_id=current_user.id,
+    )
+    db.add(version)
+    db.flush()
+    asset.current_version_id = version.id
+    db.commit()
+    db.refresh(asset)
+
+    await event_bus.emit("file_uploaded", {
+        "file": {
+            "id": str(asset.id), "name": asset.name, "mime_type": mime_type,
+            "size_bytes": len(contents),
+            "folder": {"id": str(asset.folder_id)} if asset.folder_id else None,
+        },
+        "actor": {"id": str(current_user.id), "username": current_user.username},
+        "workspace": {"id": str(ws.id), "slug": ws.slug},
+    })
+    return _serialize_ws_file(asset)
+
+
+@router.get("/files/{file_id}/download")
+async def download_workspace_file(
+    slug: str,
+    file_id: str,
+    inline: bool = False,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Stream a workspace file's current version (``inline=true`` streams through the API for the
+    same-origin in-app viewer; otherwise a presigned redirect when the store supports it)."""
+    ws = get_workspace_or_404(slug, db, current_user)
+    asset = db.query(FileAsset).filter(
+        FileAsset.id == file_id, FileAsset.workspace_id == ws.id,
+    ).first()
+    if not asset:
+        raise HTTPException(status_code=404, detail="File not found")
+
+    version = None
+    if asset.current_version_id:
+        version = db.query(FileVersion).filter(FileVersion.id == asset.current_version_id).first()
+    if version is None:
+        version = (db.query(FileVersion).filter(FileVersion.file_asset_id == asset.id)
+                   .order_by(FileVersion.version_number.desc()).first())
+    if version is None:
+        raise HTTPException(status_code=404, detail="File content not found")
+
+    if os.path.isabs(version.storage_key) and os.path.exists(version.storage_key):
+        return FileResponse(
+            path=version.storage_key, media_type=version.mime_type, filename=asset.name,
+            content_disposition_type="inline" if inline else "attachment",
+        )
+    presigned = None
+    if not inline:
+        try:
+            presigned = blob_store.presign_get(version.storage_key, download_name=asset.name)
+        except Exception:
+            presigned = None
+    if presigned:
+        return RedirectResponse(presigned)
+    try:
+        data = blob_store.get_bytes(version.storage_key)
+    except Exception:
+        raise HTTPException(status_code=404, detail="File content not found")
+    return StreamingResponse(
+        io.BytesIO(data), media_type=version.mime_type,
+        headers={"Content-Disposition": f'inline; filename="{asset.name}"'},
+    )
 
 
 @router.patch("/folders/{folder_id}", response_model=FolderResponse)
