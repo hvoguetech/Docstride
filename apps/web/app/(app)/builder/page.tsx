@@ -886,11 +886,11 @@ export default function BuilderPage() {
                 )}
               </TabsContent>
 
-              <TabsContent value="context" className="mt-0">
+              <TabsContent value="context" className="mt-0 h-full">
                 {owner && repo ? (
                   <BuilderContext owner={owner} repo={repo} docId={activeDocId || undefined} />
                 ) : (
-                  <EmptyState icon={Network} title="Context" blurb="Once a spec is active — draft one in the chat, or pick a project's spec — its related docs, issues, graph, and a grounded Ask appear here." />
+                  <EmptyState icon={Network} title="Context" blurb="Once a spec is active — draft one in the chat, or pick a project's spec — ask questions grounded in it, or trace a #123, commit, or file path back to the spec it came from." />
                 )}
               </TabsContent>
 

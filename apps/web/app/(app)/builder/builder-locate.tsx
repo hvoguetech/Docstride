@@ -26,7 +26,7 @@ interface LocateResult {
   code: { path: string; symbol: string | null; language: string | null; snippet: string }[];
 }
 
-interface TraceResult {
+export interface TraceResult {
   ref: string; kind: string; note: string | null;
   issues: {
     number: number; title: string; state: string;
@@ -43,7 +43,7 @@ const KIND_LABEL: Record<string, string> = {
 
 // A #123 / bare number / commit SHA / file path is a reference → trace it.
 // Anything else is a search term → locate it.
-function looksLikeRef(s: string): boolean {
+export function looksLikeRef(s: string): boolean {
   const t = s.trim();
   return /^#?\d+$/.test(t) || /^[0-9a-f]{7,40}$/i.test(t) || /\//.test(t) || /\.[a-z0-9]{1,6}$/i.test(t);
 }
@@ -223,7 +223,7 @@ function LocateView({ owner, repo, res }: { owner: string; repo: string; res: Lo
   );
 }
 
-function TraceView({
+export function TraceView({
   owner, repo, res, onSearchAsText,
 }: { owner: string; repo: string; res: TraceResult; onSearchAsText: () => void }) {
   return (

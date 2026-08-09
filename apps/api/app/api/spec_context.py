@@ -173,6 +173,10 @@ async def spec_context(
 
 class AskRequest(BaseModel):
     question: str
+    # Prior turns of THIS Ask conversation (Builder Context chat), oldest→newest, so follow-up
+    # questions ("and rate limits?") resolve against what was already asked/answered. Bounded +
+    # best-effort: each turn is {role: "user"|"assistant", content: str}; ignored if malformed.
+    history: list[dict] | None = None
 
 
 def _decision_trail(db: Session, doc: Document) -> tuple[list, list]:
@@ -475,7 +479,23 @@ async def spec_ask(
         "Be concise, cite the sources you used "
         "inline like (Title), and if the answer isn't in the material, say so plainly — do not invent."
     )
-    user = f"Material:\n\n{chr(10).join(blocks)}\n\n---\nQuestion: {question}"
+    # Fold in a bounded transcript of the ongoing Ask conversation so follow-ups resolve. The answer
+    # still must come ONLY from Material — history is context for the QUESTION, not a new source.
+    convo = ""
+    if body.history:
+        lines = []
+        for turn in body.history[-6:]:
+            if not isinstance(turn, dict):
+                continue
+            content = (turn.get("content") or "").strip()
+            if not content:
+                continue
+            who = "User" if (turn.get("role") == "user") else "Assistant"
+            lines.append(f"{who}: {content[:800]}")
+        if lines:
+            convo = "Conversation so far (context for the follow-up; do NOT treat as source material):\n" \
+                    + "\n".join(lines) + "\n\n"
+    user = f"Material:\n\n{chr(10).join(blocks)}\n\n---\n{convo}Question: {question}"
     answer = (call_llm(system, user, model=creds.model, api_key=creds.api_key) or "").strip()
     return {"answer": answer or "Couldn't produce an answer right now — try again.", "citations": citations}
 
