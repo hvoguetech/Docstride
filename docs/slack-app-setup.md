@@ -16,27 +16,47 @@ The app powers two independent surfaces (a workspace can use either or both):
 
 You only do this once. Workspace owners never see any of it — they just click **Add to Slack**.
 
+> **This deployment (Revora, production):**
+> | Thing | Value |
+> |-------|-------|
+> | API origin | `https://api.revora.dev` |
+> | Frontend origin (`FRONTEND_BASE_URL`) | `https://revora.dev` |
+> | OAuth redirect URL | `https://api.revora.dev/api/v1/slack/oauth/callback` |
+> | Events request URL (optional; support intake) | `https://api.revora.dev/api/v1/connectors/slack/events` |
+> | Railway project / service | `delightful-flow` / `api` (env `production`) |
+
+---
+
+## 0. Prerequisite — serve the API at `api.revora.dev`
+
+The frontend currently calls the API at the raw Railway domain (`NEXT_PUBLIC_API_URL`), so
+`api.revora.dev` must be added as a **custom domain on the `api` service** before Slack can
+redirect there. Railway dashboard → project `delightful-flow` → **api** → **Settings →
+Networking → Custom Domain** → `api.revora.dev` (or `railway domain api.revora.dev --service
+api` after `railway login`). Then at your DNS registrar add the **CNAME** Railway shows:
+`api` → `<target>.up.railway.app`. Wait for verified + TLS before continuing. (The frontend
+can keep using the Railway domain — this only needs to route to the same `api` service.)
+
 ---
 
 ## 1. Create the app (fastest: from manifest)
 
 Slack → **api.slack.com/apps → Create New App → From an app manifest** → pick a workspace →
-paste the manifest below (replace `<YOUR-API-HOST>` with your API host, e.g.
-`api.your-domain.com`).
+paste the manifest below (already filled in for `api.revora.dev`).
 
 ```yaml
 display_information:
-  name: Atlas
+  name: Revora
   description: Spec & decision @mention notifications, plus support intake.
   background_color: "#1f2937"
 features:
   bot_user:
-    display_name: atlas
+    display_name: revora
     always_online: true
 oauth_config:
   redirect_urls:
     # Bot-install OAuth callback (must match SLACK_OAUTH_REDIRECT_URI in env)
-    - https://<YOUR-API-HOST>/api/v1/slack/oauth/callback
+    - https://api.revora.dev/api/v1/slack/oauth/callback
   scopes:
     bot:
       - chat:write            # post the DM (and support acks)
@@ -53,7 +73,7 @@ settings:
   # @mention-DMs-only. Slack will POST a url_verification challenge here on save; the
   # endpoint echoes it automatically.
   event_subscriptions:
-    request_url: https://<YOUR-API-HOST>/api/v1/connectors/slack/events
+    request_url: https://api.revora.dev/api/v1/connectors/slack/events
     bot_events:
       - message.channels
       - message.groups
@@ -83,7 +103,7 @@ The app is offered to every workspace automatically.
 SLACK_CLIENT_ID=<Client ID>
 SLACK_CLIENT_SECRET=<Client Secret>
 SLACK_SIGNING_SECRET=<Signing Secret>          # only needed for support intake (verifies inbound events)
-SLACK_OAUTH_REDIRECT_URI=https://<YOUR-API-HOST>/api/v1/slack/oauth/callback
+SLACK_OAUTH_REDIRECT_URI=https://api.revora.dev/api/v1/slack/oauth/callback
 # MENTION_SLACK_NOTIFY=true                     # default true; set false to disable @mention DMs globally
 # SLACK_OAUTH_SCOPES=...                        # defaults already include users:read.email — leave unset
 ```
