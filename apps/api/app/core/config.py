@@ -205,9 +205,16 @@ class Settings(BaseSettings):
     SLACK_CLIENT_ID: Optional[str] = None
     SLACK_CLIENT_SECRET: Optional[str] = None
     SLACK_OAUTH_REDIRECT_URI: Optional[str] = None   # e.g. https://<api>/api/v1/slack/oauth/callback
-    # Bot scopes requested at install (read public+private channels, post acks, read team/users).
+    # Bot scopes requested at install. Covers BOTH Slack surfaces:
+    #  • support intake  → channels/groups read+history (read messages, list channels)
+    #  • @mention DMs     → chat:write + im:write (open & post a DM to the mentioned person),
+    #                       users:read.email (resolve their Slack id from their email via
+    #                       users.lookupByEmail — WITHOUT this scope the lookup 500s missing_scope
+    #                       and no DM is ever sent), users:read + team:read (profile/team info).
+    # NB: changing this only takes effect for installs done AFTER the change — existing workspaces
+    # must RE-INSTALL ("Add to Slack" again) to grant the added scopes.
     SLACK_OAUTH_SCOPES: str = ("channels:read,channels:history,groups:read,groups:history,"
-                               "chat:write,team:read,users:read")
+                               "chat:write,im:write,team:read,users:read,users:read.email")
 
     # GitHub App (tokenless integration). A workspace owner installs OUR (or their own,
     # per-workspace-configured) GitHub App via GitHub's install portal; we store the
