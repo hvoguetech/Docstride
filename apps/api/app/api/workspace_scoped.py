@@ -1413,6 +1413,28 @@ async def update_workspace_folder(
     return FolderResponse.model_validate(folder)
 
 
+@router.post("/folders/{folder_id}/merge", response_model=FolderResponse)
+async def merge_workspace_folder(
+    slug: str, folder_id: str, into: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Merge this workspace folder INTO ``into`` (both in this workspace): its subfolders/documents/
+    files move under the target (folders auto-renamed on name collision), then the source is deleted."""
+    from .folders import merge_folder
+    workspace, source = _ws_folder_or_403(slug, folder_id, db, current_user, need_edit=True)
+    _ws2, target = _ws_folder_or_403(slug, into, db, current_user, need_edit=True)
+    if str(source.id) == str(target.id):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="A folder can't be merged into itself")
+    tpath, spath = str(target.path), str(source.path)
+    if tpath == spath or tpath.startswith(spath + "."):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="A folder can't be merged into one of its own subfolders")
+    merge_folder(db, source, target, workspace_id=workspace.id, workspace_slug=workspace.slug)
+    db.refresh(target)
+    return FolderResponse.model_validate(target)
+
+
 @router.delete("/folders/{folder_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_workspace_folder(
     slug: str, folder_id: str,

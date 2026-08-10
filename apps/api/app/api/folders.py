@@ -129,6 +129,59 @@ def move_folder_subtree(db: Session, old_path: str, new_path: str, *,
     )
 
 
+def _unique_sibling_name(db: Session, parent_id, base: str, *,
+                         repository_id=None, workspace_id=None) -> str:
+    """A folder name under ``parent_id`` that doesn't collide with existing siblings — auto-rename
+    'X' → 'X (2)' → 'X (3)'. Honors the (parent_id, name) unique constraint (uq_folder_parent_name)."""
+    q = db.query(Folder.name).filter(Folder.parent_id == parent_id)
+    if repository_id is not None:
+        q = q.filter(Folder.repository_id == repository_id)
+    if workspace_id is not None:
+        q = q.filter(Folder.workspace_id == workspace_id)
+    existing = {n for (n,) in q.all()}
+    if base not in existing:
+        return base
+    i = 2
+    while f"{base} ({i})" in existing:
+        i += 1
+    return f"{base} ({i})"
+
+
+def merge_folder(db: Session, source: "Folder", target: "Folder", *,
+                 repository_id=None, workspace_id=None, workspace_slug=None) -> None:
+    """Merge ``source`` INTO ``target``: move source's child folders (whole subtrees, auto-renaming on
+    name collision), its documents, and its files under ``target``, then delete the now-empty source.
+    Tenant-scoped. The CALLER must validate scope + that target isn't source or inside its subtree."""
+    from ..rbac import fga
+    scope = {"repository_id": repository_id} if repository_id is not None else {"workspace_id": workspace_id}
+
+    for cf in db.query(Folder).filter(Folder.parent_id == source.id).all():
+        name = _unique_sibling_name(db, target.id, cf.name,
+                                    repository_id=repository_id, workspace_id=workspace_id)
+        old_path = str(cf.path)
+        cf.name = name
+        cf.parent_id = target.id
+        new_path = f"{str(target.path)}.{folder_ltree_label(name, cf.id)}"
+        db.flush()
+        move_folder_subtree(db, old_path, new_path, **scope)   # rebase the child's whole subtree
+        try:  # FGA placement re-point (no-op while off)
+            if repository_id is not None:
+                fga.set_folder_placement(cf.id, repository_id, parent_id=target.id)
+            elif workspace_slug:
+                fga.set_folder_workspace(cf.id, workspace_slug, parent_id=target.id)
+        except Exception:
+            pass
+
+    # Documents + files have no per-folder name uniqueness, so a straight re-point is safe.
+    db.query(Document).filter(Document.folder_id == source.id).update(
+        {Document.folder_id: target.id}, synchronize_session=False)
+    db.query(FileAsset).filter(FileAsset.folder_id == source.id).update(
+        {FileAsset.folder_id: target.id}, synchronize_session=False)
+
+    db.delete(source)   # now empty of subfolders, docs, and files
+    db.commit()
+
+
 # ── Folder CRUD ────────────────────────────────────────────────────────────
 
 
@@ -826,6 +879,39 @@ async def update_folder(
     db.refresh(folder)
 
     return FolderResponse.model_validate(folder)
+
+
+@router.post("/{folder_id}/merge", response_model=FolderResponse)
+async def merge_folder_endpoint(
+    owner: str,
+    repo: str,
+    folder_id: str,
+    into: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Merge this folder INTO ``into``: its subfolders/documents/files move under the target (folders
+    auto-renamed on name collision), then this folder is deleted. Returns the target."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    source = db.query(Folder).filter(
+        Folder.id == folder_id, Folder.repository_id == repository.id).first()
+    if not source:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Folder not found")
+    target = db.query(Folder).filter(
+        Folder.id == into, Folder.repository_id == repository.id).first()
+    if not target:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="Destination folder not found in this repository")
+    if str(source.id) == str(target.id):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="A folder can't be merged into itself")
+    tpath, spath = str(target.path), str(source.path)
+    if tpath == spath or tpath.startswith(spath + "."):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="A folder can't be merged into one of its own subfolders")
+    merge_folder(db, source, target, repository_id=repository.id)
+    db.refresh(target)
+    return FolderResponse.model_validate(target)
 
 
 @router.delete("/{folder_id}", status_code=status.HTTP_204_NO_CONTENT)

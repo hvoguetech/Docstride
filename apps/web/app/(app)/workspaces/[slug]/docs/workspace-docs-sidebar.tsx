@@ -109,6 +109,11 @@ export function WorkspaceDocsSidebar({ slug, activeDocId, onSelectDoc, canManage
       .then(() => { toast.success('Folder moved'); invalidate(); })
       .catch((e: unknown) => toast.error((e as Error)?.message || 'Failed to move folder'));
   } : undefined;
+  const onMergeFolder = canManage ? (sourceId: string, targetId: string) => {
+    apiFetch(`/workspaces/${slug}/folders/${sourceId}/merge?into=${targetId}`, { method: 'POST' })
+      .then(() => { toast.success('Folder merged'); invalidate(); })
+      .catch((e: unknown) => toast.error((e as Error)?.message || 'Failed to merge folder'));
+  } : undefined;
 
   const onRenameDoc = canManage ? (id: string, current: string) => {
     const title = window.prompt('Rename document:', current)?.trim();
@@ -209,6 +214,7 @@ export function WorkspaceDocsSidebar({ slug, activeDocId, onSelectDoc, canManage
           onRenameFolder={onRenameFolder}
           onDeleteFolder={onDeleteFolder}
           onMoveFolder={onMoveFolder}
+          onMergeFolder={onMergeFolder}
           onRenameDoc={onRenameDoc}
           onMoveDoc={onMoveDoc}
           onDeleteDoc={onDeleteDoc}

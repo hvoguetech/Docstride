@@ -71,6 +71,9 @@ interface DocumentsTreeViewProps {
   // dialog (folder picker, self + descendants disabled). Repo mode reparents via the built-in
   // PATCH; readOnly scopes (workspace) pass this to hit their own folder endpoint.
   onMoveFolder?: (id: string, destFolderId: string | null) => void;
+  // Merge a folder INTO another (source's contents move to the target, folders auto-renamed on
+  // collision, then the source is deleted). Reuses the move dialog in "merge" mode (Root disabled).
+  onMergeFolder?: (sourceId: string, targetId: string) => void;
   // External DOCUMENT management (same follow-up): rename / delete / move for docs in readOnly nav
   // mode. onMoveDoc reuses the built-in move dialog (workspace folder picker) — on confirm the tree
   // calls back with the chosen destination folder id (null = root) instead of hitting a repo endpoint.
@@ -79,7 +82,7 @@ interface DocumentsTreeViewProps {
   onMoveDoc?: (id: string, destFolderId: string | null) => void;
 }
 
-type MoveTarget = { kind: 'document' | 'file' | 'folder'; id: string; name: string; folderId: string | null };
+type MoveTarget = { kind: 'document' | 'file' | 'folder' | 'folder-merge'; id: string; name: string; folderId: string | null };
 
 // The target folder + all its descendants (by id) — disabled as move destinations so a folder can't
 // be dropped into itself or its own subtree (the API rejects it too; this just greys the options).
@@ -109,6 +112,7 @@ interface TreeActions {
   onRenameFolder?: (id: string, current: string) => void;
   onDeleteFolder?: (id: string, name: string) => void;
   onMoveFolder?: (id: string, destFolderId: string | null) => void;
+  onMergeFolder?: (sourceId: string, targetId: string) => void;
   onRenameDoc?: (id: string, current: string) => void;
   onDeleteDoc?: (id: string, name: string) => void;
   onMoveDoc?: (id: string, destFolderId: string | null) => void;
@@ -237,7 +241,7 @@ function FolderNodeComponent({
           </Button>
         )}
 
-        {a.readOnly && (a.onNewSubfolder || a.onRenameFolder || a.onDeleteFolder || a.onMoveFolder || a.onShareFolder) && (
+        {a.readOnly && (a.onNewSubfolder || a.onRenameFolder || a.onDeleteFolder || a.onMoveFolder || a.onMergeFolder || a.onShareFolder) && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="sm" className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0">
@@ -258,6 +262,11 @@ function FolderNodeComponent({
             {a.onMoveFolder && (
               <DropdownMenuItem onClick={() => a.startMove({ kind: 'folder', id: folder.id, name: folder.name, folderId: folder.parentId })}>
                 <FolderOpen className="h-4 w-4 mr-2" /> Move
+              </DropdownMenuItem>
+            )}
+            {a.onMergeFolder && (
+              <DropdownMenuItem onClick={() => a.startMove({ kind: 'folder-merge', id: folder.id, name: folder.name, folderId: folder.parentId })}>
+                <Folder className="h-4 w-4 mr-2" /> Merge into…
               </DropdownMenuItem>
             )}
             {a.onShareFolder && (
@@ -303,6 +312,9 @@ function FolderNodeComponent({
             </DropdownMenuItem>
             <DropdownMenuItem onClick={() => a.startMove({ kind: 'folder', id: folder.id, name: folder.name, folderId: folder.parentId })}>
               <FolderOpen className="h-4 w-4 mr-2" /> Move
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => a.startMove({ kind: 'folder-merge', id: folder.id, name: folder.name, folderId: folder.parentId })}>
+              <Folder className="h-4 w-4 mr-2" /> Merge into…
             </DropdownMenuItem>
             <DropdownMenuItem onClick={() => a.shareFolder(folder.id, folder.name)}>
               <Share2 className="h-4 w-4 mr-2" /> Share
@@ -623,7 +635,7 @@ export function FileViewerDialog({ file, owner, repo, fileDownloadBase, onClose 
 export function DocumentsTreeView({
   folders, documents, files, owner, repo, activeFolderId, activeDocId,
   linkBase, readOnly = false, fileDownloadBase, onSelectDoc, onShareDoc, onShareFolder,
-  onNewSubfolder, onRenameFolder, onDeleteFolder, onMoveFolder,
+  onNewSubfolder, onRenameFolder, onDeleteFolder, onMoveFolder, onMergeFolder,
   onRenameDoc, onDeleteDoc, onMoveDoc,
 }: DocumentsTreeViewProps) {
   const docsBase = linkBase ?? `/${owner}/${repo}/docs`;
@@ -725,7 +737,7 @@ export function DocumentsTreeView({
   const actions: TreeActions = {
     owner, repo, busy,
     linkBase: docsBase, readOnly, onSelectDoc, onShareDoc, onShareFolder,
-    onNewSubfolder, onRenameFolder, onDeleteFolder, onMoveFolder,
+    onNewSubfolder, onRenameFolder, onDeleteFolder, onMoveFolder, onMergeFolder,
     onRenameDoc, onDeleteDoc, onMoveDoc,
     selectMode, selectedDocs, toggleDoc,
     openFolder: (id) => router.push(`/${owner}/${repo}/docs?folder=${id}`),
@@ -883,6 +895,15 @@ export function DocumentsTreeView({
       onMoveFolder(t.id, destFolderId);
       return;
     }
+    if (t.kind === 'folder-merge') {
+      if (!destFolderId) return;  // merge needs a target folder (Root is disabled for merge)
+      if (!window.confirm(`Merge "${t.name}" into the selected folder? Its contents move there and "${t.name}" is deleted.`)) return;
+      if (readOnly && onMergeFolder) { onMergeFolder(t.id, destFolderId); return; }
+      await run(t.id, async () => {
+        await apiFetch(`${base}/folders/${t.id}/merge?into=${destFolderId}`, { method: 'POST' });
+      }, `Merged "${t.name}"`);
+      return;
+    }
     await run(t.id, async () => {
       // A folder reparents via /folders/{id} with `parent_id`; docs/files move via `folder_id`.
       const path = t.kind === 'document' ? `${base}/documents/${t.id}`
@@ -909,7 +930,7 @@ export function DocumentsTreeView({
   const rootFiles = files.filter((f) => f.folderId === null);
   const folderOptions = flattenFolders(folders);
   // When moving a FOLDER, its own subtree can't be a destination (no cycles).
-  const blockedFolderIds = moveTarget?.kind === 'folder'
+  const blockedFolderIds = (moveTarget?.kind === 'folder' || moveTarget?.kind === 'folder-merge')
     ? new Set(collectSubtreeIds(folders, moveTarget.id))
     : null;
 
@@ -1042,13 +1063,19 @@ export function DocumentsTreeView({
       <Dialog open={moveTarget !== null} onOpenChange={(o) => { if (!o) setMoveTarget(null); }}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Move “{moveTarget?.name}”</DialogTitle>
-            <DialogDescription>Choose a destination folder.</DialogDescription>
+            <DialogTitle>
+              {moveTarget?.kind === 'folder-merge' ? `Merge “${moveTarget?.name}” into…` : `Move “${moveTarget?.name}”`}
+            </DialogTitle>
+            <DialogDescription>
+              {moveTarget?.kind === 'folder-merge'
+                ? 'Choose a folder to merge into — its contents move there and this folder is deleted.'
+                : 'Choose a destination folder.'}
+            </DialogDescription>
           </DialogHeader>
           <div className="max-h-72 overflow-y-auto space-y-0.5">
             <button
               className="w-full text-left text-sm rounded-md px-2 py-1.5 hover:bg-muted disabled:opacity-50"
-              disabled={moveTarget?.folderId === null}
+              disabled={moveTarget?.folderId === null || moveTarget?.kind === 'folder-merge'}
               onClick={() => doMove(null)}
             >
               <Folder className="h-4 w-4 mr-2 inline text-primary" /> Root
