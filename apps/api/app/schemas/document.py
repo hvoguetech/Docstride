@@ -15,8 +15,12 @@ class FolderCreate(BaseModel):
 
 
 class FolderUpdate(BaseModel):
-    """Schema for folder updates."""
+    """Schema for folder updates — rename (name) and/or reparent (parent_id)."""
     name: Optional[str] = Field(None, min_length=1, max_length=255)
+    # Reparent: a UUID moves the folder under that folder; an explicit null moves it to the root.
+    # Omit the field entirely to leave placement unchanged — endpoints use exclude_unset to tell
+    # "move to root" (present + null) apart from "don't move" (absent).
+    parent_id: Optional[uuid.UUID] = None
 
 
 class FolderResponse(BaseModel):

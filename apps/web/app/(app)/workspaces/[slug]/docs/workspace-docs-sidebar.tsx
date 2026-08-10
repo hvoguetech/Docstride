@@ -104,6 +104,11 @@ export function WorkspaceDocsSidebar({ slug, activeDocId, onSelectDoc, canManage
       .then(() => { toast.success('Folder deleted'); invalidate(); })
       .catch((e: unknown) => toast.error((e as Error)?.message || 'Failed to delete folder'));
   } : undefined;
+  const onMoveFolder = canManage ? (id: string, destFolderId: string | null) => {
+    apiFetch(`/workspaces/${slug}/folders/${id}`, { method: 'PATCH', body: JSON.stringify({ parent_id: destFolderId }) })
+      .then(() => { toast.success('Folder moved'); invalidate(); })
+      .catch((e: unknown) => toast.error((e as Error)?.message || 'Failed to move folder'));
+  } : undefined;
 
   const onRenameDoc = canManage ? (id: string, current: string) => {
     const title = window.prompt('Rename document:', current)?.trim();
@@ -203,6 +208,7 @@ export function WorkspaceDocsSidebar({ slug, activeDocId, onSelectDoc, canManage
           onNewSubfolder={onNewSubfolder}
           onRenameFolder={onRenameFolder}
           onDeleteFolder={onDeleteFolder}
+          onMoveFolder={onMoveFolder}
           onRenameDoc={onRenameDoc}
           onMoveDoc={onMoveDoc}
           onDeleteDoc={onDeleteDoc}

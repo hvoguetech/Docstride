@@ -84,7 +84,7 @@ def test_create_and_list_workspace_folder(client, support_ws, db):
     body = r.json()
     assert body["workspace_id"] == str(support_ws.id)
     assert body["repository_id"] is None
-    assert body["path"] == "Knowledge"
+    assert body["path"].startswith("Knowledge") and "." not in body["path"]  # root, id-suffixed label
     f = db.query(Folder).filter(Folder.id == body["id"]).first()
     assert f.workspace_id == support_ws.id and f.repository_id is None
 
@@ -98,7 +98,7 @@ def test_folder_nesting_contents_and_doc_placement(client, support_ws):
     child = client.post(_folders(support_ws.slug), json={"name": "Child", "parent_id": parent["id"]})
     assert child.status_code == 201, child.text
     child = child.json()
-    assert child["path"] == "Parent.Child"
+    assert child["path"].startswith(parent["path"] + ".")  # nested directly under Parent
 
     doc = client.post(_docs(support_ws.slug), json={**DOC_BODY, "folder_id": child["id"]})
     assert doc.status_code == 201, doc.text
@@ -132,7 +132,7 @@ def test_rename_workspace_folder(client, support_ws):
     r = client.patch(f"{_folders(support_ws.slug)}/{f['id']}", json={"name": "NewName"})
     assert r.status_code == 200, r.text
     assert r.json()["name"] == "NewName"
-    assert r.json()["path"] == "NewName"
+    assert r.json()["path"].startswith("NewName") and "." not in r.json()["path"]  # root, id-suffixed
 
 
 # ── Workspace doc-space grants (FGA-only; gate + authz) ────────────────────

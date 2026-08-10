@@ -67,6 +67,10 @@ interface DocumentsTreeViewProps {
   onNewSubfolder?: (parentId: string) => void;
   onRenameFolder?: (id: string, current: string) => void;
   onDeleteFolder?: (id: string, name: string) => void;
+  // Reparent a folder (move it under another folder, or to root = null). Reuses the built-in move
+  // dialog (folder picker, self + descendants disabled). Repo mode reparents via the built-in
+  // PATCH; readOnly scopes (workspace) pass this to hit their own folder endpoint.
+  onMoveFolder?: (id: string, destFolderId: string | null) => void;
   // External DOCUMENT management (same follow-up): rename / delete / move for docs in readOnly nav
   // mode. onMoveDoc reuses the built-in move dialog (workspace folder picker) — on confirm the tree
   // calls back with the chosen destination folder id (null = root) instead of hitting a repo endpoint.
@@ -75,7 +79,23 @@ interface DocumentsTreeViewProps {
   onMoveDoc?: (id: string, destFolderId: string | null) => void;
 }
 
-type MoveTarget = { kind: 'document' | 'file'; id: string; name: string; folderId: string | null };
+type MoveTarget = { kind: 'document' | 'file' | 'folder'; id: string; name: string; folderId: string | null };
+
+// The target folder + all its descendants (by id) — disabled as move destinations so a folder can't
+// be dropped into itself or its own subtree (the API rejects it too; this just greys the options).
+function collectSubtreeIds(nodes: FolderNode[], targetId: string): string[] {
+  const walk = (list: FolderNode[]): string[] => list.flatMap((n) => [n.id, ...walk(n.children)]);
+  const find = (list: FolderNode[]): FolderNode | null => {
+    for (const n of list) {
+      if (n.id === targetId) return n;
+      const hit = find(n.children);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const node = find(nodes);
+  return node ? walk([node]) : [];
+}
 
 // --- Actions context (so menu items deep in the recursion can act without prop-threading) ---
 
@@ -88,6 +108,7 @@ interface TreeActions {
   onNewSubfolder?: (parentId: string) => void;
   onRenameFolder?: (id: string, current: string) => void;
   onDeleteFolder?: (id: string, name: string) => void;
+  onMoveFolder?: (id: string, destFolderId: string | null) => void;
   onRenameDoc?: (id: string, current: string) => void;
   onDeleteDoc?: (id: string, name: string) => void;
   onMoveDoc?: (id: string, destFolderId: string | null) => void;
@@ -216,7 +237,7 @@ function FolderNodeComponent({
           </Button>
         )}
 
-        {a.readOnly && (a.onNewSubfolder || a.onRenameFolder || a.onDeleteFolder || a.onShareFolder) && (
+        {a.readOnly && (a.onNewSubfolder || a.onRenameFolder || a.onDeleteFolder || a.onMoveFolder || a.onShareFolder) && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="sm" className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0">
@@ -232,6 +253,11 @@ function FolderNodeComponent({
             {a.onRenameFolder && (
               <DropdownMenuItem onClick={() => a.onRenameFolder!(folder.id, folder.name)}>
                 <Edit className="h-4 w-4 mr-2" /> Rename
+              </DropdownMenuItem>
+            )}
+            {a.onMoveFolder && (
+              <DropdownMenuItem onClick={() => a.startMove({ kind: 'folder', id: folder.id, name: folder.name, folderId: folder.parentId })}>
+                <FolderOpen className="h-4 w-4 mr-2" /> Move
               </DropdownMenuItem>
             )}
             {a.onShareFolder && (
@@ -274,6 +300,9 @@ function FolderNodeComponent({
             <DropdownMenuSeparator />
             <DropdownMenuItem onClick={() => a.renameFolder(folder.id, folder.name)}>
               <Edit className="h-4 w-4 mr-2" /> Rename
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => a.startMove({ kind: 'folder', id: folder.id, name: folder.name, folderId: folder.parentId })}>
+              <FolderOpen className="h-4 w-4 mr-2" /> Move
             </DropdownMenuItem>
             <DropdownMenuItem onClick={() => a.shareFolder(folder.id, folder.name)}>
               <Share2 className="h-4 w-4 mr-2" /> Share
@@ -594,7 +623,7 @@ export function FileViewerDialog({ file, owner, repo, fileDownloadBase, onClose 
 export function DocumentsTreeView({
   folders, documents, files, owner, repo, activeFolderId, activeDocId,
   linkBase, readOnly = false, fileDownloadBase, onSelectDoc, onShareDoc, onShareFolder,
-  onNewSubfolder, onRenameFolder, onDeleteFolder,
+  onNewSubfolder, onRenameFolder, onDeleteFolder, onMoveFolder,
   onRenameDoc, onDeleteDoc, onMoveDoc,
 }: DocumentsTreeViewProps) {
   const docsBase = linkBase ?? `/${owner}/${repo}/docs`;
@@ -696,7 +725,7 @@ export function DocumentsTreeView({
   const actions: TreeActions = {
     owner, repo, busy,
     linkBase: docsBase, readOnly, onSelectDoc, onShareDoc, onShareFolder,
-    onNewSubfolder, onRenameFolder, onDeleteFolder,
+    onNewSubfolder, onRenameFolder, onDeleteFolder, onMoveFolder,
     onRenameDoc, onDeleteDoc, onMoveDoc,
     selectMode, selectedDocs, toggleDoc,
     openFolder: (id) => router.push(`/${owner}/${repo}/docs?folder=${id}`),
@@ -844,15 +873,23 @@ export function DocumentsTreeView({
     if (!moveTarget) return;
     const t = moveTarget;
     setMoveTarget(null);
-    // readOnly (workspace) scope: docs move via the external callback (workspace endpoint); the
-    // built-in repo PATCH path is only used in repo mode.
+    // readOnly (workspace) scope: docs/folders move via the external callback (workspace endpoint);
+    // the built-in repo PATCH path is only used in repo mode.
     if (readOnly && t.kind === 'document' && onMoveDoc) {
       onMoveDoc(t.id, destFolderId);
       return;
     }
+    if (readOnly && t.kind === 'folder' && onMoveFolder) {
+      onMoveFolder(t.id, destFolderId);
+      return;
+    }
     await run(t.id, async () => {
-      const path = t.kind === 'document' ? `${base}/documents/${t.id}` : `${base}/folders/files/${t.id}`;
-      await apiFetch(path, { method: 'PATCH', body: JSON.stringify({ folder_id: destFolderId }) });
+      // A folder reparents via /folders/{id} with `parent_id`; docs/files move via `folder_id`.
+      const path = t.kind === 'document' ? `${base}/documents/${t.id}`
+        : t.kind === 'folder' ? `${base}/folders/${t.id}`
+        : `${base}/folders/files/${t.id}`;
+      const body = t.kind === 'folder' ? { parent_id: destFolderId } : { folder_id: destFolderId };
+      await apiFetch(path, { method: 'PATCH', body: JSON.stringify(body) });
     }, `Moved "${t.name}"`);
   }
 
@@ -871,6 +908,10 @@ export function DocumentsTreeView({
   const rootDocs = documents.filter((d) => d.folderId === null);
   const rootFiles = files.filter((f) => f.folderId === null);
   const folderOptions = flattenFolders(folders);
+  // When moving a FOLDER, its own subtree can't be a destination (no cycles).
+  const blockedFolderIds = moveTarget?.kind === 'folder'
+    ? new Set(collectSubtreeIds(folders, moveTarget.id))
+    : null;
 
   return (
     <TreeActionsContext.Provider value={actions}>
@@ -1016,7 +1057,7 @@ export function DocumentsTreeView({
               <button
                 key={f.id}
                 className="w-full text-left text-sm rounded-md px-2 py-1.5 hover:bg-muted disabled:opacity-50"
-                disabled={moveTarget?.folderId === f.id}
+                disabled={moveTarget?.folderId === f.id || (blockedFolderIds?.has(f.id) ?? false)}
                 onClick={() => doMove(f.id)}
               >
                 <Folder className="h-4 w-4 mr-2 inline text-primary" />

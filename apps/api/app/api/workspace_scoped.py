@@ -94,14 +94,15 @@ def _ws_access(slug: str, db: Session, current_user: User):
     return workspace, is_member, is_manager
 
 
-def _ws_folder_path(db: Session, workspace_id, parent_id, name: str) -> str:
-    """LTREE-compatible path for a workspace folder (mirrors folders._build_path)."""
-    safe = "".join(c if c.isalnum() or c == "_" else "_" for c in name) or "folder"
+def _ws_folder_path(db: Session, workspace_id, parent_id, name: str, folder_id) -> str:
+    """LTREE path for a workspace folder (mirrors folders._build_path; unique id-suffixed labels)."""
+    from .folders import folder_ltree_label
+    label = folder_ltree_label(name, folder_id)
     if parent_id is None:
-        return safe
+        return label
     parent = db.query(Folder).filter(
         Folder.id == parent_id, Folder.workspace_id == workspace_id).first()
-    return f"{parent.path}.{safe}" if parent and parent.path else safe
+    return f"{parent.path}.{label}" if parent and parent.path else label
 
 
 # ── Workspace Roles (per-workspace, owner-editable permission matrix) ──
@@ -1143,12 +1144,14 @@ async def create_workspace_folder(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT,
                             detail="A folder with this name already exists in the same location")
 
+    new_id = uuid.uuid4()  # id first so the path's leaf label can embed it (uniqueness)
     folder = Folder(
+        id=new_id,
         workspace_id=workspace.id,
         repository_id=None,
         parent_id=data.parent_id,
         name=data.name,
-        path=_ws_folder_path(db, workspace.id, data.parent_id, data.name),
+        path=_ws_folder_path(db, workspace.id, data.parent_id, data.name, new_id),
     )
     db.add(folder)
     db.commit()
@@ -1357,22 +1360,54 @@ async def update_workspace_folder(
     slug: str, folder_id: str, data: FolderUpdate,
     db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
 ):
-    """Rename a workspace folder (edit access required)."""
+    """Rename and/or reparent a workspace folder (edit access required). Reparenting rebases the whole
+    subtree (LTREE) with cycle + duplicate-name guards and re-points the FGA placement edge."""
+    from .folders import move_folder_subtree
     workspace, folder = _ws_folder_or_403(slug, folder_id, db, current_user, need_edit=True)
     fields = data.model_dump(exclude_unset=True)
-    if "name" in fields and fields["name"]:
-        new_name = fields["name"]
-        clash = db.query(Folder).filter(
-            Folder.workspace_id == workspace.id,
-            Folder.parent_id == folder.parent_id,
-            Folder.name == new_name,
-            Folder.id != folder.id,
-        ).first()
-        if clash:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT,
-                                detail="A folder with this name already exists in the same location")
-        folder.name = new_name
-        folder.path = _ws_folder_path(db, workspace.id, folder.parent_id, new_name)
+
+    reparenting = "parent_id" in fields
+    new_parent_id = fields.get("parent_id") if reparenting else folder.parent_id
+    new_name = fields.get("name") or folder.name
+    old_path = str(folder.path)
+
+    if reparenting and new_parent_id is not None:
+        if str(new_parent_id) == str(folder.id):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                                detail="A folder can't be moved into itself")
+        new_parent = db.query(Folder).filter(
+            Folder.id == new_parent_id, Folder.workspace_id == workspace.id).first()
+        if not new_parent:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                                detail="Destination folder not found in this workspace")
+        parent_path = str(new_parent.path)
+        if parent_path == old_path or parent_path.startswith(old_path + "."):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                                detail="A folder can't be moved into one of its own subfolders")
+
+    clash = db.query(Folder).filter(
+        Folder.workspace_id == workspace.id,
+        Folder.parent_id == new_parent_id,
+        Folder.name == new_name,
+        Folder.id != folder.id,
+    ).first()
+    if clash:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="A folder with this name already exists in the same location")
+
+    new_path = _ws_folder_path(db, workspace.id, new_parent_id, new_name, folder.id)
+    folder.name = new_name
+    folder.parent_id = new_parent_id
+    db.flush()  # persist name/parent_id before the raw subtree path rebase
+    move_folder_subtree(db, old_path, new_path, workspace_id=workspace.id)  # subtree, tenant-scoped
+
+    if reparenting:
+        try:  # FGA: re-point folder#parent so access follows the new location. No-op while off.
+            from ..rbac import fga
+            fga.set_folder_workspace(folder.id, workspace.slug, parent_id=new_parent_id)
+        except Exception:
+            pass
+
     db.commit()
     db.refresh(folder)
     return FolderResponse.model_validate(folder)

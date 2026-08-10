@@ -2,12 +2,13 @@
 
 import os
 import io
+import re
 import uuid
 import hashlib
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form
 from fastapi.responses import FileResponse, StreamingResponse, RedirectResponse
-from sqlalchemy import func
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 
@@ -70,20 +71,62 @@ def get_repository_or_404(owner: str, repo: str, db: Session, current_user: User
     return repository
 
 
-def _build_path(db: Session, parent_id: Optional[str], name: str) -> str:
-    """Build an LTREE-compatible path string for a folder."""
-    # Sanitize name for ltree: only alphanumeric and underscores
-    safe_name = "".join(c if c.isalnum() or c == "_" else "_" for c in name)
-    if not safe_name:
-        safe_name = "folder"
+def folder_ltree_label(name: str, folder_id) -> str:
+    """A UNIQUE, ltree-safe label for a folder: a sanitized-name prefix (keeps paths readable and
+    preserves name ordering in ``ORDER BY path``) PLUS the folder's own id hex. The id suffix
+    guarantees uniqueness, so two different names that sanitize to the same string ('My Docs' vs
+    'My-Docs' → 'My_Docs') can no longer collide on ``path`` — a collision would otherwise make
+    subtree queries + the reparent rebase match the wrong rows. Capped under LTREE's 256-byte limit."""
+    safe = re.sub(r"[^A-Za-z0-9_]", "_", name or "") or "folder"
+    return f"{safe[:200]}_{str(folder_id).replace('-', '')}"
 
+
+def _build_path(db: Session, parent_id: Optional[str], name: str, folder_id) -> str:
+    """Build an LTREE path as ``<parent.path>.<unique-label>`` (or just the label at root).
+    ``folder_id`` makes the leaf label unique — see ``folder_ltree_label``."""
+    label = folder_ltree_label(name, folder_id)
     if parent_id is None:
-        return safe_name
-
+        return label
     parent = db.query(Folder).filter(Folder.id == parent_id).first()
     if parent and parent.path:
-        return f"{parent.path}.{safe_name}"
-    return safe_name
+        return f"{parent.path}.{label}"
+    return label
+
+
+def move_folder_subtree(db: Session, old_path: str, new_path: str, *,
+                        repository_id=None, workspace_id=None) -> None:
+    """Rebase a folder AND all its descendants from ``old_path`` → ``new_path`` in ONE LTREE update.
+    ``subpath(path, nlevel(old))`` yields the empty label-path for the folder itself and the trailing
+    labels for each descendant, so ``new || tail`` relocates the whole subtree at once. Call before
+    commit, then refresh the moved folder. No-op when the path is unchanged. Shared by the repo and
+    workspace folder-update endpoints.
+
+    MUST be tenant-scoped: LTREE paths are NOT globally unique (two workspaces can each have a root
+    ``Docs``), so a bare ``path <@ old`` would rebase another tenant's subtree too. Pass the moved
+    folder's ``repository_id`` OR ``workspace_id`` to confine the update to its own tenant."""
+    if not old_path or old_path == new_path:
+        return
+    if repository_id is None and workspace_id is None:
+        raise ValueError("move_folder_subtree requires a tenant scope (repository_id or workspace_id)")
+    # Use CAST(:p AS ltree), NOT :p::ltree — the `::` cast shorthand collides with SQLAlchemy's
+    # `:param` bind syntax and leaves the placeholder unsubstituted.
+    conds = ["path <@ CAST(:old AS ltree)"]
+    params = {"new": new_path, "old": old_path}
+    if repository_id is not None:
+        conds.append("repository_id = :repo")
+        params["repo"] = str(repository_id)
+    if workspace_id is not None:
+        conds.append("workspace_id = :ws")
+        params["ws"] = str(workspace_id)
+    # CASE, because subpath(path, nlevel(old)) raises "invalid positions" for the folder's OWN row
+    # (offset == nlevel); descendants have a longer path so the offset is valid and yields their tail.
+    db.execute(
+        text("UPDATE folders SET path = CASE "
+             "WHEN path = CAST(:old AS ltree) THEN CAST(:new AS ltree) "
+             "ELSE CAST(:new AS ltree) || subpath(path, nlevel(CAST(:old AS ltree))) END "
+             f"WHERE {' AND '.join(conds)}"),
+        params,
+    )
 
 
 # ── Folder CRUD ────────────────────────────────────────────────────────────
@@ -142,9 +185,12 @@ async def create_folder(
             detail="A folder with this name already exists in the same location",
         )
 
-    path = _build_path(db, str(folder_data.parent_id) if folder_data.parent_id else None, folder_data.name)
+    new_id = uuid.uuid4()  # id first so the path's leaf label can embed it (uniqueness)
+    path = _build_path(db, str(folder_data.parent_id) if folder_data.parent_id else None,
+                       folder_data.name, new_id)
 
     folder = Folder(
+        id=new_id,
         repository_id=repository.id,
         parent_id=folder_data.parent_id,
         name=folder_data.name,
@@ -714,7 +760,8 @@ async def update_folder(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Rename a folder."""
+    """Rename and/or reparent a folder. Reparenting moves the whole subtree (LTREE path rebased)
+    with cycle + duplicate-name guards; access follows the new parent via the FGA placement edge."""
     repository = get_repository_or_404(owner, repo, db, current_user)
 
     folder = db.query(Folder).filter(
@@ -729,31 +776,51 @@ async def update_folder(
         )
 
     update_dict = folder_data.model_dump(exclude_unset=True)
+    reparenting = "parent_id" in update_dict
+    new_parent_id = update_dict.get("parent_id") if reparenting else folder.parent_id
+    new_name = update_dict.get("name") or folder.name
+    old_path = str(folder.path)
 
-    if "name" in update_dict:
-        new_name = update_dict["name"]
+    # Validate the destination + guard against cycles (can't move a folder into itself/a descendant).
+    if reparenting and new_parent_id is not None:
+        if str(new_parent_id) == str(folder.id):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                                detail="A folder can't be moved into itself")
+        new_parent = db.query(Folder).filter(
+            Folder.id == new_parent_id, Folder.repository_id == repository.id).first()
+        if not new_parent:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                                detail="Destination folder not found in this repository")
+        parent_path = str(new_parent.path)
+        if parent_path == old_path or parent_path.startswith(old_path + "."):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                                detail="A folder can't be moved into one of its own subfolders")
 
-        # Check for duplicate name under the same parent
-        existing = db.query(Folder).filter(
-            Folder.repository_id == repository.id,
-            Folder.parent_id == folder.parent_id,
-            Folder.name == new_name,
-            Folder.id != folder.id,
-        ).first()
-
-        if existing:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="A folder with this name already exists in the same location",
-            )
-
-        folder.name = new_name
-        # Rebuild path
-        folder.path = _build_path(
-            db,
-            str(folder.parent_id) if folder.parent_id else None,
-            new_name,
+    # Duplicate name under the destination parent.
+    existing = db.query(Folder).filter(
+        Folder.repository_id == repository.id,
+        Folder.parent_id == new_parent_id,
+        Folder.name == new_name,
+        Folder.id != folder.id,
+    ).first()
+    if existing:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A folder with this name already exists in the same location",
         )
+
+    new_path = _build_path(db, str(new_parent_id) if new_parent_id else None, new_name, folder.id)
+    folder.name = new_name
+    folder.parent_id = new_parent_id
+    db.flush()  # persist name/parent_id before the raw subtree path rebase
+    move_folder_subtree(db, old_path, new_path, repository_id=repository.id)  # subtree, tenant-scoped
+
+    if reparenting:
+        try:  # FGA: re-point folder#parent so access follows the new location. No-op while off.
+            from ..rbac import fga
+            fga.set_folder_placement(folder.id, repository.id, parent_id=new_parent_id)
+        except Exception:
+            pass
 
     db.commit()
     db.refresh(folder)
