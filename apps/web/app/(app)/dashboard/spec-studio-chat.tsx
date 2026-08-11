@@ -294,20 +294,41 @@ export function SpecStudioChat({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const [wsSkills, setWsSkills] = useState<{ slug: string; name: string; description?: string }[]>([]);
-  const [wsConns, setWsConns] = useState<{ connector_key?: string; piece_name?: string }[]>([]);
+  const [wsConns, setWsConns] = useState<{ id?: string; connector_key?: string; piece_name?: string }[]>([]);
   useEffect(() => {
     if (!workspaceSlug) { setWsSkills([]); setWsConns([]); return; }
     let cancelled = false;
     apiFetch<{ slug: string; name: string; description?: string }[]>(`/workspaces/${workspaceSlug}/skills`)
       .then((r) => { if (!cancelled) setWsSkills(Array.isArray(r) ? r : []); }).catch(() => { /* none */ });
-    apiFetch<{ connections?: { connector_key?: string; piece_name?: string }[] }>(`/workspaces/${workspaceSlug}/connections`)
+    apiFetch<{ connections?: { id?: string; connector_key?: string; piece_name?: string }[] }>(`/workspaces/${workspaceSlug}/connections`)
       .then((r) => { if (!cancelled) setWsConns(Array.isArray(r?.connections) ? r.connections : []); }).catch(() => { /* none */ });
     return () => { cancelled = true; };
   }, [workspaceSlug]);
 
   const CONNECTORS = [{ key: 'jira', label: 'Jira' }, { key: 'linear', label: 'Linear' }];  // only these two for now
-  const isConnected = (key: string) =>
-    wsConns.some((c) => `${c.connector_key || ''} ${c.piece_name || ''}`.toLowerCase().includes(key));
+  const connFor = (key: string) =>
+    wsConns.find((c) => `${c.connector_key || ''} ${c.piece_name || ''}`.toLowerCase().includes(key));
+  const isConnected = (key: string) => Boolean(connFor(key));
+
+  // Pick a connector item (e.g. a Jira issue), fetch it read-only, save it as a workspace doc, and
+  // attach it as a reference so the next generate/refine grounds on it (#580). Not connected → send
+  // them to the Connections page.
+  async function importConnectorItem(c: { key: string; label: string }) {
+    if (!workspaceSlug) return;
+    const conn = connFor(c.key);
+    if (!conn?.id) { router.push(`/workspaces/${workspaceSlug}/connections`); return; }
+    const key = window.prompt(`${c.label} item key (e.g. ${c.key === 'jira' ? 'PROJ-123' : 'ENG-42'})`)?.trim();
+    if (!key) return;
+    try {
+      const r = await apiFetch<{ document_id: string; title: string }>(
+        `/workspaces/${workspaceSlug}/connections/${conn.id}/import-item`,
+        { method: 'POST', body: JSON.stringify({ key }) });
+      setRefs((prev) => (prev.some((x) => x.id === r.document_id) ? prev : [...prev, { id: r.document_id, title: r.title }]));
+      toast.success(`Attached ${r.title}`);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not import that item');
+    }
+  }
 
   const insertSkill = (name: string) => {
     setPrompt((p) => (p.trim() ? p.replace(/\s*$/, '') + '\n\n' : '') + `Use the "${name}" skill. `);
@@ -1356,9 +1377,11 @@ export function SpecStudioChat({
               <DropdownMenuSubContent>
                 {CONNECTORS.map((c) => (
                   <DropdownMenuItem key={c.key} className="gap-2" disabled={!workspaceSlug}
-                    onClick={() => workspaceSlug && router.push(`/workspaces/${workspaceSlug}/connections`)}>
+                    onClick={() => importConnectorItem(c)}>
                     {c.label}
-                    {isConnected(c.key) && <Check className="ml-auto h-3.5 w-3.5 text-emerald-600" />}
+                    {isConnected(c.key)
+                      ? <Check className="ml-auto h-3.5 w-3.5 text-emerald-600" />
+                      : <span className="ml-auto text-[10px] text-muted-foreground">connect</span>}
                   </DropdownMenuItem>
                 ))}
               </DropdownMenuSubContent>

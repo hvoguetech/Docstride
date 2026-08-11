@@ -1110,6 +1110,131 @@ async def workspace_document_participants(
     return {"me": me, "participants": participants}
 
 
+class ImportConnectorItemBody(BaseModel):
+    key: Optional[str] = None            # the item identifier (e.g. Jira PROJ-123, Linear ENG-42)
+    action_name: Optional[str] = None    # override the auto-discovered read action
+    input: Optional[dict] = None         # override the action input entirely
+    title: Optional[str] = None
+
+
+def _connector_item_to_doc(output, *, key: str = "", fallback_title=None, connector: str = ""):
+    """Best-effort: turn a connector item payload into (title, markdown). Defensive — if the shape is
+    unfamiliar we still dump the JSON so nothing is lost and the item is usable as context."""
+    import json as _json
+    item = output
+    if isinstance(output, dict):
+        for k in ("issue", "data", "result", "item", "node"):
+            if isinstance(output.get(k), dict):
+                item = output[k]
+                break
+    title, body_lines = fallback_title, []
+    if isinstance(item, dict):
+        fields = item.get("fields") if isinstance(item.get("fields"), dict) else {}
+        title = (title or item.get("title") or item.get("summary") or fields.get("summary")
+                 or item.get("name") or item.get("identifier") or item.get("key") or key or "Imported item")
+        idf = item.get("key") or item.get("identifier") or key
+        body_lines.append(f"**{idf}** — {title}" if idf else str(title))
+        desc = item.get("description") or fields.get("description") or ""
+        if isinstance(desc, (dict, list)):
+            desc = _json.dumps(desc)[:4000]
+        if desc:
+            body_lines.append(str(desc))
+        body_lines.append("```json\n" + _json.dumps(item, indent=2, default=str)[:8000] + "\n```")
+    else:
+        title = title or key or "Imported item"
+        body_lines.append("```json\n" + _json.dumps(output, indent=2, default=str)[:8000] + "\n```")
+    return (str(title)[:200] or "Imported item"), "\n\n".join(body_lines)
+
+
+@router.post("/connections/{connection_id}/import-item")
+async def import_connector_item(
+    slug: str, connection_id: str, body: ImportConnectorItemBody,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Fetch ONE item from a connected connector (Jira/Linear) and materialize it as a workspace doc,
+    so it can be attached as chat context (atlas #580). READ-ONLY: runs a single get/find action; write
+    actions stay on the owner-only /connections/{id}/run path. Member + human."""
+    from ..models.connector_connection import ConnectorConnection
+    from ..models.document import Document, DocumentRevision, ContextType
+    from ..services import connector_engine
+
+    workspace, is_member, is_manager = _ws_access(slug, db, current_user)
+    if getattr(current_user, "user_type", "human") == "agent":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only a person can import a connector item here")
+    if not (is_member or is_manager):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+    conn = db.query(ConnectorConnection).filter(
+        ConnectorConnection.id == connection_id,
+        ConnectorConnection.workspace_id == workspace.id).first()
+    if not conn:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Connection not found")
+
+    engine = connector_engine.resolve_connector_engine(conn.engine)
+
+    action_name = (body.action_name or "").strip()
+    if not action_name:  # auto-discover a read action from the piece
+        try:
+            actions = engine.list_actions(db, workspace, conn) or []
+        except Exception:  # noqa: BLE001
+            actions = []
+        def _is_get(n: str) -> bool:
+            n = (n or "").lower()
+            return any(v in n for v in ("get", "find", "fetch")) and \
+                any(v in n for v in ("issue", "item", "record", "task", "ticket"))
+        picks = [a.get("name") for a in actions
+                 if isinstance(a, dict) and _is_get(a.get("name") or a.get("displayName") or "")]
+        if picks:
+            action_name = picks[0]
+        else:
+            names = [a.get("name") or a.get("displayName") for a in actions if isinstance(a, dict)]
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=("No get-item action found on this connector — pass action_name explicitly. "
+                        f"Available: {', '.join(n for n in names if n) or 'none'}"))
+
+    key = (body.key or "").strip()
+    ckey = f"{conn.connector_key or ''} {conn.piece_name or ''}".lower()
+    if body.input is not None:
+        action_input = body.input
+    elif not key:
+        action_input = {}
+    elif "jira" in ckey:
+        action_input = {"issueIdOrKey": key}
+    elif "linear" in ckey:
+        action_input = {"issueId": key}
+    else:
+        action_input = {"id": key}
+
+    try:
+        result = engine.run_action(db, workspace, conn, action_name, action_input)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
+                            detail=f"Connector action failed: {str(e)[:200]}")
+    if not result or not result.get("ok"):
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
+                            detail=(result or {}).get("error") or "Connector returned no item")
+
+    title, content = _connector_item_to_doc(
+        result.get("output"), key=key, fallback_title=body.title, connector=conn.connector_key)
+
+    doc = Document(
+        workspace_id=workspace.id, repository_id=None, title=title,
+        author_id=current_user.id,
+        authored_by_type=(getattr(current_user, "user_type", "human") or "human"),
+        context_type=ContextType.durable_knowledge,
+    )
+    db.add(doc); db.flush()
+    rev = DocumentRevision(
+        document_id=doc.id, revision_number=1, editor_id=current_user.id, title=title,
+        content_json={}, content_html="", content_text=content,
+        summary=f"Imported from {conn.display_name or conn.connector_key}")
+    db.add(rev); db.flush()
+    doc.current_revision_id = rev.id
+    db.commit()
+    return {"document_id": str(doc.id), "title": title}
+
+
 # ── Workspace Folders (project-independent, docs decoupling #421/#423) ──────────
 
 
