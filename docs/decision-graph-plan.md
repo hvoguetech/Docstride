@@ -150,6 +150,10 @@ capture substrate.
 - Runs as a hosted worker today; because it writes only via MCP/API **proposals**, the *same* loop can
   be driven by an external agent (the PM's Claude Code / Cursor) or the ROS orchestrator without
   changing the boundary. See design principles 5–6.
+- **Detailed design:** the event→ask→suspend→resume→author contract, the pending-ask correlation
+  model, Slack DM ingestion, and the out-of-process agent registration/delivery (push vs pull) are
+  specced in **`async-agent-loop-plan.md`** (grounded in the existing `AgentDefinition`/`AgentRole`
+  control-plane + `AgentRun` + `event_bus`).
 
 ## Open questions
 
