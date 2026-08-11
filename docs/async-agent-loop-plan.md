@@ -168,6 +168,8 @@ Unchanged in spirit — this is why out-of-process is safe:
 
 1. **Ask/suspend/resume core.** `agent_pending_asks` + `AgentRun.status='awaiting_human'`; ros MCP
    `ask_human` tool; `human_answered` event; resume dispatch. In-process worker only. `kb.pending_asks`.
+   → **Detailed implementation spec: `async-agent-loop-increment-1.md`** (migration 0105, model,
+   `services/pending_asks.py`, the create/answer/inbox API, the `ask_human` tool signature, tests).
 2. **Slack DM ingestion.** `im:history` scope + `message.im` subscription + Block Kit "Answer"
    modal + the `_handle_slack` DM branch + idempotency. Upgrades `@mention` from notify → capture.
    Reply becomes **Evidence** (reuses decision-graph increment 4).
