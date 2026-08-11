@@ -17,6 +17,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Loader2, Lock, FolderInput, PenLine } from 'lucide-react';
 import { RepoDocSurface } from '@/app/(app)/[owner]/[repo]/docs/[docId]/repo-doc-surface';
+import { SpecParticipantsPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/spec-participants-panel';
 
 interface Revision { id: string; content_html?: string; content_text?: string }
 interface WorkspaceDoc {
@@ -133,6 +134,10 @@ export function WorkspaceDocReader({ slug, docId }: { slug: string; docId: strin
           This spec has no content yet. It’s still being drafted — check back once the run completes.
         </p>
       )}
+
+      <div className="mt-8">
+        <SpecParticipantsPanel slug={slug} docId={docId} title={doc.title} />
+      </div>
 
       {!doc.repository_id && (
         <div className="mt-8 rounded-lg border bg-muted/30 p-4">

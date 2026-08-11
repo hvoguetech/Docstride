@@ -33,13 +33,42 @@ MANAGE = {"manage_sharing", "delete", "retention"}
 HUMAN_ONLY = GOVERN | MANAGE   # agents are barred from ALL of these, regardless of grant
 
 
-def _readiness(document) -> str:
+def readiness_str(document) -> str:
     r = getattr(document, "readiness", None)
     return (r.value if hasattr(r, "value") else r) or "draft"
 
 
 def _is_agent(user) -> bool:
     return getattr(user, "user_type", "human") == "agent"
+
+
+def capabilities_from(*, role, is_human: bool, readiness: str, locked: bool,
+                      can_govern: bool, can_manage: bool) -> set:
+    """The pure capability rule — scope-agnostic. Repo AND workspace callers resolve the inputs
+    (grant role, whether the caller may govern/manage in that scope) their own way, then call this so
+    the rule lives in ONE place. ``role`` is 'editor' | 'viewer' | None."""
+    if role is None:
+        return set()
+    caps = set(READ)  # any access → read + discuss
+    editable = readiness in ("draft", "needs_rework") and not locked
+    if role == "editor":
+        caps.add("review")
+        if readiness == "draft":
+            caps.add("request_review")
+        if editable:
+            caps.update({"edit", "add_ac", "mark_ac_met", "attach"})
+    # Release/assign + manage: HUMAN-ONLY, further gated by govern / manage.
+    if is_human and role == "editor":
+        if can_govern:
+            caps.add("waive_ac")
+            if readiness == "in_review":
+                caps.update({"approve", "request_changes"})
+            if readiness == "agent_ready":
+                caps.add("force_unlock")
+            caps.update({"sign_off", "supersede", "deprecate", "human_verify"})
+        if can_manage:
+            caps.update(MANAGE)
+    return caps
 
 
 def is_owner_admin(owner: str, repository, user) -> bool:
@@ -71,36 +100,20 @@ def is_engineer(db: Session, repository, document, owner: str, user) -> bool:
 
 
 def capabilities_for(db: Session, repository, document, owner: str, user) -> set:
-    """The set of capability strings this principal has on this spec RIGHT NOW."""
+    """REPO-scoped: the set of capabilities this principal has on this spec right now. Resolves the
+    grant via ``doc_access.effective_role`` and govern/manage via the engineer / owner-admin gates,
+    then defers to ``capabilities_from`` (the shared rule). Workspace docs use their own resolver."""
     role = doc_access.effective_role(db, repository, document, user)  # 'editor' | 'viewer' | None
     if role is None:
         return set()
-
-    caps = set(READ)  # any access → read + discuss
-    readiness = _readiness(document)
-    locked = bool(getattr(document, "is_locked", False))
-    editable = readiness in ("draft", "needs_rework") and not locked
-    agent = _is_agent(user)
-
-    if role == "editor":
-        caps.add("review")
-        if readiness == "draft":
-            caps.add("request_review")
-        if editable:
-            caps.update({"edit", "add_ac", "mark_ac_met", "attach"})
-
-    # Release/assign + manage: HUMAN-ONLY, and further gated by engineer / owner-admin.
-    if not agent and role == "editor":
-        if is_engineer(db, repository, document, owner, user):
-            caps.add("waive_ac")
-            if readiness == "in_review":
-                caps.update({"approve", "request_changes"})
-            if readiness == "agent_ready":
-                caps.add("force_unlock")
-            caps.update({"sign_off", "supersede", "deprecate", "human_verify"})
-        if is_owner_admin(owner, repository, user):
-            caps.update(MANAGE)
-    return caps
+    return capabilities_from(
+        role=role,
+        is_human=not _is_agent(user),
+        readiness=readiness_str(document),
+        locked=bool(getattr(document, "is_locked", False)),
+        can_govern=is_engineer(db, repository, document, owner, user),
+        can_manage=is_owner_admin(owner, repository, user),
+    )
 
 
 def can(db: Session, repository, document, owner: str, user, action: str) -> bool:

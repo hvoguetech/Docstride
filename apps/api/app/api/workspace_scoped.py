@@ -1059,6 +1059,57 @@ async def delete_workspace_document(
     db.commit()
 
 
+@router.get("/documents/{doc_id}/participants")
+async def workspace_document_participants(
+    slug: str, doc_id: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Participants + the caller's capability set for a WORKSPACE-scoped spec (participation model
+    P1, atlas #568). Workspace managers govern/manage; grant is editor when the caller may edit, else
+    viewer. Same response shape as the repo endpoint so the Participants panel is scope-agnostic."""
+    from ..rbac import capabilities
+    workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user)
+    _ws, _is_member, is_manager = _ws_access(slug, db, current_user)
+    try:
+        _ws_doc_or_403(slug, doc_id, db, current_user, need_edit=True)
+        role = "editor"
+    except HTTPException:
+        role = "viewer"
+    caps = sorted(capabilities.capabilities_from(
+        role=role,
+        is_human=getattr(current_user, "user_type", "human") != "agent",
+        readiness=capabilities.readiness_str(document),
+        locked=bool(getattr(document, "is_locked", False)),
+        can_govern=is_manager,
+        can_manage=is_manager,
+    ))
+
+    def _row(u, r, source):
+        return {"user_id": str(u.id), "username": u.username,
+                "type": getattr(u, "user_type", "human") or "human", "role": r, "source": source}
+
+    participants, seen = [], set()
+    author = db.query(User).filter(User.id == document.author_id).first() if document.author_id else None
+    if author:
+        participants.append(_row(author, "owner", "author"))
+        seen.add(author.id)
+    shares = db.query(DocumentShare).filter(
+        DocumentShare.document_id == document.id, DocumentShare.user_id.isnot(None)).all()
+    if shares:
+        users = {u.id: u for u in db.query(User).filter(
+            User.id.in_([s.user_id for s in shares])).all()}
+        for s in shares:
+            u = users.get(s.user_id)
+            if u and u.id not in seen:
+                participants.append(_row(u, s.role, "share"))
+                seen.add(u.id)
+
+    me = {"user_id": str(current_user.id), "username": current_user.username,
+          "type": getattr(current_user, "user_type", "human") or "human",
+          "role": role, "capabilities": caps}
+    return {"me": me, "participants": participants}
+
+
 # ── Workspace Folders (project-independent, docs decoupling #421/#423) ──────────
 
 

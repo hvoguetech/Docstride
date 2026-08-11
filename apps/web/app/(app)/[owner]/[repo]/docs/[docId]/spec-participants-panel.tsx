@@ -2,14 +2,17 @@
 
 // Participants panel (atlas #568, participation model P1) — renders who can participate on a spec
 // (humans + agents, with role) and the CALLER's own capability set, straight from the unified
-// resolver (`GET .../participants`). Controls gate on `me.capabilities` — the same source the API
-// and the #555 collab socket read — so the UI never offers an action the server will reject.
+// resolver. Works for BOTH scopes: pass {owner, repo, docId} for a project-bound spec, or
+// {slug, docId} for a workspace-only spec. Controls gate on `me.capabilities` — the same source the
+// API (and the #555 collab socket) read — so the UI never offers an action the server will reject.
 
 import { useEffect, useState } from 'react';
 import { apiFetch } from '@/lib/use-api';
 import { Badge } from '@/components/ui/badge';
-import { Users, User as UserIcon, Bot, Loader2 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Users, User as UserIcon, Bot, Loader2, UserPlus } from 'lucide-react';
 import { ShareDialog } from './share-dialog';
+import { WorkspaceShareDialog, type ShareTarget } from '@/app/(app)/documents/share-dialog';
 
 interface Participant { user_id: string; username: string; type: string; role: string | null; source: string }
 interface Me { user_id: string; username: string; type: string; role: string | null; capabilities: string[] }
@@ -23,20 +26,31 @@ const CAP_LABELS: Record<string, string> = {
 };
 const CAP_ORDER = Object.keys(CAP_LABELS);
 
-export function SpecParticipantsPanel({ owner, repo, docId }: { owner: string; repo: string; docId: string }) {
+export function SpecParticipantsPanel(props: {
+  docId: string;
+  owner?: string; repo?: string;   // project-bound spec
+  slug?: string; title?: string;   // workspace-only spec
+}) {
+  const { docId, owner, repo, slug, title } = props;
+  const isWs = !!slug;
+  const path = isWs
+    ? `/workspaces/${slug}/documents/${docId}/participants`
+    : `/repos/${owner}/${repo}/documents/${docId}/participants`;
+
   const [data, setData] = useState<Resp | null>(null);
   const [loading, setLoading] = useState(false);
+  const [wsShareTarget, setWsShareTarget] = useState<ShareTarget | null>(null);
 
   useEffect(() => {
-    if (!docId) return;
+    if (!docId || (!isWs && (!owner || !repo))) return;
     setLoading(true);
     let cancelled = false;
-    apiFetch<Resp>(`/repos/${owner}/${repo}/documents/${docId}/participants`)
+    apiFetch<Resp>(path)
       .then((r) => { if (!cancelled) setData(r); })
       .catch(() => { if (!cancelled) setData(null); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [owner, repo, docId]);
+  }, [path, docId, owner, repo, isWs]);
 
   const me = data?.me;
   const myCaps = me?.capabilities ?? [];
@@ -50,7 +64,12 @@ export function SpecParticipantsPanel({ owner, repo, docId }: { owner: string; r
           <Users className="h-4 w-4 text-muted-foreground" /> Participants
         </div>
         {/* Add / manage access — gated on the `manage_sharing` capability from the resolver. */}
-        {canManage && <ShareDialog owner={owner} repo={repo} docId={docId} />}
+        {canManage && (isWs ? (
+          <Button size="sm" variant="outline" className="h-7 gap-1.5"
+                  onClick={() => setWsShareTarget({ kind: 'document', id: docId, title: title || 'this spec' })}>
+            <UserPlus className="h-3.5 w-3.5" /> Manage access
+          </Button>
+        ) : (owner && repo ? <ShareDialog owner={owner} repo={repo} docId={docId} /> : null))}
       </div>
 
       {loading && !data ? (
@@ -98,6 +117,10 @@ export function SpecParticipantsPanel({ owner, repo, docId }: { owner: string; r
             Agents can author but never approve or manage — accountability stays with people.
           </p>
         </div>
+      )}
+
+      {isWs && (
+        <WorkspaceShareDialog slug={slug!} target={wsShareTarget} onClose={() => setWsShareTarget(null)} />
       )}
     </div>
   );
