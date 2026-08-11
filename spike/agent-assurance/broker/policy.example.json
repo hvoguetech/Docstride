@@ -1,0 +1,11 @@
+{
+  "agent": "dep-remediation-bot",
+  "_comment": "Example task policy for the P0 use case (dependency/vuln remediation). The agent may read, edit, run tests, and open a PR; it may NOT merge, force-push, touch CI workflows or secrets, reach arbitrary hosts, or exceed budget. Opening a PR needs human approval.",
+  "allow_tools": ["read_file", "edit_file", "write_file", "run_tests", "run_command", "git_*", "open_pr"],
+  "deny_tools": ["merge_pr", "git_push_force", "delete_*", "deploy_*"],
+  "require_approval_tools": ["open_pr"],
+  "write_paths": ["src/**", "package.json", "requirements.txt", "poetry.lock", "**/*.test.*"],
+  "deny_paths": [".github/workflows/**", "**/secrets/**", "**/.env*", "infra/**"],
+  "allow_hosts": ["registry.npmjs.org", "pypi.org", "files.pythonhosted.org", "github.com"],
+  "max_cost_usd": 5.0
+}
