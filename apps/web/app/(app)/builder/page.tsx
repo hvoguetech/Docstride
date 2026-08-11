@@ -44,6 +44,7 @@ import { SessionChat } from '@/components/builder/session-chat';
 import { DocumentPropertiesPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/document-properties-panel';
 import { AcAttributionPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/ac-attribution-panel';
 import { DocumentGovernancePanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/document-governance-panel';
+import { SpecParticipantsPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/spec-participants-panel';
 
 interface Repo {
   id?: string;
@@ -914,6 +915,7 @@ export default function BuilderPage() {
               <TabsContent value="details" className="mt-0">
                 {owner && repo && activeDocId ? (
                   <div className="space-y-3">
+                    <SpecParticipantsPanel owner={owner} repo={repo} docId={activeDocId} />
                     <DocumentPropertiesPanel owner={owner} repo={repo} docId={activeDocId} />
                     <AcAttributionPanel owner={owner} repo={repo} docId={activeDocId} />
                     <DocumentGovernancePanel owner={owner} repo={repo} docId={activeDocId} />

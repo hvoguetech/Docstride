@@ -888,6 +888,52 @@ async def create_document(
     return resp
 
 
+@router.get("/{doc_id}/participants")
+async def get_document_participants(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Who can participate on this spec + the CALLER's own capability set (participation model P1,
+    atlas #568). ``me.capabilities`` is the single source the UI uses to render controls; the same
+    resolver backs new API/socket checks so all three agree."""
+    from ..rbac import capabilities
+    repository, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
+
+    def _row(u, role, source):
+        return {"user_id": str(u.id), "username": u.username,
+                "type": getattr(u, "user_type", "human") or "human", "role": role, "source": source}
+
+    participants, seen = [], set()
+    author = db.query(User).filter(User.id == document.author_id).first() if document.author_id else None
+    if author:
+        participants.append(_row(author, "owner", "author"))
+        seen.add(author.id)
+    # Direct doc-share grantees (invited participants). Folder-inherited / team / public grants are
+    # honored for ACCESS but not enumerated here yet (P3 — surface inherited + team participants).
+    shares = db.query(DocumentShare).filter(
+        DocumentShare.document_id == document.id, DocumentShare.user_id.isnot(None)).all()
+    if shares:
+        users = {u.id: u for u in db.query(User).filter(
+            User.id.in_([s.user_id for s in shares])).all()}
+        for s in shares:
+            u = users.get(s.user_id)
+            if u and u.id not in seen:
+                participants.append(_row(u, s.role, "share"))
+                seen.add(u.id)
+
+    me = {
+        "user_id": str(current_user.id),
+        "username": current_user.username,
+        "type": getattr(current_user, "user_type", "human") or "human",
+        "role": doc_access.effective_role(db, repository, document, current_user),
+        "capabilities": sorted(capabilities.capabilities_for(db, repository, document, owner, current_user)),
+    }
+    return {"me": me, "participants": participants}
+
+
 @router.get("/{doc_id}", response_model=DocumentDetailResponse)
 async def get_document(
     owner: str,
