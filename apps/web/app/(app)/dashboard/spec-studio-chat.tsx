@@ -20,7 +20,13 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Sparkles, Upload, Loader2, FileText, Activity, Plus, X, Send, Check, UserPlus, GitBranch } from 'lucide-react';
+import { Sparkles, Upload, Loader2, FileText, Activity, Plus, X, Send, Check, UserPlus, GitBranch, Puzzle, Plug, Folder } from 'lucide-react';
+import { useRouter } from 'next/navigation';
+import { toast } from 'sonner';
+import {
+  DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem,
+  DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent, DropdownMenuSeparator,
+} from '@/components/ui/dropdown-menu';
 import { subscribeRunStream, subscribeEventStream } from '@/lib/run-stream';
 import { Reasoning } from '@/components/ai/reasoning';
 import { Response } from '@/components/ai/response';
@@ -282,6 +288,58 @@ export function SpecStudioChat({
       .catch(() => { if (!cancelled) setDocs([]); });
     return () => { cancelled = true; };
   }, []);
+
+  // "+" composer menu (atlas): skills · file/folder upload · connectors (Jira/Linear) · workspace docs.
+  const router = useRouter();
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
+  const [wsSkills, setWsSkills] = useState<{ slug: string; name: string; description?: string }[]>([]);
+  const [wsConns, setWsConns] = useState<{ connector_key?: string; piece_name?: string }[]>([]);
+  useEffect(() => {
+    if (!workspaceSlug) { setWsSkills([]); setWsConns([]); return; }
+    let cancelled = false;
+    apiFetch<{ slug: string; name: string; description?: string }[]>(`/workspaces/${workspaceSlug}/skills`)
+      .then((r) => { if (!cancelled) setWsSkills(Array.isArray(r) ? r : []); }).catch(() => { /* none */ });
+    apiFetch<{ connections?: { connector_key?: string; piece_name?: string }[] }>(`/workspaces/${workspaceSlug}/connections`)
+      .then((r) => { if (!cancelled) setWsConns(Array.isArray(r?.connections) ? r.connections : []); }).catch(() => { /* none */ });
+    return () => { cancelled = true; };
+  }, [workspaceSlug]);
+
+  const CONNECTORS = [{ key: 'jira', label: 'Jira' }, { key: 'linear', label: 'Linear' }];  // only these two for now
+  const isConnected = (key: string) =>
+    wsConns.some((c) => `${c.connector_key || ''} ${c.piece_name || ''}`.toLowerCase().includes(key));
+
+  const insertSkill = (name: string) => {
+    setPrompt((p) => (p.trim() ? p.replace(/\s*$/, '') + '\n\n' : '') + `Use the "${name}" skill. `);
+    textareaRef.current?.focus();
+  };
+
+  const openDocsPicker = () => {
+    setMention({ open: true, query: '', start: -1 });
+    setMentionIdx(0);
+    textareaRef.current?.focus();
+  };
+
+  // Upload one or more files (a folder yields many) into the workspace, so they become docs/files the
+  // chat + agents can use. Multipart, so raw fetch (apiFetch is JSON-only).
+  async function uploadToWorkspace(files: FileList | null) {
+    if (!files || !files.length || !workspaceSlug) return;
+    const token = getToken();
+    let ok = 0;
+    for (const file of Array.from(files)) {
+      const fd = new FormData();
+      fd.append('file', file);
+      try {
+        const r = await fetch(`${API_URL}/api/v1/workspaces/${workspaceSlug}/files`,
+          { method: 'POST', headers: token ? { Authorization: `Bearer ${token}` } : {}, body: fd });
+        if (r.ok) ok += 1;
+      } catch { /* skip this file */ }
+    }
+    if (fileInputRef.current) fileInputRef.current.value = '';
+    if (folderInputRef.current) folderInputRef.current.value = '';
+    if (ok) toast.success(`Uploaded ${ok} file${ok === 1 ? '' : 's'} to the workspace`);
+    else toast.error('Upload failed');
+  }
 
   // Fetch mentionable workspace members while the @-picker is open in /invite context — prefix-searched
   // server-side (repo's workspace members + owner) so /invite @ suggests people, not documents.
@@ -1272,15 +1330,50 @@ export function SpecStudioChat({
       )}
 
       <div className="flex items-center gap-2">
-        {refsEnabled && (
-          <Button
-            variant="outline" size="icon" title="Reference an existing document (or type @)"
-            onClick={() => { setMention({ open: true, query: '', start: -1 }); setMentionIdx(0); textareaRef.current?.focus(); }}
-            disabled={busy || !target}
-          >
-            <Plus className="h-4 w-4" />
-          </Button>
-        )}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="outline" size="icon" title="Add skills, files, connectors, or docs" disabled={busy}>
+              <Plus className="h-4 w-4" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" side="top" className="w-56">
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger className="gap-2"><Puzzle className="h-4 w-4" /> Skills</DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="max-h-64 overflow-y-auto">
+                {wsSkills.length ? wsSkills.map((s) => (
+                  <DropdownMenuItem key={s.slug} onClick={() => insertSkill(s.name)}>{s.name}</DropdownMenuItem>
+                )) : <DropdownMenuItem disabled>No skills in this workspace</DropdownMenuItem>}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            <DropdownMenuItem className="gap-2" disabled={!workspaceSlug} onClick={() => fileInputRef.current?.click()}>
+              <Upload className="h-4 w-4" /> Upload file
+            </DropdownMenuItem>
+            <DropdownMenuItem className="gap-2" disabled={!workspaceSlug} onClick={() => folderInputRef.current?.click()}>
+              <Folder className="h-4 w-4" /> Upload folder
+            </DropdownMenuItem>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger className="gap-2"><Plug className="h-4 w-4" /> Connectors</DropdownMenuSubTrigger>
+              <DropdownMenuSubContent>
+                {CONNECTORS.map((c) => (
+                  <DropdownMenuItem key={c.key} className="gap-2" disabled={!workspaceSlug}
+                    onClick={() => workspaceSlug && router.push(`/workspaces/${workspaceSlug}/connections`)}>
+                    {c.label}
+                    {isConnected(c.key) && <Check className="ml-auto h-3.5 w-3.5 text-emerald-600" />}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem className="gap-2" disabled={!refsEnabled} onClick={openDocsPicker}>
+              <FileText className="h-4 w-4" /> Docs in workspace
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <input ref={fileInputRef} type="file" className="hidden"
+               onChange={(e) => uploadToWorkspace(e.target.files)} />
+        <input ref={folderInputRef} type="file" multiple className="hidden"
+               {...({ webkitdirectory: '', directory: '' } as any)}
+               onChange={(e) => uploadToWorkspace(e.target.files)} />
         {specSelected ? (
           <>
             <Button onClick={handleSend} disabled={busy || routing || !prompt.trim()}>
