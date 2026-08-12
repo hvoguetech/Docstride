@@ -46,10 +46,12 @@ interface AgentRole {
 interface SkillSummary { id: string; slug: string; name: string; is_active: boolean; }
 
 const CUSTOM = 'custom';
+// In-app runtimes are LEGACY — orchestration is moving to external crews (Commands + scoped keys).
+// Left available for existing in-app pipeline agents; external crews ignore the runtime entirely.
 const RUNTIMES: { v: string; label: string }[] = [
-  { v: 'spec_agent', label: 'Spec Agent (in-process)' },
-  { v: 'spec_planner', label: 'Spec Planner (streamed)' },
-  { v: 'langgraph', label: 'LangGraph' },
+  { v: 'spec_agent', label: 'Spec Agent (in-app · legacy)' },
+  { v: 'spec_planner', label: 'Spec Planner (in-app · legacy)' },
+  { v: 'langgraph', label: 'LangGraph (in-app · legacy)' },
 ];
 const labelFor = (arr: { v: string; label: string }[], v: string) => arr.find((x) => x.v === v)?.label ?? v;
 
@@ -341,7 +343,7 @@ function AgentsTab({
                   </Field>
                 )}
                 <div className="grid gap-4 sm:grid-cols-2">
-                  <Field label="Runtime" hint="Execution engine. Default is fine for most agents.">
+                  <Field label="Runtime" hint="Legacy in-app pipeline engine. External crews ignore this.">
                     <select className={selectCls} value={draft.runtime} onChange={(e) => setDraft((d) => ({ ...d, runtime: e.target.value }))}>
                       {RUNTIMES.map((r) => <option key={r.v} value={r.v}>{r.label}</option>)}
                     </select>
