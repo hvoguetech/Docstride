@@ -230,9 +230,14 @@ export function SpecStudioChat({
   const [uploadCat, setUploadCat] = useState('product-spec');
   useEffect(() => {
     const [o, r] = target.split('/');
-    if (!o || !r) { setCategories([]); return; }
+    // Spec types come from the project when one is attached, else from the WORKSPACE — so a repo-less
+    // draft still lists the real types (product/tech/api/…) instead of only 'Product Spec'.
+    const path = (o && r)
+      ? `/repos/${o}/${r}/document-categories`
+      : (workspaceSlug ? `/workspaces/${workspaceSlug}/document-categories` : null);
+    if (!path) { setCategories([]); return; }
     let cancelled = false;
-    apiFetch<{ slug: string; name: string }[]>(`/repos/${o}/${r}/document-categories`)
+    apiFetch<{ slug: string; name: string }[]>(path)
       .then((rows) => {
         if (cancelled) return;
         const list = Array.isArray(rows) ? rows : [];
@@ -246,7 +251,7 @@ export function SpecStudioChat({
       })
       .catch(() => { if (!cancelled) setCategories([]); });
     return () => { cancelled = true; };
-  }, [target]);
+  }, [target, workspaceSlug]);
 
   // The Builder's "+ New" menu picks a doc type → seed the composer's category with it (the user can
   // still change it in the composer). Runs when the host changes presetCategory.
@@ -1429,7 +1434,7 @@ export function SpecStudioChat({
             <select
               value={category}
               onChange={(e) => setCategory(e.target.value)}
-              disabled={busy || !target}
+              disabled={busy || (!target && !workspaceSlug)}
               title="Kind of spec — picks the structure template the draft follows"
               className="h-9 max-w-[180px] rounded-md border bg-background px-2 text-sm"
             >
