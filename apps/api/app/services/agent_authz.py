@@ -77,22 +77,24 @@ def enforce(db: Session, user, method: str, route_path: str, *, target_workspace
         return _decide(mode, user, "cross-tenant", route_path,
                        f"target workspace {target_workspace_id} != agent workspace {pol.workspace_id}")
 
-    # 2) Reads aren't allow-list-enforced in increment 1 (tenant scope above still applies).
-    if method not in ros_tools.WRITE_METHODS:
-        return
-
-    # 3) Baseline plumbing is always allowed.
+    # 2) Baseline plumbing is always allowed.
     norm = ros_tools.normalize(route_path or "")
     if (method, norm) in ros_tools.BASELINE:
         return
 
-    # 4) Writes must map to a tool in the agent's allow-list.
+    # 3) A governed ros tool (read OR write) must be in the agent's allow-list. Classified by tool,
+    #    not method — several read tools are POST (assemble_context / query_project_data).
     tool = ros_tools.resolve_tool(method, route_path)
-    if tool is None:
+    if tool is not None:
+        if tool not in pol.allowed_tools:
+            return _decide(mode, user, tool, route_path, "tool not in agent allow-list")
+        return  # allowed governed tool
+
+    # 4) Not a governed tool: confine WRITES (bound agents may only write via allow-listed tools),
+    #    but let unmapped READs through (a tool's internal resolution GETs) — tenant scope applied above.
+    if method in ros_tools.WRITE_METHODS:
         return _decide(mode, user, None, route_path, "write route not mapped to any ros tool")
-    if tool not in pol.allowed_tools:
-        return _decide(mode, user, tool, route_path, "tool not in agent allow-list")
-    # allowed → fall through
+    # unmapped read → allow
 
 
 def _decide(mode: str, user, tool: Optional[str], route_path: str, reason: str) -> None:

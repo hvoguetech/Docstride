@@ -16,10 +16,13 @@ from app.core.config import settings
 from app.services import agent_authz, ros_tools
 
 # Route path templates (normalized-equivalent; param names are irrelevant to the map).
-R_SECTIONS = "/api/v1/repos/{owner}/{repo}/agent/documents/{doc_id}/sections"   # create_spec_section
-R_RELEASES = "/api/v1/repos/{owner}/{repo}/releases"                            # create_release
-R_REPO = "/api/v1/repos/{owner}/{repo}"                                         # baseline read
+R_SECTIONS = "/api/v1/repos/{owner}/{repo}/agent/documents/{doc_id}/sections"   # create_spec_section (write)
+R_RELEASES = "/api/v1/repos/{owner}/{repo}/releases"                            # create_release (write); GET is unmapped
+R_REPO = "/api/v1/repos/{owner}/{repo}"                                         # baseline
 R_WS = "/api/v1/workspaces/{slug}"                                             # unmapped write
+R_GET_DOC = "/api/v1/repos/{owner}/{repo}/documents/{doc_id}"                   # get_document (read, in spec_writer)
+R_GET_ISSUE = "/api/v1/repos/{owner}/{repo}/issues/{n}"                         # get_issue (read, NOT in spec_writer)
+R_ASSEMBLE = "/api/v1/repos/{owner}/{repo}/context/assemble"                    # assemble_context (POST-read)
 
 
 def _bind(agent, ws):
@@ -78,11 +81,39 @@ def test_unmapped_write_confined_403(db, agent_user, support_ws, monkeypatch):
     assert e.value.status_code == 403  # bound agents are confined to allow-listed tools
 
 
-def test_reads_not_enforced(db, agent_user, support_ws, monkeypatch):
+def test_mapped_read_in_allowlist_passes(db, agent_user, support_ws, monkeypatch):
     _mode(monkeypatch, "enforce")
     _bind(agent_user, support_ws)
     db.flush()
-    # A GET the agent has no explicit tool for is still allowed (reads are a fast-follow).
+    # get_document is in spec_writer's allow-list.
+    agent_authz.enforce(db, agent_user, "GET", R_GET_DOC, target_workspace_id=support_ws.id)
+
+
+def test_mapped_read_not_in_allowlist_403(db, agent_user, support_ws, monkeypatch):
+    _mode(monkeypatch, "enforce")
+    _bind(agent_user, support_ws)
+    db.flush()
+    with pytest.raises(HTTPException) as e:
+        agent_authz.enforce(db, agent_user, "GET", R_GET_ISSUE, target_workspace_id=support_ws.id)
+    assert e.value.status_code == 403 and e.value.detail["tool"] == "get_issue"
+
+
+def test_post_read_classified_not_confined(db, agent_user, support_ws, monkeypatch):
+    _mode(monkeypatch, "enforce")
+    _bind(agent_user, support_ws)
+    db.flush()
+    # assemble_context is a POST *read* — it must be recognized as its tool, not mistaken for an
+    # unmapped write. spec_writer lacks it → denied by NAME (proving classification).
+    with pytest.raises(HTTPException) as e:
+        agent_authz.enforce(db, agent_user, "POST", R_ASSEMBLE, target_workspace_id=support_ws.id)
+    assert e.value.status_code == 403 and e.value.detail["tool"] == "assemble_context"
+
+
+def test_unmapped_read_passes(db, agent_user, support_ws, monkeypatch):
+    _mode(monkeypatch, "enforce")
+    _bind(agent_user, support_ws)
+    db.flush()
+    # An unmapped GET (e.g. a tool's internal resolution call) passes — tenant scope still applied.
     agent_authz.enforce(db, agent_user, "GET", R_RELEASES, target_workspace_id=support_ws.id)
 
 
@@ -118,10 +149,39 @@ def test_off_mode_no_op(db, agent_user, support_ws, monkeypatch):
     agent_authz.enforce(db, agent_user, "POST", R_RELEASES, target_workspace_id=support_ws.id)
 
 
+def _mint(slug, key):
+    return f"/api/v1/workspaces/{slug}/agents/{key}/mint-key"
+
+
+def test_mint_scoped_key_binds_agent(client, support_ws, db):
+    r = client.post(_mint(support_ws.slug, "spec_writer"), json={})
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["api_key"].startswith("gpc_")
+    assert body["definition_key"] == "spec_writer"
+    assert "create_spec_section" in body["allowed_tools"]
+    # the minted principal is bound → enforcement now applies to its key.
+    from app.models.user import User
+    agent = db.query(User).filter(User.username == body["username"]).first()
+    assert agent.user_type == "agent"
+    assert agent.agent_definition_key == "spec_writer"
+    assert str(agent.agent_workspace_id) == str(support_ws.id)
+    assert agent_authz.policy_for(db, agent) is not None
+
+
+def test_mint_unknown_definition_404(client, support_ws):
+    assert client.post(_mint(support_ws.slug, "does-not-exist"), json={}).status_code == 404
+
+
+def test_mint_requires_owner(client, support_ws, make_user):
+    client.set_user(make_user(user_type="human"))
+    assert client.post(_mint(support_ws.slug, "spec_writer"), json={}).status_code == 403
+
+
 def test_map_integrity_covers_builtin_capabilities():
     from app.models.agent_role import BUILTIN_ROLES
 
-    mapped = set(ros_tools.TOOL_ROUTES.values()) | set(ros_tools.READ_TOOLS)
+    mapped = set(ros_tools.TOOL_ROUTES.values())
     caps = {c for r in BUILTIN_ROLES.values() for c in r.get("capabilities", [])}
     missing = caps - mapped
-    assert not missing, f"BUILTIN_ROLES capabilities not covered by TOOL_ROUTES/READ_TOOLS: {missing}"
+    assert not missing, f"BUILTIN_ROLES capabilities not covered by TOOL_ROUTES: {missing}"

@@ -13,8 +13,10 @@ so no binding can let an agent approve, advance readiness, mark an AC met, waive
 from __future__ import annotations
 
 import re
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from ..core.database import get_db
@@ -175,6 +177,76 @@ async def delete_agent(slug: str, key: str, db: Session = Depends(get_db),
         raise HTTPException(status_code=404, detail="Agent not found")
     db.delete(row); db.commit()
     return
+
+
+# ── scoped-key minting (bind an agent key to this definition → enforcement) ──────
+
+class MintKeyRequest(BaseModel):
+    label: Optional[str] = None  # display name for the minted agent (defaults to the definition)
+
+
+class MintedKeyResponse(BaseModel):
+    username: str
+    api_key: str
+    hint: Optional[str]
+    definition_key: str
+    workspace: str
+    allowed_tools: list[str]
+
+
+@agents_ws_router.post("/{key}/mint-key", response_model=MintedKeyResponse,
+                       status_code=status.HTTP_201_CREATED)
+async def mint_agent_key(slug: str, key: str, body: Optional[MintKeyRequest] = None,
+                         db: Session = Depends(get_db),
+                         current_user: User = Depends(get_current_user)):
+    """Mint a SCOPED agent key bound to this AgentDefinition + workspace (human + owner only).
+
+    The returned ``gpc_`` key authenticates an external agent/crew as an agent-user whose ros-tool
+    calls are confined to this definition's effective allow-list and this workspace
+    (services/agent_authz). This is how enforcement is activated for a real caller — vs. today's
+    full-access agent keys. Shown ONCE; the minted principal is a normal workspace agent member, so
+    rotate/revoke it afterwards on the Team → agents surface."""
+    import secrets
+    from .members import _agent_username, _key_hint
+    from ..rbac.enforcer import assign_role
+
+    _require_human(current_user)
+    ws = _ws_or_404(slug, db)
+    _require_owner(ws, current_user)
+
+    cfg = agent_registry.get_effective_config(db, ws, None, key)
+    if cfg is None:
+        raise HTTPException(status_code=404, detail=f"Agent '{key}' not found in this workspace")
+
+    label = (body.label if body else None) or getattr(cfg, "display_name", None) or key
+    username = _agent_username(label, db)
+    api_key = f"gpc_{secrets.token_urlsafe(32)}"
+    agent = User(
+        username=username,
+        email=f"{username}@agent.local",
+        password_hash=None,
+        user_type="agent",
+        agent_config={"display_name": label, "definition_key": key},
+        api_key=api_key,
+        created_by_id=current_user.id,          # authority ceiling (atlas #392)
+        agent_definition_key=key,               # ← scopes the key (enforcement binding)
+        agent_workspace_id=ws.id,
+    )
+    db.add(agent)
+    db.commit()
+
+    # Structural 'agent' role → workspace access; enforcement confines WHICH tools it may call.
+    assign_role(username, "agent", slug)
+    try:  # agent→creator FGA edge (best-effort; no-op while off)
+        from ..rbac import fga
+        fga.set_agent_owner(username, current_user.username)
+    except Exception:
+        pass
+
+    return MintedKeyResponse(
+        username=username, api_key=api_key, hint=_key_hint(api_key),
+        definition_key=key, workspace=slug, allowed_tools=sorted(cfg.tool_policy or []),
+    )
 
 
 # ── repo-scoped effective config (what the runtime consumes / the UI previews) ──
