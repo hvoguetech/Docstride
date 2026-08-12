@@ -160,6 +160,9 @@ A thin adapter (we ship an SDK + example):
 
 1. **Scoped-key enforcement** (prerequisite) — key→agent binding, `allowed_tools` check, tenant
    scope, proposals-only. Nothing external ships before this.
+   → **Detailed spec: `agent-tool-enforcement-increment-1.md`** (User binding migration,
+   `services/agent_authz.py`, the central `TOOL_ROUTES` map + one global dependency, scoped-key
+   minting, `warn`→`enforce` rollout, tests).
 2. **Registry** — `external_agents` + `commands` (+ `command_triggers`); repurpose the Agents page
    into "register a crew + bind commands"; issue/rotate scoped keys + signing secrets.
 3. **Invoke + return** — pull work-queue (`GET /agent/work`) + push webhook; `submit_outcome` →
