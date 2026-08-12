@@ -30,7 +30,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
 } from '@/components/ui/dialog';
-import { Bot, Plus, Pencil, Trash2, Loader2, Power, X, ShieldCheck, Eye } from 'lucide-react';
+import { Bot, Plus, Pencil, Trash2, Loader2, Power, X, ShieldCheck, Eye, Key, Copy, Check } from 'lucide-react';
 import { toast } from 'sonner';
 
 interface Agent {
@@ -62,23 +62,27 @@ const CAPABILITY_CATALOG: PickerGroup[] = [
     { v: 'get_issue_context', label: 'Issue working context' }, { v: 'get_issue_links', label: 'Read issue links' },
     { v: 'list_issues', label: 'List / search issues' }, { v: 'search_code', label: 'Search code' },
     { v: 'find_similar_issues', label: 'Find similar issues' }, { v: 'assemble_context', label: 'Assemble context' },
-    { v: 'get_prior_directions', label: 'Read prior directions' },
+    { v: 'get_prior_directions', label: 'Read prior directions' }, { v: 'list_ready_work', label: 'List ready work' },
+    { v: 'query_project_data', label: 'Query project data (SQL)' },
   ] },
   { group: 'Spec authoring (drafts)', tools: [
     { v: 'create_spec_section', label: 'Create spec sections' }, { v: 'update_section_status', label: 'Update section status' },
     { v: 'create_acceptance_criterion', label: 'Create acceptance criteria' },
     { v: 'update_acceptance_criterion', label: 'Update acceptance criteria (not waive)' },
+    { v: 'delete_acceptance_criterion', label: 'Delete acceptance criteria' },
     { v: 'extract_spec_sections_from_body', label: 'Extract spec sections' }, { v: 'add_document_reference', label: 'Add document references' },
   ] },
   { group: 'Planning', tools: [
     { v: 'create_task', label: 'Create tasks' }, { v: 'add_dependency', label: 'Add dependencies' },
     { v: 'set_parent', label: 'Set parent' }, { v: 'link_issues', label: 'Link issues' },
     { v: 'create_release', label: 'Create releases' }, { v: 'attach_issue_to_release', label: 'Attach issue to release' },
+    { v: 'create_proposal', label: 'Propose (governance)' }, { v: 'promote_direction', label: 'Promote direction' },
   ] },
   { group: 'Issue updates (non-terminal)', tools: [
-    { v: 'update_issue', label: 'Update issue fields (cannot close)' }, { v: 'mark_dev_done', label: 'Mark dev done' },
-    { v: 'report_blocker', label: 'Report blocker' }, { v: 'link_commit', label: 'Link commit' },
-    { v: 'link_pull_request', label: 'Link pull request' },
+    { v: 'claim_issue', label: 'Claim issue' }, { v: 'update_issue', label: 'Update issue fields (cannot close)' },
+    { v: 'mark_dev_done', label: 'Mark dev done' }, { v: 'report_blocker', label: 'Report blocker' },
+    { v: 'link_commit', label: 'Link commit' }, { v: 'link_pull_request', label: 'Link pull request' },
+    { v: 'save_carryover', label: 'Save carryover' },
   ] },
   { group: 'Notes & comments', tools: [
     { v: 'add_comment', label: 'Comment on issues' }, { v: 'create_note', label: 'Create notes' },
@@ -167,6 +171,7 @@ function AgentsTab({
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [preview, setPreview] = useState<Agent | null>(null);
+  const [mintFor, setMintFor] = useState<Agent | null>(null);
 
   const openCreate = () => setDraft({ ...EMPTY_AGENT, open: true });
   const openEdit = (a: Agent) => setDraft({
@@ -250,6 +255,7 @@ function AgentsTab({
                         {busy === a.key ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Power className="h-3.5 w-3.5" />}{a.enabled ? 'Disable' : 'Enable'}
                       </Button>
                       <Button variant="ghost" size="sm" className="h-8 gap-1.5" onClick={() => setPreview(a)}><Eye className="h-3.5 w-3.5" /> Preview</Button>
+                      <Button variant="ghost" size="sm" className="h-8 gap-1.5" onClick={() => setMintFor(a)} title="Mint a scoped API key bound to this agent"><Key className="h-3.5 w-3.5" /> Mint key</Button>
                       <Button variant="ghost" size="sm" className="h-8 gap-1.5" onClick={() => openEdit(a)}><Pencil className="h-3.5 w-3.5" /> Edit</Button>
                       {!a.is_builtin && <Button variant="ghost" size="sm" className="h-8 gap-1.5 text-destructive hover:text-destructive" onClick={() => remove(a)} disabled={busy === a.key}><Trash2 className="h-3.5 w-3.5" /> Delete</Button>}
                     </div>
@@ -356,6 +362,7 @@ function AgentsTab({
       </Dialog>
 
       <PreviewDialog slug={slug} agent={preview} onClose={() => setPreview(null)} />
+      <MintKeyDialog slug={slug} agent={mintFor} onClose={() => setMintFor(null)} />
     </>
   );
 }
@@ -447,6 +454,78 @@ function PreviewDialog({ slug, agent, onClose }: { slug: string; agent: Agent | 
             </>
           ) : null}
         </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ─────────────────────────── Mint scoped key ───────────────────────────
+
+function MintKeyDialog({ slug, agent, onClose }: { slug: string; agent: Agent | null; onClose: () => void }) {
+  const open = agent !== null;
+  const [minting, setMinting] = useState(false);
+  const [result, setResult] = useState<{ username: string; api_key: string; allowed_tools: string[] } | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => { setResult(null); setCopied(false); setErr(null); setMinting(false); }, [agent?.key]);
+
+  const mint = async () => {
+    if (!agent) return;
+    setMinting(true); setErr(null);
+    try {
+      const r = await apiFetch<{ username: string; api_key: string; allowed_tools: string[] }>(
+        `/workspaces/${slug}/agents/${agent.key}/mint-key`, { method: 'POST', body: JSON.stringify({}) });
+      setResult(r);
+    } catch (e: any) {
+      setErr(e?.message || 'Failed to mint key');
+    } finally { setMinting(false); }
+  };
+  const copy = () => { if (result) navigator.clipboard.writeText(result.api_key).then(() => setCopied(true), () => {}); };
+
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2"><Key className="h-4 w-4" /> Mint scoped key — {agent?.display_name}</DialogTitle>
+          <DialogDescription>
+            A <code className="text-xs">gpc_</code> key bound to this agent + workspace. Its ros-tool calls are
+            confined to this agent&apos;s allow-list and this workspace. Manage/revoke it later on the Team → agents page.
+          </DialogDescription>
+        </DialogHeader>
+        {result ? (
+          <div className="space-y-3">
+            <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200">
+              Copy this key now — you won&apos;t see it again.
+            </div>
+            <div className="flex items-center gap-2">
+              <Input readOnly value={result.api_key} className="font-mono text-xs" onFocus={(e) => e.currentTarget.select()} />
+              <Button variant="outline" size="sm" onClick={copy}>
+                {copied ? <><Check className="h-4 w-4 mr-1" /> Copied</> : <><Copy className="h-4 w-4 mr-1" /> Copy</>}
+              </Button>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Agent user <code className="text-xs">{result.username}</code> · {result.allowed_tools.length} allowed tool{result.allowed_tools.length === 1 ? '' : 's'}.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {err && <p className="text-sm text-destructive">{err}</p>}
+            <p className="text-sm text-muted-foreground">
+              Minting creates a dedicated agent user carrying this scoped key. You can mint more than one.
+            </p>
+          </div>
+        )}
+        <DialogFooter>
+          {result ? (
+            <Button onClick={onClose}>Done</Button>
+          ) : (
+            <>
+              <Button variant="ghost" onClick={onClose} disabled={minting}>Cancel</Button>
+              <Button onClick={mint} disabled={minting} className="gap-2">{minting && <Loader2 className="h-4 w-4 animate-spin" />} Mint key</Button>
+            </>
+          )}
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );
