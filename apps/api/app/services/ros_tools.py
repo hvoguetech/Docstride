@@ -76,6 +76,10 @@ TOOL_ROUTES: dict[tuple[str, str], str] = {(m, normalize(p)): t for (m, p), t in
 _BASELINE_RAW = {
     ("GET", "/api/v1/repos/{owner}/{repo}"),   # _repo_id resolution
     ("GET", "/api/v1/auth/api-key"),           # key status / whoami
+    # External-pipeline crew transport — a bound agent must reach its own pull/outcome loop.
+    ("GET", "/api/v1/agent/work"),
+    ("POST", "/api/v1/agent/work/{invocation_id}/claim"),
+    ("POST", "/api/v1/agent/outcomes"),
 }
 BASELINE = {(m, normalize(p)) for (m, p) in _BASELINE_RAW}
 

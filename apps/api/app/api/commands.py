@@ -1,0 +1,227 @@
+"""External-pipeline commands + crew transport (docs/external-pipelines-plan.md, pull-loop slice).
+
+Two routers:
+  * ``commands_ws_router`` (/workspaces/{slug}/commands) — owner-only: register a command bound to a
+    minted scoped agent, list commands, and invoke one (enqueue a CommandInvocation).
+  * ``agent_transport_router`` (/agent) — the customer-hosted crew authenticates with its scoped
+    ``gpc_`` key and PULLs work (GET /work), claims it, then returns an outcome (POST /outcomes),
+    which lands as a governed proposal pending human ratification. Push delivery + event triggers are
+    a later increment; this is the pull path (safe behind a firewall).
+"""
+
+from __future__ import annotations
+
+import secrets
+import uuid
+from datetime import datetime, timezone
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from ..core.database import get_db
+from ..middleware.auth import get_current_user, get_current_user_or_api_key
+from ..models.user import User
+from ..models.workspace import Workspace
+from ..models.command import Command, CommandInvocation
+from ..models.proposal import Proposal, PROPOSAL_KINDS
+from ..services import agent_authz
+
+commands_ws_router = APIRouter()       # /workspaces/{slug}/commands  (owner-managed)
+agent_transport_router = APIRouter()   # /agent                        (scoped-key crew transport)
+
+
+# ── helpers ──────────────────────────────────────────────────────────────────
+
+def _ws_or_404(slug: str, db: Session) -> Workspace:
+    ws = db.query(Workspace).filter(Workspace.slug == slug).first()
+    if not ws:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found")
+    return ws
+
+
+def _require_owner(ws: Workspace, user: User) -> None:
+    if ws.owner_id != user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the workspace owner can manage commands")
+
+
+def _bound_agent_or_404(db: Session, username: str, ws: Workspace) -> User:
+    agent = db.query(User).filter(User.username == username, User.user_type == "agent").first()
+    if agent is None or str(agent.agent_workspace_id) != str(ws.id) or not agent.agent_definition_key:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="No scoped agent with that username in this workspace (mint one first)")
+    return agent
+
+
+# ── schemas ──────────────────────────────────────────────────────────────────
+
+class CommandCreate(BaseModel):
+    slug: str
+    title: str
+    description: Optional[str] = None
+    agent_username: str            # a minted scoped agent (see Agents → Mint key)
+    input_schema: Optional[dict] = None
+
+
+class CommandResponse(BaseModel):
+    id: str
+    slug: str
+    title: str
+    description: Optional[str]
+    agent_username: Optional[str]
+    enabled: bool
+
+
+class InvokeRequest(BaseModel):
+    payload: Optional[dict] = None
+
+
+class InvocationResponse(BaseModel):
+    id: str
+    correlation_token: str
+    command_slug: str
+    status: str
+    payload: Optional[dict] = None
+
+
+class OutcomeRequest(BaseModel):
+    correlation_token: str
+    kind: str                      # one of PROPOSAL_KINDS
+    payload: Optional[dict] = None
+    rationale: Optional[str] = None
+
+
+# ── workspace-scoped registration + invoke (owner only) ──────────────────────
+
+@commands_ws_router.post("", response_model=CommandResponse, status_code=status.HTTP_201_CREATED)
+async def create_command(slug: str, body: CommandCreate, db: Session = Depends(get_db),
+                         current_user: User = Depends(get_current_user)):
+    """Register a command bound to a minted scoped agent (human + owner only)."""
+    ws = _ws_or_404(slug, db)
+    _require_owner(ws, current_user)
+    cmd_slug = (body.slug or "").strip().lower()
+    if not cmd_slug:
+        raise HTTPException(status_code=422, detail="slug is required")
+    agent = _bound_agent_or_404(db, body.agent_username, ws)
+    if db.query(Command).filter(Command.workspace_id == ws.id, Command.slug == cmd_slug).first():
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A command with this slug already exists")
+    cmd = Command(
+        workspace_id=ws.id, slug=cmd_slug, title=body.title or cmd_slug,
+        description=body.description, agent_user_id=agent.id, input_schema=body.input_schema,
+        created_by_id=current_user.id,
+    )
+    db.add(cmd); db.commit(); db.refresh(cmd)
+    return CommandResponse(id=str(cmd.id), slug=cmd.slug, title=cmd.title, description=cmd.description,
+                           agent_username=agent.username, enabled=cmd.enabled)
+
+
+@commands_ws_router.get("", response_model=list[CommandResponse])
+async def list_commands(slug: str, db: Session = Depends(get_db),
+                        current_user: User = Depends(get_current_user)):
+    ws = _ws_or_404(slug, db)
+    _require_owner(ws, current_user)
+    rows = db.query(Command).filter(Command.workspace_id == ws.id).order_by(Command.slug).all()
+    unames = {u.id: u.username for u in db.query(User).filter(
+        User.id.in_([c.agent_user_id for c in rows if c.agent_user_id])).all()}
+    return [CommandResponse(id=str(c.id), slug=c.slug, title=c.title, description=c.description,
+                            agent_username=unames.get(c.agent_user_id), enabled=c.enabled) for c in rows]
+
+
+@commands_ws_router.post("/{cmd_slug}/invoke", response_model=InvocationResponse,
+                         status_code=status.HTTP_201_CREATED)
+async def invoke_command(slug: str, cmd_slug: str, body: InvokeRequest, db: Session = Depends(get_db),
+                         current_user: User = Depends(get_current_user)):
+    """Invoke a command → enqueue an invocation the bound crew will pull. Owner-only for now."""
+    ws = _ws_or_404(slug, db)
+    _require_owner(ws, current_user)
+    cmd = db.query(Command).filter(Command.workspace_id == ws.id, Command.slug == cmd_slug).first()
+    if cmd is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Command not found")
+    if not cmd.enabled:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Command is disabled")
+    inv = CommandInvocation(
+        command_id=cmd.id, workspace_id=ws.id, agent_user_id=cmd.agent_user_id,
+        correlation_token=secrets.token_urlsafe(24), status="pending",
+        payload=body.payload, invoked_by_id=current_user.id,
+    )
+    db.add(inv); db.commit(); db.refresh(inv)
+    return InvocationResponse(id=str(inv.id), correlation_token=inv.correlation_token,
+                              command_slug=cmd.slug, status=inv.status, payload=inv.payload)
+
+
+# ── crew transport (scoped-key auth: the calling principal IS the bound agent) ──
+
+def _require_calling_agent(current_user: User) -> None:
+    if not agent_authz.is_bound_agent(current_user):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="This endpoint is for a scoped agent key")
+
+
+@agent_transport_router.get("/work", response_model=list[InvocationResponse])
+async def pull_work(limit: int = 20, db: Session = Depends(get_db),
+                    current_user: User = Depends(get_current_user_or_api_key)):
+    """Pending invocations for the calling scoped agent, oldest first (long-poll/claim loop)."""
+    _require_calling_agent(current_user)
+    rows = (db.query(CommandInvocation)
+            .filter(CommandInvocation.agent_user_id == current_user.id,
+                    CommandInvocation.status == "pending")
+            .order_by(CommandInvocation.created_at.asc()).limit(min(limit, 100)).all())
+    slugs = {c.id: c.slug for c in db.query(Command).filter(
+        Command.id.in_([r.command_id for r in rows])).all()} if rows else {}
+    return [InvocationResponse(id=str(r.id), correlation_token=r.correlation_token,
+                               command_slug=slugs.get(r.command_id, ""), status=r.status,
+                               payload=r.payload) for r in rows]
+
+
+@agent_transport_router.post("/work/{invocation_id}/claim", response_model=InvocationResponse)
+async def claim_work(invocation_id: str, db: Session = Depends(get_db),
+                     current_user: User = Depends(get_current_user_or_api_key)):
+    _require_calling_agent(current_user)
+    inv = db.query(CommandInvocation).filter(CommandInvocation.id == invocation_id).first()
+    if inv is None or str(inv.agent_user_id) != str(current_user.id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invocation not found")
+    if inv.status != "pending":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Invocation is {inv.status}")
+    inv.status = "claimed"
+    inv.claimed_at = datetime.now(timezone.utc)
+    db.commit()
+    cmd = db.query(Command).filter(Command.id == inv.command_id).first()
+    return InvocationResponse(id=str(inv.id), correlation_token=inv.correlation_token,
+                              command_slug=cmd.slug if cmd else "", status=inv.status, payload=inv.payload)
+
+
+class OutcomeResponse(BaseModel):
+    invocation_id: str
+    proposal_id: str
+    status: str
+
+
+@agent_transport_router.post("/outcomes", response_model=OutcomeResponse,
+                             status_code=status.HTTP_201_CREATED)
+async def submit_outcome(body: OutcomeRequest, db: Session = Depends(get_db),
+                         current_user: User = Depends(get_current_user_or_api_key)):
+    """Return a crew's outcome → a governed proposal pending human ratification. Idempotent per
+    invocation: a done invocation returns its existing proposal."""
+    _require_calling_agent(current_user)
+    if body.kind not in PROPOSAL_KINDS:
+        raise HTTPException(status_code=422, detail=f"invalid kind; one of {list(PROPOSAL_KINDS)}")
+    inv = (db.query(CommandInvocation)
+           .filter(CommandInvocation.correlation_token == body.correlation_token).first())
+    if inv is None or str(inv.agent_user_id) != str(current_user.id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invocation not found")
+    if inv.status == "done" and inv.proposal_id:
+        return OutcomeResponse(invocation_id=str(inv.id), proposal_id=str(inv.proposal_id), status="pending")
+
+    prop = Proposal(
+        workspace_id=inv.workspace_id, kind=body.kind, payload=body.payload,
+        rationale=body.rationale, status="pending", proposed_by=current_user.id,
+    )
+    db.add(prop); db.flush()
+    inv.status = "done"
+    inv.outcome = {"kind": body.kind, "payload": body.payload}
+    inv.proposal_id = prop.id
+    inv.completed_at = datetime.now(timezone.utc)
+    db.commit()
+    return OutcomeResponse(invocation_id=str(inv.id), proposal_id=str(prop.id), status="pending")
