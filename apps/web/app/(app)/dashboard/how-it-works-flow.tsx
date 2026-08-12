@@ -51,7 +51,7 @@ const STEPS: FlowStep[] = [
     title: 'Generate Plan',
     actor: 'Agent',
     desc: 'A code-grounded planner asks clarifying questions and drafts the work.',
-    href: (base) => repoPath(base, '/agent'),
+    href: (base) => repoPath(base, '/runs'),
   },
   {
     icon: CheckCircle2,
