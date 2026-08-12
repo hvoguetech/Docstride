@@ -197,7 +197,10 @@ export default function MilestonesPage() {
     try {
       await apiFetch(`/repos/${owner}/${repo}/issues/milestones`, {
         method: 'POST',
-        body: JSON.stringify({ title: newMilestone.title, description: newMilestone.description, due_date: newMilestone.dueDate || null }),
+        body: JSON.stringify({
+          title: newMilestone.title, description: newMilestone.description,
+          due_date: newMilestone.dueDate || null, release_id: newMilestone.releaseId,
+        }),
       });
     } catch (err) {
       // Keep optimistic UI even if API fails
@@ -205,33 +208,49 @@ export default function MilestonesPage() {
     }
   };
 
-  const handleEdit = () => {
+  const handleEdit = async () => {
     if (!editingMilestone || !formTitle.trim()) return;
+    const id = editingMilestone.id;
+    const title = formTitle.trim();
+    const description = formDescription.trim();
+    const due_date = formDueDate || null;
+    const release_id = formReleaseId === 'none' ? null : formReleaseId;
     setMilestones((prev) =>
-      prev.map((m) =>
-        m.id === editingMilestone.id
-          ? {
-              ...m,
-              title: formTitle.trim(),
-              description: formDescription.trim(),
-              dueDate: formDueDate || null,
-              releaseId: formReleaseId === 'none' ? null : formReleaseId,
-            }
-          : m
-      )
+      prev.map((m) => (m.id === id ? { ...m, title, description, dueDate: due_date, releaseId: release_id } : m))
     );
     resetForm();
     setEditingMilestone(null);
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/issues/milestones/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ title, description, due_date, release_id }),
+      });
+    } catch (err) {
+      console.error('Failed to update milestone via API:', err);
+    }
   };
 
-  const handleToggleState = (id: string) => {
-    setMilestones((prev) =>
-      prev.map((m) => (m.id === id ? { ...m, state: m.state === 'open' ? 'closed' : 'open' } : m))
-    );
+  const handleToggleState = async (id: string) => {
+    const current = milestones.find((m) => m.id === id);
+    const next = current && current.state === 'open' ? 'closed' : 'open';
+    setMilestones((prev) => prev.map((m) => (m.id === id ? { ...m, state: next } : m)));
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/issues/milestones/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ state: next }),
+      });
+    } catch (err) {
+      console.error('Failed to update milestone state via API:', err);
+    }
   };
 
-  const handleDelete = (id: string) => {
+  const handleDelete = async (id: string) => {
     setMilestones((prev) => prev.filter((m) => m.id !== id));
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/issues/milestones/${id}`, { method: 'DELETE' });
+    } catch (err) {
+      console.error('Failed to delete milestone via API:', err);
+    }
   };
 
   const resetForm = () => {
