@@ -167,6 +167,11 @@ A thin adapter (we ship an SDK + example):
    into "register a crew + bind commands"; issue/rotate scoped keys + signing secrets.
 3. **Invoke + return** — pull work-queue (`GET /agent/work`) + push webhook; `submit_outcome` →
    proposal; `AgentRun` lifecycle; idempotency. (Async callback.)
+   → **SHIPPED (pull path):** `commands` + `command_invocations` tables (0106); owner-only register
+   + invoke on `/workspaces/{slug}/commands`; crew transport `GET /agent/work` · `POST
+   /agent/work/{id}/claim` · `POST /agent/outcomes` → governed proposal (auth'd by the scoped key,
+   BASELINE-exempt from tool-confinement). The "external agent" is the minted scoped agent-user, so
+   no separate `external_agents` table. **Deferred:** push webhook + `AgentRun` lifecycle rows.
 4. **Event triggers** — `command_triggers` + the `event_bus` dispatcher; add `decision_opened` /
    `mention_created` emits.
 5. **Ask-human** — integrate `pending_asks` (async-loop inc. 1) into the resume path.
