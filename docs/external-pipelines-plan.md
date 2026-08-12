@@ -174,6 +174,12 @@ A thin adapter (we ship an SDK + example):
    no separate `external_agents` table. **Deferred:** push webhook + `AgentRun` lifecycle rows.
 4. **Event triggers** — `command_triggers` + the `event_bus` dispatcher; add `decision_opened` /
    `mention_created` emits.
+   → **SHIPPED (0107):** `command_triggers` (event_key + optional filter) + a dispatcher registered on
+   the event bus (`command_dispatch.on_event`) that auto-invokes bound commands in the event's
+   workspace; owner-only trigger CRUD. **Push delivery** also shipped: `commands.delivery_mode='push'`
+   + `endpoint_url` + encrypted `signing_secret` → a HMAC-signed (`X-Signature`) envelope POSTed on
+   invoke. Trigger events wired to the existing emits; `decision_opened`/`mention_created` emits are
+   still TODO.
 5. **Ask-human** — integrate `pending_asks` (async-loop inc. 1) into the resume path.
 6. **CrewAI adapter + docs** — reference crew, SDK, and the customer setup guide.
 7. **Retire** the in-app pipeline_executor + runtimes + builder.

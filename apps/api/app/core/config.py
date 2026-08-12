@@ -63,8 +63,10 @@ class Settings(BaseSettings):
     #   "warn"    — allow, but log+count every call a bound agent's allow-list would block (shadow).
     #   "enforce" — 403 a bound agent's write to a tool outside its allow-list / another tenant.
     #   "off"     — no checks at all.
-    # Ship in "warn" so we can measure the real tool surface before flipping to "enforce".
-    AGENT_TOOL_ENFORCEMENT: str = "warn"
+    # Default "enforce": scoped keys are confined to their agent's allow-list. Safe to default on —
+    # it affects ONLY bound (minted) keys; legacy/unbound keys + humans are untouched. Set the env
+    # var to "warn" (log-only) if a real crew hits a gap in a role/BASELINE before you've tuned it.
+    AGENT_TOOL_ENFORCEMENT: str = "enforce"
 
     # Database
     DATABASE_URL: str = "postgresql://postgres:postgres@localhost:5432/gh_projects_clone"
