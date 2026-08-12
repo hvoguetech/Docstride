@@ -1,13 +1,16 @@
-"""ros MCP tool ↔ API route map, for scoped-agent-key enforcement (increment 1).
+"""ros MCP tool ↔ API route map, for scoped-agent-key enforcement.
 
-See docs/agent-tool-enforcement-increment-1.md. Maps each API WRITE route to its ros tool name so a
-bound agent's write can be checked against its effective allow-list (services/agent_authz). Keys are
-NORMALIZED (path params → ``{}``) so the map is robust to route param-name differences between the
-ros MCP's f-strings and the FastAPI route templates — only the path STRUCTURE matters.
+See docs/agent-tool-enforcement-increment-1.md. Maps each governed ros-tool API route (READ and
+WRITE) to its tool name so a bound agent's call can be checked against its effective allow-list
+(services/agent_authz). Keys are NORMALIZED (path params → ``{}``) so the map is robust to route
+param-name differences between the ros MCP's f-strings and the FastAPI route templates — only the
+path STRUCTURE matters.
 
-Increment-1 scope: enforce WRITES (POST/PUT/PATCH/DELETE). Reads (GET) are not allow-list-checked
-yet (tenant scope still applies) — they're a fast-follow; that also keeps multi-call tools working
-(e.g. create_task's helper GETs for release/label/milestone resolution).
+Enforcement classifies by TOOL, not HTTP method: several "read" tools are POST (assemble_context,
+query_project_data, the find_similar_issues draft path), so they MUST be mapped here or they'd be
+mistaken for disallowed writes. A request that maps to no governed tool is: allowed if it's a GET
+(unmapped reads — e.g. a tool's internal resolution GETs — pass, tenant-scoped), denied if it's a
+write (bound agents are confined to their allow-listed write tools + BASELINE).
 """
 
 import re
@@ -22,9 +25,22 @@ def normalize(path: str) -> str:
     return _PARAM.sub("{}", path or "")
 
 
-# (METHOD, route path incl. /api/v1 prefix) -> ros tool name. WRITES only. Paths mirror the
-# `_request(...)` calls in apps/mcp/server.py; they are normalized at load time below.
+# (METHOD, route path incl. /api/v1 prefix) -> ros tool name. Mirrors the `_request(...)` calls in
+# apps/mcp/server.py; normalized at load time below. Covers READS + WRITES.
 _RAW: dict[tuple[str, str], str] = {
+    # ── reads (incl. POST-reads) ──────────────────────────────────────────────
+    ("GET",  "/api/v1/repos/{owner}/{repo}/documents/{doc_id}"):        "get_document",
+    ("GET",  "/api/v1/repos/{owner}/{repo}/issues/{n}"):               "get_issue",
+    ("GET",  "/api/v1/repos/{owner}/{repo}/agent/context"):            "get_issue_context",
+    ("GET",  "/api/v1/repos/{owner}/{repo}/issues/{n}/links"):         "get_issue_links",
+    ("GET",  "/api/v1/repos/{owner}/{repo}/issues"):                   "list_issues",
+    ("GET",  "/api/v1/repos/{owner}/{repo}/code-index/search"):        "search_code",
+    ("GET",  "/api/v1/repos/{owner}/{repo}/issues/{n}/similar"):       "find_similar_issues",
+    ("POST", "/api/v1/repos/{owner}/{repo}/issues/similar"):           "find_similar_issues",
+    ("POST", "/api/v1/repos/{owner}/{repo}/context/assemble"):         "assemble_context",
+    ("POST", "/api/v1/repos/{owner}/{repo}/kb/ask"):                   "query_project_data",
+    ("GET",  "/api/v1/repos/{owner}/{repo}/context/directions"):       "get_prior_directions",
+    # ── writes ────────────────────────────────────────────────────────────────
     ("POST",   "/api/v1/repos/{owner}/{repo}/tasks/create"):                                   "create_task",
     ("POST",   "/api/v1/repos/{owner}/{repo}/issues"):                                          "create_task",
     ("POST",   "/api/v1/repos/{owner}/{repo}/tasks/{id}/dependency"):                           "add_dependency",
@@ -52,13 +68,6 @@ _RAW: dict[tuple[str, str], str] = {
 
 TOOL_ROUTES: dict[tuple[str, str], str] = {(m, normalize(p)): t for (m, p), t in _RAW.items()}
 
-# Read capabilities (GET) — listed so a map-integrity test can cover EVERY BUILTIN_ROLES capability;
-# reads are not allow-list-enforced in increment 1.
-READ_TOOLS = frozenset({
-    "get_document", "get_issue", "get_issue_context", "get_issue_links", "list_issues",
-    "search_code", "find_similar_issues", "assemble_context", "get_prior_directions",
-})
-
 # Always allowed for a bound agent (the MCP's own resolution plumbing) so enforcement never breaks
 # the transport itself. Add run-telemetry / lifecycle routes here as `warn` mode surfaces them.
 _BASELINE_RAW = {
@@ -69,5 +78,5 @@ BASELINE = {(m, normalize(p)) for (m, p) in _BASELINE_RAW}
 
 
 def resolve_tool(method: str, route_path: str) -> str | None:
-    """The ros tool name for a WRITE route, or None if the write route is unmapped."""
+    """The ros tool name for a route (read or write), or None if the route is not a governed tool."""
     return TOOL_ROUTES.get(((method or "").upper(), normalize(route_path)))
