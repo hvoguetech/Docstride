@@ -75,11 +75,17 @@ def _link_reference_docs(db: Session, repository, document, ref_ids, *, allowed_
         ref = db.query(Document).filter(Document.id == rid).first()
         if ref is None or str(ref.id) == str(document.id):
             continue
-        # Access check: same repo, or any repo the caller is allowed to reference.
+        # Access check: same repo, any repo the caller may reference, OR a workspace-sibling doc
+        # (e.g. an imported connector item / workspace-level doc). The last is context-only — it
+        # grounds the writer but gets no cross-repo backlink edge.
+        ws_id = getattr(repository, "workspace_id", None)
         if allowed_repo_ids is not None:
-            if ref.repository_id not in allowed_repo_ids:
-                continue
-        elif ref.repository_id != repository.id:
+            accessible = ref.repository_id in allowed_repo_ids
+        else:
+            accessible = ref.repository_id == repository.id
+        if not accessible and ws_id is not None and ref.workspace_id == ws_id:
+            accessible = True
+        if not accessible:
             continue
         valid.append(str(ref.id))
         if ref.repository_id == repository.id:  # only wire the intra-repo backlink graph
@@ -174,6 +180,9 @@ class GenerateWorkspaceSpecRequest(BaseModel):
     prompt: str
     title: str | None = None
     category: str | None = None
+    # Workspace docs the user attached as grounding (e.g. imported Jira/Linear items). Validated to
+    # this workspace before use, then resolved into the writer's context.
+    reference_document_ids: list[str] | None = None
     # Repos to SCAN for grounding (atlas #502) — attached to the spec WITHOUT creating a project;
     # cloned read-only by the spec-writer VM. List of {owner, repo, github_url, branch}.
     scan_repos: list[dict] | None = None
@@ -269,10 +278,18 @@ async def generate_workspace_spec(
     if repos:
         document.scan_repos = repos
         db.commit()
+    # Attached grounding docs — confined to THIS workspace (imported items are workspace-scoped), then
+    # resolved into the writer's context alongside any scan repos.
+    ref_ids: list[str] = []
+    if body.reference_document_ids:
+        rows = db.query(Document.id).filter(
+            Document.id.in_(body.reference_document_ids[:12]),
+            Document.workspace_id == ws.id).all()
+        ref_ids = [str(r[0]) for r in rows]
     return _launch_workspace(
         db, workspace=ws, document=document, current_user=current_user,
         engine_input={"document_id": str(document.id), "prompt": body.prompt,
-                      "reference_document_ids": [], "model": settings.SPEC_EXTRACTION_MODEL},
+                      "reference_document_ids": ref_ids, "model": settings.SPEC_EXTRACTION_MODEL},
     )
 
 

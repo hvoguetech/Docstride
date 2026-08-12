@@ -683,6 +683,8 @@ export function SpecStudioChat({
             prompt: effPrompt, category: effCategory,
             // Attach repos to SCAN for grounding (atlas #502) — the spec stays project-less.
             ...(scanRepos?.length ? { scan_repos: scanRepos } : {}),
+            // Attached workspace docs (imported items / picked docs) ground the draft too.
+            ...(refs.length ? { reference_document_ids: refs.map((r) => r.id) } : {}),
           }) });
         onWorkspaceSpecCreated?.({ slug: workspaceSlug, docId: res.document_id, specUrl: res.spec_url });
       } catch (e: any) {
