@@ -130,6 +130,12 @@ Slack `event_id` (Slack retries). Ignore bot echoes (`bot_id`) and messages with
 
 ## Agent registration & delivery (gap 1–2 — "configure an out-of-process agent")
 
+> **Superseded / primary design:** external agents are now **customer-hosted pipelines bound to
+> commands + events, returning outcomes async as proposals** — see **`external-pipelines-plan.md`**.
+> The sketch below is the earlier, hosted-worker framing; the external-pipelines doc is the one to
+> build against (it makes the scoped-key **enforcement** a hard prerequisite, which this section
+> understated).
+
 Extend the existing `AgentDefinition` binding rather than a new registry:
 
 - **`runtime = 'external'`** (new value in `AGENT_RUNTIMES`) for an out-of-process agent.
@@ -154,13 +160,16 @@ Extend the existing `AgentDefinition` binding rather than a new registry:
 
 ## Governed write path (the security boundary)
 
-Unchanged in spirit — this is why out-of-process is safe:
-- An external agent authenticates with its **scoped API key**; its capabilities are its
-  `AgentRole` / `tool_policy` (**ros-MCP allow-list**), which already **exclude every human-only
-  action**.
-- All writes go through the **ros MCP** and land as **proposals pending ratification** — execute,
-  never release. The registry docstrings already assert this; we're not loosening it for external
-  hosts, only widening *where the caller runs*.
+This is why out-of-process *can* be safe — but note the correction:
+- An external agent authenticates with its **scoped API key**. Its capabilities are meant to be its
+  `AgentRole` / `tool_policy` (**ros-MCP allow-list**) — but that allow-list is **NOT enforced
+  today**: a `gpc_` key currently authenticates as a **full-access `User`** (`middleware/auth.py`,
+  `members.py`), with no binding to any `AgentDefinition`. Enforcing it — key→definition binding +
+  allow-list check + tenant scope + proposals-only — is a **prerequisite**, not a given. See
+  `external-pipelines-plan.md` §Enforcement.
+- Writes should go through the **ros MCP** and land as **proposals pending ratification** — execute,
+  never release. Human-only actions aren't *exposed* as tools (a coarse gate), but the **per-agent
+  allow-list still needs the enforcement above** before external hosts are actually contained.
 - Webhook envelopes are HMAC-signed; pull results are authenticated by the agent key; Slack inbound
   keeps its signature check. Tenant-scoped tools (the `kb.*` views) prevent cross-tenant reads.
 
