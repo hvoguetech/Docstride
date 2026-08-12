@@ -282,11 +282,8 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
       href: `/workspaces/${slug}/agents`,
       icon: Bot,
     },
-    {
-      title: 'Pipelines',
-      href: `/workspaces/${slug}/pipelines`,
-      icon: GitBranch,
-    },
+    // Pipelines (in-app orchestration) is deprecated in favor of external crews bound via Commands
+    // + scoped keys. Nav entry hidden; the /pipelines route still resolves for anyone mid-flow.
     {
       title: 'Connections',
       href: `/workspaces/${slug}/connections`,
@@ -317,7 +314,7 @@ export function getWorkspaceRailItems(slug: string): NavItem[] {
   return [
     { title: 'Agents', href: `/workspaces/${slug}/agents`, icon: Bot },
     { title: 'Skills', href: `/workspaces/${slug}/skills`, icon: Sparkles },
-    { title: 'Pipelines', href: `/workspaces/${slug}/pipelines`, icon: GitBranch },
+    // Pipelines (in-app orchestration) deprecated in favor of external crews (Commands + scoped keys).
     { title: 'Team', href: `/workspaces/${slug}/team`, icon: Users },
     { title: 'Roles', href: `/workspaces/${slug}/roles`, icon: ShieldCheck },
     { title: 'Document Types', href: `/workspaces/${slug}/document-templates`, icon: FileText },

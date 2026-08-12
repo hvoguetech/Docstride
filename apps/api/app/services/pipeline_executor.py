@@ -1,5 +1,10 @@
 """Pipeline executor (atlas #377, lifecycle-execution phase).
 
+DEPRECATED (in-app orchestration): agent orchestration is moving to external crews bound via
+Commands + scoped keys (docs/external-pipelines-plan.md). The Pipelines nav entry is hidden and the
+in-app runtimes are marked legacy in the UI. This module is retained for existing pipeline runs and
+is not being extended; prefer the external-pipelines transport for new work.
+
 Runs an agent pipeline against a target spec document: validate the graph, then walk it in
 TOPOLOGICAL order and dispatch each node's agent through its RunEngine — PAUSING at the human gates
 between lifecycle phases. v1 gate: a Plan node (``spec_planner`` runtime) waits until the spec is
