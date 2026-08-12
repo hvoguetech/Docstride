@@ -23,7 +23,7 @@ from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository, RepositoryVisibility
 from ..models.release import Release
-from ..models.issue import Issue
+from ..models.issue import Issue, Milestone
 from ..models.file import FileAsset, FileVersion
 from ..models.artifact import Artifact, ARTIFACT_KINDS
 from ..services.object_store import blob_store, artifact_key, make_s3_blob_store
@@ -74,11 +74,21 @@ def _resolve_issue(repo: Repository, number: int, db: Session) -> Issue:
     return iss
 
 
+def _resolve_milestone(repo: Repository, milestone_id: str, db: Session) -> Milestone:
+    m = db.query(Milestone).filter(Milestone.id == milestone_id, Milestone.repository_id == repo.id).first()
+    if not m:
+        raise HTTPException(status_code=404, detail="Milestone not found")
+    return m
+
+
 def _owner_ref(artifact: Artifact, db: Session) -> str:
-    """Human-readable key segment for the owner (release name / issue number)."""
+    """Human-readable key segment for the owner (release name / issue number / milestone title)."""
     if artifact.owner_type == "release":
         rel = db.query(Release).filter(Release.id == artifact.owner_id).first()
         return (rel.name if rel else None) or str(artifact.owner_id)
+    if artifact.owner_type == "milestone":
+        m = db.query(Milestone).filter(Milestone.id == artifact.owner_id).first()
+        return (m.title if m else None) or str(artifact.owner_id)
     iss = db.query(Issue).filter(Issue.id == artifact.owner_id).first()
     return str(iss.number) if iss else str(artifact.owner_id)
 
@@ -246,6 +256,55 @@ async def init_issue_asset(owner: str, repo: str, number: int, data: ArtifactIni
     repository = _get_repo(owner, repo, db, current_user)
     iss = _resolve_issue(repository, number, db)
     return _init_upload(repository, owner, repo, "issue", iss.id, data, db, current_user)
+
+
+# ── milestone: release artifacts against the delivery unit + fixed-issue rollup ──
+
+@router.get("/issues/milestones/{milestone_id}/assets", response_model=list[ArtifactResponse])
+async def list_milestone_assets(owner: str, repo: str, milestone_id: str,
+                                db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key)):
+    repository = _get_repo(owner, repo, db, current_user)
+    m = _resolve_milestone(repository, milestone_id, db)
+    arts = db.query(Artifact).filter(
+        Artifact.owner_type == "milestone", Artifact.owner_id == m.id,
+    ).order_by(Artifact.created_at.desc()).all()
+    return [_serialize(a, db) for a in arts]
+
+
+@router.post("/issues/milestones/{milestone_id}/assets", response_model=ArtifactInitResponse)
+async def init_milestone_asset(owner: str, repo: str, milestone_id: str, data: ArtifactInitRequest,
+                               db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key)):
+    repository = _get_repo(owner, repo, db, current_user)
+    m = _resolve_milestone(repository, milestone_id, db)
+    return _init_upload(repository, owner, repo, "milestone", m.id, data, db, current_user)
+
+
+@router.get("/issues/milestones/{milestone_id}/rollup")
+async def milestone_rollup(owner: str, repo: str, milestone_id: str,
+                           db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key)):
+    """What shipped against this milestone: the released artifacts + the issues attached to it
+    (with their state, so closed = fixed). Answers 'which issues were fixed in this build'."""
+    repository = _get_repo(owner, repo, db, current_user)
+    m = _resolve_milestone(repository, milestone_id, db)
+    issues = (
+        db.query(Issue).filter(Issue.milestone_id == m.id)
+        .order_by(Issue.number.asc()).all()
+    )
+    arts = db.query(Artifact).filter(
+        Artifact.owner_type == "milestone", Artifact.owner_id == m.id,
+    ).order_by(Artifact.created_at.desc()).all()
+    def _issue_state(i: Issue) -> str:
+        return i.state.value if hasattr(i.state, "value") else str(i.state)
+    issue_rows = [{"number": i.number, "title": i.title, "state": _issue_state(i)} for i in issues]
+    return {
+        "milestone": {"id": m.id, "title": m.title,
+                      "state": (m.state.value if hasattr(m.state, "value") else str(m.state)),
+                      "release_id": m.release_id, "due_date": m.due_date},
+        "issue_count": len(issue_rows),
+        "fixed_count": sum(1 for i in issue_rows if i["state"] == "closed"),
+        "issues": issue_rows,
+        "artifacts": [_serialize(a, db) for a in arts],
+    }
 
 
 # ── upload (local fallback), complete, mutate, share, delete ─────────────────

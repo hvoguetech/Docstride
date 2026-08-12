@@ -854,6 +854,64 @@ def attach_issue_to_release(
     })
 
 
+# ── milestones: the delivery unit (issues fixed + artifacts released) ───────────
+
+@mcp.tool()
+def create_milestone(
+    title: str,
+    description: str = "",
+    due_date: str = "",
+    release_id: str = "",
+    is_sprint: bool = False,
+    owner: str = "",
+    repo: str = "",
+) -> Any:
+    """Create a milestone — the delivery unit that groups the issues fixed and the artifacts
+    released for a shippable increment. Pass ``release_id`` to create it under a release (so a
+    release rolls up into milestones). ``due_date`` is optional ISO-8601; ``is_sprint=True`` marks
+    it a time-boxed sprint. Returns the created milestone (incl. its id). Attach issues with
+    ``attach_issue_to_milestone`` and build artifacts with ``attach_artifact(milestone_id=...)``.
+    """
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/issues/milestones", json={
+        "title": title,
+        "description": description or None,
+        "due_date": due_date or None,
+        "release_id": release_id or None,
+        "is_sprint": True if is_sprint else None,
+    })
+
+
+@mcp.tool()
+def attach_issue_to_milestone(
+    issue_number: int,
+    milestone_id: str,
+    owner: str = "",
+    repo: str = "",
+) -> Any:
+    """Attach an issue to a milestone (the issue is 'fixed in' this milestone once closed). A
+    milestone's closed issues are its fixed set. Returns the updated issue.
+    """
+    o, r = _repo(owner, repo)
+    return _request("PATCH", f"/repos/{o}/{r}/issues/{issue_number}", json={
+        "milestone_id": milestone_id,
+    })
+
+
+@mcp.tool()
+def get_milestone_rollup(
+    milestone_id: str,
+    owner: str = "",
+    repo: str = "",
+) -> Any:
+    """What shipped against a milestone: the released artifacts + the attached issues with their
+    state (closed = fixed). Use to see 'which issues were fixed in this build'. Returns
+    {milestone, issue_count, fixed_count, issues:[{number,title,state}], artifacts:[...]}.
+    """
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/issues/milestones/{milestone_id}/rollup")
+
+
 # ── artifacts & documents: agent uploads ───────────────────────────────────────
 
 _KIND_BY_EXT = {
@@ -913,14 +971,16 @@ def attach_artifact(
     issue_number: int = 0,
     release_id: str = "",
     release: str = "",
+    milestone_id: str = "",
     owner: str = "",
     repo: str = "",
 ) -> Any:
-    """Attach a file artifact (build, log, report, archive, binary) to an issue OR a release.
+    """Attach a file artifact (build, log, report, archive, binary) to a milestone, an issue, OR a release.
 
     Provide the bytes as content_text (UTF-8 text/logs) OR content_base64 (binary, e.g. an APK).
-    Target the release by NAME via ``release`` (resolved against this repo) or by UUID via
-    ``release_id``; or target an issue via ``issue_number``. Pass exactly one target. kind
+    Target a milestone via ``milestone_id`` (the release/delivery unit — prefer this for build
+    outputs), the release by NAME via ``release`` (resolved against this repo) or by UUID via
+    ``release_id``, or an issue via ``issue_number``. Pass exactly one target. kind
     (apk/aab/binary/archive/other) and platform (android/ios) are auto-derived from the filename
     extension when omitted. make_public=True also mints a public /d/<token> download link. Best
     for small/medium files — base64 travels inside the MCP message, so very large builds should
@@ -935,8 +995,8 @@ def attach_artifact(
             [release], ("name",))), None) or ""
         if not release_id:
             return {"error": True, "detail": f"Release '{release}' not found in {o}/{r}"}
-    if not issue_number and not release_id:
-        raise ValueError("pass one of: issue_number, release (name), or release_id")
+    if not issue_number and not release_id and not milestone_id:
+        raise ValueError("pass one of: milestone_id, issue_number, release (name), or release_id")
     if content_base64:
         try:
             data = base64.b64decode(content_base64)
@@ -952,6 +1012,7 @@ def attach_artifact(
 
     init_path = (
         f"/repos/{o}/{r}/releases/{release_id}/assets" if release_id
+        else f"/repos/{o}/{r}/issues/milestones/{milestone_id}/assets" if milestone_id
         else f"/repos/{o}/{r}/issues/{issue_number}/assets"
     )
     init = _request("POST", init_path, json={
