@@ -136,6 +136,7 @@ export function SpecStudioChat({
   activeDocId,
   activeSpecTitle,
   onClearActiveSpec,
+  onNewBlankSpec,
   onSpecEdited,
   onOpenPlan,
   presetCategory,
@@ -169,6 +170,7 @@ export function SpecStudioChat({
   activeDocId?: string;
   activeSpecTitle?: string;
   onClearActiveSpec?: () => void;
+  onNewBlankSpec?: () => void;               // start a blank, project-less spec (clears repo + active)
   // Fired after a chat slash-command edits the spec (e.g. /refine) so the host can refresh the Spec tab.
   onSpecEdited?: () => void;
   // Fired when a free-text message is classified as a "plan" intent (atlas #495) so the host opens
@@ -368,6 +370,16 @@ export function SpecStudioChat({
     setMentionIdx(0);
     textareaRef.current?.focus();
   };
+
+  // Start a NEW spec of a chosen type (folded in from the old header "New" menu): drop the active
+  // spec, set the type, and seed the /spec command so the user just types the description.
+  const startNewSpec = (cat: { slug: string; name: string }) => {
+    onClearActiveSpec?.();
+    setCategory(cat.slug);
+    setPrompt(`/spec ${cat.name} — `);
+    textareaRef.current?.focus();
+  };
+  const newSpecTypes = categories.length ? categories : [{ slug: 'product-spec', name: 'Product Spec' }];
 
   // Upload one or more files (a folder yields many) into the workspace, so they become docs/files the
   // chat + agents can use. Multipart, so raw fetch (apiFetch is JSON-only).
@@ -1388,6 +1400,26 @@ export function SpecStudioChat({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" side="top" className="w-56">
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger className="gap-2"><Plus className="h-4 w-4" /> New spec</DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="max-h-72 overflow-y-auto">
+                {newSpecTypes.map((t) => (
+                  <DropdownMenuItem key={t.slug} className="gap-2" onClick={() => startNewSpec(t)}>
+                    <FileText className="h-4 w-4" /> {t.name}
+                  </DropdownMenuItem>
+                ))}
+                {onNewBlankSpec && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem className="gap-2"
+                      onClick={() => { onNewBlankSpec(); setPrompt(''); textareaRef.current?.focus(); }}>
+                      <Sparkles className="h-4 w-4" /> Blank — no project
+                    </DropdownMenuItem>
+                  </>
+                )}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            <DropdownMenuSeparator />
             {onSelectSpec && (specs?.length ?? 0) > 0 && (
               <>
                 <DropdownMenuSub>
@@ -1445,6 +1477,11 @@ export function SpecStudioChat({
                 </DropdownMenuItem>
               </DropdownMenuSubContent>
             </DropdownMenuSub>
+            {onOpenScanPicker && (
+              <DropdownMenuItem className="gap-2" onClick={() => onOpenScanPicker()}>
+                <GitBranch className="h-4 w-4" /> Attach repos to scan
+              </DropdownMenuItem>
+            )}
             <DropdownMenuSeparator />
             <DropdownMenuItem className="gap-2" disabled={!refsEnabled} onClick={openDocsPicker}>
               <FileText className="h-4 w-4" /> Docs in workspace

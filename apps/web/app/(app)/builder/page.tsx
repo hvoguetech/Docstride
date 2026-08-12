@@ -488,68 +488,6 @@ export default function BuilderPage() {
           </>
         )}
 
-        {/* + Create menu — new spec / import a repo / manage projects. A dedicated button so these
-            actions stay reachable no matter how long the spec list gets (they used to sit under it). */}
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-sm font-medium text-foreground/80 hover:bg-accent hover:text-accent-foreground"
-              title="New spec, import a repo, …"
-            >
-              <Plus className="h-4 w-4" /> New
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="max-h-[70vh] w-64 overflow-y-auto p-1">
-            {/* Chat first (a pre-spec conversation), then Spec → its document types. */}
-            {workspaceSlug && (
-              <DropdownMenuItem onClick={newChat} className="gap-2">
-                <MessageSquare className="h-4 w-4 shrink-0 text-[hsl(var(--copper))]" />
-                <span className="truncate">Chat</span>
-                <span className="ml-auto text-[10px] text-muted-foreground">no spec yet</span>
-              </DropdownMenuItem>
-            )}
-            {/* Spec — the document types (each drives the spec's structure) nest under here. */}
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger className="gap-2">
-                <FileText className="h-4 w-4 shrink-0 text-[hsl(var(--copper))]" />
-                <span className="truncate">Spec</span>
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="max-h-[70vh] w-56 overflow-y-auto">
-                <DropdownMenuLabel className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                  Document type{owner && repo ? ` · ${owner}/${repo}` : ''}
-                </DropdownMenuLabel>
-                {(docTypes.length ? docTypes : [{ slug: 'product-spec', name: 'Product Spec' }]).map((t) => (
-                  <DropdownMenuItem
-                    key={t.slug}
-                    onClick={() => { setActiveSessionId(null); setActiveDoc(null); setPresetCategory(t.slug); setPresetPrompt(`/spec ${t.name} — `); setSpecSearch(''); }}
-                    className="gap-2"
-                  >
-                    <FileText className="h-4 w-4 shrink-0 text-[hsl(var(--copper))]" />
-                    <span className="truncate">{t.name}</span>
-                  </DropdownMenuItem>
-                ))}
-                {workspaceSlug && (
-                  <DropdownMenuItem
-                    onClick={() => { setActiveSessionId(null); setActiveDoc(null); setActiveRepo(''); setPresetCategory(''); setSpecSearch(''); }}
-                    className="mt-1 gap-2 border-t pt-2"
-                  >
-                    <Sparkles className="h-4 w-4 shrink-0 text-[hsl(var(--copper))]" /> Blank — no project
-                  </DropdownMenuItem>
-                )}
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-            <DropdownMenuItem onClick={() => setImportOpen(true)} className="mt-1 gap-2 border-t pt-2">
-              <Github className="h-4 w-4 shrink-0" /> Import repo from GitHub
-            </DropdownMenuItem>
-            {/* Attach repos the agent SCANS for grounding (atlas #501/#502) — works with or without a
-                project; extras add to the project's own repo. Opens the multi-select picker. */}
-            {SCAN_ENABLED && workspaceSlug && (
-              <DropdownMenuItem onClick={() => setScanOpen(true)} className="gap-2">
-                <Search className="h-4 w-4 shrink-0" /> Attach repos to scan
-              </DropdownMenuItem>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
 
         {/* Status + Open spec */}
         <div className="ml-auto flex items-center gap-2">
@@ -742,6 +680,7 @@ export default function BuilderPage() {
             activeDocId={activeDocId || undefined}
             activeSpecTitle={activeSpecRow?.title || undefined}
             onClearActiveSpec={() => setActiveDoc(null)}
+            onNewBlankSpec={() => { setActiveSessionId(null); setActiveDoc(null); setActiveRepo(''); setPresetCategory(''); }}
             onSpecEdited={() => { setSpecRefreshTick((t) => t + 1); loadSpecs(); }}
             onOpenPlan={() => { setActiveTab('plan'); setPlanNonce((n) => n + 1); }}
             presetCategory={presetCategory}
