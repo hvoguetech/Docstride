@@ -25,7 +25,7 @@ import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem,
-  DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent, DropdownMenuSeparator,
+  DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent, DropdownMenuSeparator, DropdownMenuLabel,
 } from '@/components/ui/dropdown-menu';
 import { subscribeRunStream, subscribeEventStream } from '@/lib/run-stream';
 import { Reasoning } from '@/components/ai/reasoning';
@@ -144,6 +144,9 @@ export function SpecStudioChat({
   scanRepos,
   onOpenScanPicker,
   onImportRepo,
+  specs,
+  onSelectSpec,
+  activeSpecId,
   onRemoveScanRepo,
   layout = 'card',
   children,
@@ -184,6 +187,10 @@ export function SpecStudioChat({
   scanRepos?: { owner: string; repo: string; github_url: string; branch: string | null }[];
   onOpenScanPicker?: () => void;             // open the multi-select "attach repos to scan" picker
   onImportRepo?: () => void;                 // open the "Import repo from GitHub" dialog (the + > GitHub CTA)
+  // The cross-project spec switcher, folded into the + menu — pick a spec to make it active.
+  specs?: { id: string; title: string; readiness?: string; category?: { name: string } | null }[];
+  onSelectSpec?: (id: string) => void;
+  activeSpecId?: string | null;
   onRemoveScanRepo?: (githubUrl: string) => void;  // detach one scan repo
   // 'card'  → the dashboard widget (bordered Card, everything stacked).
   // 'panel' → the Builder middle pane: a full-height chat column whose transcript (empty-state,
@@ -321,6 +328,15 @@ export function SpecStudioChat({
   const connFor = (key: string) =>
     wsConns.find((c) => `${c.connector_key || ''} ${c.piece_name || ''}`.toLowerCase().includes(key));
   const isConnected = (key: string) => Boolean(connFor(key));
+
+  // Group the switcher's specs by category for the + > Specs submenu (parity with the top switcher).
+  const specMenuGroups: { name: string; items: NonNullable<typeof specs> }[] = [];
+  (specs || []).forEach((s) => {
+    const name = s.category?.name || 'Uncategorized';
+    let g = specMenuGroups.find((x) => x.name === name);
+    if (!g) { g = { name, items: [] }; specMenuGroups.push(g); }
+    g.items.push(s);
+  });
 
   // Pick a connector item (e.g. a Jira issue), fetch it read-only, save it as a workspace doc, and
   // attach it as a reference so the next generate/refine grounds on it (#580). Not connected → send
@@ -1372,6 +1388,27 @@ export function SpecStudioChat({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" side="top" className="w-56">
+            {onSelectSpec && (specs?.length ?? 0) > 0 && (
+              <>
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger className="gap-2"><FileText className="h-4 w-4" /> Specs</DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent className="max-h-72 w-64 overflow-y-auto">
+                    {specMenuGroups.map((g) => (
+                      <div key={g.name}>
+                        <DropdownMenuLabel className="text-[10px] uppercase tracking-wide text-muted-foreground">{g.name}</DropdownMenuLabel>
+                        {g.items.map((s) => (
+                          <DropdownMenuItem key={s.id} className="gap-2" onClick={() => onSelectSpec(s.id)}>
+                            <span className="truncate">{s.title || 'Untitled'}</span>
+                            {activeSpecId === s.id && <Check className="ml-auto h-3.5 w-3.5 shrink-0 text-emerald-600" />}
+                          </DropdownMenuItem>
+                        ))}
+                      </div>
+                    ))}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+                <DropdownMenuSeparator />
+              </>
+            )}
             <DropdownMenuSub>
               <DropdownMenuSubTrigger className="gap-2"><Puzzle className="h-4 w-4" /> Skills</DropdownMenuSubTrigger>
               <DropdownMenuSubContent className="max-h-64 overflow-y-auto">

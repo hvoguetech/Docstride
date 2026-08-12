@@ -805,6 +805,9 @@ export default function BuilderPage() {
             scanRepos={SCAN_ENABLED ? scanRepos : []}
             onOpenScanPicker={SCAN_ENABLED ? () => setScanOpen(true) : undefined}
             onImportRepo={() => setImportOpen(true)}
+            specs={allSpecs}
+            onSelectSpec={(id) => { const s = allSpecs.find((x) => x.id === id); if (s) pickSpec(s); }}
+            activeSpecId={activeDocId || null}
             onRemoveScanRepo={SCAN_ENABLED ? removeScanRepo : undefined}
             activeDocId={activeDocId || undefined}
             activeSpecTitle={activeSpecRow?.title || undefined}
