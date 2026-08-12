@@ -804,6 +804,7 @@ export default function BuilderPage() {
             branch={owner && repo ? (activeBranch || undefined) : undefined}
             scanRepos={SCAN_ENABLED ? scanRepos : []}
             onOpenScanPicker={SCAN_ENABLED ? () => setScanOpen(true) : undefined}
+            onImportRepo={() => setImportOpen(true)}
             onRemoveScanRepo={SCAN_ENABLED ? removeScanRepo : undefined}
             activeDocId={activeDocId || undefined}
             activeSpecTitle={activeSpecRow?.title || undefined}

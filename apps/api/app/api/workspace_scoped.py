@@ -1204,8 +1204,6 @@ async def import_connector_item(
         action_input = {"issueIdOrKey": key}
     elif "linear" in ckey:
         action_input = {"issueId": key}
-    elif "figma" in ckey:
-        action_input = {"fileKey": key}   # Figma file key/URL (design source)
     else:
         action_input = {"id": key}
 

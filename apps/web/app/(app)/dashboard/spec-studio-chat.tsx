@@ -143,6 +143,7 @@ export function SpecStudioChat({
   branch,
   scanRepos,
   onOpenScanPicker,
+  onImportRepo,
   onRemoveScanRepo,
   layout = 'card',
   children,
@@ -182,6 +183,7 @@ export function SpecStudioChat({
   // project created. Shown as removable chips in the scope bar; ride the workspace-generate call.
   scanRepos?: { owner: string; repo: string; github_url: string; branch: string | null }[];
   onOpenScanPicker?: () => void;             // open the multi-select "attach repos to scan" picker
+  onImportRepo?: () => void;                 // open the "Import repo from GitHub" dialog (the + > GitHub CTA)
   onRemoveScanRepo?: (githubUrl: string) => void;  // detach one scan repo
   // 'card'  → the dashboard widget (bordered Card, everything stacked).
   // 'panel' → the Builder middle pane: a full-height chat column whose transcript (empty-state,
@@ -293,6 +295,7 @@ export function SpecStudioChat({
   const router = useRouter();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
+  const artifactInputRef = useRef<HTMLInputElement>(null);   // Claude Design = a set of artifact files
   const [wsSkills, setWsSkills] = useState<{ slug: string; name: string; description?: string }[]>([]);
   const [wsConns, setWsConns] = useState<{ id?: string; connector_key?: string; piece_name?: string }[]>([]);
   useEffect(() => {
@@ -308,9 +311,8 @@ export function SpecStudioChat({
   const CONNECTORS = [
     { key: 'jira', label: 'Jira' },
     { key: 'linear', label: 'Linear' },
-    { key: 'figma', label: 'Claude Design' },   // design source (Figma-backed)
   ];
-  const CONN_HINT: Record<string, string> = { jira: 'PROJ-123', linear: 'ENG-42', figma: 'Figma file URL or key' };
+  const CONN_HINT: Record<string, string> = { jira: 'PROJ-123', linear: 'ENG-42' };
   const connFor = (key: string) =>
     wsConns.find((c) => `${c.connector_key || ''} ${c.piece_name || ''}`.toLowerCase().includes(key));
   const isConnected = (key: string) => Boolean(connFor(key));
@@ -1377,6 +1379,9 @@ export function SpecStudioChat({
             <DropdownMenuItem className="gap-2" disabled={!workspaceSlug} onClick={() => folderInputRef.current?.click()}>
               <Folder className="h-4 w-4" /> Upload folder
             </DropdownMenuItem>
+            <DropdownMenuItem className="gap-2" disabled={!workspaceSlug} onClick={() => artifactInputRef.current?.click()}>
+              <Sparkles className="h-4 w-4" /> Claude Design
+            </DropdownMenuItem>
             <DropdownMenuSub>
               <DropdownMenuSubTrigger className="gap-2"><Plug className="h-4 w-4" /> Connectors</DropdownMenuSubTrigger>
               <DropdownMenuSubContent>
@@ -1389,12 +1394,10 @@ export function SpecStudioChat({
                       : <span className="ml-auto text-[10px] text-muted-foreground">connect</span>}
                   </DropdownMenuItem>
                 ))}
-                {/* GitHub uses the native repo attach (scan picker) — pick repos to ground on. */}
-                <DropdownMenuItem className="gap-2" disabled={!onOpenScanPicker} onClick={() => onOpenScanPicker?.()}>
+                {/* GitHub → the "Import repo from GitHub" dialog (same as the Builder CTA). */}
+                <DropdownMenuItem className="gap-2" disabled={!onImportRepo} onClick={() => onImportRepo?.()}>
                   <GitBranch className="h-4 w-4" /> GitHub
-                  <span className="ml-auto text-[10px] text-muted-foreground">
-                    {scanRepos?.length ? `${scanRepos.length} attached` : 'repos'}
-                  </span>
+                  <span className="ml-auto text-[10px] text-muted-foreground">import repo</span>
                 </DropdownMenuItem>
               </DropdownMenuSubContent>
             </DropdownMenuSub>
@@ -1408,6 +1411,8 @@ export function SpecStudioChat({
                onChange={(e) => uploadToWorkspace(e.target.files)} />
         <input ref={folderInputRef} type="file" multiple className="hidden"
                {...({ webkitdirectory: '', directory: '' } as any)}
+               onChange={(e) => uploadToWorkspace(e.target.files)} />
+        <input ref={artifactInputRef} type="file" multiple className="hidden"
                onChange={(e) => uploadToWorkspace(e.target.files)} />
         {specSelected ? (
           <>
@@ -1435,16 +1440,6 @@ export function SpecStudioChat({
               {busy || routing ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Send className="h-4 w-4 mr-1" />}
               Send
             </Button>
-            <label className="inline-flex">
-              <input
-                type="file" className="hidden" accept=".md,.markdown,.txt,.html,.pdf,.docx"
-                disabled={busy || !target}
-                onChange={(e) => { const f = e.target.files?.[0]; if (f) { setPendingUpload(f); setUploadCat(category); } e.currentTarget.value = ''; }}
-              />
-              <Button asChild variant="outline" disabled={busy || !target}>
-                <span><Upload className="h-4 w-4 mr-1" /> Upload spec</span>
-              </Button>
-            </label>
           </>
         )}
         <span className="text-xs text-muted-foreground ml-auto">
