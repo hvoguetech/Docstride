@@ -22,7 +22,7 @@ R_REPO = "/api/v1/repos/{owner}/{repo}"                                         
 R_WS = "/api/v1/workspaces/{slug}"                                             # unmapped write
 R_GET_DOC = "/api/v1/repos/{owner}/{repo}/documents/{doc_id}"                   # get_document (read, in spec_writer)
 R_GET_ISSUE = "/api/v1/repos/{owner}/{repo}/issues/{n}"                         # get_issue (read, NOT in spec_writer)
-R_ASSEMBLE = "/api/v1/repos/{owner}/{repo}/context/assemble"                    # assemble_context (POST-read)
+R_KB_ASK = "/api/v1/repos/{owner}/{repo}/kb/ask"                               # query_project_data (POST-read)
 
 
 def _bind(agent, ws):
@@ -102,11 +102,11 @@ def test_post_read_classified_not_confined(db, agent_user, support_ws, monkeypat
     _mode(monkeypatch, "enforce")
     _bind(agent_user, support_ws)
     db.flush()
-    # assemble_context is a POST *read* — it must be recognized as its tool, not mistaken for an
+    # query_project_data is a POST *read* — it must be recognized as its tool, not mistaken for an
     # unmapped write. spec_writer lacks it → denied by NAME (proving classification).
     with pytest.raises(HTTPException) as e:
-        agent_authz.enforce(db, agent_user, "POST", R_ASSEMBLE, target_workspace_id=support_ws.id)
-    assert e.value.status_code == 403 and e.value.detail["tool"] == "assemble_context"
+        agent_authz.enforce(db, agent_user, "POST", R_KB_ASK, target_workspace_id=support_ws.id)
+    assert e.value.status_code == 403 and e.value.detail["tool"] == "query_project_data"
 
 
 def test_unmapped_read_passes(db, agent_user, support_ws, monkeypatch):

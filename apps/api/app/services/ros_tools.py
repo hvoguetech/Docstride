@@ -40,7 +40,10 @@ _RAW: dict[tuple[str, str], str] = {
     ("POST", "/api/v1/repos/{owner}/{repo}/context/assemble"):         "assemble_context",
     ("POST", "/api/v1/repos/{owner}/{repo}/kb/ask"):                   "query_project_data",
     ("GET",  "/api/v1/repos/{owner}/{repo}/context/directions"):       "get_prior_directions",
+    ("GET",  "/api/v1/repos/{owner}/{repo}/tasks/queue"):              "list_ready_work",
     # ── writes ────────────────────────────────────────────────────────────────
+    ("POST",   "/api/v1/repos/{owner}/{repo}/agent/claim-issue"):                              "claim_issue",
+    ("POST",   "/api/v1/repos/{owner}/{repo}/issues/{n}/carryover"):                           "save_carryover",
     ("POST",   "/api/v1/repos/{owner}/{repo}/tasks/create"):                                   "create_task",
     ("POST",   "/api/v1/repos/{owner}/{repo}/issues"):                                          "create_task",
     ("POST",   "/api/v1/repos/{owner}/{repo}/tasks/{id}/dependency"):                           "add_dependency",
