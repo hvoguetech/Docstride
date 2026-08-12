@@ -1181,8 +1181,9 @@ async def import_connector_item(
             actions = []
         def _is_get(n: str) -> bool:
             n = (n or "").lower()
-            return any(v in n for v in ("get", "find", "fetch")) and \
-                any(v in n for v in ("issue", "item", "record", "task", "ticket"))
+            return any(v in n for v in ("get", "find", "fetch", "read")) and \
+                any(v in n for v in ("issue", "item", "record", "task", "ticket",
+                                     "file", "node", "frame", "design", "page", "document", "component"))
         picks = [a.get("name") for a in actions
                  if isinstance(a, dict) and _is_get(a.get("name") or a.get("displayName") or "")]
         if picks:
@@ -1203,6 +1204,8 @@ async def import_connector_item(
         action_input = {"issueIdOrKey": key}
     elif "linear" in ckey:
         action_input = {"issueId": key}
+    elif "figma" in ckey:
+        action_input = {"fileKey": key}   # Figma file key/URL (design source)
     else:
         action_input = {"id": key}
 

@@ -305,7 +305,12 @@ export function SpecStudioChat({
     return () => { cancelled = true; };
   }, [workspaceSlug]);
 
-  const CONNECTORS = [{ key: 'jira', label: 'Jira' }, { key: 'linear', label: 'Linear' }];  // only these two for now
+  const CONNECTORS = [
+    { key: 'jira', label: 'Jira' },
+    { key: 'linear', label: 'Linear' },
+    { key: 'figma', label: 'Claude Design' },   // design source (Figma-backed)
+  ];
+  const CONN_HINT: Record<string, string> = { jira: 'PROJ-123', linear: 'ENG-42', figma: 'Figma file URL or key' };
   const connFor = (key: string) =>
     wsConns.find((c) => `${c.connector_key || ''} ${c.piece_name || ''}`.toLowerCase().includes(key));
   const isConnected = (key: string) => Boolean(connFor(key));
@@ -317,7 +322,7 @@ export function SpecStudioChat({
     if (!workspaceSlug) return;
     const conn = connFor(c.key);
     if (!conn?.id) { router.push(`/workspaces/${workspaceSlug}/connections`); return; }
-    const key = window.prompt(`${c.label} item key (e.g. ${c.key === 'jira' ? 'PROJ-123' : 'ENG-42'})`)?.trim();
+    const key = window.prompt(`${c.label} — ${CONN_HINT[c.key] || 'item key'}`)?.trim();
     if (!key) return;
     try {
       const r = await apiFetch<{ document_id: string; title: string }>(
@@ -1384,6 +1389,13 @@ export function SpecStudioChat({
                       : <span className="ml-auto text-[10px] text-muted-foreground">connect</span>}
                   </DropdownMenuItem>
                 ))}
+                {/* GitHub uses the native repo attach (scan picker) — pick repos to ground on. */}
+                <DropdownMenuItem className="gap-2" disabled={!onOpenScanPicker} onClick={() => onOpenScanPicker?.()}>
+                  <GitBranch className="h-4 w-4" /> GitHub
+                  <span className="ml-auto text-[10px] text-muted-foreground">
+                    {scanRepos?.length ? `${scanRepos.length} attached` : 'repos'}
+                  </span>
+                </DropdownMenuItem>
               </DropdownMenuSubContent>
             </DropdownMenuSub>
             <DropdownMenuSeparator />
