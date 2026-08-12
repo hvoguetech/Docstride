@@ -228,8 +228,13 @@ function AgentsTab({
 
   return (
     <>
-      <div className="mb-3 flex justify-end">
-        <Button onClick={openCreate} className="gap-2"><Plus className="h-4 w-4" /> New agent</Button>
+      <div className="mb-3 flex items-start justify-between gap-4">
+        <p className="max-w-2xl text-sm text-muted-foreground">
+          Each agent is an identity with a <strong>role</strong> that governs which tools it may call.
+          <strong> Mint a scoped key</strong> from an agent to connect an external crew — the key is confined
+          to that agent&apos;s capabilities and workspace. Edit the capability sets on the Roles tab.
+        </p>
+        <Button onClick={openCreate} className="shrink-0 gap-2"><Plus className="h-4 w-4" /> New agent</Button>
       </div>
 
       {isLoading ? (
@@ -248,14 +253,13 @@ function AgentsTab({
                     <code className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">{a.key}</code>
                     <Badge variant={a.is_builtin ? 'secondary' : 'default'} className="text-[10px]">{a.is_builtin ? 'Built-in' : 'Custom'}</Badge>
                     <Badge variant="outline" className="text-[10px]">Role: {roleLabel}</Badge>
-                    <Badge variant="outline" className="text-[10px]">{labelFor(RUNTIMES, a.runtime)}</Badge>
                     {!a.enabled && <Badge variant="outline" className="text-[10px] text-muted-foreground">Disabled</Badge>}
                     <div className="ml-auto flex items-center gap-1">
                       <Button variant="ghost" size="sm" className="h-8 gap-1.5" onClick={() => patch(a, { enabled: !a.enabled }, a.enabled ? 'Disabled' : 'Enabled')} disabled={busy === a.key}>
                         {busy === a.key ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Power className="h-3.5 w-3.5" />}{a.enabled ? 'Disable' : 'Enable'}
                       </Button>
                       <Button variant="ghost" size="sm" className="h-8 gap-1.5" onClick={() => setPreview(a)}><Eye className="h-3.5 w-3.5" /> Preview</Button>
-                      <Button variant="ghost" size="sm" className="h-8 gap-1.5" onClick={() => setMintFor(a)} title="Mint a scoped API key bound to this agent"><Key className="h-3.5 w-3.5" /> Mint key</Button>
+                      <Button variant="outline" size="sm" className="h-8 gap-1.5" onClick={() => setMintFor(a)} title="Mint a scoped API key bound to this agent — confines the key to the capabilities below"><Key className="h-3.5 w-3.5" /> Mint key</Button>
                       <Button variant="ghost" size="sm" className="h-8 gap-1.5" onClick={() => openEdit(a)}><Pencil className="h-3.5 w-3.5" /> Edit</Button>
                       {!a.is_builtin && <Button variant="ghost" size="sm" className="h-8 gap-1.5 text-destructive hover:text-destructive" onClick={() => remove(a)} disabled={busy === a.key}><Trash2 className="h-3.5 w-3.5" /> Delete</Button>}
                     </div>
@@ -263,15 +267,24 @@ function AgentsTab({
                 </CardHeader>
                 <CardContent className="space-y-3 pt-0 text-sm">
                   {a.description && <p className="text-muted-foreground">{a.description}</p>}
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    <Meta label="Prompt" value={a.prompt_key || 'node default'} mono={!!a.prompt_key} />
-                    <Meta label="Model" value={a.model || 'inherit workspace default'} mono={!!a.model} />
-                  </div>
-                  <ChipRow label="Skills" items={(a.skill_slugs ?? []).map((s) => skillLabel[s] ?? s)} empty="none" />
+                  {/* Lead with what actually governs a minted key: the enforced capability allow-list. */}
                   <ChipRow
                     label={a.role_key && a.role_key !== CUSTOM ? `Capabilities (from ${roleLabel})` : 'Capabilities'}
                     items={effectiveCaps(a).map((t) => TOOL_LABEL[t] ?? t)} empty="none"
                   />
+                  {/* In-app runtime config — only for in-app pipeline runs. External crews ignore it:
+                      they run on their own infra, bound only by the capabilities above. */}
+                  <details className="rounded-md border px-2.5 py-1.5">
+                    <summary className="cursor-pointer select-none text-xs font-medium text-muted-foreground">In-app runtime</summary>
+                    <div className="mt-2 space-y-2">
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        <Meta label="Runtime" value={labelFor(RUNTIMES, a.runtime)} />
+                        <Meta label="Model" value={a.model || 'inherit workspace default'} mono={!!a.model} />
+                      </div>
+                      <Meta label="Prompt" value={a.prompt_key || 'node default'} mono={!!a.prompt_key} />
+                      <ChipRow label="Skills" items={(a.skill_slugs ?? []).map((s) => skillLabel[s] ?? s)} empty="none" />
+                    </div>
+                  </details>
                 </CardContent>
               </Card>
             );
