@@ -74,6 +74,15 @@ class User(Base):
         unique=True,
         index=True
     )
+    # Scoped agent key binding (enforcement increment 1). When BOTH are set on a
+    # user_type='agent' principal, its `gpc_` key is SCOPED: ros-tool writes are confined to this
+    # AgentDefinition's effective allow-list and to this workspace (see services/agent_authz).
+    # NULL on a legacy agent key = unbound = grandfathered full access (unchanged behavior).
+    agent_definition_key = Column(String(80), nullable=True)
+    # Plain column (no ORM-level ForeignKey): the DB FK lives in the migration. Declaring a second
+    # users↔workspaces FK on the model would make existing User/Workspace relationships (e.g.
+    # Workspace.owner via owner_id) ambiguous. We only ever read/write this id directly, no relationship.
+    agent_workspace_id = Column(UUID(as_uuid=True), nullable=True, index=True)
     # Platform-level superadmin — gates the cross-workspace AI-config dashboard (epic #356).
     # Distinct from per-workspace RBAC roles; only a handful of platform operators.
     is_superadmin = Column(

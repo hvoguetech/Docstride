@@ -57,6 +57,15 @@ class Settings(BaseSettings):
     # workspace's Slack install + a matching email). Off-switch for the whole behavior.
     MENTION_SLACK_NOTIFY: bool = True
 
+    # Scoped-agent-key ros-tool enforcement (enforcement increment 1). Applies ONLY to bound
+    # agent keys (agent-user with agent_definition_key + agent_workspace_id set); legacy/unbound
+    # keys and humans are never affected. Modes:
+    #   "warn"    — allow, but log+count every call a bound agent's allow-list would block (shadow).
+    #   "enforce" — 403 a bound agent's write to a tool outside its allow-list / another tenant.
+    #   "off"     — no checks at all.
+    # Ship in "warn" so we can measure the real tool surface before flipping to "enforce".
+    AGENT_TOOL_ENFORCEMENT: str = "warn"
+
     # Database
     DATABASE_URL: str = "postgresql://postgres:postgres@localhost:5432/gh_projects_clone"
 

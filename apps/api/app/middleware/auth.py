@@ -1,7 +1,8 @@
 """Authentication middleware and dependencies."""
 
+import logging
 from typing import Optional
-from fastapi import Depends, HTTPException, Header, status
+from fastapi import Depends, HTTPException, Header, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 
@@ -44,6 +45,7 @@ def get_current_user(
 
 
 def get_current_user_or_api_key(
+    request: Request,
     token: Optional[HTTPAuthorizationCredentials] = Depends(security),
     x_api_key: Optional[str] = Header(None),
     db: Session = Depends(get_db)
@@ -53,24 +55,66 @@ def get_current_user_or_api_key(
     The API key may arrive either in the ``X-API-Key`` header or as a bearer token
     (``Authorization: Bearer gpc_…``) — the telemetry hooks send it as a bearer, and
     ``gpc_`` keys are never valid JWTs, so we can disambiguate on the prefix.
+
+    Scoped-agent-key enforcement (increment 1) runs here — the single choke point every
+    agent-callable endpoint shares. It is a no-op unless the resolved principal is a *bound*
+    agent key; humans and legacy/unbound agent keys are unaffected.
     """
     if x_api_key:
         user = db.query(User).filter(User.api_key == x_api_key).first()
-        if user:
-            return user
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid API key",
-        )
-    if token and token.credentials.startswith("gpc_"):
+        if not user:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key")
+    elif token and token.credentials.startswith("gpc_"):
         user = db.query(User).filter(User.api_key == token.credentials).first()
-        if user:
-            return user
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid API key",
+        if not user:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key")
+    else:
+        user = get_current_user(token, db)
+
+    _enforce_agent_scope(request, db, user)
+    return user
+
+
+logger = logging.getLogger(__name__)
+
+
+def _resolve_target_workspace(db: Session, path_params: dict):
+    """Best-effort target workspace id for the request, from ``{owner}/{repo}`` or ``{slug}``
+    path params — for the bound-agent tenant-scope check. Returns None when not resolvable."""
+    from ..models.repository import Repository
+    from ..models.workspace import Workspace
+
+    owner, repo = path_params.get("owner"), path_params.get("repo")
+    if owner and repo:
+        row = (
+            db.query(Repository.workspace_id)
+            .join(User, Repository.owner_id == User.id)
+            .filter(User.username == owner, Repository.name == repo)
+            .first()
         )
-    return get_current_user(token, db)
+        return row[0] if row else None
+    slug = path_params.get("slug")
+    if slug:
+        ws = db.query(Workspace.id).filter(Workspace.slug == slug).first()
+        return ws[0] if ws else None
+    return None
+
+
+def _enforce_agent_scope(request: Request, db: Session, user: User) -> None:
+    """Run scoped-agent-key enforcement for a bound agent (no-op otherwise). Never raises except a
+    deliberate 403 from the enforcer; any unexpected error fails open (logged) so auth can't break."""
+    try:
+        from ..services import agent_authz
+        if not agent_authz.is_bound_agent(user):
+            return
+        route = request.scope.get("route")
+        route_path = getattr(route, "path", None) or request.url.path
+        target_ws = _resolve_target_workspace(db, request.path_params or {})
+        agent_authz.enforce(db, user, request.method, route_path, target_workspace_id=target_ws)
+    except HTTPException:
+        raise
+    except Exception:  # pragma: no cover - enforcement must never take auth down
+        logger.exception("agent scope enforcement failed; failing open")
 
 
 def get_current_user_optional(
