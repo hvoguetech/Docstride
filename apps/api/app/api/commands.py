@@ -11,8 +11,6 @@ Two routers:
 
 from __future__ import annotations
 
-import secrets
-import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -21,12 +19,13 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from ..core.database import get_db
+from ..core.crypto import encrypt_secret
 from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.workspace import Workspace
-from ..models.command import Command, CommandInvocation
+from ..models.command import Command, CommandInvocation, CommandTrigger
 from ..models.proposal import Proposal, PROPOSAL_KINDS
-from ..services import agent_authz
+from ..services import agent_authz, command_dispatch
 
 commands_ws_router = APIRouter()       # /workspaces/{slug}/commands  (owner-managed)
 agent_transport_router = APIRouter()   # /agent                        (scoped-key crew transport)
@@ -63,6 +62,9 @@ class CommandCreate(BaseModel):
     description: Optional[str] = None
     agent_username: str            # a minted scoped agent (see Agents → Mint key)
     input_schema: Optional[dict] = None
+    delivery_mode: str = "pull"    # 'pull' (crew polls) or 'push' (signed webhook on invoke)
+    endpoint_url: Optional[str] = None      # required for push
+    signing_secret: Optional[str] = None    # push HMAC secret (stored encrypted)
 
 
 class CommandResponse(BaseModel):
@@ -71,6 +73,19 @@ class CommandResponse(BaseModel):
     title: str
     description: Optional[str]
     agent_username: Optional[str]
+    enabled: bool
+    delivery_mode: str
+
+
+class TriggerCreate(BaseModel):
+    event_key: str
+    filter: Optional[dict] = None
+
+
+class TriggerResponse(BaseModel):
+    id: str
+    event_key: str
+    filter: Optional[dict]
     enabled: bool
 
 
@@ -107,14 +122,21 @@ async def create_command(slug: str, body: CommandCreate, db: Session = Depends(g
     agent = _bound_agent_or_404(db, body.agent_username, ws)
     if db.query(Command).filter(Command.workspace_id == ws.id, Command.slug == cmd_slug).first():
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A command with this slug already exists")
+    mode = (body.delivery_mode or "pull").lower()
+    if mode not in ("pull", "push"):
+        raise HTTPException(status_code=422, detail="delivery_mode must be 'pull' or 'push'")
+    if mode == "push" and not body.endpoint_url:
+        raise HTTPException(status_code=422, detail="endpoint_url is required for push delivery")
     cmd = Command(
         workspace_id=ws.id, slug=cmd_slug, title=body.title or cmd_slug,
         description=body.description, agent_user_id=agent.id, input_schema=body.input_schema,
+        delivery_mode=mode, endpoint_url=body.endpoint_url if mode == "push" else None,
+        signing_secret_enc=encrypt_secret(body.signing_secret) if (mode == "push" and body.signing_secret) else None,
         created_by_id=current_user.id,
     )
     db.add(cmd); db.commit(); db.refresh(cmd)
     return CommandResponse(id=str(cmd.id), slug=cmd.slug, title=cmd.title, description=cmd.description,
-                           agent_username=agent.username, enabled=cmd.enabled)
+                           agent_username=agent.username, enabled=cmd.enabled, delivery_mode=cmd.delivery_mode)
 
 
 @commands_ws_router.get("", response_model=list[CommandResponse])
@@ -126,7 +148,8 @@ async def list_commands(slug: str, db: Session = Depends(get_db),
     unames = {u.id: u.username for u in db.query(User).filter(
         User.id.in_([c.agent_user_id for c in rows if c.agent_user_id])).all()}
     return [CommandResponse(id=str(c.id), slug=c.slug, title=c.title, description=c.description,
-                            agent_username=unames.get(c.agent_user_id), enabled=c.enabled) for c in rows]
+                            agent_username=unames.get(c.agent_user_id), enabled=c.enabled,
+                            delivery_mode=c.delivery_mode) for c in rows]
 
 
 @commands_ws_router.post("/{cmd_slug}/invoke", response_model=InvocationResponse,
@@ -141,14 +164,54 @@ async def invoke_command(slug: str, cmd_slug: str, body: InvokeRequest, db: Sess
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Command not found")
     if not cmd.enabled:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Command is disabled")
-    inv = CommandInvocation(
-        command_id=cmd.id, workspace_id=ws.id, agent_user_id=cmd.agent_user_id,
-        correlation_token=secrets.token_urlsafe(24), status="pending",
-        payload=body.payload, invoked_by_id=current_user.id,
-    )
-    db.add(inv); db.commit(); db.refresh(inv)
+    inv = command_dispatch.create_invocation(db, cmd, body.payload, invoked_by_id=current_user.id)
     return InvocationResponse(id=str(inv.id), correlation_token=inv.correlation_token,
                               command_slug=cmd.slug, status=inv.status, payload=inv.payload)
+
+
+# ── event triggers (owner only) ──────────────────────────────────────────────
+
+@commands_ws_router.post("/{cmd_slug}/triggers", response_model=TriggerResponse,
+                         status_code=status.HTTP_201_CREATED)
+async def create_trigger(slug: str, cmd_slug: str, body: TriggerCreate, db: Session = Depends(get_db),
+                         current_user: User = Depends(get_current_user)):
+    """Bind an event to a command → it auto-invokes when that event fires in this workspace."""
+    ws = _ws_or_404(slug, db)
+    _require_owner(ws, current_user)
+    cmd = db.query(Command).filter(Command.workspace_id == ws.id, Command.slug == cmd_slug).first()
+    if cmd is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Command not found")
+    if body.event_key not in command_dispatch.TRIGGERABLE_EVENTS:
+        raise HTTPException(status_code=422,
+                            detail=f"unknown event; one of {command_dispatch.TRIGGERABLE_EVENTS}")
+    tr = CommandTrigger(command_id=cmd.id, workspace_id=ws.id, event_key=body.event_key,
+                        filter=body.filter, created_by_id=current_user.id)
+    db.add(tr); db.commit(); db.refresh(tr)
+    return TriggerResponse(id=str(tr.id), event_key=tr.event_key, filter=tr.filter, enabled=tr.enabled)
+
+
+@commands_ws_router.get("/{cmd_slug}/triggers", response_model=list[TriggerResponse])
+async def list_triggers(slug: str, cmd_slug: str, db: Session = Depends(get_db),
+                        current_user: User = Depends(get_current_user)):
+    ws = _ws_or_404(slug, db)
+    _require_owner(ws, current_user)
+    cmd = db.query(Command).filter(Command.workspace_id == ws.id, Command.slug == cmd_slug).first()
+    if cmd is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Command not found")
+    rows = db.query(CommandTrigger).filter(CommandTrigger.command_id == cmd.id).all()
+    return [TriggerResponse(id=str(t.id), event_key=t.event_key, filter=t.filter, enabled=t.enabled) for t in rows]
+
+
+@commands_ws_router.delete("/triggers/{trigger_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_trigger(slug: str, trigger_id: str, db: Session = Depends(get_db),
+                         current_user: User = Depends(get_current_user)):
+    ws = _ws_or_404(slug, db)
+    _require_owner(ws, current_user)
+    tr = db.query(CommandTrigger).filter(CommandTrigger.id == trigger_id,
+                                         CommandTrigger.workspace_id == ws.id).first()
+    if tr is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Trigger not found")
+    db.delete(tr); db.commit()
 
 
 # ── crew transport (scoped-key auth: the calling principal IS the bound agent) ──
