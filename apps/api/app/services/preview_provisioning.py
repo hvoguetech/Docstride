@@ -69,6 +69,40 @@ def provision_preview(db: Session, repository, *, spec_name: str,
     }
 
 
+def is_generate_enabled() -> bool:
+    """Greenfield scaffold (atlas #590) needs only Freestyle — no repo, no Neon (the DB is wired in
+    #591). Distinct from ``is_enabled`` (the repo+Neon interactive route)."""
+    from . import freestyle_client
+    return freestyle_client.is_enabled()
+
+
+def _preview_supabase_env() -> dict:
+    """Pooled dev Supabase creds (atlas #591) injected into every greenfield preview, as the Vite
+    env the starter reads. Empty when unconfigured → the app boots with Supabase unconfigured."""
+    from ..core.config import settings
+    url, key = settings.PREVIEW_SUPABASE_URL, settings.PREVIEW_SUPABASE_ANON_KEY
+    return {"VITE_SUPABASE_URL": url, "VITE_SUPABASE_ANON_KEY": key} if (url and key) else {}
+
+
+def provision_generated_preview(*, starter: str, spec_name: str, run_id: Optional[str] = None,
+                                brief: Optional[str] = None, extra_env: Optional[dict] = None) -> dict:
+    """Greenfield preview (atlas #590): scaffold a NEW app from a baked ``starter`` template in a
+    Freestyle VM and boot its dev server — no source repo required. Returns ``{enabled, preview_url?,
+    freestyle_env_id?, reason?}``. The pooled dev Supabase (atlas #591) is injected automatically;
+    ``extra_env`` (e.g. a real project at Publish) overrides it. Best-effort."""
+    from . import freestyle_client
+    if not is_generate_enabled():
+        return {"enabled": False,
+                "reason": "generate route not configured (FREESTYLE_SERVICE_URL + freestyle-svc "
+                          "FREESTYLE_API_KEY)"}
+    env = {**_preview_supabase_env(), **(extra_env or {})}   # #591 pooled Supabase; caller can override
+    env = freestyle_client.create_preview(
+        starter=starter, env=env, brief=brief, run_id=run_id)
+    if not env or not env.get("preview_url"):
+        return {"enabled": True, "reason": f"could not scaffold a preview from starter '{starter}'"}
+    return {"enabled": True, "preview_url": env["preview_url"], "freestyle_env_id": env["env_id"]}
+
+
 def teardown_preview(handle: dict) -> None:
     """Tear down a preview: destroy the Freestyle env + delete the Neon branch (best-effort)."""
     from . import freestyle_client, neon_client
@@ -85,9 +119,6 @@ class PreviewEngine(run_engine.RunEngine):
         from ..models.document import Document, DocumentRevision
         from ..models.repository import Repository
         params = run.engine_input or {}
-        repository = db.query(Repository).filter(Repository.id == run.repository_id).first()
-        if repository is None:
-            return run_engine.RunOutcome(status="failed", outcome="preview run has no repository")
 
         # Spec-as-build-brief: hand the Freestyle agent the spec Document's content to build from.
         brief, spec_name = params.get("prompt"), params.get("spec_name")
@@ -98,6 +129,25 @@ class PreviewEngine(run_engine.RunEngine):
                 rev = db.query(DocumentRevision).filter(DocumentRevision.id == doc.current_revision_id).first()
                 brief = (rev.content_text if rev else "") or brief
                 spec_name = spec_name or doc.title
+
+        # Greenfield scaffold route (atlas #590): a starter + no source repo → scaffold a new app.
+        starter = params.get("starter")
+        if starter:
+            gen = provision_generated_preview(starter=starter, spec_name=spec_name or str(run.id),
+                                              run_id=str(run.id), brief=brief)
+            if not gen.get("preview_url"):
+                return run_engine.RunOutcome(status="failed",
+                                             outcome=gen.get("reason") or "generate provisioning failed",
+                                             detail=gen)
+            run.engine_input = {**(run.engine_input or {}),
+                                "freestyle_env_id": gen.get("freestyle_env_id"),
+                                "preview_url": gen.get("preview_url")}
+            return run_engine.RunOutcome(status="completed",
+                                         outcome=f"Preview live at {gen['preview_url']}", detail=gen)
+
+        repository = db.query(Repository).filter(Repository.id == run.repository_id).first()
+        if repository is None:
+            return run_engine.RunOutcome(status="failed", outcome="preview run has no repository")
 
         result = provision_preview(db, repository,
                                    spec_name=spec_name or str(run.id),
@@ -126,6 +176,27 @@ def launch_preview(db: Session, *, repository, spec_name: str, document_id=None,
                    repository_id=repository.id, workspace_id=repository.workspace_id,
                    runtime="preview",
                    engine_input={"spec_name": spec_name,
+                                 "document_id": str(document_id) if document_id else None,
+                                 "prompt": prompt},
+                   status="running")
+    db.add(run)
+    db.commit()
+    db.refresh(run)
+    agent_dispatcher.get_dispatcher().dispatch(str(run.id))
+    return run
+
+
+def launch_generate(db: Session, *, workspace, starter: str, spec_name: str, prompt=None,
+                    document_id=None, agent_user_id=None) -> AgentRun:
+    """Open a greenfield ``preview`` run (atlas #590): scaffold a NEW app from ``starter`` and boot it,
+    no source repository. Workspace-scoped (``repository_id=None``); dispatched through the port like
+    any preview run. The presence of ``starter`` in ``engine_input`` routes ``PreviewEngine`` to the
+    scaffold path."""
+    from . import agent_dispatcher
+    run = AgentRun(agent_user_id=agent_user_id, agent_name="preview",
+                   repository_id=None, workspace_id=workspace.id,
+                   runtime="preview",
+                   engine_input={"starter": starter, "spec_name": spec_name,
                                  "document_id": str(document_id) if document_id else None,
                                  "prompt": prompt},
                    status="running")

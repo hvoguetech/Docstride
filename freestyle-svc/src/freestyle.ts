@@ -72,6 +72,10 @@ export interface RunRecipe {
 
 export interface CreatePreviewInput {
   repoUrl?: string;
+  // Greenfield scaffold (atlas #590): when no repoUrl, seed the app from a baked starter template
+  // in /opt/starters/<starter> (git init + first commit), then boot it like any repo. Mutually
+  // exclusive with repoUrl in practice; repoUrl wins if both are set.
+  starter?: string; // e.g. "vite-react-supabase"
   projectType?: string; // "nextjs" | "node" | "python" | "java-spring-boot"
   runRecipe?: RunRecipe; // #305: when present, drives runtimes/subdir/install/build/dev/port/migrate
   env?: Record<string, string>;
@@ -259,10 +263,29 @@ async function bootApp(vm: VmHandle, id: string, input: CreatePreviewInput, appD
   const devPort = plan.port;
   const workdir = plan.subdir ? `${appDir}/${plan.subdir}` : appDir; // monorepo app root
 
-  // 1. Clone the repo (shallow, fast) into the repo root.
-  const cloneUrl = authedUrl(input.repoUrl!, input.gitToken);
-  append(`clone ${input.repoUrl} → ${appDir}${plan.subdir ? ` (app: ${plan.subdir})` : ""}`);
-  await execChecked(vm, `bash -lc 'rm -rf ${appDir} && git clone --depth 1 ${shq(cloneUrl)} ${appDir}'`, 5 * 60_000, "clone");
+  // 1. Populate the repo root: clone an existing repo, OR scaffold from a baked starter (atlas #590).
+  if (input.repoUrl) {
+    const cloneUrl = authedUrl(input.repoUrl, input.gitToken);
+    append(`clone ${input.repoUrl} → ${appDir}${plan.subdir ? ` (app: ${plan.subdir})` : ""}`);
+    await execChecked(vm, `bash -lc 'rm -rf ${appDir} && git clone --depth 1 ${shq(cloneUrl)} ${appDir}'`, 5 * 60_000, "clone");
+  } else {
+    // Greenfield: copy the local starter scaffold from /opt/starters/<safe> (baked into the image),
+    // then `git init` + first commit so promote/commit-push and the in-VM agent (which stages/commits
+    // diffs) work exactly as on the repo path. The safe name mirrors build-image.ts's bake dir.
+    const safe = (input.starter || "").replace(/[^a-zA-Z0-9_-]/g, "");
+    const src = `/opt/starters/${safe}`;
+    append(`scaffold from ${src} → ${appDir}`);
+    const scaffold =
+      `set -e\n` +
+      `test -d ${shq(src)} || { echo "starter not baked: ${safe}" >&2; exit 1; }\n` +
+      `rm -rf ${appDir}\nmkdir -p ${appDir}\ncp -a ${shq(src)}/. ${appDir}/\n` +
+      `cd ${appDir}\n` +
+      `git init -q\n` +
+      `git config user.email "preview@freestyle.local"\ngit config user.name "Atlas Preview"\n` +
+      `git add -A\ngit commit -q -m "scaffold: ${safe}" || true\n`;
+    await vm.fs.writeTextFile(`/tmp/scaffold.sh`, scaffold);
+    await execChecked(vm, `bash -lc 'bash /tmp/scaffold.sh'`, 2 * 60_000, "scaffold");
+  }
 
   // 2. Inject env → .env + .env.local in the app dir (Next reads .env.local; most tools read .env).
   const env = input.env || {};
@@ -328,7 +351,7 @@ async function bootApp(vm: VmHandle, id: string, input: CreatePreviewInput, appD
  * the background. Awaits the (fast) VM create + domain map; returns the URL before the app is built.
  */
 export async function createPreview(input: CreatePreviewInput): Promise<PreviewResult> {
-  if (!input.repoUrl) throw new Error("repoUrl is required");
+  if (!input.repoUrl && !input.starter) throw new Error("repoUrl or starter is required");
   const plan = resolvePlan(input);       // recipe-driven, or today's defaults when no recipe
   const appDir = config.appDir;
 

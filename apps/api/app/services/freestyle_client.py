@@ -41,20 +41,29 @@ def _api(method: str, path: str, body: Optional[dict] = None, timeout: float = 6
         return None
 
 
-def create_preview(*, repo_url: str, env: Optional[dict] = None, brief: Optional[str] = None,
+def create_preview(*, repo_url: Optional[str] = None, starter: Optional[str] = None,
+                   env: Optional[dict] = None, brief: Optional[str] = None,
                    run_id: Optional[str] = None, project_type: Optional[str] = None,
                    run_recipe: Optional[dict] = None, git_token: Optional[str] = None) -> Optional[dict]:
     """Provision a live preview VM (via freestyle-svc) and return ``{env_id, preview_url}`` —
     ``env_id`` is the Freestyle vmId (the stable preview handle), ``preview_url`` is its live domain.
-    ``run_recipe`` (atlas #304/#305), when provided, drives the VM runtimes/subdir/install/build/dev/
-    port/migrate; absent → the ``project_type`` + stack-defaults path (unchanged). The service returns
-    the URL immediately (the domain exists before the app boots); readiness is polled via ``status``.
-    ``None`` when disabled / on failure."""
+    Supply EITHER ``repo_url`` (clone an existing repo) OR ``starter`` (greenfield scaffold from a
+    baked template, e.g. ``vite-react-supabase`` — atlas #590). ``run_recipe`` (atlas #304/#305), when
+    provided, drives the VM runtimes/subdir/install/build/dev/port/migrate; absent → the ``project_type``
+    + stack-defaults path (unchanged). The service returns the URL immediately (the domain exists before
+    the app boots); readiness is polled via ``status``. ``None`` when disabled / on failure."""
     if not is_enabled():
         logger.info("freestyle_client: FREESTYLE_SERVICE_URL unset — preview env is a no-op")
         return None
-    body = {"repoUrl": repo_url, "projectType": project_type, "env": env or {},
-            "brief": brief, "runId": run_id, "gitToken": git_token}
+    if not repo_url and not starter:
+        logger.error("freestyle_client.create_preview: one of repo_url / starter is required")
+        return None
+    body: dict = {"projectType": project_type, "env": env or {},
+                  "brief": brief, "runId": run_id, "gitToken": git_token}
+    if repo_url:
+        body["repoUrl"] = repo_url
+    if starter:
+        body["starter"] = starter
     if run_recipe:
         body["runRecipe"] = run_recipe
     resp = _api("POST", "/preview", body)

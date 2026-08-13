@@ -13,6 +13,7 @@ import { VmNodeJs } from "@freestyle-sh/with-nodejs";
 import { VmPython } from "@freestyle-sh/with-python";
 import { VmJava } from "@freestyle-sh/with-java";
 import { execSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { config } from "./config.js";
 import { TOOLCHAIN_STEPS } from "./freestyle.js";
@@ -68,6 +69,23 @@ async function bakeStarters(vm: any): Promise<void> {
   console.log("BUILD-IMAGE: starters →\n" + `${r.stdout ?? ""}`.trim());
 }
 
+/** Bake the in-repo starter templates (freestyle-svc/starters/<name>) into /opt/starters/<name>,
+ *  alongside any cloned from STACK_TEMPLATES. These ship WITH the service (versioned, no external
+ *  repo dependency) — the greenfield scaffold path (atlas #590) copies them at preview boot. Uploaded
+ *  as a tar the same way bakeRosSkills ships ~/.claude, since build runs on a remote VM. Best-effort. */
+async function bakeLocalStarters(vm: any): Promise<void> {
+  const svcRoot = process.cwd(); // build-image runs from freestyle-svc/
+  const startersDir = resolve(svcRoot, "starters");
+  if (!existsSync(startersDir)) { console.log("BUILD-IMAGE: no local starters/ dir — skipping"); return; }
+  const tar = execSync(`tar czf - -C ${JSON.stringify(svcRoot)} starters`, { maxBuffer: 128 * 1024 * 1024 });
+  await vm.fs.writeTextFile("/tmp/local-starters.tar.gz.b64", tar.toString("base64"));
+  const r: any = await vm.exec({
+    command: `bash -lc 'mkdir -p /opt && base64 -d /tmp/local-starters.tar.gz.b64 | tar xzf - -C /opt && echo "local starters: $(ls /opt/starters 2>/dev/null | tr "\\n" " ")"'`,
+    timeoutMs: 60000,
+  });
+  console.log("BUILD-IMAGE: local starters →", `${r.stdout ?? ""}`.trim());
+}
+
 async function main() {
   const fs = new Freestyle({ apiKey: config.freestyleApiKey });
 
@@ -116,6 +134,8 @@ async function main() {
     try { await bakeRosSkills(vm); } catch (e) { console.error("BUILD-IMAGE: skill bake failed →", (e as Error).message); }
     // Bake per-stack starter repos into /opt/starters (from STACK_TEMPLATES) for local scaffolding.
     try { await bakeStarters(vm); } catch (e) { console.error("BUILD-IMAGE: starter bake failed →", (e as Error).message); }
+    // Bake the in-repo starter templates (freestyle-svc/starters/<name>) — versioned, no external repo.
+    try { await bakeLocalStarters(vm); } catch (e) { console.error("BUILD-IMAGE: local starter bake failed →", (e as Error).message); }
 
     console.log("BUILD-IMAGE: snapshotting…");
     const snap: any = await vm.snapshot({ name: "atlas-agent-image" });

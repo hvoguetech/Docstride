@@ -293,6 +293,51 @@ async def generate_workspace_spec(
     )
 
 
+class GenerateAppRequest(BaseModel):
+    prompt: str
+    starter: str | None = None          # baked template; defaults to vite-react-supabase (atlas #590)
+    document_id: str | None = None      # optional spec to build from (brief); else the prompt is the brief
+
+
+@router.post("/workspaces/{slug}/generate-app")
+async def generate_app(
+    slug: str,
+    body: GenerateAppRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Prompt → a NEW generated app: scaffold a greenfield Vite+React+Supabase project and boot a live
+    preview (atlas #590; pooled dev Supabase injected per #591). Workspace-scoped, no source repo. The
+    caller watches the run stream and polls ``GET /studio/preview/{run_id}`` for the ``preview_url`` —
+    the run uses ``runtime="preview"`` so that existing poll endpoint works unchanged."""
+    from ..models.workspace import Workspace
+    from ..rbac.enforcer import get_user_roles
+    from ..services import preview_provisioning
+
+    ws = db.query(Workspace).filter(Workspace.slug == slug).first()
+    if ws is None:
+        raise HTTPException(status_code=404, detail="Workspace not found")
+    if ws.owner_id != current_user.id and not get_user_roles(current_user.username, ws.slug):
+        raise HTTPException(status_code=403, detail="Not a member of this workspace")
+    if not (body.prompt or "").strip():
+        raise HTTPException(status_code=400, detail="prompt is required")
+    if not preview_provisioning.is_generate_enabled():
+        raise HTTPException(status_code=503, detail="app generation is not configured (FREESTYLE_SERVICE_URL)")
+
+    starter = (body.starter or "vite-react-supabase").strip() or "vite-react-supabase"
+    run = preview_provisioning.launch_generate(
+        db, workspace=ws, starter=starter, spec_name=_derive_title(body.prompt),
+        prompt=body.prompt, document_id=body.document_id, agent_user_id=current_user.id,
+    )
+    return {
+        "run_id": str(run.id),
+        "status": run.status,
+        "stream_url": f"/api/v1/runs/{run.id}/stream",
+        "preview_poll_url": f"/api/v1/studio/preview/{run.id}",
+        "starter": starter,
+    }
+
+
 class ScanRepoItem(BaseModel):
     owner: str | None = None
     repo: str | None = None
