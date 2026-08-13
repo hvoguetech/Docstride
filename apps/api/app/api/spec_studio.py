@@ -422,6 +422,9 @@ def _classify_intent(db: Session, repository, document, prompt: str, conversatio
                   "'finalize', 'create it', 'make the spec', 'go ahead' when they refer to the spec/"
                   "outline being discussed (adding requirements/sections/scope is refine)",
         "plan": "break the spec into issues/epics/stories (decompose, 'plan issues', 'create tasks')",
+        "build": "asks to IMPLEMENT / EXECUTE / BUILD the spec into working code — 'build it', "
+                 "'generate the code', 'implement this', 'write the code', 'ship it', 'run the agent' "
+                 "(execution, NOT editing the spec text)",
         "qa": "asks a QUESTION about the spec or codebase and requests NO change",
         "generate": "describes a SEPARATE, unrelated NEW spec that should NOT live in the active one",
         "unsure": "genuinely ambiguous even given the conversation",
