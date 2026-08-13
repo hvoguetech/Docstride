@@ -83,6 +83,10 @@ class User(Base):
     # users↔workspaces FK on the model would make existing User/Workspace relationships (e.g.
     # Workspace.owner via owner_id) ambiguous. We only ever read/write this id directly, no relationship.
     agent_workspace_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    # Optional repo-level scope: when set, the scoped key is confined to this ONE repository within
+    # its workspace (else workspace-wide). Plain column for the same reason as agent_workspace_id
+    # (repositories.owner_id already links repositories→users).
+    agent_repository_id = Column(UUID(as_uuid=True), nullable=True, index=True)
     # Platform-level superadmin — gates the cross-workspace AI-config dashboard (epic #356).
     # Distinct from per-workspace RBAC roles; only a handful of platform operators.
     is_superadmin = Column(

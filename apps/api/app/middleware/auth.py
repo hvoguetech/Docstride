@@ -78,26 +78,26 @@ def get_current_user_or_api_key(
 logger = logging.getLogger(__name__)
 
 
-def _resolve_target_workspace(db: Session, path_params: dict):
-    """Best-effort target workspace id for the request, from ``{owner}/{repo}`` or ``{slug}``
-    path params — for the bound-agent tenant-scope check. Returns None when not resolvable."""
+def _resolve_target_scope(db: Session, path_params: dict):
+    """Best-effort ``(workspace_id, repository_id)`` target of the request, from ``{owner}/{repo}``
+    or ``{slug}`` path params — for the bound-agent tenant + repo scope checks. Either may be None."""
     from ..models.repository import Repository
     from ..models.workspace import Workspace
 
     owner, repo = path_params.get("owner"), path_params.get("repo")
     if owner and repo:
         row = (
-            db.query(Repository.workspace_id)
+            db.query(Repository.id, Repository.workspace_id)
             .join(User, Repository.owner_id == User.id)
             .filter(User.username == owner, Repository.name == repo)
             .first()
         )
-        return row[0] if row else None
+        return (row[1], row[0]) if row else (None, None)
     slug = path_params.get("slug")
     if slug:
         ws = db.query(Workspace.id).filter(Workspace.slug == slug).first()
-        return ws[0] if ws else None
-    return None
+        return (ws[0] if ws else None, None)
+    return (None, None)
 
 
 def _enforce_agent_scope(request: Request, db: Session, user: User) -> None:
@@ -109,8 +109,9 @@ def _enforce_agent_scope(request: Request, db: Session, user: User) -> None:
             return
         route = request.scope.get("route")
         route_path = getattr(route, "path", None) or request.url.path
-        target_ws = _resolve_target_workspace(db, request.path_params or {})
-        agent_authz.enforce(db, user, request.method, route_path, target_workspace_id=target_ws)
+        target_ws, target_repo = _resolve_target_scope(db, request.path_params or {})
+        agent_authz.enforce(db, user, request.method, route_path,
+                            target_workspace_id=target_ws, target_repository_id=target_repo)
     except HTTPException:
         raise
     except Exception:  # pragma: no cover - enforcement must never take auth down

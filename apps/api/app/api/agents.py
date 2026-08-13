@@ -182,7 +182,9 @@ async def delete_agent(slug: str, key: str, db: Session = Depends(get_db),
 # ── scoped-key minting (bind an agent key to this definition → enforcement) ──────
 
 class MintKeyRequest(BaseModel):
-    label: Optional[str] = None  # display name for the minted agent (defaults to the definition)
+    label: Optional[str] = None          # display name for the minted agent (defaults to the definition)
+    repository: Optional[str] = None     # "owner/repo" to confine the key to ONE repo; else workspace-wide
+    repository_id: Optional[str] = None  # same, by id (UI convenience); takes precedence
 
 
 class MintedKeyResponse(BaseModel):
@@ -191,6 +193,7 @@ class MintedKeyResponse(BaseModel):
     hint: Optional[str]
     definition_key: str
     workspace: str
+    repository: Optional[str]
     allowed_tools: list[str]
 
 
@@ -218,6 +221,26 @@ async def mint_agent_key(slug: str, key: str, body: Optional[MintKeyRequest] = N
     if cfg is None:
         raise HTTPException(status_code=404, detail=f"Agent '{key}' not found in this workspace")
 
+    # Optional repo confinement: a repository in THIS workspace, by id (precedence) or "owner/repo".
+    repo_id = None
+    repo_full = None
+    repository = None
+    if body and body.repository_id:
+        repository = db.query(Repository).filter(Repository.id == body.repository_id).first()
+    elif body and body.repository:
+        parts = body.repository.split("/", 1)
+        if len(parts) != 2:
+            raise HTTPException(status_code=422, detail="repository must be 'owner/repo'")
+        r_owner, r_name = parts
+        repository = (db.query(Repository).join(User, Repository.owner_id == User.id)
+                      .filter(User.username == r_owner, Repository.name == r_name).first())
+    if body and (body.repository_id or body.repository):
+        if repository is None or str(repository.workspace_id) != str(ws.id):
+            raise HTTPException(status_code=404, detail="Repository not found in this workspace")
+        repo_id = repository.id
+        r_owner_row = db.query(User.username).filter(User.id == repository.owner_id).first()
+        repo_full = f"{r_owner_row[0]}/{repository.name}" if r_owner_row else repository.name
+
     label = (body.label if body else None) or getattr(cfg, "display_name", None) or key
     username = _agent_username(label, db)
     api_key = f"gpc_{secrets.token_urlsafe(32)}"
@@ -231,6 +254,7 @@ async def mint_agent_key(slug: str, key: str, body: Optional[MintKeyRequest] = N
         created_by_id=current_user.id,          # authority ceiling (atlas #392)
         agent_definition_key=key,               # ← scopes the key (enforcement binding)
         agent_workspace_id=ws.id,
+        agent_repository_id=repo_id,            # ← optional repo confinement
     )
     db.add(agent)
     db.commit()
@@ -245,7 +269,8 @@ async def mint_agent_key(slug: str, key: str, body: Optional[MintKeyRequest] = N
 
     return MintedKeyResponse(
         username=username, api_key=api_key, hint=_key_hint(api_key),
-        definition_key=key, workspace=slug, allowed_tools=sorted(cfg.tool_policy or []),
+        definition_key=key, workspace=slug, repository=repo_full,
+        allowed_tools=sorted(cfg.tool_policy or []),
     )
 
 

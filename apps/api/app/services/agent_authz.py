@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 class AgentPolicy:
     workspace_id: uuid.UUID
     allowed_tools: frozenset
+    repository_id: Optional[uuid.UUID] = None   # when set, confined to this one repo in the workspace
 
 
 def is_bound_agent(user) -> bool:
@@ -45,19 +46,21 @@ def policy_for(db: Session, user) -> Optional[AgentPolicy]:
     from ..models.workspace import Workspace
     from . import agent_registry
 
+    repo_id = getattr(user, "agent_repository_id", None)
     ws = db.query(Workspace).filter(Workspace.id == user.agent_workspace_id).first()
     if ws is None:
-        return AgentPolicy(user.agent_workspace_id, frozenset())
+        return AgentPolicy(user.agent_workspace_id, frozenset(), repository_id=repo_id)
     try:
         cfg = agent_registry.get_effective_config(db, ws, None, user.agent_definition_key)
         tools = frozenset(cfg.tool_policy) if cfg else frozenset()
     except Exception:  # pragma: no cover - resolution is best-effort
         logger.exception("agent policy resolve failed for user=%s", getattr(user, "id", "?"))
         tools = frozenset()
-    return AgentPolicy(ws.id, tools)
+    return AgentPolicy(ws.id, tools, repository_id=repo_id)
 
 
-def enforce(db: Session, user, method: str, route_path: str, *, target_workspace_id=None) -> None:
+def enforce(db: Session, user, method: str, route_path: str, *,
+            target_workspace_id=None, target_repository_id=None) -> None:
     """Enforce (or shadow-warn) a bound agent's request. No-op for humans / unbound / mode='off'."""
     mode = (settings.AGENT_TOOL_ENFORCEMENT or "warn").lower()
     if mode == "off":
@@ -76,6 +79,13 @@ def enforce(db: Session, user, method: str, route_path: str, *, target_workspace
     if target_workspace_id is not None and str(target_workspace_id) != str(pol.workspace_id):
         return _decide(mode, user, "cross-tenant", route_path,
                        f"target workspace {target_workspace_id} != agent workspace {pol.workspace_id}")
+
+    # 1b) Repo scope — a repo-confined key may only touch its one repo (when the target resolves to a
+    #     repo; workspace-level endpoints with no repo in the path are unaffected).
+    if (pol.repository_id is not None and target_repository_id is not None
+            and str(target_repository_id) != str(pol.repository_id)):
+        return _decide(mode, user, "cross-repo", route_path,
+                       f"target repo {target_repository_id} != agent repo {pol.repository_id}")
 
     # 2) Baseline plumbing is always allowed.
     norm = ros_tools.normalize(route_path or "")
