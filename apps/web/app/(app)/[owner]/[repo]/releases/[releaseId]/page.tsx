@@ -127,6 +127,7 @@ function mapApiReleaseDetail(rel: any, issues: any[]): any {
     priority: i.priority || 'normal',
     assignee: (i.assignees && i.assignees[0]) ? i.assignees[0].username : null,
     labels: i.labels || [],
+    milestoneId: i.milestone_id || null,
     createdAt: i.created_at || '',
     closedAt: i.closed_at || null,
   }));
@@ -148,6 +149,39 @@ function mapApiReleaseDetail(rel: any, issues: any[]): any {
     issues: mapped,
     timeline: [],
   };
+}
+
+// Per-issue milestone picker shown on the release's issue rows — assign a release issue to one of
+// the release's milestones. Self-hides when the release has no milestones yet.
+function MilestoneAssign({ owner, repo, number, value, milestones, onDone }: {
+  owner: string; repo: string; number: number; value: string | null; milestones: any[]; onDone: () => void;
+}) {
+  const [saving, setSaving] = useState(false);
+  if (!milestones || milestones.length === 0) return null;
+  const assign = async (v: string) => {
+    setSaving(true);
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/issues/${number}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ milestone_id: v === 'none' ? null : v }),
+      });
+      onDone();
+    } catch { /* keep UI; surfaced elsewhere */ } finally { setSaving(false); }
+  };
+  return (
+    <Select value={value || 'none'} onValueChange={assign} disabled={saving}>
+      <SelectTrigger className="h-6 w-[150px] text-xs" title="Assign to a milestone">
+        <Flag className="h-3 w-3 mr-1 text-muted-foreground" />
+        <SelectValue placeholder="Milestone" />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value="none">No milestone</SelectItem>
+        {milestones.map((m: any) => (
+          <SelectItem key={m.id} value={m.id}>{m.title}</SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
 }
 
 export default function ReleaseDetailPage() {
@@ -195,6 +229,14 @@ export default function ReleaseDetailPage() {
 
   useEffect(() => { refetch(); }, [refetch]);
   useEffect(() => { refetchDocs(); }, [refetchDocs]);
+
+  // The milestones that belong to THIS release — populate the per-issue milestone picker.
+  const [releaseMilestones, setReleaseMilestones] = useState<any[]>([]);
+  useEffect(() => {
+    apiFetch<any[]>(`/repos/${owner}/${repo}/issues/milestones`)
+      .then((data) => setReleaseMilestones((data || []).filter((m: any) => m.release_id === releaseId)))
+      .catch(() => {});
+  }, [owner, repo, releaseId]);
 
   // Edit dialog state
   const [showEditDialog, setShowEditDialog] = useState(false);
@@ -814,6 +856,8 @@ export default function ReleaseDetailPage() {
                         ))}
                       </div>
                       <div className="flex items-center space-x-3 flex-shrink-0">
+                        <MilestoneAssign owner={owner} repo={repo} number={issue.number}
+                          value={issue.milestoneId} milestones={releaseMilestones} onDone={refetch} />
                         <span
                           className={`text-xs font-medium ${getPriorityStyle(issue.priority)}`}
                         >
@@ -878,6 +922,8 @@ export default function ReleaseDetailPage() {
                         </span>
                       </div>
                       <div className="flex items-center space-x-3 flex-shrink-0">
+                        <MilestoneAssign owner={owner} repo={repo} number={issue.number}
+                          value={issue.milestoneId} milestones={releaseMilestones} onDone={refetch} />
                         {issue.closedAt && (
                           <span className="text-xs text-muted-foreground">
                             {formatDate(issue.closedAt)}
