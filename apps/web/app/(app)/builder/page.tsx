@@ -28,6 +28,8 @@ import { BuilderSpec } from './builder-spec';
 import { SpecActions } from './spec-actions';
 import { SpecQuestionsPanel } from '../[owner]/[repo]/docs/[docId]/spec-questions-panel';
 import { ImportRepoDialog } from '@/components/builder/import-repo-dialog';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { GenerateAppPane } from '@/components/preview/generate-app-pane';
 import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import {
@@ -128,6 +130,8 @@ export default function BuilderPage() {
   const [activeBranch, setActiveBranch] = useState<string>(''); // the active repo's branch (shown atop chat)
   const [importOpen, setImportOpen] = useState(false);      // "Import repo from GitHub" dialog
   const [scanOpen, setScanOpen] = useState(false);          // "Attach repos to scan" dialog (#501/#502)
+  const [genOpen, setGenOpen] = useState(false);            // "Generate app" dialog (atlas #590)
+  const [genPrompt, setGenPrompt] = useState('');           // prompt seeded from the composer
   // Repos attached to SCAN for grounding (atlas #502) — extra grounding sources, no project created.
   // For a project-bound spec these are IN ADDITION to the project's own repo (the base).
   const [scanRepos, setScanRepos] = useState<ScanRepo[]>([]);
@@ -540,6 +544,16 @@ export default function BuilderPage() {
         }}
       />
 
+      {/* Generate app (atlas #590/#591) — prompt → scaffolded Vite+React+Supabase app + live preview. */}
+      <Dialog open={genOpen} onOpenChange={setGenOpen}>
+        <DialogContent className="max-w-4xl">
+          <DialogHeader><DialogTitle>Generate an app</DialogTitle></DialogHeader>
+          {workspaceSlug
+            ? <GenerateAppPane workspaceSlug={workspaceSlug} initialPrompt={genPrompt} />
+            : <p className="text-sm text-muted-foreground">Pick a workspace first.</p>}
+        </DialogContent>
+      </Dialog>
+
       {/* Attach repos to SCAN for grounding (atlas #501/#502) — hidden (SCAN_ENABLED). */}
       {SCAN_ENABLED && (
         <ImportRepoDialog
@@ -651,6 +665,7 @@ export default function BuilderPage() {
             scanRepos={SCAN_ENABLED ? scanRepos : []}
             onOpenScanPicker={SCAN_ENABLED ? () => setScanOpen(true) : undefined}
             onImportRepo={() => setImportOpen(true)}
+            onGenerateApp={(p) => { setGenPrompt(p); setGenOpen(true); }}
             specs={allSpecs}
             onSelectSpec={(id) => { const s = allSpecs.find((x) => x.id === id); if (s) pickSpec(s); }}
             activeSpecId={activeDocId || null}
