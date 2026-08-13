@@ -274,19 +274,6 @@ function AgentsTab({
                     label={a.role_key && a.role_key !== CUSTOM ? `Capabilities (from ${roleLabel})` : 'Capabilities'}
                     items={effectiveCaps(a).map((t) => TOOL_LABEL[t] ?? t)} empty="none"
                   />
-                  {/* In-app runtime config — only for in-app pipeline runs. External crews ignore it:
-                      they run on their own infra, bound only by the capabilities above. */}
-                  <details className="rounded-md border px-2.5 py-1.5">
-                    <summary className="cursor-pointer select-none text-xs font-medium text-muted-foreground">In-app runtime</summary>
-                    <div className="mt-2 space-y-2">
-                      <div className="grid gap-2 sm:grid-cols-2">
-                        <Meta label="Runtime" value={labelFor(RUNTIMES, a.runtime)} />
-                        <Meta label="Model" value={a.model || 'inherit workspace default'} mono={!!a.model} />
-                      </div>
-                      <Meta label="Prompt" value={a.prompt_key || 'node default'} mono={!!a.prompt_key} />
-                      <ChipRow label="Skills" items={(a.skill_slugs ?? []).map((s) => skillLabel[s] ?? s)} empty="none" />
-                    </div>
-                  </details>
                 </CardContent>
               </Card>
             );
@@ -342,26 +329,9 @@ function AgentsTab({
                     <Input value={draft.key} onChange={(e) => setDraft((d) => ({ ...d, key: e.target.value }))} placeholder="(from name)" />
                   </Field>
                 )}
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <Field label="Runtime" hint="Legacy in-app pipeline engine. External crews ignore this.">
-                    <select className={selectCls} value={draft.runtime} onChange={(e) => setDraft((d) => ({ ...d, runtime: e.target.value }))}>
-                      {RUNTIMES.map((r) => <option key={r.v} value={r.v}>{r.label}</option>)}
-                    </select>
-                  </Field>
-                  <Field label="Model" hint="blank = workspace default">
-                    <Input value={draft.model} onChange={(e) => setDraft((d) => ({ ...d, model: e.target.value }))} placeholder="claude-opus-4-8" />
-                  </Field>
-                </div>
-                <Field label="Prompt key" hint="prompt_registry key; blank = node default">
-                  <Input value={draft.prompt_key} onChange={(e) => setDraft((d) => ({ ...d, prompt_key: e.target.value }))} placeholder="spec.agent" />
-                </Field>
-                <Field label="Skills" hint="Skill bundles loaded at run time">
-                  <MultiPicker
-                    selected={draft.skill_slugs} onChange={(ss) => setDraft((d) => ({ ...d, skill_slugs: ss }))}
-                    groups={skillGroups} triggerLabel="Add skill"
-                    footer={<a href={`/workspaces/${slug}/skills`} className="text-primary hover:underline">Create a new skill in the Skills tab →</a>}
-                  />
-                </Field>
+                {/* In-app runtime config (runtime/model/prompt/skills) is deprecated — external crews
+                    ignore it. Existing values on an edited agent are preserved (round-tripped), just
+                    not editable here. See docs/external-pipelines-plan.md. */}
                 <label className="flex items-center gap-2 text-sm">
                   <Checkbox checked={draft.enabled} onCheckedChange={(c) => setDraft((d) => ({ ...d, enabled: !!c }))} /> Enabled
                 </label>
