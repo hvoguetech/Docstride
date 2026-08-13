@@ -239,6 +239,9 @@ export default function ReleaseDetailPage() {
       .catch(() => {});
   }, [owner, repo, releaseId]);
 
+  // Filter the issue lists by milestone ('all' | 'none' | a milestone id).
+  const [issueMilestoneFilter, setIssueMilestoneFilter] = useState<string>('all');
+
   // Bulk-assign several issues to one milestone at once.
   const [selectedNums, setSelectedNums] = useState<Set<number>>(new Set());
   const [bulkMilestone, setBulkMilestone] = useState<string>('');
@@ -561,8 +564,12 @@ export default function ReleaseDetailPage() {
   const isOverdue =
     release.targetDate && new Date(release.targetDate) < new Date() && release.state !== 'released';
 
-  const openIssues = release.issues.filter((i: any) => i.state === 'open');
-  const closedIssues = release.issues.filter((i: any) => i.state === 'closed');
+  const matchesMilestone = (i: any) =>
+    issueMilestoneFilter === 'all' ? true
+      : issueMilestoneFilter === 'none' ? !i.milestoneId
+      : i.milestoneId === issueMilestoneFilter;
+  const openIssues = release.issues.filter((i: any) => i.state === 'open' && matchesMilestone(i));
+  const closedIssues = release.issues.filter((i: any) => i.state === 'closed' && matchesMilestone(i));
 
   const breadcrumbs = [
     { title: 'Repositories', href: '/repositories' },
@@ -825,6 +832,25 @@ export default function ReleaseDetailPage() {
         <div className="grid gap-6 lg:grid-cols-3">
           {/* Issues (takes 2 columns) */}
           <div className="lg:col-span-2 space-y-6">
+            {/* Filter the issue lists by milestone */}
+            {releaseMilestones.length > 0 && (
+              <div className="flex items-center gap-2">
+                <span className="text-sm text-muted-foreground">Milestone</span>
+                <Select value={issueMilestoneFilter} onValueChange={setIssueMilestoneFilter}>
+                  <SelectTrigger className="h-8 w-[200px] text-sm">
+                    <Flag className="h-3.5 w-3.5 mr-1 text-muted-foreground" />
+                    <SelectValue placeholder="All milestones" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All milestones</SelectItem>
+                    <SelectItem value="none">No milestone</SelectItem>
+                    {releaseMilestones.map((m: any) => (
+                      <SelectItem key={m.id} value={m.id}>{m.title}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
             {/* Bulk-assign selected issues to a milestone */}
             {selectedNums.size > 0 && releaseMilestones.length > 0 && (
               <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-muted/40 p-3">
