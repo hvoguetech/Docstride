@@ -23,8 +23,15 @@ import { Freestyle } from "freestyle";
 import { VmNodeJs } from "@freestyle-sh/with-nodejs";
 import { VmPython } from "@freestyle-sh/with-python";
 import { VmJava } from "@freestyle-sh/with-java";
+import { execSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { config } from "./config.js";
 import { AGENT_DRIVER_PY } from "./agent-driver.js";
+
+// Greenfield starter templates (atlas #590) are bundled with the service (Dockerfile `COPY starters`).
+// In the container cwd is /app → /app/starters; overridable for local runs via STARTERS_DIR.
+const STARTERS_DIR = process.env.STARTERS_DIR || resolve(process.cwd(), "starters");
 
 let client: Freestyle | null = null;
 function fs(): Freestyle {
@@ -269,16 +276,22 @@ async function bootApp(vm: VmHandle, id: string, input: CreatePreviewInput, appD
     append(`clone ${input.repoUrl} → ${appDir}${plan.subdir ? ` (app: ${plan.subdir})` : ""}`);
     await execChecked(vm, `bash -lc 'rm -rf ${appDir} && git clone --depth 1 ${shq(cloneUrl)} ${appDir}'`, 5 * 60_000, "clone");
   } else {
-    // Greenfield: copy the local starter scaffold from /opt/starters/<safe> (baked into the image),
-    // then `git init` + first commit so promote/commit-push and the in-VM agent (which stages/commits
-    // diffs) work exactly as on the repo path. The safe name mirrors build-image.ts's bake dir.
+    // Greenfield: upload the starter bundled with THIS service (Dockerfile `COPY starters`) into the
+    // VM and extract it into appDir, then `git init` + first commit so promote/commit-push and the
+    // in-VM agent (which stages/commits diffs) work exactly as on the repo path. Decoupled from the
+    // Freestyle snapshot — updating a starter is a service redeploy, not a full-image rebuild.
     const safe = (input.starter || "").replace(/[^a-zA-Z0-9_-]/g, "");
-    const src = `/opt/starters/${safe}`;
-    append(`scaffold from ${src} → ${appDir}`);
+    const srcDir = safe ? join(STARTERS_DIR, safe) : "";
+    if (!safe || !existsSync(srcDir)) throw new Error(`starter not bundled: ${input.starter}`);
+    append(`scaffold from bundled starter '${safe}' → ${appDir}`);
+    // Tar the starter here, ship it as base64, extract in the VM (strip the top-level <safe>/ dir).
+    const tarB64 = execSync(`tar czf - -C ${shq(STARTERS_DIR)} ${shq(safe)}`,
+      { maxBuffer: 64 * 1024 * 1024 }).toString("base64");
+    await vm.fs.writeTextFile(`/tmp/starter.tar.gz.b64`, tarB64);
     const scaffold =
       `set -e\n` +
-      `test -d ${shq(src)} || { echo "starter not baked: ${safe}" >&2; exit 1; }\n` +
-      `rm -rf ${appDir}\nmkdir -p ${appDir}\ncp -a ${shq(src)}/. ${appDir}/\n` +
+      `rm -rf ${appDir}\nmkdir -p ${appDir}\n` +
+      `base64 -d /tmp/starter.tar.gz.b64 | tar xzf - -C ${appDir} --strip-components=1\n` +
       `cd ${appDir}\n` +
       `git init -q\n` +
       `git config user.email "preview@freestyle.local"\ngit config user.name "Atlas Preview"\n` +
