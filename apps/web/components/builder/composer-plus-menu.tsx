@@ -1,0 +1,160 @@
+'use client';
+
+/**
+ * ComposerPlusMenu — the "+" context menu for a chat composer (parity with the Builder's spec
+ * composer, atlas #580): add skills, upload files/folders, Claude Design artifacts, import a
+ * connector item (Jira/Linear) or GitHub repo, and reference a workspace doc. Self-contained and
+ * workspace-scoped; each action either uploads to the workspace or inserts a short reference into
+ * the host composer via ``onInsert``. Used by SessionChat (the Builder's "New chat"); the spec
+ * composer keeps its own richer inline menu.
+ */
+
+import { useEffect, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { apiFetch, getToken, API_URL } from '@/lib/use-api';
+import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem,
+  DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent, DropdownMenuSeparator,
+} from '@/components/ui/dropdown-menu';
+import { Plus, Puzzle, Upload, Folder, Sparkles, Plug, GitBranch, FileText, Check } from 'lucide-react';
+import { toast } from 'sonner';
+
+type Skill = { slug: string; name: string; description?: string };
+type Conn = { id?: string; connector_key?: string; piece_name?: string };
+type Doc = { id: string; title: string };
+
+const CONNECTORS = [{ key: 'jira', label: 'Jira' }, { key: 'linear', label: 'Linear' }];
+const CONN_HINT: Record<string, string> = { jira: 'PROJ-123', linear: 'ENG-42' };
+
+export function ComposerPlusMenu({
+  workspaceSlug, onInsert, onImportRepo, disabled,
+}: {
+  workspaceSlug: string;
+  onInsert: (text: string) => void;
+  onImportRepo?: () => void;
+  disabled?: boolean;
+}) {
+  const router = useRouter();
+  const [skills, setSkills] = useState<Skill[]>([]);
+  const [conns, setConns] = useState<Conn[]>([]);
+  const [docs, setDocs] = useState<Doc[]>([]);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const folderRef = useRef<HTMLInputElement>(null);
+  const artifactRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!workspaceSlug) { setSkills([]); setConns([]); setDocs([]); return; }
+    let cancelled = false;
+    apiFetch<Skill[]>(`/workspaces/${workspaceSlug}/skills`)
+      .then((r) => { if (!cancelled) setSkills(Array.isArray(r) ? r : []); }).catch(() => {});
+    apiFetch<{ connections?: Conn[] }>(`/workspaces/${workspaceSlug}/connections`)
+      .then((r) => { if (!cancelled) setConns(Array.isArray(r?.connections) ? r.connections : []); }).catch(() => {});
+    apiFetch<{ documents?: Doc[] }>(`/workspaces/${workspaceSlug}/documents`)
+      .then((r) => { if (!cancelled) setDocs(Array.isArray(r?.documents) ? r.documents : []); }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [workspaceSlug]);
+
+  const connFor = (key: string) =>
+    conns.find((c) => `${c.connector_key || ''} ${c.piece_name || ''}`.toLowerCase().includes(key));
+
+  async function upload(files: FileList | null) {
+    if (!files || !files.length || !workspaceSlug) return;
+    const token = getToken();
+    let ok = 0;
+    for (const file of Array.from(files)) {
+      const fd = new FormData();
+      fd.append('file', file);
+      try {
+        const r = await fetch(`${API_URL}/api/v1/workspaces/${workspaceSlug}/files`,
+          { method: 'POST', headers: token ? { Authorization: `Bearer ${token}` } : {}, body: fd });
+        if (r.ok) ok += 1;
+      } catch { /* skip this file */ }
+    }
+    [fileRef, folderRef, artifactRef].forEach((r) => { if (r.current) r.current.value = ''; });
+    if (ok) toast.success(`Uploaded ${ok} file${ok === 1 ? '' : 's'} to the workspace`);
+    else toast.error('Upload failed');
+  }
+
+  async function importConnectorItem(c: { key: string; label: string }) {
+    if (!workspaceSlug) return;
+    const conn = connFor(c.key);
+    if (!conn?.id) { router.push(`/workspaces/${workspaceSlug}/connections`); return; }
+    const key = window.prompt(`${c.label} — ${CONN_HINT[c.key] || 'item key'}`)?.trim();
+    if (!key) return;
+    try {
+      const r = await apiFetch<{ document_id: string; title: string }>(
+        `/workspaces/${workspaceSlug}/connections/${conn.id}/import-item`,
+        { method: 'POST', body: JSON.stringify({ key }) });
+      onInsert(`Reference doc: "${r.title}".`);
+      toast.success(`Attached ${r.title}`);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not import that item');
+    }
+  }
+
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="outline" size="icon" title="Add skills, files, connectors, or docs" disabled={disabled}>
+            <Plus className="h-4 w-4" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" side="top" className="w-56">
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger className="gap-2"><Puzzle className="h-4 w-4" /> Skills</DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="max-h-64 overflow-y-auto">
+              {skills.length ? skills.map((s) => (
+                <DropdownMenuItem key={s.slug} onClick={() => onInsert(`Use the "${s.name}" skill.`)}>{s.name}</DropdownMenuItem>
+              )) : <DropdownMenuItem disabled>No skills in this workspace</DropdownMenuItem>}
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+          <DropdownMenuItem className="gap-2" disabled={!workspaceSlug} onClick={() => fileRef.current?.click()}>
+            <Upload className="h-4 w-4" /> Upload file
+          </DropdownMenuItem>
+          <DropdownMenuItem className="gap-2" disabled={!workspaceSlug} onClick={() => folderRef.current?.click()}>
+            <Folder className="h-4 w-4" /> Upload folder
+          </DropdownMenuItem>
+          <DropdownMenuItem className="gap-2" disabled={!workspaceSlug} onClick={() => artifactRef.current?.click()}>
+            <Sparkles className="h-4 w-4" /> Claude Design
+          </DropdownMenuItem>
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger className="gap-2"><Plug className="h-4 w-4" /> Connectors</DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>
+              {CONNECTORS.map((c) => (
+                <DropdownMenuItem key={c.key} className="gap-2" disabled={!workspaceSlug}
+                  onClick={() => importConnectorItem(c)}>
+                  {c.label}
+                  {connFor(c.key)
+                    ? <Check className="ml-auto h-3.5 w-3.5 text-emerald-600" />
+                    : <span className="ml-auto text-[10px] text-muted-foreground">connect</span>}
+                </DropdownMenuItem>
+              ))}
+              <DropdownMenuItem className="gap-2" disabled={!onImportRepo} onClick={() => onImportRepo?.()}>
+                <GitBranch className="h-4 w-4" /> GitHub
+                <span className="ml-auto text-[10px] text-muted-foreground">import repo</span>
+              </DropdownMenuItem>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+          <DropdownMenuSeparator />
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger className="gap-2"><FileText className="h-4 w-4" /> Docs in workspace</DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="max-h-72 w-64 overflow-y-auto">
+              {docs.length ? docs.map((d) => (
+                <DropdownMenuItem key={d.id} className="gap-2"
+                  onClick={() => onInsert(`Reference doc: "${d.title || 'Untitled'}".`)}>
+                  <span className="truncate">{d.title || 'Untitled'}</span>
+                </DropdownMenuItem>
+              )) : <DropdownMenuItem disabled>No documents in this workspace</DropdownMenuItem>}
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <input ref={fileRef} type="file" className="hidden" onChange={(e) => upload(e.target.files)} />
+      <input ref={folderRef} type="file" multiple className="hidden"
+             {...({ webkitdirectory: '', directory: '' } as any)} onChange={(e) => upload(e.target.files)} />
+      <input ref={artifactRef} type="file" multiple className="hidden" onChange={(e) => upload(e.target.files)} />
+    </>
+  );
+}
