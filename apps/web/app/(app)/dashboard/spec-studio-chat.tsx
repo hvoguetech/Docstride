@@ -27,6 +27,7 @@ import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem,
   DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent, DropdownMenuSeparator, DropdownMenuLabel,
 } from '@/components/ui/dropdown-menu';
+import { ComposerPlusMenu } from '@/components/builder/composer-plus-menu';
 import { subscribeRunStream, subscribeEventStream } from '@/lib/run-stream';
 import { Reasoning } from '@/components/ai/reasoning';
 import { Response } from '@/components/ai/response';
@@ -307,29 +308,10 @@ export function SpecStudioChat({
 
   // "+" composer menu (atlas): skills · file/folder upload · connectors (Jira/Linear) · workspace docs.
   const router = useRouter();
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const folderInputRef = useRef<HTMLInputElement>(null);
-  const artifactInputRef = useRef<HTMLInputElement>(null);   // Claude Design = a set of artifact files
-  const [wsSkills, setWsSkills] = useState<{ slug: string; name: string; description?: string }[]>([]);
-  const [wsConns, setWsConns] = useState<{ id?: string; connector_key?: string; piece_name?: string }[]>([]);
-  useEffect(() => {
-    if (!workspaceSlug) { setWsSkills([]); setWsConns([]); return; }
-    let cancelled = false;
-    apiFetch<{ slug: string; name: string; description?: string }[]>(`/workspaces/${workspaceSlug}/skills`)
-      .then((r) => { if (!cancelled) setWsSkills(Array.isArray(r) ? r : []); }).catch(() => { /* none */ });
-    apiFetch<{ connections?: { id?: string; connector_key?: string; piece_name?: string }[] }>(`/workspaces/${workspaceSlug}/connections`)
-      .then((r) => { if (!cancelled) setWsConns(Array.isArray(r?.connections) ? r.connections : []); }).catch(() => { /* none */ });
-    return () => { cancelled = true; };
-  }, [workspaceSlug]);
-
-  const CONNECTORS = [
-    { key: 'jira', label: 'Jira' },
-    { key: 'linear', label: 'Linear' },
-  ];
-  const CONN_HINT: Record<string, string> = { jira: 'PROJ-123', linear: 'ENG-42' };
-  const connFor = (key: string) =>
-    wsConns.find((c) => `${c.connector_key || ''} ${c.piece_name || ''}`.toLowerCase().includes(key));
-  const isConnected = (key: string) => Boolean(connFor(key));
+  // Skills · uploads · connectors · the docs list now live in the shared <ComposerPlusMenu/> (see
+  // the composer render below). This composer passes its ref-grounding (onAttachDoc) + @-mention
+  // docs picker (onOpenDocsPicker) so those keep grounding spec generation, and injects its
+  // spec-only items (New spec / Specs switcher) via the menu's `header`.
 
   // Group the switcher's specs by category for the + > Specs submenu (parity with the top switcher).
   const specMenuGroups: { name: string; items: NonNullable<typeof specs> }[] = [];
@@ -340,28 +322,14 @@ export function SpecStudioChat({
     g.items.push(s);
   });
 
-  // Pick a connector item (e.g. a Jira issue), fetch it read-only, save it as a workspace doc, and
-  // attach it as a reference so the next generate/refine grounds on it (#580). Not connected → send
-  // them to the Connections page.
-  async function importConnectorItem(c: { key: string; label: string }) {
-    if (!workspaceSlug) return;
-    const conn = connFor(c.key);
-    if (!conn?.id) { router.push(`/workspaces/${workspaceSlug}/connections`); return; }
-    const key = window.prompt(`${c.label} — ${CONN_HINT[c.key] || 'item key'}`)?.trim();
-    if (!key) return;
-    try {
-      const r = await apiFetch<{ document_id: string; title: string }>(
-        `/workspaces/${workspaceSlug}/connections/${conn.id}/import-item`,
-        { method: 'POST', body: JSON.stringify({ key }) });
-      setRefs((prev) => (prev.some((x) => x.id === r.document_id) ? prev : [...prev, { id: r.document_id, title: r.title }]));
-      toast.success(`Attached ${r.title}`);
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Could not import that item');
-    }
-  }
+  // Attach a doc as a REFERENCE so the next generate/refine grounds on it (#580) — passed to
+  // ComposerPlusMenu as onAttachDoc (connector import + its docs list use it).
+  const attachRefDoc = (d: { id: string; title: string }) =>
+    setRefs((prev) => (prev.some((x) => x.id === d.id) ? prev : [...prev, { id: d.id, title: d.title }]));
 
-  const insertSkill = (name: string) => {
-    setPrompt((p) => (p.trim() ? p.replace(/\s*$/, '') + '\n\n' : '') + `Use the "${name}" skill. `);
+  // Append text (a skill instruction) into the composer — passed to ComposerPlusMenu as onInsert.
+  const insertIntoPrompt = (text: string) => {
+    setPrompt((p) => (p.trim() ? p.replace(/\s*$/, '') + '\n\n' : '') + text + ' ');
     textareaRef.current?.focus();
   };
 
@@ -380,27 +348,6 @@ export function SpecStudioChat({
     textareaRef.current?.focus();
   };
   const newSpecTypes = categories.length ? categories : [{ slug: 'product-spec', name: 'Product Spec' }];
-
-  // Upload one or more files (a folder yields many) into the workspace, so they become docs/files the
-  // chat + agents can use. Multipart, so raw fetch (apiFetch is JSON-only).
-  async function uploadToWorkspace(files: FileList | null) {
-    if (!files || !files.length || !workspaceSlug) return;
-    const token = getToken();
-    let ok = 0;
-    for (const file of Array.from(files)) {
-      const fd = new FormData();
-      fd.append('file', file);
-      try {
-        const r = await fetch(`${API_URL}/api/v1/workspaces/${workspaceSlug}/files`,
-          { method: 'POST', headers: token ? { Authorization: `Bearer ${token}` } : {}, body: fd });
-        if (r.ok) ok += 1;
-      } catch { /* skip this file */ }
-    }
-    if (fileInputRef.current) fileInputRef.current.value = '';
-    if (folderInputRef.current) folderInputRef.current.value = '';
-    if (ok) toast.success(`Uploaded ${ok} file${ok === 1 ? '' : 's'} to the workspace`);
-    else toast.error('Upload failed');
-  }
 
   // Fetch mentionable workspace members while the @-picker is open in /invite context — prefix-searched
   // server-side (repo's workspace members + owner) so /invite @ suggests people, not documents.
@@ -1393,108 +1340,67 @@ export function SpecStudioChat({
       )}
 
       <div className="flex items-center gap-2">
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="outline" size="icon" title="Add skills, files, connectors, or docs" disabled={busy}>
-              <Plus className="h-4 w-4" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" side="top" className="w-56">
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger className="gap-2"><Plus className="h-4 w-4" /> New spec</DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="max-h-72 overflow-y-auto">
-                {newSpecTypes.map((t) => (
-                  <DropdownMenuItem key={t.slug} className="gap-2" onClick={() => startNewSpec(t)}>
-                    <FileText className="h-4 w-4" /> {t.name}
-                  </DropdownMenuItem>
-                ))}
-                {onNewBlankSpec && (
-                  <>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem className="gap-2"
-                      onClick={() => { onNewBlankSpec(); setPrompt(''); textareaRef.current?.focus(); }}>
-                      <Sparkles className="h-4 w-4" /> Blank — no project
+        <ComposerPlusMenu
+          workspaceSlug={workspaceSlug || ''}
+          disabled={busy}
+          onInsert={insertIntoPrompt}
+          onAttachDoc={attachRefDoc}
+          onOpenDocsPicker={openDocsPicker}
+          docsEnabled={refsEnabled}
+          onImportRepo={onImportRepo}
+          header={
+            <>
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger className="gap-2"><Plus className="h-4 w-4" /> New spec</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="max-h-72 overflow-y-auto">
+                  {newSpecTypes.map((t) => (
+                    <DropdownMenuItem key={t.slug} className="gap-2" onClick={() => startNewSpec(t)}>
+                      <FileText className="h-4 w-4" /> {t.name}
                     </DropdownMenuItem>
-                  </>
-                )}
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-            <DropdownMenuSeparator />
-            {onSelectSpec && (specs?.length ?? 0) > 0 && (
-              <>
-                <DropdownMenuSub>
-                  <DropdownMenuSubTrigger className="gap-2"><FileText className="h-4 w-4" /> Specs</DropdownMenuSubTrigger>
-                  <DropdownMenuSubContent className="max-h-72 w-64 overflow-y-auto">
-                    {specMenuGroups.map((g) => (
-                      <div key={g.name}>
-                        <DropdownMenuLabel className="text-[10px] uppercase tracking-wide text-muted-foreground">{g.name}</DropdownMenuLabel>
-                        {g.items.map((s) => (
-                          <DropdownMenuItem key={s.id} className="gap-2" onClick={() => onSelectSpec(s.id)}>
-                            <span className="truncate">{s.title || 'Untitled'}</span>
-                            {activeSpecId === s.id && <Check className="ml-auto h-3.5 w-3.5 shrink-0 text-emerald-600" />}
-                          </DropdownMenuItem>
-                        ))}
-                      </div>
-                    ))}
-                  </DropdownMenuSubContent>
-                </DropdownMenuSub>
-                <DropdownMenuSeparator />
-              </>
-            )}
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger className="gap-2"><Puzzle className="h-4 w-4" /> Skills</DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="max-h-64 overflow-y-auto">
-                {wsSkills.length ? wsSkills.map((s) => (
-                  <DropdownMenuItem key={s.slug} onClick={() => insertSkill(s.name)}>{s.name}</DropdownMenuItem>
-                )) : <DropdownMenuItem disabled>No skills in this workspace</DropdownMenuItem>}
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-            <DropdownMenuItem className="gap-2" disabled={!workspaceSlug} onClick={() => fileInputRef.current?.click()}>
-              <Upload className="h-4 w-4" /> Upload file
-            </DropdownMenuItem>
-            <DropdownMenuItem className="gap-2" disabled={!workspaceSlug} onClick={() => folderInputRef.current?.click()}>
-              <Folder className="h-4 w-4" /> Upload folder
-            </DropdownMenuItem>
-            <DropdownMenuItem className="gap-2" disabled={!workspaceSlug} onClick={() => artifactInputRef.current?.click()}>
-              <Sparkles className="h-4 w-4" /> Claude Design
-            </DropdownMenuItem>
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger className="gap-2"><Plug className="h-4 w-4" /> Connectors</DropdownMenuSubTrigger>
-              <DropdownMenuSubContent>
-                {CONNECTORS.map((c) => (
-                  <DropdownMenuItem key={c.key} className="gap-2" disabled={!workspaceSlug}
-                    onClick={() => importConnectorItem(c)}>
-                    {c.label}
-                    {isConnected(c.key)
-                      ? <Check className="ml-auto h-3.5 w-3.5 text-emerald-600" />
-                      : <span className="ml-auto text-[10px] text-muted-foreground">connect</span>}
+                  ))}
+                  {onNewBlankSpec && (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem className="gap-2"
+                        onClick={() => { onNewBlankSpec(); setPrompt(''); textareaRef.current?.focus(); }}>
+                        <Sparkles className="h-4 w-4" /> Blank — no project
+                      </DropdownMenuItem>
+                    </>
+                  )}
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+              {onSelectSpec && (specs?.length ?? 0) > 0 && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger className="gap-2"><FileText className="h-4 w-4" /> Specs</DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent className="max-h-72 w-64 overflow-y-auto">
+                      {specMenuGroups.map((g) => (
+                        <div key={g.name}>
+                          <DropdownMenuLabel className="text-[10px] uppercase tracking-wide text-muted-foreground">{g.name}</DropdownMenuLabel>
+                          {g.items.map((s) => (
+                            <DropdownMenuItem key={s.id} className="gap-2" onClick={() => onSelectSpec(s.id)}>
+                              <span className="truncate">{s.title || 'Untitled'}</span>
+                              {activeSpecId === s.id && <Check className="ml-auto h-3.5 w-3.5 shrink-0 text-emerald-600" />}
+                            </DropdownMenuItem>
+                          ))}
+                        </div>
+                      ))}
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
+                </>
+              )}
+              {onOpenScanPicker && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem className="gap-2" onClick={() => onOpenScanPicker()}>
+                    <GitBranch className="h-4 w-4" /> Attach repos to scan
                   </DropdownMenuItem>
-                ))}
-                {/* GitHub → the "Import repo from GitHub" dialog (same as the Builder CTA). */}
-                <DropdownMenuItem className="gap-2" disabled={!onImportRepo} onClick={() => onImportRepo?.()}>
-                  <GitBranch className="h-4 w-4" /> GitHub
-                  <span className="ml-auto text-[10px] text-muted-foreground">import repo</span>
-                </DropdownMenuItem>
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-            {onOpenScanPicker && (
-              <DropdownMenuItem className="gap-2" onClick={() => onOpenScanPicker()}>
-                <GitBranch className="h-4 w-4" /> Attach repos to scan
-              </DropdownMenuItem>
-            )}
-            <DropdownMenuSeparator />
-            <DropdownMenuItem className="gap-2" disabled={!refsEnabled} onClick={openDocsPicker}>
-              <FileText className="h-4 w-4" /> Docs in workspace
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-        <input ref={fileInputRef} type="file" className="hidden"
-               onChange={(e) => uploadToWorkspace(e.target.files)} />
-        <input ref={folderInputRef} type="file" multiple className="hidden"
-               {...({ webkitdirectory: '', directory: '' } as any)}
-               onChange={(e) => uploadToWorkspace(e.target.files)} />
-        <input ref={artifactInputRef} type="file" multiple className="hidden"
-               onChange={(e) => uploadToWorkspace(e.target.files)} />
+                </>
+              )}
+            </>
+          }
+        />
         {specSelected ? (
           <>
             <Button onClick={handleSend} disabled={busy || routing || !prompt.trim()}>
