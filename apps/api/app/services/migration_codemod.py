@@ -40,7 +40,7 @@ from .migration_engine import SourceParseError, parse_source_repo
 logger = logging.getLogger(__name__)
 
 _PREVIEW_MAX = 2000
-CODEMOD_BRANCH = "atlas/migrate"
+CODEMOD_BRANCH = "ros/migrate"
 
 # String-literal assignments in a Lovable-generated client.ts we repoint (name[:=]"...").
 _URL_ASSIGN = re.compile(r'((?:SUPABASE_URL|VITE_SUPABASE_URL)\s*[:=]\s*)"[^"]*"')
@@ -253,9 +253,17 @@ class MigrationCodemodEngine(run_engine.RunEngine):
         checklist = oauth_checklist(det, target) if det.get("backend") == "supabase" else []
         emit("Codemod plan: " + "; ".join(plan["notes"]) + "\n")
 
-        if plan["mode"] in ("noop", "manual"):
-            note = plan["notes"][0] if plan["notes"] else "Nothing to repoint."
-            return done(note, artifacts={"plan": plan, "oauth_checklist": checklist})
+        # apply_mode governs whether Codemod TOUCHES the repo/Vercel (accountability: no unconfirmed
+        # source/config change). 'guided' (DEFAULT) hands the change-set to the user and mutates
+        # nothing; 'assisted' actually applies it (set Vercel env vars / rewrite + push a review branch,
+        # no --force clobber). manual/noop have nothing to auto-apply regardless.
+        apply_mode = (params.get("apply_mode") or "guided").lower()
+        if apply_mode != "assisted" or plan["mode"] in ("noop", "manual"):
+            head = plan["notes"][0] if plan["notes"] else "Nothing to repoint."
+            note = head if plan["mode"] in ("noop", "manual") else \
+                "Guided mode — nothing was changed. Apply this change-set yourself: " + head
+            return done(note, artifacts={"plan": plan, "oauth_checklist": checklist,
+                                         "apply_mode": "guided" if apply_mode != "assisted" else apply_mode})
 
         # From here (env_only / source_edit) we repoint to the new project → need its publishable key.
         try:
@@ -335,9 +343,9 @@ class MigrationCodemodEngine(run_engine.RunEngine):
             f"echo '{b64}' | base64 -d > {path}",
             f"git checkout -B {CODEMOD_BRANCH}",
             f'git add -A && git commit -m "chore(migrate): repoint Supabase client to target project (atlas)"',
-            f"git push -u origin {CODEMOD_BRANCH} --force",
+            f"git push -u origin {CODEMOD_BRANCH} --force-with-lease",
         ]
-        emit(f"Rewriting {path} in a VM and pushing branch {CODEMOD_BRANCH}…\n")
+        emit(f"Rewriting {path} in a VM and pushing review branch {CODEMOD_BRANCH} (assisted mode)…\n")
         res = freestyle_client.run_commands(repo_url=repo_url, commands=commands, git_token=git_token)
         if res is None:
             return fail("vm_error", "Couldn't reach the VM service to run the Codemod commands.")
