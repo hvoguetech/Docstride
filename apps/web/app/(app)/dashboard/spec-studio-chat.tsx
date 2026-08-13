@@ -1414,35 +1414,26 @@ export function SpecStudioChat({
             </>
           }
         />
-        {/* Plan / Build mode — explicit (replaces auto intent-routing). Build needs a selected spec. */}
-        <div className="inline-flex overflow-hidden rounded-md border">
-          <button type="button" onClick={() => setMode('plan')}
-            className={cn('px-2.5 py-1.5 text-xs font-medium transition-colors',
-              effMode === 'plan' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted')}
-            title="Plan: draft/refine the spec (/plan to decompose into epic + stories)">
-            Plan
-          </button>
-          <button type="button" onClick={() => setMode('build')} disabled={!specSelected}
-            className={cn('px-2.5 py-1.5 text-xs font-medium transition-colors disabled:opacity-40',
-              effMode === 'build' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted')}
-            title={specSelected ? 'Build: run agents to implement this spec' : 'Select a spec to build'}>
-            Build
-          </button>
-        </div>
-        {!specSelected && (
-          <select
-            value={category}
-            onChange={(e) => setCategory(e.target.value)}
-            disabled={busy || (!target && !workspaceSlug)}
-            title="Kind of spec — picks the structure template the draft follows"
-            className="h-9 max-w-[180px] rounded-md border bg-background px-2 text-sm"
-          >
-            {categories.length === 0 && <option value="product-spec">Product Spec</option>}
-            {categories.map((c) => <option key={c.slug} value={c.slug}>{c.name}</option>)}
-          </select>
+        {/* Plan / Build only appears once a spec is selected (Build executes it). While drafting a new
+            spec there's just one action, so no toggle — and the spec TYPE is chosen in + ▸ New spec. */}
+        {specSelected && (
+          <div className="inline-flex overflow-hidden rounded-md border">
+            <button type="button" onClick={() => setMode('plan')}
+              className={cn('px-2.5 py-1.5 text-xs font-medium transition-colors',
+                effMode === 'plan' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted')}
+              title="Plan: draft/refine the spec (/plan to decompose into epic + stories)">
+              Plan
+            </button>
+            <button type="button" onClick={() => setMode('build')}
+              className={cn('px-2.5 py-1.5 text-xs font-medium transition-colors',
+                effMode === 'build' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted')}
+              title="Build: run agents to implement this spec">
+              Build
+            </button>
+          </div>
         )}
         <Button onClick={handleSend}
-          disabled={busy || routing || (effMode === 'build' ? false : (!prompt.trim() || (!specSelected && !target)))}>
+          disabled={busy || routing || (effMode === 'build' ? false : (!prompt.trim() || (!specSelected && !target && !workspaceSlug)))}>
           {busy || routing ? <Loader2 className="h-4 w-4 mr-1 animate-spin" />
             : effMode === 'build' ? <Sparkles className="h-4 w-4 mr-1" /> : <Send className="h-4 w-4 mr-1" />}
           {routing ? 'Routing…' : effMode === 'build' ? 'Build' : 'Send'}
