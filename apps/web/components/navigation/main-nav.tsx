@@ -141,6 +141,11 @@ export function getRepoNavigation(owner: string, repo: string): NavItem[] {
       icon: Calendar
     },
     {
+      title: 'Milestones',
+      href: `/${owner}/${repo}/milestones`,
+      icon: Target
+    },
+    {
       title: 'Runs',
       href: `/${owner}/${repo}/runs`,
       icon: Activity
