@@ -12,6 +12,9 @@ import {
   Lock,
   Package,
   Loader2,
+  CheckCircle2,
+  ChevronRight,
+  ChevronDown,
 } from 'lucide-react';
 
 import { apiFetch, API_URL, getToken } from '@/lib/use-api';
@@ -35,6 +38,8 @@ export interface Artifact {
   download_count: number;
   uploaded_by?: string | null;
   created_at: string;
+  fixed_issues?: { number: number; title: string; state: string }[];
+  fixed_count?: number;
 }
 
 function formatBytes(n?: number | null): string {
@@ -97,6 +102,8 @@ export function AssetManager({
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [showHistory, setShowHistory] = useState(false);   // older builds are collapsed by default
+  const [expandedFixed, setExpandedFixed] = useState<string | null>(null);  // which build's fixed-issues list is open
 
   const listPath =
     ownerType === 'release'
@@ -199,6 +206,66 @@ export function AssetManager({
     }
   };
 
+  const renderRow = (a: Artifact, latest: boolean) => (
+    <div key={a.id} className="px-3 py-2.5 text-sm">
+      <div className="flex items-center gap-3">
+        <Package className="h-4 w-4 shrink-0 text-muted-foreground" />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <span className="truncate font-medium">{a.name}</span>
+            {latest && <Badge className="text-[10px]">Latest</Badge>}
+            {a.platform && <Badge variant="secondary" className="text-[10px]">{a.platform}</Badge>}
+            <Badge variant="outline" className="text-[10px] uppercase">{a.kind}</Badge>
+            {a.is_public ? (
+              <Badge variant="outline" className="gap-1 text-[10px] text-green-600"><Globe className="h-3 w-3" />public</Badge>
+            ) : (
+              <Badge variant="outline" className="gap-1 text-[10px] text-muted-foreground"><Lock className="h-3 w-3" />private</Badge>
+            )}
+          </div>
+          <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+            <span>{formatBytes(a.size_bytes)}</span>
+            {a.upload_state !== 'ready' && <span className="text-amber-600">{a.upload_state}</span>}
+            {a.checksum && <span className="font-mono" title={a.checksum}>sha256:{a.checksum.slice(0, 10)}</span>}
+            <span>{a.download_count} downloads</span>
+            {a.uploaded_by && <span>by {a.uploaded_by}</span>}
+            {(a.fixed_count ?? 0) > 0 && (
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 text-primary hover:underline"
+                onClick={() => setExpandedFixed(expandedFixed === a.id ? null : a.id)}
+              >
+                <CheckCircle2 className="h-3 w-3" /> Fixes {a.fixed_count} issue{a.fixed_count === 1 ? '' : 's'}
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <Button size="sm" variant="ghost" className="h-7 w-7 p-0" title="Download" asChild>
+            <a href={`${API_URL}${a.download_url}`} target="_blank" rel="noopener noreferrer"><Download className="h-3.5 w-3.5" /></a>
+          </Button>
+          <Button size="sm" variant="ghost" className="h-7 w-7 p-0" title="Copy link" onClick={() => copyLink(a)}>
+            <Link2 className="h-3.5 w-3.5" />
+          </Button>
+          <Button size="sm" variant="ghost" className="h-7 px-2 text-[11px]" disabled={busyId === a.id} onClick={() => togglePublic(a)}>
+            {a.is_public ? 'Make private' : 'Make public'}
+          </Button>
+          <Button size="sm" variant="ghost" className="h-7 w-7 p-0 text-red-600" title="Delete" disabled={busyId === a.id} onClick={() => remove(a)}>
+            <Trash2 className="h-3.5 w-3.5" />
+          </Button>
+        </div>
+      </div>
+      {expandedFixed === a.id && (a.fixed_issues?.length ?? 0) > 0 && (
+        <div className="mt-2 ml-7 flex flex-wrap gap-1.5">
+          {a.fixed_issues!.map((i) => (
+            <Badge key={i.number} variant="outline" className="text-[10px]" title={i.title}>
+              #{i.number} {i.title.length > 32 ? i.title.slice(0, 32) + '…' : i.title}
+            </Badge>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
@@ -226,45 +293,29 @@ export function AssetManager({
           No artifacts yet. Upload an APK, build, or binary to attach it here.
         </p>
       ) : (
-        <div className="divide-y rounded-md border">
-          {assets.map((a) => (
-            <div key={a.id} className="flex items-center gap-3 px-3 py-2.5 text-sm">
-              <Package className="h-4 w-4 shrink-0 text-muted-foreground" />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="truncate font-medium">{a.name}</span>
-                  {a.platform && <Badge variant="secondary" className="text-[10px]">{a.platform}</Badge>}
-                  <Badge variant="outline" className="text-[10px] uppercase">{a.kind}</Badge>
-                  {a.is_public ? (
-                    <Badge variant="outline" className="gap-1 text-[10px] text-green-600"><Globe className="h-3 w-3" />public</Badge>
-                  ) : (
-                    <Badge variant="outline" className="gap-1 text-[10px] text-muted-foreground"><Lock className="h-3 w-3" />private</Badge>
-                  )}
+        <div className="space-y-2">
+          {/* Latest build (default). */}
+          <div className="divide-y rounded-md border">
+            {renderRow(assets[0], true)}
+          </div>
+          {/* Older builds — full history, collapsed by default. */}
+          {assets.length > 1 && (
+            <div>
+              <button
+                type="button"
+                className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+                onClick={() => setShowHistory((v) => !v)}
+              >
+                {showHistory ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                Build history ({assets.length - 1})
+              </button>
+              {showHistory && (
+                <div className="mt-1 divide-y rounded-md border">
+                  {assets.slice(1).map((a) => renderRow(a, false))}
                 </div>
-                <div className="mt-0.5 flex flex-wrap items-center gap-x-3 text-[11px] text-muted-foreground">
-                  <span>{formatBytes(a.size_bytes)}</span>
-                  {a.upload_state !== 'ready' && <span className="text-amber-600">{a.upload_state}</span>}
-                  {a.checksum && <span className="font-mono" title={a.checksum}>sha256:{a.checksum.slice(0, 10)}</span>}
-                  <span>{a.download_count} downloads</span>
-                  {a.uploaded_by && <span>by {a.uploaded_by}</span>}
-                </div>
-              </div>
-              <div className="flex shrink-0 items-center gap-1">
-                <Button size="sm" variant="ghost" className="h-7 w-7 p-0" title="Download" asChild>
-                  <a href={`${API_URL}${a.download_url}`} target="_blank" rel="noopener noreferrer"><Download className="h-3.5 w-3.5" /></a>
-                </Button>
-                <Button size="sm" variant="ghost" className="h-7 w-7 p-0" title="Copy link" onClick={() => copyLink(a)}>
-                  <Link2 className="h-3.5 w-3.5" />
-                </Button>
-                <Button size="sm" variant="ghost" className="h-7 px-2 text-[11px]" disabled={busyId === a.id} onClick={() => togglePublic(a)}>
-                  {a.is_public ? 'Make private' : 'Make public'}
-                </Button>
-                <Button size="sm" variant="ghost" className="h-7 w-7 p-0 text-red-600" title="Delete" disabled={busyId === a.id} onClick={() => remove(a)}>
-                  <Trash2 className="h-3.5 w-3.5" />
-                </Button>
-              </div>
+              )}
             </div>
-          ))}
+          )}
         </div>
       )}
     </div>

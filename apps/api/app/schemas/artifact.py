@@ -59,3 +59,6 @@ class ArtifactResponse(BaseModel):
     download_count: int
     uploaded_by: Optional[str] = None
     created_at: datetime
+    # Snapshot of the issues this build shipped as fixed (milestone build → its closed issues).
+    fixed_issues: list[dict] = []
+    fixed_count: int = 0

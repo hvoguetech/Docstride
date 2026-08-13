@@ -23,9 +23,9 @@ from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository, RepositoryVisibility
 from ..models.release import Release
-from ..models.issue import Issue, Milestone
+from ..models.issue import Issue, Milestone, IssueState
 from ..models.file import FileAsset, FileVersion
-from ..models.artifact import Artifact, ARTIFACT_KINDS
+from ..models.artifact import Artifact, ArtifactFixedIssue, ARTIFACT_KINDS
 from ..services.object_store import blob_store, artifact_key, make_s3_blob_store
 from ..models.workspace import Workspace
 from ..core.crypto import decrypt_secret
@@ -109,11 +109,41 @@ def _current_version(file_asset_id, db: Session) -> Optional[FileVersion]:
     )
 
 
+def _fixed_issue_rows(db: Session, artifact_id) -> list[dict]:
+    """The issues this artifact shipped as fixed (the snapshot), as ``{number, title, state}``."""
+    rows = (
+        db.query(Issue)
+        .join(ArtifactFixedIssue, ArtifactFixedIssue.issue_id == Issue.id)
+        .filter(ArtifactFixedIssue.artifact_id == artifact_id)
+        .order_by(Issue.number.asc())
+        .all()
+    )
+    return [{"number": i.number, "title": i.title,
+             "state": (i.state.value if hasattr(i.state, "value") else str(i.state))} for i in rows]
+
+
+def _snapshot_fixed_issues(db: Session, artifact: Artifact) -> None:
+    """Record which issues this build shipped as fixed. Milestone build → the milestone's currently-
+    closed issues; issue build → its own issue. Idempotent (skips if already snapshotted)."""
+    if db.query(ArtifactFixedIssue.id).filter(ArtifactFixedIssue.artifact_id == artifact.id).first():
+        return
+    if artifact.owner_type == "milestone":
+        issue_ids = [r[0] for r in db.query(Issue.id).filter(
+            Issue.milestone_id == artifact.owner_id, Issue.state == IssueState.CLOSED).all()]
+    elif artifact.owner_type == "issue":
+        issue_ids = [artifact.owner_id]
+    else:
+        issue_ids = []
+    for iid in issue_ids:
+        db.add(ArtifactFixedIssue(artifact_id=artifact.id, issue_id=iid))
+
+
 def _serialize(artifact: Artifact, db: Session) -> dict:
     fa = db.query(FileAsset).filter(FileAsset.id == artifact.file_asset_id).first()
     ver = _current_version(artifact.file_asset_id, db)
     uploader = artifact.created_by.username if artifact.created_by else None
     share_path = f"/d/{artifact.share_token}" if artifact.share_token else ""
+    fixed = _fixed_issue_rows(db, artifact.id)
     return {
         "id": artifact.id,
         "owner_type": artifact.owner_type,
@@ -132,6 +162,8 @@ def _serialize(artifact: Artifact, db: Session) -> dict:
         "download_count": artifact.download_count,
         "uploaded_by": uploader,
         "created_at": artifact.created_at,
+        "fixed_issues": fixed,
+        "fixed_count": len(fixed),
     }
 
 
@@ -356,6 +388,9 @@ async def complete_asset(owner: str, repo: str, artifact_id: str, data: Artifact
         existing.storage_key, existing.size_bytes, existing.checksum = key, size, checksum
 
     artifact.upload_state = "ready"
+    # Snapshot which issues this build ships as fixed (milestone → its closed issues), so one APK
+    # records exactly what it contains — captured now so it survives later issue changes.
+    _snapshot_fixed_issues(db, artifact)
     # Audit (gpm / MCP): log the artifact attachment. Issue-owned → on the issue's trail;
     # release-owned → repo-scoped.
     _art_issue = (
