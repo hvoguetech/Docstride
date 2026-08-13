@@ -226,13 +226,18 @@ def test_intent_active_spec_llm_routes(client, db, owner, repo, make_spec_doc, m
     url = "/api/v1/studio/intent"
     payload = {"owner": owner.username, "repo": repo.name, "prompt": "add rate limiting", "document_id": str(doc.id)}
 
-    monkeypatch.setattr(llm_mod, "call_llm", lambda *a, **k: "generate")
+    # classify() parses the model's JSON reply; mock call_llm accordingly.
+    monkeypatch.setattr(llm_mod, "call_llm", lambda *a, **k: '{"intent": "generate", "confidence": 0.9}')
     assert client.post(url, json=payload).json()["intent"] == "generate"
 
-    monkeypatch.setattr(llm_mod, "call_llm", lambda *a, **k: "refine")
+    monkeypatch.setattr(llm_mod, "call_llm", lambda *a, **k: '{"intent": "refine", "confidence": 0.9}')
     assert client.post(url, json=payload).json()["intent"] == "refine"
 
-    monkeypatch.setattr(llm_mod, "call_llm", lambda *a, **k: "unsure")   # non-committal → ask the user
+    # A plain "build the code" request routes to build (execution), not a spec edit.
+    monkeypatch.setattr(llm_mod, "call_llm", lambda *a, **k: '{"intent": "build", "confidence": 0.9}')
+    assert client.post(url, json=payload).json()["intent"] == "build"
+
+    monkeypatch.setattr(llm_mod, "call_llm", lambda *a, **k: "not json")   # unparseable → fallback
     assert client.post(url, json=payload).json()["intent"] == "unsure"
 
     monkeypatch.setattr(llm_mod, "call_llm", lambda *a, **k: None)   # LLM unavailable → ask the user

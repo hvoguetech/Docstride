@@ -1163,8 +1163,7 @@ export function SpecStudioChat({
       return;
     }
 
-    // Explicit Plan/Build mode (replaces the old intent classifier). /commands above still work
-    // (e.g. /plan to decompose, /ask to question); this only routes free-text Send.
+    // Build mode is an EXPLICIT override → execute the active spec, no classification needed.
     if (mode === 'build') {
       if (!specSelected) { setError('Select a spec to build first.'); return; }
       if (!owner || !repo) { setError('Pick or create a project first'); return; }
@@ -1173,7 +1172,7 @@ export function SpecStudioChat({
       run('build');
       return;
     }
-    // Plan mode — shape the spec.
+    // Plan mode, no spec yet → draft a new one.
     if (!specSelected) {
       // A fresh draft needs a project OR an active workspace — run('generate') routes a project-less
       // draft to the workspace endpoint (#401 Phase 2b). Only block when there's neither.
@@ -1182,11 +1181,42 @@ export function SpecStudioChat({
       run('generate');
       return;
     }
-    // An existing spec → refine it (shape it). Decompose lives in /plan + the Plan tab.
+    // Plan mode on an existing spec → CLASSIFY the message so a plain "build the code" still routes to
+    // a build (the explicit Build toggle above always builds; here we DETECT the intent), and
+    // refine/plan/ask route as before.
     if (!owner || !repo) { setError('Pick or create a project first'); return; }
     setAskIntent(false);
     postSessionMessage('user', text);
-    run('refine');
+    setRouting(true); setError(null);
+    let intent = 'unsure';
+    try {
+      const res = await apiFetch<{ intent: string }>('/studio/intent', {
+        method: 'POST', body: JSON.stringify({
+          owner, repo, prompt, document_id: pickedSpec,
+          conversation: sessionMsgs.slice(-8).map((m) => ({ role: m.role, content: m.content })),
+        }),
+      });
+      intent = res?.intent || 'unsure';
+    } catch { intent = 'unsure'; } finally { setRouting(false); }
+    if (intent === 'build') run('build');
+    else if (intent === 'generate') run('generate');
+    else if (intent === 'refine') run('refine');
+    else if (intent === 'plan') {
+      onOpenPlan?.();
+      await postSessionMessage('assistant', 'Opening the planner to break this spec into an epic + issues.',
+        { kind: 'route', intent: 'plan' });
+      setPrompt('');
+    } else if (intent === 'qa') {
+      setAsking(true);
+      try {
+        const res = await apiFetch<{ answer: string; citations: string[] }>(
+          `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/ask`,
+          { method: 'POST', body: JSON.stringify({ question: text }) });
+        await postSessionMessage('assistant', res.answer, { kind: 'ask', q: text, citations: res.citations || [] });
+        setPrompt('');
+      } catch (e: any) { setError(e?.message || 'Ask failed'); }
+      finally { setAsking(false); }
+    } else setAskIntent(true);   // genuinely ambiguous → let the user decide
   }
 
   const composer = (
@@ -1412,14 +1442,14 @@ export function SpecStudioChat({
           </select>
         )}
         <Button onClick={handleSend}
-          disabled={busy || (effMode === 'build' ? false : (!prompt.trim() || (!specSelected && !target)))}>
-          {busy ? <Loader2 className="h-4 w-4 mr-1 animate-spin" />
+          disabled={busy || routing || (effMode === 'build' ? false : (!prompt.trim() || (!specSelected && !target)))}>
+          {busy || routing ? <Loader2 className="h-4 w-4 mr-1 animate-spin" />
             : effMode === 'build' ? <Sparkles className="h-4 w-4 mr-1" /> : <Send className="h-4 w-4 mr-1" />}
-          {effMode === 'build' ? 'Build' : 'Send'}
+          {routing ? 'Routing…' : effMode === 'build' ? 'Build' : 'Send'}
         </Button>
         <span className="text-xs text-muted-foreground ml-auto">
           {effMode === 'build' ? 'Build — run agents to implement this spec'
-            : specSelected ? 'Plan — refine/shape this spec (/plan to decompose)'
+            : specSelected ? 'Plan — auto-routes refine · plan · build (/ask to ask)'
             : 'Plan — describe the spec to draft'}
         </span>
       </div>
