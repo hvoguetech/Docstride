@@ -50,6 +50,24 @@ _KEY_ASSIGN = re.compile(
 )
 
 
+# Buckets for detected external URLs so Codemod guides precisely, instead of "repoint everything".
+_ANALYTICS_HOSTS = ("mixpanel", "google-analytics", "googletagmanager", "segment.io", "segment.com",
+                    "posthog", "sentry.io", "amplitude", "hotjar", "fullstory", "datadoghq")
+_PROXY_HOSTS = ("allorigins", "cors-anywhere", "corsproxy", "thingproxy")
+
+
+def _classify_api_url(u: str) -> str:
+    """Bucket a detected URL: dev (localhost) | proxy (CORS) | analytics (telemetry) | backend."""
+    low = u.lower()
+    if "localhost" in low or "127.0.0.1" in low or "0.0.0.0" in low:
+        return "dev"
+    if any(h in low for h in _PROXY_HOSTS):
+        return "proxy"
+    if any(h in low for h in _ANALYTICS_HOSTS):
+        return "analytics"
+    return "backend"
+
+
 def rewrite_client_ts(content: str, url: str, key: str) -> str:
     """Repoint the hardcoded Supabase URL + publishable-key literals in a client.ts to the target.
     Pure/testable — only the RHS string of the known constant assignments is replaced, so unrelated
@@ -102,8 +120,35 @@ def plan_codemod(det: dict, target: dict) -> dict:
 
     if backend == "custom_api":
         urls = det.get("api_base_urls") or []
-        notes.append("Custom external API is out of scope — repoint the hardcoded base URL(s) "
-                     "manually: " + (", ".join(urls) if urls else "(none detected)") + ".")
+        env_vars = det.get("api_env_vars") or []
+        cats: dict[str, list[str]] = {}
+        for u in urls:
+            cats.setdefault(_classify_api_url(u), []).append(u)
+        backends = cats.get("backend", [])
+        if backends:
+            notes.append("Backend (stays external — not migrated): " + ", ".join(backends) + ".")
+        if cats.get("dev"):
+            notes.append("Dev/localhost URL(s) that must NOT be used in production: "
+                         + ", ".join(cats["dev"]) + ".")
+        if cats.get("proxy"):
+            notes.append("Remove the CORS proxy if your backend sends CORS headers: "
+                         + ", ".join(cats["proxy"]) + ".")
+        if cats.get("analytics"):
+            notes.append("Analytics/telemetry — leave as-is (not a backend): "
+                         + ", ".join(cats["analytics"]) + ".")
+        if env_vars:
+            # The app reads env overrides → repoint on Vercel, no source edit.
+            recs = []
+            if "VITE_APP_ENV" in env_vars:
+                recs.append("VITE_APP_ENV=production")
+            for v in ("VITE_API_BASE_URL", "VITE_API_URL"):
+                if v in env_vars and backends:
+                    recs.append(f"{v}={backends[0]}")
+            notes.insert(0, ("Repoint via Vercel env vars — no source edit. Set: " + "; ".join(recs) + ".")
+                         if recs else "The app reads env overrides — set them on Vercel (no source edit).")
+            return {"mode": "env_only", "env_names": env_vars, "source_edits": [],
+                    "needs_anon_key": False, "notes": notes}
+        notes.append("No env override detected — set the production base URL in src/config/environments.ts.")
         return {"mode": "manual", "env_names": [], "source_edits": ["src/config/environments.ts"],
                 "needs_anon_key": False, "notes": notes}
 

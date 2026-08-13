@@ -47,6 +47,34 @@ def test_custom_api_is_manual_with_urls():
     assert "https://api.example.com" in plan["notes"][0]
 
 
+def test_custom_api_env_only_when_app_supports_overrides():
+    # studytide-shaped: prod backend + dev + CORS proxy + analytics, with env-var overrides
+    det = {
+        "backend": "custom_api",
+        "api_base_urls": ["http://localhost:5001", "https://api.allorigins.win/raw?url=",
+                          "https://api.mixpanel.com", "https://py-be.edukator.ai"],
+        "api_env_vars": ["VITE_APP_ENV", "VITE_API_BASE_URL"],
+    }
+    plan = plan_codemod(det, {})
+    assert plan["mode"] == "env_only"                       # no source edit needed
+    assert plan["env_names"] == ["VITE_APP_ENV", "VITE_API_BASE_URL"]
+    head = plan["notes"][0]
+    assert "VITE_APP_ENV=production" in head
+    assert "VITE_API_BASE_URL=https://py-be.edukator.ai" in head   # points at the real backend, not mixpanel
+    joined = " ".join(plan["notes"])
+    assert "localhost:5001" in joined and "must NOT be used" in joined   # dev flagged
+    assert "allorigins" in joined and "CORS proxy" in joined             # proxy flagged for removal
+    assert "mixpanel" in joined and "leave as-is" in joined              # analytics NOT repointed
+
+
+def test_custom_api_url_classification():
+    from app.services.migration_codemod import _classify_api_url
+    assert _classify_api_url("http://localhost:5001") == "dev"
+    assert _classify_api_url("https://api.allorigins.win/raw?url=") == "proxy"
+    assert _classify_api_url("https://api.mixpanel.com") == "analytics"
+    assert _classify_api_url("https://py-be.edukator.ai") == "backend"
+
+
 def test_no_backend_is_noop():
     assert plan_codemod({"backend": "none"}, {})["mode"] == "noop"
 
