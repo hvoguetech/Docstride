@@ -28,6 +28,7 @@ import {
   DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent, DropdownMenuSeparator, DropdownMenuLabel,
 } from '@/components/ui/dropdown-menu';
 import { ComposerPlusMenu } from '@/components/builder/composer-plus-menu';
+import { cn } from '@/lib/utils';
 import { subscribeRunStream, subscribeEventStream } from '@/lib/run-stream';
 import { Reasoning } from '@/components/ai/reasoning';
 import { Response } from '@/components/ai/response';
@@ -392,7 +393,10 @@ export function SpecStudioChat({
   useEffect(() => { setRefs([]); }, [activeDocId, target]);
 
   const [busy, setBusy] = useState(false);
-  const [routing, setRouting] = useState(false);   // classifying intent for the unified Send
+  const [routing, setRouting] = useState(false);   // (legacy) intent classification — replaced by mode
+  // Composer mode (explicit, replaces auto intent-routing): Plan = shape the spec (draft/refine),
+  // Build = execute the active spec (run agents). Build requires a selected spec.
+  const [mode, setMode] = useState<'plan' | 'build'>('plan');
   const [askIntent, setAskIntent] = useState(false); // classifier was unsure → ask refine vs new
   // Chat slash-commands: /ask answers (read-only Q&A over the spec + its decision trail) accumulate here.
   const [askAnswers, setAskAnswers] = useState<{ q: string; a: string; citations: string[] }[]>([]);
@@ -812,6 +816,8 @@ export function SpecStudioChat({
 
   // Stage-aware: with a spec selected, the primary action is to build it (+ refine); otherwise draft.
   const specSelected = Boolean(activeRepo && pickedSpec);
+  // Build mode only applies once a spec is selected; otherwise the composer is always in Plan/draft.
+  const effMode: 'plan' | 'build' = specSelected ? mode : 'plan';
 
   // ── Reusable pieces (shared by the card + panel layouts) ───────────────────
   // Deliberate "no project" mode (Builder chose it + a workspace exists): the draft lands at the
@@ -998,7 +1004,7 @@ export function SpecStudioChat({
   async function handleSend() {
     if (busy || routing || asking) return;
     const text = prompt.trim();
-    if (!text) { setError('Type a message'); return; }
+    if (!text && mode !== 'build') { setError('Type a message'); return; }  // Build can run the spec as-is
     const { owner, repo } = splitTarget();
 
     // /spec <type> — <what to build> : draft a NEW spec of a given type. The Builder's
@@ -1157,6 +1163,17 @@ export function SpecStudioChat({
       return;
     }
 
+    // Explicit Plan/Build mode (replaces the old intent classifier). /commands above still work
+    // (e.g. /plan to decompose, /ask to question); this only routes free-text Send.
+    if (mode === 'build') {
+      if (!specSelected) { setError('Select a spec to build first.'); return; }
+      if (!owner || !repo) { setError('Pick or create a project first'); return; }
+      setAskIntent(false);
+      postSessionMessage('user', text || 'Build this spec.');
+      run('build');
+      return;
+    }
+    // Plan mode — shape the spec.
     if (!specSelected) {
       // A fresh draft needs a project OR an active workspace — run('generate') routes a project-less
       // draft to the workspace endpoint (#401 Phase 2b). Only block when there's neither.
@@ -1165,45 +1182,11 @@ export function SpecStudioChat({
       run('generate');
       return;
     }
-    // Routing/refining an existing spec needs the project it belongs to.
+    // An existing spec → refine it (shape it). Decompose lives in /plan + the Plan tab.
     if (!owner || !repo) { setError('Pick or create a project first'); return; }
     setAskIntent(false);
-    // Share this prompt with the session so every participant sees what was asked (the draft/refine
-    // result itself streams via the run + the spec pane).
     postSessionMessage('user', text);
-    setRouting(true); setError(null);
-    let intent = 'unsure';
-    try {
-      const res = await apiFetch<{ intent: string }>('/studio/intent', {
-        method: 'POST', body: JSON.stringify({
-          owner, repo, prompt, document_id: pickedSpec,
-          // Recent turns so the classifier routes on the whole thread (e.g. "finalize and create it"
-          // after outlining → refine THIS spec, not a new one / unsure).
-          conversation: sessionMsgs.slice(-8).map((m) => ({ role: m.role, content: m.content })),
-        }),
-      });
-      intent = res?.intent || 'unsure';
-    } catch { intent = 'unsure'; } finally { setRouting(false); }
-    if (intent === 'generate') run('generate');
-    else if (intent === 'refine') run('refine');
-    else if (intent === 'plan') {
-      // "break this into issues" → the planner lives in the Plan tab; open it (atlas #495).
-      onOpenPlan?.();
-      await postSessionMessage('assistant', 'Opening the planner to break this spec into an epic + issues.',
-        { kind: 'route', intent: 'plan' });
-      setPrompt('');
-    } else if (intent === 'qa') {
-      // A question about the spec → read-only answer (same engine as /ask), shared to the session.
-      setAsking(true);
-      try {
-        const res = await apiFetch<{ answer: string; citations: string[] }>(
-          `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/ask`,
-          { method: 'POST', body: JSON.stringify({ question: text }) });
-        await postSessionMessage('assistant', res.answer, { kind: 'ask', q: text, citations: res.citations || [] });
-        setPrompt('');
-      } catch (e: any) { setError(e?.message || 'Ask failed'); }
-      finally { setAsking(false); }
-    } else setAskIntent(true);   // genuinely ambiguous → let the user decide
+    run('refine');
   }
 
   const composer = (
@@ -1401,36 +1384,43 @@ export function SpecStudioChat({
             </>
           }
         />
-        {specSelected ? (
-          <>
-            <Button onClick={handleSend} disabled={busy || routing || !prompt.trim()}>
-              {busy || routing ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Send className="h-4 w-4 mr-1" />}
-              {routing ? 'Routing…' : 'Send'}
-            </Button>
-            <Button variant="outline" onClick={() => run('build')} disabled={busy || routing} title="Build code from this spec">
-              <Sparkles className="h-4 w-4 mr-1" /> Generate code
-            </Button>
-          </>
-        ) : (
-          <>
-            <select
-              value={category}
-              onChange={(e) => setCategory(e.target.value)}
-              disabled={busy || (!target && !workspaceSlug)}
-              title="Kind of spec — picks the structure template the draft follows"
-              className="h-9 max-w-[180px] rounded-md border bg-background px-2 text-sm"
-            >
-              {categories.length === 0 && <option value="product-spec">Product Spec</option>}
-              {categories.map((c) => <option key={c.slug} value={c.slug}>{c.name}</option>)}
-            </select>
-            <Button onClick={handleSend} disabled={busy || routing || !target || !prompt.trim()}>
-              {busy || routing ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Send className="h-4 w-4 mr-1" />}
-              Send
-            </Button>
-          </>
+        {/* Plan / Build mode — explicit (replaces auto intent-routing). Build needs a selected spec. */}
+        <div className="inline-flex overflow-hidden rounded-md border">
+          <button type="button" onClick={() => setMode('plan')}
+            className={cn('px-2.5 py-1.5 text-xs font-medium transition-colors',
+              effMode === 'plan' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted')}
+            title="Plan: draft/refine the spec (/plan to decompose into epic + stories)">
+            Plan
+          </button>
+          <button type="button" onClick={() => setMode('build')} disabled={!specSelected}
+            className={cn('px-2.5 py-1.5 text-xs font-medium transition-colors disabled:opacity-40',
+              effMode === 'build' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted')}
+            title={specSelected ? 'Build: run agents to implement this spec' : 'Select a spec to build'}>
+            Build
+          </button>
+        </div>
+        {!specSelected && (
+          <select
+            value={category}
+            onChange={(e) => setCategory(e.target.value)}
+            disabled={busy || (!target && !workspaceSlug)}
+            title="Kind of spec — picks the structure template the draft follows"
+            className="h-9 max-w-[180px] rounded-md border bg-background px-2 text-sm"
+          >
+            {categories.length === 0 && <option value="product-spec">Product Spec</option>}
+            {categories.map((c) => <option key={c.slug} value={c.slug}>{c.name}</option>)}
+          </select>
         )}
+        <Button onClick={handleSend}
+          disabled={busy || (effMode === 'build' ? false : (!prompt.trim() || (!specSelected && !target)))}>
+          {busy ? <Loader2 className="h-4 w-4 mr-1 animate-spin" />
+            : effMode === 'build' ? <Sparkles className="h-4 w-4 mr-1" /> : <Send className="h-4 w-4 mr-1" />}
+          {effMode === 'build' ? 'Build' : 'Send'}
+        </Button>
         <span className="text-xs text-muted-foreground ml-auto">
-          {specSelected ? 'Send — refine/extend or new spec · Generate code to build' : '⌘/Ctrl+Enter to send'}
+          {effMode === 'build' ? 'Build — run agents to implement this spec'
+            : specSelected ? 'Plan — refine/shape this spec (/plan to decompose)'
+            : 'Plan — describe the spec to draft'}
         </span>
       </div>
     </>
