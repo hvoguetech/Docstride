@@ -449,18 +449,23 @@ function PreviewDialog({ slug, agent, onClose }: { slug: string; agent: Agent | 
 function MintKeyDialog({ slug, agent, onClose }: { slug: string; agent: Agent | null; onClose: () => void }) {
   const open = agent !== null;
   const [minting, setMinting] = useState(false);
-  const [result, setResult] = useState<{ username: string; api_key: string; allowed_tools: string[] } | null>(null);
+  const [result, setResult] = useState<{ username: string; api_key: string; allowed_tools: string[]; repository: string | null } | null>(null);
   const [copied, setCopied] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [scope, setScope] = useState('');   // '' = workspace-wide; else a repository_id
+  const { data: projData } = useApiQuery<{ projects: { name: string; repository_id: string | null }[] }>(
+    ['ws-projects', slug], `/workspaces/${slug}/projects`);
+  const repos = (projData?.projects ?? []).filter((p) => p.repository_id);
 
-  useEffect(() => { setResult(null); setCopied(false); setErr(null); setMinting(false); }, [agent?.key]);
+  useEffect(() => { setResult(null); setCopied(false); setErr(null); setMinting(false); setScope(''); }, [agent?.key]);
 
   const mint = async () => {
     if (!agent) return;
     setMinting(true); setErr(null);
     try {
-      const r = await apiFetch<{ username: string; api_key: string; allowed_tools: string[] }>(
-        `/workspaces/${slug}/agents/${agent.key}/mint-key`, { method: 'POST', body: JSON.stringify({}) });
+      const r = await apiFetch<{ username: string; api_key: string; allowed_tools: string[]; repository: string | null }>(
+        `/workspaces/${slug}/agents/${agent.key}/mint-key`,
+        { method: 'POST', body: JSON.stringify(scope ? { repository_id: scope } : {}) });
       setResult(r);
     } catch (e: any) {
       setErr(e?.message || 'Failed to mint key');
@@ -490,12 +495,23 @@ function MintKeyDialog({ slug, agent, onClose }: { slug: string; agent: Agent | 
               </Button>
             </div>
             <p className="text-xs text-muted-foreground">
-              Agent user <code className="text-xs">{result.username}</code> · {result.allowed_tools.length} allowed tool{result.allowed_tools.length === 1 ? '' : 's'}.
+              Agent user <code className="text-xs">{result.username}</code> · {result.allowed_tools.length} allowed tool{result.allowed_tools.length === 1 ? '' : 's'} · {result.repository ? <>repo <code className="text-xs">{result.repository}</code></> : 'workspace-wide'}.
             </p>
           </div>
         ) : (
-          <div className="space-y-2">
+          <div className="space-y-3">
             {err && <p className="text-sm text-destructive">{err}</p>}
+            <div className="space-y-1">
+              <label className="text-sm font-medium">Scope</label>
+              <select className="h-9 w-full rounded-md border bg-background px-2 text-sm"
+                      value={scope} onChange={(e) => setScope(e.target.value)}>
+                <option value="">Workspace-wide (all repos)</option>
+                {repos.map((p) => <option key={p.repository_id!} value={p.repository_id!}>{p.name}</option>)}
+              </select>
+              <p className="text-xs text-muted-foreground">
+                Confine the key to one repository, or leave it workspace-wide — it can only touch issues/docs in this scope.
+              </p>
+            </div>
             <p className="text-sm text-muted-foreground">
               Minting creates a dedicated agent user carrying this scoped key. You can mint more than one.
             </p>

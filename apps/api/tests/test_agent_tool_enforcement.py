@@ -153,6 +153,52 @@ def _mint(slug, key):
     return f"/api/v1/workspaces/{slug}/agents/{key}/mint-key"
 
 
+def test_repo_scoped_key_confined_to_its_repo(db, agent_user, support_ws, repo, monkeypatch):
+    _mode(monkeypatch, "enforce")
+    repo.workspace_id = support_ws.id           # the agent's one allowed repo (real FK)
+    agent_user.agent_definition_key = "spec_writer"
+    agent_user.agent_workspace_id = support_ws.id
+    agent_user.agent_repository_id = repo.id
+    db.flush()
+    # allowed on its own repo
+    agent_authz.enforce(db, agent_user, "POST", R_SECTIONS,
+                        target_workspace_id=support_ws.id, target_repository_id=repo.id)
+    # denied on a DIFFERENT repo (even in the same workspace)
+    with pytest.raises(HTTPException) as e:
+        agent_authz.enforce(db, agent_user, "POST", R_SECTIONS,
+                            target_workspace_id=support_ws.id, target_repository_id=uuid.uuid4())
+    assert e.value.status_code == 403 and e.value.detail["tool"] == "cross-repo"
+
+
+def test_workspace_wide_key_touches_any_repo(db, agent_user, support_ws, monkeypatch):
+    _mode(monkeypatch, "enforce")
+    agent_user.agent_definition_key = "spec_writer"
+    agent_user.agent_workspace_id = support_ws.id
+    agent_user.agent_repository_id = None   # not repo-confined
+    db.flush()
+    # any repo in the workspace passes the repo check (it's skipped when the key isn't repo-scoped)
+    agent_authz.enforce(db, agent_user, "POST", R_SECTIONS,
+                        target_workspace_id=support_ws.id, target_repository_id=uuid.uuid4())
+
+
+def test_mint_repo_scoped_key(client, support_ws, owner, repo, db):
+    repo.workspace_id = support_ws.id
+    db.flush()
+    resp = client.post(_mint(support_ws.slug, "spec_writer"),
+                       json={"repository": f"{owner.username}/{repo.name}"})
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["repository"] == f"{owner.username}/{repo.name}"
+    from app.models.user import User
+    agent = db.query(User).filter(User.username == resp.json()["username"]).first()
+    assert str(agent.agent_repository_id) == str(repo.id)
+
+
+def test_mint_repo_not_in_workspace_404(client, support_ws, owner):
+    resp = client.post(_mint(support_ws.slug, "spec_writer"),
+                       json={"repository": f"{owner.username}/nope-repo"})
+    assert resp.status_code == 404
+
+
 def test_mint_scoped_key_binds_agent(client, support_ws, db):
     r = client.post(_mint(support_ws.slug, "spec_writer"), json={})
     assert r.status_code == 201, r.text
