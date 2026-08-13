@@ -119,38 +119,60 @@ def plan_codemod(det: dict, target: dict) -> dict:
                 "needs_anon_key": False, "notes": notes}
 
     if backend == "custom_api":
+        # Route the SPA's API calls through the user's OWN Vercel (same-origin `/api`) and let Vercel
+        # rewrite to the external backend server-side. This is what actually works: a direct
+        # browser→backend call hits CORS (why these apps carry a CORS proxy), whereas a same-origin
+        # call proxied by Vercel doesn't — so the CORS proxy is dropped and the backend URL lives in
+        # vercel.json, not the client bundle. The backend itself stays external / out of scope.
         urls = det.get("api_base_urls") or []
         env_vars = det.get("api_env_vars") or []
         cats: dict[str, list[str]] = {}
         for u in urls:
             cats.setdefault(_classify_api_url(u), []).append(u)
         backends = cats.get("backend", [])
+        proxies = cats.get("proxy", [])
+        # One rewrite per detected backend host → /api (or /api-N for extras). Path is preserved.
+        rewrites = []
+        for i, b in enumerate(backends):
+            prefix = "/api" if i == 0 else f"/api-{i + 1}"
+            rewrites.append({"source": f"{prefix}/:path*", "destination": f"{b.rstrip('/')}/:path*"})
+        base_url = "/api"  # the app calls its own origin
+
+        env_values: dict[str, str] = {}
+        if "VITE_APP_ENV" in env_vars:
+            env_values["VITE_APP_ENV"] = "production"
+        for v in ("VITE_API_BASE_URL", "VITE_API_URL"):
+            if v in env_vars:
+                env_values[v] = base_url
+
         if backends:
-            notes.append("Backend (stays external — not migrated): " + ", ".join(backends) + ".")
+            notes.append(f"Route API calls through your Vercel: set the base URL to {base_url} and add a "
+                         "vercel.json rewrite → " + ", ".join(backends)
+                         + " (same-origin, no CORS; backend stays external).")
+        if proxies:
+            notes.append("Delete the CORS proxy — the Vercel rewrite replaces it: " + ", ".join(proxies) + ".")
         if cats.get("dev"):
-            notes.append("Dev/localhost URL(s) that must NOT be used in production: "
+            notes.append("Dev/localhost URL(s) unused once VITE_APP_ENV=production: "
                          + ", ".join(cats["dev"]) + ".")
-        if cats.get("proxy"):
-            notes.append("Remove the CORS proxy if your backend sends CORS headers: "
-                         + ", ".join(cats["proxy"]) + ".")
         if cats.get("analytics"):
             notes.append("Analytics/telemetry — leave as-is (not a backend): "
                          + ", ".join(cats["analytics"]) + ".")
-        if env_vars:
-            # The app reads env overrides → repoint on Vercel, no source edit.
-            recs = []
-            if "VITE_APP_ENV" in env_vars:
-                recs.append("VITE_APP_ENV=production")
-            for v in ("VITE_API_BASE_URL", "VITE_API_URL"):
-                if v in env_vars and backends:
-                    recs.append(f"{v}={backends[0]}")
-            notes.insert(0, ("Repoint via Vercel env vars — no source edit. Set: " + "; ".join(recs) + ".")
-                         if recs else "The app reads env overrides — set them on Vercel (no source edit).")
-            return {"mode": "env_only", "env_names": env_vars, "source_edits": [],
-                    "needs_anon_key": False, "notes": notes}
-        notes.append("No env override detected — set the production base URL in src/config/environments.ts.")
-        return {"mode": "manual", "env_names": [], "source_edits": ["src/config/environments.ts"],
-                "needs_anon_key": False, "notes": notes}
+        if len(backends) > 1:
+            notes.append("Multiple backends detected — extra rewrites use /api-2, /api-3…; confirm the mapping.")
+
+        common = {"env_values": env_values, "vercel_rewrites": rewrites, "drop_cors_proxy": proxies,
+                  "needs_anon_key": False, "notes": notes}
+        if backends and env_vars:
+            notes.insert(0, "Repoint on Vercel — no source edit. Set "
+                         + "; ".join(f"{k}={v}" for k, v in env_values.items())
+                         + " and add the vercel.json rewrite below.")
+            return {"mode": "env_only", "env_names": env_vars, "source_edits": [], **common}
+        if backends:
+            notes.insert(0, f"Set the API base to {base_url} in src/config/environments.ts and add the "
+                         "vercel.json rewrite below (the app has no env override to use).")
+            return {"mode": "manual", "env_names": [], "source_edits": ["src/config/environments.ts"], **common}
+        notes.append("No external backend URL detected — nothing to route.")
+        return {"mode": "manual", "env_names": [], "source_edits": ["src/config/environments.ts"], **common}
 
     notes.append("No backend detected — nothing to repoint.")
     return {"mode": "noop", "env_names": [], "source_edits": [],

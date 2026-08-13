@@ -41,13 +41,15 @@ def test_classic_env_reading_lovable_cloud_is_env_only():
     assert plan["mode"] == "env_only"
 
 
-def test_custom_api_is_manual_with_urls():
+def test_custom_api_manual_emits_vercel_rewrite():
     plan = plan_codemod({"backend": "custom_api", "api_base_urls": ["https://api.example.com"]}, {})
-    assert plan["mode"] == "manual"
-    assert "https://api.example.com" in plan["notes"][0]
+    assert plan["mode"] == "manual"                                    # no env override to use
+    # even without env vars, it routes via the user's Vercel: base = /api + a rewrite to the backend
+    assert plan["vercel_rewrites"] == [
+        {"source": "/api/:path*", "destination": "https://api.example.com/:path*"}]
 
 
-def test_custom_api_env_only_when_app_supports_overrides():
+def test_custom_api_env_only_routes_through_vercel():
     # studytide-shaped: prod backend + dev + CORS proxy + analytics, with env-var overrides
     det = {
         "backend": "custom_api",
@@ -56,15 +58,17 @@ def test_custom_api_env_only_when_app_supports_overrides():
         "api_env_vars": ["VITE_APP_ENV", "VITE_API_BASE_URL"],
     }
     plan = plan_codemod(det, {})
-    assert plan["mode"] == "env_only"                       # no source edit needed
-    assert plan["env_names"] == ["VITE_APP_ENV", "VITE_API_BASE_URL"]
-    head = plan["notes"][0]
-    assert "VITE_APP_ENV=production" in head
-    assert "VITE_API_BASE_URL=https://py-be.edukator.ai" in head   # points at the real backend, not mixpanel
+    assert plan["mode"] == "env_only"
+    # the frontend points at its OWN Vercel origin, NOT the raw backend
+    assert plan["env_values"] == {"VITE_APP_ENV": "production", "VITE_API_BASE_URL": "/api"}
+    # Vercel proxies /api → the external backend (no CORS)
+    assert plan["vercel_rewrites"] == [
+        {"source": "/api/:path*", "destination": "https://py-be.edukator.ai/:path*"}]
+    # the CORS proxy is dropped (the rewrite replaces it)
+    assert plan["drop_cors_proxy"] == ["https://api.allorigins.win/raw?url="]
     joined = " ".join(plan["notes"])
-    assert "localhost:5001" in joined and "must NOT be used" in joined   # dev flagged
-    assert "allorigins" in joined and "CORS proxy" in joined             # proxy flagged for removal
-    assert "mixpanel" in joined and "leave as-is" in joined              # analytics NOT repointed
+    assert "https://py-be.edukator.ai" not in plan["env_values"]["VITE_API_BASE_URL"]  # not the raw host
+    assert "mixpanel" in joined and "leave as-is" in joined            # analytics untouched
 
 
 def test_custom_api_url_classification():
