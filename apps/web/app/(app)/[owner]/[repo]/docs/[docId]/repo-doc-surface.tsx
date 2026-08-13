@@ -24,6 +24,7 @@ import { SpecLinkedIssuesPanel } from './spec-linked-issues-panel';
 import { SpecCoveragePanel } from './spec-coverage-panel';
 import { SpecAgentPane } from './spec-agent-pane';
 import { TransferOwnerDialog } from './transfer-owner-dialog';
+import { DocPresenceBar } from './doc-presence-bar';
 import { ShareDialog } from './share-dialog';
 import { SpecReferences } from './spec-references';
 import { Loader2, FileText, Target, MoreHorizontal, UserCog, Sparkles } from 'lucide-react';
@@ -158,6 +159,7 @@ export function RepoDocSurface({ owner, repo, docId }: { owner: string; repo: st
         </DropdownMenu>
         <TransferOwnerDialog owner={owner} repo={repo} docId={docId} open={transferOpen} onOpenChange={setTransferOpen} showTrigger={false} />
         <div className="flex-1" />
+        <DocPresenceBar owner={owner} repo={repo} docId={docId} />
         <Button
           variant={agentOpen ? 'secondary' : 'ghost'}
           size="sm"

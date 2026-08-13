@@ -189,6 +189,12 @@ class Document(Base):
         nullable=False
     )
 
+    # Multi-user collaboration mode (Phase 2+): 'async' (lock + revisions, the default) or 'live'
+    # (real-time co-edit — Phase 1). Per-doc; the author chooses which mode to use.
+    collaboration_mode = Column(
+        String(10), nullable=False, default="async", server_default="async",
+    )
+
     # Lock fields
     is_locked = Column(
         Boolean,

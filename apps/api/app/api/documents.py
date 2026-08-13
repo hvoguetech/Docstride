@@ -21,6 +21,7 @@ from ..middleware.auth import get_current_user, get_current_user_or_api_key, get
 from ..core.security import verify_token
 from starlette.responses import StreamingResponse
 from ..services import run_stream
+from ..services import doc_presence
 from ..services import activity_log
 from ..services import mentions
 from ..services import attachments
@@ -1029,6 +1030,44 @@ def _resolve_document_or_404(owner: str, repo: str, doc_id: str, db: Session, cu
     return document
 
 
+# ── live presence (who's viewing/editing this PRD right now) ─────────────────────
+
+class PresenceHeartbeatBody(BaseModel):
+    editing: bool = False
+
+
+@router.post("/{doc_id}/presence/heartbeat")
+async def doc_presence_heartbeat(owner: str, repo: str, doc_id: str,
+                                 body: PresenceHeartbeatBody = PresenceHeartbeatBody(),
+                                 db: Session = Depends(get_db),
+                                 current_user: User = Depends(get_current_user_or_api_key)):
+    """Mark the current user present on this doc (``editing`` = actively typing vs just viewing) and
+    return everyone present now. Ephemeral (Redis, ~30s TTL); the doc view beats this every ~15s."""
+    _resolve_document_or_404(owner, repo, doc_id, db, current_user)
+    present = doc_presence.heartbeat(doc_id, user_id=str(current_user.id),
+                                     name=current_user.username or "user", editing=body.editing)
+    return {"present": present, "you": str(current_user.id)}
+
+
+@router.get("/{doc_id}/presence")
+async def doc_presence_list(owner: str, repo: str, doc_id: str,
+                            db: Session = Depends(get_db),
+                            current_user: User = Depends(get_current_user_or_api_key)):
+    """Everyone currently present on this doc (fresh heartbeat within the TTL)."""
+    _resolve_document_or_404(owner, repo, doc_id, db, current_user)
+    return {"present": doc_presence.list_present(doc_id), "you": str(current_user.id)}
+
+
+@router.post("/{doc_id}/presence/leave")
+async def doc_presence_leave(owner: str, repo: str, doc_id: str,
+                             db: Session = Depends(get_db),
+                             current_user: User = Depends(get_current_user_or_api_key)):
+    """Drop the current user from presence immediately (on close/blur). Best-effort."""
+    _resolve_document_or_404(owner, repo, doc_id, db, current_user)
+    doc_presence.leave(doc_id, user_id=str(current_user.id))
+    return {"ok": True}
+
+
 @router.get("/{doc_id}/quality-scores", response_model=SpecQualityReport)
 async def get_quality_scores(
     owner: str,
@@ -1465,6 +1504,9 @@ async def update_document(
             update_dict["context_type"] = context_taxonomy.coerce_type(update_dict["context_type"])
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e))
+
+    if update_dict.get("collaboration_mode") not in (None, "async", "live"):
+        raise HTTPException(status_code=422, detail="collaboration_mode must be 'async' or 'live'")
 
     # Category is not a plain column: resolve slug/name/id → category_id. An empty-string
     # 'category' (or explicit category_id=None) clears the category.

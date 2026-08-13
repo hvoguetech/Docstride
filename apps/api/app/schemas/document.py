@@ -123,6 +123,7 @@ class DocumentUpdate(BaseModel):
     category: Optional[str] = Field(None, description="Category slug or name (resolved); empty string clears it")
     category_id: Optional[uuid.UUID] = Field(None, description="Explicit category id (overrides 'category')")
     is_template: Optional[bool] = None
+    collaboration_mode: Optional[str] = Field(None, description="'async' | 'live'")
 
 
 class DocumentSupersedeRequest(BaseModel):
@@ -156,6 +157,7 @@ class DocumentResponse(BaseModel):
     author_id: uuid.UUID
     current_revision_id: Optional[uuid.UUID] = None
     is_locked: bool = False
+    collaboration_mode: str = "async"   # 'async' (lock+revisions) | 'live' (real-time co-edit)
     locked_by_username: Optional[str] = None
     locked_at: Optional[datetime] = None
     lock_reason: Optional[str] = None
