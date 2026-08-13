@@ -660,6 +660,7 @@ export default function BuilderPage() {
               sessionId={activeSessionId}
               sessionTitle={activeSessionTitle}
               onPromoted={handleSessionPromoted}
+              onImportRepo={() => setImportOpen(true)}
             />
           ) : (
           <SpecStudioChat

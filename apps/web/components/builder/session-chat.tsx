@@ -18,6 +18,7 @@ import {
 } from '@/components/ui/dialog';
 import { Loader2, Send, ArrowUpRight } from 'lucide-react';
 import { toast } from 'sonner';
+import { ComposerPlusMenu } from './composer-plus-menu';
 
 interface Msg {
   id: string;
@@ -28,12 +29,13 @@ interface Msg {
 interface DocType { category_slug: string; name: string }
 
 export function SessionChat({
-  slug, sessionId, sessionTitle, onPromoted,
+  slug, sessionId, sessionTitle, onPromoted, onImportRepo,
 }: {
   slug: string;
   sessionId: string;
   sessionTitle?: string | null;
   onPromoted?: (documentId: string) => void;
+  onImportRepo?: () => void;
 }) {
   const [messages, setMessages] = useState<Msg[]>([]);
   const [loading, setLoading] = useState(true);
@@ -80,6 +82,10 @@ export function SessionChat({
       setDraft(content);
     } finally { setSending(false); }
   };
+
+  // Append a reference/skill line from the "+" menu into the composer (parity with the spec composer).
+  const insertIntoDraft = (text: string) =>
+    setDraft((d) => (d.trim() ? d.replace(/\s*$/, '') + '\n\n' : '') + text + ' ');
 
   const promote = async () => {
     if (promoting) return;
@@ -140,6 +146,8 @@ export function SessionChat({
 
       <div className="border-t border-border p-3">
         <div className="flex items-end gap-2">
+          <ComposerPlusMenu workspaceSlug={slug} onInsert={insertIntoDraft}
+                            onImportRepo={onImportRepo} disabled={sending} />
           <Textarea
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
