@@ -9,7 +9,7 @@
  * composer keeps its own richer inline menu.
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
 import { apiFetch, getToken, API_URL } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
@@ -29,13 +29,24 @@ const CONN_HINT: Record<string, string> = { jira: 'PROJ-123', linear: 'ENG-42' }
 
 export function ComposerPlusMenu({
   workspaceSlug, onInsert, onImportRepo, disabled,
+  header, onAttachDoc, onOpenDocsPicker, docsEnabled = true,
 }: {
   workspaceSlug: string;
   onInsert: (text: string) => void;
   onImportRepo?: () => void;
   disabled?: boolean;
+  // Spec composer injects its spec-only items (New spec / Specs switcher) at the top of the menu.
+  header?: ReactNode;
+  // How to attach a doc (connector import + the built-in docs list). Default inserts a reference
+  // line; the spec composer passes its ref-grounding setRefs so generation is grounded on it.
+  onAttachDoc?: (doc: { id: string; title: string }) => void;
+  // If set, the "Docs in workspace" item calls this (e.g. the spec composer's @-mention picker)
+  // instead of the built-in doc-list submenu.
+  onOpenDocsPicker?: () => void;
+  docsEnabled?: boolean;
 }) {
   const router = useRouter();
+  const attach = onAttachDoc ?? ((d: { id: string; title: string }) => onInsert(`Reference doc: "${d.title || 'Untitled'}".`));
   const [skills, setSkills] = useState<Skill[]>([]);
   const [conns, setConns] = useState<Conn[]>([]);
   const [docs, setDocs] = useState<Doc[]>([]);
@@ -86,7 +97,7 @@ export function ComposerPlusMenu({
       const r = await apiFetch<{ document_id: string; title: string }>(
         `/workspaces/${workspaceSlug}/connections/${conn.id}/import-item`,
         { method: 'POST', body: JSON.stringify({ key }) });
-      onInsert(`Reference doc: "${r.title}".`);
+      attach({ id: r.document_id, title: r.title });
       toast.success(`Attached ${r.title}`);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Could not import that item');
@@ -102,6 +113,7 @@ export function ComposerPlusMenu({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" side="top" className="w-56">
+          {header && (<>{header}<DropdownMenuSeparator /></>)}
           <DropdownMenuSub>
             <DropdownMenuSubTrigger className="gap-2"><Puzzle className="h-4 w-4" /> Skills</DropdownMenuSubTrigger>
             <DropdownMenuSubContent className="max-h-64 overflow-y-auto">
@@ -138,17 +150,23 @@ export function ComposerPlusMenu({
             </DropdownMenuSubContent>
           </DropdownMenuSub>
           <DropdownMenuSeparator />
-          <DropdownMenuSub>
-            <DropdownMenuSubTrigger className="gap-2"><FileText className="h-4 w-4" /> Docs in workspace</DropdownMenuSubTrigger>
-            <DropdownMenuSubContent className="max-h-72 w-64 overflow-y-auto">
-              {docs.length ? docs.map((d) => (
-                <DropdownMenuItem key={d.id} className="gap-2"
-                  onClick={() => onInsert(`Reference doc: "${d.title || 'Untitled'}".`)}>
-                  <span className="truncate">{d.title || 'Untitled'}</span>
-                </DropdownMenuItem>
-              )) : <DropdownMenuItem disabled>No documents in this workspace</DropdownMenuItem>}
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
+          {onOpenDocsPicker ? (
+            <DropdownMenuItem className="gap-2" disabled={!docsEnabled} onClick={onOpenDocsPicker}>
+              <FileText className="h-4 w-4" /> Docs in workspace
+            </DropdownMenuItem>
+          ) : (
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger className="gap-2"><FileText className="h-4 w-4" /> Docs in workspace</DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="max-h-72 w-64 overflow-y-auto">
+                {docs.length ? docs.map((d) => (
+                  <DropdownMenuItem key={d.id} className="gap-2"
+                    onClick={() => attach({ id: d.id, title: d.title })}>
+                    <span className="truncate">{d.title || 'Untitled'}</span>
+                  </DropdownMenuItem>
+                )) : <DropdownMenuItem disabled>No documents in this workspace</DropdownMenuItem>}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
       <input ref={fileRef} type="file" className="hidden" onChange={(e) => upload(e.target.files)} />
