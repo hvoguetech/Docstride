@@ -463,31 +463,8 @@ export default function BuilderPage() {
           </span>
         </div>
 
-        {/* Spec switcher — pick a spec (grouped by category) to work on; a spec implies its project.
-            Replaces the old project dropdown (project management lives at /projects). */}
-        {(usable.length > 0 || allSpecs.length > 0 || sessions.length > 0) && (
-          <>
-            <span className="text-muted-foreground/40">/</span>
-            {/* Active spec/chat breadcrumb (read-only). Switching specs now lives in the composer's
-                + menu (+ ▸ Specs); this just shows what's active. */}
-            <span className="inline-flex max-w-[280px] items-center gap-1.5 px-2 py-1 text-sm font-medium">
-              {activeSessionId && !activeDocId
-                ? <MessageSquare className="h-3.5 w-3.5 shrink-0 opacity-60" />
-                : <ScrollText className="h-3.5 w-3.5 shrink-0 opacity-60" />}
-              <span className="truncate">
-                {activeSessionId && !activeDocId
-                  ? (activeSessionTitle || 'New chat')
-                  : (activeSpecRow?.title || 'Select spec')}
-              </span>
-              {activeSpecRow && !activeSessionId && (
-                <span className="hidden shrink-0 text-xs font-normal text-muted-foreground md:inline">
-                  · {activeSpecRow.owner}/{activeSpecRow.repo}
-                </span>
-              )}
-            </span>
-          </>
-        )}
-
+        {/* Spec selection lives in the composer's + menu (+ ▸ Specs); the active spec/chat shows in
+            the right pane, so no top-bar breadcrumb here. */}
 
         {/* Status + Open spec */}
         <div className="ml-auto flex items-center gap-2">
