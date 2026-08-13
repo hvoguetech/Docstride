@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { useParams } from 'next/navigation';
 import { useApi, apiFetch } from '@/lib/use-api';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
+import { AssetManager } from '@/components/artifacts/asset-manager';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -398,6 +399,19 @@ export default function MilestoneDetailPage() {
                 </div>
               </div>
             </div>
+          </CardContent>
+        </Card>
+
+        {/* Shipped artifacts — the builds released against this milestone (atlas #506) */}
+        <Card>
+          <CardHeader>
+            <div className="flex items-center space-x-2">
+              <Package className="h-4 w-4 text-muted-foreground" />
+              <CardTitle className="text-lg">Shipped artifacts</CardTitle>
+            </div>
+          </CardHeader>
+          <CardContent>
+            <AssetManager owner={owner} repo={repo} ownerType="milestone" ownerRef={milestoneId} />
           </CardContent>
         </Card>
 

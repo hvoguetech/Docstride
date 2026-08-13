@@ -88,7 +88,7 @@ export function AssetManager({
 }: {
   owner: string;
   repo: string;
-  ownerType: 'release' | 'issue';
+  ownerType: 'release' | 'issue' | 'milestone';
   ownerRef: string | number;
   repoIsPublic?: boolean;
 }) {
@@ -101,7 +101,9 @@ export function AssetManager({
   const listPath =
     ownerType === 'release'
       ? `/repos/${owner}/${repo}/releases/${ownerRef}/assets`
-      : `/repos/${owner}/${repo}/issues/${ownerRef}/assets`;
+      : ownerType === 'milestone'
+        ? `/repos/${owner}/${repo}/issues/milestones/${ownerRef}/assets`
+        : `/repos/${owner}/${repo}/issues/${ownerRef}/assets`;
   const queryKey = ['assets', owner, repo, ownerType, String(ownerRef)];
   const assetPath = (id: string) => `/repos/${owner}/${repo}/assets/${id}`;
 

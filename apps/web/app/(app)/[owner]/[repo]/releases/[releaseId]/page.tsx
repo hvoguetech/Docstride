@@ -6,6 +6,7 @@ import { useParams } from 'next/navigation';
 import { apiFetch } from '@/lib/use-api';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { AssetManager } from '@/components/artifacts/asset-manager';
+import { Checkbox } from '@/components/ui/checkbox';
 import { ReleaseCoverageCard } from '@/components/requirements-coverage-board';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -237,6 +238,30 @@ export default function ReleaseDetailPage() {
       .then((data) => setReleaseMilestones((data || []).filter((m: any) => m.release_id === releaseId)))
       .catch(() => {});
   }, [owner, repo, releaseId]);
+
+  // Bulk-assign several issues to one milestone at once.
+  const [selectedNums, setSelectedNums] = useState<Set<number>>(new Set());
+  const [bulkMilestone, setBulkMilestone] = useState<string>('');
+  const [bulkSaving, setBulkSaving] = useState(false);
+  const toggleSelected = (n: number) => setSelectedNums((prev) => {
+    const next = new Set(prev);
+    next.has(n) ? next.delete(n) : next.add(n);
+    return next;
+  });
+  const bulkAssign = async () => {
+    if (!bulkMilestone || selectedNums.size === 0) return;
+    setBulkSaving(true);
+    const mid = bulkMilestone === 'none' ? null : bulkMilestone;
+    try {
+      await Promise.all([...selectedNums].map((n) =>
+        apiFetch(`/repos/${owner}/${repo}/issues/${n}`, {
+          method: 'PATCH', body: JSON.stringify({ milestone_id: mid }),
+        })));
+      setSelectedNums(new Set());
+      setBulkMilestone('');
+      refetch();
+    } catch { /* surfaced elsewhere */ } finally { setBulkSaving(false); }
+  };
 
   // Edit dialog state
   const [showEditDialog, setShowEditDialog] = useState(false);
@@ -800,6 +825,29 @@ export default function ReleaseDetailPage() {
         <div className="grid gap-6 lg:grid-cols-3">
           {/* Issues (takes 2 columns) */}
           <div className="lg:col-span-2 space-y-6">
+            {/* Bulk-assign selected issues to a milestone */}
+            {selectedNums.size > 0 && releaseMilestones.length > 0 && (
+              <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-muted/40 p-3">
+                <span className="text-sm font-medium">{selectedNums.size} selected</span>
+                <Select value={bulkMilestone} onValueChange={setBulkMilestone}>
+                  <SelectTrigger className="h-8 w-[200px] text-sm">
+                    <Flag className="h-3.5 w-3.5 mr-1 text-muted-foreground" />
+                    <SelectValue placeholder="Choose a milestone" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">No milestone</SelectItem>
+                    {releaseMilestones.map((m: any) => (
+                      <SelectItem key={m.id} value={m.id}>{m.title}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Button size="sm" disabled={!bulkMilestone || bulkSaving} onClick={bulkAssign}>
+                  {bulkSaving ? <Loader2 className="h-4 w-4 animate-spin mr-1.5" /> : <Flag className="h-4 w-4 mr-1.5" />}
+                  Add to milestone
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setSelectedNums(new Set())}>Clear</Button>
+              </div>
+            )}
             {/* Open Issues */}
             <Card>
               <CardHeader>
@@ -831,6 +879,8 @@ export default function ReleaseDetailPage() {
                       className="group flex items-center justify-between p-3 rounded-lg hover:bg-muted/50 transition-colors"
                     >
                       <div className="flex items-center space-x-3 min-w-0">
+                        <Checkbox className="flex-shrink-0" checked={selectedNums.has(issue.number)}
+                          onCheckedChange={() => toggleSelected(issue.number)} />
                         <Circle className="h-4 w-4 text-green-500 flex-shrink-0" />
                         <Link
                           href={`/${owner}/${repo}/issues/${issue.number}`}
@@ -910,6 +960,8 @@ export default function ReleaseDetailPage() {
                       className="flex items-center justify-between p-3 rounded-lg hover:bg-muted/50 transition-colors opacity-70"
                     >
                       <div className="flex items-center space-x-3 min-w-0">
+                        <Checkbox className="flex-shrink-0" checked={selectedNums.has(issue.number)}
+                          onCheckedChange={() => toggleSelected(issue.number)} />
                         <CheckCircle className="h-4 w-4 text-purple-500 flex-shrink-0" />
                         <Link
                           href={`/${owner}/${repo}/issues/${issue.number}`}
