@@ -149,3 +149,12 @@ async def run_review(db: Session, document, creds) -> list[dict]:
             findings.append(c)
 
     return [_to_dict(r) for r in _persist(db, document, str(rev.id) if rev else None, findings)]
+
+
+def persist_external_findings(db: Session, document, findings: list[dict]) -> list[dict]:
+    """Persist findings produced by an EXTERNAL review agent (capability override) the same way the
+    in-app lenses do — so they get ids + a status and can be accepted/dismissed. Returns the rows."""
+    from ..models.document import DocumentRevision
+    rev = (db.query(DocumentRevision)
+           .filter(DocumentRevision.id == document.current_revision_id).first())
+    return [_to_dict(r) for r in _persist(db, document, str(rev.id) if rev else None, findings)]

@@ -30,7 +30,8 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
 } from '@/components/ui/dialog';
-import { Bot, Plus, Pencil, Trash2, Loader2, Power, X, ShieldCheck, Eye, Key, Copy, Check } from 'lucide-react';
+import { Bot, Plus, Pencil, Trash2, Loader2, Power, X, ShieldCheck, Eye, Key, Copy, Check, Webhook } from 'lucide-react';
+import { CommandOverridesPanel } from './command-overrides-panel';
 import { toast } from 'sonner';
 
 interface Agent {
@@ -132,6 +133,7 @@ export default function AgentsPage() {
         <TabsList>
           <TabsTrigger value="agents" className="gap-1.5"><Bot className="h-3.5 w-3.5" /> Agents</TabsTrigger>
           <TabsTrigger value="roles" className="gap-1.5"><ShieldCheck className="h-3.5 w-3.5" /> Roles</TabsTrigger>
+          <TabsTrigger value="commands" className="gap-1.5"><Webhook className="h-3.5 w-3.5" /> Commands</TabsTrigger>
         </TabsList>
 
         <TabsContent value="agents" className="mt-4">
@@ -142,6 +144,10 @@ export default function AgentsPage() {
         </TabsContent>
         <TabsContent value="roles" className="mt-4">
           <RolesTab slug={slug} roles={roles} refresh={refreshRoles} />
+        </TabsContent>
+
+        <TabsContent value="commands" className="mt-4">
+          <CommandOverridesPanel slug={slug} />
         </TabsContent>
       </Tabs>
     </div>

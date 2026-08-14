@@ -36,6 +36,21 @@ def test_contract_rejects_bad_shapes(bad):
         capability_contract.validate("refine", bad)
 
 
+def test_contract_review_and_plan():
+    assert set(capability_contract.supported()) >= {"refine", "review", "plan"}
+    # review: normalizes severity/detail; rejects a non-list findings
+    r = capability_contract.validate("review", {"findings": [{"title": "t", "severity": "nope", "detail": 5}]})
+    assert r["findings"][0]["severity"] == "warning" and r["findings"][0]["detail"] == ""
+    with pytest.raises(capability_contract.ContractError):
+        capability_contract.validate("review", {"findings": "nope"})
+    # plan: requires epic.title + stories list
+    p = capability_contract.validate("plan", {"epic": {"title": "E"}, "stories": [{"title": "S"}],
+                                              "clarifying_questions": ["q?"]})
+    assert p["epic"]["title"] == "E" and p["stories"][0]["title"] == "S" and p["clarifying_questions"] == ["q?"]
+    with pytest.raises(capability_contract.ContractError):
+        capability_contract.validate("plan", {"epic": {}, "stories": []})
+
+
 # ── override resolution (scope precedence + kill-switch) ─────────────────────
 
 def _push_command(db, ws, slug="ext-refine"):
