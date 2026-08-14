@@ -6,7 +6,7 @@
 // AI-review panels open BELOW the row. Absorbs the former spec-review-comments so the whole review
 // surface is a single cohesive control instead of a stack of always-visible buttons.
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { apiFetch } from '@/lib/use-api';
 import { useApiQuery } from '@/lib/api-query';
 import { useCurrentUser } from '@/lib/use-current-user';
@@ -22,7 +22,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator,
 } from '@/components/ui/dropdown-menu';
-import { Sparkles, ChevronDown, Users, CheckCircle2, MessageSquare, Loader2, History, Paperclip } from 'lucide-react';
+import { ChevronDown, Users, CheckCircle2, MessageSquare, Loader2, History, Paperclip, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { relativeTime } from '@/lib/relative-time';
 import { MentionTextarea } from '@/components/mention-textarea';
@@ -43,7 +43,7 @@ interface ApiDoc {
 interface Review { id: string; reviewer_username: string; status: string; body?: string | null; }
 interface DocComment { id: string; body: string; section_ref?: string | null; author_username: string; resolved: boolean; resolved_by_username?: string | null; resolved_at?: string | null; created_at?: string | null; line_start?: number | null; line_end?: number | null; attachments?: { id: string; filename: string; url?: string; is_image?: boolean }[]; }
 
-export function SpecActions({ owner, repo, docId, annotate, onAnnotateChange }: { owner: string; repo: string; docId: string; annotate?: boolean; onAnnotateChange?: (v: boolean) => void }) {
+export function SpecActions({ owner, repo, docId, annotate, onAnnotateChange, openAiReviewSignal }: { owner: string; repo: string; docId: string; annotate?: boolean; onAnnotateChange?: (v: boolean) => void; openAiReviewSignal?: number }) {
   const qc = useQueryClient();
   const base = `/repos/${owner}/${repo}/documents/${docId}`;
   // Shares the doc page's caches so readiness transitions / comment changes refresh in place.
@@ -83,6 +83,9 @@ export function SpecActions({ owner, repo, docId, annotate, onAnnotateChange }: 
   // (pending) review row per reviewer, so I'm a reviewer iff I appear in the reviews list.
   const { user } = useCurrentUser();
   const iAmReviewer = (reviews || []).some((rv) => rv.reviewer_username === user?.username);
+  // AI review has no toolbar button — it's the /aireview command. The composer bumps this signal to
+  // open the panel here (below the Spec toolbar), same as /plan opens the Plan tab.
+  useEffect(() => { if (openAiReviewSignal) setShowAiReview(true); }, [openAiReviewSignal]);
 
   const runReadiness = async (action: string, extra?: Record<string, unknown>) => {
     try {
@@ -143,7 +146,6 @@ export function SpecActions({ owner, repo, docId, annotate, onAnnotateChange }: 
             {/* Submit a review verdict only when I've actually been asked to review this spec. */}
             {iAmReviewer && <DropdownMenuItem onClick={() => setShowSubmit(true)}><CheckCircle2 className="mr-2 h-4 w-4" /> Submit review</DropdownMenuItem>}
             <DropdownMenuItem onClick={() => setShowComment(true)}><MessageSquare className="mr-2 h-4 w-4" /> Add comment</DropdownMenuItem>
-            <DropdownMenuItem onClick={() => setShowAiReview((v) => !v)}><Sparkles className="mr-2 h-4 w-4" /> AI review</DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem onClick={() => setShowThreads((v) => !v)}>
               {showThreads ? 'Hide' : 'Show'} comments{total > 0 ? ` (${total})` : ''}
@@ -220,6 +222,13 @@ export function SpecActions({ owner, repo, docId, annotate, onAnnotateChange }: 
 
       {showAiReview && (
         <div className="max-h-72 overflow-y-auto rounded-md border p-2">
+          <div className="mb-1 flex items-center justify-between">
+            <span className="text-xs font-medium text-muted-foreground">AI review</span>
+            <button type="button" onClick={() => setShowAiReview(false)}
+              className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground" title="Hide">
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
           <SpecReviewPanel owner={owner} repo={repo} docId={docId} />
         </div>
       )}

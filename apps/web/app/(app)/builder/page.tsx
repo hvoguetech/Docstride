@@ -161,6 +161,7 @@ export default function BuilderPage() {
   // Bumped when the chat asks to plan (/plan command or the "plan" intent) → the Plan tab auto-runs
   // the planner instead of just opening (atlas #525 follow-up).
   const [planNonce, setPlanNonce] = useState(0);
+  const [aiReviewNonce, setAiReviewNonce] = useState(0);  // /aireview command → open the AI-review panel
   // Every spec across the user's projects — powers the category-grouped spec switcher.
   const [allSpecs, setAllSpecs] = useState<BuilderSpecRow[]>([]);
   // Bumped when a chat slash-command (/refine) edits the active spec → refetch the Spec tab.
@@ -625,6 +626,7 @@ export default function BuilderPage() {
             onNewBlankSpec={() => { setActiveSessionId(null); setActiveDoc(null); setActiveRepo(''); setPresetCategory(''); }}
             onSpecEdited={() => { setSpecRefreshTick((t) => t + 1); loadSpecs(); }}
             onOpenPlan={() => { setActiveTab('plan'); setPlanNonce((n) => n + 1); }}
+            onOpenAiReview={() => { setActiveTab('spec'); setAiReviewNonce((n) => n + 1); }}
             presetCategory={presetCategory}
             presetPrompt={presetPrompt}
           >
@@ -679,7 +681,7 @@ export default function BuilderPage() {
                 {owner && repo ? (
                   <>
                     {/* Contextual action toolbar — Review ▾ (readiness + comments), AI review, History, Annotate, Share. */}
-                    {activeDocId && <SpecActions owner={owner} repo={repo} docId={activeDocId} annotate={specAnnotate} onAnnotateChange={setSpecAnnotate} />}
+                    {activeDocId && <SpecActions owner={owner} repo={repo} docId={activeDocId} annotate={specAnnotate} onAnnotateChange={setSpecAnnotate} openAiReviewSignal={aiReviewNonce} />}
                     <BuilderSpec owner={owner} repo={repo} docId={activeDocId || undefined} refreshTick={specRefreshTick} annotate={specAnnotate} onAnnotateChange={setSpecAnnotate} />
                   </>
                 ) : wsActive ? (
