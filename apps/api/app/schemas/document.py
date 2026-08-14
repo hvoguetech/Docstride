@@ -374,6 +374,7 @@ class DocumentCommentCreate(BaseModel):
     anchor_text: Optional[str] = None
     review_id: Optional[uuid.UUID] = None
     revision_number: Optional[int] = None
+    parent_comment_id: Optional[uuid.UUID] = None   # set → this comment is a reply (atlas #599)
     attachment_ids: List[uuid.UUID] = []  # uploaded attachments to link to this comment
 
 
