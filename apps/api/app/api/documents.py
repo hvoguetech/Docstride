@@ -5059,7 +5059,28 @@ async def run_spec_review(
     Editor authority (it's an authoring action + costs an LLM call). Findings never gate release."""
     repository, document = _doc_for_session(owner, repo, doc_id, db)
     doc_access.ensure_doc_write(db, repository, document, current_user)
-    from ..services import ai_stage_resolver, spec_review
+    from ..services import (ai_stage_resolver, spec_review,
+                            capability_override, capability_contract, command_dispatch)
+
+    # Capability override: a bound external 'review' agent runs the review instead of the in-app
+    # lenses. Its validated findings are persisted like native ones. Fail-closed. (commands/bindings)
+    _cmd = capability_override.resolve(db, repository, "review")
+    if _cmd is not None:
+        _rev = (db.query(DocumentRevision)
+                .filter(DocumentRevision.id == document.current_revision_id).first())
+        _body = ((_rev.content_text if _rev else "") or "").strip()
+        try:
+            _out = command_dispatch.dispatch_sync(db, _cmd, {
+                "capability": "review", "contract_version": capability_contract.CONTRACT_VERSION,
+                "document_id": str(document.id), "title": document.title, "spec": _body,
+            })
+            _validated = capability_contract.validate("review", _out)
+        except command_dispatch.DispatchError as e:
+            raise HTTPException(status_code=502, detail=f"External review workflow failed: {e}")
+        except capability_contract.ContractError as e:
+            raise HTTPException(status_code=422, detail=f"External review workflow returned invalid output: {e}")
+        return {"findings": spec_review.persist_external_findings(db, document, _validated["findings"])}
+
     creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_writer")
     if not creds.api_key:
         raise HTTPException(status_code=400, detail=(
@@ -5118,9 +5139,29 @@ async def propose_spec_plan(
     clarifying questions a human should answer. PROPOSE-ONLY — creates nothing; a human confirms,
     then the existing create path runs (decision 01461875: planner questions gate creation).
     ``answers`` feeds prior clarifying Q&A back in for the multi-turn refinement loop."""
-    from ..services import spec_planner
-    _, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
+    from ..services import (spec_planner, capability_override, capability_contract, command_dispatch)
+    repository, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
     answers = [a.model_dump() for a in body.answers] if (body and body.answers) else None
+
+    # Capability override: a bound external 'plan' agent proposes the epic + stories. Propose-only —
+    # a human still confirms before anything is created. Fail-closed. (commands/bindings)
+    _cmd = capability_override.resolve(db, repository, "plan")
+    if _cmd is not None:
+        _rev = (db.query(DocumentRevision)
+                .filter(DocumentRevision.id == document.current_revision_id).first())
+        _body = ((_rev.content_text if _rev else "") or "").strip()
+        try:
+            _out = command_dispatch.dispatch_sync(db, _cmd, {
+                "capability": "plan", "contract_version": capability_contract.CONTRACT_VERSION,
+                "document_id": str(document.id), "title": document.title, "spec": _body,
+                "answers": answers or [],
+            })
+            return capability_contract.validate("plan", _out)
+        except command_dispatch.DispatchError as e:
+            raise HTTPException(status_code=502, detail=f"External plan workflow failed: {e}")
+        except capability_contract.ContractError as e:
+            raise HTTPException(status_code=422, detail=f"External plan workflow returned invalid output: {e}")
+
     return spec_planner.propose_plan(db, document, answers=answers)
 
 
