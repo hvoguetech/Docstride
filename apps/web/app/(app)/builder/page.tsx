@@ -39,11 +39,12 @@ import {
 import {
   Sparkles, Plus, LayoutGrid, PenTool, ClipboardCheck, Monitor, Activity, ArrowRight,
   ScrollText, Github, Search, ChevronDown, ExternalLink, Network, FileText, MessageSquare,
-  Loader2, SlidersHorizontal, Pencil, Trash2,
+  Loader2, SlidersHorizontal, Pencil, Trash2, Zap,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { SessionChat } from '@/components/builder/session-chat';
 import { BuilderLibrary } from '@/components/builder/builder-library';
+import { BuilderChanges } from './builder-changes';
 import { DocumentPropertiesPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/document-properties-panel';
 import { AcAttributionPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/ac-attribution-panel';
 import { DocumentGovernancePanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/document-governance-panel';
@@ -115,6 +116,7 @@ const TONE_CLS: Record<Tone, string> = {
 const PRIMARY_TABS = [
   { v: 'spec', label: 'Spec', icon: FileText },
   { v: 'plan', label: 'Plan', icon: LayoutGrid },
+  { v: 'changes', label: 'Changes', icon: Zap },
 ] as const;
 const MORE_TABS = [
   { v: 'context', label: 'Context', icon: Network },
@@ -725,6 +727,14 @@ export default function BuilderPage() {
 
               <TabsContent value="decisions" className="mt-0">
                 <BuilderDecisions owner={owner} repo={repo} docId={activeDocId || null} />
+              </TabsContent>
+
+              <TabsContent value="changes" className="mt-0">
+                {activeDocId && workspaceSlug ? (
+                  <BuilderChanges slug={workspaceSlug} docId={activeDocId} />
+                ) : (
+                  <p className="py-8 text-center text-sm text-muted-foreground">Select a spec to capture change events.</p>
+                )}
               </TabsContent>
 
               <TabsContent value="preview" className="mt-0">

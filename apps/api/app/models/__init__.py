@@ -31,6 +31,7 @@ from .reference import (
 from .automation import AutomationRule, AutomationExecution
 from .proposal import Proposal, PROPOSAL_KINDS, PROPOSAL_STATUSES
 from .decision import Decision, DecisionApproval, DECISION_SOURCES, DECISION_STATUSES, APPROVAL_STATUSES
+from .change_event import ChangeEvent, CHANGE_STATUSES
 from .command import (
     Command, CommandInvocation, CommandTrigger, CommandBinding,
     INVOCATION_STATUSES, OVERRIDABLE_CAPABILITIES,
@@ -189,6 +190,7 @@ __all__ = [
     "PROPOSAL_STATUSES",
     "Decision",
     "DecisionApproval",
+    "ChangeEvent",
     "DECISION_SOURCES",
     "DECISION_STATUSES",
     "LinkedPullRequest",

@@ -1,0 +1,58 @@
+"""ChangeEvent — a signal that may invalidate or change an active spec (SpecOps, atlas #607/#608).
+
+The core SpecOps move: when new information arrives (a customer request, an API change, an
+engineering constraint, a competitor move), DON'T edit the spec directly. Capture it first as a
+change event tied to the spec, then run Impact Analysis to see which acceptance criteria / spec
+sections it affects — with severity + a one-line rationale each. The PM reviews an impact graph,
+not a 30-page PRD reread. Additive + ``create_all``-friendly (no DB enum), mirroring the
+decisions/proposals convention so a fresh dev DB stays migration-free.
+"""
+
+import uuid
+
+from sqlalchemy import Column, DateTime, ForeignKey, String, Text
+from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.orm import relationship
+from sqlalchemy.sql import func
+
+from ..core.database import Base
+
+# Lifecycle (validated at the service layer; no DB enum).
+#   impact_required — captured, not yet analyzed.
+#   analyzed        — impact report computed (see ``impact``).
+#   applied         — a spec revision was made from this change (P2 #609).
+#   dismissed       — reviewed, no change needed.
+CHANGE_STATUSES = ("impact_required", "analyzed", "applied", "dismissed")
+
+
+class ChangeEvent(Base):
+    """A captured signal against a spec, plus its computed impact on that spec's objects."""
+
+    __tablename__ = "change_events"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    # Stable per-document human ref ('CHG-1', 'CHG-2', …), assigned at creation.
+    ref = Column(String(32), nullable=True, index=True)
+    workspace_id = Column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=True, index=True)
+    # The spec this change relates to.
+    document_id = Column(
+        UUID(as_uuid=True), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True)
+    title = Column(String(500), nullable=True)
+    source = Column(String(255), nullable=True)          # e.g. "Stripe API announcement"
+    source_material = Column(Text, nullable=True)        # the raw signal: pasted text / URL
+    occurred_at = Column(DateTime(timezone=True), nullable=True)
+    status = Column(String(24), nullable=False, default="impact_required", index=True)
+    # Impact report: [{target_type: 'ac'|'section', target_id, target_ref, severity: 'high'|'medium'|'low', rationale}]
+    impact = Column(JSONB, nullable=True)
+    analyzed_at = Column(DateTime(timezone=True), nullable=True)
+    created_by = Column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    document = relationship("Document")
+
+    def __repr__(self) -> str:
+        return f"<ChangeEvent(id={self.id}, ref={self.ref}, doc={self.document_id}, status={self.status})>"
