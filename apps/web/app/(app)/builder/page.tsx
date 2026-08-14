@@ -126,7 +126,7 @@ const MORE_TABS = [
 // builder flow (the assurance/agent-run direction is PAUSED, not removed). The tabs + their
 // TabsContent stay defined below so restoring one is just deleting it from this set; the run event
 // timeline is still reachable at /{owner}/{repo}/runs via the repo nav. Empty set → nothing hidden.
-const HIDDEN_TABS = new Set<string>(['runs', 'decisions', 'test']);
+const HIDDEN_TABS = new Set<string>(['runs', 'test']);
 const VISIBLE_PRIMARY = PRIMARY_TABS.filter((t) => !HIDDEN_TABS.has(t.v));
 const VISIBLE_MORE = MORE_TABS.filter((t) => !HIDDEN_TABS.has(t.v));
 
