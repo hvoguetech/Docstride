@@ -220,24 +220,75 @@ export function BuilderChanges({ slug, docId }: { slug: string; docId: string })
 export function BuilderChangesDigest({ slug, onOpenSpec }: { slug: string; onOpenSpec: (docId: string) => void }) {
   const [rows, setRows] = useState<Change[]>([]);
   const [loading, setLoading] = useState(true);
+  const [ingOpen, setIngOpen] = useState(false);
+  const [ingSource, setIngSource] = useState('');
+  const [ingMaterial, setIngMaterial] = useState('');
+  const [ingesting, setIngesting] = useState(false);
+  const [ingResult, setIngResult] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!slug) { setRows([]); return; }
-    let cancelled = false;
+  const load = useCallback(async () => {
+    if (!slug) { setRows([]); setLoading(false); return; }
     setLoading(true);
-    apiFetch<{ change_events: Change[] }>(`/workspaces/${slug}/change-events`)
-      .then((r) => { if (!cancelled) setRows(r.change_events ?? []); })
-      .catch(() => { if (!cancelled) setRows([]); })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
+    try {
+      const r = await apiFetch<{ change_events: Change[] }>(`/workspaces/${slug}/change-events`);
+      setRows(r.change_events ?? []);
+    } catch { setRows([]); } finally { setLoading(false); }
   }, [slug]);
+  useEffect(() => { load(); }, [load]);
+
+  const ingest = async () => {
+    if (!ingMaterial.trim()) { setIngResult('Paste a signal first'); return; }
+    setIngesting(true); setIngResult(null);
+    try {
+      const r = await apiFetch<{ matched: boolean; document_title?: string }>(`/workspaces/${slug}/ingest-signal`, {
+        method: 'POST', body: JSON.stringify({ source: ingSource || undefined, source_material: ingMaterial }),
+      });
+      if (r.matched) {
+        setIngResult(`Routed → ${r.document_title || 'a spec'}`);
+        setIngSource(''); setIngMaterial(''); setIngOpen(false); await load();
+      } else {
+        setIngResult('No spec clearly matched this signal.');
+      }
+    } catch (e: any) { setIngResult(e?.message || 'Ingest failed'); }
+    finally { setIngesting(false); }
+  };
 
   return (
     <div className="space-y-3">
-      <div>
-        <h2 className="flex items-center gap-2 text-base font-semibold"><Zap className="h-4 w-4" /> What changed</h2>
-        <p className="text-xs text-muted-foreground">Recent signals across all your specs. Open one to review or apply.</p>
+      <div className="flex items-center justify-between">
+        <div>
+          <h2 className="flex items-center gap-2 text-base font-semibold"><Zap className="h-4 w-4" /> What changed</h2>
+          <p className="text-xs text-muted-foreground">Recent signals across all your specs. Open one to review or apply.</p>
+        </div>
+        {!ingOpen && (
+          <Button size="sm" variant="outline" onClick={() => { setIngOpen(true); setIngResult(null); }}>
+            <Plus className="mr-1 h-4 w-4" /> Ingest a signal
+          </Button>
+        )}
       </div>
+
+      {ingOpen && (
+        <div className="space-y-2 rounded-md border p-3">
+          <div className="flex items-center justify-between">
+            <span className="text-sm font-medium">Ingest a signal</span>
+            <button onClick={() => setIngOpen(false)} aria-label="Cancel"><X className="h-4 w-4 text-muted-foreground" /></button>
+          </div>
+          <p className="text-xs text-muted-foreground">Atlas routes it to the spec it most likely affects, then analyzes impact — the same endpoint a Slack/Linear/Jira automation would call.</p>
+          <input value={ingSource} onChange={(e) => setIngSource(e.target.value)} placeholder="Source (e.g. Slack #eng, Linear, Stripe)"
+            className="w-full rounded-md border bg-background px-2 py-1.5 text-sm" />
+          <textarea value={ingMaterial} onChange={(e) => setIngMaterial(e.target.value)} rows={3}
+            placeholder="Paste the signal — what happened out in the world…"
+            className="w-full rounded-md border bg-background px-2 py-1.5 text-sm" />
+          <div className="flex items-center gap-2">
+            <Button size="sm" onClick={ingest} disabled={ingesting}>
+              {ingesting ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Zap className="mr-1 h-4 w-4" />}Route + analyze
+            </Button>
+            {ingResult && <span className="text-xs text-muted-foreground">{ingResult}</span>}
+          </div>
+        </div>
+      )}
+      {!ingOpen && ingResult && <p className="text-xs text-muted-foreground">{ingResult}</p>}
+
       {loading ? (
         <div className="flex justify-center py-10"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>
       ) : rows.length === 0 ? (

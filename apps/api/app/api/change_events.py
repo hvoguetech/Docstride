@@ -51,6 +51,7 @@ def _ser(ce: ChangeEvent) -> dict:
         "document_id": str(ce.document_id),
         "title": ce.title,
         "source": ce.source,
+        "external_ref": ce.external_ref,
         "source_material": ce.source_material,
         "source_document_id": str(ce.source_document_id) if ce.source_document_id else None,
         "status": ce.status,
@@ -223,6 +224,7 @@ class IngestSignalRequest(BaseModel):
     source_material: str
     source: str | None = None
     source_document_id: str | None = None
+    external_ref: str | None = None      # the source's stable id → idempotent re-delivery
 
 
 @router.post("/workspaces/{slug}/ingest-signal")
@@ -233,11 +235,22 @@ def ingest_signal(
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Classify an incoming signal to the spec it most affects + capture it as an analyzed ChangeEvent
-    (atlas #610). The ingestion primitive connectors/webhooks call; returns matched:false when nothing
-    clearly fits."""
+    (atlas #610). The ingestion primitive connectors/webhooks call (auth via a workspace API key);
+    idempotent on (workspace, source, external_ref). Returns matched:false when nothing clearly fits."""
     ws = _member_workspace(db, slug, current_user)
     if not (body.source_material or "").strip():
         raise HTTPException(status_code=400, detail="source_material is required")
+
+    # Idempotency: a re-delivered signal (same source + external_ref) returns the existing event.
+    if body.external_ref:
+        existing = (db.query(ChangeEvent)
+                    .filter(ChangeEvent.workspace_id == ws.id,
+                            ChangeEvent.source == (body.source or None),
+                            ChangeEvent.external_ref == body.external_ref).first())
+        if existing is not None:
+            return {"matched": True, "deduped": True,
+                    "document_id": str(existing.document_id), "change_event": _ser(existing)}
+
     doc_id = signal_intake.classify_signal(db, ws, body.source_material, body.source)
     if not doc_id:
         return {"matched": False}
@@ -248,8 +261,8 @@ def ingest_signal(
     title = (body.source_material.strip().splitlines()[0][:120] or "Signal")
     ce = ChangeEvent(
         workspace_id=ws.id, document_id=doc.id, ref=f"CHG-{n + 1}",
-        title=title, source=(body.source or None), source_material=body.source_material,
-        source_document_id=(body.source_document_id or None),
+        title=title, source=(body.source or None), external_ref=(body.external_ref or None),
+        source_material=body.source_material, source_document_id=(body.source_document_id or None),
         status="impact_required", created_by=current_user.id,
     )
     db.add(ce)

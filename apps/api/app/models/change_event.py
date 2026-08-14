@@ -40,6 +40,9 @@ class ChangeEvent(Base):
         UUID(as_uuid=True), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True)
     title = Column(String(500), nullable=True)
     source = Column(String(255), nullable=True)          # e.g. "Stripe API announcement"
+    # The source's stable id for this signal (Slack ts, Linear/Jira key, webhook delivery id) — lets
+    # automated ingestion be idempotent: (workspace, source, external_ref) is treated as one signal.
+    external_ref = Column(String(255), nullable=True, index=True)
     source_material = Column(Text, nullable=True)        # the raw signal: pasted text / URL
     # Optional reference/evidence document — a workspace doc that IS the source (atlas #609). The
     # decision recorded on apply cites it, so a conclusion links to its supporting doc.
