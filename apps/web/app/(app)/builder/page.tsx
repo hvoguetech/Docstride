@@ -609,7 +609,7 @@ export default function BuilderPage() {
             activeSessionId={activeSessionId}
             onSelectSpec={(id) => { const s = allSpecs.find((x) => x.id === id); if (s) pickSpec(s); }}
             onSelectChat={pickSession}
-            onSelectDoc={(id) => router.push(`/workspaces/${workspaceSlug}/docs/${id}`)}
+            onSelectDoc={(id) => { setActiveSessionId(null); setActiveDoc({ slug: workspaceSlug, docId: id }); setActiveTab('spec'); }}
             onNewChat={newChat}
             onRenameChat={renameSession}
             onDeleteChat={deleteSession}

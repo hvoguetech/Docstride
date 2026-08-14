@@ -108,7 +108,7 @@ export function BuilderLibrary({
       .filter((d) => !specIds.has(d.id))   // a spec is a document — don't list it twice
       .map((d) => ({
         kind: 'doc', id: d.id, title: d.title || 'Untitled', updated_at: d.updated_at,
-        group: catName(d.category), active: false,
+        group: catName(d.category), active: activeSpecId === d.id,   // activeSpecId is the active doc id
       }));
     let all = [...chatItems, ...specItems, ...docItems];
     if (view.filter !== 'all') all = all.filter((i) => i.kind === view.filter);
