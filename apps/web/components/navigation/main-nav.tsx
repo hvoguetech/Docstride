@@ -213,7 +213,7 @@ export function MainNav() {
           (item.href !== '/' && pathname.startsWith(item.href));
 
         const className = cn(
-          "flex items-center space-x-2 text-sm font-medium transition-colors hover:text-primary",
+          "flex items-center space-x-2 text-[13px] font-medium transition-colors hover:text-primary",
           isActive ? "text-primary" : "text-muted-foreground"
         );
 
@@ -362,7 +362,7 @@ export function WorkspaceNav({ slug }: { slug: string }) {
               key={item.href}
               href={item.href}
               className={cn(
-                "flex items-center space-x-2 text-sm font-medium transition-colors hover:text-primary py-4 border-b-2 border-transparent",
+                "flex items-center space-x-2 text-[13px] font-medium transition-colors hover:text-primary py-4 border-b-2 border-transparent",
                 isActive ? "text-primary border-primary" : "text-muted-foreground"
               )}
             >
@@ -427,11 +427,11 @@ export function RepoNav({ owner, repo }: { owner: string; repo: string }) {
               href={item.href}
               title={item.title}
               className={cn(
-                "mx-2 flex items-center gap-3 rounded-md px-[0.625rem] py-2 text-sm font-medium transition-colors hover:bg-muted",
+                "mx-2 flex items-center gap-2.5 rounded-md px-[0.625rem] py-1.5 text-[13px] font-medium transition-colors hover:bg-muted",
                 isActive ? "bg-muted text-primary" : "text-muted-foreground hover:text-foreground"
               )}
             >
-              <Icon className="h-5 w-5 shrink-0" />
+              <Icon className="h-4 w-4 shrink-0" />
               {!collapsed && <span className="whitespace-nowrap">{item.title}</span>}
             </Link>
           );
@@ -445,9 +445,9 @@ export function RepoNav({ owner, repo }: { owner: string; repo: string }) {
           onClick={toggleCollapsed}
           title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           aria-pressed={!collapsed}
-          className="flex w-full items-center gap-3 rounded-md px-[0.625rem] py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          className="flex w-full items-center gap-2.5 rounded-md px-[0.625rem] py-1.5 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
         >
-          {collapsed ? <PanelLeftOpen className="h-5 w-5 shrink-0" /> : <PanelLeftClose className="h-5 w-5 shrink-0" />}
+          {collapsed ? <PanelLeftOpen className="h-4 w-4 shrink-0" /> : <PanelLeftClose className="h-4 w-4 shrink-0" />}
           {!collapsed && <span className="whitespace-nowrap">Collapse</span>}
         </button>
       </div>
@@ -536,13 +536,13 @@ export function AppNav() {
     const isActive = pathname === item.href || (item.href !== '/' && pathname.startsWith(item.href));
     const showBadge = item.title === 'Inbox' && unread > 0;
     const className = cn(
-      'mx-2 flex items-center gap-3 rounded-md px-[0.625rem] py-2 text-sm font-medium transition-colors hover:bg-muted',
+      'mx-2 flex items-center gap-2.5 rounded-md px-[0.625rem] py-1.5 text-[13px] font-medium transition-colors hover:bg-muted',
       isActive ? 'bg-muted text-primary' : 'text-muted-foreground hover:text-foreground',
     );
     const inner = (
       <>
         <span className="relative inline-flex shrink-0">
-          <Icon className="h-5 w-5" />
+          <Icon className="h-4 w-4" />
           {showBadge && (
             <span className="absolute -right-2 -top-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold leading-none text-primary-foreground">
               {unread > 9 ? '9+' : unread}
@@ -574,11 +574,11 @@ export function AppNav() {
             title={activeName || 'Workspace'}
             className="flex items-center justify-center rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground"
           >
-            <Building2 className="h-5 w-5 shrink-0" />
+            <Building2 className="h-4 w-4 shrink-0" />
           </Link>
         ) : (
           <div className="flex items-center gap-2 px-1">
-            <Building2 className="h-5 w-5 shrink-0 text-muted-foreground" />
+            <Building2 className="h-4 w-4 shrink-0 text-muted-foreground" />
             {workspaces.length > 1 ? (
               <select
                 value={effectiveWs}
@@ -613,11 +613,11 @@ export function AppNav() {
                 href={item.href}
                 title={item.title}
                 className={cn(
-                  'mx-2 flex items-center gap-3 rounded-md px-[0.625rem] py-2 text-sm font-medium transition-colors hover:bg-muted',
+                  'mx-2 flex items-center gap-2.5 rounded-md px-[0.625rem] py-1.5 text-[13px] font-medium transition-colors hover:bg-muted',
                   isActive ? 'bg-muted text-primary' : 'text-muted-foreground hover:text-foreground',
                 )}
               >
-                <Icon className="h-5 w-5 shrink-0" />
+                <Icon className="h-4 w-4 shrink-0" />
                 {!collapsed && <span className="whitespace-nowrap">{item.title}</span>}
               </Link>
             );
@@ -641,9 +641,9 @@ export function AppNav() {
           onClick={toggleCollapsed}
           title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           aria-pressed={!collapsed}
-          className="flex w-full items-center gap-3 rounded-md px-[0.625rem] py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          className="flex w-full items-center gap-2.5 rounded-md px-[0.625rem] py-1.5 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
         >
-          {collapsed ? <PanelLeftOpen className="h-5 w-5 shrink-0" /> : <PanelLeftClose className="h-5 w-5 shrink-0" />}
+          {collapsed ? <PanelLeftOpen className="h-4 w-4 shrink-0" /> : <PanelLeftClose className="h-4 w-4 shrink-0" />}
           {!collapsed && <span className="whitespace-nowrap">Collapse</span>}
         </button>
       </div>

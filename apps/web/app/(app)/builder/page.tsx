@@ -109,18 +109,20 @@ const TONE_CLS: Record<Tone, string> = {
   green: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200',
 };
 
-// Primary tabs (always visible) + the secondary set tucked under a "More" menu.
+// Primary tabs (always visible) + the secondary set tucked under a "More" menu. Keep the always-on
+// bar to the two core artifacts (Spec, Plan); Context / Decisions / Governance / Preview / Design
+// live under "More" so the canvas header reads clean instead of a wall of pills.
 const PRIMARY_TABS = [
   { v: 'spec', label: 'Spec', icon: FileText },
   { v: 'plan', label: 'Plan', icon: LayoutGrid },
-  { v: 'context', label: 'Context', icon: Network },
-  { v: 'runs', label: 'Runs', icon: Activity },
-  { v: 'decisions', label: 'Decisions', icon: ScrollText },
-  { v: 'details', label: 'Governance', icon: SlidersHorizontal },
 ] as const;
 const MORE_TABS = [
+  { v: 'context', label: 'Context', icon: Network },
+  { v: 'decisions', label: 'Decisions', icon: ScrollText },
+  { v: 'details', label: 'Governance', icon: SlidersHorizontal },
   { v: 'preview', label: 'Preview', icon: Monitor },
   { v: 'design', label: 'Design', icon: PenTool },
+  { v: 'runs', label: 'Runs', icon: Activity },
   { v: 'test', label: 'Test Report', icon: ClipboardCheck },
 ] as const;
 // Tabs hidden from the Builder bar — agent-execution internals that add confusion to the spec/app
