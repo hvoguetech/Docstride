@@ -79,6 +79,40 @@ def test_promote_unknown_type_is_422(client, owner, support_ws, db):
     assert r.status_code == 422
 
 
+def test_promote_draft_seeds_spec_writer_run(client, owner, support_ws, db, monkeypatch):
+    """The /spec command (draft=True) creates the spec AND launches a spec_writer run seeded by the
+    transcript + the extra prompt — instead of a blank doc."""
+    from app.services import agent_dispatcher
+    from app.models.agent_trace import AgentRun
+
+    dispatched = []
+    monkeypatch.setattr(agent_dispatcher, "get_dispatcher",
+                        lambda: type("_D", (), {"dispatch": lambda self, rid: dispatched.append(rid)})())
+
+    slug = support_ws.slug
+    sid = client.post(f"/api/v1/workspaces/{slug}/chat-sessions", json={"title": "Billing idea"}).json()["id"]
+    client.post(f"/api/v1/chat-sessions/{sid}/messages", json={"content": "we need invoicing with tax"})
+
+    r = client.post(f"/api/v1/chat-sessions/{sid}/promote",
+                    json={"draft": True, "instruction": "focus on multi-currency"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["drafting"] is True and body.get("run_id") and body.get("stream_url")
+    doc_id = body["document_id"]
+
+    run = db.query(AgentRun).filter(AgentRun.id == body["run_id"]).first()
+    assert run is not None and run.runtime == "spec_writer"
+    assert str(run.engine_input["document_id"]) == doc_id
+    prompt = run.engine_input["prompt"]
+    assert "focus on multi-currency" in prompt          # the extra prompt shapes the draft
+    assert "we need invoicing with tax" in prompt        # the transcript is the source material
+    assert dispatched == [body["run_id"]]                # the run was dispatched
+
+    # the conversation is still re-pointed onto the new spec
+    msgs = db.query(SessionMessage).filter(SessionMessage.session_id == sid).all()
+    assert msgs and all(str(m.document_id) == doc_id for m in msgs)
+
+
 def test_assistant_reply_persists_and_reads_back(client, owner, support_ws, db, monkeypatch):
     from app.services import llm_router
     monkeypatch.setattr(llm_router, "complete", lambda *a, **k: "Here is a plan.")

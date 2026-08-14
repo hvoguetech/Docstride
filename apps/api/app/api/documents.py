@@ -5285,18 +5285,56 @@ async def refine_spec(
     # a dropped required section before the human reviews the diff (atlas #372).
     if body and body.preview:
         import re as _re
-        from ..services import ai_stage_resolver, document_template
+        from ..services import ai_stage_resolver, document_template, spec_body_parse
         from ..services.llm import call_llm
         from ..services.spec_writer import (
             _reference_context, _structure_clause, _missing_sections, _repair_structure)
+        # Resolve THIS doc type's structure template (repo → workspace → platform → code default).
+        _slug = getattr(getattr(document, "category", None), "slug", None)
+        _slug_used, _tmpl_sections = document_template.resolve_sections(db, _slug, repository)
+
+        # Capability override (docs/command-overrides-increment-1.md): if this workspace/repo binds
+        # 'refine' to an external command, dispatch to it and use its validated JSON in place of the
+        # in-app LLM call. Fail CLOSED — a bound override that errors or returns invalid JSON surfaces
+        # a clear error rather than silently running the built-in flow. We skip the LLM-based structure
+        # auto-repair here (the external workflow's output is authoritative) but keep the deterministic
+        # code-fence strip + acceptance-criteria dedupe.
+        from ..services import capability_override, capability_contract, command_dispatch
+        _override_cmd = capability_override.resolve(db, repository, "refine")
+        if _override_cmd is not None:
+            _payload = {
+                "capability": "refine",
+                "contract_version": capability_contract.CONTRACT_VERSION,
+                "document_id": str(document.id),
+                "title": document.title,
+                "instruction": instruction,
+                "answered_questions": qa,
+                "current_spec": content,
+                "sections": _tmpl_sections,
+                "reference_document_ids": ref_ids,
+            }
+            try:
+                _out = command_dispatch.dispatch_sync(db, _override_cmd, _payload)
+                _validated = capability_contract.validate("refine", _out)
+            except command_dispatch.DispatchError as e:
+                raise HTTPException(status_code=502, detail=f"External refine workflow failed: {e}")
+            except capability_contract.ContractError as e:
+                raise HTTPException(status_code=422,
+                                    detail=f"External refine workflow returned invalid output: {e}")
+            revised = _validated["content"].strip()
+            if revised.startswith("```"):
+                revised = _re.sub(r"^```[a-zA-Z]*\n?", "", revised)
+                revised = _re.sub(r"\n?```$", "", revised).strip()
+            revised = spec_body_parse.dedupe_acceptance_criteria(revised)
+            return {"preview": True, "proposed_body": revised, "current_body": content,
+                    "source": "command_override", "command": _override_cmd.slug}
+
+        # Built-in flow: the in-app spec_writer LLM.
         creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_writer")
         if not creds.api_key:
             raise HTTPException(status_code=400, detail=(
                 "The spec writer isn't configured for this workspace yet — set an Anthropic API key "
                 "in workspace settings to enable it."))
-        # Resolve THIS doc type's structure template (repo → workspace → platform → code default).
-        _slug = getattr(getattr(document, "category", None), "slug", None)
-        _slug_used, _tmpl_sections = document_template.resolve_sections(db, _slug, repository)
         system = (
             "You revise an existing product specification. Apply the requested change and fold in any "
             "answered clarifying questions, PRESERVING every stable identifier (G-N, NG-N, FR-N, NFR-N, "
@@ -5328,7 +5366,6 @@ async def refine_spec(
                 logger.debug("refine-preview structure auto-repair skipped", exc_info=True)
         # Drop any acceptance criteria the refiner re-emitted (same AC-N twice) before the human
         # reviews the diff — so applying the preview can't reintroduce duplicates (atlas #263).
-        from ..services import spec_body_parse
         revised = spec_body_parse.dedupe_acceptance_criteria(revised)
         return {"preview": True, "proposed_body": revised, "current_body": content}
 

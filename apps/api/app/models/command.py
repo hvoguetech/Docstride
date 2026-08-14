@@ -10,7 +10,7 @@ enforcement (services/agent_authz) confines what it may read/write while it runs
 import uuid
 
 from sqlalchemy import (
-    Column, String, Text, Boolean, DateTime, ForeignKey, UniqueConstraint, func,
+    Column, String, Text, Boolean, DateTime, ForeignKey, UniqueConstraint, Index, func, text,
 )
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import relationship
@@ -18,6 +18,10 @@ from sqlalchemy.orm import relationship
 from ..core.database import Base
 
 INVOCATION_STATUSES = ("pending", "claimed", "done", "failed")
+
+# Built-in capabilities that an external command may override (docs/command-overrides-increment-1.md).
+# Each has a published output contract in services/capability_contract.py.
+OVERRIDABLE_CAPABILITIES = ("refine",)
 
 
 class Command(Base):
@@ -83,5 +87,38 @@ class CommandInvocation(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     claimed_at = Column(DateTime(timezone=True), nullable=True)
     completed_at = Column(DateTime(timezone=True), nullable=True)
+
+    command = relationship("Command", foreign_keys=[command_id])
+
+
+class CommandBinding(Base):
+    """Bind a built-in capability (e.g. 'refine') to a Command, so running that capability dispatches
+    to the external workflow instead of the in-app prompt flow (docs/command-overrides-increment-1.md).
+
+    Scope precedence: a repo-scoped binding (``repository_id`` set) overrides a workspace-default
+    binding (``repository_id`` NULL) overrides the built-in. Partial unique indexes enforce one
+    binding per (workspace, capability) and one per (workspace, repository, capability)."""
+
+    __tablename__ = "command_bindings"
+    __table_args__ = (
+        Index("uq_command_binding_ws_cap", "workspace_id", "capability",
+              unique=True, postgresql_where=text("repository_id IS NULL")),
+        Index("uq_command_binding_ws_repo_cap", "workspace_id", "repository_id", "capability",
+              unique=True, postgresql_where=text("repository_id IS NOT NULL")),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    workspace_id = Column(UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE"),
+                          nullable=False, index=True)
+    # NULL = workspace-default binding; set = repo-scoped override for one project.
+    repository_id = Column(UUID(as_uuid=True), ForeignKey("repositories.id", ondelete="CASCADE"),
+                           nullable=True, index=True)
+    capability = Column(String(60), nullable=False, index=True)
+    command_id = Column(UUID(as_uuid=True), ForeignKey("commands.id", ondelete="CASCADE"),
+                        nullable=False, index=True)
+    enabled = Column(Boolean, nullable=False, default=True, server_default="true")
+    created_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
     command = relationship("Command", foreign_keys=[command_id])
