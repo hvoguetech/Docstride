@@ -61,7 +61,10 @@ class ChangeEvent(Base):
     updated_at = Column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
-    document = relationship("Document")
+    # Two FKs point at documents (document_id + source_document_id), so the relationship MUST name
+    # which one it follows — else mapper configuration raises AmbiguousForeignKeysError for the whole
+    # app (every ORM query fails once mappers configure).
+    document = relationship("Document", foreign_keys=[document_id])
 
     def __repr__(self) -> str:
         return f"<ChangeEvent(id={self.id}, ref={self.ref}, doc={self.document_id}, status={self.status})>"
