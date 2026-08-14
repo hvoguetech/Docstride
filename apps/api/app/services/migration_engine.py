@@ -206,7 +206,11 @@ def classify(paths: set[str], files: dict) -> dict:
         envts = files.get("src/config/environments.ts", "")
         urls = re.findall(r"https?://[^\s\"'`)]+", envts)
         result["api_base_urls"] = sorted(set(urls))[:5]
-        result["notes"] = "Custom external API — repoint hardcoded base URL; backend out of scope."
+        # Env-var overrides the app ALREADY supports → Codemod recommends an env-only repoint (set
+        # these on Vercel, no source edit) instead of a manual URL hunt.
+        result["api_env_vars"] = [v for v in ("VITE_APP_ENV", "VITE_API_BASE_URL", "VITE_API_URL")
+                                  if v in envts]
+        result["notes"] = "Custom external API — repoint via env var (or base URL); backend out of scope."
     else:
         result["needs_credentials"] = False
 

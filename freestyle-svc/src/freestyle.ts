@@ -23,8 +23,15 @@ import { Freestyle } from "freestyle";
 import { VmNodeJs } from "@freestyle-sh/with-nodejs";
 import { VmPython } from "@freestyle-sh/with-python";
 import { VmJava } from "@freestyle-sh/with-java";
+import { execSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { config } from "./config.js";
 import { AGENT_DRIVER_PY } from "./agent-driver.js";
+
+// Greenfield starter templates (atlas #590) are bundled with the service (Dockerfile `COPY starters`).
+// In the container cwd is /app → /app/starters; overridable for local runs via STARTERS_DIR.
+const STARTERS_DIR = process.env.STARTERS_DIR || resolve(process.cwd(), "starters");
 
 let client: Freestyle | null = null;
 function fs(): Freestyle {
@@ -72,6 +79,10 @@ export interface RunRecipe {
 
 export interface CreatePreviewInput {
   repoUrl?: string;
+  // Greenfield scaffold (atlas #590): when no repoUrl, seed the app from a baked starter template
+  // in /opt/starters/<starter> (git init + first commit), then boot it like any repo. Mutually
+  // exclusive with repoUrl in practice; repoUrl wins if both are set.
+  starter?: string; // e.g. "vite-react-supabase"
   projectType?: string; // "nextjs" | "node" | "python" | "java-spring-boot"
   runRecipe?: RunRecipe; // #305: when present, drives runtimes/subdir/install/build/dev/port/migrate
   env?: Record<string, string>;
@@ -259,10 +270,35 @@ async function bootApp(vm: VmHandle, id: string, input: CreatePreviewInput, appD
   const devPort = plan.port;
   const workdir = plan.subdir ? `${appDir}/${plan.subdir}` : appDir; // monorepo app root
 
-  // 1. Clone the repo (shallow, fast) into the repo root.
-  const cloneUrl = authedUrl(input.repoUrl!, input.gitToken);
-  append(`clone ${input.repoUrl} → ${appDir}${plan.subdir ? ` (app: ${plan.subdir})` : ""}`);
-  await execChecked(vm, `bash -lc 'rm -rf ${appDir} && git clone --depth 1 ${shq(cloneUrl)} ${appDir}'`, 5 * 60_000, "clone");
+  // 1. Populate the repo root: clone an existing repo, OR scaffold from a baked starter (atlas #590).
+  if (input.repoUrl) {
+    const cloneUrl = authedUrl(input.repoUrl, input.gitToken);
+    append(`clone ${input.repoUrl} → ${appDir}${plan.subdir ? ` (app: ${plan.subdir})` : ""}`);
+    await execChecked(vm, `bash -lc 'rm -rf ${appDir} && git clone --depth 1 ${shq(cloneUrl)} ${appDir}'`, 5 * 60_000, "clone");
+  } else {
+    // Greenfield: upload the starter bundled with THIS service (Dockerfile `COPY starters`) into the
+    // VM and extract it into appDir, then `git init` + first commit so promote/commit-push and the
+    // in-VM agent (which stages/commits diffs) work exactly as on the repo path. Decoupled from the
+    // Freestyle snapshot — updating a starter is a service redeploy, not a full-image rebuild.
+    const safe = (input.starter || "").replace(/[^a-zA-Z0-9_-]/g, "");
+    const srcDir = safe ? join(STARTERS_DIR, safe) : "";
+    if (!safe || !existsSync(srcDir)) throw new Error(`starter not bundled: ${input.starter}`);
+    append(`scaffold from bundled starter '${safe}' → ${appDir}`);
+    // Tar the starter here, ship it as base64, extract in the VM (strip the top-level <safe>/ dir).
+    const tarB64 = execSync(`tar czf - -C ${shq(STARTERS_DIR)} ${shq(safe)}`,
+      { maxBuffer: 64 * 1024 * 1024 }).toString("base64");
+    await vm.fs.writeTextFile(`/tmp/starter.tar.gz.b64`, tarB64);
+    const scaffold =
+      `set -e\n` +
+      `rm -rf ${appDir}\nmkdir -p ${appDir}\n` +
+      `base64 -d /tmp/starter.tar.gz.b64 | tar xzf - -C ${appDir} --strip-components=1\n` +
+      `cd ${appDir}\n` +
+      `git init -q\n` +
+      `git config user.email "preview@freestyle.local"\ngit config user.name "Atlas Preview"\n` +
+      `git add -A\ngit commit -q -m "scaffold: ${safe}" || true\n`;
+    await vm.fs.writeTextFile(`/tmp/scaffold.sh`, scaffold);
+    await execChecked(vm, `bash -lc 'bash /tmp/scaffold.sh'`, 2 * 60_000, "scaffold");
+  }
 
   // 2. Inject env → .env + .env.local in the app dir (Next reads .env.local; most tools read .env).
   const env = input.env || {};
@@ -328,7 +364,7 @@ async function bootApp(vm: VmHandle, id: string, input: CreatePreviewInput, appD
  * the background. Awaits the (fast) VM create + domain map; returns the URL before the app is built.
  */
 export async function createPreview(input: CreatePreviewInput): Promise<PreviewResult> {
-  if (!input.repoUrl) throw new Error("repoUrl is required");
+  if (!input.repoUrl && !input.starter) throw new Error("repoUrl or starter is required");
   const plan = resolvePlan(input);       // recipe-driven, or today's defaults when no recipe
   const appDir = config.appDir;
 

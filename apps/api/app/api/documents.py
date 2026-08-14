@@ -21,12 +21,13 @@ from ..middleware.auth import get_current_user, get_current_user_or_api_key, get
 from ..core.security import verify_token
 from starlette.responses import StreamingResponse
 from ..services import run_stream
+from ..services import doc_presence
 from ..services import activity_log
 from ..services import mentions
 from ..services import attachments
 from ..models.user import User
 from ..models.repository import Repository
-from ..models.document import Document, DocumentRevision, DocumentLockLog, Folder, DocumentReview, DocumentComment, SpecSection, AcceptanceCriterion, ACStatus, ContextType, ContextStatus, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, DocumentVerification, DocumentSignoff, SpecQuestion, next_ac_ref
+from ..models.document import Document, DocumentRevision, DocumentLockLog, Folder, DocumentReview, DocumentComment, DocumentCommentReaction, SpecSection, AcceptanceCriterion, ACStatus, ContextType, ContextStatus, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, DocumentVerification, DocumentSignoff, SpecQuestion, next_ac_ref
 from ..services import context_taxonomy
 from ..services import document_categories
 from ..schemas.document import (
@@ -1029,6 +1030,44 @@ def _resolve_document_or_404(owner: str, repo: str, doc_id: str, db: Session, cu
     return document
 
 
+# ── live presence (who's viewing/editing this PRD right now) ─────────────────────
+
+class PresenceHeartbeatBody(BaseModel):
+    editing: bool = False
+
+
+@router.post("/{doc_id}/presence/heartbeat")
+async def doc_presence_heartbeat(owner: str, repo: str, doc_id: str,
+                                 body: PresenceHeartbeatBody = PresenceHeartbeatBody(),
+                                 db: Session = Depends(get_db),
+                                 current_user: User = Depends(get_current_user_or_api_key)):
+    """Mark the current user present on this doc (``editing`` = actively typing vs just viewing) and
+    return everyone present now. Ephemeral (Redis, ~30s TTL); the doc view beats this every ~15s."""
+    _resolve_document_or_404(owner, repo, doc_id, db, current_user)
+    present = doc_presence.heartbeat(doc_id, user_id=str(current_user.id),
+                                     name=current_user.username or "user", editing=body.editing)
+    return {"present": present, "you": str(current_user.id)}
+
+
+@router.get("/{doc_id}/presence")
+async def doc_presence_list(owner: str, repo: str, doc_id: str,
+                            db: Session = Depends(get_db),
+                            current_user: User = Depends(get_current_user_or_api_key)):
+    """Everyone currently present on this doc (fresh heartbeat within the TTL)."""
+    _resolve_document_or_404(owner, repo, doc_id, db, current_user)
+    return {"present": doc_presence.list_present(doc_id), "you": str(current_user.id)}
+
+
+@router.post("/{doc_id}/presence/leave")
+async def doc_presence_leave(owner: str, repo: str, doc_id: str,
+                             db: Session = Depends(get_db),
+                             current_user: User = Depends(get_current_user_or_api_key)):
+    """Drop the current user from presence immediately (on close/blur). Best-effort."""
+    _resolve_document_or_404(owner, repo, doc_id, db, current_user)
+    doc_presence.leave(doc_id, user_id=str(current_user.id))
+    return {"ok": True}
+
+
 @router.get("/{doc_id}/quality-scores", response_model=SpecQualityReport)
 async def get_quality_scores(
     owner: str,
@@ -1465,6 +1504,9 @@ async def update_document(
             update_dict["context_type"] = context_taxonomy.coerce_type(update_dict["context_type"])
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e))
+
+    if update_dict.get("collaboration_mode") not in (None, "async", "live"):
+        raise HTTPException(status_code=422, detail="collaboration_mode must be 'async' or 'live'")
 
     # Category is not a plain column: resolve slug/name/id → category_id. An empty-string
     # 'category' (or explicit category_id=None) clears the category.
@@ -2763,6 +2805,20 @@ async def list_reviews(
     ]
 
 
+def _reactions_map(db: Session, comment_ids: list, user_id) -> dict:
+    """``{comment_id: {emoji: {count, mine}}}`` for a set of comments (batch — no N+1)."""
+    if not comment_ids:
+        return {}
+    out: dict = {}
+    for r in db.query(DocumentCommentReaction).filter(
+            DocumentCommentReaction.comment_id.in_(comment_ids)).all():
+        bucket = out.setdefault(str(r.comment_id), {}).setdefault(r.emoji, {"count": 0, "mine": False})
+        bucket["count"] += 1
+        if str(r.user_id) == str(user_id):
+            bucket["mine"] = True
+    return out
+
+
 @router.post("/{doc_id}/comments")
 async def add_document_comment(
     owner: str,
@@ -2786,6 +2842,14 @@ async def add_document_comment(
             detail="Document not found",
         )
 
+    if data.parent_comment_id is not None:
+        parent = db.query(DocumentComment).filter(
+            DocumentComment.id == data.parent_comment_id,
+            DocumentComment.document_id == doc_id,
+        ).first()
+        if not parent:
+            raise HTTPException(status_code=404, detail="Parent comment not found on this document")
+
     comment = DocumentComment(
         document_id=doc_id,
         review_id=data.review_id,
@@ -2796,6 +2860,7 @@ async def add_document_comment(
         line_end=data.line_end,
         anchor_text=data.anchor_text,
         revision_number=data.revision_number,
+        parent_comment_id=data.parent_comment_id,
     )
     db.add(comment)
     db.commit()
@@ -2824,6 +2889,8 @@ async def add_document_comment(
         "resolved_by_username": None,
         "resolved_at": None,
         "revision_number": comment.revision_number,
+        "parent_comment_id": str(comment.parent_comment_id) if comment.parent_comment_id else None,
+        "reactions": {},
         "created_at": str(comment.created_at),
         "attachments": attachments.serialized_for(db, "doc_comment", comment.id, owner, repo),
     }
@@ -2855,6 +2922,8 @@ async def list_document_comments(
         DocumentComment.document_id == doc_id,
     ).order_by(DocumentComment.created_at).all()
 
+    reactions = _reactions_map(db, [c.id for c in comments], current_user.id)
+
     return [
         {
             "id": str(c.id),
@@ -2871,6 +2940,8 @@ async def list_document_comments(
             "resolved_by_username": c.resolver.username if c.resolver else None,
             "resolved_at": str(c.resolved_at) if c.resolved_at else None,
             "revision_number": c.revision_number,
+            "parent_comment_id": str(c.parent_comment_id) if c.parent_comment_id else None,
+            "reactions": reactions.get(str(c.id), {}),
             "created_at": str(c.created_at),
             "attachments": attachments.serialized_for(db, "doc_comment", c.id, owner, repo),
         }
@@ -2928,6 +2999,42 @@ async def resolve_comment(
         "resolved_by_username": comment.resolver.username if comment.resolver else None,
         "resolved_at": str(comment.resolved_at) if comment.resolved_at else None,
     }
+
+
+class ReactionBody(BaseModel):
+    emoji: str = Field(..., min_length=1, max_length=16)
+
+
+@router.post("/{doc_id}/comments/{comment_id}/reactions")
+async def toggle_comment_reaction(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    comment_id: str,
+    data: ReactionBody,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Toggle an emoji reaction on a comment (add if absent, remove if present). Any reader of the
+    doc may react. Returns the comment's aggregated reactions ``{emoji: {count, mine}}``."""
+    repository = get_repo_for_reviewer(owner, repo, doc_id, db, current_user)
+    comment = db.query(DocumentComment).filter(
+        DocumentComment.id == comment_id, DocumentComment.document_id == doc_id,
+    ).first()
+    if not comment:
+        raise HTTPException(status_code=404, detail="Comment not found")
+
+    existing = db.query(DocumentCommentReaction).filter(
+        DocumentCommentReaction.comment_id == comment_id,
+        DocumentCommentReaction.user_id == current_user.id,
+        DocumentCommentReaction.emoji == data.emoji,
+    ).first()
+    if existing:
+        db.delete(existing)
+    else:
+        db.add(DocumentCommentReaction(comment_id=comment.id, user_id=current_user.id, emoji=data.emoji))
+    db.commit()
+    return {"comment_id": comment_id, "reactions": _reactions_map(db, [comment.id], current_user.id).get(comment_id, {})}
 
 
 # ── Spec Sections ────────────────────────────────────────────────────────

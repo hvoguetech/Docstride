@@ -20,7 +20,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Sparkles, Upload, Loader2, FileText, Activity, Plus, X, Send, Check, UserPlus, GitBranch, Puzzle, Plug, Folder } from 'lucide-react';
+import { Sparkles, Upload, Loader2, FileText, Activity, Plus, X, Send, Check, UserPlus, GitBranch, Puzzle, Plug, Folder, Rocket } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import {
@@ -147,6 +147,7 @@ export function SpecStudioChat({
   scanRepos,
   onOpenScanPicker,
   onImportRepo,
+  onGenerateApp,
   specs,
   onSelectSpec,
   activeSpecId,
@@ -191,6 +192,7 @@ export function SpecStudioChat({
   scanRepos?: { owner: string; repo: string; github_url: string; branch: string | null }[];
   onOpenScanPicker?: () => void;             // open the multi-select "attach repos to scan" picker
   onImportRepo?: () => void;                 // open the "Import repo from GitHub" dialog (the + > GitHub CTA)
+  onGenerateApp?: (prompt: string) => void;  // + > Generate app (atlas #590): scaffold a live app from the prompt
   // The cross-project spec switcher, folded into the + menu — pick a spec to make it active.
   specs?: { id: string; title: string; readiness?: string; category?: { name: string } | null }[];
   onSelectSpec?: (id: string) => void;
@@ -1408,6 +1410,14 @@ export function SpecStudioChat({
                   <DropdownMenuSeparator />
                   <DropdownMenuItem className="gap-2" onClick={() => onOpenScanPicker()}>
                     <GitBranch className="h-4 w-4" /> Attach repos to scan
+                  </DropdownMenuItem>
+                </>
+              )}
+              {onGenerateApp && workspaceSlug && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem className="gap-2" onClick={() => onGenerateApp(prompt)}>
+                    <Rocket className="h-4 w-4" /> Generate app
                   </DropdownMenuItem>
                 </>
               )}

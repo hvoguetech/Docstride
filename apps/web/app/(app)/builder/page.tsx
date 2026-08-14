@@ -28,6 +28,8 @@ import { BuilderSpec } from './builder-spec';
 import { SpecActions } from './spec-actions';
 import { SpecQuestionsPanel } from '../[owner]/[repo]/docs/[docId]/spec-questions-panel';
 import { ImportRepoDialog } from '@/components/builder/import-repo-dialog';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { GenerateAppPane } from '@/components/preview/generate-app-pane';
 import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import {
@@ -120,6 +122,13 @@ const MORE_TABS = [
   { v: 'design', label: 'Design', icon: PenTool },
   { v: 'test', label: 'Test Report', icon: ClipboardCheck },
 ] as const;
+// Tabs hidden from the Builder bar — agent-execution internals that add confusion to the spec/app
+// builder flow (the assurance/agent-run direction is PAUSED, not removed). The tabs + their
+// TabsContent stay defined below so restoring one is just deleting it from this set; the run event
+// timeline is still reachable at /{owner}/{repo}/runs via the repo nav. Empty set → nothing hidden.
+const HIDDEN_TABS = new Set<string>(['runs', 'decisions', 'test']);
+const VISIBLE_PRIMARY = PRIMARY_TABS.filter((t) => !HIDDEN_TABS.has(t.v));
+const VISIBLE_MORE = MORE_TABS.filter((t) => !HIDDEN_TABS.has(t.v));
 
 export default function BuilderPage() {
   const router = useRouter();
@@ -128,6 +137,8 @@ export default function BuilderPage() {
   const [activeBranch, setActiveBranch] = useState<string>(''); // the active repo's branch (shown atop chat)
   const [importOpen, setImportOpen] = useState(false);      // "Import repo from GitHub" dialog
   const [scanOpen, setScanOpen] = useState(false);          // "Attach repos to scan" dialog (#501/#502)
+  const [genOpen, setGenOpen] = useState(false);            // "Generate app" dialog (atlas #590)
+  const [genPrompt, setGenPrompt] = useState('');           // prompt seeded from the composer
   // Repos attached to SCAN for grounding (atlas #502) — extra grounding sources, no project created.
   // For a project-bound spec these are IN ADDITION to the project's own repo (the base).
   const [scanRepos, setScanRepos] = useState<ScanRepo[]>([]);
@@ -448,7 +459,7 @@ export default function BuilderPage() {
   };
 
 
-  const moreActive = MORE_TABS.find((t) => t.v === activeTab) || null;
+  const moreActive = VISIBLE_MORE.find((t) => t.v === activeTab) || null;
 
   return (
     <div className="builder-scope flex h-[calc(100vh-4rem)] flex-col overflow-hidden bg-background">
@@ -539,6 +550,16 @@ export default function BuilderPage() {
           loadSpecs();          // refresh the switcher so the imported project's specs appear
         }}
       />
+
+      {/* Generate app (atlas #590/#591) — prompt → scaffolded Vite+React+Supabase app + live preview. */}
+      <Dialog open={genOpen} onOpenChange={setGenOpen}>
+        <DialogContent className="max-w-4xl">
+          <DialogHeader><DialogTitle>Generate an app</DialogTitle></DialogHeader>
+          {workspaceSlug
+            ? <GenerateAppPane workspaceSlug={workspaceSlug} initialPrompt={genPrompt} />
+            : <p className="text-sm text-muted-foreground">Pick a workspace first.</p>}
+        </DialogContent>
+      </Dialog>
 
       {/* Attach repos to SCAN for grounding (atlas #501/#502) — hidden (SCAN_ENABLED). */}
       {SCAN_ENABLED && (
@@ -651,6 +672,7 @@ export default function BuilderPage() {
             scanRepos={SCAN_ENABLED ? scanRepos : []}
             onOpenScanPicker={SCAN_ENABLED ? () => setScanOpen(true) : undefined}
             onImportRepo={() => setImportOpen(true)}
+            onGenerateApp={(p) => { setGenPrompt(p); setGenOpen(true); }}
             specs={allSpecs}
             onSelectSpec={(id) => { const s = allSpecs.find((x) => x.id === id); if (s) pickSpec(s); }}
             activeSpecId={activeDocId || null}
@@ -677,11 +699,12 @@ export default function BuilderPage() {
         <div className="hidden w-[42%] max-w-[720px] shrink-0 flex-col overflow-hidden lg:flex">
           <Tabs value={activeTab} onValueChange={setActiveTab} className="flex h-full flex-col">
             <div className="flex items-center gap-1 border-b px-2 py-2">
-              {PRIMARY_TABS.map((t) => (
+              {VISIBLE_PRIMARY.map((t) => (
                 <TabPill key={t.v} active={activeTab === t.v} onClick={() => setActiveTab(t.v)} icon={t.icon}>
                   {t.label}
                 </TabPill>
               ))}
+              {VISIBLE_MORE.length > 0 && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <button
@@ -698,13 +721,14 @@ export default function BuilderPage() {
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  {MORE_TABS.map((t) => (
+                  {VISIBLE_MORE.map((t) => (
                     <DropdownMenuItem key={t.v} onClick={() => setActiveTab(t.v)} className="gap-2">
                       <t.icon className="h-4 w-4" /> {t.label}
                     </DropdownMenuItem>
                   ))}
                 </DropdownMenuContent>
               </DropdownMenu>
+              )}
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto p-4">

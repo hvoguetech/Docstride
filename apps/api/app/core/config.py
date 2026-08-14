@@ -145,6 +145,14 @@ class Settings(BaseSettings):
     # and Neon, not ORCHESTRATOR_URL. Unset → the preview route is disabled and only E2B is active.
     FREESTYLE_SERVICE_URL: Optional[str] = None
     FREESTYLE_SERVICE_SECRET: Optional[str] = None
+    # Pooled dev Supabase for generated-app previews (atlas #591). A single Atlas-owned Supabase
+    # project injected as VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY into EVERY greenfield preview
+    # during iteration — so a scaffolded app can talk to a real backend without per-app provisioning.
+    # The user's OWN project is provisioned only at Publish (#594). Shared across previews (no per-
+    # preview isolation yet — that arrives with project-per-app at Publish). Anon key only, never
+    # service_role. Unset → the preview boots with Supabase unconfigured (the starter degrades).
+    PREVIEW_SUPABASE_URL: Optional[str] = None
+    PREVIEW_SUPABASE_ANON_KEY: Optional[str] = None
     # Activepieces connector engine (atlas #503/#504). Base URL of the self-hosted CE instance we
     # consume connectors from. Unset → the Connections feature is disabled (endpoints return
     # "not configured"). The catalog (/api/v1/pieces) is public; per-workspace connections + OAuth

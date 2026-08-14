@@ -420,17 +420,23 @@ async def codemod(
     migration_id: str,
     owner: str,
     repo: str,
+    apply_mode: str = "guided",
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Launch Codemod — repoint the app to the target (Vercel env vars, or rewrite client.ts + push
-    branch ``atlas/migrate``). Requires a provisioned target."""
+    """Launch Codemod — produce the repoint change-set for the target (Vercel env vars / vercel.json
+    rewrite / client.ts edit). ``apply_mode`` (default ``guided``) hands you the exact changes to
+    apply YOURSELF and touches nothing; ``assisted`` applies them (sets Vercel env vars, or rewrites
+    + pushes the review branch ``ros/migrate`` — no force-clobber). Requires a provisioned target."""
+    if apply_mode not in ("guided", "assisted"):
+        raise HTTPException(status_code=422, detail="apply_mode must be 'guided' or 'assisted'")
     repository = get_repository_or_404(owner, repo, db, current_user)
     migration = _get_or_404(db, migration_id)
     if not (migration.target or {}).get("vercel_project_id"):
         raise HTTPException(status_code=400, detail="Run Provision before Codemod (no target yet).")
     launched = _launch_run(db, repository=repository, migration=migration, current_user=current_user,
-                           runtime="migration_codemod", agent_name="migration-codemod", stage="codemod")
+                           runtime="migration_codemod", agent_name="migration-codemod", stage="codemod",
+                           extra={"apply_mode": apply_mode})
     db.refresh(migration)
     return {"migration": _migration_dict(migration), **launched}
 

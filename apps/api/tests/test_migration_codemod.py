@@ -41,10 +41,42 @@ def test_classic_env_reading_lovable_cloud_is_env_only():
     assert plan["mode"] == "env_only"
 
 
-def test_custom_api_is_manual_with_urls():
+def test_custom_api_manual_emits_vercel_rewrite():
     plan = plan_codemod({"backend": "custom_api", "api_base_urls": ["https://api.example.com"]}, {})
-    assert plan["mode"] == "manual"
-    assert "https://api.example.com" in plan["notes"][0]
+    assert plan["mode"] == "manual"                                    # no env override to use
+    # even without env vars, it routes via the user's Vercel: base = /api + a rewrite to the backend
+    assert plan["vercel_rewrites"] == [
+        {"source": "/api/:path*", "destination": "https://api.example.com/:path*"}]
+
+
+def test_custom_api_env_only_routes_through_vercel():
+    # studytide-shaped: prod backend + dev + CORS proxy + analytics, with env-var overrides
+    det = {
+        "backend": "custom_api",
+        "api_base_urls": ["http://localhost:5001", "https://api.allorigins.win/raw?url=",
+                          "https://api.mixpanel.com", "https://py-be.edukator.ai"],
+        "api_env_vars": ["VITE_APP_ENV", "VITE_API_BASE_URL"],
+    }
+    plan = plan_codemod(det, {})
+    assert plan["mode"] == "env_only"
+    # the frontend points at its OWN Vercel origin, NOT the raw backend
+    assert plan["env_values"] == {"VITE_APP_ENV": "production", "VITE_API_BASE_URL": "/api"}
+    # Vercel proxies /api → the external backend (no CORS)
+    assert plan["vercel_rewrites"] == [
+        {"source": "/api/:path*", "destination": "https://py-be.edukator.ai/:path*"}]
+    # the CORS proxy is dropped (the rewrite replaces it)
+    assert plan["drop_cors_proxy"] == ["https://api.allorigins.win/raw?url="]
+    joined = " ".join(plan["notes"])
+    assert "https://py-be.edukator.ai" not in plan["env_values"]["VITE_API_BASE_URL"]  # not the raw host
+    assert "mixpanel" in joined and "leave as-is" in joined            # analytics untouched
+
+
+def test_custom_api_url_classification():
+    from app.services.migration_codemod import _classify_api_url
+    assert _classify_api_url("http://localhost:5001") == "dev"
+    assert _classify_api_url("https://api.allorigins.win/raw?url=") == "proxy"
+    assert _classify_api_url("https://api.mixpanel.com") == "analytics"
+    assert _classify_api_url("https://py-be.edukator.ai") == "backend"
 
 
 def test_no_backend_is_noop():
@@ -106,3 +138,45 @@ def test_classify_custom_api_captures_base_url():
     det = classify(paths, files)
     assert det["backend"] == "custom_api"
     assert "https://api.acme.io/v1" in det["api_base_urls"]
+
+
+# ── apply_mode: guided (default) must not touch the repo / Vercel ───────────────────
+
+def test_codemod_branch_is_ros_migrate():
+    from app.services.migration_codemod import CODEMOD_BRANCH
+    assert CODEMOD_BRANCH == "ros/migrate"
+
+
+def test_codemod_guided_default_mutates_nothing(db, repo, monkeypatch):
+    from app.services import migration_codemod as mc, run_stream, freestyle_client, vercel_client
+    from app.models.migration import Migration
+    from app.models.agent_trace import AgentRun
+    monkeypatch.setattr(run_stream, "publish", lambda *a, **k: None)
+
+    calls = {"vm": 0, "vercel": 0}
+    monkeypatch.setattr(freestyle_client, "run_commands",
+                        lambda **k: calls.__setitem__("vm", calls["vm"] + 1) or {"results": []})
+    monkeypatch.setattr(vercel_client, "set_env",
+                        lambda *a, **k: calls.__setitem__("vercel", calls["vercel"] + 1))
+
+    mig = Migration(
+        repository_id=repo.id, source_repo="https://github.com/o/app.git",
+        detected={"backend": "custom_api", "archetype": "classic_spa",
+                  "api_base_urls": ["http://localhost:5001", "https://py-be.edukator.ai"],
+                  "api_env_vars": ["VITE_APP_ENV", "VITE_API_BASE_URL"]},
+        target={"vercel_project_id": "prj_1"}, status="running")
+    db.add(mig); db.commit(); db.refresh(mig)
+    run = AgentRun(repository_id=repo.id, runtime="migration_codemod", agent_name="migration-codemod",
+                   engine_input={"migration_id": str(mig.id)},  # no apply_mode → defaults to guided
+                   status="running")
+    db.add(run); db.commit(); db.refresh(run)
+
+    outcome = mc.MigrationCodemodEngine().execute(db, run)
+    assert outcome.status == "completed"
+    assert calls["vm"] == 0 and calls["vercel"] == 0            # touched NOTHING
+    db.refresh(mig)
+    art = mig.stages["codemod"]["artifacts"]
+    assert art["apply_mode"] == "guided"
+    # the change-set the user applies themselves is present
+    assert art["plan"]["vercel_rewrites"] == [
+        {"source": "/api/:path*", "destination": "https://py-be.edukator.ai/:path*"}]

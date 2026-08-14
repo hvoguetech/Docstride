@@ -189,6 +189,12 @@ class Document(Base):
         nullable=False
     )
 
+    # Multi-user collaboration mode (Phase 2+): 'async' (lock + revisions, the default) or 'live'
+    # (real-time co-edit — Phase 1). Per-doc; the author chooses which mode to use.
+    collaboration_mode = Column(
+        String(10), nullable=False, default="async", server_default="async",
+    )
+
     # Lock fields
     is_locked = Column(
         Boolean,
@@ -573,6 +579,12 @@ class DocumentComment(Base):
     resolved_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
     resolved_at = Column(DateTime(timezone=True), nullable=True)
     revision_number = Column(Integer, nullable=True)
+    # Threading (collaborative PRD, atlas #599): a reply points at its parent comment; top-level
+    # comments have none. CASCADE so deleting a thread root removes its replies.
+    parent_comment_id = Column(
+        UUID(as_uuid=True), ForeignKey("document_comments.id", ondelete="CASCADE"),
+        nullable=True, index=True,
+    )
     created_at = Column(
         DateTime(timezone=True),
         server_default=func.now(),
@@ -587,6 +599,26 @@ class DocumentComment(Base):
 
     def __repr__(self) -> str:
         return f"<DocumentComment(id={self.id}, document_id={self.document_id})>"
+
+
+class DocumentCommentReaction(Base):
+    """An emoji reaction on a document comment (collaborative PRD, atlas #599). One row per
+    (comment, user, emoji) — toggling removes it."""
+
+    __tablename__ = "document_comment_reactions"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    comment_id = Column(
+        UUID(as_uuid=True), ForeignKey("document_comments.id", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    user_id = Column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True,
+    )
+    emoji = Column(String(16), nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (UniqueConstraint("comment_id", "user_id", "emoji", name="uq_doc_comment_reaction"),)
 
 
 # Annotation status: active (anchored) | stale (span not found at the current revision — needs

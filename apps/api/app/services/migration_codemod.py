@@ -40,7 +40,7 @@ from .migration_engine import SourceParseError, parse_source_repo
 logger = logging.getLogger(__name__)
 
 _PREVIEW_MAX = 2000
-CODEMOD_BRANCH = "atlas/migrate"
+CODEMOD_BRANCH = "ros/migrate"
 
 # String-literal assignments in a Lovable-generated client.ts we repoint (name[:=]"...").
 _URL_ASSIGN = re.compile(r'((?:SUPABASE_URL|VITE_SUPABASE_URL)\s*[:=]\s*)"[^"]*"')
@@ -48,6 +48,24 @@ _KEY_ASSIGN = re.compile(
     r'((?:SUPABASE_PUBLISHABLE_KEY|VITE_SUPABASE_PUBLISHABLE_KEY|SUPABASE_ANON_KEY'
     r'|VITE_SUPABASE_ANON_KEY|SUPABASE_KEY)\s*[:=]\s*)"[^"]*"'
 )
+
+
+# Buckets for detected external URLs so Codemod guides precisely, instead of "repoint everything".
+_ANALYTICS_HOSTS = ("mixpanel", "google-analytics", "googletagmanager", "segment.io", "segment.com",
+                    "posthog", "sentry.io", "amplitude", "hotjar", "fullstory", "datadoghq")
+_PROXY_HOSTS = ("allorigins", "cors-anywhere", "corsproxy", "thingproxy")
+
+
+def _classify_api_url(u: str) -> str:
+    """Bucket a detected URL: dev (localhost) | proxy (CORS) | analytics (telemetry) | backend."""
+    low = u.lower()
+    if "localhost" in low or "127.0.0.1" in low or "0.0.0.0" in low:
+        return "dev"
+    if any(h in low for h in _PROXY_HOSTS):
+        return "proxy"
+    if any(h in low for h in _ANALYTICS_HOSTS):
+        return "analytics"
+    return "backend"
 
 
 def rewrite_client_ts(content: str, url: str, key: str) -> str:
@@ -101,11 +119,60 @@ def plan_codemod(det: dict, target: dict) -> dict:
                 "needs_anon_key": False, "notes": notes}
 
     if backend == "custom_api":
+        # Route the SPA's API calls through the user's OWN Vercel (same-origin `/api`) and let Vercel
+        # rewrite to the external backend server-side. This is what actually works: a direct
+        # browser→backend call hits CORS (why these apps carry a CORS proxy), whereas a same-origin
+        # call proxied by Vercel doesn't — so the CORS proxy is dropped and the backend URL lives in
+        # vercel.json, not the client bundle. The backend itself stays external / out of scope.
         urls = det.get("api_base_urls") or []
-        notes.append("Custom external API is out of scope — repoint the hardcoded base URL(s) "
-                     "manually: " + (", ".join(urls) if urls else "(none detected)") + ".")
-        return {"mode": "manual", "env_names": [], "source_edits": ["src/config/environments.ts"],
-                "needs_anon_key": False, "notes": notes}
+        env_vars = det.get("api_env_vars") or []
+        cats: dict[str, list[str]] = {}
+        for u in urls:
+            cats.setdefault(_classify_api_url(u), []).append(u)
+        backends = cats.get("backend", [])
+        proxies = cats.get("proxy", [])
+        # One rewrite per detected backend host → /api (or /api-N for extras). Path is preserved.
+        rewrites = []
+        for i, b in enumerate(backends):
+            prefix = "/api" if i == 0 else f"/api-{i + 1}"
+            rewrites.append({"source": f"{prefix}/:path*", "destination": f"{b.rstrip('/')}/:path*"})
+        base_url = "/api"  # the app calls its own origin
+
+        env_values: dict[str, str] = {}
+        if "VITE_APP_ENV" in env_vars:
+            env_values["VITE_APP_ENV"] = "production"
+        for v in ("VITE_API_BASE_URL", "VITE_API_URL"):
+            if v in env_vars:
+                env_values[v] = base_url
+
+        if backends:
+            notes.append(f"Route API calls through your Vercel: set the base URL to {base_url} and add a "
+                         "vercel.json rewrite → " + ", ".join(backends)
+                         + " (same-origin, no CORS; backend stays external).")
+        if proxies:
+            notes.append("Delete the CORS proxy — the Vercel rewrite replaces it: " + ", ".join(proxies) + ".")
+        if cats.get("dev"):
+            notes.append("Dev/localhost URL(s) unused once VITE_APP_ENV=production: "
+                         + ", ".join(cats["dev"]) + ".")
+        if cats.get("analytics"):
+            notes.append("Analytics/telemetry — leave as-is (not a backend): "
+                         + ", ".join(cats["analytics"]) + ".")
+        if len(backends) > 1:
+            notes.append("Multiple backends detected — extra rewrites use /api-2, /api-3…; confirm the mapping.")
+
+        common = {"env_values": env_values, "vercel_rewrites": rewrites, "drop_cors_proxy": proxies,
+                  "needs_anon_key": False, "notes": notes}
+        if backends and env_vars:
+            notes.insert(0, "Repoint on Vercel — no source edit. Set "
+                         + "; ".join(f"{k}={v}" for k, v in env_values.items())
+                         + " and add the vercel.json rewrite below.")
+            return {"mode": "env_only", "env_names": env_vars, "source_edits": [], **common}
+        if backends:
+            notes.insert(0, f"Set the API base to {base_url} in src/config/environments.ts and add the "
+                         "vercel.json rewrite below (the app has no env override to use).")
+            return {"mode": "manual", "env_names": [], "source_edits": ["src/config/environments.ts"], **common}
+        notes.append("No external backend URL detected — nothing to route.")
+        return {"mode": "manual", "env_names": [], "source_edits": ["src/config/environments.ts"], **common}
 
     notes.append("No backend detected — nothing to repoint.")
     return {"mode": "noop", "env_names": [], "source_edits": [],
@@ -186,9 +253,17 @@ class MigrationCodemodEngine(run_engine.RunEngine):
         checklist = oauth_checklist(det, target) if det.get("backend") == "supabase" else []
         emit("Codemod plan: " + "; ".join(plan["notes"]) + "\n")
 
-        if plan["mode"] in ("noop", "manual"):
-            note = plan["notes"][0] if plan["notes"] else "Nothing to repoint."
-            return done(note, artifacts={"plan": plan, "oauth_checklist": checklist})
+        # apply_mode governs whether Codemod TOUCHES the repo/Vercel (accountability: no unconfirmed
+        # source/config change). 'guided' (DEFAULT) hands the change-set to the user and mutates
+        # nothing; 'assisted' actually applies it (set Vercel env vars / rewrite + push a review branch,
+        # no --force clobber). manual/noop have nothing to auto-apply regardless.
+        apply_mode = (params.get("apply_mode") or "guided").lower()
+        if apply_mode != "assisted" or plan["mode"] in ("noop", "manual"):
+            head = plan["notes"][0] if plan["notes"] else "Nothing to repoint."
+            note = head if plan["mode"] in ("noop", "manual") else \
+                "Guided mode — nothing was changed. Apply this change-set yourself: " + head
+            return done(note, artifacts={"plan": plan, "oauth_checklist": checklist,
+                                         "apply_mode": "guided" if apply_mode != "assisted" else apply_mode})
 
         # From here (env_only / source_edit) we repoint to the new project → need its publishable key.
         try:
@@ -268,9 +343,9 @@ class MigrationCodemodEngine(run_engine.RunEngine):
             f"echo '{b64}' | base64 -d > {path}",
             f"git checkout -B {CODEMOD_BRANCH}",
             f'git add -A && git commit -m "chore(migrate): repoint Supabase client to target project (atlas)"',
-            f"git push -u origin {CODEMOD_BRANCH} --force",
+            f"git push -u origin {CODEMOD_BRANCH} --force-with-lease",
         ]
-        emit(f"Rewriting {path} in a VM and pushing branch {CODEMOD_BRANCH}…\n")
+        emit(f"Rewriting {path} in a VM and pushing review branch {CODEMOD_BRANCH} (assisted mode)…\n")
         res = freestyle_client.run_commands(repo_url=repo_url, commands=commands, git_token=git_token)
         if res is None:
             return fail("vm_error", "Couldn't reach the VM service to run the Codemod commands.")

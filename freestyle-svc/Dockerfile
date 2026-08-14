@@ -14,5 +14,9 @@ ENV NODE_ENV=production
 COPY package.json package-lock.json* ./
 RUN npm install --omit=dev
 COPY --from=build /app/dist ./dist
+# Greenfield starter templates (atlas #590). Bundled WITH the service so the scaffold path uploads
+# them into the preview VM at boot — decoupled from the Freestyle snapshot (no image rebuild to add
+# or update a starter, and no risk of a full-snapshot rebuild regressing the baked toolchain/skills).
+COPY starters ./starters
 EXPOSE 3000
 CMD ["node", "dist/server.js"]
