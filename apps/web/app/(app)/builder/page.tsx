@@ -281,6 +281,14 @@ export default function BuilderPage() {
       .catch(() => router.push(`/workspaces/${workspaceSlug}/docs/${docId}`));
   };
 
+  // /spec drafted a spec from the active chat. Unlike the rail "Promote to spec", this does NOT
+  // navigate or leave session mode — the spec drafts in the background and SessionChat shows an
+  // "open spec" banner. Here we just refresh the lists so the new spec + session state are current.
+  const handleSpecDrafted = (_docId: string) => {
+    loadSessions(workspaceSlug);
+    loadSpecs();
+  };
+
   // Resolve the active workspace (the one Settings persisted, else the first) so the chat can
   // offer the repo-less draft path.
   useEffect(() => {
@@ -657,7 +665,7 @@ export default function BuilderPage() {
               slug={workspaceSlug}
               sessionId={activeSessionId}
               sessionTitle={activeSessionTitle}
-              onPromoted={handleSessionPromoted}
+              onPromoted={handleSpecDrafted}
               onImportRepo={() => setImportOpen(true)}
               onGenerateApp={() => { setGenPrompt(''); setGenOpen(true); }}
               onNewSpec={(cat) => { setActiveSessionId(null); setActiveDoc(null); setActiveRepo(''); setPresetCategory(cat.slug); }}
