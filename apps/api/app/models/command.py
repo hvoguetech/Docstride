@@ -21,11 +21,11 @@ INVOCATION_STATUSES = ("pending", "claimed", "done", "failed")
 
 # Built-in capabilities that an external command may override (docs/command-overrides-increment-1.md).
 # Each has a published output contract in services/capability_contract.py.
-# Capabilities a workspace may route to an external command TODAY — both hit a synchronous endpoint,
-# so the override is a clean drop-in. 'plan' has a contract + sync hook ready (capability_contract /
-# propose_spec_plan) but is intentionally NOT exposed yet: the /plan command runs a STREAMED planner
-# run (/plan/stream), so routing it to an external agent needs the streamed path wired first.
-OVERRIDABLE_CAPABILITIES = ("refine", "review")
+# Capabilities a workspace may route to an external command. refine/review hit a synchronous
+# endpoint (drop-in override); plan is honored at BOTH the sync endpoint (propose_spec_plan) and the
+# streamed planner run (SpecPlannerEngine), so the external agent's proposal streams through the run
+# timeline exactly like the in-app planner.
+OVERRIDABLE_CAPABILITIES = ("refine", "review", "plan")
 
 
 class Command(Base):

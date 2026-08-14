@@ -226,12 +226,43 @@ class SpecPlannerEngine(RunEngine):
         # Honor recorded answers to this spec's clarifying questions when the caller didn't pass
         # explicit ones — so re-planning after a human answers gets a sharper plan (atlas #263).
         answers = params.get("answers") or spec_questions.answered_pairs(db, document.id)
-        plan = spec_planner.propose_plan(
-            db, document,
-            answers=answers,
-            model=params.get("model") or run.model,
-            on_delta=on_delta,
-        )
+
+        # Capability override (commands/bindings): if this workspace/repo binds 'plan' to an external
+        # command, that agent proposes the epic + stories instead of the in-app planner. Its result
+        # still flows through this run's timeline (below), so the streaming UX is unchanged. Fail
+        # CLOSED — a bound agent that errors or returns a bad shape fails the run (no silent fallback).
+        _cmd = None
+        try:
+            from ..models.repository import Repository as _Repo
+            from . import capability_override
+            _repo = (db.query(_Repo).filter(_Repo.id == document.repository_id).first()
+                     if document.repository_id else None)
+            _cmd = capability_override.resolve(db, _repo, "plan") if _repo is not None else None
+        except Exception:
+            _cmd = None
+
+        if _cmd is not None:
+            from ..models.document import DocumentRevision as _DR
+            from . import capability_contract, command_dispatch
+            on_delta("thinking", f"Delegating to the external plan agent “{_cmd.slug}”…")
+            _rev = db.query(_DR).filter(_DR.id == document.current_revision_id).first()
+            _body = ((_rev.content_text if _rev else "") or "").strip()
+            try:
+                _out = command_dispatch.dispatch_sync(db, _cmd, {
+                    "capability": "plan", "contract_version": capability_contract.CONTRACT_VERSION,
+                    "document_id": str(document.id), "title": document.title, "spec": _body,
+                    "answers": answers or [],
+                })
+                plan = capability_contract.validate("plan", _out)
+            except (command_dispatch.DispatchError, capability_contract.ContractError) as e:
+                return RunOutcome(status="failed", outcome=f"External plan agent failed: {e}")
+        else:
+            plan = spec_planner.propose_plan(
+                db, document,
+                answers=answers,
+                model=params.get("model") or run.model,
+                on_delta=on_delta,
+            )
         # Persist the plan's clarifying questions so they can be answered in the UI (deduped).
         try:
             spec_questions.capture(db, document, plan.get("clarifying_questions") or [], "spec_planner")
