@@ -102,6 +102,25 @@ async def health_check():
     return {"status": "healthy", "version": settings.VERSION}
 
 
+@app.get("/health/ready")
+async def health_ready():
+    """Readiness probe that actually exercises the ORM + DB, so a mapper-init failure or DB outage
+    returns 503 here — unlike ``/health`` (a static 200), which masked the ChangeEvent mapper outage.
+    The post-deploy smoke check in ``scripts/deploy.sh`` hits this and fails a deploy that comes up
+    unhealthy."""
+    from .core.database import SessionLocal
+    from .models.user import User
+    db = SessionLocal()
+    try:
+        db.query(User.id).limit(1).all()   # forces configure_mappers() + a live query
+        return {"ready": True, "version": settings.VERSION}
+    except Exception:
+        logger.exception("readiness probe failed")
+        return JSONResponse(status_code=503, content={"ready": False})
+    finally:
+        db.close()
+
+
 # Import all API routers
 from .api.repositories import router as repositories_router
 from .api.issues import router as issues_router

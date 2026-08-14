@@ -75,6 +75,30 @@ verify() {    # <svc> <deployId> → 0 iff SUCCESS
   echo "⏱️  $svc: $dep still building after 10m — check manually"; return 1
 }
 
+# Post-deploy readiness probe. A build/verify SUCCESS only means the container came UP — it does NOT
+# catch a runtime failure that fires on real requests (e.g. the 2026-08-14 ChangeEvent mapper-init
+# outage: every DB query 500'd while /health stayed 200 and the deploy read SUCCESS). So we hit the
+# DB-backed /health/ready and FAIL the deploy on a 5xx. api only (it owns the DB + that endpoint).
+SMOKE_URL="${SMOKE_URL:-https://api.revora.dev}"
+smoke() {
+  local svc="$1" code
+  [ "$svc" = "api" ] || return 0
+  for i in $(seq 1 12); do          # up to ~60s for the new deploy to start serving
+    sleep 5
+    code="$(curl -s -o /dev/null -m 10 -w '%{http_code}' "$SMOKE_URL/health/ready" 2>/dev/null || echo 000)"
+    case "$code" in
+      2*)  echo "🩺 api: readiness OK ($code)"; return 0 ;;
+      5*)  echo "🚑 api: readiness FAILED — $SMOKE_URL/health/ready returned $code (live but UNHEALTHY)"; return 1 ;;
+      000) printf '   api: readiness — no response yet (%ds)\n' "$((i*5))" ;;
+      *)   echo "🩺 api: readiness $code (non-5xx) — app is up"; return 0 ;;
+    esac
+  done
+  # A probe that never connects (e.g. restricted network / no public egress) must NOT fail an
+  # otherwise-good deploy — only an actual 5xx does.
+  echo "⚠️  api: readiness inconclusive (no response from $SMOKE_URL/health/ready) — verify manually"
+  return 0
+}
+
 deploy_one() {
   local svc="$1" args out dep
   args="$(up_args "$svc")"
@@ -87,7 +111,8 @@ deploy_one() {
   dep="$(printf '%s' "$out" | grep -oE 'id=[0-9a-f-]{36}' | head -1 | cut -d= -f2)"
   [ -z "$dep" ] && { echo "⚠️  $svc: could not parse deployment id — verify manually"; return 1; }
   echo "$svc: deployment $dep"
-  verify "$svc" "$dep"
+  verify "$svc" "$dep" || return 1
+  smoke "$svc"
 }
 
 # ── main ──────────────────────────────────────────────────────────────────────

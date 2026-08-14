@@ -1,0 +1,101 @@
+name: CI
+
+# Minimal, fast, GREEN gates on every PR + push to the mainline. The api-mappers job alone would
+# have caught the 2026-08-14 ChangeEvent mapper-init outage (a bad relationship broke EVERY ORM
+# query, yet the build + health check went green). Expand api-tests as the suite is hardened for CI.
+on:
+  pull_request:
+  push:
+    branches: [context-supply-chain-and-ui-fixes]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  api-mappers:
+    name: API import + SQLAlchemy mappers
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: apps/api/requirements.txt
+      - run: pip install -r requirements.txt
+      # Pure model configuration — no DB needed. Raises on any ambiguous-FK / bad relationship
+      # (exactly the class of bug that took prod down), so it's the cheapest high-value guard.
+      - name: Configure all mappers
+        run: python -c "import app.models; from sqlalchemy.orm import configure_mappers; configure_mappers(); print('all mappers configured OK')"
+
+  api-tests:
+    name: API tests (core)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/api
+    services:
+      postgres:
+        # pgvector image → ships ltree + pgcrypto + vector, which the migrations CREATE EXTENSION.
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: gh_projects_clone
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gh_projects_clone
+      REDIS_URL: redis://localhost:6379/0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: apps/api/requirements.txt
+      - run: pip install -r requirements.txt
+      - name: Migrate schema (alembic → head; migrations create the extensions)
+        run: alembic upgrade head
+      # A core, worker-free subset (green today). Every one uses the client fixture, so they also
+      # re-catch mapper/model breakage against a real Postgres. Broaden as flaky/worker-bound tests
+      # are isolated.
+      - name: pytest (core)
+        run: >-
+          python -m pytest -q
+          tests/test_command_overrides.py
+          tests/test_chat_sessions.py
+          tests/test_section_refine.py
+          tests/test_spec_studio.py
+          tests/test_external_commands.py
+          tests/test_command_triggers.py
+
+  web-typecheck:
+    name: Web typecheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 8
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: tsc --noEmit (web)
+        run: pnpm --filter @gh-projects-clone/web exec tsc --noEmit
