@@ -22,7 +22,7 @@ dispatch that returns JSON inline.
 
 ## Pieces
 
-1. **`command_bindings` table** (migration `0112`, chained after cscf's `0111`). `(workspace_id, repository_id?, capability,
+1. **`command_bindings` table** (migration `0113`, chained after cscf's `0112`). `(workspace_id, repository_id?, capability,
    command_id, enabled)`. A repo-scoped binding (`repository_id` set) overrides a workspace-default
    binding (`repository_id` NULL) overrides the built-in. Partial unique indexes keep one binding per
    `(workspace, capability)` and one per `(workspace, repo, capability)`.

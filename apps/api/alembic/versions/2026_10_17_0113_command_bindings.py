@@ -5,8 +5,8 @@ running a built-in capability (e.g. /refine) dispatches to an external workflow 
 prompt flow. A repo-scoped binding overrides a workspace-default one. Additive + idempotent.
 (docs/command-overrides-increment-1.md)
 
-Revision ID: 0112
-Revises: 0111
+Revision ID: 0113
+Revises: 0112
 """
 
 from alembic import op
@@ -14,8 +14,8 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 
-revision = "0112"
-down_revision = "0111"
+revision = "0113"
+down_revision = "0112"
 branch_labels = None
 depends_on = None
 
