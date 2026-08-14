@@ -28,7 +28,10 @@ type Session = { id: string; title: string | null; updated_at?: string | null; l
 type Doc = { id: string; title: string; updated_at?: string | null; category?: { name: string } | string | null };
 
 type Kind = 'chat' | 'spec' | 'doc';
-type Item = { kind: Kind; id: string; title: string; updated_at?: string | null; group: string; active: boolean };
+// `kind` drives DISPLAY (icon + Type group + Filter); `source` drives the OPEN path — a workspace-level
+// spec displays as a spec (kind='spec') but opens in place like a doc (source='doc'), since it isn't in
+// the project-bound /builder/specs list that onSelectSpec/pickSpec needs owner/repo for.
+type Item = { source: Kind; kind: Kind; id: string; title: string; updated_at?: string | null; group: string; active: boolean };
 
 type Filter = 'all' | Kind;
 type GroupBy = 'type' | 'category' | 'none';
@@ -66,6 +69,8 @@ export function BuilderLibrary({
   refreshTick?: number;
 }) {
   const [docs, setDocs] = useState<Doc[]>([]);
+  // Workspace-level specs (repo-less docs) per the app's own definition — GET /workspaces/{slug}/specs.
+  const [wsSpecs, setWsSpecs] = useState<{ id: string; title: string; updated_at?: string | null }[]>([]);
   const [query, setQuery] = useState('');
   const [view, setView] = useState<View>(DEFAULT_VIEW);
 
@@ -84,33 +89,43 @@ export function BuilderLibrary({
     return next;
   });
 
-  // Fetch workspace documents (specs are documents too → de-duped below).
+  // Fetch workspace documents + the authoritative workspace-spec list (repo-less docs). Specs are
+  // documents too, so docs get de-duped against both spec sets below.
   useEffect(() => {
-    if (!workspaceSlug) { setDocs([]); return; }
+    if (!workspaceSlug) { setDocs([]); setWsSpecs([]); return; }
     let cancelled = false;
     apiFetch<{ documents?: Doc[] }>(`/workspaces/${workspaceSlug}/documents`)
       .then((r) => { if (!cancelled) setDocs(Array.isArray(r?.documents) ? r.documents : []); })
       .catch(() => { if (!cancelled) setDocs([]); });
+    apiFetch<{ id: string; title: string; updated_at?: string | null }[]>(`/workspaces/${workspaceSlug}/specs`)
+      .then((r) => { if (!cancelled) setWsSpecs(Array.isArray(r) ? r : []); })
+      .catch(() => { if (!cancelled) setWsSpecs([]); });
     return () => { cancelled = true; };
   }, [workspaceSlug, refreshTick]);
 
   const items = useMemo<Item[]>(() => {
-    const specIds = new Set(specs.map((s) => s.id));
+    const specIds = new Set<string>([...specs.map((s) => s.id), ...wsSpecs.map((s) => s.id)]);
     const chatItems: Item[] = sessions.map((s) => ({
-      kind: 'chat', id: s.id, title: s.title || 'New chat', updated_at: s.updated_at,
+      source: 'chat', kind: 'chat', id: s.id, title: s.title || 'New chat', updated_at: s.updated_at,
       group: 'Chats', active: activeSessionId === s.id,
     }));
-    const specItems: Item[] = specs.map((s) => ({
-      kind: 'spec', id: s.id, title: s.title || 'Untitled', updated_at: s.updated_at,
+    // Project-bound specs (/builder/specs) open via pickSpec (they carry owner/repo).
+    const projSpecItems: Item[] = specs.map((s) => ({
+      source: 'spec', kind: 'spec', id: s.id, title: s.title || 'Untitled', updated_at: s.updated_at,
       group: s.category?.name || 'Specs', active: activeSpecId === s.id,
+    }));
+    // Workspace-level specs display as specs but open in place (repo-less → source='doc').
+    const wsSpecItems: Item[] = wsSpecs.map((s) => ({
+      source: 'doc', kind: 'spec', id: s.id, title: s.title || 'Untitled', updated_at: s.updated_at,
+      group: 'Specs', active: activeSpecId === s.id,
     }));
     const docItems: Item[] = docs
       .filter((d) => !specIds.has(d.id))   // a spec is a document — don't list it twice
       .map((d) => ({
-        kind: 'doc', id: d.id, title: d.title || 'Untitled', updated_at: d.updated_at,
+        source: 'doc', kind: 'doc', id: d.id, title: d.title || 'Untitled', updated_at: d.updated_at,
         group: catName(d.category), active: activeSpecId === d.id,   // activeSpecId is the active doc id
       }));
-    let all = [...chatItems, ...specItems, ...docItems];
+    let all = [...chatItems, ...projSpecItems, ...wsSpecItems, ...docItems];
     if (view.filter !== 'all') all = all.filter((i) => i.kind === view.filter);
     const q = query.trim().toLowerCase();
     if (q) all = all.filter((i) => i.title.toLowerCase().includes(q));
@@ -118,7 +133,7 @@ export function BuilderLibrary({
       ? a.title.localeCompare(b.title)
       : (new Date(b.updated_at || 0).getTime() - new Date(a.updated_at || 0).getTime()));
     return all;
-  }, [sessions, specs, docs, view.filter, view.sort, query, activeSessionId, activeSpecId]);
+  }, [sessions, specs, wsSpecs, docs, view.filter, view.sort, query, activeSessionId, activeSpecId]);
 
   // Group for rendering.
   const groups = useMemo<{ name: string; items: Item[] }[]>(() => {
@@ -135,7 +150,7 @@ export function BuilderLibrary({
   }, [items, view.groupBy]);
 
   const select = (i: Item) =>
-    i.kind === 'chat' ? onSelectChat(i.id) : i.kind === 'spec' ? onSelectSpec(i.id) : onSelectDoc(i.id);
+    i.source === 'chat' ? onSelectChat(i.id) : i.source === 'spec' ? onSelectSpec(i.id) : onSelectDoc(i.id);
 
   const rowPad = view.compact ? 'py-1' : 'py-1.5';
 
