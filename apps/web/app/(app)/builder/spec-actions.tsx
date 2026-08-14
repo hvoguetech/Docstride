@@ -9,6 +9,7 @@
 import { useState } from 'react';
 import { apiFetch } from '@/lib/use-api';
 import { useApiQuery } from '@/lib/api-query';
+import { useCurrentUser } from '@/lib/use-current-user';
 import { queryKeys } from '@/lib/query-keys';
 import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
@@ -78,6 +79,10 @@ export function SpecActions({ owner, repo, docId, annotate, onAnnotateChange }: 
   const allComments = comments || [];
   const total = (reviews || []).length + allComments.length;
   const r = doc?.readiness ?? 'draft';
+  // "Submit review" is only meaningful for a requested reviewer — request-review creates a
+  // (pending) review row per reviewer, so I'm a reviewer iff I appear in the reviews list.
+  const { user } = useCurrentUser();
+  const iAmReviewer = (reviews || []).some((rv) => rv.reviewer_username === user?.username);
 
   const runReadiness = async (action: string, extra?: Record<string, unknown>) => {
     try {
@@ -135,28 +140,27 @@ export function SpecActions({ owner, repo, docId, annotate, onAnnotateChange }: 
             {r === 'needs_rework' && <DropdownMenuItem onClick={() => runReadiness('resume-editing')}>Resume editing</DropdownMenuItem>}
             {(r === 'draft' || r === 'in_review' || r === 'needs_rework') && <DropdownMenuSeparator />}
             <DropdownMenuItem onClick={() => setShowRequest(true)}><Users className="mr-2 h-4 w-4" /> Request review</DropdownMenuItem>
-            <DropdownMenuItem onClick={() => setShowSubmit(true)}><CheckCircle2 className="mr-2 h-4 w-4" /> Submit review</DropdownMenuItem>
+            {/* Submit a review verdict only when I've actually been asked to review this spec. */}
+            {iAmReviewer && <DropdownMenuItem onClick={() => setShowSubmit(true)}><CheckCircle2 className="mr-2 h-4 w-4" /> Submit review</DropdownMenuItem>}
             <DropdownMenuItem onClick={() => setShowComment(true)}><MessageSquare className="mr-2 h-4 w-4" /> Add comment</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => setShowAiReview((v) => !v)}><Sparkles className="mr-2 h-4 w-4" /> AI review</DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem onClick={() => setShowThreads((v) => !v)}>
               {showThreads ? 'Hide' : 'Show'} comments{total > 0 ? ` (${total})` : ''}
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-        <Button size="sm" variant={showAiReview ? 'secondary' : 'outline'} onClick={() => setShowAiReview((v) => !v)} title="AI review of this spec">
-          <Sparkles className="mr-1.5 h-3.5 w-3.5" /> AI review
-        </Button>
-        <Button size="sm" variant={showHistory ? 'secondary' : 'outline'} onClick={() => setShowHistory((v) => !v)} title="Version history & diff">
-          <History className="mr-1.5 h-3.5 w-3.5" /> History
+        {/* History + Annotate are secondary view toggles → small icon-only (AI review moved into the
+            Review ▾ menu above). */}
+        <Button size="sm" className="h-8 w-8 p-0" variant={showHistory ? 'secondary' : 'ghost'}
+          onClick={() => setShowHistory((v) => !v)} title="Version history & diff">
+          <History className="h-4 w-4" />
         </Button>
         {onAnnotateChange && (
-          <Button
-            size="sm"
-            variant={annotate ? 'secondary' : 'outline'}
+          <Button size="sm" className="h-8 w-8 p-0" variant={annotate ? 'secondary' : 'ghost'}
             onClick={() => onAnnotateChange(!annotate)}
-            title="Line-by-line comments on the spec"
-          >
-            <MessageSquare className="mr-1.5 h-3.5 w-3.5" /> {annotate ? 'Exit annotate' : 'Annotate'}
+            title={annotate ? 'Exit line comments' : 'Line-by-line comments on the spec'}>
+            <MessageSquare className="h-4 w-4" />
           </Button>
         )}
         <ShareDialog owner={owner} repo={repo} docId={docId} />
