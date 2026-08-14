@@ -43,6 +43,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { SessionChat } from '@/components/builder/session-chat';
+import { BuilderLibrary } from '@/components/builder/builder-library';
 import { DocumentPropertiesPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/document-properties-panel';
 import { AcAttributionPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/ac-attribution-panel';
 import { DocumentGovernancePanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/document-governance-panel';
@@ -600,75 +601,21 @@ export default function BuilderPage() {
             chat unified with the Builder (no separate /chat tab) while making sessions visible instead
             of buried in the switcher dropdown. Workspace-scoped, so shown only with a workspace. */}
         {workspaceSlug && (
-          <aside className="hidden w-56 shrink-0 flex-col overflow-hidden border-r md:flex">
-            <div className="flex items-center justify-between border-b px-3 py-2">
-              <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Chats</span>
-              <Button size="icon" variant="ghost" className="h-6 w-6" onClick={newChat} title="New chat">
-                <Plus className="h-4 w-4" />
-              </Button>
-            </div>
-            <div className="min-h-0 flex-1 overflow-y-auto p-1">
-              {sessions.length === 0 ? (
-                <p className="px-2 py-4 text-center text-xs text-muted-foreground">
-                  No chats yet. Start one with +, or describe an idea below.
-                </p>
-              ) : sessions.map((s) => {
-                const active = s.id === activeSessionId && !activeDocId;
-                return (
-                  <div
-                    key={s.id}
-                    className={cn(
-                      'group relative rounded-md',
-                      active ? 'bg-[hsl(var(--copper-soft))]' : 'hover:bg-muted',
-                    )}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => pickSession(s.id)}
-                      className="flex w-full flex-col gap-0.5 rounded-md px-2 py-1.5 pr-7 text-left"
-                    >
-                      <span className="flex items-center gap-2">
-                        <MessageSquare className={cn('h-3.5 w-3.5 shrink-0', active ? 'text-[hsl(var(--copper))]' : 'opacity-70')} />
-                        <span className={cn('truncate text-sm', active && 'text-[hsl(var(--copper))]')}>{s.title || 'Untitled chat'}</span>
-                      </span>
-                      {s.last_message ? (
-                        <span className="truncate pl-[22px] text-[11px] leading-tight text-muted-foreground">{s.last_message}</span>
-                      ) : null}
-                      {s.updated_at ? (
-                        <span className="pl-[22px] text-[10px] leading-tight text-muted-foreground/70">{relTime(s.updated_at)}</span>
-                      ) : null}
-                    </button>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <button
-                          type="button"
-                          title="Chat actions"
-                          onClick={(e) => e.stopPropagation()}
-                          className="absolute right-1 top-1 rounded p-1 text-muted-foreground opacity-0 hover:bg-background/60 focus:opacity-100 group-hover:opacity-100 data-[state=open]:opacity-100"
-                        >
-                          <MoreHorizontal className="h-3.5 w-3.5" />
-                        </button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end" className="w-44">
-                        <DropdownMenuItem onClick={() => promoteSession(s.id)} className="gap-2">
-                          <FileText className="h-4 w-4" /> Promote to spec
-                        </DropdownMenuItem>
-                        <DropdownMenuItem onClick={() => renameSession(s.id, s.title)} className="gap-2">
-                          <Pencil className="h-4 w-4" /> Rename
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          onClick={() => deleteSession(s.id)}
-                          className="gap-2 text-destructive focus:text-destructive"
-                        >
-                          <Trash2 className="h-4 w-4" /> Delete
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  </div>
-                );
-              })}
-            </div>
-          </aside>
+          <BuilderLibrary
+            workspaceSlug={workspaceSlug}
+            specs={allSpecs}
+            sessions={sessions}
+            activeSpecId={activeDocId || null}
+            activeSessionId={activeSessionId}
+            onSelectSpec={(id) => { const s = allSpecs.find((x) => x.id === id); if (s) pickSpec(s); }}
+            onSelectChat={pickSession}
+            onSelectDoc={(id) => router.push(`/workspaces/${workspaceSlug}/docs/${id}`)}
+            onNewChat={newChat}
+            onRenameChat={renameSession}
+            onDeleteChat={deleteSession}
+            onPromoteChat={promoteSession}
+            refreshTick={specRefreshTick}
+          />
         )}
         {/* Middle: chat (sticky composer) + clarifying questions. In session mode (a pre-spec chat
             selected, no spec bound) this is the session conversation; otherwise the spec studio. */}
