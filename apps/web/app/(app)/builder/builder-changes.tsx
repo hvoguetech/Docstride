@@ -19,7 +19,12 @@ interface Change {
   id: string; ref?: string | null; title?: string | null; source?: string | null;
   source_document_id?: string | null; status: string; impact?: Impact | null;
   proposal?: Proposal | null; decision_id?: string | null; created_at?: string | null;
+  document_id?: string; document_title?: string | null;   // set by the workspace digest
 }
+
+const STATUS_LABEL: Record<string, string> = {
+  impact_required: 'needs review', analyzed: 'analyzed', applied: 'applied', dismissed: 'dismissed',
+};
 
 const SEV_CLS: Record<string, string> = {
   high: 'bg-red-100 text-red-800 dark:bg-red-950/50 dark:text-red-200',
@@ -199,6 +204,58 @@ export function BuilderChanges({ slug, docId }: { slug: string; docId: string })
                 )}
               </div>
             </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+
+/**
+ * BuilderChangesDigest (atlas #610) — the workspace-wide "what changed" digest, shown in the Changes
+ * tab when no single spec is selected. Recent change events across ALL the workspace's specs; click
+ * one to open its spec and review/apply.
+ */
+export function BuilderChangesDigest({ slug, onOpenSpec }: { slug: string; onOpenSpec: (docId: string) => void }) {
+  const [rows, setRows] = useState<Change[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (!slug) { setRows([]); return; }
+    let cancelled = false;
+    setLoading(true);
+    apiFetch<{ change_events: Change[] }>(`/workspaces/${slug}/change-events`)
+      .then((r) => { if (!cancelled) setRows(r.change_events ?? []); })
+      .catch(() => { if (!cancelled) setRows([]); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [slug]);
+
+  return (
+    <div className="space-y-3">
+      <div>
+        <h2 className="flex items-center gap-2 text-base font-semibold"><Zap className="h-4 w-4" /> What changed</h2>
+        <p className="text-xs text-muted-foreground">Recent signals across all your specs. Open one to review or apply.</p>
+      </div>
+      {loading ? (
+        <div className="flex justify-center py-10"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>
+      ) : rows.length === 0 ? (
+        <p className="py-8 text-center text-sm text-muted-foreground">No change events yet. Select a spec to capture one, or connect a source.</p>
+      ) : (
+        <div className="space-y-2">
+          {rows.map((c) => (
+            <button key={c.id} onClick={() => c.document_id && onOpenSpec(c.document_id)}
+              className="block w-full rounded-md border p-3 text-left hover:bg-accent">
+              <div className="flex items-center gap-2">
+                {c.ref && <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">{c.ref}</span>}
+                <span className="truncate text-sm font-medium">{c.title || 'Change'}</span>
+                <span className="ml-auto shrink-0 text-[10px] uppercase text-muted-foreground">{STATUS_LABEL[c.status] || c.status}</span>
+              </div>
+              <p className="truncate text-xs text-muted-foreground">
+                in {c.document_title || 'spec'}{c.impact?.summary ? ` · ${c.impact.summary}` : ''}
+              </p>
+            </button>
           ))}
         </div>
       )}

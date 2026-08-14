@@ -8,6 +8,7 @@ re-run via the analyze endpoint. P2 (#609) turns an impact report into a propose
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -18,7 +19,7 @@ from ..middleware.auth import get_current_user_or_api_key
 from ..models.change_event import ChangeEvent
 from ..models.document import Document
 from ..models.user import User
-from ..services import change_loop, impact_analysis
+from ..services import change_loop, impact_analysis, signal_intake
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -190,3 +191,73 @@ def dismiss_change(
     db.commit()
     db.refresh(ce)
     return _ser(ce)
+
+
+@router.get("/workspaces/{slug}/change-events")
+def workspace_change_digest(
+    slug: str,
+    since_hours: int = 168,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Workspace-wide 'what changed' digest (atlas #610) — recent change events across ALL the
+    workspace's specs, newest first, each tagged with its spec title + impact."""
+    ws = _member_workspace(db, slug, current_user)
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=max(1, min(since_hours, 24 * 90)))
+    rows = (db.query(ChangeEvent)
+            .filter(ChangeEvent.workspace_id == ws.id, ChangeEvent.created_at >= cutoff)
+            .order_by(ChangeEvent.created_at.desc()).all())
+    doc_ids = {r.document_id for r in rows}
+    titles = {}
+    if doc_ids:
+        titles = {str(d.id): d.title for d in db.query(Document).filter(Document.id.in_(doc_ids)).all()}
+    out = []
+    for r in rows:
+        d = _ser(r)
+        d["document_title"] = titles.get(str(r.document_id))
+        out.append(d)
+    return {"change_events": out, "since_hours": since_hours}
+
+
+class IngestSignalRequest(BaseModel):
+    source_material: str
+    source: str | None = None
+    source_document_id: str | None = None
+
+
+@router.post("/workspaces/{slug}/ingest-signal")
+def ingest_signal(
+    slug: str,
+    body: IngestSignalRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Classify an incoming signal to the spec it most affects + capture it as an analyzed ChangeEvent
+    (atlas #610). The ingestion primitive connectors/webhooks call; returns matched:false when nothing
+    clearly fits."""
+    ws = _member_workspace(db, slug, current_user)
+    if not (body.source_material or "").strip():
+        raise HTTPException(status_code=400, detail="source_material is required")
+    doc_id = signal_intake.classify_signal(db, ws, body.source_material, body.source)
+    if not doc_id:
+        return {"matched": False}
+    doc = db.query(Document).filter(Document.id == doc_id, Document.workspace_id == ws.id).first()
+    if doc is None:
+        return {"matched": False}
+    n = db.query(ChangeEvent).filter(ChangeEvent.document_id == doc.id).count()
+    title = (body.source_material.strip().splitlines()[0][:120] or "Signal")
+    ce = ChangeEvent(
+        workspace_id=ws.id, document_id=doc.id, ref=f"CHG-{n + 1}",
+        title=title, source=(body.source or None), source_material=body.source_material,
+        source_document_id=(body.source_document_id or None),
+        status="impact_required", created_by=current_user.id,
+    )
+    db.add(ce)
+    db.commit()
+    db.refresh(ce)
+    try:
+        impact_analysis.analyze(db, ce)
+    except Exception:
+        logger.exception("impact analysis failed for ingested signal %s", ce.id)
+    db.refresh(ce)
+    return {"matched": True, "document_id": str(doc.id), "document_title": doc.title, "change_event": _ser(ce)}

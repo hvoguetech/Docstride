@@ -44,7 +44,7 @@ import {
 import { toast } from 'sonner';
 import { SessionChat } from '@/components/builder/session-chat';
 import { BuilderLibrary } from '@/components/builder/builder-library';
-import { BuilderChanges } from './builder-changes';
+import { BuilderChanges, BuilderChangesDigest } from './builder-changes';
 import { DocumentPropertiesPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/document-properties-panel';
 import { AcAttributionPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/ac-attribution-panel';
 import { DocumentGovernancePanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/document-governance-panel';
@@ -732,8 +732,13 @@ export default function BuilderPage() {
               <TabsContent value="changes" className="mt-0">
                 {activeDocId && workspaceSlug ? (
                   <BuilderChanges slug={workspaceSlug} docId={activeDocId} />
+                ) : workspaceSlug ? (
+                  <BuilderChangesDigest
+                    slug={workspaceSlug}
+                    onOpenSpec={(docId) => { setActiveSessionId(null); setActiveDoc({ slug: workspaceSlug, docId }); }}
+                  />
                 ) : (
-                  <p className="py-8 text-center text-sm text-muted-foreground">Select a spec to capture change events.</p>
+                  <p className="py-8 text-center text-sm text-muted-foreground">Select a workspace.</p>
                 )}
               </TabsContent>
 
