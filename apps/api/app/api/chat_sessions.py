@@ -331,9 +331,18 @@ async def promote_to_spec(
             raise HTTPException(status_code=422, detail="Unknown document type")
 
     title = (data.title or s.title or "Untitled spec")[:200]
+    # File a repo-less (workspace-level) spec into the workspace's 'Drafts' folder so it's organized
+    # from creation instead of landing at the Documents root. Repo-bound specs live under their
+    # project, so they're left folder-less here. Best-effort.
+    folder_id = None
+    if s.repository_id is None and s.workspace_id is not None:
+        from ..services import spec_folders
+        _drafts = spec_folders.ensure_drafts_folder(db, s.workspace_id)
+        folder_id = _drafts.id if _drafts else None
     doc = Document(
         repository_id=s.repository_id,
         workspace_id=s.workspace_id,
+        folder_id=folder_id,
         title=title,
         author_id=current_user.id,
         authored_by_type=(getattr(current_user, "user_type", "human") or "human"),

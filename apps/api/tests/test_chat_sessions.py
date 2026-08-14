@@ -113,6 +113,32 @@ def test_promote_draft_seeds_spec_writer_run(client, owner, support_ws, db, monk
     assert msgs and all(str(m.document_id) == doc_id for m in msgs)
 
 
+def test_promote_files_repoless_spec_into_drafts_folder(client, owner, support_ws, db):
+    """A repo-less (workspace-level) spec is filed into the workspace's 'Drafts' folder on creation,
+    and the folder is get-or-created (reused, not duplicated)."""
+    from app.models.document import Document, Folder
+
+    slug = support_ws.slug
+    sid = client.post(f"/api/v1/workspaces/{slug}/chat-sessions", json={"title": "Idea"}).json()["id"]
+    client.post(f"/api/v1/chat-sessions/{sid}/messages", json={"content": "an idea"})
+    r = client.post(f"/api/v1/chat-sessions/{sid}/promote", json={})
+    assert r.status_code == 200, r.text
+
+    doc = db.query(Document).filter(Document.id == r.json()["document_id"]).first()
+    assert doc.folder_id is not None
+    folder = db.query(Folder).filter(Folder.id == doc.folder_id).first()
+    assert folder is not None and folder.name == "Drafts"
+    assert folder.workspace_id == support_ws.id and folder.repository_id is None
+
+    # A second promote reuses the SAME Drafts folder — no duplicate.
+    sid2 = client.post(f"/api/v1/workspaces/{slug}/chat-sessions", json={}).json()["id"]
+    r2 = client.post(f"/api/v1/chat-sessions/{sid2}/promote", json={})
+    doc2 = db.query(Document).filter(Document.id == r2.json()["document_id"]).first()
+    assert doc2.folder_id == doc.folder_id
+    assert db.query(Folder).filter(Folder.workspace_id == support_ws.id,
+                                   Folder.name == "Drafts").count() == 1
+
+
 def test_assistant_reply_persists_and_reads_back(client, owner, support_ws, db, monkeypatch):
     from app.services import llm_router
     monkeypatch.setattr(llm_router, "complete", lambda *a, **k: "Here is a plan.")

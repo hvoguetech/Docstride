@@ -198,15 +198,18 @@ def _create_workspace_spec_doc(db: Session, workspace, title: str, category_slug
     """A spec Document born at WORKSPACE scope (repository_id NULL). ``create_document`` can't do
     this (it force-sets repository_id), so build the doc + its first empty revision directly."""
     from ..models.document import DocumentRevision
-    from ..services import document_categories
+    from ..services import document_categories, spec_folders
     try:
         cat = document_categories.resolve(db, workspace.id, category=category_slug)
     except ValueError:
         raise HTTPException(status_code=422, detail=f"Unknown document category '{category_slug}'")
     if cat is None:
         raise HTTPException(status_code=422, detail="A document category is required")
+    # File Builder-drafted specs into the workspace's 'Drafts' folder so they're organized from birth
+    # (else they pile up at the Documents root). Best-effort — folder-less if it can't be resolved.
+    _drafts = spec_folders.ensure_drafts_folder(db, workspace.id, slug=workspace.slug)
     doc = Document(
-        repository_id=None, workspace_id=workspace.id, folder_id=None,
+        repository_id=None, workspace_id=workspace.id, folder_id=(_drafts.id if _drafts else None),
         title=title, author_id=current_user.id, category_id=cat.id,
         context_type=cat.default_context_type, readiness="draft",
     )
