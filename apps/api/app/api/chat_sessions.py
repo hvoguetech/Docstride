@@ -39,7 +39,10 @@ class ChatMessageIn(BaseModel):
 
 class PromoteIn(BaseModel):
     title: Optional[str] = None
-    category_slug: Optional[str] = None  # the spec TYPE to create (blank of that type)
+    category_slug: Optional[str] = None  # the spec TYPE to create
+    # /spec command: seed a spec_writer draft from the transcript + this extra prompt (else blank doc).
+    instruction: Optional[str] = None
+    draft: bool = False
 
 
 class ChatSessionUpdate(BaseModel):
@@ -307,9 +310,12 @@ async def promote_to_spec(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Turn a session into a spec: create a blank Document of the chosen type, attach this
-    conversation to it (re-point the messages), and link the session. Per the product choice,
-    no AI synthesis — the transcript is context; the human authors the spec."""
+    """Turn a session into a spec: create a Document of the chosen type, attach this conversation to
+    it (re-point the messages), and link the session.
+
+    Two modes: with ``draft`` (the /spec command), seed a ``spec_writer`` run from the transcript +
+    the optional ``instruction`` so the new spec streams in a first draft. Without ``draft`` (legacy),
+    the doc is created blank — the transcript is context and the human authors the spec."""
     from ..models.document import Document, DocumentRevision, ContextType
     from ..services import document_categories
 
@@ -351,7 +357,36 @@ async def promote_to_spec(
     )
     db.commit()
 
-    try:  # build retrieval chunks for the (currently blank) spec — best effort
+    # Draft-now (/spec command): seed a spec_writer run from the transcript + the extra prompt, so the
+    # spec streams in a first draft (same run path as Generate) instead of starting blank.
+    if data.draft:
+        from ..core.config import settings
+        from ..models.agent_trace import AgentRun
+        from ..services import agent_dispatcher
+
+        msgs = (db.query(SessionMessage)
+                .filter(SessionMessage.session_id == s.id)
+                .order_by(SessionMessage.created_at.asc()).all())
+        transcript = "\n\n".join(f"{(m.role or 'user').upper()}: {m.content}"
+                                 for m in msgs if (m.content or "").strip())
+        brief = (data.instruction or "").strip() or (
+            "Turn the conversation below into a complete, well-structured product specification.")
+        prompt = (f"{brief}\n\nUse this conversation as the source material for the spec:\n"
+                  f'"""\n{transcript}\n"""')
+        run = AgentRun(
+            agent_user_id=current_user.id, agent_name="spec-writer",
+            model=settings.SPEC_EXTRACTION_MODEL, repository_id=doc.repository_id,
+            workspace_id=doc.workspace_id, runtime="spec_writer",
+            engine_input={"document_id": str(doc.id), "prompt": prompt,
+                          "reference_document_ids": [], "model": settings.SPEC_EXTRACTION_MODEL},
+            status="running",
+        )
+        db.add(run); db.commit(); db.refresh(run)
+        agent_dispatcher.get_dispatcher().dispatch(str(run.id))
+        return {"document_id": str(doc.id), "title": title, "run_id": str(run.id),
+                "status": run.status, "stream_url": f"/api/v1/runs/{run.id}/stream", "drafting": True}
+
+    try:  # blank promote — build retrieval chunks for the (blank) spec, best effort
         from ..services import chunking
         chunking.reindex_document(db, doc)
         db.commit()

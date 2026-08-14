@@ -2,21 +2,17 @@
 
 /**
  * SessionChat (atlas #527) — a workspace chat session as an embeddable pane, used INSIDE the
- * Builder (not a separate tab). Persists turns to /chat-sessions/{id}/messages, gets an
- * assistant reply after each user turn, and can promote the session into a blank spec of a
- * chosen type ("Turn into spec"). The session LIST lives in the Builder's switcher; this
- * component owns one conversation.
+ * Builder (not a separate tab). Persists turns to /chat-sessions/{id}/messages, gets an assistant
+ * reply after each user turn, and turns the session into a spec via the `/spec` command: everything
+ * after `/spec` is an extra prompt that (with the transcript) seeds a spec_writer draft. The session
+ * LIST lives in the Builder's switcher; this component owns one conversation.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
-import { Input } from '@/components/ui/input';
-import {
-  Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
-} from '@/components/ui/dialog';
-import { Loader2, Send, ArrowUpRight } from 'lucide-react';
+import { Loader2, Send, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
 import { ComposerPlusMenu } from './composer-plus-menu';
 
@@ -26,7 +22,10 @@ interface Msg {
   content: string;
   created_at: string | null;
 }
-interface DocType { category_slug: string; name: string }
+
+// `/spec` (optionally followed by an extra prompt). Matches "/spec", "/spec ", "/spec do X" — but not
+// "/specification". The captured group 1 is the trailing instruction, if any.
+const SPEC_CMD = /^\/spec(?:\s+([\s\S]*))?$/i;
 
 export function SessionChat({
   slug, sessionId, sessionTitle, onPromoted, onImportRepo,
@@ -42,11 +41,7 @@ export function SessionChat({
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [thinking, setThinking] = useState(false);
-  const [types, setTypes] = useState<DocType[]>([]);
-  const [promoteOpen, setPromoteOpen] = useState(false);
-  const [promoteType, setPromoteType] = useState('');
-  const [promoteTitle, setPromoteTitle] = useState('');
-  const [promoting, setPromoting] = useState(false);
+  const [converting, setConverting] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
@@ -57,21 +52,42 @@ export function SessionChat({
     } catch { setMessages([]); } finally { setLoading(false); }
   }, [sessionId]);
   useEffect(() => { load(); }, [load]);
-  useEffect(() => {
-    apiFetch<DocType[]>(`/workspaces/${slug}/document-templates`).then((r) => setTypes(r ?? [])).catch(() => {});
-  }, [slug]);
   useEffect(() => { scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight }); }, [messages, thinking]);
+
+  // Turn this conversation into a spec, drafted from the transcript + the extra prompt (the `/spec`
+  // command). The new spec streams in a first draft; the Builder opens it via onPromoted.
+  const runSpecCommand = async (instruction: string) => {
+    if (converting) return;
+    setConverting(true);
+    setDraft('');
+    try {
+      const r = await apiFetch<{ document_id: string }>(`/chat-sessions/${sessionId}/promote`, {
+        method: 'POST',
+        body: JSON.stringify({ instruction: instruction || null, draft: true, title: sessionTitle || null }),
+      });
+      toast.success(instruction ? 'Drafting your spec from this chat…' : 'Turning this chat into a spec…');
+      onPromoted?.(r.document_id);
+    } catch {
+      toast.error('Could not turn this chat into a spec.');
+      setDraft(`/spec${instruction ? ` ${instruction}` : ''}`);  // restore the command so it isn't lost
+    } finally { setConverting(false); }
+  };
 
   const send = async () => {
     const content = draft.trim();
-    if (!content || sending) return;
+    if (!content || sending || converting) return;
+
+    // `/spec [extra prompt]` is a command, not a chat turn — it drafts the spec.
+    const m = content.match(SPEC_CMD);
+    if (m) { await runSpecCommand((m[1] ?? '').trim()); return; }
+
     setSending(true);
     setDraft('');
     try {
-      const m = await apiFetch<Msg>(`/chat-sessions/${sessionId}/messages`, {
+      const msg = await apiFetch<Msg>(`/chat-sessions/${sessionId}/messages`, {
         method: 'POST', body: JSON.stringify({ role: 'user', content }),
       });
-      setMessages((cur) => [...cur, m]);
+      setMessages((cur) => [...cur, msg]);
       setThinking(true);
       try {
         const a = await apiFetch<Msg>(`/chat-sessions/${sessionId}/assistant`, { method: 'POST', body: '{}' });
@@ -87,33 +103,18 @@ export function SessionChat({
   const insertIntoDraft = (text: string) =>
     setDraft((d) => (d.trim() ? d.replace(/\s*$/, '') + '\n\n' : '') + text + ' ');
 
-  const promote = async () => {
-    if (promoting) return;
-    setPromoting(true);
-    try {
-      const r = await apiFetch<{ document_id: string }>(`/chat-sessions/${sessionId}/promote`, {
-        method: 'POST',
-        body: JSON.stringify({ category_slug: promoteType || null, title: promoteTitle.trim() || null }),
-      });
-      setPromoteOpen(false);
-      toast.success('Spec created from this chat.');
-      onPromoted?.(r.document_id);
-    } catch {
-      toast.error('Could not turn this chat into a spec.');
-    } finally { setPromoting(false); }
-  };
+  const isSpecCmd = SPEC_CMD.test(draft.trim());
 
   return (
     <div className="flex h-full min-h-0 flex-col">
       <header className="flex items-center justify-between border-b border-border px-4 py-2.5">
         <div className="min-w-0">
           <h3 className="truncate text-sm font-semibold">{sessionTitle || 'New chat'}</h3>
-          <p className="text-xs text-muted-foreground">Not a spec yet — chat, then turn it into one</p>
+          <p className="text-xs text-muted-foreground">
+            Not a spec yet — type <code className="rounded bg-muted px-1 py-0.5">/spec</code> to turn it into one
+          </p>
         </div>
-        <Button variant="outline" size="sm" className="h-7 gap-1 text-xs"
-          onClick={() => { setPromoteTitle(sessionTitle || ''); setPromoteOpen(true); }}>
-          <ArrowUpRight className="h-3.5 w-3.5" /> Turn into spec
-        </Button>
+        {converting && <Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted-foreground" />}
       </header>
 
       <div ref={scrollRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-4">
@@ -121,7 +122,7 @@ export function SessionChat({
           <div className="flex justify-center py-8"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>
         ) : messages.length === 0 ? (
           <p className="py-8 text-center text-sm text-muted-foreground">
-            Start the conversation. When it&apos;s ready, turn it into a spec.
+            Start the conversation. When it&apos;s ready, type <code className="rounded bg-muted px-1 py-0.5">/spec</code> to turn it into a spec.
           </p>
         ) : (
           messages.map((m) => (
@@ -147,52 +148,26 @@ export function SessionChat({
       <div className="border-t border-border p-3">
         <div className="flex items-end gap-2">
           <ComposerPlusMenu workspaceSlug={slug} onInsert={insertIntoDraft}
-                            onImportRepo={onImportRepo} disabled={sending} />
+                            onImportRepo={onImportRepo} disabled={sending || converting} />
           <Textarea
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }}
-            placeholder="Message…  (Enter to send, Shift+Enter for newline)"
+            placeholder="Message…   ·   /spec to turn this chat into a spec   ·   (Enter to send, Shift+Enter for newline)"
             className="min-h-[44px] max-h-40 flex-1 resize-none"
           />
-          <Button className="h-11 gap-1" disabled={sending || !draft.trim()} onClick={send}>
-            {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+          <Button className="h-11 gap-1" disabled={sending || converting || !draft.trim()} onClick={send}>
+            {sending || converting ? <Loader2 className="h-4 w-4 animate-spin" />
+              : isSpecCmd ? <Sparkles className="h-4 w-4" /> : <Send className="h-4 w-4" />}
           </Button>
         </div>
+        {isSpecCmd && (
+          <p className="mt-1.5 flex items-center gap-1 text-xs text-muted-foreground">
+            <Sparkles className="h-3 w-3" />
+            Turns this conversation into a spec{draft.trim().length > '/spec'.length ? ', drafted with your prompt' : ''}.
+          </p>
+        )}
       </div>
-
-      <Dialog open={promoteOpen} onOpenChange={setPromoteOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Turn this chat into a spec</DialogTitle>
-            <DialogDescription>
-              Creates a blank spec of the chosen type and attaches this conversation to it. You author
-              the sections; the chat is the context.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3">
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-muted-foreground">Title</label>
-              <Input value={promoteTitle} onChange={(e) => setPromoteTitle(e.target.value)} placeholder="Spec title" />
-            </div>
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-muted-foreground">Type</label>
-              <select value={promoteType} onChange={(e) => setPromoteType(e.target.value)}
-                className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm">
-                <option value="">No type (blank)</option>
-                {types.map((t) => <option key={t.category_slug} value={t.category_slug}>{t.name}</option>)}
-              </select>
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setPromoteOpen(false)} disabled={promoting}>Cancel</Button>
-            <Button onClick={promote} disabled={promoting} className="gap-1">
-              {promoting ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUpRight className="h-4 w-4" />}
-              Create spec
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }
