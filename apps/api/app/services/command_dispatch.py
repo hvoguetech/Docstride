@@ -13,6 +13,7 @@ import json
 import logging
 import secrets
 import threading
+from datetime import datetime, timezone
 from typing import Optional
 
 import httpx
@@ -35,9 +36,16 @@ TRIGGERABLE_EVENTS = [
 ]
 
 
+class DispatchError(RuntimeError):
+    """A synchronous command dispatch failed (unreachable, non-2xx, or non-JSON response)."""
+
+
 def create_invocation(db: Session, command: Command, payload: Optional[dict],
-                      invoked_by_id=None) -> CommandInvocation:
-    """Enqueue an invocation for ``command`` and, if push-configured, deliver it (best-effort)."""
+                      invoked_by_id=None, schedule_push: bool = True) -> CommandInvocation:
+    """Enqueue an invocation for ``command`` and, if push-configured, deliver it (best-effort).
+
+    ``schedule_push=False`` skips the fire-and-forget webhook — used by ``dispatch_sync``, which
+    delivers and awaits the response itself."""
     inv = CommandInvocation(
         command_id=command.id, workspace_id=command.workspace_id, agent_user_id=command.agent_user_id,
         correlation_token=secrets.token_urlsafe(24), status="pending",
@@ -46,10 +54,65 @@ def create_invocation(db: Session, command: Command, payload: Optional[dict],
     db.add(inv)
     db.commit()
     db.refresh(inv)
-    if command.delivery_mode == "push" and command.endpoint_url:
+    if schedule_push and command.delivery_mode == "push" and command.endpoint_url:
         _schedule_push(command.endpoint_url, decrypt_secret(command.signing_secret_enc),
                        _envelope(command, inv))
     return inv
+
+
+def _fail_invocation(db: Session, inv: CommandInvocation, msg: str) -> None:
+    inv.status = "failed"
+    inv.error = (msg or "")[:2000]
+    inv.completed_at = datetime.now(timezone.utc)
+    db.commit()
+
+
+def dispatch_sync(db: Session, command: Command, payload: Optional[dict], *,
+                  timeout: float = 120.0) -> dict:
+    """Synchronously dispatch to a push-mode command and return its parsed JSON outcome.
+
+    POSTs an HMAC-signed envelope to ``endpoint_url`` and AWAITS the response body (the capability
+    contract JSON), recording the outcome on the invocation. Push-mode only — a pull-mode command
+    cannot back a synchronous capability yet (async claim/outcome is the follow-up). Raises
+    ``DispatchError`` on any transport failure; the caller maps it to a clear HTTP error and does
+    NOT fall back to the built-in flow. (docs/command-overrides-increment-1.md)"""
+    if command.delivery_mode != "push" or not command.endpoint_url:
+        raise DispatchError(
+            f"command '{command.slug}' must be push-mode with an endpoint_url to back a synchronous "
+            "capability (pull-mode async override is not yet enabled)")
+
+    inv = create_invocation(db, command, payload, schedule_push=False)
+    body = json.dumps(_envelope(command, inv)).encode()
+    headers = {"Content-Type": "application/json", "X-Correlation-Token": inv.correlation_token}
+    sig = sign(decrypt_secret(command.signing_secret_enc), body)
+    if sig:
+        headers["X-Signature"] = sig
+
+    try:
+        resp = httpx.post(command.endpoint_url, content=body, headers=headers, timeout=timeout)
+    except httpx.HTTPError as e:
+        _fail_invocation(db, inv, f"delivery failed: {e}")
+        raise DispatchError(f"could not reach the external workflow: {e}")
+
+    if resp.status_code // 100 != 2:
+        snippet = (resp.text or "")[:300]
+        _fail_invocation(db, inv, f"HTTP {resp.status_code}: {snippet}")
+        raise DispatchError(f"external workflow returned HTTP {resp.status_code}: {snippet}")
+
+    try:
+        data = resp.json()
+    except ValueError as e:
+        _fail_invocation(db, inv, f"invalid JSON: {e}")
+        raise DispatchError(f"external workflow did not return valid JSON: {e}")
+
+    # Accept either the contract object directly or an {"outcome": {...}} wrapper.
+    outcome = (data.get("outcome")
+               if isinstance(data, dict) and isinstance(data.get("outcome"), dict) else data)
+    inv.status = "done"
+    inv.outcome = data if isinstance(data, dict) else {"value": data}
+    inv.completed_at = datetime.now(timezone.utc)
+    db.commit()
+    return outcome
 
 
 def _envelope(command: Command, inv: CommandInvocation) -> dict:

@@ -170,11 +170,10 @@ export function getRepoNavigation(owner: string, repo: string): NavItem[] {
       href: `/${owner}/${repo}/automations`,
       icon: Zap
     },
-    {
-      title: 'Prompts',
-      href: `/${owner}/${repo}/prompts`,
-      icon: Sparkles
-    },
+    // 'Prompts' (spec-quality prompt overrides) is intentionally NOT a top-level rail item:
+    // the per-spec Spec Quality panel already edits these inline. The standalone console is a
+    // power-user surface still reachable directly at /[owner]/[repo]/prompts (link it from a
+    // repo Settings page once that exists).
     {
       title: 'Settings',
       href: `/${owner}/${repo}/settings`,

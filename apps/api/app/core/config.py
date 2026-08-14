@@ -68,6 +68,12 @@ class Settings(BaseSettings):
     # var to "warn" (log-only) if a real crew hits a gap in a role/BASELINE before you've tuned it.
     AGENT_TOOL_ENFORCEMENT: str = "enforce"
 
+    # Kill-switch for command overrides: when a capability (e.g. /refine) is bound to an external
+    # command, run the external workflow instead of the in-app prompt flow. Default on — it affects
+    # ONLY workspaces that have created a binding. Set False to ignore all bindings and force the
+    # built-in flow. (docs/command-overrides-increment-1.md)
+    COMMAND_OVERRIDES_ENABLED: bool = True
+
     # Database
     DATABASE_URL: str = "postgresql://postgres:postgres@localhost:5432/gh_projects_clone"
 

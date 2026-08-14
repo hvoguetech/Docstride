@@ -31,7 +31,10 @@ from .reference import (
 from .automation import AutomationRule, AutomationExecution
 from .proposal import Proposal, PROPOSAL_KINDS, PROPOSAL_STATUSES
 from .decision import Decision, DecisionApproval, DECISION_SOURCES, DECISION_STATUSES, APPROVAL_STATUSES
-from .command import Command, CommandInvocation, CommandTrigger, INVOCATION_STATUSES
+from .command import (
+    Command, CommandInvocation, CommandTrigger, CommandBinding,
+    INVOCATION_STATUSES, OVERRIDABLE_CAPABILITIES,
+)
 from .linked_pr import LinkedPullRequest
 from .linked_commit import LinkedCommit
 from .spec_quality_score import SpecQualityScore, SPEC_QUALITY_ATTRIBUTES
