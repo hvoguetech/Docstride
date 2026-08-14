@@ -22,6 +22,7 @@ from ..core.security import verify_token
 from starlette.responses import StreamingResponse
 from ..services import run_stream
 from ..services import doc_presence
+from ..services import doc_lock_requests
 from ..services import activity_log
 from ..services import mentions
 from ..services import attachments
@@ -2549,6 +2550,7 @@ async def unlock_document(
     )
     db.add(log)
     db.commit()
+    doc_lock_requests.clear(doc_id)  # lock is free — clear any pending edit requests
 
     # Emit automation event
     await event_bus.emit("document_unlocked", {
@@ -2559,6 +2561,123 @@ async def unlock_document(
     })
 
     return {"status": "unlocked"}
+
+
+# ── Lock hand-off UX (atlas #601): who holds it, request to edit, hand off ─
+
+
+@router.get("/{doc_id}/lock")
+async def get_lock_status(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Current edit-lock state + who's waiting (pending "request to edit" signals)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    is_holder = bool(document.is_locked and str(document.locked_by_id) == str(current_user.id))
+    return {
+        "is_locked": document.is_locked,
+        "locked_by_id": str(document.locked_by_id) if document.locked_by_id else None,
+        "locked_by_username": document.locked_by.username if (document.is_locked and document.locked_by) else None,
+        "locked_at": str(document.locked_at) if document.locked_at else None,
+        "lock_reason": document.lock_reason,
+        "is_holder": is_holder,
+        # Only the holder needs to see the queue; others just see their own request reflected.
+        "requests": doc_lock_requests.list_requests(doc_id) if document.is_locked else [],
+    }
+
+
+@router.post("/{doc_id}/lock/request")
+async def request_edit_lock(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Ask the current holder to hand over the edit lock. Ephemeral signal (Redis) — the holder sees
+    it on ``GET /lock``. 409 if the doc isn't locked (just edit it) or you already hold the lock."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+    if not document.is_locked:
+        raise HTTPException(status_code=409, detail="Document is not locked — you can edit it directly.")
+    if str(document.locked_by_id) == str(current_user.id):
+        raise HTTPException(status_code=409, detail="You already hold the edit lock.")
+
+    doc_lock_requests.request_edit(doc_id, user_id=str(current_user.id), name=current_user.username)
+    await event_bus.emit("document_edit_requested", {
+        "document": {"id": str(document.id), "title": document.title},
+        "actor": {"id": str(current_user.id), "username": current_user.username},
+        "holder": {"id": str(document.locked_by_id)},
+        "repository": {"id": str(repository.id)},
+    })
+    return {"status": "requested"}
+
+
+class LockHandoffRequest(BaseModel):
+    user_id: Optional[str] = None
+    username: Optional[str] = None
+
+
+@router.post("/{doc_id}/lock/handoff")
+async def handoff_edit_lock(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: LockHandoffRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Transfer the edit lock to another user. Only the current holder may hand off (the lock is
+    theirs to give); the new holder's pending request is cleared."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+    if not document.is_locked:
+        raise HTTPException(status_code=400, detail="Document is not locked")
+    if str(document.locked_by_id) != str(current_user.id):
+        raise HTTPException(status_code=403, detail="Only the current lock holder can hand off the lock")
+
+    target = None
+    if data.user_id:
+        target = db.query(User).filter(User.id == data.user_id).first()
+    elif data.username:
+        target = db.query(User).filter(User.username == data.username).first()
+    if not target:
+        raise HTTPException(status_code=404, detail="Target user not found")
+
+    document.locked_by_id = target.id
+    document.locked_at = func.now()
+    db.add(DocumentLockLog(
+        document_id=document.id, action="locked", user_id=target.id,
+        reason=f"handoff from {current_user.username}",
+    ))
+    db.commit()
+    db.refresh(document)
+    doc_lock_requests.clear(doc_id, user_id=str(target.id))
+
+    await event_bus.emit("document_lock_handed_off", {
+        "document": {"id": str(document.id), "title": document.title},
+        "actor": {"id": str(current_user.id), "username": current_user.username},
+        "new_holder": {"id": str(target.id), "username": target.username},
+        "repository": {"id": str(repository.id)},
+    })
+    return {"status": "handed_off", "locked_by": target.username, "locked_at": str(document.locked_at)}
 
 
 @router.get("/{doc_id}/lock-history")
