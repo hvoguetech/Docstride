@@ -88,8 +88,9 @@ const COMMANDS = [
     usage: 'Usage: /spec <type> — <what to build>  ·  e.g. /spec Product Spec — a billing dashboard' },
   { cmd: '/ask', args: '<question>', hint: 'answer from the spec + its decision trail (read-only)',
     usage: 'Usage: /ask <question> — e.g. /ask what did we decide about auth?' },
-  { cmd: '/refine', args: '<section> - <change>', hint: 'rewrite just that section',
-    usage: 'Usage: /refine <section> - <change>  ·  e.g. /refine Goals - add scalability requirements' },
+  { cmd: '/refine', args: '<instruction>  ·  or  <section> - <change>',
+    hint: 'propose changes to the spec (review a diff); add "<section> -" to scope to one section',
+    usage: 'Usage: /refine <instruction> (whole-spec proposed changes to review)  ·  /refine <section> - <change> (just that section)  ·  e.g. /refine add rate-limiting NFRs   |   /refine Goals - add scalability' },
   { cmd: '/invite', args: '@member | link', hint: 'share this spec — a member, or a link anyone signed-in can open',
     usage: 'Usage: /invite @username (share with a member)  ·  /invite link (a link anyone signed in can open to watch)' },
   { cmd: '/plan', args: '', hint: 'break this spec into an epic + user stories (opens the Plan tab)',
@@ -1048,8 +1049,10 @@ export function SpecStudioChat({
       return;
     }
     if (text === '/refine' || text.startsWith('/refine ')) {
-      if (!pickedSpec || !owner || !repo) { setError('Open a spec first, then /refine a section'); return; }
+      if (!pickedSpec || !owner || !repo) { setError('Open a spec first, then /refine it'); return; }
       const arg = text.slice(7).trim();
+      if (!arg) { setError(COMMANDS[2].usage); return; }
+      // "/refine <section> - <change>" (or a known section heading) → refine ONLY that section (direct).
       // Prefer matching a KNOWN section heading (chosen from the intellisense list) — no delimiter
       // needed; the remainder is the change.
       let section = matchKnownSection(arg);
@@ -1060,18 +1063,25 @@ export function SpecStudioChat({
         const m = arg.match(/^(.+?)(?:\s*:\s*|\s+(?:—|--|-)\s+)([\s\S]+)$/);
         if (m) { section = m[1].trim(); change = m[2].trim(); }
       }
-      if (!section || !change) { setError(COMMANDS[2].usage); return; }
-      setAsking(true); setError(null);
-      try {
-        await apiFetch(
-          `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/sections/refine`,
-          { method: 'POST', body: JSON.stringify({ section_title: section, instruction: change }) });
-        await postSessionMessage('system', `Refined the “${section}” section — only that section changed.`,
-          { kind: 'refine', section });
-        setPrompt('');
-        onSpecEdited?.();  // let the host refresh the Spec tab
-      } catch (e: any) { setError(e?.message || `Couldn't refine “${section}” — check the section name`); }
-      finally { setAsking(false); }
+      if (section && change) {
+        setAsking(true); setError(null);
+        try {
+          await apiFetch(
+            `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/sections/refine`,
+            { method: 'POST', body: JSON.stringify({ section_title: section, instruction: change }) });
+          await postSessionMessage('system', `Refined the “${section}” section — only that section changed.`,
+            { kind: 'refine', section });
+          setPrompt('');
+          onSpecEdited?.();  // let the host refresh the Spec tab
+        } catch (e: any) { setError(e?.message || `Couldn't refine “${section}” — check the section name`); }
+        finally { setAsking(false); }
+        return;
+      }
+      // No section identified → treat the whole arg as a WHOLE-SPEC instruction: propose changes across
+      // the spec with a diff + Apply gate. This is the EXPLICIT path to the proposed-changes preview —
+      // plain messages never trigger it (they converse).
+      setPrompt('');
+      run('refine', undefined, undefined, arg);
       return;
     }
     if (text === '/invite' || text.startsWith('/invite ')) {
@@ -1202,13 +1212,15 @@ export function SpecStudioChat({
     } catch { intent = 'unsure'; } finally { setRouting(false); }
     if (intent === 'build') run('build');
     else if (intent === 'generate') run('generate');
-    else if (intent === 'refine') run('refine');
     else if (intent === 'plan') {
       onOpenPlan?.();
       await postSessionMessage('assistant', 'Opening the planner to break this spec into an epic + issues.',
         { kind: 'route', intent: 'plan' });
       setPrompt('');
-    } else if (intent === 'qa') {
+    } else {
+      // Everything else — a message the classifier reads as a change ('refine'), a question ('qa'), or
+      // ambiguous ('unsure') — is answered CONVERSATIONALLY. Refinement never happens automatically:
+      // to propose changes, use /refine explicitly (converse-by-default; the diff popup is opt-in).
       setAsking(true);
       try {
         const res = await apiFetch<{ answer: string; citations: string[] }>(
@@ -1218,7 +1230,7 @@ export function SpecStudioChat({
         setPrompt('');
       } catch (e: any) { setError(e?.message || 'Ask failed'); }
       finally { setAsking(false); }
-    } else setAskIntent(true);   // genuinely ambiguous → let the user decide
+    }
   }
 
   const composer = (
