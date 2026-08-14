@@ -96,6 +96,8 @@ jobs:
         with:
           node-version: '20'
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      # Mirror the web Dockerfile: frozen if the lockfile matches, else a plain install (pnpm 9 vs a
+      # pnpm-8 lockfile). A typecheck job doesn't commit the lockfile, so the fallback is safe.
+      - run: pnpm install --frozen-lockfile || pnpm install
       - name: tsc --noEmit (web)
         run: pnpm --filter @gh-projects-clone/web exec tsc --noEmit
