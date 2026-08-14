@@ -152,7 +152,8 @@ export default function BuilderPage() {
   const { user } = useCurrentUser();
   // The Builder's single "active spec" — set by a completed generate/upload OR by picking a spec
   // in the Plan tab. The middle questions, the Plan tab, and the Decisions tab all track it.
-  const [activeDoc, setActiveDoc] = useState<{ owner: string; repo: string; docId: string } | null>(null);
+  // Repo-bound → {owner, repo, docId}; a repo-less (workspace-level) spec → {slug, docId} (no owner/repo).
+  const [activeDoc, setActiveDoc] = useState<{ owner?: string; repo?: string; slug?: string; docId: string } | null>(null);
   // Right-pane tab focus.
   const [activeTab, setActiveTab] = useState('plan');
   // Bumped when the chat asks to plan (/plan command or the "plan" intent) → the Plan tab auto-runs
@@ -197,11 +198,15 @@ export default function BuilderPage() {
     loadSpecs(); // pick up the freshly-created spec in the switcher
   };
 
-  // A project-less generate drafts a WORKSPACE-level spec — open it in the read-only workspace
-  // doc-view (the repo-keyed panes don't apply until a project is bound). Runs server-side, so
-  // navigating away is safe (#401 Phase 2b).
+  // A project-less generate drafts a WORKSPACE-level spec — open it IN the Builder canvas (the Spec
+  // tab renders repo-less specs via the workspace doc route). Repo-only tabs (Plan/Runs/…) stay in
+  // their empty state until a project is bound.
   const onWorkspaceSpecCreated = (info: { slug: string; docId: string; specUrl?: string | null }) => {
-    router.push(info.specUrl || `/workspaces/${info.slug}/docs/${info.docId}`);
+    setActiveSessionId(null);
+    setActiveRepo('');
+    setActiveDoc({ slug: info.slug, docId: info.docId });
+    setActiveTab('spec');
+    loadSpecs();
   };
 
   // Load the workspace's pre-spec chats whenever the active workspace changes.
@@ -281,12 +286,15 @@ export default function BuilderPage() {
       .catch(() => router.push(`/workspaces/${workspaceSlug}/docs/${docId}`));
   };
 
-  // /spec drafted a spec from the active chat. Unlike the rail "Promote to spec", this does NOT
-  // navigate or leave session mode — the spec drafts in the background and SessionChat shows an
-  // "open spec" banner. Here we just refresh the lists so the new spec + session state are current.
-  const handleSpecDrafted = (_docId: string) => {
+  // /spec drafted a spec from the active chat → open it IN the Builder canvas (repo-less Spec tab),
+  // staying in the Builder (no full-page navigation). The conversation persists in the switcher.
+  const handleSpecDrafted = (docId: string) => {
     loadSessions(workspaceSlug);
     loadSpecs();
+    setActiveSessionId(null);
+    setActiveRepo('');
+    setActiveDoc({ slug: workspaceSlug, docId });
+    setActiveTab('spec');
   };
 
   // Resolve the active workspace (the one Settings persisted, else the first) so the chat can
@@ -399,9 +407,14 @@ export default function BuilderPage() {
   }, [owner, repo, repos]);
 
   const repoBase = owner && repo ? `/${owner}/${repo}` : null;
-  // The active spec's id when it belongs to the currently-focused project (drives Plan + Decisions).
+  // A repo-less (workspace-level) active spec — rendered in-canvas via the workspace doc route.
+  const wsActive = activeDoc && !activeDoc.owner && activeDoc.slug
+    ? { slug: activeDoc.slug, docId: activeDoc.docId } : null;
+  // The active spec's id: the repo-bound doc when it belongs to the focused project (drives Plan +
+  // Decisions), else the repo-less workspace doc (drives the Spec tab).
   const activeDocId =
-    activeDoc && activeDoc.owner === owner && activeDoc.repo === repo ? activeDoc.docId : '';
+    (activeDoc && activeDoc.owner === owner && activeDoc.repo === repo ? activeDoc.docId : '')
+    || (wsActive?.docId ?? '');
 
   // Scan repos (atlas #502): load the active spec's attached list; keep the locally-built list for a
   // not-yet-created draft (project-less), which rides the workspace-generate call.
@@ -702,8 +715,9 @@ export default function BuilderPage() {
             presetPrompt={presetPrompt}
           >
             {/* Open clarifying questions as answerable cards (answer → Refine). Live dialogue lives
-                here in the conversation; the resolved record is the right-pane Decisions tab. */}
-            {activeDoc && (
+                here in the conversation; the resolved record is the right-pane Decisions tab.
+                Repo-scoped, so only for a repo-bound spec (a repo-less one has no owner/repo). */}
+            {activeDoc?.owner && activeDoc.repo && (
               <SpecQuestionsPanel owner={activeDoc.owner} repo={activeDoc.repo} docId={activeDoc.docId} />
             )}
           </SpecStudioChat>
@@ -754,6 +768,10 @@ export default function BuilderPage() {
                     {activeDocId && <SpecActions owner={owner} repo={repo} docId={activeDocId} annotate={specAnnotate} onAnnotateChange={setSpecAnnotate} />}
                     <BuilderSpec owner={owner} repo={repo} docId={activeDocId || undefined} refreshTick={specRefreshTick} annotate={specAnnotate} onAnnotateChange={setSpecAnnotate} />
                   </>
+                ) : wsActive ? (
+                  // Repo-less (workspace-level) spec — read-only render via the workspace doc route.
+                  // The action toolbar/annotations are repo-scoped, so they're omitted here.
+                  <BuilderSpec slug={wsActive.slug} docId={wsActive.docId} refreshTick={specRefreshTick} />
                 ) : (
                   <EmptyState icon={FileText} title="Spec" blurb="Generate or pick a spec to read it here." />
                 )}
