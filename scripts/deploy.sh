@@ -85,7 +85,9 @@ smoke() {
   [ "$svc" = "api" ] || return 0
   for i in $(seq 1 12); do          # up to ~60s for the new deploy to start serving
     sleep 5
-    code="$(curl -s -o /dev/null -m 10 -w '%{http_code}' "$SMOKE_URL/health/ready" 2>/dev/null || echo 000)"
+    # curl writes "000" to stdout on a connection failure (and exits non-zero, which we ignore) — so
+    # capture just the code; don't append another 000 with `|| echo`, which broke the retry match.
+    code="$(curl -s -o /dev/null -m 10 -w '%{http_code}' "$SMOKE_URL/health/ready" 2>/dev/null)"; code="${code:-000}"
     case "$code" in
       2*)  echo "🩺 api: readiness OK ($code)"; return 0 ;;
       5*)  echo "🚑 api: readiness FAILED — $SMOKE_URL/health/ready returned $code (live but UNHEALTHY)"; return 1 ;;
