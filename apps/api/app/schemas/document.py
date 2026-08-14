@@ -395,6 +395,18 @@ class DocumentCommentResponse(BaseModel):
         from_attributes = True
 
 
+class DocumentSuggestionCreate(BaseModel):
+    """Schema for proposing a track-changes edit to a document span (atlas #600)."""
+    proposed_text: str  # the replacement (may be empty to propose a deletion)
+    # Anchor of the ORIGINAL span, same model as line comments (#254): 1-based inclusive line span +
+    # the verbatim quote so it re-locates across revisions, against `revision_number`.
+    line_start: Optional[int] = Field(None, ge=1)
+    line_end: Optional[int] = Field(None, ge=1)
+    anchor_text: Optional[str] = None
+    note: Optional[str] = None
+    revision_number: Optional[int] = None
+
+
 class RequestReviewInput(BaseModel):
     """Schema for requesting reviews from specific users."""
     reviewer_usernames: List[str] = []

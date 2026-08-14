@@ -6,6 +6,7 @@ import { useApiQuery } from '@/lib/api-query';
 import { queryKeys } from '@/lib/query-keys';
 import { renderMarkdown } from '@/lib/render-markdown';
 import { LineCommentsView } from './line-comments-view';
+import { LockBanner } from './lock-banner';
 import { DocAnnotationLayer } from './doc-annotation-layer';
 import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
@@ -1286,6 +1287,7 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth, readOnl
       setIsEditing(false);
       setShowLockDialog(false);
       setLockReasonInput('');
+      queryClient.invalidateQueries({ queryKey: queryKeys.docs.lock(owner, repo, document.id) });
       toast.success('Document locked');
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Lock failed');
@@ -1307,6 +1309,7 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth, readOnl
       setLockReason(null);
       setShowUnlockDialog(false);
       setUnlockReasonInput('');
+      queryClient.invalidateQueries({ queryKey: queryKeys.docs.lock(owner, repo, document.id) });
       toast.success('Document unlocked');
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Unlock failed');
@@ -1615,27 +1618,15 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth, readOnl
           )}
 
 
-          {/* Lock banner */}
-          {isLocked && (
-            <div className="flex items-center justify-between rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200">
-              <div className="flex items-center space-x-2">
-                <Lock className="h-4 w-4 shrink-0" />
-                <span>
-                  This document is locked by <strong>{lockedByUsername}</strong>
-                  {lockReason && <> &mdash; {lockReason}</>}. Editing is disabled.
-                </span>
-              </div>
-              <Button
-                variant="outline"
-                size="sm"
-                className="ml-4 shrink-0 border-amber-400 text-amber-800 hover:bg-amber-100 dark:border-amber-600 dark:text-amber-200 dark:hover:bg-amber-900"
-                onClick={() => setShowUnlockDialog(true)}
-              >
-                <Unlock className="h-3.5 w-3.5 mr-1.5" />
-                Unlock
-              </Button>
-            </div>
-          )}
+          {/* Lock banner — who holds the edit lock, request-to-edit + hand-off (atlas #601). Always
+              mounted so it polls: it keeps `isLocked`/`lockedByUsername` in sync (incl. a peer locking
+              the doc live) and self-hides when the doc is unlocked. */}
+          <LockBanner
+            owner={owner}
+            repo={repo}
+            docId={document.id}
+            onChange={(s) => { setIsLocked(s.isLocked); setLockedByUsername(s.lockedByUsername); }}
+          />
 
           {/* Review status banner */}
           {reviewStatus === 'pending_review' && (

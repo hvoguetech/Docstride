@@ -22,12 +22,13 @@ from ..core.security import verify_token
 from starlette.responses import StreamingResponse
 from ..services import run_stream
 from ..services import doc_presence
+from ..services import doc_lock_requests
 from ..services import activity_log
 from ..services import mentions
 from ..services import attachments
 from ..models.user import User
 from ..models.repository import Repository
-from ..models.document import Document, DocumentRevision, DocumentLockLog, Folder, DocumentReview, DocumentComment, DocumentCommentReaction, SpecSection, AcceptanceCriterion, ACStatus, ContextType, ContextStatus, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, DocumentVerification, DocumentSignoff, SpecQuestion, next_ac_ref
+from ..models.document import Document, DocumentRevision, DocumentLockLog, Folder, DocumentReview, DocumentComment, DocumentCommentReaction, DocumentSuggestion, SpecSection, AcceptanceCriterion, ACStatus, ContextType, ContextStatus, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, DocumentVerification, DocumentSignoff, SpecQuestion, next_ac_ref
 from ..services import context_taxonomy
 from ..services import document_categories
 from ..schemas.document import (
@@ -55,6 +56,7 @@ from ..schemas.document import (
     DocumentReviewCreate,
     DocumentReviewResponse,
     DocumentCommentCreate,
+    DocumentSuggestionCreate,
     RequestReviewInput,
     SpecSectionCreate,
     ADRSectionCreate,
@@ -2548,6 +2550,7 @@ async def unlock_document(
     )
     db.add(log)
     db.commit()
+    doc_lock_requests.clear(doc_id)  # lock is free — clear any pending edit requests
 
     # Emit automation event
     await event_bus.emit("document_unlocked", {
@@ -2558,6 +2561,123 @@ async def unlock_document(
     })
 
     return {"status": "unlocked"}
+
+
+# ── Lock hand-off UX (atlas #601): who holds it, request to edit, hand off ─
+
+
+@router.get("/{doc_id}/lock")
+async def get_lock_status(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Current edit-lock state + who's waiting (pending "request to edit" signals)."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    is_holder = bool(document.is_locked and str(document.locked_by_id) == str(current_user.id))
+    return {
+        "is_locked": document.is_locked,
+        "locked_by_id": str(document.locked_by_id) if document.locked_by_id else None,
+        "locked_by_username": document.locked_by.username if (document.is_locked and document.locked_by) else None,
+        "locked_at": str(document.locked_at) if document.locked_at else None,
+        "lock_reason": document.lock_reason,
+        "is_holder": is_holder,
+        # Only the holder needs to see the queue; others just see their own request reflected.
+        "requests": doc_lock_requests.list_requests(doc_id) if document.is_locked else [],
+    }
+
+
+@router.post("/{doc_id}/lock/request")
+async def request_edit_lock(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Ask the current holder to hand over the edit lock. Ephemeral signal (Redis) — the holder sees
+    it on ``GET /lock``. 409 if the doc isn't locked (just edit it) or you already hold the lock."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+    if not document.is_locked:
+        raise HTTPException(status_code=409, detail="Document is not locked — you can edit it directly.")
+    if str(document.locked_by_id) == str(current_user.id):
+        raise HTTPException(status_code=409, detail="You already hold the edit lock.")
+
+    doc_lock_requests.request_edit(doc_id, user_id=str(current_user.id), name=current_user.username)
+    await event_bus.emit("document_edit_requested", {
+        "document": {"id": str(document.id), "title": document.title},
+        "actor": {"id": str(current_user.id), "username": current_user.username},
+        "holder": {"id": str(document.locked_by_id)},
+        "repository": {"id": str(repository.id)},
+    })
+    return {"status": "requested"}
+
+
+class LockHandoffRequest(BaseModel):
+    user_id: Optional[str] = None
+    username: Optional[str] = None
+
+
+@router.post("/{doc_id}/lock/handoff")
+async def handoff_edit_lock(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: LockHandoffRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Transfer the edit lock to another user. Only the current holder may hand off (the lock is
+    theirs to give); the new holder's pending request is cleared."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+    if not document.is_locked:
+        raise HTTPException(status_code=400, detail="Document is not locked")
+    if str(document.locked_by_id) != str(current_user.id):
+        raise HTTPException(status_code=403, detail="Only the current lock holder can hand off the lock")
+
+    target = None
+    if data.user_id:
+        target = db.query(User).filter(User.id == data.user_id).first()
+    elif data.username:
+        target = db.query(User).filter(User.username == data.username).first()
+    if not target:
+        raise HTTPException(status_code=404, detail="Target user not found")
+
+    document.locked_by_id = target.id
+    document.locked_at = func.now()
+    db.add(DocumentLockLog(
+        document_id=document.id, action="locked", user_id=target.id,
+        reason=f"handoff from {current_user.username}",
+    ))
+    db.commit()
+    db.refresh(document)
+    doc_lock_requests.clear(doc_id, user_id=str(target.id))
+
+    await event_bus.emit("document_lock_handed_off", {
+        "document": {"id": str(document.id), "title": document.title},
+        "actor": {"id": str(current_user.id), "username": current_user.username},
+        "new_holder": {"id": str(target.id), "username": target.username},
+        "repository": {"id": str(repository.id)},
+    })
+    return {"status": "handed_off", "locked_by": target.username, "locked_at": str(document.locked_at)}
 
 
 @router.get("/{doc_id}/lock-history")
@@ -3035,6 +3155,225 @@ async def toggle_comment_reaction(
         db.add(DocumentCommentReaction(comment_id=comment.id, user_id=current_user.id, emoji=data.emoji))
     db.commit()
     return {"comment_id": comment_id, "reactions": _reactions_map(db, [comment.id], current_user.id).get(comment_id, {})}
+
+
+# ── Suggestions (track-changes for PRDs, atlas #600) ──────────────────────
+
+
+def _locate_block(anchor: Optional[str], lines: list) -> Optional[tuple]:
+    """Re-locate an anchored span by exact line-block match against the current content — the same
+    text-quote re-anchoring the comments view uses (#254). Returns a 0-based ``(start, end_exclusive)``
+    slice, or None when the quoted text no longer appears (the suggestion is then "outdated")."""
+    if not anchor:
+        return None
+    needle = anchor.split("\n")
+    for i in range(0, len(lines) - len(needle) + 1):
+        if lines[i:i + len(needle)] == needle:
+            return (i, i + len(needle))
+    return None
+
+
+def _suggestion_dict(s: DocumentSuggestion) -> dict:
+    return {
+        "id": str(s.id),
+        "document_id": str(s.document_id),
+        "author_id": str(s.author_id),
+        "author_username": s.author.username if s.author else None,
+        "status": s.status,
+        "line_start": s.line_start,
+        "line_end": s.line_end,
+        "anchor_text": s.anchor_text,
+        "proposed_text": s.proposed_text,
+        "note": s.note,
+        "revision_number": s.revision_number,
+        "resolved_by_username": s.resolver.username if s.resolver else None,
+        "resolved_at": str(s.resolved_at) if s.resolved_at else None,
+        "applied_revision_number": s.applied_revision_number,
+        "created_at": str(s.created_at),
+    }
+
+
+@router.post("/{doc_id}/suggestions")
+async def create_document_suggestion(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: DocumentSuggestionCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Propose a track-changes edit to an anchored span (atlas #600). Any collaborator with doc access
+    may propose; it stays ``pending`` until a human editor accepts or rejects it."""
+    repository = get_repo_for_reviewer(owner, repo, doc_id, db, current_user)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    s = DocumentSuggestion(
+        document_id=doc_id,
+        author_id=current_user.id,
+        proposed_text=data.proposed_text,
+        line_start=data.line_start,
+        line_end=data.line_end,
+        anchor_text=data.anchor_text,
+        note=data.note,
+        revision_number=data.revision_number,
+    )
+    db.add(s)
+    db.commit()
+    db.refresh(s)
+    return _suggestion_dict(s)
+
+
+@router.get("/{doc_id}/suggestions")
+async def list_document_suggestions(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    status_filter: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List a document's suggestions (newest first). ``status_filter`` = pending|accepted|rejected."""
+    repository = get_repo_for_reviewer(owner, repo, doc_id, db, current_user)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    q = db.query(DocumentSuggestion).filter(DocumentSuggestion.document_id == doc_id)
+    if status_filter:
+        q = q.filter(DocumentSuggestion.status == status_filter)
+    return [_suggestion_dict(s) for s in q.order_by(DocumentSuggestion.created_at.desc()).all()]
+
+
+@router.post("/{doc_id}/suggestions/{suggestion_id}/accept")
+async def accept_document_suggestion(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    suggestion_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Accept a suggestion — splice ``proposed_text`` over its anchored span and commit a new revision.
+    Human-gated (accountability sits with humans): applying a collaborator's edit releases work into
+    the doc, so only a human editor may do it."""
+    repository = _repo_only_or_404(owner, repo, db)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+    doc_access.ensure_doc_write(db, repository, document, current_user)
+    _require_human(current_user)
+
+    if document.is_locked:
+        who = document.locked_by.username if document.locked_by else "unknown"
+        raise HTTPException(status_code=423, detail=f"Document is locked by {who}. Unlock it first.")
+
+    s = db.query(DocumentSuggestion).filter(
+        DocumentSuggestion.id == suggestion_id, DocumentSuggestion.document_id == doc_id,
+    ).first()
+    if not s:
+        raise HTTPException(status_code=404, detail="Suggestion not found")
+    if s.status != "pending":
+        raise HTTPException(status_code=409, detail=f"Suggestion already {s.status}")
+
+    cur = db.query(DocumentRevision).filter(
+        DocumentRevision.id == document.current_revision_id
+    ).first()
+    base_md = (cur.content_text if cur else "") or ""
+    lines = base_md.split("\n")
+
+    # Re-locate the span by its verbatim quote (line numbers drift). Refuse to apply if it no longer
+    # matches — the underlying text changed and blindly splicing would corrupt the doc.
+    at = _locate_block(s.anchor_text, lines)
+    if at is None:
+        raise HTTPException(
+            status_code=409,
+            detail="Suggestion is outdated — the original text no longer appears in the current revision.",
+        )
+    start, end = at
+    new_lines = lines[:start] + (s.proposed_text.split("\n") if s.proposed_text != "" else []) + lines[end:]
+    new_md = "\n".join(new_lines)
+
+    max_rev = db.query(func.max(DocumentRevision.revision_number)).filter(
+        DocumentRevision.document_id == document.id,
+    ).scalar() or 0
+    revision = DocumentRevision(
+        document_id=document.id,
+        revision_number=max_rev + 1,
+        editor_id=current_user.id,
+        title=document.title,
+        content_json={"type": "doc", "format": "markdown", "source": new_md},
+        content_html=new_md,
+        content_text=new_md,
+        summary=f"Accepted suggestion by {s.author.username if s.author else 'collaborator'}",
+    )
+    db.add(revision)
+    db.flush()
+    document.current_revision_id = revision.id
+    s.status = "accepted"
+    s.resolved_by_id = current_user.id
+    s.resolved_at = func.now()
+    s.applied_revision_number = revision.revision_number
+    chunking.reindex_document(db, document)
+    db.commit()
+    db.refresh(s)
+    db.refresh(revision)
+
+    _schedule_spec_extraction(document.id)
+    _schedule_spec_scoring(document.id)
+    _schedule_spec_structure(document.id)
+    _schedule_doc_embedding(document.id)
+    _schedule_onyx_index(document.id)
+    await event_bus.emit("document_revised", {
+        "document": {"id": str(document.id), "title": document.title},
+        "revision": {"id": str(revision.id), "number": revision.revision_number, "summary": revision.summary},
+        "actor": {"id": str(current_user.id), "username": current_user.username},
+        "repository": {"id": str(repository.id)},
+    })
+    return _suggestion_dict(s)
+
+
+@router.post("/{doc_id}/suggestions/{suggestion_id}/reject")
+async def reject_document_suggestion(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    suggestion_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Reject a suggestion (no doc change). Human-gated: dispositioning a collaborator's proposal is
+    an accountability decision, like request-changes on a spec."""
+    repository = _repo_only_or_404(owner, repo, db)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+    doc_access.ensure_doc_write(db, repository, document, current_user)
+    _require_human(current_user)
+
+    s = db.query(DocumentSuggestion).filter(
+        DocumentSuggestion.id == suggestion_id, DocumentSuggestion.document_id == doc_id,
+    ).first()
+    if not s:
+        raise HTTPException(status_code=404, detail="Suggestion not found")
+    if s.status != "pending":
+        raise HTTPException(status_code=409, detail=f"Suggestion already {s.status}")
+
+    s.status = "rejected"
+    s.resolved_by_id = current_user.id
+    s.resolved_at = func.now()
+    db.commit()
+    db.refresh(s)
+    return _suggestion_dict(s)
 
 
 # ── Spec Sections ────────────────────────────────────────────────────────

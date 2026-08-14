@@ -621,6 +621,49 @@ class DocumentCommentReaction(Base):
     __table_args__ = (UniqueConstraint("comment_id", "user_id", "emoji", name="uq_doc_comment_reaction"),)
 
 
+SUGGESTION_STATUSES = ("pending", "accepted", "rejected")
+
+
+class DocumentSuggestion(Base):
+    """A proposed edit to a span of a document — track-changes for PRDs (collaborative PRD, atlas #600).
+
+    A collaborator proposes replacing an anchored line span (``anchor_text``, the verbatim original)
+    with ``proposed_text``. It stays ``pending`` until a HUMAN editor accepts it — which splices the
+    replacement into the current revision and records ``applied_revision_number`` — or rejects it
+    (accountability sits with humans). Anchored the same way as line comments (#254): a line span plus
+    a verbatim quote so it re-locates across revisions, and is flagged outdated when the quote no
+    longer matches the current content."""
+
+    __tablename__ = "document_suggestions"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    document_id = Column(
+        UUID(as_uuid=True), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True,
+    )
+    author_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False, index=True)
+    status = Column(String(12), nullable=False, default="pending", server_default="pending")
+    # Anchor (mirrors DocumentComment #254): 1-based inclusive line span + verbatim quote of the
+    # ORIGINAL text, taken against `revision_number`.
+    line_start = Column(Integer, nullable=True)
+    line_end = Column(Integer, nullable=True)
+    anchor_text = Column(Text, nullable=True)      # verbatim original span — the durable locator
+    proposed_text = Column(Text, nullable=False)   # the replacement text
+    note = Column(Text, nullable=True)             # optional rationale for the change
+    revision_number = Column(Integer, nullable=True)
+    resolved_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
+    resolved_at = Column(DateTime(timezone=True), nullable=True)
+    applied_revision_number = Column(Integer, nullable=True)  # revision created when accepted
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    # Two FKs to users (author + resolver) → explicit foreign_keys.
+    document = relationship("Document", backref="suggestions")
+    author = relationship("User", foreign_keys=[author_id])
+    resolver = relationship("User", foreign_keys=[resolved_by_id])
+
+    def __repr__(self) -> str:
+        return f"<DocumentSuggestion(id={self.id}, document_id={self.document_id}, status={self.status})>"
+
+
 # Annotation status: active (anchored) | stale (span not found at the current revision — needs
 # re-anchor) | resolved (dismissed). See DOC_ANNOTATIONS_ENABLED + api/documents annotations.
 ANNOTATION_STATUSES = ("active", "stale", "resolved")

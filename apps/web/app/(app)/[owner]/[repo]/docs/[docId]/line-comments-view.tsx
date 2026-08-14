@@ -1,12 +1,12 @@
 'use client';
 
-import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { apiFetch } from '@/lib/use-api';
 import { useApiQuery } from '@/lib/api-query';
 import { queryKeys } from '@/lib/query-keys';
 import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
-import { Loader2, Plus, SmilePlus } from 'lucide-react';
+import { Check, Loader2, Plus, SmilePlus, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { relativeTime as when } from '@/lib/relative-time';
 import { MentionTextarea } from '@/components/mention-textarea';
@@ -36,6 +36,23 @@ type LineComment = {
   // atlas #599 — set when this comment is a reply to another; aggregated {emoji: {count, mine}}.
   parent_comment_id: string | null;
   reactions: Reactions;
+};
+
+// Track-changes suggestion (atlas #600): a proposed replacement of an anchored span, pending until a
+// human editor accepts (splices it into a new revision) or rejects it.
+type Suggestion = {
+  id: string;
+  author_username: string | null;
+  status: 'pending' | 'accepted' | 'rejected';
+  line_start: number | null;
+  line_end: number | null;
+  anchor_text: string | null;
+  proposed_text: string;
+  note: string | null;
+  revision_number: number | null;
+  resolved_by_username: string | null;
+  applied_revision_number: number | null;
+  created_at: string;
 };
 
 const QUICK_EMOJIS = ['👍', '👎', '🎉', '❤️', '🚀', '👀', '😄', '🤔'];
@@ -256,6 +273,10 @@ export function LineCommentsView({
     queryKeys.docs.comments(owner, repo, docId),
     `/repos/${owner}/${repo}/documents/${docId}/comments`,
   );
+  const { data: suggestions } = useApiQuery<Suggestion[]>(
+    queryKeys.docs.suggestions(owner, repo, docId),
+    `/repos/${owner}/${repo}/documents/${docId}/suggestions`,
+  );
   const lines = useMemo(() => content.split('\n'), [content]);
 
   // Group replies under their parent so top-level threads can render them nested (atlas #599).
@@ -305,12 +326,25 @@ export function LineCommentsView({
   const dragging = useRef(false);
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
+  // Composer can either add a comment or propose a track-changes edit to the selected span (#600).
+  const [mode, setMode] = useState<'comment' | 'suggest'>('comment');
+  const [proposed, setProposed] = useState('');
+  const [note, setNote] = useState('');
 
   const norm = (x: { start: number; end: number }) => ({ start: Math.min(x.start, x.end), end: Math.max(x.start, x.end) });
   const s = sel ? norm(sel) : null;
   const inSel = (ln: number) => !!s && ln >= s.start && ln <= s.end;
+  const spanText = s ? lines.slice(s.start - 1, s.end).join('\n') : '';
+
+  // Entering suggest mode (or moving the selection) seeds the editor with the current span text so the
+  // reviewer edits it in place.
+  useEffect(() => {
+    if (mode === 'suggest') setProposed(spanText);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, s?.start, s?.end]);
 
   const invalidate = () => qc.invalidateQueries({ queryKey: queryKeys.docs.comments(owner, repo, docId) });
+  const invalidateSuggestions = () => qc.invalidateQueries({ queryKey: queryKeys.docs.suggestions(owner, repo, docId) });
 
   const submit = async () => {
     if (!s || !draft.trim() || busy) return;
@@ -370,6 +404,46 @@ export function LineCommentsView({
     }
   };
 
+  const closeComposer = () => { setSel(null); setDraft(''); setProposed(''); setNote(''); setMode('comment'); };
+
+  const submitSuggestion = async () => {
+    if (!s || busy || proposed === spanText) return; // no-op if unchanged
+    setBusy(true);
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/documents/${docId}/suggestions`, {
+        method: 'POST',
+        body: JSON.stringify({
+          line_start: s.start, line_end: s.end, anchor_text: spanText,
+          proposed_text: proposed, note: note.trim() || null, revision_number: revisionNumber,
+        }),
+      });
+      closeComposer();
+      invalidateSuggestions();
+      toast.success(`Suggested an edit to lines ${s.start}–${s.end}`);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Failed to suggest edit');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resolveSuggestion = async (id: string, action: 'accept' | 'reject') => {
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/documents/${docId}/suggestions/${id}/${action}`, { method: 'POST' });
+      invalidateSuggestions();
+      if (action === 'accept') {
+        // Accepting splices a new revision — refresh the doc content + comment anchors.
+        qc.invalidateQueries({ queryKey: queryKeys.docs.detail(owner, repo, docId) });
+        invalidate();
+        toast.success('Suggestion applied');
+      } else {
+        toast.success('Suggestion rejected');
+      }
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : `Failed to ${action} suggestion`);
+    }
+  };
+
   const endDrag = () => { dragging.current = false; };
 
   return (
@@ -419,28 +493,71 @@ export function LineCommentsView({
               <pre className="flex-1 overflow-x-auto whitespace-pre-wrap px-3 py-0.5">{text || ' '}</pre>
             </div>
 
-            {/* Composer, anchored just after the end of the current selection */}
+            {/* Composer, anchored just after the end of the current selection. Two modes: leave a
+                comment, or propose a track-changes edit to the selected span (#600). */}
             {!readOnly && s && s.end === ln && (
               <div className="border-y bg-muted/20 p-2 font-sans">
-                <div className="mb-1 text-[11px] text-muted-foreground">
-                  Comment on lines {s.start}{s.end !== s.start ? `–${s.end}` : ''}
+                <div className="mb-1.5 flex items-center gap-1">
+                  {(['comment', 'suggest'] as const).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setMode(m)}
+                      className={cn('rounded px-2 py-0.5 text-[11px]',
+                        mode === m ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-accent/40')}
+                    >
+                      {m === 'comment' ? 'Comment' : 'Suggest edit'}
+                    </button>
+                  ))}
+                  <span className="ml-auto text-[11px] text-muted-foreground">
+                    lines {s.start}{s.end !== s.start ? `–${s.end}` : ''}
+                  </span>
                 </div>
-                <MentionTextarea
-                  owner={owner}
-                  repo={repo}
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  rows={2}
-                  autoFocus
-                  placeholder="Leave a comment… @ people, issues, docs · # issues"
-                  className="text-sm"
-                />
-                <div className="mt-1.5 flex justify-end gap-2">
-                  <Button variant="ghost" size="sm" onClick={() => { setSel(null); setDraft(''); }}>Cancel</Button>
-                  <Button size="sm" onClick={submit} disabled={busy || !draft.trim()}>
-                    {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Comment'}
-                  </Button>
-                </div>
+
+                {mode === 'comment' ? (
+                  <>
+                    <MentionTextarea
+                      owner={owner}
+                      repo={repo}
+                      value={draft}
+                      onChange={(e) => setDraft(e.target.value)}
+                      rows={2}
+                      autoFocus
+                      placeholder="Leave a comment… @ people, issues, docs · # issues"
+                      className="text-sm"
+                    />
+                    <div className="mt-1.5 flex justify-end gap-2">
+                      <Button variant="ghost" size="sm" onClick={closeComposer}>Cancel</Button>
+                      <Button size="sm" onClick={submit} disabled={busy || !draft.trim()}>
+                        {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Comment'}
+                      </Button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="mb-1 text-[11px] text-muted-foreground">Edit the selected text — your change is proposed for a human editor to accept.</div>
+                    <textarea
+                      value={proposed}
+                      onChange={(e) => setProposed(e.target.value)}
+                      rows={Math.min(8, Math.max(2, proposed.split('\n').length))}
+                      autoFocus
+                      spellCheck={false}
+                      className="w-full rounded border bg-background px-2 py-1 font-mono text-sm"
+                    />
+                    <input
+                      value={note}
+                      onChange={(e) => setNote(e.target.value)}
+                      placeholder="Add a note (optional)"
+                      className="mt-1.5 w-full rounded border bg-background px-2 py-1 text-sm"
+                    />
+                    <div className="mt-1.5 flex justify-end gap-2">
+                      <Button variant="ghost" size="sm" onClick={closeComposer}>Cancel</Button>
+                      <Button size="sm" onClick={submitSuggestion} disabled={busy || proposed === spanText}>
+                        {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Suggest edit'}
+                      </Button>
+                    </div>
+                  </>
+                )}
               </div>
             )}
 
@@ -503,6 +620,75 @@ export function LineCommentsView({
               />
             ))}
           </div>
+        </div>
+      )}
+
+      {/* Suggestions (track-changes, #600): proposed edits with original→proposed diff. Pending ones
+          get accept/reject in editable mode — accepting is human-gated server-side. */}
+      {(suggestions || []).length > 0 && (
+        <div className="border-t bg-muted/10 p-3 font-sans">
+          {(() => {
+            const sorted = [...(suggestions || [])].sort(
+              (a, b) => (a.status === 'pending' ? 0 : 1) - (b.status === 'pending' ? 0 : 1));
+            const pending = sorted.filter((x) => x.status === 'pending').length;
+            return (
+              <>
+                <div className="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                  Suggestions ({sorted.length}{pending ? `, ${pending} pending` : ''})
+                </div>
+                <div className="space-y-2">
+                  {sorted.map((sg) => (
+                    <div
+                      key={sg.id}
+                      className={cn('rounded border bg-background p-2', sg.status !== 'pending' && 'opacity-70')}
+                    >
+                      <div className="mb-1 flex items-center gap-2 text-[11px] text-muted-foreground">
+                        <span className="font-medium text-foreground">{sg.author_username || 'someone'}</span>
+                        <span>proposes an edit</span>
+                        {sg.line_start != null && (
+                          <span>· lines {sg.line_start}{sg.line_end !== sg.line_start ? `–${sg.line_end}` : ''}</span>
+                        )}
+                        {sg.created_at && <span title={when(sg.created_at).abs}>· {when(sg.created_at).rel}</span>}
+                        <span
+                          className={cn('rounded px-1',
+                            sg.status === 'pending' && 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-200',
+                            sg.status === 'accepted' && 'bg-green-100 text-green-800 dark:bg-green-950/50 dark:text-green-300',
+                            sg.status === 'rejected' && 'bg-muted text-muted-foreground')}
+                        >
+                          {sg.status}{sg.status === 'accepted' && sg.applied_revision_number ? ` · v${sg.applied_revision_number}` : ''}
+                        </span>
+                        {sg.status !== 'pending' && sg.resolved_by_username && <span>by {sg.resolved_by_username}</span>}
+                        {!readOnly && sg.status === 'pending' && (
+                          <div className="ml-auto flex gap-1">
+                            <button
+                              type="button"
+                              onClick={() => resolveSuggestion(sg.id, 'accept')}
+                              className="flex items-center gap-1 rounded border border-green-600/40 px-1.5 py-0.5 text-green-700 hover:bg-green-50 dark:text-green-400 dark:hover:bg-green-950/40"
+                              title="Accept — apply this edit as a new revision"
+                            >
+                              <Check className="h-3 w-3" /> Accept
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => resolveSuggestion(sg.id, 'reject')}
+                              className="flex items-center gap-1 rounded border px-1.5 py-0.5 hover:bg-accent/40"
+                              title="Reject — discard this suggestion"
+                            >
+                              <X className="h-3 w-3" /> Reject
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                      {/* original → proposed diff */}
+                      <pre className="overflow-x-auto whitespace-pre-wrap rounded bg-red-50 px-2 py-1 font-mono text-[11px] text-red-900 line-through dark:bg-red-950/30 dark:text-red-200/80">{sg.anchor_text || '(no original captured)'}</pre>
+                      <pre className="mt-0.5 overflow-x-auto whitespace-pre-wrap rounded bg-green-50 px-2 py-1 font-mono text-[11px] text-green-900 dark:bg-green-950/30 dark:text-green-200">{sg.proposed_text || '(deletion)'}</pre>
+                      {sg.note && <div className="mt-1 text-[11px] text-muted-foreground">{sg.note}</div>}
+                    </div>
+                  ))}
+                </div>
+              </>
+            );
+          })()}
         </div>
       )}
     </div>
