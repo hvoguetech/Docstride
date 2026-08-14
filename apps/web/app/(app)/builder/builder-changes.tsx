@@ -14,9 +14,11 @@ import { Loader2, Zap, Plus, X } from 'lucide-react';
 
 interface ImpactItem { target_type: string; target_id: string; target_ref: string; severity: string; rationale: string }
 interface Impact { affected: ImpactItem[]; summary?: string | null; analyzed?: boolean }
+interface Proposal { addendum?: string | null; summary?: string | null }
 interface Change {
   id: string; ref?: string | null; title?: string | null; source?: string | null;
-  status: string; impact?: Impact | null; created_at?: string | null;
+  source_document_id?: string | null; status: string; impact?: Impact | null;
+  proposal?: Proposal | null; decision_id?: string | null; created_at?: string | null;
 }
 
 const SEV_CLS: Record<string, string> = {
@@ -33,8 +35,11 @@ export function BuilderChanges({ slug, docId }: { slug: string; docId: string })
   const [title, setTitle] = useState('');
   const [source, setSource] = useState('');
   const [material, setMaterial] = useState('');
+  const [sourceDoc, setSourceDoc] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [reanalyzing, setReanalyzing] = useState<string | null>(null);
+  const [actionId, setActionId] = useState<string | null>(null);   // per-change action in flight
+  const [docs, setDocs] = useState<{ id: string; title: string }[]>([]);
 
   const load = useCallback(async () => {
     if (!slug || !docId) return;
@@ -46,15 +51,28 @@ export function BuilderChanges({ slug, docId }: { slug: string; docId: string })
   }, [slug, docId]);
   useEffect(() => { load(); }, [load]);
 
+  // Workspace docs for the optional "source/evidence" picker (atlas #609).
+  useEffect(() => {
+    if (!slug) { setDocs([]); return; }
+    let cancelled = false;
+    apiFetch<{ documents?: { id: string; title: string }[] }>(`/workspaces/${slug}/documents`)
+      .then((r) => { if (!cancelled) setDocs(Array.isArray(r?.documents) ? r.documents : []); })
+      .catch(() => { if (!cancelled) setDocs([]); });
+    return () => { cancelled = true; };
+  }, [slug]);
+
   const submit = async () => {
     if (!material.trim()) { setError('Paste the change signal (what happened)'); return; }
     setBusy(true); setError(null);
     try {
       await apiFetch(`/workspaces/${slug}/documents/${docId}/change-events`, {
         method: 'POST',
-        body: JSON.stringify({ title: title || undefined, source: source || undefined, source_material: material }),
+        body: JSON.stringify({
+          title: title || undefined, source: source || undefined,
+          source_material: material, source_document_id: sourceDoc || undefined,
+        }),
       });
-      setTitle(''); setSource(''); setMaterial(''); setAdding(false);
+      setTitle(''); setSource(''); setMaterial(''); setSourceDoc(''); setAdding(false);
       await load();
     } catch (e: any) {
       setError(e?.message || 'Failed to capture the change');
@@ -65,6 +83,13 @@ export function BuilderChanges({ slug, docId }: { slug: string; docId: string })
     setReanalyzing(id);
     try { await apiFetch(`/change-events/${id}/analyze`, { method: 'POST', body: '{}' }); await load(); }
     catch { /* ignore */ } finally { setReanalyzing(null); }
+  };
+
+  // propose | apply | dismiss (atlas #609) — apply/dismiss reload so the spec/decision reflect it.
+  const act = async (id: string, path: 'propose' | 'apply' | 'dismiss') => {
+    setActionId(id);
+    try { await apiFetch(`/change-events/${id}/${path}`, { method: 'POST', body: '{}' }); await load(); }
+    catch { /* ignore */ } finally { setActionId(null); }
   };
 
   return (
@@ -91,6 +116,15 @@ export function BuilderChanges({ slug, docId }: { slug: string; docId: string })
             className="w-full rounded-md border bg-background px-2 py-1.5 text-sm" />
           <input value={source} onChange={(e) => setSource(e.target.value)} placeholder="Source (e.g. Stripe announcement, Slack #eng)"
             className="w-full rounded-md border bg-background px-2 py-1.5 text-sm" />
+          {docs.length > 0 && (
+            <select value={sourceDoc} onChange={(e) => setSourceDoc(e.target.value)}
+              className="w-full rounded-md border bg-background px-2 py-1.5 text-sm">
+              <option value="">Attach a source / evidence doc (optional)</option>
+              {docs.filter((d) => d.id !== docId).map((d) => (
+                <option key={d.id} value={d.id}>{d.title || 'Untitled'}</option>
+              ))}
+            </select>
+          )}
           <textarea value={material} onChange={(e) => setMaterial(e.target.value)} rows={4}
             placeholder="Paste what happened — the customer request, API change, engineering constraint, competitor move…"
             className="w-full rounded-md border bg-background px-2 py-1.5 text-sm" />
@@ -137,6 +171,33 @@ export function BuilderChanges({ slug, docId }: { slug: string; docId: string })
                   {c.status === 'analyzed' ? 'No spec objects affected.' : 'Not analyzed yet.'}
                 </p>
               )}
+
+              {/* Change → proposal → decision loop (atlas #609) */}
+              <div className="mt-2 border-t pt-2">
+                {c.status === 'applied' ? (
+                  <p className="text-xs text-emerald-700 dark:text-emerald-300">✓ Applied to the spec — decision recorded.</p>
+                ) : c.status === 'dismissed' ? (
+                  <p className="text-xs text-muted-foreground">Dismissed — no spec change.</p>
+                ) : c.proposal?.addendum ? (
+                  <div className="space-y-2">
+                    {c.proposal.summary && <p className="text-sm"><span className="font-medium">Proposed:</span> {c.proposal.summary}</p>}
+                    <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded bg-muted p-2 text-xs">{c.proposal.addendum}</pre>
+                    <div className="flex items-center gap-2">
+                      <Button size="sm" onClick={() => act(c.id, 'apply')} disabled={actionId === c.id}>
+                        {actionId === c.id && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}Apply to spec
+                      </Button>
+                      <button className="text-xs text-muted-foreground hover:text-foreground" onClick={() => act(c.id, 'dismiss')}>Dismiss</button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <Button size="sm" variant="outline" onClick={() => act(c.id, 'propose')} disabled={actionId === c.id}>
+                      {actionId === c.id && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}Propose revision
+                    </Button>
+                    <button className="text-xs text-muted-foreground hover:text-foreground" onClick={() => act(c.id, 'dismiss')}>Dismiss</button>
+                  </div>
+                )}
+              </div>
             </div>
           ))}
         </div>

@@ -41,10 +41,19 @@ class ChangeEvent(Base):
     title = Column(String(500), nullable=True)
     source = Column(String(255), nullable=True)          # e.g. "Stripe API announcement"
     source_material = Column(Text, nullable=True)        # the raw signal: pasted text / URL
+    # Optional reference/evidence document — a workspace doc that IS the source (atlas #609). The
+    # decision recorded on apply cites it, so a conclusion links to its supporting doc.
+    source_document_id = Column(
+        UUID(as_uuid=True), ForeignKey("documents.id", ondelete="SET NULL"), nullable=True, index=True)
     occurred_at = Column(DateTime(timezone=True), nullable=True)
     status = Column(String(24), nullable=False, default="impact_required", index=True)
     # Impact report: [{target_type: 'ac'|'section', target_id, target_ref, severity: 'high'|'medium'|'low', rationale}]
     impact = Column(JSONB, nullable=True)
+    # Proposed addendum (atlas #609): {addendum: markdown, summary}. PM reviews → apply → new revision.
+    proposal = Column(JSONB, nullable=True)
+    # The decision recorded when this change was applied (the "why did we change this?" answer).
+    decision_id = Column(
+        UUID(as_uuid=True), ForeignKey("decisions.id", ondelete="SET NULL"), nullable=True)
     analyzed_at = Column(DateTime(timezone=True), nullable=True)
     created_by = Column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
