@@ -122,6 +122,13 @@ const MORE_TABS = [
   { v: 'design', label: 'Design', icon: PenTool },
   { v: 'test', label: 'Test Report', icon: ClipboardCheck },
 ] as const;
+// Tabs hidden from the Builder bar — agent-execution internals that add confusion to the spec/app
+// builder flow (the assurance/agent-run direction is PAUSED, not removed). The tabs + their
+// TabsContent stay defined below so restoring one is just deleting it from this set; the run event
+// timeline is still reachable at /{owner}/{repo}/runs via the repo nav. Empty set → nothing hidden.
+const HIDDEN_TABS = new Set<string>(['runs', 'decisions', 'test']);
+const VISIBLE_PRIMARY = PRIMARY_TABS.filter((t) => !HIDDEN_TABS.has(t.v));
+const VISIBLE_MORE = MORE_TABS.filter((t) => !HIDDEN_TABS.has(t.v));
 
 export default function BuilderPage() {
   const router = useRouter();
@@ -452,7 +459,7 @@ export default function BuilderPage() {
   };
 
 
-  const moreActive = MORE_TABS.find((t) => t.v === activeTab) || null;
+  const moreActive = VISIBLE_MORE.find((t) => t.v === activeTab) || null;
 
   return (
     <div className="builder-scope flex h-[calc(100vh-4rem)] flex-col overflow-hidden bg-background">
@@ -692,11 +699,12 @@ export default function BuilderPage() {
         <div className="hidden w-[42%] max-w-[720px] shrink-0 flex-col overflow-hidden lg:flex">
           <Tabs value={activeTab} onValueChange={setActiveTab} className="flex h-full flex-col">
             <div className="flex items-center gap-1 border-b px-2 py-2">
-              {PRIMARY_TABS.map((t) => (
+              {VISIBLE_PRIMARY.map((t) => (
                 <TabPill key={t.v} active={activeTab === t.v} onClick={() => setActiveTab(t.v)} icon={t.icon}>
                   {t.label}
                 </TabPill>
               ))}
+              {VISIBLE_MORE.length > 0 && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <button
@@ -713,13 +721,14 @@ export default function BuilderPage() {
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  {MORE_TABS.map((t) => (
+                  {VISIBLE_MORE.map((t) => (
                     <DropdownMenuItem key={t.v} onClick={() => setActiveTab(t.v)} className="gap-2">
                       <t.icon className="h-4 w-4" /> {t.label}
                     </DropdownMenuItem>
                   ))}
                 </DropdownMenuContent>
               </DropdownMenu>
+              )}
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto p-4">
