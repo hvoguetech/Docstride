@@ -12,7 +12,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
-import { Loader2, Send, Sparkles } from 'lucide-react';
+import Link from 'next/link';
+import { Loader2, Send, Sparkles, ArrowUpRight } from 'lucide-react';
 import { toast } from 'sonner';
 import { ComposerPlusMenu } from './composer-plus-menu';
 import { ComposerActionsHeader } from './composer-actions-header';
@@ -35,6 +36,8 @@ export function SessionChat({
   slug: string;
   sessionId: string;
   sessionTitle?: string | null;
+  // Called after /spec drafts a spec — the host refreshes its lists. It does NOT navigate: /spec
+  // keeps you in the conversation (the spec drafts in the background; open it via the banner link).
   onPromoted?: (documentId: string) => void;
   onImportRepo?: () => void;
   // Shared composer "+" actions (atlas: identical menu in chat + spec composers) — see ComposerActionsHeader.
@@ -52,6 +55,9 @@ export function SessionChat({
   const [sending, setSending] = useState(false);
   const [thinking, setThinking] = useState(false);
   const [converting, setConverting] = useState(false);
+  // Set once /spec has drafted a spec from this chat — drives the "open spec" banner. We stay in the
+  // conversation instead of navigating away.
+  const [draftedDocId, setDraftedDocId] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
@@ -65,7 +71,8 @@ export function SessionChat({
   useEffect(() => { scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight }); }, [messages, thinking]);
 
   // Turn this conversation into a spec, drafted from the transcript + the extra prompt (the `/spec`
-  // command). The new spec streams in a first draft; the Builder opens it via onPromoted.
+  // command). The spec drafts in the BACKGROUND — we stay in the chat and surface an "open spec"
+  // banner rather than navigating away (which would drop the conversation).
   const runSpecCommand = async (instruction: string) => {
     if (converting) return;
     setConverting(true);
@@ -75,8 +82,9 @@ export function SessionChat({
         method: 'POST',
         body: JSON.stringify({ instruction: instruction || null, draft: true, title: sessionTitle || null }),
       });
-      toast.success(instruction ? 'Drafting your spec from this chat…' : 'Turning this chat into a spec…');
-      onPromoted?.(r.document_id);
+      setDraftedDocId(r.document_id);
+      toast.success('Spec created from this chat — drafting…');
+      onPromoted?.(r.document_id);  // let the host refresh its lists (it does NOT navigate)
     } catch {
       toast.error('Could not turn this chat into a spec.');
       setDraft(`/spec${instruction ? ` ${instruction}` : ''}`);  // restore the command so it isn't lost
@@ -120,9 +128,19 @@ export function SessionChat({
       <header className="flex items-center justify-between border-b border-border px-4 py-2.5">
         <div className="min-w-0">
           <h3 className="truncate text-sm font-semibold">{sessionTitle || 'New chat'}</h3>
-          <p className="text-xs text-muted-foreground">
-            Not a spec yet — type <code className="rounded bg-muted px-1 py-0.5">/spec</code> to turn it into one
-          </p>
+          {draftedDocId ? (
+            <p className="text-xs text-muted-foreground">
+              This chat is now a spec — drafting.{' '}
+              <Link href={`/workspaces/${slug}/docs/${draftedDocId}`}
+                className="inline-flex items-center gap-0.5 font-medium text-primary hover:underline">
+                Open spec <ArrowUpRight className="h-3 w-3" />
+              </Link>
+            </p>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              Not a spec yet — type <code className="rounded bg-muted px-1 py-0.5">/spec</code> to turn it into one
+            </p>
+          )}
         </div>
         {converting && <Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted-foreground" />}
       </header>
