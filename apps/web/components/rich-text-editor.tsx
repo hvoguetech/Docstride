@@ -4,6 +4,10 @@ import { useEffect, useRef } from 'react';
 import { useEditor, EditorContent, type Editor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { Markdown } from 'tiptap-markdown';
+import Collaboration from '@tiptap/extension-collaboration';
+import CollaborationCursor from '@tiptap/extension-collaboration-cursor';
+import type * as Y from 'yjs';
+import type { HocuspocusProvider } from '@hocuspocus/provider';
 import {
   Bold,
   Italic,
@@ -26,6 +30,16 @@ import { cn } from '@/lib/utils';
  * `onChange` emits markdown out (serialized by tiptap-markdown), and a proper
  * ProseMirror document is what actually gets edited — no more plain textarea.
  */
+// Real-time collaboration wiring (atlas #602). When present, the editor's content is a Yjs shared
+// document synced through Hocuspocus (live cursors via the awareness protocol) instead of the local
+// `value` string — so `value`/`setContent` no longer drives content (the CRDT owns it), and history
+// is handed to Yjs's undo manager (StarterKit's own history is disabled).
+export interface CollabConfig {
+  ydoc: Y.Doc;
+  provider: HocuspocusProvider;
+  user: { name: string; color: string };
+}
+
 interface RichTextEditorProps {
   value: string;
   onChange?: (markdown: string) => void;
@@ -34,6 +48,11 @@ interface RichTextEditorProps {
   // Tailwind min-height for the editable area (defaults to the tall doc-editor height). Pass a
   // shorter value like "min-h-[120px]" for compact surfaces such as comment boxes.
   minHeight?: string;
+  // Set → real-time co-editing (Yjs + Hocuspocus). Undefined → the normal single-writer editor.
+  collab?: CollabConfig;
+  // Surfaces the underlying editor instance (used by the collaborative wrapper to seed initial
+  // content on the first client and to read markdown for snapshots).
+  onEditorReady?: (editor: Editor | null) => void;
 }
 
 function ToolbarButton({
@@ -114,18 +133,27 @@ function Toolbar({ editor }: { editor: Editor }) {
   );
 }
 
-export function RichTextEditor({ value, onChange, editable = true, className, minHeight }: RichTextEditorProps) {
+export function RichTextEditor({ value, onChange, editable = true, className, minHeight, collab, onEditorReady }: RichTextEditorProps) {
   // Track the last markdown we emitted so external value-syncs (e.g. restoring a
   // revision) reset the editor, while our own keystroke updates do not (which would
   // otherwise fight the cursor on every change).
   const lastEmitted = useRef<string | null>(null);
 
   const editor = useEditor({
-    extensions: [
-      StarterKit,
-      Markdown.configure({ html: false, linkify: true, transformPastedText: true, transformCopiedText: true }),
-    ],
-    content: value || '',
+    extensions: collab
+      ? [
+          // Yjs owns undo/redo → disable StarterKit's history to avoid two managers fighting.
+          StarterKit.configure({ history: false }),
+          Markdown.configure({ html: false, linkify: true, transformPastedText: true, transformCopiedText: true }),
+          Collaboration.configure({ document: collab.ydoc }),
+          CollaborationCursor.configure({ provider: collab.provider, user: collab.user }),
+        ]
+      : [
+          StarterKit,
+          Markdown.configure({ html: false, linkify: true, transformPastedText: true, transformCopiedText: true }),
+        ],
+    // Under collaboration the CRDT is the source of truth — passing `content` would race the sync.
+    content: collab ? undefined : (value || ''),
     editable,
     immediatelyRender: false, // required under Next.js SSR
     editorProps: {
@@ -145,12 +173,16 @@ export function RichTextEditor({ value, onChange, editable = true, className, mi
   }, [editor, editable]);
 
   useEffect(() => {
-    if (!editor) return;
+    onEditorReady?.(editor);
+  }, [editor, onEditorReady]);
+
+  useEffect(() => {
+    if (!editor || collab) return; // in collab mode the CRDT drives content, not `value`
     if (value !== lastEmitted.current) {
       editor.commands.setContent(value || '', false);
       lastEmitted.current = value;
     }
-  }, [value, editor]);
+  }, [value, editor, collab]);
 
   if (!editor) return null;
 

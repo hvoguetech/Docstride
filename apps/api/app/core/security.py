@@ -41,6 +41,31 @@ def create_access_token(subject: Union[str, Any], expires_delta: timedelta = Non
     return encoded_jwt
 
 
+def create_collab_token(
+    user_id: Union[str, Any],
+    *,
+    doc_id: Union[str, Any],
+    name: str,
+    role: str = "editor",
+    expires_minutes: int = 120,
+) -> str:
+    """Mint a short-lived token a browser uses to authenticate to the Hocuspocus websocket service
+    (atlas #602, real-time co-editing). Signed with the same ``JWT_SECRET`` (the Hocuspocus server
+    verifies HS256 with it), but a distinct ``type="collab"`` claim — so ``verify_token`` (which
+    enforces the type) can never accept it as an access/refresh token even on the shared secret. The
+    ``doc`` claim pins it to one document; ``role`` conveys edit vs read."""
+    expire = datetime.utcnow() + timedelta(minutes=expires_minutes)
+    to_encode = {
+        "exp": expire,
+        "sub": str(user_id),
+        "type": "collab",
+        "doc": str(doc_id),
+        "name": name,
+        "role": role,
+    }
+    return jwt.encode(to_encode, settings.JWT_SECRET, algorithm="HS256")
+
+
 def create_refresh_token(subject: Union[str, Any]) -> str:
     """Create a JWT refresh token."""
     expire = datetime.utcnow() + timedelta(

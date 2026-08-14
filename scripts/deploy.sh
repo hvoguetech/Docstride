@@ -53,6 +53,9 @@ up_args() {   # `railway up` args, run from INSIDE the worktree
     # litellm-proxy (atlas #490): own apps/litellm-proxy/Dockerfile + pinned rootDirectory, builds
     # from a repo-root upload like api/web. Not in ALL_SERVICES (infra, deploy explicitly).
     litellm-proxy)      echo "--service $1" ;;
+    # hocuspocus (atlas #602): real-time collab websocket svc; own /hocuspocus Dockerfile + pinned
+    # rootDirectory, builds from a repo-root upload like the rest. Not in ALL_SERVICES (deploy explicitly).
+    hocuspocus)         echo "--service $1" ;;
     *)                  echo "__ERR__" ;;
   esac
 }

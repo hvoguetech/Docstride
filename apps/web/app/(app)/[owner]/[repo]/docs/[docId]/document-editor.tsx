@@ -7,6 +7,7 @@ import { queryKeys } from '@/lib/query-keys';
 import { renderMarkdown } from '@/lib/render-markdown';
 import { LineCommentsView } from './line-comments-view';
 import { LockBanner } from './lock-banner';
+import { CollaborativeEditor } from './collaborative-editor';
 import { DocAnnotationLayer } from './doc-annotation-layer';
 import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
@@ -65,6 +66,7 @@ import {
   Lock,
   Globe,
   Unlock,
+  Radio,
   Users,
   CheckCircle2,
   AlertCircle,
@@ -166,6 +168,7 @@ interface DocumentData {
   reviewStatus?: string | null;
   readiness?: string | null;
   workspaceId?: string | null;
+  collaborationMode?: string | null; // 'async' (lock+revisions) | 'live' (real-time co-edit, #602)
   createdAt: string;
   updatedAt: string;
   revisions: DocumentRevision[];
@@ -954,6 +957,10 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth, readOnl
   const [lockReason, setLockReason] = useState(document.lockReason ?? null);
   const [showLockDialog, setShowLockDialog] = useState(false);
   const [showUnlockDialog, setShowUnlockDialog] = useState(false);
+  // Collaboration mode (atlas #602): 'async' = single-writer lock + revisions; 'live' = real-time
+  // co-editing (Yjs/Hocuspocus). Per-doc toggle; async stays the default.
+  const [collaborationMode, setCollaborationMode] = useState(document.collaborationMode ?? 'async');
+  const [collabModeBusy, setCollabModeBusy] = useState(false);
 
   // Keep the lock UI in sync with server truth when the document prop refetches (e.g. running the
   // planner hard-locks the spec from the Plan dialog). The editor's key is the revision id, which
@@ -963,6 +970,29 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth, readOnl
     setLockedByUsername(document.lockedByUsername ?? null);
     setLockReason(document.lockReason ?? null);
   }, [document.isLocked, document.lockedByUsername, document.lockReason]);
+
+  useEffect(() => {
+    setCollaborationMode(document.collaborationMode ?? 'async');
+  }, [document.collaborationMode]);
+
+  // Flip a doc between single-writer (async) and real-time (live) co-editing (#602).
+  const toggleCollaborationMode = async () => {
+    const next = collaborationMode === 'live' ? 'async' : 'live';
+    setCollabModeBusy(true);
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/documents/${document.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ collaboration_mode: next }),
+      });
+      setCollaborationMode(next);
+      queryClient.invalidateQueries({ queryKey: queryKeys.docs.detail(owner, repo, document.id) });
+      toast.success(next === 'live' ? 'Real-time co-editing on' : 'Switched to single-writer editing');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Failed to switch mode');
+    } finally {
+      setCollabModeBusy(false);
+    }
+  };
 
   // Deep-link: /docs/<id>?history=1 opens the version-history panel on load — used by the Spec
   // Board's row ⋯ menu ("Version history") to jump straight into a spec's revisions.
@@ -1732,6 +1762,19 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth, readOnl
               {/* Toolbar (formatting now lives in the rich-text editor itself) */}
               <div className="flex items-center space-x-0.5 border rounded-t-lg px-2 py-1 bg-muted/30">
                 <div className="flex-1" />
+                {/* Real-time co-editing toggle (atlas #602) */}
+                <Button
+                  variant={collaborationMode === 'live' ? 'secondary' : 'ghost'}
+                  size="sm"
+                  onClick={toggleCollaborationMode}
+                  disabled={collabModeBusy}
+                  title={collaborationMode === 'live'
+                    ? 'Real-time co-editing is on — switch back to single-writer'
+                    : 'Turn on real-time co-editing (everyone edits together)'}
+                >
+                  <Radio className="h-3.5 w-3.5 mr-1.5" />
+                  {collaborationMode === 'live' ? 'Live' : 'Go Live'}
+                </Button>
                 {/* Import a .md file — reads the file text and loads it into the editor */}
                 <input
                   ref={importInputRef}
@@ -1772,17 +1815,30 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth, readOnl
 
               {/* Editor + optional preview */}
               <div className={`flex ${showPreview ? 'divide-x' : ''} border border-t-0 rounded-b-lg min-h-[500px]`}>
-                {/* Rich-text editor (WYSIWYG, markdown-backed) */}
+                {/* Rich-text editor (WYSIWYG, markdown-backed). Live mode swaps in the collaborative
+                    editor (Yjs/Hocuspocus) whose changes auto-snapshot to revisions (#602). */}
                 <div className={showPreview ? 'w-1/2' : 'w-full'}>
-                  <RichTextEditor
-                    value={content}
-                    editable
-                    onChange={(md) => {
-                      setContent(md);
-                      setIsDirty(true);
-                    }}
-                    className="min-h-[500px] rounded-none rounded-bl-lg"
-                  />
+                  {collaborationMode === 'live' ? (
+                    <CollaborativeEditor
+                      owner={owner}
+                      repo={repo}
+                      docId={document.id}
+                      initialContent={content}
+                      editable
+                      minHeight="min-h-[500px]"
+                      onContentChange={(md) => setContent(md)}
+                    />
+                  ) : (
+                    <RichTextEditor
+                      value={content}
+                      editable
+                      onChange={(md) => {
+                        setContent(md);
+                        setIsDirty(true);
+                      }}
+                      className="min-h-[500px] rounded-none rounded-bl-lg"
+                    />
+                  )}
                 </div>
                 {/* Preview pane */}
                 {showPreview && (

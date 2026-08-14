@@ -145,6 +145,13 @@ class Settings(BaseSettings):
     # and Neon, not ORCHESTRATOR_URL. Unset → the preview route is disabled and only E2B is active.
     FREESTYLE_SERVICE_URL: Optional[str] = None
     FREESTYLE_SERVICE_SECRET: Optional[str] = None
+    # Real-time collaborative PRD editing (atlas #602, epic #597 Phase 1). The browser opens a
+    # websocket to the standalone Hocuspocus (Node) service using a short-lived collab JWT the API
+    # mints (signed with JWT_SECRET; the Hocuspocus server verifies HS256 with the same secret).
+    # COLLAB_EDIT_ENABLED off → the collab-token endpoint 403s and the editor stays single-writer
+    # (async mode). HOCUSPOCUS_URL (wss://…) is handed to the browser in the token response.
+    COLLAB_EDIT_ENABLED: bool = False
+    HOCUSPOCUS_URL: Optional[str] = None
     # Pooled dev Supabase for generated-app previews (atlas #591). A single Atlas-owned Supabase
     # project injected as VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY into EVERY greenfield preview
     # during iteration — so a scaffolded app can talk to a real backend without per-app provisioning.

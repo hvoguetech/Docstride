@@ -56,6 +56,7 @@ interface ApiDocument {
   review_status?: string | null;
   readiness?: string | null;
   workspace_id?: string | null;
+  collaboration_mode?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -108,6 +109,7 @@ function mapApiDocument(d: ApiDocument, docId: string) {
     lockReason: d.lock_reason ?? null,
     reviewStatus: d.review_status ?? null,
     readiness: d.readiness ?? 'draft',
+    collaborationMode: d.collaboration_mode ?? 'async',
     createdAt: d.created_at,
     updatedAt: d.updated_at,
     revisions,

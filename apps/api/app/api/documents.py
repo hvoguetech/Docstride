@@ -18,7 +18,7 @@ from ..models.document_share_link import DocumentShareLink
 from ..models.session_message import SessionMessage, SESSION_MESSAGE_ROLES
 from ..models.spec_review_finding import SpecReviewFinding
 from ..middleware.auth import get_current_user, get_current_user_or_api_key, get_current_user_optional
-from ..core.security import verify_token
+from ..core.security import verify_token, create_collab_token
 from starlette.responses import StreamingResponse
 from ..services import run_stream
 from ..services import doc_presence
@@ -2309,6 +2309,123 @@ async def create_revision(
     })
 
     return DocumentRevisionResponse.model_validate(revision)
+
+
+# ── Real-time collaborative editing (atlas #602, epic #597 Phase 1) ────────
+
+
+async def _create_markdown_revision(
+    db: Session, document: Document, repository: Repository, md: str, editor: User, summary: str,
+) -> DocumentRevision:
+    """Commit ``md`` as the document's next revision (markdown-backed content_json), advance the
+    current-revision pointer, re-index/re-embed, and emit ``document_revised`` — the same durable path
+    as ``create_revision``'s whole-doc branch. Reused for CRDT snapshots (#602)."""
+    max_rev = db.query(func.max(DocumentRevision.revision_number)).filter(
+        DocumentRevision.document_id == document.id,
+    ).scalar() or 0
+    revision = DocumentRevision(
+        document_id=document.id,
+        revision_number=max_rev + 1,
+        editor_id=editor.id,
+        title=document.title,
+        content_json={"type": "doc", "format": "markdown", "source": md},
+        content_html=md,
+        content_text=md,
+        summary=summary,
+    )
+    db.add(revision)
+    db.flush()
+    document.current_revision_id = revision.id
+    chunking.reindex_document(db, document)
+    db.commit()
+    db.refresh(revision)
+
+    _schedule_spec_extraction(document.id)
+    _schedule_spec_scoring(document.id)
+    _schedule_spec_structure(document.id)
+    _schedule_doc_embedding(document.id)
+    _schedule_onyx_index(document.id)
+    await event_bus.emit("document_revised", {
+        "document": {"id": str(document.id), "title": document.title},
+        "revision": {"id": str(revision.id), "number": revision.revision_number, "summary": revision.summary},
+        "actor": {"id": str(editor.id), "username": editor.username},
+        "repository": {"id": str(repository.id)},
+    })
+    return revision
+
+
+@router.post("/{doc_id}/collab-token")
+async def mint_collab_token(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Mint a short-lived token + the Hocuspocus URL for real-time co-editing this doc (#602).
+
+    Gated by ``COLLAB_EDIT_ENABLED`` and by doc write-access (only editors get an edit session). The
+    room name is the doc id; the token pins the holder to it. 403 when the feature is off or the
+    service URL isn't configured, so the web editor cleanly falls back to single-writer (async)."""
+    if not settings.COLLAB_EDIT_ENABLED or not settings.HOCUSPOCUS_URL:
+        raise HTTPException(status_code=403, detail="Real-time collaboration is not enabled")
+
+    repository = _repo_only_or_404(owner, repo, db)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+    doc_access.ensure_doc_write(db, repository, document, current_user)
+
+    token = create_collab_token(current_user.id, doc_id=str(document.id),
+                                name=current_user.username, role="editor")
+    return {
+        "token": token,
+        "url": settings.HOCUSPOCUS_URL,
+        "room": str(document.id),
+        "user": {"id": str(current_user.id), "name": current_user.username},
+        "collaboration_mode": document.collaboration_mode,
+    }
+
+
+class CollabSnapshotInput(BaseModel):
+    content_text: str
+    summary: Optional[str] = None
+
+
+@router.post("/{doc_id}/collab-snapshot")
+async def snapshot_collab_document(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: CollabSnapshotInput,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Persist the current live (CRDT) content as a DocumentRevision (#602). The connected client
+    drives this — debounced, and elected single-writer among peers — so live editing stays in Yjs
+    while the durable history lives in DocumentRevision. Editors only; no-op (skipped) when the
+    content matches the current revision so idle sessions don't spawn empty revisions."""
+    repository = _repo_only_or_404(owner, repo, db)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+    doc_access.ensure_doc_write(db, repository, document, current_user)
+
+    cur = db.query(DocumentRevision).filter(
+        DocumentRevision.id == document.current_revision_id
+    ).first()
+    if cur and (cur.content_text or "") == data.content_text:
+        return {"status": "unchanged", "revision_number": cur.revision_number}
+
+    revision = await _create_markdown_revision(
+        db, document, repository, data.content_text, current_user,
+        data.summary or f"Live co-editing snapshot by {current_user.username}",
+    )
+    return {"status": "snapshotted", "revision_number": revision.revision_number}
 
 
 @router.get("/{doc_id}/revisions", response_model=list[DocumentRevisionSummaryResponse])

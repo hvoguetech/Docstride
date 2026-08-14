@@ -1,0 +1,17 @@
+{
+  "name": "atlas-hocuspocus",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Real-time collaborative-editing websocket backend for Atlas PRDs (atlas #602, epic #597 Phase 1). Yjs sync via Hocuspocus; browsers authenticate with a short-lived collab JWT the API mints (HS256, shared JWT_SECRET).",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@hocuspocus/server": "^2.15.2",
+    "jsonwebtoken": "^9.0.2"
+  }
+}
