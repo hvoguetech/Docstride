@@ -35,7 +35,11 @@ interface Lint {
   template_slug?: string | null;
 }
 
-export function BuilderSpec({ owner, repo, docId, refreshTick, annotate: annotateProp, onAnnotateChange }: { owner: string; repo: string; docId?: string; refreshTick?: number; annotate?: boolean; onAnnotateChange?: (v: boolean) => void }) {
+export function BuilderSpec({ owner, repo, slug, docId, refreshTick, annotate: annotateProp, onAnnotateChange }: { owner?: string; repo?: string; slug?: string; docId?: string; refreshTick?: number; annotate?: boolean; onAnnotateChange?: (v: boolean) => void }) {
+  // Workspace mode: a repo-less (workspace-level) spec, read via /workspaces/{slug}/documents/{id}.
+  // Repo-only extras (structure-lint, line comments, span annotations) have no workspace route, so
+  // they're skipped here and the body renders as plain read-only markdown.
+  const wsMode = Boolean(slug) && (!owner || !repo);
   const [doc, setDoc] = useState<Doc | null>(null);
   const [loading, setLoading] = useState(false);
   const [lint, setLint] = useState<Lint | null>(null);
@@ -50,28 +54,31 @@ export function BuilderSpec({ owner, repo, docId, refreshTick, annotate: annotat
     if (!docId) { setDoc(null); return; }
     setLoading(true);
     let cancelled = false;
-    apiFetch<Doc>(`/repos/${owner}/${repo}/documents/${docId}`)
+    const url = wsMode ? `/workspaces/${slug}/documents/${docId}` : `/repos/${owner}/${repo}/documents/${docId}`;
+    apiFetch<Doc>(url)
       .then((d) => { if (!cancelled) setDoc(d); })
       .catch(() => { if (!cancelled) setDoc(null); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [owner, repo, docId, refreshTick]);
+  }, [owner, repo, slug, wsMode, docId, refreshTick]);
 
   // Structure conformance — computed on read, so it reflects live edits (not just the draft).
+  // No workspace-scoped structure-lint route yet, so skip it for a repo-less spec (badge hidden).
   useEffect(() => {
-    if (!docId) { setLint(null); return; }
+    if (!docId || wsMode) { setLint(null); return; }
     let cancelled = false;
     apiFetch<Lint>(`/repos/${owner}/${repo}/documents/${docId}/structure-lint`)
       .then((l) => { if (!cancelled) setLint(l); })
       .catch(() => { if (!cancelled) setLint(null); });
     return () => { cancelled = true; };
-  }, [owner, repo, docId, refreshTick]);
+  }, [owner, repo, wsMode, docId, refreshTick]);
 
   // If the doc already has line-anchored comments, open the annotate view automatically so existing
   // annotations are visible without toggling. Reset per doc; the user can still toggle back to read.
+  // Line comments are repo-scoped only → skip for a repo-less spec (it renders plain read-only).
   useEffect(() => {
     setAnnotate(false);
-    if (!docId) return;
+    if (!docId || wsMode) return;
     let cancelled = false;
     apiFetch<Array<{ line_start?: number | null }>>(`/repos/${owner}/${repo}/documents/${docId}/comments`)
       .then((cs) => {
@@ -79,7 +86,7 @@ export function BuilderSpec({ owner, repo, docId, refreshTick, annotate: annotat
       })
       .catch(() => { /* best-effort — annotate stays a manual toggle if this fails */ });
     return () => { cancelled = true; };
-  }, [owner, repo, docId]);
+  }, [owner, repo, wsMode, docId]);
 
   if (!docId) return <div className="text-sm text-muted-foreground">Generate or pick a spec to read it here.</div>;
   if (loading && !doc) return <div className="flex justify-center py-8"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>;
@@ -113,7 +120,7 @@ export function BuilderSpec({ owner, repo, docId, refreshTick, annotate: annotat
         {doc.readiness && (
           <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase text-muted-foreground">{doc.readiness}</span>
         )}
-        {body && !onAnnotateChange && (
+        {body && !onAnnotateChange && !wsMode && (
           <button
             type="button"
             onClick={() => setAnnotate(!annotate)}
@@ -126,7 +133,8 @@ export function BuilderSpec({ owner, repo, docId, refreshTick, annotate: annotat
             <MessageSquare className="h-3.5 w-3.5" /> {annotate ? 'Exit annotate' : 'Annotate'}
           </button>
         )}
-        <Link href={`/${owner}/${repo}/docs/${doc.id}`} className="shrink-0 text-xs text-primary hover:underline">
+        <Link href={wsMode ? `/workspaces/${slug}/docs/${doc.id}` : `/${owner}/${repo}/docs/${doc.id}`}
+          className="shrink-0 text-xs text-primary hover:underline">
           <ExternalLink className="mr-0.5 inline h-3 w-3" />Open
         </Link>
       </div>
@@ -156,10 +164,14 @@ export function BuilderSpec({ owner, repo, docId, refreshTick, annotate: annotat
       )}
 
       {body ? (
-        annotate ? (
+        wsMode ? (
+          // Repo-less spec: plain read-only markdown (annotations/line-comments are repo-scoped only).
+          <div className="prose prose-sm dark:prose-invert max-w-none"
+            dangerouslySetInnerHTML={{ __html: renderMarkdown(body) }} />
+        ) : annotate ? (
           <LineCommentsView
-            owner={owner}
-            repo={repo}
+            owner={owner!}
+            repo={repo!}
             docId={doc.id}
             content={body}
             revisionNumber={doc.current_revision?.revision_number ?? 0}
@@ -168,7 +180,7 @@ export function BuilderSpec({ owner, repo, docId, refreshTick, annotate: annotat
           // Read view = the span-annotation layer (#540): existing highlight-to-issue annotations
           // show inline, and selecting text offers "Create issue from selection". Fail-open — if the
           // annotations endpoint is off it just renders the spec. Toggle "Annotate" for line comments.
-          <DocAnnotationLayer owner={owner} repo={repo} docId={doc.id} html={renderMarkdown(body)} />
+          <DocAnnotationLayer owner={owner!} repo={repo!} docId={doc.id} html={renderMarkdown(body)} />
         )
       ) : (
         <div className="text-sm text-muted-foreground">
