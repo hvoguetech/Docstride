@@ -15,6 +15,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Loader2, Send, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
 import { ComposerPlusMenu } from './composer-plus-menu';
+import { ComposerActionsHeader } from './composer-actions-header';
 
 interface Msg {
   id: string;
@@ -29,12 +30,21 @@ const SPEC_CMD = /^\/spec(?:\s+([\s\S]*))?$/i;
 
 export function SessionChat({
   slug, sessionId, sessionTitle, onPromoted, onImportRepo,
+  onNewSpec, onNewBlankSpec, specs, onSelectSpec, activeSpecId, onOpenScanPicker, onGenerateApp,
 }: {
   slug: string;
   sessionId: string;
   sessionTitle?: string | null;
   onPromoted?: (documentId: string) => void;
   onImportRepo?: () => void;
+  // Shared composer "+" actions (atlas: identical menu in chat + spec composers) — see ComposerActionsHeader.
+  onNewSpec?: (cat: { slug: string; name: string }) => void;
+  onNewBlankSpec?: () => void;
+  specs?: { id: string; title: string; readiness?: string; category?: { name: string } | null }[];
+  onSelectSpec?: (id: string) => void;
+  activeSpecId?: string | null;
+  onOpenScanPicker?: () => void;
+  onGenerateApp?: () => void;
 }) {
   const [messages, setMessages] = useState<Msg[]>([]);
   const [loading, setLoading] = useState(true);
@@ -148,7 +158,19 @@ export function SessionChat({
       <div className="border-t border-border p-3">
         <div className="flex items-end gap-2">
           <ComposerPlusMenu workspaceSlug={slug} onInsert={insertIntoDraft}
-                            onImportRepo={onImportRepo} disabled={sending || converting} />
+                            onImportRepo={onImportRepo} disabled={sending || converting}
+                            header={
+                              <ComposerActionsHeader
+                                workspaceSlug={slug}
+                                onNewSpec={onNewSpec}
+                                onNewBlankSpec={onNewBlankSpec}
+                                specs={specs}
+                                onSelectSpec={onSelectSpec}
+                                activeSpecId={activeSpecId}
+                                onOpenScanPicker={onOpenScanPicker}
+                                onGenerateApp={onGenerateApp}
+                              />
+                            } />
           <Textarea
             value={draft}
             onChange={(e) => setDraft(e.target.value)}

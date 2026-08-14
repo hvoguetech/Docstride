@@ -28,6 +28,7 @@ import {
   DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent, DropdownMenuSeparator, DropdownMenuLabel,
 } from '@/components/ui/dropdown-menu';
 import { ComposerPlusMenu } from '@/components/builder/composer-plus-menu';
+import { ComposerActionsHeader } from '@/components/builder/composer-actions-header';
 import { cn } from '@/lib/utils';
 import { subscribeRunStream, subscribeEventStream } from '@/lib/run-stream';
 import { Reasoning } from '@/components/ai/reasoning';
@@ -1376,64 +1377,16 @@ export function SpecStudioChat({
           docsEnabled={refsEnabled}
           onImportRepo={onImportRepo}
           header={
-            <>
-              <DropdownMenuSub>
-                <DropdownMenuSubTrigger className="gap-2"><Plus className="h-4 w-4" /> New spec</DropdownMenuSubTrigger>
-                <DropdownMenuSubContent className="max-h-72 overflow-y-auto">
-                  {newSpecTypes.map((t) => (
-                    <DropdownMenuItem key={t.slug} className="gap-2" onClick={() => startNewSpec(t)}>
-                      <FileText className="h-4 w-4" /> {t.name}
-                    </DropdownMenuItem>
-                  ))}
-                  {onNewBlankSpec && (
-                    <>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem className="gap-2"
-                        onClick={() => { onNewBlankSpec(); setPrompt(''); textareaRef.current?.focus(); }}>
-                        <Sparkles className="h-4 w-4" /> Blank — no project
-                      </DropdownMenuItem>
-                    </>
-                  )}
-                </DropdownMenuSubContent>
-              </DropdownMenuSub>
-              {onSelectSpec && (specs?.length ?? 0) > 0 && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuSub>
-                    <DropdownMenuSubTrigger className="gap-2"><FileText className="h-4 w-4" /> Specs</DropdownMenuSubTrigger>
-                    <DropdownMenuSubContent className="max-h-72 w-64 overflow-y-auto">
-                      {specMenuGroups.map((g) => (
-                        <div key={g.name}>
-                          <DropdownMenuLabel className="text-[10px] uppercase tracking-wide text-muted-foreground">{g.name}</DropdownMenuLabel>
-                          {g.items.map((s) => (
-                            <DropdownMenuItem key={s.id} className="gap-2" onClick={() => onSelectSpec(s.id)}>
-                              <span className="truncate">{s.title || 'Untitled'}</span>
-                              {activeSpecId === s.id && <Check className="ml-auto h-3.5 w-3.5 shrink-0 text-emerald-600" />}
-                            </DropdownMenuItem>
-                          ))}
-                        </div>
-                      ))}
-                    </DropdownMenuSubContent>
-                  </DropdownMenuSub>
-                </>
-              )}
-              {onOpenScanPicker && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem className="gap-2" onClick={() => onOpenScanPicker()}>
-                    <GitBranch className="h-4 w-4" /> Attach repos to scan
-                  </DropdownMenuItem>
-                </>
-              )}
-              {onGenerateApp && workspaceSlug && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem className="gap-2" onClick={() => onGenerateApp(prompt)}>
-                    <Rocket className="h-4 w-4" /> Generate app
-                  </DropdownMenuItem>
-                </>
-              )}
-            </>
+            <ComposerActionsHeader
+              workspaceSlug={workspaceSlug}
+              onNewSpec={startNewSpec}
+              onNewBlankSpec={onNewBlankSpec ? () => { onNewBlankSpec(); setPrompt(''); textareaRef.current?.focus(); } : undefined}
+              specs={specs}
+              onSelectSpec={onSelectSpec}
+              activeSpecId={activeSpecId}
+              onOpenScanPicker={onOpenScanPicker}
+              onGenerateApp={onGenerateApp && workspaceSlug ? () => onGenerateApp(prompt) : undefined}
+            />
           }
         />
         {/* Plan / Build only appears once a spec is selected (Build executes it). While drafting a new

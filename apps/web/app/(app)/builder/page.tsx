@@ -659,6 +659,13 @@ export default function BuilderPage() {
               sessionTitle={activeSessionTitle}
               onPromoted={handleSessionPromoted}
               onImportRepo={() => setImportOpen(true)}
+              onGenerateApp={() => { setGenPrompt(''); setGenOpen(true); }}
+              onNewSpec={(cat) => { setActiveSessionId(null); setActiveDoc(null); setActiveRepo(''); setPresetCategory(cat.slug); }}
+              onNewBlankSpec={() => { setActiveSessionId(null); setActiveDoc(null); setActiveRepo(''); setPresetCategory(''); }}
+              specs={allSpecs}
+              onSelectSpec={(id) => { const s = allSpecs.find((x) => x.id === id); if (s) pickSpec(s); }}
+              activeSpecId={activeDocId || null}
+              onOpenScanPicker={SCAN_ENABLED ? () => setScanOpen(true) : undefined}
             />
           ) : (
           <SpecStudioChat
