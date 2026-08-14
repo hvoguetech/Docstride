@@ -3,6 +3,16 @@ normalization) unit-tested without a DB/LLM. End-to-end (create → analyze → 
 from app.services import impact_analysis as ia
 
 
+def test_orm_mappers_configure():
+    """Guard against the #609 regression: ChangeEvent has two FKs to documents (document_id +
+    source_document_id), so the `document` relationship MUST name foreign_keys — else
+    configure_mappers() raises AmbiguousForeignKeysError and every ORM query fails app-wide.
+    `import app.main` does NOT catch this (mapper config is lazy); configure_mappers() does."""
+    import app.main  # noqa: F401 — register all models
+    from sqlalchemy.orm import configure_mappers
+    configure_mappers()
+
+
 def test_extract_json_from_fenced_or_noisy():
     assert ia._extract_json('```json\n{"a":1}\n```') == '{"a":1}'
     assert ia._extract_json('Sure! {"affected":[]} done') == '{"affected":[]}'
