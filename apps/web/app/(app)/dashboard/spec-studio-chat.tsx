@@ -96,6 +96,8 @@ const COMMANDS = [
     usage: 'Usage: /invite @username (share with a member)  ·  /invite link (a link anyone signed in can open to watch)' },
   { cmd: '/plan', args: '', hint: 'break this spec into an epic + user stories (opens the Plan tab)',
     usage: 'Usage: /plan — decompose the active spec into an epic + INVEST stories to review in the Plan tab' },
+  { cmd: '/aireview', args: '', hint: 'AI review of this spec — multi-lens findings (opens in the Spec tab)',
+    usage: 'Usage: /aireview — run an AI review of the active spec (requirements / security / architecture / acceptance lenses)' },
   { cmd: '/review', args: '', hint: 'submit this spec for review (draft → in review)',
     usage: 'Usage: /review — submit the active spec for engineering review (every section needs ≥1 acceptance criterion)' },
   { cmd: '/finalize', args: '', hint: 'finalize the outline into a complete spec (refine the active spec)',
@@ -143,6 +145,7 @@ export function SpecStudioChat({
   onNewBlankSpec,
   onSpecEdited,
   onOpenPlan,
+  onOpenAiReview,
   presetCategory,
   presetPrompt,
   branch,
@@ -181,6 +184,7 @@ export function SpecStudioChat({
   // Fired when a free-text message is classified as a "plan" intent (atlas #495) so the host opens
   // the Plan tab (the planner lives there).
   onOpenPlan?: () => void;
+  onOpenAiReview?: () => void;
   // The document type to draft the NEXT new spec as — the Builder's "+ New" menu sets this when the
   // user picks a doc type. Seeds the composer's category (which they can still change).
   presetCategory?: string;
@@ -1141,6 +1145,16 @@ export function SpecStudioChat({
         { kind: 'plan' });
       setPrompt('');
       onOpenPlan?.();   // switch to the Plan tab → it launches/restores the planner run
+      return;
+    }
+    // /aireview — AI review of the active spec (multi-lens findings). No toolbar button; opens the
+    // AI-review panel in the Spec tab (mirrors /plan opening the Plan tab).
+    if (text === '/aireview' || text.startsWith('/aireview ')) {
+      if (!pickedSpec || !owner || !repo) { setError('Open a project spec first, then /aireview'); return; }
+      await postSessionMessage('system', 'Opening an AI review of this spec — see the Spec tab.',
+        { kind: 'route', intent: 'aireview' });
+      setPrompt('');
+      onOpenAiReview?.();
       return;
     }
     // /review — submit the active spec for engineering review (readiness draft → in_review). Gated
