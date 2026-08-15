@@ -13,10 +13,8 @@ join once those tables land (#611/#610).
 """
 from __future__ import annotations
 
-import io
-import json
 import logging
-from typing import Dict, List, Tuple
+from typing import List, Tuple
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -103,21 +101,16 @@ def extract_workspace_spine(db: Session, workspace_id: str) -> Tuple[List[dict],
 
 
 def push_graph(namespace: str, nodes: List[dict], edges: List[dict]) -> dict:
-    """Push a workspace graph to Semantica (multipart JSON import). The namespace scopes the tenant's
-    graph; the current single-graph Explorer import ignores it, a namespaced ingest endpoint will use
-    it (see #620 note). Returns the service's import response."""
+    """Push a workspace graph to Semantica's namespaced ingest endpoint — one persistent FalkorDB graph
+    per tenant (graph key == namespace). Returns the service's response."""
     import httpx
 
-    payload = json.dumps({"nodes": nodes, "edges": edges}).encode()
-    headers = {}
+    headers = {"Content-Type": "application/json"}
     if settings.SEMANTICA_API_KEY:
         headers["X-API-Key"] = settings.SEMANTICA_API_KEY
-    url = settings.SEMANTICA_URL.rstrip("/") + "/api/import"
-    with httpx.Client(timeout=30.0) as client:
-        r = client.post(
-            url, headers=headers, params={"namespace": namespace},
-            files={"file": (f"{namespace}.json", io.BytesIO(payload), "application/json")},
-        )
+    url = settings.SEMANTICA_URL.rstrip("/") + "/api/graph/ingest"
+    with httpx.Client(timeout=60.0) as client:
+        r = client.post(url, headers=headers, json={"namespace": namespace, "nodes": nodes, "edges": edges})
         r.raise_for_status()
         return r.json()
 
