@@ -175,7 +175,7 @@ export default function BuilderPage() {
 
   // Chat sessions (atlas #527) — pre-spec conversations that live in the Builder. Only the
   // NOT-yet-promoted ones (no document_id) are "chats"; promoted ones appear as specs above.
-  const [sessions, setSessions] = useState<{ id: string; title: string | null; updated_at?: string | null; last_message?: string | null }[]>([]);
+  const [sessions, setSessions] = useState<{ id: string; title: string | null; folder?: string | null; updated_at?: string | null; last_message?: string | null }[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
 
   const loadSpecs = useCallback(() => {
@@ -186,10 +186,10 @@ export default function BuilderPage() {
 
   const loadSessions = useCallback((slug: string) => {
     if (!slug) { setSessions([]); return; }
-    apiFetch<{ sessions: { id: string; title: string | null; document_id: string | null; updated_at?: string | null; last_message?: string | null }[] }>(
+    apiFetch<{ sessions: { id: string; title: string | null; folder?: string | null; document_id: string | null; updated_at?: string | null; last_message?: string | null }[] }>(
       `/workspaces/${slug}/chat-sessions`)
       .then((r) => setSessions((r?.sessions ?? []).filter((s) => !s.document_id)
-        .map((s) => ({ id: s.id, title: s.title, updated_at: s.updated_at, last_message: s.last_message }))))
+        .map((s) => ({ id: s.id, title: s.title, folder: s.folder, updated_at: s.updated_at, last_message: s.last_message }))))
       .catch(() => setSessions([]));
   }, []);
 
@@ -243,6 +243,18 @@ export default function BuilderPage() {
     } catch {
       toast.error('Could not rename chat');
       loadSessions(workspaceSlug);                   // reconcile on failure
+    }
+  };
+
+  // Move a chat into a folder (a flat named bucket) for grouping in the rail — or out of it (null).
+  const setChatFolder = async (id: string, folder: string | null) => {
+    const f = (folder || '').trim() || null;
+    setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, folder: f } : s)));  // optimistic
+    try {
+      await apiFetch(`/chat-sessions/${id}`, { method: 'PATCH', body: JSON.stringify({ folder: f }) });
+    } catch {
+      toast.error('Could not move chat');
+      loadSessions(workspaceSlug);
     }
   };
 
@@ -584,6 +596,7 @@ export default function BuilderPage() {
             onRenameChat={renameSession}
             onDeleteChat={deleteSession}
             onPromoteChat={promoteSession}
+            onSetChatFolder={setChatFolder}
             refreshTick={specRefreshTick}
           />
         )}

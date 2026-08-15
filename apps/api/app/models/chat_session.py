@@ -37,6 +37,9 @@ class ChatSession(Base):
         UUID(as_uuid=True), ForeignKey("documents.id", ondelete="SET NULL"), nullable=True, index=True,
     )
     title = Column(String(200), nullable=True)
+    # Optional user-defined folder name for grouping chats in the Builder rail (atlas). Flat named
+    # buckets per workspace ("Pinned", "test", …); NULL = ungrouped.
+    folder = Column(String(100), nullable=True, index=True)
     created_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)

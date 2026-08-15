@@ -47,6 +47,7 @@ class PromoteIn(BaseModel):
 
 class ChatSessionUpdate(BaseModel):
     title: Optional[str] = None
+    folder: Optional[str] = None   # provide to (re)assign; null/"" removes from its folder
 
 
 def _topic(session_id) -> str:
@@ -60,6 +61,7 @@ def _session_dict(s: ChatSession, last: Optional[SessionMessage] = None, count: 
         "repository_id": str(s.repository_id) if s.repository_id else None,
         "document_id": str(s.document_id) if s.document_id else None,
         "title": s.title,
+        "folder": s.folder,
         "created_by_id": str(s.created_by_id) if s.created_by_id else None,
         "created_at": s.created_at.isoformat() if s.created_at else None,
         "updated_at": s.updated_at.isoformat() if s.updated_at else None,
@@ -170,10 +172,18 @@ async def rename_chat_session(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Rename a chat session (its title in the Chats rail)."""
+    """Update a chat session — its title and/or its folder (for grouping in the Chats rail). Only the
+    fields explicitly provided change; folder = null/"" removes it from its folder."""
     s = _session_or_404(session_id, db, current_user)
-    if data.title is not None:
+    provided = data.model_fields_set
+    changed = False
+    if "title" in provided:
         s.title = ((data.title or "").strip()[:200]) or None
+        changed = True
+    if "folder" in provided:
+        s.folder = ((data.folder or "").strip()[:100]) or None
+        changed = True
+    if changed:
         db.commit()
         db.refresh(s)
     return _session_dict(s)

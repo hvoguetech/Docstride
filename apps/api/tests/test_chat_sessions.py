@@ -139,6 +139,25 @@ def test_promote_files_repoless_spec_into_drafts_folder(client, owner, support_w
                                    Folder.name == "Drafts").count() == 1
 
 
+def test_session_folder_assign_list_and_remove(client, owner, support_ws, db):
+    """A chat can be filed into a folder (trimmed), the list returns it, a partial update (title only)
+    doesn't clobber the folder, and folder=null removes it."""
+    slug = support_ws.slug
+    sid = client.post(f"/api/v1/workspaces/{slug}/chat-sessions", json={}).json()["id"]
+
+    r = client.patch(f"/api/v1/chat-sessions/{sid}", json={"folder": "  test  "})
+    assert r.status_code == 200 and r.json()["folder"] == "test"
+    lst = client.get(f"/api/v1/workspaces/{slug}/chat-sessions").json()["sessions"]
+    assert next(s for s in lst if s["id"] == sid)["folder"] == "test"
+
+    # Renaming (title only) must NOT wipe the folder — only provided fields change.
+    client.patch(f"/api/v1/chat-sessions/{sid}", json={"title": "Renamed"})
+    got = client.get(f"/api/v1/chat-sessions/{sid}").json()
+    assert got["title"] == "Renamed" and got["folder"] == "test"
+
+    assert client.patch(f"/api/v1/chat-sessions/{sid}", json={"folder": None}).json()["folder"] is None
+
+
 def test_assistant_reply_persists_and_reads_back(client, owner, support_ws, db, monkeypatch):
     from app.services import llm_router
     monkeypatch.setattr(llm_router, "complete", lambda *a, **k: "Here is a plan.")
