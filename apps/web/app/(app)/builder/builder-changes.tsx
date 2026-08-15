@@ -11,8 +11,9 @@ import { useCallback, useEffect, useState } from 'react';
 import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { lineDiff } from '@/lib/line-diff';
-import { Loader2, Zap, Plus, X } from 'lucide-react';
+import { Loader2, Zap, Plus, X, HelpCircle } from 'lucide-react';
 
 interface SectionEdit { section_title: string; old_content: string; new_content: string }
 interface ImpactItem { target_type: string; target_id: string; target_ref: string; severity: string; rationale: string }
@@ -261,8 +262,10 @@ const Q_CYCLE = ['unknown', 'needs_decision', 'inferred', 'known'];
 
 /** Open questions on the active spec, classified by the §15 taxonomy (atlas #612): known / inferred /
  *  unknown / needs-decision. Makes the spec's known-unknowns first-class + trackable; unknowns and
- *  undecided forks feed Readiness (needs-decision is a blocker). "Classify" LLM-triages open ones. */
-function OpenQuestionsPanel({ slug, docId }: { slug: string; docId: string }) {
+ *  undecided forks feed Readiness (needs-decision is a blocker). "Classify" LLM-triages open ones.
+ *  variant='conversation' renders it inline in the chat (open-only, hidden when nothing needs an
+ *  answer) so questions surface where the PM is working — not only in the right-pane tab. */
+export function OpenQuestionsPanel({ slug, docId, variant = 'panel' }: { slug: string; docId: string; variant?: 'panel' | 'conversation' }) {
   const [rows, setRows] = useState<OpenQ[]>([]);
   const [adding, setAdding] = useState(false);
   const [text, setText] = useState('');
@@ -306,17 +309,72 @@ function OpenQuestionsPanel({ slug, docId }: { slug: string; docId: string }) {
     catch { /* ignore */ }
   };
 
-  const open = rows.filter((q) => q.status !== 'dismissed');
+  const conv = variant === 'conversation';
+  // Conversation card is answer-focused (OPEN only) and stays out of the chat when there's nothing to
+  // resolve. The right-pane panel shows open + answered (struck through) so it's a full ledger.
+  const visible = conv ? rows.filter((q) => q.status === 'open') : rows.filter((q) => q.status !== 'dismissed');
+  const hasOpen = rows.some((q) => q.status === 'open');
+  if (conv && visible.length === 0) return null;
+
+  const classifyBtn = hasOpen ? (
+    <button className="text-xs text-muted-foreground hover:text-foreground disabled:opacity-50" onClick={classifyAll} disabled={classifying}>
+      {classifying ? <Loader2 className="inline h-3 w-3 animate-spin" /> : 'Classify'}
+    </button>
+  ) : null;
+
+  const rowsList = (
+    <ul className="space-y-1.5">
+      {visible.map((q) => (
+        <li key={q.id} className="space-y-1 text-sm">
+          <div className="flex items-center gap-2">
+            {q.ref && <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10px] font-medium text-muted-foreground">{q.ref}</span>}
+            <span className={`truncate ${q.status === 'answered' ? 'text-muted-foreground line-through' : ''}`}>{q.question}</span>
+            <button onClick={() => cycle(q)} title="Click to change classification"
+              className={`ml-auto shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase ${Q_CLASS[q.classification]?.cls || Q_CLASS.unknown.cls}`}>
+              {Q_CLASS[q.classification]?.label || q.classification}
+            </button>
+          </div>
+          {q.status === 'answered' && q.answer ? (
+            <p className="pl-2 text-xs text-muted-foreground">↳ {q.answer}</p>
+          ) : answeringId === q.id ? (
+            <div className="flex gap-2">
+              <input value={answerText} onChange={(e) => setAnswerText(e.target.value)} placeholder="Answer…" autoFocus
+                className="flex-1 rounded-md border bg-background px-2 py-1 text-xs" />
+              <button className="text-xs text-foreground hover:underline" onClick={() => answer(q)}>Save</button>
+              <button className="text-xs text-muted-foreground" onClick={() => { setAnsweringId(null); setAnswerText(''); }}>Cancel</button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-3 pl-2">
+              <button className="text-[11px] text-muted-foreground hover:text-foreground" onClick={() => { setAnsweringId(q.id); setAnswerText(''); }}>Answer</button>
+              <button className="text-[11px] text-muted-foreground hover:text-foreground" onClick={() => dismiss(q)}>Dismiss</button>
+            </div>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+
+  if (conv) {
+    return (
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="flex items-center gap-1.5 text-sm font-semibold">
+            <HelpCircle className="h-4 w-4 text-amber-500" /> Open questions
+            <span className="text-xs font-normal text-muted-foreground">{visible.length} to resolve</span>
+            <span className="ml-auto">{classifyBtn}</span>
+          </CardTitle>
+        </CardHeader>
+        <CardContent>{rowsList}</CardContent>
+      </Card>
+    );
+  }
+
   return (
     <div className="space-y-2 rounded-md border p-3">
       <div className="flex items-center justify-between">
         <h3 className="text-sm font-semibold">Open questions</h3>
         <div className="flex items-center gap-2">
-          {open.some((q) => q.status === 'open') && (
-            <button className="text-xs text-muted-foreground hover:text-foreground disabled:opacity-50" onClick={classifyAll} disabled={classifying}>
-              {classifying ? <Loader2 className="inline h-3 w-3 animate-spin" /> : 'Classify'}
-            </button>
-          )}
+          {classifyBtn}
           {!adding && <button className="text-xs text-muted-foreground hover:text-foreground" onClick={() => setAdding(true)}>+ Add</button>}
         </div>
       </div>
@@ -328,39 +386,9 @@ function OpenQuestionsPanel({ slug, docId }: { slug: string; docId: string }) {
           <button className="text-xs text-muted-foreground" onClick={() => setAdding(false)}>Cancel</button>
         </div>
       )}
-      {open.length === 0 ? (
+      {visible.length === 0 ? (
         <p className="text-xs text-muted-foreground">No open questions. Raise the unknowns + forks so they&apos;re tracked, not lost in chat.</p>
-      ) : (
-        <ul className="space-y-1.5">
-          {open.map((q) => (
-            <li key={q.id} className="space-y-1 text-sm">
-              <div className="flex items-center gap-2">
-                {q.ref && <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10px] font-medium text-muted-foreground">{q.ref}</span>}
-                <span className={`truncate ${q.status === 'answered' ? 'text-muted-foreground line-through' : ''}`}>{q.question}</span>
-                <button onClick={() => cycle(q)} title="Click to change classification"
-                  className={`ml-auto shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase ${Q_CLASS[q.classification]?.cls || Q_CLASS.unknown.cls}`}>
-                  {Q_CLASS[q.classification]?.label || q.classification}
-                </button>
-              </div>
-              {q.status === 'answered' && q.answer ? (
-                <p className="pl-2 text-xs text-muted-foreground">↳ {q.answer}</p>
-              ) : answeringId === q.id ? (
-                <div className="flex gap-2">
-                  <input value={answerText} onChange={(e) => setAnswerText(e.target.value)} placeholder="Answer…" autoFocus
-                    className="flex-1 rounded-md border bg-background px-2 py-1 text-xs" />
-                  <button className="text-xs text-foreground hover:underline" onClick={() => answer(q)}>Save</button>
-                  <button className="text-xs text-muted-foreground" onClick={() => { setAnsweringId(null); setAnswerText(''); }}>Cancel</button>
-                </div>
-              ) : (
-                <div className="flex items-center gap-3 pl-2">
-                  <button className="text-[11px] text-muted-foreground hover:text-foreground" onClick={() => { setAnsweringId(q.id); setAnswerText(''); }}>Answer</button>
-                  <button className="text-[11px] text-muted-foreground hover:text-foreground" onClick={() => dismiss(q)}>Dismiss</button>
-                </div>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
+      ) : rowsList}
     </div>
   );
 }

@@ -44,7 +44,7 @@ import {
 import { toast } from 'sonner';
 import { SessionChat } from '@/components/builder/session-chat';
 import { BuilderLibrary } from '@/components/builder/builder-library';
-import { BuilderChanges, BuilderChangesDigest } from './builder-changes';
+import { BuilderChanges, BuilderChangesDigest, OpenQuestionsPanel } from './builder-changes';
 import { DocumentPropertiesPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/document-properties-panel';
 import { AcAttributionPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/ac-attribution-panel';
 import { DocumentGovernancePanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/document-governance-panel';
@@ -648,12 +648,15 @@ export default function BuilderPage() {
             presetCategory={presetCategory}
             presetPrompt={presetPrompt}
           >
-            {/* Open clarifying questions as answerable cards (answer → Refine). Live dialogue lives
-                here in the conversation; the resolved record is the right-pane Decisions tab.
-                Repo-scoped, so only for a repo-bound spec (a repo-less one has no owner/repo). */}
-            {activeDoc?.owner && activeDoc.repo && (
+            {/* Open clarifying questions as answerable cards, right in the conversation so they can't
+                be missed (atlas #612). Repo-bound specs use the richer MCQ + Refine card; repo-less
+                workspace specs use the §15-taxonomy card on the workspace endpoints. Either way the
+                resolved record still lands in the right-pane Decisions tab. */}
+            {activeDoc?.owner && activeDoc.repo ? (
               <SpecQuestionsPanel owner={activeDoc.owner} repo={activeDoc.repo} docId={activeDoc.docId} />
-            )}
+            ) : activeDocId ? (
+              <OpenQuestionsPanel slug={workspaceSlug} docId={activeDocId} variant="conversation" />
+            ) : null}
           </SpecStudioChat>
           )}
         </div>

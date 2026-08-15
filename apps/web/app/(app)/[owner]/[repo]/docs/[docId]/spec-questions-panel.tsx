@@ -25,15 +25,25 @@ import { lineDiff } from '@/lib/line-diff';
 
 interface Question {
   id: string;
+  ref: string | null;          // 'Q-1', 'Q-2', … (atlas #612)
   question: string;
   answer: string | null;
   status: string;
   source: string;
+  classification?: string;     // §15 taxonomy: known | inferred | unknown | needs_decision (atlas #612)
   options: string[];
   multi: boolean;
   answered_at: string | null;
   applied_at: string | null;   // set when a refine folded this answer into the spec
 }
+
+// §15 taxonomy chip styling (atlas #612) — shown on open questions so the "needs decision" / "unknown"
+// signal is visible right in the conversation, not just the right-pane tab.
+const Q_CLASS_CLS: Record<string, string> = {
+  inferred: 'bg-sky-100 text-sky-800 dark:bg-sky-950/50 dark:text-sky-200',
+  unknown: 'bg-muted text-muted-foreground',
+  needs_decision: 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-200',
+};
 
 export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo: string; docId: string }) {
   const base = `/repos/${owner}/${repo}/documents/${docId}`;
@@ -274,10 +284,16 @@ function QuestionItem({
         {answered
           ? <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-500" />
           : <HelpCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />}
+        {q.ref && <span className="mt-0.5 shrink-0 rounded bg-muted px-1 py-0.5 text-[10px] font-medium text-muted-foreground">{q.ref}</span>}
         <span className="text-xs font-medium">
           {q.question}
           {q.multi && <span className="ml-1 text-[10px] font-normal text-muted-foreground">(select all)</span>}
         </span>
+        {q.classification && q.classification !== 'known' && (
+          <span className={cn('ml-auto mt-0.5 shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase', Q_CLASS_CLS[q.classification] || 'bg-muted text-muted-foreground')}>
+            {q.classification === 'needs_decision' ? 'needs decision' : q.classification}
+          </span>
+        )}
       </div>
 
       {hasOptions && !other && (
