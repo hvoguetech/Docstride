@@ -49,6 +49,9 @@ class PromoteIn(BaseModel):
     # /spec command: seed a spec_writer draft from the transcript + this extra prompt (else blank doc).
     instruction: Optional[str] = None
     draft: bool = False
+    # Attached reference docs (e.g. an uploaded file ingested as a workspace doc) to ground the draft
+    # on — otherwise /spec would draft from the transcript alone and lose the file (atlas #625).
+    reference_document_ids: Optional[list[str]] = None
 
 
 class ChatSessionUpdate(BaseModel):
@@ -423,12 +426,20 @@ async def promote_to_spec(
             "Turn the conversation below into a complete, well-structured product specification.")
         prompt = (f"{brief}\n\nUse this conversation as the source material for the spec:\n"
                   f'"""\n{transcript}\n"""')
+        # Ground the draft on any attached reference docs (workspace-siblings) — e.g. a file the user
+        # uploaded in the chat, so /spec drafts FROM it rather than losing it (atlas #625).
+        ref_ids: list[str] = []
+        for rid in (data.reference_document_ids or [])[:10]:
+            rdoc = db.query(Document).filter(
+                Document.id == rid, Document.workspace_id == s.workspace_id).first()
+            if rdoc is not None and str(rdoc.id) != str(doc.id):
+                ref_ids.append(str(rdoc.id))
         run = AgentRun(
             agent_user_id=current_user.id, agent_name="spec-writer",
             model=settings.SPEC_EXTRACTION_MODEL, repository_id=doc.repository_id,
             workspace_id=doc.workspace_id, runtime="spec_writer",
             engine_input={"document_id": str(doc.id), "prompt": prompt,
-                          "reference_document_ids": [], "model": settings.SPEC_EXTRACTION_MODEL},
+                          "reference_document_ids": ref_ids, "model": settings.SPEC_EXTRACTION_MODEL},
             status="running",
         )
         db.add(run); db.commit(); db.refresh(run)

@@ -303,15 +303,13 @@ export default function BuilderPage() {
       .catch(() => router.push(`/workspaces/${workspaceSlug}/docs/${docId}`));
   };
 
-  // /spec drafted a spec from the active chat → open it IN the Builder canvas (repo-less Spec tab),
-  // staying in the Builder (no full-page navigation). The conversation persists in the switcher.
-  const handleSpecDrafted = (docId: string) => {
+  // /spec drafted a spec from the active chat → STAY in the same conversation (atlas #625). The spec
+  // drafts in the background; SessionChat shows its "drafting… / Open spec" banner, so we don't yank
+  // the user to a fresh spec window (which also dropped their uploaded file's context). Just refresh
+  // the lists so the new spec is available to open when they choose to.
+  const handleSpecDrafted = (_docId: string) => {
     loadSessions(workspaceSlug);
     loadSpecs();
-    setActiveSessionId(null);
-    setActiveRepo('');
-    setActiveDoc({ slug: workspaceSlug, docId });
-    setActiveTab('spec');
   };
 
   // Resolve the active workspace (the one Settings persisted, else the first) so the chat can

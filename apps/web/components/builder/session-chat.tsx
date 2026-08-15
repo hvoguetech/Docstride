@@ -81,12 +81,16 @@ export function SessionChat({
     if (converting) return;
     setConverting(true);
     setDraft('');
+    // Ground the draft on any files attached in this chat so /spec drafts FROM them (atlas #625).
+    const refIds = attachments.map((a) => a.documentId).filter((x): x is string => !!x);
     try {
       const r = await apiFetch<{ document_id: string }>(`/chat-sessions/${sessionId}/promote`, {
         method: 'POST',
-        body: JSON.stringify({ instruction: instruction || null, draft: true, title: sessionTitle || null }),
+        body: JSON.stringify({ instruction: instruction || null, draft: true, title: sessionTitle || null,
+                               reference_document_ids: refIds }),
       });
       setDraftedDocId(r.document_id);
+      setAttachments([]);
       toast.success('Spec created from this chat — drafting…');
       onPromoted?.(r.document_id);  // let the host refresh its lists (it does NOT navigate)
     } catch {
