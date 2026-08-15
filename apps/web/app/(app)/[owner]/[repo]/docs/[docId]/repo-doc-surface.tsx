@@ -17,6 +17,8 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useApiQuery } from '@/lib/api-query';
 import { queryKeys } from '@/lib/query-keys';
+import { apiFetch } from '@/lib/use-api';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { DocumentEditor } from './document-editor';
 import { SpecQuestionsPanel } from './spec-questions-panel';
@@ -27,7 +29,7 @@ import { TransferOwnerDialog } from './transfer-owner-dialog';
 import { DocPresenceBar } from './doc-presence-bar';
 import { ShareDialog } from './share-dialog';
 import { SpecReferences } from './spec-references';
-import { Loader2, FileText, Target, MoreHorizontal, UserCog, Sparkles } from 'lucide-react';
+import { Loader2, FileText, Target, MoreHorizontal, UserCog, Sparkles, GitBranch, Check, X } from 'lucide-react';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu';
 
 interface ApiRevision {
@@ -39,6 +41,8 @@ interface ApiRevision {
   content?: string;
   summary: string;
   created_at: string;
+  is_live?: boolean;
+  is_draft?: boolean;
 }
 
 interface ApiDocument {
@@ -48,6 +52,7 @@ interface ApiDocument {
   folder_name?: string | null;
   author_id: string;
   current_revision?: ApiRevision | null;
+  draft_revision_id?: string | null;   // open working draft (staged next version), null when none
   revisions?: ApiRevision[];
   is_locked?: boolean;
   locked_by_username?: string | null;
@@ -136,6 +141,49 @@ export function RepoDocSurface({ owner, repo, docId }: { owner: string; repo: st
   const { data: currentUser } = useApiQuery<any>(queryKeys.auth.me(), '/auth/me');
   const document = apiDoc ? mapApiDocument(apiDoc, docId) : null;
 
+  // Draft workflow (atlas): the Spec Agent stages Apply into a draft. Show a banner + Publish/Discard,
+  // and render the DRAFT content in the editor (WIP) while one is open. The agent pane still diffs its
+  // proposals against the LIVE version (what the VM writer grounds on), so its base is unchanged.
+  const draftRevId = apiDoc?.draft_revision_id ?? null;
+  const draftRev = apiDoc?.revisions?.find((r) => r.is_draft);
+  const liveNum = apiDoc?.revisions?.find((r) => r.is_live)?.revision_number
+    ?? apiDoc?.current_revision?.revision_number;
+  const [draftContent, setDraftContent] = useState<string | null>(null);
+  const [draftBusy, setDraftBusy] = useState(false);
+
+  useEffect(() => {
+    if (!draftRevId) { setDraftContent(null); return; }
+    let cancelled = false;
+    apiFetch<{ content_text?: string; content?: string }>(`/repos/${owner}/${repo}/documents/${docId}/revisions/${draftRevId}`)
+      .then((r) => { if (!cancelled) setDraftContent(r.content_text || r.content || ''); })
+      .catch(() => { if (!cancelled) setDraftContent(null); });
+    return () => { cancelled = true; };
+  }, [draftRevId, owner, repo, docId]);
+
+  const publishDraft = async () => {
+    setDraftBusy(true);
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/documents/${docId}/publish`, { method: 'POST' });
+      toast.success(`Published v${draftRev?.revision_number ?? ''} — it's now the live version.`);
+      refetchDoc();
+    } catch (e: unknown) { toast.error(e instanceof Error ? e.message : 'Publish failed'); }
+    finally { setDraftBusy(false); }
+  };
+  const discardDraft = async () => {
+    setDraftBusy(true);
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/documents/${docId}/draft`, { method: 'DELETE' });
+      toast.success('Draft discarded — the live version is unchanged.');
+      refetchDoc();
+    } catch (e: unknown) { toast.error(e instanceof Error ? e.message : 'Discard failed'); }
+    finally { setDraftBusy(false); }
+  };
+
+  // The editor shows the draft (WIP) when one is open; the agent pane keeps the LIVE content.
+  const editorDocument = document && draftRevId && draftContent != null
+    ? { ...document, currentRevision: { ...document.currentRevision, contentText: draftContent } }
+    : document;
+
   return (
     <div className="flex h-full flex-col">
       {/* Actions toolbar — mirrors the project doc page so the workspace surface reaches full parity. */}
@@ -203,9 +251,34 @@ export function RepoDocSurface({ owner, repo, docId }: { owner: string; repo: st
               <SpecQuestionsPanel owner={owner} repo={repo} docId={docId} />
               <SpecCoveragePanel owner={owner} repo={repo} docId={docId} docTitle={document.title} />
             </div>
+
+            {/* Draft banner — the Spec Agent stages edits into a draft; the live version stays frozen
+                until you publish. Editing below shows the draft (WIP) while one is open. */}
+            {draftRevId && (
+              <div className="mx-1 mt-3 flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs dark:border-amber-800 dark:bg-amber-950/40">
+                <GitBranch className="h-3.5 w-3.5 shrink-0 text-amber-700 dark:text-amber-300" />
+                <span className="font-medium text-amber-800 dark:text-amber-200">
+                  Working draft{draftRev ? ` v${draftRev.revision_number}` : ''}
+                </span>
+                <span className="text-amber-700/80 dark:text-amber-300/80">
+                  · live is v{liveNum ?? '—'} — the Spec Agent stages edits here until you publish.
+                </span>
+                <div className="ml-auto flex items-center gap-1.5">
+                  <button type="button" onClick={publishDraft} disabled={draftBusy}
+                    className="inline-flex items-center gap-1 rounded-md bg-primary px-2 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50">
+                    {draftBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />} Publish
+                  </button>
+                  <button type="button" onClick={discardDraft} disabled={draftBusy}
+                    className="inline-flex items-center gap-1 rounded-md border border-amber-300 px-2 py-1 text-xs text-amber-800 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-800 dark:text-amber-200 dark:hover:bg-amber-950/60">
+                    <X className="h-3.5 w-3.5" /> Discard
+                  </button>
+                </div>
+              </div>
+            )}
+
             <DocumentEditor
-              key={document.currentRevision.id}
-              document={document}
+              key={`${document.currentRevision.id}:${draftRevId || 'live'}`}
+              document={editorDocument!}
               owner={owner}
               repo={repo}
               user={currentUser || null}

@@ -102,13 +102,16 @@ export function SpecAgentPane({
     if (isLocked) { toast.error('Unlock the document before applying changes.'); return; }
     setApplyingIdx(idx);
     try {
+      // Stage into the working DRAFT (draft:true) — the live version stays frozen until the human
+      // publishes it from the doc surface, consistent with the Builder's /refine. Section proposals
+      // splice into the draft head; a full-spec proposal stages as the draft.
       await apiFetch(`${base}/revisions`, {
         method: 'POST',
         body: JSON.stringify(p.title
-          ? { section_title: p.title, section_content: p.content }
-          : { content_json: { type: 'doc', format: 'markdown', source: p.content }, content_html: p.content, content_text: p.content, summary: 'Applied Spec Agent suggestion' }),
+          ? { section_title: p.title, section_content: p.content, draft: true }
+          : { content_json: { type: 'doc', format: 'markdown', source: p.content }, content_html: p.content, content_text: p.content, summary: 'Applied Spec Agent suggestion', draft: true }),
       });
-      toast.success(p.title ? `Applied “${p.title}” as a new revision.` : 'Applied as a new revision.');
+      toast.success(p.title ? `Saved “${p.title}” to the draft.` : 'Saved to the draft — publish it to go live.');
       if (p.title) setMissing((mm) => mm.filter((t) => t !== p.title));
       setMessages((m) => m.map((x, i) => (i === idx ? { ...x, applied: true } : x)));
       onApplied();
@@ -227,7 +230,7 @@ export function SpecAgentPane({
                 <div className="text-[10px] text-muted-foreground">Dismissed the proposed changes.</div>
               ) : m.applied ? (
                 <div className="flex items-center gap-1 text-[10px] text-emerald-600 dark:text-emerald-400">
-                  <Check className="h-3 w-3" /> Applied as a new revision.
+                  <Check className="h-3 w-3" /> Saved to the draft — publish it to go live.
                 </div>
               ) : (
                 <div className="rounded-lg border border-primary/30">
