@@ -47,7 +47,7 @@ def _normalize(affected) -> list:
         if sev not in ("high", "medium", "low"):
             sev = "medium"
         out.append({
-            "target_type": a.get("target_type") if a.get("target_type") in ("ac", "section") else "ac",
+            "target_type": a.get("target_type") if a.get("target_type") in ("ac", "section", "assumption") else "ac",
             "target_id": str(a.get("target_id") or ""),
             "target_ref": str(a.get("target_ref") or ""),
             "severity": sev,
@@ -81,14 +81,19 @@ def analyze(db: Session, change: ChangeEvent) -> dict:
     ac_lines = [f"- {ac.ref or ac.id} [{ac.id}] ({sec_title}): {ac.description}"
                 for ac, sec_title in ac_rows[:400]]
 
+    from ..models.assumption import Assumption
+    asms = db.query(Assumption).filter(Assumption.document_id == doc.id).all()
+    asm_lines = [f"- {a.ref or a.id} [{a.id}] ({a.status}): {a.statement}" for a in asms[:200]]
+
     user = (
         f"# Spec: {doc.title}\n\n{spec_text}\n\n"
         f"# Sections\n" + ("\n".join(section_lines) or "(none)") + "\n\n"
         f"# Acceptance criteria\n" + ("\n".join(ac_lines) or "(none)") + "\n\n"
+        f"# Assumptions\n" + ("\n".join(asm_lines) or "(none)") + "\n\n"
         f"# NEW CHANGE SIGNAL\n"
         f"Title: {change.title or ''}\nSource: {change.source or ''}\n"
         f"Material:\n{(change.source_material or '')[:6000]}\n\n"
-        'Return JSON exactly like: {"affected":[{"target_type":"ac"|"section","target_id":"<the id in '
+        'Return JSON exactly like: {"affected":[{"target_type":"ac"|"section"|"assumption","target_id":"<the id in '
         'brackets above>","target_ref":"<AC-n or section title>","severity":"high"|"medium"|"low",'
         '"rationale":"one sentence"}],"summary":"one-sentence overall impact"}. Only include objects '
         "genuinely affected; if none, use an empty affected list."

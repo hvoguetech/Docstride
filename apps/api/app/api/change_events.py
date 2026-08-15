@@ -115,6 +115,44 @@ def create_change_event(
     return _ser(ce)
 
 
+class FlagAmbiguityRequest(BaseModel):
+    question: str                        # what's unclear
+    requirement_ref: str | None = None   # e.g. "AC-17" the agent found ambiguous
+
+
+@router.post("/workspaces/{slug}/documents/{doc_id}/flag-ambiguity")
+def flag_ambiguity(
+    slug: str,
+    doc_id: str,
+    body: FlagAmbiguityRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """A coding agent flags an ambiguous requirement back to the spec instead of guessing (SpecOps §17).
+    Captures it as a `coding-agent`-sourced ChangeEvent + analyzes impact. Agent-callable (API key)."""
+    ws, doc = _ws_and_doc(db, slug, doc_id, current_user)
+    if not (body.question or "").strip():
+        raise HTTPException(status_code=400, detail="question is required")
+    ref = (body.requirement_ref or "").strip()
+    n = db.query(ChangeEvent).filter(ChangeEvent.document_id == doc.id).count()
+    title = f"Ambiguity: {ref}" if ref else "Requirement ambiguity"
+    material = (f"Coding agent flagged {ref} as ambiguous.\n\n" if ref else "") + body.question.strip()
+    ce = ChangeEvent(
+        workspace_id=ws.id, document_id=doc.id, ref=f"CHG-{n + 1}",
+        title=title, source="coding-agent", source_material=material,
+        status="impact_required", created_by=current_user.id,
+    )
+    db.add(ce)
+    db.commit()
+    db.refresh(ce)
+    try:
+        impact_analysis.analyze(db, ce)
+    except Exception:
+        logger.exception("impact analysis failed for ambiguity flag %s", ce.id)
+    db.refresh(ce)
+    return _ser(ce)
+
+
 @router.get("/workspaces/{slug}/documents/{doc_id}/change-events")
 def list_change_events(
     slug: str,

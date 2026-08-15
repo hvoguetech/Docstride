@@ -32,6 +32,7 @@ from .automation import AutomationRule, AutomationExecution
 from .proposal import Proposal, PROPOSAL_KINDS, PROPOSAL_STATUSES
 from .decision import Decision, DecisionApproval, DECISION_SOURCES, DECISION_STATUSES, APPROVAL_STATUSES
 from .change_event import ChangeEvent, CHANGE_STATUSES
+from .assumption import Assumption, ASSUMPTION_STATUSES
 from .command import (
     Command, CommandInvocation, CommandTrigger, CommandBinding,
     INVOCATION_STATUSES, OVERRIDABLE_CAPABILITIES,
@@ -191,6 +192,7 @@ __all__ = [
     "Decision",
     "DecisionApproval",
     "ChangeEvent",
+    "Assumption",
     "DECISION_SOURCES",
     "DECISION_STATUSES",
     "LinkedPullRequest",

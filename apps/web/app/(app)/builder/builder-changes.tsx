@@ -52,6 +52,81 @@ const SEV_CLS: Record<string, string> = {
   low: 'bg-muted text-muted-foreground',
 };
 
+interface Asm { id: string; ref?: string | null; statement: string; status: string; note?: string | null }
+
+const ASM_STATUS: Record<string, { label: string; cls: string }> = {
+  unvalidated: { label: 'unvalidated', cls: 'bg-muted text-muted-foreground' },
+  validated: { label: 'validated', cls: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200' },
+  at_risk: { label: 'at risk', cls: 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-200' },
+  invalidated: { label: 'invalidated', cls: 'bg-red-100 text-red-800 dark:bg-red-950/50 dark:text-red-200' },
+};
+const ASM_CYCLE = ['unvalidated', 'validated', 'at_risk', 'invalidated'];
+
+/** Assumptions on the active spec — make the load-bearing ones explicit + track validation (atlas #611).
+ *  Impact Analysis can flag these "at risk" when a change threatens them. */
+function AssumptionsPanel({ slug, docId }: { slug: string; docId: string }) {
+  const [rows, setRows] = useState<Asm[]>([]);
+  const [adding, setAdding] = useState(false);
+  const [stmt, setStmt] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    if (!slug || !docId) return;
+    try {
+      const r = await apiFetch<{ assumptions: Asm[] }>(`/workspaces/${slug}/documents/${docId}/assumptions`);
+      setRows(r.assumptions ?? []);
+    } catch { /* ignore */ }
+  }, [slug, docId]);
+  useEffect(() => { load(); }, [load]);
+
+  const add = async () => {
+    if (!stmt.trim()) return;
+    setBusy(true);
+    try {
+      await apiFetch(`/workspaces/${slug}/documents/${docId}/assumptions`, { method: 'POST', body: JSON.stringify({ statement: stmt }) });
+      setStmt(''); setAdding(false); await load();
+    } catch { /* ignore */ } finally { setBusy(false); }
+  };
+  const cycle = async (a: Asm) => {
+    const next = ASM_CYCLE[(ASM_CYCLE.indexOf(a.status) + 1) % ASM_CYCLE.length];
+    try { await apiFetch(`/assumptions/${a.id}`, { method: 'PATCH', body: JSON.stringify({ status: next }) }); await load(); }
+    catch { /* ignore */ }
+  };
+
+  return (
+    <div className="space-y-2 rounded-md border p-3">
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-semibold">Assumptions</h3>
+        {!adding && <button className="text-xs text-muted-foreground hover:text-foreground" onClick={() => setAdding(true)}>+ Add</button>}
+      </div>
+      {adding && (
+        <div className="flex gap-2">
+          <input value={stmt} onChange={(e) => setStmt(e.target.value)} placeholder="We assume…"
+            className="flex-1 rounded-md border bg-background px-2 py-1 text-sm" />
+          <Button size="sm" onClick={add} disabled={busy}>{busy ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Add'}</Button>
+          <button className="text-xs text-muted-foreground" onClick={() => setAdding(false)}>Cancel</button>
+        </div>
+      )}
+      {rows.length === 0 ? (
+        <p className="text-xs text-muted-foreground">No assumptions yet. Make the load-bearing ones explicit so a change can flag them at risk.</p>
+      ) : (
+        <ul className="space-y-1">
+          {rows.map((a) => (
+            <li key={a.id} className="flex items-center gap-2 text-sm">
+              {a.ref && <span className="rounded bg-muted px-1 py-0.5 text-[10px] font-medium text-muted-foreground">{a.ref}</span>}
+              <span className="truncate">{a.statement}</span>
+              <button onClick={() => cycle(a)} title="Click to change validation status"
+                className={`ml-auto shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase ${ASM_STATUS[a.status]?.cls || ASM_STATUS.unvalidated.cls}`}>
+                {ASM_STATUS[a.status]?.label || a.status}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 export function BuilderChanges({ slug, docId }: { slug: string; docId: string }) {
   const [changes, setChanges] = useState<Change[]>([]);
   const [loading, setLoading] = useState(true);
@@ -120,6 +195,7 @@ export function BuilderChanges({ slug, docId }: { slug: string; docId: string })
 
   return (
     <div className="space-y-3">
+      <AssumptionsPanel slug={slug} docId={docId} />
       <div className="flex items-center justify-between">
         <div>
           <h2 className="flex items-center gap-2 text-base font-semibold"><Zap className="h-4 w-4" /> Change events</h2>

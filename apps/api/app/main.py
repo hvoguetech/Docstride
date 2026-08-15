@@ -165,6 +165,7 @@ from .api.connector_oauth import connector_oauth_router
 from .api.spec_pipeline_graphs import spec_pipeline_graphs_ws_router
 from .api.spec_studio import router as spec_studio_router
 from .api.change_events import router as change_events_router
+from .api.assumptions import router as assumptions_router
 from .api.migration import router as migration_router
 from .api.preview import router as preview_router
 from .api.builder import router as builder_router
@@ -207,6 +208,7 @@ app.include_router(reviews_router, prefix=f"{settings.API_V1_STR}/reviews", tags
 app.include_router(members_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/members", tags=["members"])
 app.include_router(chat_sessions_router, prefix=settings.API_V1_STR, tags=["chat-sessions"])
 app.include_router(change_events_router, prefix=settings.API_V1_STR, tags=["change-events"])
+app.include_router(assumptions_router, prefix=settings.API_V1_STR, tags=["assumptions"])
 app.include_router(document_fields_router, prefix=settings.API_V1_STR, tags=["document-fields"])
 app.include_router(teams_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/teams", tags=["teams"])
 app.include_router(invitations_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/invitations", tags=["invitations"])
