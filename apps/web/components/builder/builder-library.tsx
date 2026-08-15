@@ -1,14 +1,12 @@
 'use client';
 
 /**
- * BuilderLibrary (atlas #604) — the Builder's unified left rail: Chats + Specs in one list, driven by
- * a Notion-style "view" menu (Filter · Group by · Sort · Compact). The rail is the things you AUTHOR:
- * conversations and the specs they become. Plain (non-spec) documents are NOT listed here — they're
- * reference material, attached on demand via the composer's "+" (Docs in workspace) / @-mention.
+ * BuilderLibrary (atlas #604) — the Builder's left rail of CHATS, driven by a Notion-style "view" menu
+ * (Group by folder · Sort · Compact). The rail is your conversations; specs and documents are NOT
+ * listed here — they're reachable on demand from the composer's "+" (New spec / Specs switcher / Docs
+ * in workspace) and the @-mention picker, so the rail stays focused on the threads you're working in.
  *
- * Chats + specs are passed in by the Builder (it already loads them); workspace-level (repo-less) specs
- * are fetched here and de-duped by id. Selecting an item is dispatched by kind.
- * View state persists per-workspace in localStorage.
+ * Chats are passed in by the Builder (it already loads them). View state persists per-workspace.
  */
 
 import { useEffect, useMemo, useState } from 'react';
@@ -21,7 +19,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import {
   SlidersHorizontal, Search, Plus, MessageSquare, FileText, ScrollText,
-  ArrowUpDown, Filter as FilterIcon, Rows, Check, MoreHorizontal, Pencil, Trash2, Folder as FolderIcon, Link2,
+  ArrowUpDown, Rows, Check, MoreHorizontal, Pencil, Trash2, Folder as FolderIcon, Link2,
 } from 'lucide-react';
 
 type SpecRow = { id: string; title: string; readiness?: string; category?: { name: string } | null; updated_at?: string | null };
@@ -39,14 +37,13 @@ type Sort = 'updated' | 'name';
 interface View { filter: Filter; groupBy: GroupBy; sort: Sort; compact: boolean }
 const DEFAULT_VIEW: View = { filter: 'all', groupBy: 'type', sort: 'updated', compact: false };
 
-const KIND_LABEL: Record<Filter, string> = { all: 'All', chat: 'Chats', spec: 'Specs', doc: 'Docs' };
-const GROUP_LABEL: Record<GroupBy, string> = { type: 'Type', category: 'Category', none: 'None' };
+const GROUP_LABEL: Record<GroupBy, string> = { type: 'Folder', category: 'Folder', none: 'None' };
 const SORT_LABEL: Record<Sort, string> = { updated: 'Last updated', name: 'Name' };
 const KIND_ICON: Record<Kind, typeof FileText> = { chat: MessageSquare, spec: ScrollText, doc: FileText };
 
 export function BuilderLibrary({
-  workspaceSlug, specs, sessions, activeSpecId, activeSessionId,
-  onSelectSpec, onSelectChat, onSelectDoc, onNewChat,
+  workspaceSlug, sessions, activeSessionId,
+  onSelectChat, onNewChat,
   onRenameChat, onDeleteChat, onPromoteChat, onSetChatFolder, refreshTick,
 }: {
   workspaceSlug: string;
@@ -64,8 +61,6 @@ export function BuilderLibrary({
   onSetChatFolder?: (id: string, folder: string | null) => void;
   refreshTick?: number;
 }) {
-  // Workspace-level specs (repo-less docs) per the app's own definition — GET /workspaces/{slug}/specs.
-  const [wsSpecs, setWsSpecs] = useState<{ id: string; title: string; updated_at?: string | null }[]>([]);
   const [query, setQuery] = useState('');
   const [view, setView] = useState<View>(DEFAULT_VIEW);
 
@@ -84,51 +79,24 @@ export function BuilderLibrary({
     return next;
   });
 
-  // Fetch the authoritative workspace-spec list (repo-less specs) to show alongside project specs.
-  // Plain documents are intentionally NOT fetched — they're reference material (attach via the "+").
-  useEffect(() => {
-    if (!workspaceSlug) { setWsSpecs([]); return; }
-    let cancelled = false;
-    apiFetch<{ id: string; title: string; updated_at?: string | null }[]>(`/workspaces/${workspaceSlug}/specs`)
-      .then((r) => { if (!cancelled) setWsSpecs(Array.isArray(r) ? r : []); })
-      .catch(() => { if (!cancelled) setWsSpecs([]); });
-    return () => { cancelled = true; };
-  }, [workspaceSlug, refreshTick]);
-
   const items = useMemo<Item[]>(() => {
-    const chatItems: Item[] = sessions.map((s) => ({
+    // A chat's group IS its folder (a flat named bucket) — ungrouped chats fall under "Chats".
+    let all: Item[] = sessions.map((s) => ({
       source: 'chat', kind: 'chat', id: s.id, title: s.title || 'New chat', updated_at: s.updated_at,
-      // A chat's group IS its folder (a flat named bucket) — ungrouped chats fall under "Chats".
       group: s.folder || 'Chats', active: activeSessionId === s.id, folder: s.folder ?? null,
     }));
-    // Project-bound specs (/builder/specs) open via pickSpec (they carry owner/repo).
-    const projSpecItems: Item[] = specs.map((s) => ({
-      source: 'spec', kind: 'spec', id: s.id, title: s.title || 'Untitled', updated_at: s.updated_at,
-      group: s.category?.name || 'Specs', active: activeSpecId === s.id,
-    }));
-    // Workspace-level specs display as specs but open in place (repo-less → source='doc').
-    const wsSpecItems: Item[] = wsSpecs.map((s) => ({
-      source: 'doc', kind: 'spec', id: s.id, title: s.title || 'Untitled', updated_at: s.updated_at,
-      group: 'Specs', active: activeSpecId === s.id,
-    }));
-    let all = [...chatItems, ...projSpecItems, ...wsSpecItems];
-    if (view.filter !== 'all') all = all.filter((i) => i.kind === view.filter);
     const q = query.trim().toLowerCase();
     if (q) all = all.filter((i) => i.title.toLowerCase().includes(q));
     all.sort((a, b) => view.sort === 'name'
       ? a.title.localeCompare(b.title)
       : (new Date(b.updated_at || 0).getTime() - new Date(a.updated_at || 0).getTime()));
     return all;
-  }, [sessions, specs, wsSpecs, view.filter, view.sort, query, activeSessionId, activeSpecId]);
+  }, [sessions, view.sort, query, activeSessionId]);
 
-  // Group for rendering.
+  // Group for rendering — chats by their folder (or a single flat list when grouping is off).
   const groups = useMemo<{ name: string; items: Item[] }[]>(() => {
     if (view.groupBy === 'none') return [{ name: '', items }];
-    // 'type' view: chats group by their FOLDER (i.group = folder|'Chats'), specs/docs by kind — so
-    // folders read as sections in the rail. 'category' view groups everything by i.group.
-    const by = (i: Item) => view.groupBy === 'category'
-      ? i.group
-      : (i.kind === 'chat' ? i.group : KIND_LABEL[i.kind]);
+    const by = (i: Item) => i.group;
     const out: { name: string; items: Item[] }[] = [];
     for (const i of items) {
       const name = by(i);
@@ -145,8 +113,7 @@ export function BuilderLibrary({
     [sessions],
   );
 
-  const select = (i: Item) =>
-    i.source === 'chat' ? onSelectChat(i.id) : i.source === 'spec' ? onSelectSpec(i.id) : onSelectDoc(i.id);
+  const select = (i: Item) => onSelectChat(i.id);
 
   const rowPad = view.compact ? 'py-1' : 'py-1.5';
 
@@ -159,7 +126,7 @@ export function BuilderLibrary({
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search library"
+            placeholder="Search chats"
             className="w-full rounded-md border bg-transparent py-1 pl-7 pr-2 text-xs outline-none focus:ring-1 focus:ring-ring"
           />
         </div>
@@ -171,23 +138,11 @@ export function BuilderLibrary({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-56">
             <DropdownMenuSub>
-              <DropdownMenuSubTrigger className="gap-2"><FilterIcon className="h-4 w-4" /> Filter
-                <span className="ml-auto text-xs text-muted-foreground">{KIND_LABEL[view.filter]}</span>
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent>
-                {(['all', 'chat', 'spec'] as Filter[]).map((f) => (
-                  <DropdownMenuItem key={f} onClick={() => setV({ filter: f })} className="gap-2">
-                    {KIND_LABEL[f]}{view.filter === f && <Check className="ml-auto h-3.5 w-3.5" />}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-            <DropdownMenuSub>
               <DropdownMenuSubTrigger className="gap-2"><Rows className="h-4 w-4" /> Group by
                 <span className="ml-auto text-xs text-muted-foreground">{GROUP_LABEL[view.groupBy]}</span>
               </DropdownMenuSubTrigger>
               <DropdownMenuSubContent>
-                {(['type', 'category', 'none'] as GroupBy[]).map((g) => (
+                {(['type', 'none'] as GroupBy[]).map((g) => (
                   <DropdownMenuItem key={g} onClick={() => setV({ groupBy: g })} className="gap-2">
                     {GROUP_LABEL[g]}{view.groupBy === g && <Check className="ml-auto h-3.5 w-3.5" />}
                   </DropdownMenuItem>
