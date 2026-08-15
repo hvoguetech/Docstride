@@ -168,6 +168,8 @@ class Settings(BaseSettings):
     # per-workspace reindex so the graph stays fresh. OFF by default — flip on only after Semantica
     # ops-scaling (single-worker blocks on sync LLM). Structural-only on events; terms via the periodic worker.
     SEMANTICA_AUTO_REINDEX_ENABLED: bool = False
+    # Periodic full reindex (incl. LLM terms) of all workspaces — graph freshness backstop (#628).
+    SEMANTICA_RECONCILE_INTERVAL_SECS: int = 21600  # 6h
     # Pooled dev Supabase for generated-app previews (atlas #591). A single Atlas-owned Supabase
     # project injected as VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY into EVERY greenfield preview
     # during iteration — so a scaffolded app can talk to a real backend without per-app provisioning.

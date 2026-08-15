@@ -45,5 +45,11 @@ celery.conf.update(
             "task": "pipelines.reconcile_stalled",
             "schedule": float(settings.PIPELINE_REAPER_INTERVAL_SECS),
         },
+        # Semantica graph freshness backstop (atlas #628): periodic full reindex (incl. LLM terms) of
+        # all workspaces — refreshes terms + catches anything the event-driven structural refresh missed.
+        "semantica-reconcile": {
+            "task": "semantica.reconcile_all",
+            "schedule": float(settings.SEMANTICA_RECONCILE_INTERVAL_SECS),
+        },
     },
 )
