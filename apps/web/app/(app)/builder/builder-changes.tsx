@@ -77,6 +77,7 @@ function ReadinessPanel({ slug, docId }: { slug: string; docId: string }) {
   const [r, setR] = useState<Readiness | null>(null);
   const [assessing, setAssessing] = useState(false);
   const [atRisk, setAtRisk] = useState<{ requirement_ref?: string; assumption_ref?: string; assumption_status?: string }[]>([]);
+  const [blocked, setBlocked] = useState<{ requirement_ref?: string; question_ref?: string; question?: string }[]>([]);
   const [depCount, setDepCount] = useState(0);
   const [inferring, setInferring] = useState(false);
 
@@ -84,8 +85,8 @@ function ReadinessPanel({ slug, docId }: { slug: string; docId: string }) {
     if (!slug || !docId) return;
     try { setR(await apiFetch<Readiness>(`/workspaces/${slug}/documents/${docId}/readiness`)); } catch { /* ignore */ }
     try {
-      const d = await apiFetch<{ dependencies: unknown[]; at_risk_requirements: typeof atRisk }>(`/workspaces/${slug}/documents/${docId}/dependencies`);
-      setDepCount(d.dependencies?.length || 0); setAtRisk(d.at_risk_requirements || []);
+      const d = await apiFetch<{ dependencies: unknown[]; at_risk_requirements: typeof atRisk; blocked_requirements: typeof blocked }>(`/workspaces/${slug}/documents/${docId}/dependencies`);
+      setDepCount(d.dependencies?.length || 0); setAtRisk(d.at_risk_requirements || []); setBlocked(d.blocked_requirements || []);
     } catch { /* ignore */ }
   }, [slug, docId]);
   useEffect(() => { load(); }, [load]);
@@ -143,7 +144,7 @@ function ReadinessPanel({ slug, docId }: { slug: string; docId: string }) {
       )}
       <div className="flex items-center justify-between border-t pt-2">
         <span className="text-xs text-muted-foreground">
-          Dependencies: {depCount}{atRisk.length > 0 ? ` · ${atRisk.length} requirement${atRisk.length === 1 ? '' : 's'} at risk` : ''}
+          Dependencies: {depCount}{atRisk.length > 0 ? ` · ${atRisk.length} at risk` : ''}{blocked.length > 0 ? ` · ${blocked.length} blocked` : ''}
         </span>
         <Button size="sm" variant="ghost" className="h-6 text-xs" onClick={infer} disabled={inferring}>
           {inferring && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}{depCount ? 'Re-infer' : 'Infer dependencies'}
@@ -155,6 +156,16 @@ function ReadinessPanel({ slug, docId }: { slug: string; docId: string }) {
             <li key={i} className="text-xs">
               <span className="font-medium">{x.requirement_ref}</span> rests on <span className="font-medium">{x.assumption_ref}</span>{' '}
               <span className="text-amber-700 dark:text-amber-300">({x.assumption_status})</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {blocked.length > 0 && (
+        <ul className="space-y-0.5">
+          {blocked.map((x, i) => (
+            <li key={i} className="text-xs" title={x.question}>
+              <span className="font-medium">{x.requirement_ref}</span> blocked by <span className="font-medium">{x.question_ref}</span>{' '}
+              <span className="text-amber-700 dark:text-amber-300">(open question)</span>
             </li>
           ))}
         </ul>
@@ -238,7 +249,7 @@ function AssumptionsPanel({ slug, docId }: { slug: string; docId: string }) {
   );
 }
 
-interface OpenQ { id: string; question: string; answer?: string | null; status: string; source?: string | null; classification: string }
+interface OpenQ { id: string; ref?: string | null; question: string; answer?: string | null; status: string; source?: string | null; classification: string }
 
 const Q_CLASS: Record<string, { label: string; cls: string }> = {
   known: { label: 'known', cls: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200' },
@@ -324,6 +335,7 @@ function OpenQuestionsPanel({ slug, docId }: { slug: string; docId: string }) {
           {open.map((q) => (
             <li key={q.id} className="space-y-1 text-sm">
               <div className="flex items-center gap-2">
+                {q.ref && <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10px] font-medium text-muted-foreground">{q.ref}</span>}
                 <span className={`truncate ${q.status === 'answered' ? 'text-muted-foreground line-through' : ''}`}>{q.question}</span>
                 <button onClick={() => cycle(q)} title="Click to change classification"
                   className={`ml-auto shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase ${Q_CLASS[q.classification]?.cls || Q_CLASS.unknown.cls}`}>

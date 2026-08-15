@@ -209,8 +209,8 @@ def impact_graph(
             for a in (db.query(Assumption).filter(Assumption.document_id == doc.id)
                       .order_by(Assumption.created_at.asc()).all())]
     # Open questions + §15 taxonomy (atlas #612) — the spec's known unknowns, for Semantica to index.
-    questions = [{"id": str(q.id), "question": q.question, "answer": q.answer, "status": q.status,
-                  "classification": q.classification, "source": q.source}
+    questions = [{"id": str(q.id), "ref": q.ref, "question": q.question, "answer": q.answer,
+                  "status": q.status, "classification": q.classification, "source": q.source}
                  for q in (db.query(SpecQuestion).filter(SpecQuestion.document_id == doc.id)
                            .order_by(SpecQuestion.created_at.asc()).all())]
     changes = (db.query(ChangeEvent).filter(ChangeEvent.document_id == doc.id)
@@ -236,6 +236,7 @@ def impact_graph(
         "change_events": change_list, "decisions": decisions,
         "dependencies": deps,
         "at_risk_requirements": dependencies.at_risk_requirements(db, doc),
+        "blocked_requirements": dependencies.blocked_requirements(db, doc),
         "readiness": readiness.objective_signals(db, doc),
     }
 
@@ -254,6 +255,7 @@ def list_dependencies(
                           "to_type": e.to_type, "to_id": e.to_id, "to_ref": e.to_ref, "kind": e.kind, "note": e.note}
                          for e in edges],
         "at_risk_requirements": dependencies.at_risk_requirements(db, doc),
+        "blocked_requirements": dependencies.blocked_requirements(db, doc),
     }
 
 
@@ -286,7 +288,7 @@ def impacted_by(
 
 def _q_ser(q) -> dict:
     return {
-        "id": str(q.id), "question": q.question, "answer": q.answer,
+        "id": str(q.id), "ref": q.ref, "question": q.question, "answer": q.answer,
         "status": q.status, "source": q.source,
         "classification": getattr(q, "classification", None) or "unknown",
         "answered_at": q.answered_at.isoformat() if q.answered_at else None,

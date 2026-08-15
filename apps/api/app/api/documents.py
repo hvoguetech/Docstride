@@ -5379,7 +5379,7 @@ async def latest_spec_plan(
 
 def _question_dict(q: SpecQuestion) -> dict:
     return {
-        "id": str(q.id), "question": q.question, "answer": q.answer,
+        "id": str(q.id), "ref": getattr(q, "ref", None), "question": q.question, "answer": q.answer,
         "status": q.status, "source": q.source,
         "classification": getattr(q, "classification", None) or "unknown",
         "options": q.options or [], "multi": bool(q.multi),

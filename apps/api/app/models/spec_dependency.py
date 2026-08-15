@@ -17,9 +17,10 @@ from sqlalchemy.sql import func
 from ..core.database import Base
 
 # Node kinds an edge can connect (validated at the service layer).
-NODE_TYPES = ("ac", "section", "assumption")
-# Edge kinds. rests_on: AC/section depends on an assumption holding. depends_on: AC needs another AC.
-DEPENDENCY_KINDS = ("rests_on", "depends_on", "relates_to")
+NODE_TYPES = ("ac", "section", "assumption", "question")
+# Edge kinds. rests_on: AC/section depends on an assumption holding. depends_on: AC needs another AC,
+# or is blocked_by an unanswered open question (atlas #612).
+DEPENDENCY_KINDS = ("rests_on", "depends_on", "relates_to", "blocked_by")
 
 
 class SpecDependency(Base):

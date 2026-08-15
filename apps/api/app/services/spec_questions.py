@@ -14,7 +14,7 @@ from typing import Optional
 
 from sqlalchemy.orm import Session
 
-from ..models.document import Document, SpecQuestion
+from ..models.document import Document, SpecQuestion, next_question_ref
 
 # The "Open questions" section a drafting agent appends — matched leniently because models vary
 # the format. The HEADING may be a real markdown heading ("## Open Questions") OR a bare/bold line
@@ -123,12 +123,17 @@ def capture(db: Session, document: Document, questions: list, source: str) -> in
         _norm(row[0])
         for row in db.query(SpecQuestion.question).filter(SpecQuestion.document_id == document.id).all()
     }
+    # Seed the Q-n counter once, then increment per new row (atlas #612) — avoids a query per insert.
+    base = next_question_ref(db, document.id)
+    bm = re.match(r"Q-(\d+)$", base)
+    n = int(bm.group(1)) if bm else 1
     added = 0
     for q, opts, multi in fresh:
         if _norm(q) in seen:
             continue
-        db.add(SpecQuestion(document_id=document.id, question=q, options=opts, multi=multi,
+        db.add(SpecQuestion(document_id=document.id, ref=f"Q-{n}", question=q, options=opts, multi=multi,
                             source=source, status="open"))
+        n += 1
         seen.add(_norm(q))
         added += 1
     if added:

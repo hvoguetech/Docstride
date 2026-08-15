@@ -943,6 +943,7 @@ class SpecQuestion(Base):
         nullable=False,
         index=True,
     )
+    ref = Column(String(16), nullable=True, index=True)          # 'Q-1', 'Q-2', … per document (atlas #612)
     question = Column(Text, nullable=False)
     answer = Column(Text, nullable=True)
     # open | answered | dismissed (SPEC_QUESTION_STATUSES) — validated at the API layer.
@@ -976,7 +977,24 @@ class SpecQuestion(Base):
     answered_by = relationship("User")
 
     def __repr__(self) -> str:
-        return f"<SpecQuestion(id={self.id}, status={self.status}, source={self.source})>"
+        return f"<SpecQuestion(id={self.id}, ref={self.ref}, status={self.status})>"
+
+
+def next_question_ref(db, document_id) -> str:
+    """Next stable per-document open-question ref ('Q-1', 'Q-2', …, atlas #612).
+
+    Computed from the max existing numeric suffix so dedup/dismiss never causes reuse. Assigned
+    once at creation; dependency edges + the impact graph bind to it."""
+    import re
+
+    max_n = 0
+    for (ref,) in db.query(SpecQuestion.ref).filter(SpecQuestion.document_id == document_id).all():
+        if not ref:
+            continue
+        m = re.match(r"Q-(\d+)$", ref.strip())
+        if m:
+            max_n = max(max_n, int(m.group(1)))
+    return f"Q-{max_n + 1}"
 
 
 class DocumentVerification(Base):
