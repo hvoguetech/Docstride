@@ -357,10 +357,13 @@ export default function BuilderPage() {
           const linkOwner = params?.get('owner');
           const linkRepo = params?.get('repo');
           const linkDoc = params?.get('doc');
+          const linkChat = params?.get('chat');  // /builder?chat=<id> → open that chat ("Copy session link")
           const shareToken = params?.get('s');   // share-link token (atlas #272) → claim viewer on open
           // /builder?new=workspace opens a fresh WORKSPACE-level (repo-less) draft — don't auto-bind a project.
           const wantsWorkspaceNew = params?.get('new') === 'workspace';
-          if (linkOwner && linkRepo && linkDoc) {
+          if (linkChat) {
+            setActiveSessionId(linkChat);   // open the shared chat
+          } else if (linkOwner && linkRepo && linkDoc) {
             if (shareToken) {
               // Claim-on-open: redeem the share link BEFORE binding the spec so the doc load has access.
               // Idempotent; a member/author just no-ops through. Invalid/disabled links fall through to

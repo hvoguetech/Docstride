@@ -13,6 +13,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { apiFetch } from '@/lib/use-api';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem,
@@ -20,7 +21,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import {
   SlidersHorizontal, Search, Plus, MessageSquare, FileText, ScrollText,
-  ArrowUpDown, Filter as FilterIcon, Rows, Check, MoreHorizontal, Pencil, Trash2, Folder as FolderIcon,
+  ArrowUpDown, Filter as FilterIcon, Rows, Check, MoreHorizontal, Pencil, Trash2, Folder as FolderIcon, Link2,
 } from 'lucide-react';
 
 type SpecRow = { id: string; title: string; readiness?: string; category?: { name: string } | null; updated_at?: string | null };
@@ -302,6 +303,16 @@ export function BuilderLibrary({
                               <Pencil className="h-4 w-4" /> Rename
                             </DropdownMenuItem>
                           )}
+                          <DropdownMenuItem
+                            onClick={() => {
+                              const url = `${window.location.origin}/builder?chat=${i.id}`;
+                              navigator.clipboard?.writeText(url)
+                                .then(() => toast.success('Session link copied'))
+                                .catch(() => toast.error('Could not copy the link'));
+                            }}
+                            className="gap-2">
+                            <Link2 className="h-4 w-4" /> Copy session link
+                          </DropdownMenuItem>
                           {onDeleteChat && (
                             <DropdownMenuItem onClick={() => onDeleteChat(i.id)} className="gap-2 text-destructive focus:text-destructive">
                               <Trash2 className="h-4 w-4" /> Delete
