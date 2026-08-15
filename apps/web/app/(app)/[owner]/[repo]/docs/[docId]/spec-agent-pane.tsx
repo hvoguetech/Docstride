@@ -8,11 +8,23 @@ import { Textarea } from '@/components/ui/textarea';
 import { Loader2, Sparkles, Send, Check, X, Lock, CircleDot, FileText } from 'lucide-react';
 import { toast } from 'sonner';
 
-type Msg = { role: 'user' | 'assistant'; content: string };
-// A reference the agent resolved from the last turn (atlas #238): an issue #N or a spec.
+// A reference the agent resolved from a turn (atlas #238): an issue #N or a spec.
 type ResolvedRef = {
   kind: 'issue' | 'doc'; ref?: string; number?: number; id?: string;
   title?: string; resolved: boolean;
+};
+// A proposed edit the agent returned — a whole-spec rewrite (no title) or one section (title set).
+// `current` is snapshotted at proposal time so its diff stays stable as later turns edit the doc.
+type Proposal = { title?: string; content: string; current: string };
+// Each turn lives IN the conversation; an assistant turn can carry the proposal it made (diff + Apply
+// inline) and the refs it resolved, so nothing about a refine floats outside the thread.
+type Msg = {
+  role: 'user' | 'assistant';
+  content: string;
+  proposal?: Proposal | null;
+  refs?: ResolvedRef[];
+  applied?: boolean;
+  dismissed?: boolean;
 };
 
 // Minimal LCS line diff for the proposal preview.
@@ -50,11 +62,7 @@ export function SpecAgentPane({
   const [messages, setMessages] = useState<Msg[]>([]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
-  const [proposal, setProposal] = useState<string | null>(null);
-  const [applying, setApplying] = useState(false);
-  const [refs, setRefs] = useState<ResolvedRef[]>([]);
-  // Section-scoped proposal (atlas — Spec Agent §3): a diff to ONE section the caller targeted.
-  const [proposedSection, setProposedSection] = useState<{ title: string; content: string; current: string } | null>(null);
+  const [applyingIdx, setApplyingIdx] = useState<number | null>(null);   // which turn's proposal is applying
   const [missing, setMissing] = useState<string[]>([]);   // required sections absent (per the type linter)
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -64,65 +72,51 @@ export function SpecAgentPane({
       .catch(() => { /* best-effort */ });
   }, [base]);
 
-  useEffect(() => { scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight }); }, [messages, proposal]);
+  useEffect(() => { scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight }); }, [messages, sending]);
 
   const send = async (override?: string, targetSection?: string) => {
     const text = (override ?? input).trim();
     if (!text || sending) return;
-    const next = [...messages, { role: 'user' as const, content: text }];
-    setMessages(next); setInput(''); setSending(true); setProposal(null); setProposedSection(null); setRefs([]);
+    const next: Msg[] = [...messages, { role: 'user', content: text }];
+    setMessages(next); setInput(''); setSending(true);
     try {
       const r = await apiFetch<{ reply: string; proposed_content: string | null; enabled: boolean; resolved_refs?: ResolvedRef[]; proposed_section?: { title: string; content: string; current: string } | null }>(
-        `${base}/agent/chat`, { method: 'POST', body: JSON.stringify({ messages: next, target_section: targetSection || undefined }) });
-      setMessages((m) => [...m, { role: 'assistant', content: r.reply }]);
-      if (r.proposed_section) setProposedSection(r.proposed_section);
-      else if (r.proposed_content) setProposal(r.proposed_content);
-      setRefs(r.resolved_refs || []);
+        `${base}/agent/chat`, { method: 'POST', body: JSON.stringify({ messages: next.map((m) => ({ role: m.role, content: m.content })), target_section: targetSection || undefined }) });
+      // Attach the proposal + refs to THIS assistant turn so they live in the thread (persist across
+      // later turns) instead of a floating block that gets cleared on the next send.
+      const proposal: Proposal | null = r.proposed_section
+        ? { title: r.proposed_section.title, content: r.proposed_section.content, current: r.proposed_section.current }
+        : (r.proposed_content ? { content: r.proposed_content, current: currentContent } : null);
+      setMessages((m) => [...m, { role: 'assistant', content: r.reply, proposal, refs: r.resolved_refs || [] }]);
     } catch (e: any) {
       toast.error(e?.message || 'Agent request failed');
       setMessages((m) => [...m, { role: 'assistant', content: '(request failed)' }]);
     } finally { setSending(false); }
   };
 
-  const apply = async () => {
-    if (!proposal) return;
+  // Apply one turn's proposal as a new revision (whole spec, or just its section). Accountability: the
+  // agent proposes IN the conversation, the human applies that specific turn.
+  const applyProposal = async (idx: number) => {
+    const p = messages[idx]?.proposal;
+    if (!p || applyingIdx !== null) return;
     if (isLocked) { toast.error('Unlock the document before applying changes.'); return; }
-    setApplying(true);
+    setApplyingIdx(idx);
     try {
       await apiFetch(`${base}/revisions`, {
         method: 'POST',
-        body: JSON.stringify({
-          content_json: { type: 'doc', format: 'markdown', source: proposal },
-          content_html: proposal,
-          content_text: proposal,
-          summary: 'Applied Spec Agent suggestion',
-        }),
+        body: JSON.stringify(p.title
+          ? { section_title: p.title, section_content: p.content }
+          : { content_json: { type: 'doc', format: 'markdown', source: p.content }, content_html: p.content, content_text: p.content, summary: 'Applied Spec Agent suggestion' }),
       });
-      toast.success('Applied as a new revision.');
-      setProposal(null);
+      toast.success(p.title ? `Applied “${p.title}” as a new revision.` : 'Applied as a new revision.');
+      if (p.title) setMissing((mm) => mm.filter((t) => t !== p.title));
+      setMessages((m) => m.map((x, i) => (i === idx ? { ...x, applied: true } : x)));
       onApplied();
     } catch (e: any) {
       toast.error(e?.message || 'Failed to apply');
-    } finally { setApplying(false); }
+    } finally { setApplyingIdx(null); }
   };
-
-  const applySection = async () => {
-    if (!proposedSection || applying) return;
-    if (isLocked) { toast.error('Unlock the document before applying changes.'); return; }
-    setApplying(true);
-    try {
-      await apiFetch(`${base}/revisions`, {
-        method: 'POST',
-        body: JSON.stringify({ section_title: proposedSection.title, section_content: proposedSection.content }),
-      });
-      toast.success(`Applied “${proposedSection.title}” as a new revision.`);
-      setMissing((mm) => mm.filter((t) => t !== proposedSection.title));
-      setProposedSection(null);
-      onApplied();
-    } catch (e: any) {
-      toast.error(e?.message || 'Failed to apply');
-    } finally { setApplying(false); }
-  };
+  const dismissProposal = (idx: number) => setMessages((m) => m.map((x, i) => (i === idx ? { ...x, dismissed: true } : x)));
 
   const quickAsk = (prompt: string) => { if (!sending) void send(prompt); };
 
@@ -147,7 +141,56 @@ export function SpecAgentPane({
     { label: 'Add error handling', run: () => quickAsk('Add an error-handling / failure-modes section covering the key failure paths and expected behavior.') },
   ];
 
-  const diff = proposal != null ? lineDiff(currentContent, proposal) : [];
+  // Suggested actions — rendered INSIDE the conversation (empty-state welcome + a trailing row after
+  // the latest turn), not as a fixed footer toolbar, so they read as part of the thread.
+  const suggestions = (
+    <div className="flex flex-wrap gap-1">
+      {missing.map((title) => (
+        <button key={title} type="button" disabled={sending}
+          onClick={() => void send(`Draft the "${title}" section for this spec with concrete, appropriate content.`, title)}
+          title={`Draft the "${title}" section — the agent proposes just this section`}
+          className="rounded-full border border-amber-500/40 px-2 py-0.5 text-[10px] text-amber-700 transition-colors hover:bg-amber-500/10 disabled:opacity-50 dark:text-amber-400">
+          + {title}
+        </button>
+      ))}
+      {QUICK_ASKS.map((q) => (
+        <button key={q.label} type="button" disabled={sending} onClick={q.run}
+          className="rounded-full border px-2 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50">
+          {q.label}
+        </button>
+      ))}
+    </div>
+  );
+
+  const renderRefs = (rlist: ResolvedRef[]) => (
+    <div className="flex flex-wrap items-center gap-1">
+      <span className="text-[10px] text-muted-foreground">Referenced:</span>
+      {rlist.map((rf, i) => {
+        const cls = 'inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px]';
+        if (!rf.resolved) {
+          return (
+            <span key={i} className={`${cls} text-muted-foreground line-through`} title="Not found in this repo">
+              {rf.kind === 'issue' ? rf.ref : 'spec'} (not found)
+            </span>
+          );
+        }
+        if (rf.kind === 'issue') {
+          return (
+            <Link key={i} href={`/${owner}/${repo}/issues/${rf.number}`}
+                  className={`${cls} text-muted-foreground hover:bg-muted hover:text-foreground`}>
+              <CircleDot className="h-3 w-3" /> #{rf.number}
+            </Link>
+          );
+        }
+        return (
+          <Link key={i} href={`/${owner}/${repo}/docs/${rf.id}`}
+                className={`${cls} text-muted-foreground hover:bg-muted hover:text-foreground`}>
+            <FileText className="h-3 w-3" /> {rf.title || 'spec'}
+          </Link>
+        );
+      })}
+    </div>
+  );
 
   return (
     <div className="flex flex-col h-full">
@@ -159,147 +202,80 @@ export function SpecAgentPane({
 
       <div ref={scrollRef} className="flex-1 overflow-y-auto p-3 space-y-3">
         {messages.length === 0 && (
-          <p className="text-xs text-muted-foreground">
-            Ask me to review or improve this spec — e.g. “tighten the goal”, “add error-handling”,
-            “make the acceptance criteria testable”. I'll propose changes you can apply.
-          </p>
+          <div className="space-y-2">
+            <p className="text-xs text-muted-foreground">
+              Ask me to review or improve this spec — I&apos;ll propose changes you can apply right here in the chat. Try:
+            </p>
+            {suggestions}
+          </div>
         )}
+
         {messages.map((m, i) => (
-          <div key={i} className={m.role === 'user' ? 'text-right' : ''}>
-            <div className={`inline-block max-w-[90%] rounded-lg px-3 py-2 text-xs whitespace-pre-wrap text-left ${
-              m.role === 'user' ? 'bg-primary text-primary-foreground' : 'bg-muted'
-            }`}>{m.content}</div>
+          <div key={i} className="space-y-1.5">
+            <div className={m.role === 'user' ? 'text-right' : ''}>
+              <div className={`inline-block max-w-[90%] rounded-lg px-3 py-2 text-xs whitespace-pre-wrap text-left ${
+                m.role === 'user' ? 'bg-primary text-primary-foreground' : 'bg-muted'
+              }`}>{m.content}</div>
+            </div>
+
+            {m.role === 'assistant' && m.refs && m.refs.length > 0 && renderRefs(m.refs)}
+
+            {/* The refine RESPONSE lives inline on the turn that made it — diff + Apply, persisting in
+                the thread. Apply/Dismiss resolve it in place (no floating block, no clearing on send). */}
+            {m.role === 'assistant' && m.proposal && (
+              m.dismissed ? (
+                <div className="text-[10px] text-muted-foreground">Dismissed the proposed changes.</div>
+              ) : m.applied ? (
+                <div className="flex items-center gap-1 text-[10px] text-emerald-600 dark:text-emerald-400">
+                  <Check className="h-3 w-3" /> Applied as a new revision.
+                </div>
+              ) : (
+                <div className="rounded-lg border border-primary/30">
+                  <div className="flex items-center justify-between px-2 py-1.5 border-b bg-primary/10 dark:bg-primary/15">
+                    <span className="text-xs font-medium truncate">{m.proposal.title ? `Proposed · ${m.proposal.title}` : 'Proposed changes'}</span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <Button size="sm" className="h-6 text-[11px]" disabled={applyingIdx !== null || isLocked} onClick={() => applyProposal(i)}>
+                        {applyingIdx === i ? <Loader2 className="h-3 w-3 animate-spin mr-1" /> : <Check className="h-3 w-3 mr-1" />}
+                        Apply
+                      </Button>
+                      <Button size="sm" variant="ghost" className="h-6 text-[11px]" onClick={() => dismissProposal(i)}>
+                        <X className="h-3 w-3" />
+                      </Button>
+                    </div>
+                  </div>
+                  {isLocked && (
+                    <div className="flex items-center gap-1 px-2 py-1 text-[10px] text-amber-600">
+                      <Lock className="h-3 w-3" /> Unlock the document to apply.
+                    </div>
+                  )}
+                  <pre className="max-h-64 overflow-auto text-[10px] font-mono leading-4 p-2">
+                    {lineDiff(m.proposal.current, m.proposal.content).map((d, idx) => (
+                      <div key={idx} className={
+                        d.t === 'add' ? 'bg-green-500/15 text-green-700 dark:text-green-400'
+                        : d.t === 'del' ? 'bg-red-500/15 text-red-700 dark:text-red-400' : 'text-muted-foreground'
+                      }>
+                        <span className="select-none opacity-60 mr-1">{d.t === 'add' ? '+' : d.t === 'del' ? '-' : ' '}</span>
+                        {d.s || ' '}
+                      </div>
+                    ))}
+                  </pre>
+                </div>
+              )
+            )}
           </div>
         ))}
+
         {sending && <div className="flex items-center gap-1 text-xs text-muted-foreground"><Loader2 className="h-3 w-3 animate-spin" /> thinking…</div>}
 
-        {proposal != null && (
-          <div className="rounded-lg border border-primary/30">
-            <div className="flex items-center justify-between px-2 py-1.5 border-b bg-primary/10 dark:bg-primary/15">
-              <span className="text-xs font-medium">Proposed changes</span>
-              <div className="flex items-center gap-1">
-                <Button size="sm" className="h-6 text-[11px]" disabled={applying || isLocked} onClick={apply}>
-                  {applying ? <Loader2 className="h-3 w-3 animate-spin mr-1" /> : <Check className="h-3 w-3 mr-1" />}
-                  Apply
-                </Button>
-                <Button size="sm" variant="ghost" className="h-6 text-[11px]" onClick={() => setProposal(null)}>
-                  <X className="h-3 w-3" />
-                </Button>
-              </div>
-            </div>
-            {isLocked && (
-              <div className="flex items-center gap-1 px-2 py-1 text-[10px] text-amber-600">
-                <Lock className="h-3 w-3" /> Unlock the document to apply.
-              </div>
-            )}
-            <pre className="max-h-64 overflow-auto text-[10px] font-mono leading-4 p-2">
-              {diff.map((d, idx) => (
-                <div key={idx} className={
-                  d.t === 'add' ? 'bg-green-500/15 text-green-700 dark:text-green-400'
-                  : d.t === 'del' ? 'bg-red-500/15 text-red-700 dark:text-red-400' : 'text-muted-foreground'
-                }>
-                  <span className="select-none opacity-60 mr-1">{d.t === 'add' ? '+' : d.t === 'del' ? '-' : ' '}</span>
-                  {d.s || ' '}
-                </div>
-              ))}
-            </pre>
-          </div>
-        )}
-
-        {proposedSection != null && (
-          <div className="rounded-lg border border-primary/30">
-            <div className="flex items-center justify-between px-2 py-1.5 border-b bg-primary/10 dark:bg-primary/15">
-              <span className="text-xs font-medium truncate">Proposed · {proposedSection.title}</span>
-              <div className="flex items-center gap-1 shrink-0">
-                <Button size="sm" className="h-6 text-[11px]" disabled={applying || isLocked} onClick={applySection}>
-                  {applying ? <Loader2 className="h-3 w-3 animate-spin mr-1" /> : <Check className="h-3 w-3 mr-1" />}
-                  Apply
-                </Button>
-                <Button size="sm" variant="ghost" className="h-6 text-[11px]" onClick={() => setProposedSection(null)}>
-                  <X className="h-3 w-3" />
-                </Button>
-              </div>
-            </div>
-            {isLocked && (
-              <div className="flex items-center gap-1 px-2 py-1 text-[10px] text-amber-600">
-                <Lock className="h-3 w-3" /> Unlock the document to apply.
-              </div>
-            )}
-            <pre className="max-h-64 overflow-auto text-[10px] font-mono leading-4 p-2">
-              {lineDiff(proposedSection.current, proposedSection.content).map((d, idx) => (
-                <div key={idx} className={
-                  d.t === 'add' ? 'bg-green-500/15 text-green-700 dark:text-green-400'
-                  : d.t === 'del' ? 'bg-red-500/15 text-red-700 dark:text-red-400' : 'text-muted-foreground'
-                }>
-                  <span className="select-none opacity-60 mr-1">{d.t === 'add' ? '+' : d.t === 'del' ? '-' : ' '}</span>
-                  {d.s || ' '}
-                </div>
-              ))}
-            </pre>
+        {messages.length > 0 && !sending && (
+          <div className="pt-1">
+            <div className="mb-1 text-[10px] uppercase tracking-wide text-muted-foreground">Suggested</div>
+            {suggestions}
           </div>
         )}
       </div>
 
       <div className="border-t p-2 shrink-0">
-        {refs.length > 0 && (
-          <div className="mb-1.5 flex flex-wrap items-center gap-1">
-            <span className="text-[10px] text-muted-foreground">Referenced:</span>
-            {refs.map((rf, i) => {
-              const cls = 'inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px]';
-              if (!rf.resolved) {
-                return (
-                  <span key={i} className={`${cls} text-muted-foreground line-through`} title="Not found in this repo">
-                    {rf.kind === 'issue' ? rf.ref : 'spec'} (not found)
-                  </span>
-                );
-              }
-              if (rf.kind === 'issue') {
-                return (
-                  <Link key={i} href={`/${owner}/${repo}/issues/${rf.number}`}
-                        className={`${cls} text-muted-foreground hover:bg-muted hover:text-foreground`}>
-                    <CircleDot className="h-3 w-3" /> #{rf.number}
-                  </Link>
-                );
-              }
-              return (
-                <Link key={i} href={`/${owner}/${repo}/docs/${rf.id}`}
-                      className={`${cls} text-muted-foreground hover:bg-muted hover:text-foreground`}>
-                  <FileText className="h-3 w-3" /> {rf.title || 'spec'}
-                </Link>
-              );
-            })}
-          </div>
-        )}
-        {missing.length > 0 && (
-          <div className="mb-1.5 flex flex-wrap items-center gap-1">
-            <span className="text-[10px] text-muted-foreground">Add section:</span>
-            {missing.map((title) => (
-              <button
-                key={title}
-                type="button"
-                disabled={sending}
-                onClick={() => void send(`Draft the "${title}" section for this spec with concrete, appropriate content.`, title)}
-                title={`Draft the "${title}" section — the agent proposes just this section`}
-                className="rounded-full border border-amber-500/40 px-2 py-0.5 text-[10px] text-amber-700 transition-colors hover:bg-amber-500/10 disabled:opacity-50 dark:text-amber-400"
-              >
-                + {title}
-              </button>
-            ))}
-          </div>
-        )}
-        <div className="mb-1.5 flex flex-wrap gap-1">
-          {QUICK_ASKS.map((q) => (
-            <button
-              key={q.label}
-              type="button"
-              disabled={sending}
-              onClick={q.run}
-              className="rounded-full border px-2 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
-            >
-              {q.label}
-            </button>
-          ))}
-        </div>
         <div className="flex items-end gap-1.5">
           <Textarea
             value={input}
