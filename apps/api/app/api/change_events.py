@@ -179,6 +179,54 @@ def assess_readiness(
     return {"objective": readiness.objective_signals(db, doc), "assessment": assessment}
 
 
+@router.get("/workspaces/{slug}/documents/{doc_id}/impact-graph")
+def impact_graph(
+    slug: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The spec's structured graph in ONE call (atlas #613): acceptance criteria + assumptions +
+    change events (with their impact edges) + change-driven decisions + readiness. This is the feed
+    the semantic layer (Semantica) consumes/indexes, and the substrate for exact relational queries
+    Semantica can't do. NL 'why does this exist / what changed' questions are answered by Semantica."""
+    from ..models.assumption import Assumption
+    from ..models.decision import Decision
+    from ..models.document import AcceptanceCriterion, SpecSection
+
+    _ws, doc = _ws_and_doc(db, slug, doc_id, current_user)
+
+    def _e(v):
+        return v.value if hasattr(v, "value") else v
+
+    acs = [{"ref": ac.ref, "description": ac.description, "status": _e(ac.status),
+            "category": _e(ac.category), "section": sec_title}
+           for ac, sec_title in (db.query(AcceptanceCriterion, SpecSection.title)
+                                 .join(SpecSection, AcceptanceCriterion.section_id == SpecSection.id)
+                                 .filter(SpecSection.document_id == doc.id).all())]
+    asms = [{"id": str(a.id), "ref": a.ref, "statement": a.statement, "status": a.status, "note": a.note}
+            for a in (db.query(Assumption).filter(Assumption.document_id == doc.id)
+                      .order_by(Assumption.created_at.asc()).all())]
+    changes = (db.query(ChangeEvent).filter(ChangeEvent.document_id == doc.id)
+               .order_by(ChangeEvent.created_at.desc()).all())
+    change_list = [{"id": str(c.id), "ref": c.ref, "title": c.title, "status": c.status,
+                    "source": c.source, "impact": c.impact} for c in changes]
+    change_ids = [str(c.id) for c in changes]
+    decisions = []
+    if change_ids:
+        for d in (db.query(Decision)
+                  .filter(Decision.source == "proposal", Decision.source_ref.in_(change_ids)).all()):
+            decisions.append({"id": str(d.id), "header": d.header, "prompt": d.prompt,
+                              "rationale": d.rationale, "status": d.status,
+                              "decided_at": d.decided_at.isoformat() if d.decided_at else None})
+    return {
+        "document_id": str(doc.id), "title": doc.title,
+        "acceptance_criteria": acs, "assumptions": asms,
+        "change_events": change_list, "decisions": decisions,
+        "readiness": readiness.objective_signals(db, doc),
+    }
+
+
 @router.get("/workspaces/{slug}/documents/{doc_id}/change-events")
 def list_change_events(
     slug: str,
