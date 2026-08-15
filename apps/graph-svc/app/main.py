@@ -53,12 +53,12 @@ class ExtractBody(BaseModel):
 
 
 @app.post("/extract-terms", dependencies=[Depends(require_token)])
-def extract_terms(body: ExtractBody) -> Dict[str, Any]:
+async def extract_terms(body: ExtractBody) -> Dict[str, Any]:
     if not body.namespace.strip():
         raise HTTPException(status_code=422, detail="namespace required")
     if not config.OPENAI_API_KEY:
         raise HTTPException(status_code=503, detail="LLM not configured (OPENAI_API_KEY unset)")
-    term_nodes, mentions, shared = extract.extract_terms(body.namespace, body.documents)
+    term_nodes, mentions, shared = await extract.extract_terms_async(body.namespace, body.documents)
     try:
         graph_store.merge_terms(body.namespace, term_nodes, mentions)
     except Exception as exc:

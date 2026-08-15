@@ -1,11 +1,13 @@
-"""LLM term extraction (atlas #626) — OpenAI-compatible, glossary-oriented.
+"""LLM term extraction (atlas #626/#627) — OpenAI-compatible, glossary-oriented, CONCURRENT.
 
-Extracts the distinct domain terms/concepts/systems/entities a spec defines or uses (not generic
-NER — no numbers/dates/markdown). Deterministic normalized-slug dedup so the same term across docs
-converges to one node. Point OPENAI_BASE_URL at the LiteLLM proxy for spend tracking (#627).
+Extracts the distinct domain terms/concepts/systems/entities a spec defines or uses (not generic NER).
+Async + bounded-concurrent so a batch of docs finishes in ~one call latency instead of N sequential
+calls (that sequential blocking took the service down in #621). Point OPENAI_BASE_URL at the LiteLLM
+proxy for spend tracking (#627); deterministic normalized-slug dedup converges the same term to one node.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from typing import Dict, List, Tuple
@@ -19,47 +21,43 @@ _PROMPT = (
     '{"terms": ["term1", "term2"]}. Max 40 terms.'
 )
 
+_MAX_CONCURRENCY = 8
+
 
 def _slug(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", s.lower().strip()).strip("-")[:60]
 
 
-def _client():
-    from openai import OpenAI
-    return OpenAI(api_key=config.OPENAI_API_KEY, base_url=config.OPENAI_BASE_URL)
+async def _terms_for(client, sem: asyncio.Semaphore, text: str) -> List[str]:
+    async with sem:
+        try:
+            resp = await client.chat.completions.create(
+                model=config.OPENAI_EXTRACT_MODEL,
+                messages=[{"role": "system", "content": _PROMPT},
+                          {"role": "user", "content": text[:12000]}],
+                response_format={"type": "json_object"},
+                temperature=0,
+            )
+            data = json.loads(resp.choices[0].message.content or "{}")
+            return [t for t in data.get("terms", []) if isinstance(t, str)]
+        except Exception:
+            return []
 
 
-def _terms_for(text: str) -> List[str]:
-    client = _client()
-    resp = client.chat.completions.create(
-        model=config.OPENAI_EXTRACT_MODEL,
-        messages=[{"role": "system", "content": _PROMPT},
-                  {"role": "user", "content": text[:12000]}],
-        response_format={"type": "json_object"},
-        temperature=0,
-    )
-    raw = resp.choices[0].message.content or "{}"
-    try:
-        data = json.loads(raw)
-        return [t for t in data.get("terms", []) if isinstance(t, str)]
-    except Exception:
-        return []
+async def extract_terms_async(namespace: str, documents: List[dict]) -> Tuple[List[dict], List[dict], List[tuple]]:
+    """Returns (term_nodes, mention_edges, shared_terms). Docs are processed concurrently."""
+    from openai import AsyncOpenAI
 
+    docs = [(str(d.get("id") or ""), str(d.get("text") or "")) for d in documents]
+    docs = [(i, t) for i, t in docs if i and t.strip()]
+    client = AsyncOpenAI(api_key=config.OPENAI_API_KEY, base_url=config.OPENAI_BASE_URL)
+    sem = asyncio.Semaphore(_MAX_CONCURRENCY)
+    per_doc_labels = await asyncio.gather(*[_terms_for(client, sem, t) for _, t in docs])
 
-def extract_terms(namespace: str, documents: List[dict]) -> Tuple[List[dict], List[dict], List[tuple]]:
-    """Returns (term_nodes, mention_edges, shared_terms). Skips docs that error (best-effort)."""
     terms: Dict[str, str] = {}
     mentions: List[dict] = []
     per_term_docs: Dict[str, set] = {}
-    for d in documents:
-        did = str(d.get("id") or "")
-        text = str(d.get("text") or "")
-        if not did or not text.strip():
-            continue
-        try:
-            labels = _terms_for(text)
-        except Exception:
-            continue
+    for (did, _), labels in zip(docs, per_doc_labels):
         seen: set = set()
         for label in labels:
             label = (label or "").strip()
