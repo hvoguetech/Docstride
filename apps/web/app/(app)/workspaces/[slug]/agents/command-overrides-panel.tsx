@@ -64,18 +64,17 @@ export function CommandOverridesPanel({ slug }: { slug: string }) {
 
   // Register a command (push webhook to a minted agent's endpoint).
   const [showForm, setShowForm] = useState(false);
-  const empty = { slug: '', title: '', agent_username: '', endpoint_url: '', signing_secret: '' };
+  const empty = { slug: '', title: '', endpoint_url: '', signing_secret: '' };
   const [form, setForm] = useState(empty);
   const [creating, setCreating] = useState(false);
   const createCommand = async () => {
-    if (!form.slug.trim() || !form.agent_username.trim() || !form.endpoint_url.trim()) {
-      toast.error('Slug, agent username, and endpoint URL are required'); return;
+    if (!form.slug.trim() || !form.endpoint_url.trim()) {
+      toast.error('Slug and endpoint URL are required'); return;
     }
     setCreating(true);
     try {
       await apiFetch(base, { method: 'POST', body: JSON.stringify({
-        slug: form.slug.trim(), title: form.title.trim() || form.slug.trim(),
-        agent_username: form.agent_username.trim(), delivery_mode: 'push',
+        slug: form.slug.trim(), title: form.title.trim() || form.slug.trim(), delivery_mode: 'push',
         endpoint_url: form.endpoint_url.trim(), signing_secret: form.signing_secret.trim() || null,
       }) });
       toast.success('Command registered'); setForm(empty); setShowForm(false); await load();
@@ -170,12 +169,7 @@ export function CommandOverridesPanel({ slug }: { slug: string }) {
               <div><Label className="text-xs">Slug</Label><Input value={form.slug} onChange={(e) => setForm({ ...form, slug: e.target.value })} placeholder="my-refiner" /></div>
               <div><Label className="text-xs">Title</Label><Input value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="My refiner" /></div>
             </div>
-            <div>
-              <Label className="text-xs">Agent username</Label>
-              <Input value={form.agent_username} onChange={(e) => setForm({ ...form, agent_username: e.target.value })} placeholder="the minted agent's username" />
-              <p className="mt-0.5 text-[11px] text-muted-foreground">Mint a scoped key under the <span className="font-medium">Agents</span> tab — the dialog shows this username.</p>
-            </div>
-            <div><Label className="text-xs">Endpoint URL (push)</Label><Input value={form.endpoint_url} onChange={(e) => setForm({ ...form, endpoint_url: e.target.value })} placeholder="https://your-crew.example.com/run" /></div>
+            <div><Label className="text-xs">Endpoint URL</Label><Input value={form.endpoint_url} onChange={(e) => setForm({ ...form, endpoint_url: e.target.value })} placeholder="https://your-crew.example.com/run" /></div>
             <div><Label className="text-xs">Signing secret (optional)</Label><Input type="password" value={form.signing_secret} onChange={(e) => setForm({ ...form, signing_secret: e.target.value })} placeholder="verifies our X-Signature HMAC" /></div>
             <div className="flex justify-end gap-2">
               <Button size="sm" variant="ghost" onClick={() => { setShowForm(false); setForm(empty); }} disabled={creating}>Cancel</Button>

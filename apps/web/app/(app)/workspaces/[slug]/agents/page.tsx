@@ -323,6 +323,14 @@ function AgentsTab({
               </Field>
             )}
 
+            {/* Editable system prompt — for agents whose prompt resolves from a registry key. Saved as
+                a workspace override; applies immediately (external crews resolve the same chain). */}
+            {draft.editingKey && draft.prompt_key.trim() && (
+              <Field label="System prompt" hint="The agent’s instructions — saved as a workspace override, applied immediately.">
+                <AgentPromptEditor slug={slug} promptKey={draft.prompt_key.trim()} />
+              </Field>
+            )}
+
             {/* ── Everything else, sensible defaults, tucked away ── */}
             <details className="rounded-md border px-3 py-2">
               <summary className="cursor-pointer select-none text-sm font-medium text-muted-foreground">Advanced</summary>
@@ -355,6 +363,52 @@ function AgentsTab({
       <PreviewDialog slug={slug} agent={preview} onClose={() => setPreview(null)} />
       <MintKeyDialog slug={slug} agent={mintFor} onClose={() => setMintFor(null)} />
     </>
+  );
+}
+
+// Editable agent system prompt (atlas) — resolves the workspace-effective prompt for the agent's
+// prompt_registry key, edits it, and publishes a workspace override on Apply (external crews resolve
+// the same override chain, so it applies to them too).
+function AgentPromptEditor({ slug, promptKey }: { slug: string; promptKey: string }) {
+  const [text, setText] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const [err, setErr] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true); setDirty(false); setErr(false);
+    apiFetch<{ system_text?: string | null }>(`/workspaces/${slug}/prompts/${encodeURIComponent(promptKey)}`)
+      .then((r) => { if (!cancelled) setText(r?.system_text ?? ''); })
+      .catch(() => { if (!cancelled) { setErr(true); setText(''); } })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [slug, promptKey]);
+
+  const apply = async () => {
+    setSaving(true);
+    try {
+      await apiFetch(`/workspaces/${slug}/prompts/${encodeURIComponent(promptKey)}`, {
+        method: 'PUT', body: JSON.stringify({ system_text: text ?? '' }),
+      });
+      toast.success('Prompt saved for this workspace'); setDirty(false);
+    } catch (e: any) { toast.error(e?.message || 'Could not save the prompt'); } finally { setSaving(false); }
+  };
+
+  if (loading) return <div className="flex items-center gap-2 text-xs text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading prompt…</div>;
+  if (err) return <p className="text-xs text-muted-foreground">This agent’s prompt isn’t editable here — the node supplies its own.</p>;
+  return (
+    <div className="space-y-2">
+      <Textarea rows={8} value={text ?? ''} onChange={(e) => { setText(e.target.value); setDirty(true); }}
+        placeholder="System prompt for this agent…" className="font-mono text-xs" />
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] text-muted-foreground">Workspace override for <code>{promptKey}</code>.</span>
+        <Button size="sm" onClick={apply} disabled={saving || !dirty} className="gap-1.5">
+          {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />} Apply prompt
+        </Button>
+      </div>
+    </div>
   );
 }
 

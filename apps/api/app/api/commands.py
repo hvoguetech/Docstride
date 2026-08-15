@@ -63,7 +63,9 @@ class CommandCreate(BaseModel):
     slug: str
     title: str
     description: Optional[str] = None
-    agent_username: str            # a minted scoped agent (see Agents → Mint key)
+    # A minted scoped agent (Agents → Mint key). Required for PULL (the crew authenticates with the
+    # key); optional for PUSH (a signed webhook needs no agent identity).
+    agent_username: Optional[str] = None
     input_schema: Optional[dict] = None
     delivery_mode: str = "pull"    # 'pull' (crew polls) or 'push' (signed webhook on invoke)
     endpoint_url: Optional[str] = None      # required for push
@@ -137,7 +139,6 @@ async def create_command(slug: str, body: CommandCreate, db: Session = Depends(g
     cmd_slug = (body.slug or "").strip().lower()
     if not cmd_slug:
         raise HTTPException(status_code=422, detail="slug is required")
-    agent = _bound_agent_or_404(db, body.agent_username, ws)
     if db.query(Command).filter(Command.workspace_id == ws.id, Command.slug == cmd_slug).first():
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A command with this slug already exists")
     mode = (body.delivery_mode or "pull").lower()
@@ -145,16 +146,23 @@ async def create_command(slug: str, body: CommandCreate, db: Session = Depends(g
         raise HTTPException(status_code=422, detail="delivery_mode must be 'pull' or 'push'")
     if mode == "push" and not body.endpoint_url:
         raise HTTPException(status_code=422, detail="endpoint_url is required for push delivery")
+    # Push = a signed webhook to your endpoint → no minted agent needed. Pull = the crew polls with a
+    # scoped key → it must name one. So the agent is optional for push, required for pull.
+    agent = _bound_agent_or_404(db, body.agent_username, ws) if body.agent_username else None
+    if agent is None and mode == "pull":
+        raise HTTPException(status_code=422,
+                            detail="agent_username is required for pull delivery (the crew authenticates with its scoped key)")
     cmd = Command(
         workspace_id=ws.id, slug=cmd_slug, title=body.title or cmd_slug,
-        description=body.description, agent_user_id=agent.id, input_schema=body.input_schema,
+        description=body.description, agent_user_id=(agent.id if agent else None), input_schema=body.input_schema,
         delivery_mode=mode, endpoint_url=body.endpoint_url if mode == "push" else None,
         signing_secret_enc=encrypt_secret(body.signing_secret) if (mode == "push" and body.signing_secret) else None,
         created_by_id=current_user.id,
     )
     db.add(cmd); db.commit(); db.refresh(cmd)
     return CommandResponse(id=str(cmd.id), slug=cmd.slug, title=cmd.title, description=cmd.description,
-                           agent_username=agent.username, enabled=cmd.enabled, delivery_mode=cmd.delivery_mode)
+                           agent_username=(agent.username if agent else None), enabled=cmd.enabled,
+                           delivery_mode=cmd.delivery_mode)
 
 
 @commands_ws_router.get("", response_model=list[CommandResponse])

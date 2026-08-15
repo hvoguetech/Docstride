@@ -223,3 +223,15 @@ def test_capabilities_endpoint_lists_refine(client, support_ws):
     body = r.json()
     assert "refine" in body["overridable"]
     assert "refine" in body["capabilities"]
+
+
+def test_push_command_needs_no_agent_but_pull_does(client, support_ws, db):
+    """Registering an EXTERNAL (push) command needs only a slug + endpoint — no minted agent. A pull
+    command still requires one (the crew authenticates with its scoped key)."""
+    base = _commands(support_ws.slug)
+    r = client.post(base, json={"slug": "ext-push", "title": "Ext", "delivery_mode": "push",
+                                "endpoint_url": "https://x.example/run"})
+    assert r.status_code == 201, r.text
+    assert r.json()["agent_username"] is None and r.json()["delivery_mode"] == "push"
+    # pull without an agent → 422
+    assert client.post(base, json={"slug": "ext-pull", "title": "P", "delivery_mode": "pull"}).status_code == 422
