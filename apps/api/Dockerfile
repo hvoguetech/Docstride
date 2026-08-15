@@ -21,6 +21,10 @@ ENV TIKTOKEN_CACHE_DIR=/app/.tiktoken_cache
 RUN mkdir -p /app/.tiktoken_cache && python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
 
 # Copy application code
+# Cache-bust: renaming a migration (0120→0121, spec_dependencies collision) didn't invalidate
+# Railway's COPY layer cache, so a stale image kept two 0120 heads. Bumping this ARG forces a fresh
+# COPY of the source tree.
+ARG SOURCE_CACHE_BUST=2026-08-15-0121
 COPY . .
 
 # Expose port
