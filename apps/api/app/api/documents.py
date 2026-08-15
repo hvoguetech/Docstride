@@ -960,13 +960,18 @@ async def get_document(
             resp.current_revision = DocumentRevisionResponse.model_validate(revision)
 
     # Attach the real revision history (newest first) so the UI stops falling back to
-    # mock revisions. Summaries only — no content payload per revision.
-    resp.revisions = [
-        DocumentRevisionSummaryResponse.model_validate(r)
-        for r in db.query(DocumentRevision).filter(
-            DocumentRevision.document_id == document.id,
-        ).order_by(DocumentRevision.revision_number.desc()).all()
-    ]
+    # mock revisions. Summaries only — no content payload per revision. Flag which is live vs the
+    # open draft so the Builder can badge them + show the draft banner.
+    _live_id, _draft_id = document.current_revision_id, document.draft_revision_id
+    resp.draft_revision_id = _draft_id
+    resp.revisions = []
+    for r in db.query(DocumentRevision).filter(
+        DocumentRevision.document_id == document.id,
+    ).order_by(DocumentRevision.revision_number.desc()).all():
+        item = DocumentRevisionSummaryResponse.model_validate(r)
+        item.is_live = (r.id == _live_id)
+        item.is_draft = (r.id == _draft_id)
+        resp.revisions.append(item)
 
     # Workspace slug so the UI can resolve this doc's custom-metadata field definitions.
     ws = getattr(document, "workspace", None) or getattr(repository, "workspace", None)
@@ -2252,13 +2257,14 @@ async def create_revision(
         DocumentRevision.document_id == document.id,
     ).scalar() or 0
 
-    # Section-scoped apply (atlas — Spec Agent §3): splice the one section into the current revision
+    # Section-scoped apply (atlas — Spec Agent §3): splice the one section into the base revision
     # server-side (single source of truth) so only that section changes; content_* may be omitted.
+    # In draft mode the base is the DRAFT head (so edits accumulate) — otherwise the live/current one.
+    base_rev_id = (document.draft_revision_id or document.current_revision_id) \
+        if rev_data.draft else document.current_revision_id
     if rev_data.section_title and rev_data.section_content is not None:
         from ..services import doc_rules
-        cur = db.query(DocumentRevision).filter(
-            DocumentRevision.id == document.current_revision_id
-        ).first()
+        cur = db.query(DocumentRevision).filter(DocumentRevision.id == base_rev_id).first()
         base_md = (cur.content_text if cur else "") or ""
         spliced = doc_rules.splice_section(base_md, rev_data.section_title, rev_data.section_content)
         content_text = spliced
@@ -2270,6 +2276,34 @@ async def create_revision(
         content_html = rev_data.content_html
         content_json = rev_data.content_json
         summary = rev_data.summary
+
+    # Draft mode (atlas — draft/publish workflow): stage into the working draft WITHOUT touching the live
+    # version or the KB/agents. One draft row per doc — overwrite it in place as edits accumulate; Publish
+    # later freezes it as the new current, Discard drops it. No reindex/extraction/embedding until publish.
+    if rev_data.draft:
+        draft = (db.query(DocumentRevision)
+                 .filter(DocumentRevision.id == document.draft_revision_id).first()
+                 if document.draft_revision_id else None)
+        if draft is not None:
+            draft.title = document.title
+            draft.content_json = content_json
+            draft.content_html = content_html
+            draft.content_text = content_text
+            draft.summary = summary
+            draft.editor_id = current_user.id
+        else:
+            draft = DocumentRevision(
+                document_id=document.id, revision_number=max_rev + 1,
+                editor_id=current_user.id, title=document.title,
+                content_json=content_json, content_html=content_html,
+                content_text=content_text, summary=summary,
+            )
+            db.add(draft)
+            db.flush()
+            document.draft_revision_id = draft.id
+        db.commit()
+        db.refresh(draft)
+        return DocumentRevisionResponse.model_validate(draft)
 
     revision = DocumentRevision(
         document_id=document.id,
@@ -2309,6 +2343,88 @@ async def create_revision(
     })
 
     return DocumentRevisionResponse.model_validate(revision)
+
+
+# ── Draft version workflow (atlas — stage a next version in chat, then publish/discard) ──
+
+
+@router.post("/{doc_id}/publish", response_model=DocumentRevisionResponse)
+async def publish_draft(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Publish the working draft: promote the draft revision to the live/current version. THIS is when
+    the KB/agents/readiness catch up (reindex + re-extract / score / structure / embed). 400 if there's
+    no open draft."""
+    repository = _repo_only_or_404(owner, repo, db)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    doc_access.ensure_doc_write(db, repository, document, current_user)
+    if document.is_locked:
+        locked_username = document.locked_by.username if document.locked_by else "unknown"
+        raise HTTPException(status_code=423,
+                            detail=f"Document is locked by {locked_username}. Unlock it first to make changes.")
+    if not document.draft_revision_id:
+        raise HTTPException(status_code=400, detail="No draft to publish — make an edit in the draft first.")
+    draft = db.query(DocumentRevision).filter(
+        DocumentRevision.id == document.draft_revision_id).first()
+    if draft is None:
+        document.draft_revision_id = None
+        db.commit()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Draft revision not found.")
+
+    document.current_revision_id = draft.id
+    document.draft_revision_id = None
+    chunking.reindex_document(db, document)  # the draft is now live — rebuild retrieval chunks
+    db.commit()
+    db.refresh(draft)
+
+    _schedule_spec_extraction(document.id)  # re-draft AC + test specs for the newly-live content
+    _schedule_spec_scoring(document.id)     # re-score quality for the published revision
+    _schedule_spec_structure(document.id)   # re-check required-structure coverage
+    _schedule_doc_embedding(document.id)    # pgvector-embed the newly-live content
+    _schedule_onyx_index(document.id)        # re-index into the workspace KB
+
+    await event_bus.emit("document_revised", {
+        "document": {"id": str(document.id), "title": document.title},
+        "revision": {"id": str(draft.id), "number": draft.revision_number, "summary": draft.summary},
+        "actor": {"id": str(current_user.id), "username": current_user.username},
+        "repository": {"id": str(repository.id)},
+    })
+    return DocumentRevisionResponse.model_validate(draft)
+
+
+@router.delete("/{doc_id}/draft", status_code=status.HTTP_204_NO_CONTENT)
+async def discard_draft(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Discard the working draft: drop the staged revision, leaving the live version untouched.
+    Idempotent — returns 204 even when there's no open draft."""
+    repository = _repo_only_or_404(owner, repo, db)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    doc_access.ensure_doc_write(db, repository, document, current_user)
+    draft_id = document.draft_revision_id
+    if draft_id:
+        document.draft_revision_id = None
+        db.flush()
+        db.query(DocumentRevision).filter(
+            DocumentRevision.id == draft_id,
+            DocumentRevision.document_id == document.id,
+        ).delete(synchronize_session=False)
+        db.commit()
+    return None
 
 
 # ── Real-time collaborative editing (atlas #602, epic #597 Phase 1) ────────
@@ -2454,7 +2570,14 @@ async def list_revisions(
         DocumentRevision.document_id == document.id,
     ).order_by(DocumentRevision.revision_number.desc()).all()
 
-    return [DocumentRevisionSummaryResponse.model_validate(r) for r in revisions]
+    live_id, draft_id = document.current_revision_id, document.draft_revision_id
+    out = []
+    for r in revisions:
+        item = DocumentRevisionSummaryResponse.model_validate(r)
+        item.is_live = (r.id == live_id)
+        item.is_draft = (r.id == draft_id)
+        out.append(item)
+    return out
 
 
 @router.get("/{doc_id}/revisions/{revision_id}", response_model=DocumentRevisionResponse)
@@ -5534,7 +5657,9 @@ async def refine_section(
     from ..services.llm import call_llm
 
     repository, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
-    rev = db.query(DocumentRevision).filter(DocumentRevision.id == document.current_revision_id).first()
+    # Base on the working DRAFT head when one is open (so chat edits accumulate), else the live version.
+    _base_rev_id = document.draft_revision_id or document.current_revision_id
+    rev = db.query(DocumentRevision).filter(DocumentRevision.id == _base_rev_id).first()
     content = (rev.content_text if rev else "") or ""
     loc = _locate_section(content, body.section_title)
     if loc is None:

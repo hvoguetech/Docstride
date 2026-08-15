@@ -23,6 +23,8 @@ interface ApiRevision {
   content_text?: string;
   content?: string;
   created_at: string;
+  is_live?: boolean;    // the live/current (active) version
+  is_draft?: boolean;   // the open working draft (staged, not yet published)
 }
 interface ApiDoc { id: string; current_revision?: ApiRevision | null; revisions?: ApiRevision[] }
 
@@ -141,7 +143,7 @@ export function SpecHistory({ owner, repo, docId }: { owner: string; repo: strin
                 </select>
               </label>
             )}
-            {viewing.revision_number !== currentNum && (
+            {!viewing.is_live && !viewing.is_draft && viewing.revision_number !== currentNum && (
               <Button variant="outline" size="sm" className="ml-auto" onClick={() => setConfirmRevert(true)}>
                 <RotateCcw className="mr-1.5 h-3.5 w-3.5" /> Revert
               </Button>
@@ -191,7 +193,14 @@ export function SpecHistory({ owner, repo, docId }: { owner: string; repo: strin
             >
               <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-muted text-[10px] font-mono font-bold">{rev.revision_number}</span>
               <span className="min-w-0 flex-1">
-                <span className="block truncate">{rev.summary || 'No summary'}{rev.revision_number === currentNum ? ' · current' : ''}</span>
+                <span className="block truncate">
+                  {rev.summary || 'No summary'}
+                  {rev.is_live ? (
+                    <span className="ml-1.5 rounded bg-emerald-100 px-1 py-0.5 text-[9px] font-medium uppercase text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">live</span>
+                  ) : rev.is_draft ? (
+                    <span className="ml-1.5 rounded bg-amber-100 px-1 py-0.5 text-[9px] font-medium uppercase text-amber-800 dark:bg-amber-950/50 dark:text-amber-200">draft</span>
+                  ) : null}
+                </span>
                 <span className="block text-[11px] text-muted-foreground">{rev.editor_id}</span>
               </span>
             </button>

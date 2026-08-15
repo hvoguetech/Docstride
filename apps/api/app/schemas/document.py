@@ -52,6 +52,8 @@ class DocumentRevisionCreate(BaseModel):
     summary: Optional[str] = Field(None, max_length=500)
     section_title: Optional[str] = Field(None, description="Section-scoped apply: which section to splice")
     section_content: Optional[str] = Field(None, description="Section-scoped apply: the section's new markdown (incl. heading)")
+    draft: bool = Field(False, description="Stage into the working DRAFT (the draft head), leaving the "
+                        "live/current version untouched until published — instead of going live now.")
 
 
 class DocumentRevisionResponse(BaseModel):
@@ -80,6 +82,8 @@ class DocumentRevisionSummaryResponse(BaseModel):
     title: str
     summary: Optional[str] = None
     created_at: datetime
+    is_live: bool = False    # this revision is the live/current (active) version
+    is_draft: bool = False   # this revision is the open working draft (staged, not yet published)
 
     class Config:
         from_attributes = True
@@ -243,6 +247,9 @@ class PrimarySpecResult(BaseModel):
 class DocumentDetailResponse(DocumentResponse):
     """Schema for document response including current revision content."""
     current_revision: Optional[DocumentRevisionResponse] = None
+    # Open working draft (staged next version, not yet live) — null when there's no draft. The matching
+    # entry in `revisions` carries is_draft=True; publish promotes it to current, discard drops it.
+    draft_revision_id: Optional[uuid.UUID] = None
     # Real revision history (newest first), so the UI surfaces authored revisions
     # instead of mock data. Content is omitted here — fetch a specific revision for it.
     revisions: List[DocumentRevisionSummaryResponse] = []

@@ -171,6 +171,15 @@ class Document(Base):
         nullable=True,  # null until first revision is created
         index=True
     )
+    # Working draft: a staged next version built via chat (/refine) that is NOT live until published.
+    # current_revision_id stays the ACTIVE version readers/agents/KB see; draft_revision_id is the draft
+    # head (null when there's no open draft). Publish promotes draft→current; discard drops it. Plain
+    # UUID (like current_revision_id) — no FK/relationship, so no mapper ambiguity.
+    draft_revision_id = Column(
+        UUID(as_uuid=True),
+        nullable=True,
+        index=True,
+    )
     author_id = Column(
         UUID(as_uuid=True),
         ForeignKey("users.id"),

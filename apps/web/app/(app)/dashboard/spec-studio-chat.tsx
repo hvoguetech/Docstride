@@ -755,12 +755,13 @@ export function SpecStudioChat({
         { method: 'POST', body: JSON.stringify({
           content_json: { type: 'doc', format: 'markdown', source: pendingRefine.proposed },
           content_html: '', content_text: pendingRefine.proposed, summary: 'Refined via Builder chat',
+          draft: true,   // stage into the working draft — live version stays frozen until Publish
         }) });
       setPendingRefine(null); setPrompt('');
       // Leave a persistent trail in the conversation so a refine isn't an invisible mutation.
       await postSessionMessage('system',
-        `✓ Applied changes to “${activeSpecTitle || 'the spec'}”${section ? ` — ${section} section` : ''}.`,
-        { kind: 'refine-applied', section: section ?? null });
+        `✓ Saved to the draft of “${activeSpecTitle || 'the spec'}”${section ? ` — ${section} section` : ''}. Publish it to make it live.`,
+        { kind: 'refine-drafted', section: section ?? null });
       onSpecEdited?.();
     } catch (e: any) {
       setError(e?.message || 'Failed to apply the change');

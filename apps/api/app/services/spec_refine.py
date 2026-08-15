@@ -77,8 +77,9 @@ def refine_body(db: Session, document: Document, repository: Optional[Repository
     """
     qa = qa or []
     reference_document_ids = [str(r) for r in (reference_document_ids or [])]
-    rev = (db.query(DocumentRevision)
-           .filter(DocumentRevision.id == document.current_revision_id).first())
+    # Base on the working DRAFT head when one is open (so chat edits accumulate), else the live version.
+    base_rev_id = getattr(document, "draft_revision_id", None) or document.current_revision_id
+    rev = (db.query(DocumentRevision).filter(DocumentRevision.id == base_rev_id).first())
     content = ((rev.content_text if rev else "") or "")
 
     if sections is None:
