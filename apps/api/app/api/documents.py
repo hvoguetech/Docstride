@@ -5487,6 +5487,7 @@ async def refine_spec(
 class SectionRefineRequest(BaseModel):
     section_title: str = Field(..., min_length=1, description="Heading text of the section to refine")
     instruction: str = Field(..., min_length=1, description="What to change in that section")
+    preview: bool = Field(False, description="Return the proposed body for review instead of writing it")
 
 
 def _locate_section(content: str, title: str):
@@ -5566,6 +5567,12 @@ async def refine_section(
         new_block = re.sub(r"\n?```\s*$", "", new_block).strip()
 
     new_content = "\n".join(lines[:start] + new_block.split("\n") + lines[end:])
+
+    if body.preview:
+        # Propose-only (parity with the whole-spec /refine preview): return the full doc body with just
+        # this section spliced, so the chat shows a diff + Apply gate. No write until the human applies.
+        return {"preview": True, "proposed_body": new_content, "current_body": content,
+                "section": heading}
 
     max_rev = db.query(func.max(DocumentRevision.revision_number)).filter(
         DocumentRevision.document_id == document.id).scalar() or 0

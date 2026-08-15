@@ -70,7 +70,7 @@ function lineDiff(a: string, b: string): { t: 'ctx' | 'add' | 'del'; s: string }
   return out;
 }
 
-interface PendingRefine { proposed: string; current: string; owner: string; repo: string; docId: string }
+interface PendingRefine { proposed: string; current: string; owner: string; repo: string; docId: string; section?: string | null }
 
 // A turn in the shared, persisted spec-session conversation (atlas #464 P2). Seeded from the server
 // on open, streamed live to every participant, and posted back when the local user contributes.
@@ -693,7 +693,7 @@ export function SpecStudioChat({
         const pr = await apiFetch<{ proposed_body: string; current_body: string }>(
           `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/refine`,
           { method: 'POST', body: JSON.stringify({ instruction: effPrompt, reference_document_ids: refs.map((r) => r.id), preview: true }) });
-        setPendingRefine({ proposed: pr.proposed_body, current: pr.current_body, owner, repo, docId: pickedSpec });
+        setPendingRefine({ proposed: pr.proposed_body, current: pr.current_body, owner, repo, docId: pickedSpec, section: null });
       } catch (e: any) {
         setError(e?.message || 'Refine failed');
       } finally { setBusy(false); }
@@ -747,6 +747,7 @@ export function SpecStudioChat({
   // structure/ACs/conformance; the host refreshes the Spec tab via onSpecEdited.
   async function applyRefine() {
     if (!pendingRefine) return;
+    const section = pendingRefine.section;
     setApplying(true);
     try {
       await apiFetch(
@@ -756,10 +757,25 @@ export function SpecStudioChat({
           content_html: '', content_text: pendingRefine.proposed, summary: 'Refined via Builder chat',
         }) });
       setPendingRefine(null); setPrompt('');
+      // Leave a persistent trail in the conversation so a refine isn't an invisible mutation.
+      await postSessionMessage('system',
+        `✓ Applied changes to “${activeSpecTitle || 'the spec'}”${section ? ` — ${section} section` : ''}.`,
+        { kind: 'refine-applied', section: section ?? null });
       onSpecEdited?.();
     } catch (e: any) {
       setError(e?.message || 'Failed to apply the change');
     } finally { setApplying(false); }
+  }
+
+  // Reject a previewed refine — clear the diff and record that nothing changed, so the chat reflects
+  // the decision either way (not just applies).
+  async function discardRefine() {
+    if (!pendingRefine || applying) return;
+    const section = pendingRefine.section;
+    setPendingRefine(null);
+    await postSessionMessage('system',
+      `Discarded the proposed changes${section ? ` to the ${section} section` : ''} — the spec is unchanged.`,
+      { kind: 'refine-discarded', section: section ?? null });
   }
 
   // Pick the document TYPE before an upload is processed — so we don't assume it's a product spec
@@ -795,9 +811,9 @@ export function SpecStudioChat({
   );
 
   const refineDialog = (
-    <Dialog open={pendingRefine !== null} onOpenChange={(o) => { if (!o && !applying) setPendingRefine(null); }}>
+    <Dialog open={pendingRefine !== null} onOpenChange={(o) => { if (!o && !applying) discardRefine(); }}>
       <DialogContent className="max-w-3xl w-[92vw]">
-        <DialogHeader><DialogTitle>Review proposed changes</DialogTitle></DialogHeader>
+        <DialogHeader><DialogTitle>Review proposed changes{pendingRefine?.section ? ` · ${pendingRefine.section}` : ''}</DialogTitle></DialogHeader>
         <div className="max-h-[60vh] overflow-auto rounded-md border p-2 font-mono text-[11px] leading-relaxed">
           {pendingRefine && lineDiff(pendingRefine.current, pendingRefine.proposed).map((d, idx) => (
             <div
@@ -813,7 +829,7 @@ export function SpecStudioChat({
           ))}
         </div>
         <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={() => setPendingRefine(null)} disabled={applying}>Discard</Button>
+          <Button variant="ghost" onClick={discardRefine} disabled={applying}>Discard</Button>
           <Button onClick={applyRefine} disabled={applying} className="gap-1.5">
             {applying ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />} Apply
           </Button>
@@ -1069,23 +1085,26 @@ export function SpecStudioChat({
         if (m) { section = m[1].trim(); change = m[2].trim(); }
       }
       if (section && change) {
-        setAsking(true); setError(null);
+        // Section-scoped refine is now GATED like the whole-spec path: preview the one-section splice,
+        // record the command in the chat, and show the diff + Apply/Discard gate (no direct write).
+        setBusy(true); setError(null);
         try {
-          await apiFetch(
+          const pr = await apiFetch<{ proposed_body: string; current_body: string; section?: string }>(
             `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/sections/refine`,
-            { method: 'POST', body: JSON.stringify({ section_title: section, instruction: change }) });
-          await postSessionMessage('system', `Refined the “${section}” section — only that section changed.`,
-            { kind: 'refine', section });
+            { method: 'POST', body: JSON.stringify({ section_title: section, instruction: change, preview: true }) });
+          await postSessionMessage('user', text);
+          setPendingRefine({ proposed: pr.proposed_body, current: pr.current_body, owner, repo,
+                             docId: pickedSpec, section: pr.section || section });
           setPrompt('');
-          onSpecEdited?.();  // let the host refresh the Spec tab
         } catch (e: any) { setError(e?.message || `Couldn't refine “${section}” — check the section name`); }
-        finally { setAsking(false); }
+        finally { setBusy(false); }
         return;
       }
       // No section identified → treat the whole arg as a WHOLE-SPEC instruction: propose changes across
       // the spec with a diff + Apply gate. This is the EXPLICIT path to the proposed-changes preview —
       // plain messages never trigger it (they converse).
       setPrompt('');
+      await postSessionMessage('user', text);   // record the command so the refine has a chat trace
       run('refine', undefined, undefined, arg);
       return;
     }
