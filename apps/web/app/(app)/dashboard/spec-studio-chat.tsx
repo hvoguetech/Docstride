@@ -839,6 +839,36 @@ export function SpecStudioChat({
     </Dialog>
   );
 
+  // The proposed-changes response rendered INLINE in the conversation (Builder panel) — the diff reads
+  // as the assistant's turn, right in the thread, instead of a modal popup. Save stages into the draft.
+  const refineCard = pendingRefine ? (
+    <div className="rounded-lg border border-[hsl(var(--copper-border))]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-[hsl(var(--copper-soft))]/40 px-3 py-2">
+        <span className="flex items-center gap-1.5 text-xs font-medium">
+          <Sparkles className="h-3.5 w-3.5 text-[hsl(var(--copper))]" />
+          Proposed changes{pendingRefine.section ? ` · ${pendingRefine.section}` : ''}
+        </span>
+        <div className="flex items-center gap-1.5">
+          <Button size="sm" className="h-7 gap-1.5" onClick={applyRefine} disabled={applying}>
+            {applying ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />} Save to draft
+          </Button>
+          <Button size="sm" variant="ghost" className="h-7" onClick={discardRefine} disabled={applying}>Discard</Button>
+        </div>
+      </div>
+      <pre className="max-h-72 overflow-auto p-2 font-mono text-[11px] leading-relaxed">
+        {lineDiff(pendingRefine.current, pendingRefine.proposed).map((d, idx) => (
+          <div key={idx} className={d.t === 'add'
+            ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+            : d.t === 'del' ? 'bg-red-500/10 text-red-700 dark:text-red-300'
+            : 'text-muted-foreground'}>
+            <span className="select-none pr-2 opacity-60">{d.t === 'add' ? '+' : d.t === 'del' ? '−' : ' '}</span>
+            {d.s || ' '}
+          </div>
+        ))}
+      </pre>
+    </div>
+  ) : null;
+
   // Stage-aware: with a spec selected, the primary action is to build it (+ refine); otherwise draft.
   const specSelected = Boolean(activeRepo && pickedSpec);
   // Build mode only applies once a spec is selected; otherwise the composer is always in Plan/draft.
@@ -1620,6 +1650,7 @@ export function SpecStudioChat({
             )
           )}
           {sessionNode}
+          {refineCard}
           {askNode}
           {liveRunNode}
           {/* In-transcript activity indicator: the button spinner alone left the chat window looking
@@ -1632,7 +1663,6 @@ export function SpecStudioChat({
             </div>
           )}
           {children}
-          {refineDialog}
           {uploadTypeDialog}
         </div>
         <div className="shrink-0 space-y-2 border-t bg-background/80 p-3 backdrop-blur supports-[backdrop-filter]:bg-background/60">
