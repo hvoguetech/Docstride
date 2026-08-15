@@ -13,7 +13,7 @@ import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import Link from 'next/link';
-import { Loader2, Send, Sparkles, ArrowUpRight } from 'lucide-react';
+import { Loader2, Send, Sparkles, ArrowUpRight, FileText, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { ComposerPlusMenu } from './composer-plus-menu';
 import { ComposerActionsHeader } from './composer-actions-header';
@@ -58,6 +58,9 @@ export function SessionChat({
   // Set once /spec has drafted a spec from this chat — drives the "open spec" banner. We stay in the
   // conversation instead of navigating away.
   const [draftedDocId, setDraftedDocId] = useState<string | null>(null);
+  // Files uploaded via the "+" menu this composing session — shown as chips above the composer so an
+  // upload is visible, not a silent toast (atlas #612 follow-up).
+  const [attachments, setAttachments] = useState<{ id: string; name: string }[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
@@ -106,6 +109,7 @@ export function SessionChat({
         method: 'POST', body: JSON.stringify({ role: 'user', content }),
       });
       setMessages((cur) => [...cur, msg]);
+      setAttachments([]);   // uploaded files are in the workspace now; clear the chips
       setThinking(true);
       try {
         const a = await apiFetch<Msg>(`/chat-sessions/${sessionId}/assistant`, { method: 'POST', body: '{}' });
@@ -174,8 +178,22 @@ export function SessionChat({
       </div>
 
       <div className="border-t border-border p-3">
+        {attachments.length > 0 && (
+          <div className="mb-2 flex flex-wrap gap-1.5">
+            {attachments.map((a, i) => (
+              <span key={a.id || `${a.name}-${i}`} className="inline-flex max-w-[220px] items-center gap-1 rounded-full border bg-muted px-2 py-0.5 text-xs">
+                <FileText className="h-3 w-3 shrink-0" />
+                <span className="truncate">{a.name}</span>
+                <button onClick={() => setAttachments((p) => p.filter((x) => x !== a))} aria-label={`Remove ${a.name}`} className="shrink-0 text-muted-foreground hover:text-foreground">
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
         <div className="flex items-end gap-2">
           <ComposerPlusMenu workspaceSlug={slug} onInsert={insertIntoDraft}
+                            onUploaded={(fs) => setAttachments((p) => [...p, ...fs])}
                             onImportRepo={onImportRepo} disabled={sending || converting}
                             header={
                               <ComposerActionsHeader

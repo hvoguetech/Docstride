@@ -29,12 +29,15 @@ const CONN_HINT: Record<string, string> = { jira: 'PROJ-123', linear: 'ENG-42' }
 
 export function ComposerPlusMenu({
   workspaceSlug, onInsert, onImportRepo, disabled,
-  header, onAttachDoc, onOpenDocsPicker, docsEnabled = true,
+  header, onAttachDoc, onOpenDocsPicker, docsEnabled = true, onUploaded,
 }: {
   workspaceSlug: string;
   onInsert: (text: string) => void;
   onImportRepo?: () => void;
   disabled?: boolean;
+  // Report successfully uploaded files so the host can show them as attachment chips above the
+  // composer (atlas #612 follow-up) — otherwise an upload silently vanishes into the workspace.
+  onUploaded?: (files: { id: string; name: string }[]) => void;
   // Spec composer injects its spec-only items (New spec / Specs switcher) at the top of the menu.
   header?: ReactNode;
   // How to attach a doc (connector import + the built-in docs list). Default inserts a reference
@@ -72,19 +75,26 @@ export function ComposerPlusMenu({
   async function upload(files: FileList | null) {
     if (!files || !files.length || !workspaceSlug) return;
     const token = getToken();
-    let ok = 0;
+    const done: { id: string; name: string }[] = [];
     for (const file of Array.from(files)) {
       const fd = new FormData();
       fd.append('file', file);
       try {
         const r = await fetch(`${API_URL}/api/v1/workspaces/${workspaceSlug}/files`,
           { method: 'POST', headers: token ? { Authorization: `Bearer ${token}` } : {}, body: fd });
-        if (r.ok) ok += 1;
+        if (r.ok) {
+          const j = await r.json().catch(() => null);
+          done.push({ id: j?.id || '', name: j?.name || file.name });
+        }
       } catch { /* skip this file */ }
     }
     [fileRef, folderRef, artifactRef].forEach((r) => { if (r.current) r.current.value = ''; });
-    if (ok) toast.success(`Uploaded ${ok} file${ok === 1 ? '' : 's'} to the workspace`);
-    else toast.error('Upload failed');
+    if (done.length) {
+      onUploaded?.(done);   // surface the names above the composer, not just a toast
+      toast.success(`Uploaded ${done.length} file${done.length === 1 ? '' : 's'} to the workspace`);
+    } else {
+      toast.error('Upload failed');
+    }
   }
 
   async function importConnectorItem(c: { key: string; label: string }) {

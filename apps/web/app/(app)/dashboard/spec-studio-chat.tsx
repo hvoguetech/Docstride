@@ -247,6 +247,9 @@ export function SpecStudioChat({
   // no longer assume an upload is a product spec and send it to the planner blind.
   const [pendingUpload, setPendingUpload] = useState<File | null>(null);
   const [uploadCat, setUploadCat] = useState('product-spec');
+  // Files uploaded via the "+" menu — shown as chips above the composer so an upload is visible,
+  // not just a toast (atlas #612 follow-up).
+  const [attachments, setAttachments] = useState<{ id: string; name: string }[]>([]);
   useEffect(() => {
     const [o, r] = target.split('/');
     // Spec types come from the project when one is attached, else from the WORKSPACE — so a repo-less
@@ -1494,11 +1497,25 @@ export function SpecStudioChat({
         </div>
       )}
 
+      {attachments.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {attachments.map((a, i) => (
+            <span key={a.id || `${a.name}-${i}`} className="inline-flex max-w-[220px] items-center gap-1 rounded-full border bg-muted px-2 py-0.5 text-xs">
+              <FileText className="h-3 w-3 shrink-0" />
+              <span className="truncate">{a.name}</span>
+              <button type="button" onClick={() => setAttachments((p) => p.filter((x) => x !== a))} aria-label={`Remove ${a.name}`} className="shrink-0 text-muted-foreground hover:text-foreground">
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
       <div className="flex items-center gap-2">
         <ComposerPlusMenu
           workspaceSlug={workspaceSlug || ''}
           disabled={busy}
           onInsert={insertIntoPrompt}
+          onUploaded={(fs) => setAttachments((p) => [...p, ...fs])}
           onAttachDoc={attachRefDoc}
           onOpenDocsPicker={openDocsPicker}
           docsEnabled={refsEnabled}
