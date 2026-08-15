@@ -1340,10 +1340,15 @@ export function SpecStudioChat({
       await postSessionMessage('assistant', 'Opening the planner to break this spec into an epic + issues.',
         { kind: 'route', intent: 'plan' });
       setPrompt('');
+    } else if (intent === 'refine') {
+      // The message intends to CHANGE the active spec (the classifier judged it a fix/extend/complete)
+      // → propose changes automatically — same inline diff + Save to draft as /refine, so you don't
+      // have to remember the command. Only questions/ambiguous messages converse (below).
+      setPrompt('');
+      run('refine', undefined, undefined, text);
     } else {
-      // Everything else — a message the classifier reads as a change ('refine'), a question ('qa'), or
-      // ambiguous ('unsure') — is answered CONVERSATIONALLY. Refinement never happens automatically:
-      // to propose changes, use /refine explicitly (converse-by-default; the diff popup is opt-in).
+      // A question ('qa') or ambiguous ('unsure') is answered CONVERSATIONALLY (read-only /ask) — a
+      // spec CHANGE is proposed above, so converse-by-default now covers only non-edit messages.
       setAsking(true);
       try {
         const res = await apiFetch<{ answer: string; citations: string[] }>(
