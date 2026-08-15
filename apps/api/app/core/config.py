@@ -152,6 +152,14 @@ class Settings(BaseSettings):
     # (async mode). HOCUSPOCUS_URL (wss://…) is handed to the browser in the token response.
     COLLAB_EDIT_ENABLED: bool = False
     HOCUSPOCUS_URL: Optional[str] = None
+    # Semantica graph-native context/decision substrate (atlas #620, epic #607 / #618). Atlas-MEDIATED
+    # ingest: Atlas extracts each workspace's artifact spine (read-only, its own DB) and PUSHES the
+    # node/edge lists to the standalone Semantica service — Atlas's DB never leaves its boundary.
+    # Multi-tenant: one namespace/graph per workspace_id. OFF unless SEMANTICA_INGEST_ENABLED + URL set
+    # (then reindex is a no-op dry-run returning counts). SEMANTICA_API_KEY is sent as X-API-Key.
+    SEMANTICA_INGEST_ENABLED: bool = False
+    SEMANTICA_URL: Optional[str] = None
+    SEMANTICA_API_KEY: Optional[str] = None
     # Pooled dev Supabase for generated-app previews (atlas #591). A single Atlas-owned Supabase
     # project injected as VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY into EVERY greenfield preview
     # during iteration — so a scaffolded app can talk to a real backend without per-app provisioning.
