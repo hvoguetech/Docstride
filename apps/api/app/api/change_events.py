@@ -19,7 +19,7 @@ from ..middleware.auth import get_current_user_or_api_key
 from ..models.change_event import ChangeEvent
 from ..models.document import Document
 from ..models.user import User
-from ..services import change_loop, impact_analysis, signal_intake
+from ..services import change_loop, impact_analysis, readiness, signal_intake
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -151,6 +151,32 @@ def flag_ambiguity(
         logger.exception("impact analysis failed for ambiguity flag %s", ce.id)
     db.refresh(ce)
     return _ser(ce)
+
+
+@router.get("/workspaces/{slug}/documents/{doc_id}/readiness")
+def get_readiness(
+    slug: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Spec readiness (atlas #614): live objective signals + the last cached LLM dimension assessment."""
+    _ws, doc = _ws_and_doc(db, slug, doc_id, current_user)
+    return {"objective": readiness.objective_signals(db, doc),
+            "assessment": doc.readiness_assessment}
+
+
+@router.post("/workspaces/{slug}/documents/{doc_id}/readiness/assess")
+def assess_readiness(
+    slug: str,
+    doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """(Re)run the LLM dimension assessment for the spec + cache it."""
+    _ws, doc = _ws_and_doc(db, slug, doc_id, current_user)
+    assessment = readiness.assess(db, doc)
+    return {"objective": readiness.objective_signals(db, doc), "assessment": assessment}
 
 
 @router.get("/workspaces/{slug}/documents/{doc_id}/change-events")

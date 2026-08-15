@@ -52,6 +52,82 @@ const SEV_CLS: Record<string, string> = {
   low: 'bg-muted text-muted-foreground',
 };
 
+interface Readiness {
+  objective: {
+    ac: { met: number; total: number; pct: number | null };
+    assumptions: { total: number; unvalidated: number; validated: number; at_risk: number; invalidated: number };
+    open_changes: number; blockers: number;
+  };
+  assessment: { dimensions?: Record<string, { score: number | null; note: string }>; summary?: string | null } | null;
+}
+const DIM_LABEL: Record<string, string> = {
+  business_requirements: 'Business requirements', user_flows: 'User flows', edge_cases: 'Edge cases',
+  engineering_questions: 'Engineering questions', security_review: 'Security review', analytics_instrumentation: 'Analytics instrumentation',
+};
+function scoreCls(s: number | null): string {
+  if (s == null) return 'bg-muted-foreground/40';
+  if (s >= 80) return 'bg-emerald-500'; if (s >= 60) return 'bg-amber-500'; return 'bg-red-500';
+}
+
+/** Spec readiness (atlas #614): objective signals (AC coverage / assumptions / open changes) always,
+ *  plus an on-demand LLM dimension assessment. "Is this specified enough for a coding agent to start?" */
+function ReadinessPanel({ slug, docId }: { slug: string; docId: string }) {
+  const [r, setR] = useState<Readiness | null>(null);
+  const [assessing, setAssessing] = useState(false);
+
+  const load = useCallback(async () => {
+    if (!slug || !docId) return;
+    try { setR(await apiFetch<Readiness>(`/workspaces/${slug}/documents/${docId}/readiness`)); } catch { /* ignore */ }
+  }, [slug, docId]);
+  useEffect(() => { load(); }, [load]);
+
+  const assess = async () => {
+    setAssessing(true);
+    try { setR(await apiFetch<Readiness>(`/workspaces/${slug}/documents/${docId}/readiness/assess`, { method: 'POST', body: '{}' })); }
+    catch { /* ignore */ } finally { setAssessing(false); }
+  };
+
+  if (!r) return null;
+  const o = r.objective;
+  const dims = r.assessment?.dimensions || {};
+  const chip = 'rounded px-2 py-0.5';
+  return (
+    <div className="space-y-2 rounded-md border p-3">
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-semibold">Readiness</h3>
+        <Button size="sm" variant="outline" onClick={assess} disabled={assessing}>
+          {assessing && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}{Object.keys(dims).length ? 'Re-assess' : 'Assess'}
+        </Button>
+      </div>
+      <div className="flex flex-wrap gap-2 text-xs">
+        <span className={`${chip} bg-muted`}>AC coverage {o.ac.pct ?? '—'}{o.ac.pct != null ? '%' : ''} ({o.ac.met}/{o.ac.total})</span>
+        <span className={`${chip} bg-muted`}>Assumptions {o.assumptions.total}</span>
+        {o.assumptions.unvalidated > 0 && <span className={`${chip} bg-muted text-muted-foreground`}>{o.assumptions.unvalidated} unvalidated</span>}
+        {o.assumptions.at_risk > 0 && <span className={`${chip} bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-200`}>{o.assumptions.at_risk} at risk</span>}
+        {o.assumptions.invalidated > 0 && <span className={`${chip} bg-red-100 text-red-800 dark:bg-red-950/50 dark:text-red-200`}>{o.assumptions.invalidated} invalidated</span>}
+        {o.open_changes > 0 && <span className={`${chip} bg-muted`}>{o.open_changes} open change{o.open_changes === 1 ? '' : 's'}</span>}
+      </div>
+      {r.assessment?.summary && <p className="text-xs text-muted-foreground">{r.assessment.summary}</p>}
+      {Object.keys(dims).length > 0 && (
+        <div className="space-y-1 pt-1">
+          {Object.entries(DIM_LABEL).filter(([k]) => dims[k]).map(([k, label]) => {
+            const d = dims[k];
+            return (
+              <div key={k} className="flex items-center gap-2 text-xs" title={d.note}>
+                <span className="w-40 shrink-0 truncate text-muted-foreground">{label}</span>
+                <div className="h-1.5 flex-1 rounded bg-muted">
+                  <div className={`h-1.5 rounded ${scoreCls(d.score)}`} style={{ width: `${d.score ?? 0}%` }} />
+                </div>
+                <span className="w-8 shrink-0 text-right tabular-nums">{d.score ?? '—'}</span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 interface Asm { id: string; ref?: string | null; statement: string; status: string; note?: string | null }
 
 const ASM_STATUS: Record<string, { label: string; cls: string }> = {
@@ -195,6 +271,7 @@ export function BuilderChanges({ slug, docId }: { slug: string; docId: string })
 
   return (
     <div className="space-y-3">
+      <ReadinessPanel slug={slug} docId={docId} />
       <AssumptionsPanel slug={slug} docId={docId} />
       <div className="flex items-center justify-between">
         <div>

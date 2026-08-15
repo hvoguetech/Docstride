@@ -316,6 +316,9 @@ class Document(Base):
     # DocumentFieldDefinition keys. Free-form JSONB so adding a field never needs a migration; the
     # definitions (label/type/options/required) live in document_field_definitions.
     properties = Column(JSONB, nullable=True)
+    # SpecOps readiness (atlas #614): last LLM dimension assessment {dimensions:{k:{score,note}},
+    # summary, assessed_at}. Objective signals (AC coverage / assumptions / open changes) are live.
+    readiness_assessment = Column(JSONB, nullable=True)
     # ── Records management (DMS governance) ──
     # Legal hold: while True, the doc cannot be hard-deleted OR expire, regardless of retention —
     # for litigation/audit. Retention: must be kept until retention_until; deletion before then is
