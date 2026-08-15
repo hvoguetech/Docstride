@@ -8,6 +8,7 @@ import { apiFetch } from '@/lib/use-api';
 import { useCurrentUser } from '@/lib/use-current-user';
 import { cn } from '@/lib/utils';
 import { ProjectSwitcher } from '@/components/navigation/project-switcher';
+import { SettingsOverlay, type SettingsGroup } from '@/components/navigation/settings-overlay';
 import {
   FolderOpen,
   GitBranch,
@@ -40,6 +41,8 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Plug,
+  User,
+  HelpCircle,
 } from 'lucide-react';
 
 interface NavItem {
@@ -476,6 +479,7 @@ export function AppNav() {
 
   // Open by default; hydrate the saved preference after mount (SSR has no localStorage).
   const [collapsed, setCollapsed] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);   // gear → SettingsOverlay
   useEffect(() => {
     try { setCollapsed(window.localStorage.getItem(APP_NAV_COLLAPSED_KEY) === '1'); } catch { /* ignore */ }
   }, []);
@@ -516,16 +520,22 @@ export function AppNav() {
   const effectiveWs = pathWs || activeWs;
   const activeName = workspaces.find((w) => w.slug === effectiveWs)?.name || effectiveWs;
 
-  // Rail zones: workspace-scoped pages (top) vs a cross-workspace "Account" section (bottom).
-  // "Workspace" itself becomes the switcher, so it's dropped from the flat list.
-  const wsTopHrefs = ['/builder', '/projects', '/documents', '/migrate'];
-  const wsTop = navigation.filter((i) => wsTopHrefs.includes(i.href));
+  // Primary rail = the few day-to-day surfaces. Everything else (workspace admin + occasional tools)
+  // lives in the gear-triggered SettingsOverlay, grouped Personal · Workspace · More — so the rail
+  // stays uncluttered. "Workspace" itself is the switcher, so it's dropped from the flat list.
+  const primaryHrefs = ['/builder', '/projects', '/documents', '/inbox'];
+  const primary = navigation.filter((i) => primaryHrefs.includes(i.href));
   const wsAdmin = effectiveWs ? getWorkspaceNavigation(effectiveWs) : [];
-  const accountItems: NavItem[] = [
-    ...navigation.filter((i) => i.href !== '/workspaces' && !wsTopHrefs.includes(i.href)),
+  const moreItems: NavItem[] = [
+    ...navigation.filter((i) => ['/reviews', '/fleet', '/migrate'].includes(i.href)),
     ...(user?.isSuperadmin
       ? [{ title: 'Platform AI', href: '/admin/ai-config', icon: SlidersHorizontal } as NavItem]
       : []),
+  ];
+  const settingsGroups: SettingsGroup[] = [
+    { label: 'Personal', items: [{ title: 'Preferences', href: '/settings', icon: User }] },
+    ...(effectiveWs ? [{ label: activeName || 'Workspace', items: wsAdmin }] : []),
+    ...(moreItems.length ? [{ label: 'More', items: moreItems }] : []),
   ];
 
   const width = collapsed ? 'w-14' : 'w-56';
@@ -560,6 +570,7 @@ export function AppNav() {
   };
 
   return (
+    <>
     <nav
       className={cn(
         'sticky top-16 flex h-[calc(100vh-4rem)] shrink-0 flex-col overflow-hidden border-r bg-background transition-[width] duration-200 ease-out',
@@ -600,42 +611,35 @@ export function AppNav() {
         )}
       </div>
 
-      {/* Scrollable nav: workspace pages, then a cross-workspace Account section */}
+      {/* Scrollable nav — the primary surfaces only; workspace admin + tools live behind the gear. */}
       <div className="flex flex-1 flex-col overflow-y-auto py-2">
         <div className="flex flex-col gap-1">
-          {wsTop.map(renderLink)}
-          {wsAdmin.map((item) => {
-            const Icon = item.icon;
-            const isActive = pathname === item.href || pathname.startsWith(item.href);
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                title={item.title}
-                className={cn(
-                  'mx-2 flex items-center gap-2.5 rounded-md px-[0.625rem] py-1.5 text-[13px] font-medium transition-colors hover:bg-muted',
-                  isActive ? 'bg-muted text-primary' : 'text-muted-foreground hover:text-foreground',
-                )}
-              >
-                <Icon className="h-4 w-4 shrink-0" />
-                {!collapsed && <span className="whitespace-nowrap">{item.title}</span>}
-              </Link>
-            );
-          })}
-        </div>
-
-        <div className="mt-4 flex flex-col gap-1 border-t pt-3">
-          {!collapsed && (
-            <span className="mx-3 mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground/60">
-              Account
-            </span>
-          )}
-          {accountItems.map(renderLink)}
+          {primary.map(renderLink)}
         </div>
       </div>
 
-      {/* Expand / collapse toggle */}
-      <div className="shrink-0 border-t p-2">
+      {/* Bottom: Settings (gear) opens the overlay · Docs · collapse. */}
+      <div className="shrink-0 space-y-1 border-t p-2">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            title="Settings"
+            className="flex flex-1 items-center gap-2.5 rounded-md px-[0.625rem] py-1.5 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          >
+            <Settings className="h-4 w-4 shrink-0" />
+            {!collapsed && <span className="whitespace-nowrap">Settings</span>}
+          </button>
+          {!collapsed && (
+            <a
+              href="/user-guide.html"
+              title="Docs &amp; help"
+              className="rounded-md p-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            >
+              <HelpCircle className="h-4 w-4" />
+            </a>
+          )}
+        </div>
         <button
           type="button"
           onClick={toggleCollapsed}
@@ -648,5 +652,7 @@ export function AppNav() {
         </button>
       </div>
     </nav>
+    <SettingsOverlay open={settingsOpen} onClose={() => setSettingsOpen(false)} groups={settingsGroups} />
+    </>
   );
 }
