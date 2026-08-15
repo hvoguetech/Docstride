@@ -12,7 +12,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
-import Link from 'next/link';
 import { Loader2, Send, Sparkles, ArrowUpRight, FileText, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { ComposerPlusMenu } from './composer-plus-menu';
@@ -30,15 +29,17 @@ interface Msg {
 const SPEC_CMD = /^\/spec(?:\s+([\s\S]*))?$/i;
 
 export function SessionChat({
-  slug, sessionId, sessionTitle, onPromoted, onImportRepo,
+  slug, sessionId, sessionTitle, onPromoted, onOpenSpec, onImportRepo,
   onNewSpec, onNewBlankSpec, specs, onSelectSpec, activeSpecId, onOpenScanPicker, onGenerateApp,
 }: {
   slug: string;
   sessionId: string;
   sessionTitle?: string | null;
   // Called after /spec drafts a spec — the host refreshes its lists. It does NOT navigate: /spec
-  // keeps you in the conversation (the spec drafts in the background; open it via the banner link).
+  // keeps you in the conversation (the spec drafts in the right-pane Spec tab).
   onPromoted?: (documentId: string) => void;
+  // Focus the drafted spec in the Builder's Spec tab (in-place — NOT a full-page /docs redirect).
+  onOpenSpec?: (documentId: string) => void;
   onImportRepo?: () => void;
   // Shared composer "+" actions (atlas: identical menu in chat + spec composers) — see ComposerActionsHeader.
   onNewSpec?: (cat: { slug: string; name: string }) => void;
@@ -142,11 +143,11 @@ export function SessionChat({
           <h3 className="truncate text-sm font-semibold">{sessionTitle || 'New chat'}</h3>
           {draftedDocId ? (
             <p className="text-xs text-muted-foreground">
-              This chat is now a spec — drafting.{' '}
-              <Link href={`/workspaces/${slug}/docs/${draftedDocId}`}
+              This chat is now a spec — drafting in the Spec tab.{' '}
+              <button type="button" onClick={() => onOpenSpec?.(draftedDocId)}
                 className="inline-flex items-center gap-0.5 font-medium text-primary hover:underline">
-                Open spec <ArrowUpRight className="h-3 w-3" />
-              </Link>
+                View spec <ArrowUpRight className="h-3 w-3" />
+              </button>
             </p>
           ) : (
             <p className="text-xs text-muted-foreground">

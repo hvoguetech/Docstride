@@ -282,34 +282,39 @@ export default function BuilderPage() {
     }
   };
 
-  // Promote a session → a spec: leave session mode, focus the new spec (repo-bound if it shows in
-  // the switcher, else open the workspace doc view). Reload both lists.
+  // Promote a session → a spec: focus the new spec IN the Builder (repo-bound if it belongs to a
+  // project, else the repo-less workspace Spec tab — never a full-page /docs redirect, atlas #630).
   const handleSessionPromoted = (docId: string) => {
     setActiveSessionId(null);
     loadSessions(workspaceSlug);
+    setActiveTab('spec');
     apiFetch<{ specs: BuilderSpecRow[] }>('/builder/specs')
       .then((r) => {
         const specs = Array.isArray(r?.specs) ? r.specs : [];
         setAllSpecs(specs);
         const row = specs.find((s) => s.id === docId);
-        if (row) {
-          setActiveDoc({ owner: row.owner, repo: row.repo, docId });
+        if (row?.owner && row?.repo) {
           setActiveRepo(`${row.owner}/${row.repo}`);
-          setActiveTab('spec');
+          setActiveDoc({ owner: row.owner, repo: row.repo, docId });
         } else {
-          router.push(`/workspaces/${workspaceSlug}/docs/${docId}`);  // workspace-only spec
+          setActiveRepo('');                              // repo-less spec — render in-builder, not /docs
+          setActiveDoc({ slug: workspaceSlug, docId });
         }
       })
-      .catch(() => router.push(`/workspaces/${workspaceSlug}/docs/${docId}`));
+      .catch(() => { setActiveRepo(''); setActiveDoc({ slug: workspaceSlug, docId }); });
   };
 
-  // /spec drafted a spec from the active chat → STAY in the same conversation (atlas #625). The spec
-  // drafts in the background; SessionChat shows its "drafting… / Open spec" banner, so we don't yank
-  // the user to a fresh spec window (which also dropped their uploaded file's context). Just refresh
-  // the lists so the new spec is available to open when they choose to.
-  const handleSpecDrafted = (_docId: string) => {
+  // /spec drafted a spec from the active chat → STAY in the same conversation AND show the drafting
+  // spec in the right-pane Spec tab (atlas #630). We keep activeSessionId (the conversation wins the
+  // middle pane), and bind the repo-less doc so wsActive renders it in the Spec tab — no redirect to
+  // the /docs window, no project required.
+  const handleSpecDrafted = (docId: string) => {
     loadSessions(workspaceSlug);
     loadSpecs();
+    setActiveRepo('');                              // repo-less: use the workspace Spec render
+    setActiveDoc({ slug: workspaceSlug, docId });   // show it in the Spec tab (wsActive path)
+    setActiveTab('spec');
+    // NOTE: activeSessionId stays set — the middle pane keeps showing this conversation.
   };
 
   // Resolve the active workspace (the one Settings persisted, else the first) so the chat can
@@ -601,15 +606,17 @@ export default function BuilderPage() {
             refreshTick={specRefreshTick}
           />
         )}
-        {/* Middle: chat (sticky composer) + clarifying questions. In session mode (a pre-spec chat
-            selected, no spec bound) this is the session conversation; otherwise the spec studio. */}
+        {/* Middle: chat (sticky composer) + clarifying questions. When a chat session is active the
+            conversation OWNS the middle pane (even after /spec binds a draft doc — the spec shows in
+            the right-pane Spec tab, atlas #630); otherwise the spec studio. */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-r">
-          {activeSessionId && !activeDocId ? (
+          {activeSessionId ? (
             <SessionChat
               slug={workspaceSlug}
               sessionId={activeSessionId}
               sessionTitle={activeSessionTitle}
               onPromoted={handleSpecDrafted}
+              onOpenSpec={(docId) => { setActiveRepo(''); setActiveDoc({ slug: workspaceSlug, docId }); setActiveTab('spec'); }}
               onImportRepo={() => setImportOpen(true)}
               onGenerateApp={() => { setGenPrompt(''); setGenOpen(true); }}
               onNewSpec={(cat) => { setActiveSessionId(null); setActiveDoc(null); setActiveRepo(''); setPresetCategory(cat.slug); }}
