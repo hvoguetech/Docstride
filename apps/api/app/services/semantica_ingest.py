@@ -115,8 +115,37 @@ def push_graph(namespace: str, nodes: List[dict], edges: List[dict]) -> dict:
         return r.json()
 
 
-def reindex_workspace(db: Session, workspace_id: str) -> dict:
-    """Extract + push one workspace's graph. No-op dry-run (returns counts) when disabled/unconfigured."""
+def extract_doc_texts(db: Session, workspace_id: str) -> List[dict]:
+    """Each workspace doc's current-revision markdown → [{id: <namespaced doc id>, text}] for content
+    extraction (#621). Node id matches the structural graph so terms link to the right doc node."""
+    ns = _namespace(workspace_id)
+    out: List[dict] = []
+    for did, txt in db.execute(text(
+            "select d.id, dr.content_text from documents d "
+            "join document_revisions dr on dr.id = d.current_revision_id "
+            "where d.workspace_id = :ws and dr.content_text is not null and length(dr.content_text) > 0"),
+            {"ws": str(workspace_id)}):
+        out.append({"id": f"{ns}:{did}", "text": txt})
+    return out
+
+
+def push_terms(namespace: str, documents: List[dict]) -> dict:
+    """Send doc texts to Semantica's term-extraction endpoint (NER → Term nodes + MENTIONS edges)."""
+    import httpx
+
+    headers = {"Content-Type": "application/json"}
+    if settings.SEMANTICA_API_KEY:
+        headers["X-API-Key"] = settings.SEMANTICA_API_KEY
+    url = settings.SEMANTICA_URL.rstrip("/") + "/api/graph/extract-terms"
+    with httpx.Client(timeout=180.0) as client:
+        r = client.post(url, headers=headers, json={"namespace": namespace, "documents": documents})
+        r.raise_for_status()
+        return r.json()
+
+
+def reindex_workspace(db: Session, workspace_id: str, with_terms: bool = True) -> dict:
+    """Extract + push one workspace's graph (structural spine + optional content terms). No-op dry-run
+    (returns counts) when disabled/unconfigured."""
     ns = _namespace(workspace_id)
     nodes, edges = extract_workspace_spine(db, workspace_id)
     base = {"workspace_id": str(workspace_id), "namespace": ns, "nodes": len(nodes), "edges": len(edges)}
@@ -124,7 +153,15 @@ def reindex_workspace(db: Session, workspace_id: str) -> dict:
         return {**base, "status": "dry_run", "reason": "SEMANTICA_INGEST_ENABLED/SEMANTICA_URL not set"}
     try:
         resp = push_graph(ns, nodes, edges)
-        return {**base, "status": "pushed", "semantica": resp}
+        out = {**base, "status": "pushed", "semantica": resp}
     except Exception as exc:  # never let ingest break a request; surface the error
         logger.warning("semantica ingest failed for ws=%s: %s", workspace_id, exc)
         return {**base, "status": "error", "error": str(exc)}
+    if with_terms:                              # content extraction (#621) — best-effort on top of spine
+        try:
+            docs = extract_doc_texts(db, workspace_id)
+            out["terms"] = push_terms(ns, docs) if docs else {"documents": 0, "terms": 0}
+        except Exception as exc:
+            logger.warning("semantica term extraction failed for ws=%s: %s", workspace_id, exc)
+            out["terms_error"] = str(exc)
+    return out
