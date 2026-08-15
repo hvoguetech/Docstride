@@ -5381,6 +5381,7 @@ def _question_dict(q: SpecQuestion) -> dict:
     return {
         "id": str(q.id), "question": q.question, "answer": q.answer,
         "status": q.status, "source": q.source,
+        "classification": getattr(q, "classification", None) or "unknown",
         "options": q.options or [], "multi": bool(q.multi),
         "answered_at": str(q.answered_at) if q.answered_at else None,
         "applied_at": str(q.applied_at) if q.applied_at else None,
@@ -5422,6 +5423,8 @@ async def answer_spec_question(
     text = (body.answer or "").strip()
     q.answer = text or None
     q.status = "answered" if text else "open"
+    # §15 taxonomy (atlas #612): an answered question is now "known"; reopening drops it to "unknown".
+    q.classification = "known" if text else "unknown"
     q.answered_by_id = current_user.id if text else None
     q.answered_at = func.now() if text else None
     # Flush + refresh so answered_at (set via func.now()) reads back as a real datetime for the

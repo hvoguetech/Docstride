@@ -916,6 +916,13 @@ def next_ac_ref(db, document_id) -> str:
 
 SPEC_QUESTION_SOURCES = ("spec_writer", "spec_planner", "manual")
 SPEC_QUESTION_STATUSES = ("open", "answered", "dismissed")
+# §15 epistemic taxonomy (atlas #612) — WHAT KIND of gap an open question represents:
+#   known          = we have the answer (or it's been answered);
+#   inferred       = an agent proposed/assumed an answer, not yet human-confirmed;
+#   unknown        = we genuinely don't have the answer yet;
+#   needs_decision = a fork requiring a human scope/product decision (a blocker).
+# Orthogonal to status: readiness treats unknown + needs_decision as gaps (needs_decision blocks).
+SPEC_QUESTION_CLASSIFICATIONS = ("known", "inferred", "unknown", "needs_decision")
 
 
 class SpecQuestion(Base):
@@ -940,6 +947,9 @@ class SpecQuestion(Base):
     answer = Column(Text, nullable=True)
     # open | answered | dismissed (SPEC_QUESTION_STATUSES) — validated at the API layer.
     status = Column(String(16), nullable=False, default="open", server_default="open")
+    # known | inferred | unknown | needs_decision (SPEC_QUESTION_CLASSIFICATIONS, atlas #612) — the
+    # §15 taxonomy. Feeds readiness (unknown + needs_decision = gaps) + the impact-graph feed.
+    classification = Column(String(16), nullable=False, default="unknown", server_default="unknown")
     # spec_writer | spec_planner | manual (SPEC_QUESTION_SOURCES) — where the question came from.
     source = Column(String(20), nullable=False, default="manual", server_default="manual")
     # MCQ answer choices the drafting agent proposed (list[str]); [] = open-ended free text.

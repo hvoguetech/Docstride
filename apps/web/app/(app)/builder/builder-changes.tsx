@@ -57,6 +57,7 @@ interface Readiness {
   objective: {
     ac: { met: number; total: number; pct: number | null };
     assumptions: { total: number; unvalidated: number; validated: number; at_risk: number; invalidated: number };
+    open_questions?: { total: number; unknown: number; needs_decision: number; inferred: number; known: number };
     open_changes: number; blockers: number;
   };
   assessment: { dimensions?: Record<string, { score: number | null; note: string }>; summary?: string | null } | null;
@@ -118,6 +119,9 @@ function ReadinessPanel({ slug, docId }: { slug: string; docId: string }) {
         {o.assumptions.unvalidated > 0 && <span className={`${chip} bg-muted text-muted-foreground`}>{o.assumptions.unvalidated} unvalidated</span>}
         {o.assumptions.at_risk > 0 && <span className={`${chip} bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-200`}>{o.assumptions.at_risk} at risk</span>}
         {o.assumptions.invalidated > 0 && <span className={`${chip} bg-red-100 text-red-800 dark:bg-red-950/50 dark:text-red-200`}>{o.assumptions.invalidated} invalidated</span>}
+        {o.open_questions && o.open_questions.total > 0 && <span className={`${chip} bg-muted`}>Open questions {o.open_questions.total}</span>}
+        {o.open_questions && o.open_questions.needs_decision > 0 && <span className={`${chip} bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-200`}>{o.open_questions.needs_decision} needs decision</span>}
+        {o.open_questions && o.open_questions.unknown > 0 && <span className={`${chip} bg-muted text-muted-foreground`}>{o.open_questions.unknown} unknown</span>}
         {o.open_changes > 0 && <span className={`${chip} bg-muted`}>{o.open_changes} open change{o.open_changes === 1 ? '' : 's'}</span>}
       </div>
       {r.assessment?.summary && <p className="text-xs text-muted-foreground">{r.assessment.summary}</p>}
@@ -234,6 +238,121 @@ function AssumptionsPanel({ slug, docId }: { slug: string; docId: string }) {
   );
 }
 
+interface OpenQ { id: string; question: string; answer?: string | null; status: string; source?: string | null; classification: string }
+
+const Q_CLASS: Record<string, { label: string; cls: string }> = {
+  known: { label: 'known', cls: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200' },
+  inferred: { label: 'inferred', cls: 'bg-sky-100 text-sky-800 dark:bg-sky-950/50 dark:text-sky-200' },
+  unknown: { label: 'unknown', cls: 'bg-muted text-muted-foreground' },
+  needs_decision: { label: 'needs decision', cls: 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-200' },
+};
+const Q_CYCLE = ['unknown', 'needs_decision', 'inferred', 'known'];
+
+/** Open questions on the active spec, classified by the §15 taxonomy (atlas #612): known / inferred /
+ *  unknown / needs-decision. Makes the spec's known-unknowns first-class + trackable; unknowns and
+ *  undecided forks feed Readiness (needs-decision is a blocker). "Classify" LLM-triages open ones. */
+function OpenQuestionsPanel({ slug, docId }: { slug: string; docId: string }) {
+  const [rows, setRows] = useState<OpenQ[]>([]);
+  const [adding, setAdding] = useState(false);
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [classifying, setClassifying] = useState(false);
+  const [answeringId, setAnsweringId] = useState<string | null>(null);
+  const [answerText, setAnswerText] = useState('');
+
+  const base = `/workspaces/${slug}/documents/${docId}/open-questions`;
+  const load = useCallback(async () => {
+    if (!slug || !docId) return;
+    try {
+      const r = await apiFetch<{ open_questions: OpenQ[] }>(base);
+      setRows(r.open_questions ?? []);
+    } catch { /* ignore */ }
+  }, [slug, docId]);   // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { load(); }, [load]);
+
+  const add = async () => {
+    if (!text.trim()) return;
+    setBusy(true);
+    try { await apiFetch(base, { method: 'POST', body: JSON.stringify({ question: text }) }); setText(''); setAdding(false); await load(); }
+    catch { /* ignore */ } finally { setBusy(false); }
+  };
+  const classifyAll = async () => {
+    setClassifying(true);
+    try { const r = await apiFetch<{ open_questions: OpenQ[] }>(`${base}/classify`, { method: 'POST', body: '{}' }); setRows(r.open_questions ?? []); }
+    catch { /* ignore */ } finally { setClassifying(false); }
+  };
+  const cycle = async (q: OpenQ) => {
+    const next = Q_CYCLE[(Q_CYCLE.indexOf(q.classification) + 1) % Q_CYCLE.length];
+    try { await apiFetch(`${base}/${q.id}`, { method: 'POST', body: JSON.stringify({ classification: next }) }); await load(); }
+    catch { /* ignore */ }
+  };
+  const answer = async (q: OpenQ) => {
+    try { await apiFetch(`${base}/${q.id}`, { method: 'POST', body: JSON.stringify({ answer: answerText }) }); setAnsweringId(null); setAnswerText(''); await load(); }
+    catch { /* ignore */ }
+  };
+  const dismiss = async (q: OpenQ) => {
+    try { await apiFetch(`${base}/${q.id}`, { method: 'POST', body: JSON.stringify({ status: q.status === 'dismissed' ? 'open' : 'dismissed' }) }); await load(); }
+    catch { /* ignore */ }
+  };
+
+  const open = rows.filter((q) => q.status !== 'dismissed');
+  return (
+    <div className="space-y-2 rounded-md border p-3">
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-semibold">Open questions</h3>
+        <div className="flex items-center gap-2">
+          {open.some((q) => q.status === 'open') && (
+            <button className="text-xs text-muted-foreground hover:text-foreground disabled:opacity-50" onClick={classifyAll} disabled={classifying}>
+              {classifying ? <Loader2 className="inline h-3 w-3 animate-spin" /> : 'Classify'}
+            </button>
+          )}
+          {!adding && <button className="text-xs text-muted-foreground hover:text-foreground" onClick={() => setAdding(true)}>+ Add</button>}
+        </div>
+      </div>
+      {adding && (
+        <div className="flex gap-2">
+          <input value={text} onChange={(e) => setText(e.target.value)} placeholder="What's unresolved or needs a decision?"
+            className="flex-1 rounded-md border bg-background px-2 py-1 text-sm" />
+          <Button size="sm" onClick={add} disabled={busy}>{busy ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Add'}</Button>
+          <button className="text-xs text-muted-foreground" onClick={() => setAdding(false)}>Cancel</button>
+        </div>
+      )}
+      {open.length === 0 ? (
+        <p className="text-xs text-muted-foreground">No open questions. Raise the unknowns + forks so they&apos;re tracked, not lost in chat.</p>
+      ) : (
+        <ul className="space-y-1.5">
+          {open.map((q) => (
+            <li key={q.id} className="space-y-1 text-sm">
+              <div className="flex items-center gap-2">
+                <span className={`truncate ${q.status === 'answered' ? 'text-muted-foreground line-through' : ''}`}>{q.question}</span>
+                <button onClick={() => cycle(q)} title="Click to change classification"
+                  className={`ml-auto shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase ${Q_CLASS[q.classification]?.cls || Q_CLASS.unknown.cls}`}>
+                  {Q_CLASS[q.classification]?.label || q.classification}
+                </button>
+              </div>
+              {q.status === 'answered' && q.answer ? (
+                <p className="pl-2 text-xs text-muted-foreground">↳ {q.answer}</p>
+              ) : answeringId === q.id ? (
+                <div className="flex gap-2">
+                  <input value={answerText} onChange={(e) => setAnswerText(e.target.value)} placeholder="Answer…" autoFocus
+                    className="flex-1 rounded-md border bg-background px-2 py-1 text-xs" />
+                  <button className="text-xs text-foreground hover:underline" onClick={() => answer(q)}>Save</button>
+                  <button className="text-xs text-muted-foreground" onClick={() => { setAnsweringId(null); setAnswerText(''); }}>Cancel</button>
+                </div>
+              ) : (
+                <div className="flex items-center gap-3 pl-2">
+                  <button className="text-[11px] text-muted-foreground hover:text-foreground" onClick={() => { setAnsweringId(q.id); setAnswerText(''); }}>Answer</button>
+                  <button className="text-[11px] text-muted-foreground hover:text-foreground" onClick={() => dismiss(q)}>Dismiss</button>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 export function BuilderChanges({ slug, docId }: { slug: string; docId: string }) {
   const [changes, setChanges] = useState<Change[]>([]);
   const [loading, setLoading] = useState(true);
@@ -304,6 +423,7 @@ export function BuilderChanges({ slug, docId }: { slug: string; docId: string })
     <div className="space-y-3">
       <ReadinessPanel slug={slug} docId={docId} />
       <AssumptionsPanel slug={slug} docId={docId} />
+      <OpenQuestionsPanel slug={slug} docId={docId} />
       <div className="flex items-center justify-between">
         <div>
           <h2 className="flex items-center gap-2 text-base font-semibold"><Zap className="h-4 w-4" /> Change events</h2>

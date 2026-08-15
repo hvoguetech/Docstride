@@ -145,3 +145,60 @@ def answered_pairs(db: Session, document_id) -> list[dict]:
         .all()
     )
     return [{"question": r.question, "answer": r.answer or ""} for r in rows]
+
+
+# ── §15 taxonomy classification (atlas #612) ──────────────────────────────────────────────────
+
+from ..models.document import SPEC_QUESTION_CLASSIFICATIONS  # noqa: E402
+
+_CLASSIFY_SYSTEM = (
+    "You triage a product spec's OPEN questions by epistemic type. For each, pick exactly one: "
+    "'needs_decision' (a product/scope fork a human must choose), 'unknown' (we genuinely lack the "
+    "answer and must go find it), or 'inferred' (a reasonable default answer can be assumed pending "
+    "confirmation). Never 'known' — those are already answered. Reply with STRICT JSON only."
+)
+
+
+def classify(db: Session, doc, workspace_slug: Optional[str] = None) -> int:
+    """LLM-triage the spec's OPEN questions into the §15 taxonomy (atlas #612). Only touches
+    ``status == 'open'`` rows; sets ``classification``. Returns how many were reclassified. Best-effort
+    — a model/parse failure leaves classifications unchanged. Answering is still a human action."""
+    import json
+
+    from . import llm
+    from .impact_analysis import _extract_json
+
+    rows = (db.query(SpecQuestion)
+            .filter(SpecQuestion.document_id == doc.id, SpecQuestion.status == "open")
+            .order_by(SpecQuestion.created_at.asc()).all())
+    if not rows:
+        return 0
+    by_id = {str(r.id): r for r in rows}
+    q_lines = "\n".join(f"- id={i}: {r.question}" for i, r in by_id.items())
+    user = (
+        f"# Spec: {doc.title}\n\n# Open questions\n{q_lines}\n\n"
+        'Return JSON: {"questions":[{"id":"<id above>","classification":'
+        '"needs_decision"|"unknown"|"inferred"}]}. Classify every id.'
+    )
+    raw = llm.call_llm(_CLASSIFY_SYSTEM, user, stage="spec_writer", workspace_slug=workspace_slug)
+    if not raw:
+        return 0
+    try:
+        parsed = json.loads(_extract_json(raw))
+        items = parsed.get("questions") if isinstance(parsed, dict) else None
+    except Exception:
+        return 0
+    changed = 0
+    for it in (items or []):
+        if not isinstance(it, dict):
+            continue
+        row = by_id.get(str(it.get("id") or ""))
+        cls = it.get("classification")
+        if row is None or cls not in SPEC_QUESTION_CLASSIFICATIONS or cls == "known":
+            continue
+        if row.classification != cls:
+            row.classification = cls
+            changed += 1
+    if changed:
+        db.commit()
+    return changed

@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ..core.database import get_db
@@ -192,7 +193,7 @@ def impact_graph(
     Semantica can't do. NL 'why does this exist / what changed' questions are answered by Semantica."""
     from ..models.assumption import Assumption
     from ..models.decision import Decision
-    from ..models.document import AcceptanceCriterion, SpecSection
+    from ..models.document import AcceptanceCriterion, SpecQuestion, SpecSection
 
     _ws, doc = _ws_and_doc(db, slug, doc_id, current_user)
 
@@ -207,6 +208,11 @@ def impact_graph(
     asms = [{"id": str(a.id), "ref": a.ref, "statement": a.statement, "status": a.status, "note": a.note}
             for a in (db.query(Assumption).filter(Assumption.document_id == doc.id)
                       .order_by(Assumption.created_at.asc()).all())]
+    # Open questions + §15 taxonomy (atlas #612) — the spec's known unknowns, for Semantica to index.
+    questions = [{"id": str(q.id), "question": q.question, "answer": q.answer, "status": q.status,
+                  "classification": q.classification, "source": q.source}
+                 for q in (db.query(SpecQuestion).filter(SpecQuestion.document_id == doc.id)
+                           .order_by(SpecQuestion.created_at.asc()).all())]
     changes = (db.query(ChangeEvent).filter(ChangeEvent.document_id == doc.id)
                .order_by(ChangeEvent.created_at.desc()).all())
     change_list = [{"id": str(c.id), "ref": c.ref, "title": c.title, "status": c.status,
@@ -226,6 +232,7 @@ def impact_graph(
     return {
         "document_id": str(doc.id), "title": doc.title,
         "acceptance_criteria": acs, "assumptions": asms,
+        "open_questions": questions,
         "change_events": change_list, "decisions": decisions,
         "dependencies": deps,
         "at_risk_requirements": dependencies.at_risk_requirements(db, doc),
@@ -270,6 +277,137 @@ def impacted_by(
     """What depends on a given object — "if we remove X, what's affected?" (one hop)."""
     _ws, doc = _ws_and_doc(db, slug, doc_id, current_user)
     return {"impacted": dependencies.impacted_by(db, doc, target_type, target_id)}
+
+
+# ── Open questions + §15 taxonomy (SpecOps, atlas #612) ─────────────────────────────────────────
+# First-class trackable unknowns/forks on a spec. Reuses the shared SpecQuestion model + service; the
+# repo-scoped CRUD in documents.py still serves the docs surface. These are the workspace-scoped
+# endpoints the Builder "Changes" tab uses (same shape as assumptions/readiness).
+
+def _q_ser(q) -> dict:
+    return {
+        "id": str(q.id), "question": q.question, "answer": q.answer,
+        "status": q.status, "source": q.source,
+        "classification": getattr(q, "classification", None) or "unknown",
+        "answered_at": q.answered_at.isoformat() if q.answered_at else None,
+    }
+
+
+def _open_questions(db: Session, doc) -> list:
+    from ..models.document import SpecQuestion
+    rows = (db.query(SpecQuestion)
+            .filter(SpecQuestion.document_id == doc.id)
+            .order_by(SpecQuestion.status.asc(), SpecQuestion.created_at.asc()).all())
+    return [_q_ser(q) for q in rows]
+
+
+class CreateQuestion(BaseModel):
+    question: str
+    classification: str | None = None
+
+
+class UpdateQuestion(BaseModel):
+    answer: str | None = None
+    status: str | None = None
+    classification: str | None = None
+
+
+@router.get("/workspaces/{slug}/documents/{doc_id}/open-questions")
+def list_open_questions(
+    slug: str, doc_id: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The spec's open questions with their §15 classification (open first, then answered)."""
+    _ws, doc = _ws_and_doc(db, slug, doc_id, current_user)
+    return {"open_questions": _open_questions(db, doc)}
+
+
+@router.post("/workspaces/{slug}/documents/{doc_id}/open-questions")
+def create_open_question(
+    slug: str, doc_id: str, body: CreateQuestion,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Manually raise an open question — a PM (or agent) surfacing an unknown or a fork. Deduped by
+    text via ``spec_questions.capture``."""
+    from ..models.document import SPEC_QUESTION_CLASSIFICATIONS, SpecQuestion
+    from ..services import spec_questions
+    _ws, doc = _ws_and_doc(db, slug, doc_id, current_user)
+    text = (body.question or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="question is required")
+    spec_questions.capture(db, doc, [text], "manual")
+    q = (db.query(SpecQuestion)
+         .filter(SpecQuestion.document_id == doc.id, SpecQuestion.question == text)
+         .order_by(SpecQuestion.created_at.desc()).first())
+    if q is not None and body.classification in SPEC_QUESTION_CLASSIFICATIONS:
+        q.classification = body.classification
+    db.commit()
+    if q is not None:
+        db.refresh(q)
+    return _q_ser(q) if q is not None else {}
+
+
+@router.post("/workspaces/{slug}/documents/{doc_id}/open-questions/classify")
+def classify_open_questions(
+    slug: str, doc_id: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key),
+):
+    """LLM-triage all OPEN questions into the §15 taxonomy in one pass. Returns the updated list."""
+    from ..services import spec_questions
+    ws, doc = _ws_and_doc(db, slug, doc_id, current_user)
+    spec_questions.classify(db, doc, workspace_slug=ws.slug)
+    return {"open_questions": _open_questions(db, doc)}
+
+
+@router.post("/workspaces/{slug}/documents/{doc_id}/open-questions/{qid}")
+def update_open_question(
+    slug: str, doc_id: str, qid: str, body: UpdateQuestion,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Update one question: set §15 classification (agent OK), or record an answer / resolve status
+    (human only — answering is a scope decision). Answering flips it to ``known``; reopening → ``unknown``."""
+    from ..models.document import (SPEC_QUESTION_CLASSIFICATIONS, SPEC_QUESTION_STATUSES,
+                                   SpecQuestion)
+    _ws, doc = _ws_and_doc(db, slug, doc_id, current_user)
+    q = (db.query(SpecQuestion)
+         .filter(SpecQuestion.id == qid, SpecQuestion.document_id == doc.id).first())
+    if q is None:
+        raise HTTPException(status_code=404, detail="question not found")
+    is_agent = getattr(current_user, "user_type", None) == "agent"
+    if (body.answer is not None or body.status is not None) and is_agent:
+        raise HTTPException(status_code=403,
+                            detail="Answering or resolving a question is a human decision")
+    if body.classification is not None:
+        if body.classification not in SPEC_QUESTION_CLASSIFICATIONS:
+            raise HTTPException(status_code=422,
+                                detail=f"classification must be one of {SPEC_QUESTION_CLASSIFICATIONS}")
+        q.classification = body.classification
+    if body.answer is not None:
+        text = body.answer.strip()
+        q.answer = text or None
+        q.status = "answered" if text else "open"
+        q.classification = "known" if text else "unknown"
+        q.answered_by_id = current_user.id if text else None
+        q.answered_at = func.now() if text else None
+    if body.status is not None:
+        if body.status not in SPEC_QUESTION_STATUSES:
+            raise HTTPException(status_code=422,
+                                detail=f"status must be one of {SPEC_QUESTION_STATUSES}")
+        q.status = body.status
+        if body.status == "dismissed":
+            q.answer = None
+            q.answered_by_id = None
+            q.answered_at = None
+    db.flush(); db.refresh(q)
+    # Mirror an answer into the unified decisions surface (best-effort; must not fail the update).
+    if q.status == "answered" and q.answer:
+        try:
+            from ..services import decision_capture
+            decision_capture.record_spec_question_decision(db, q, doc)
+        except Exception:
+            logger.exception("spec-question decision mirror failed for question %s", q.id)
+    db.commit(); db.refresh(q)
+    return _q_ser(q)
 
 
 @router.get("/workspaces/{slug}/documents/{doc_id}/change-events")

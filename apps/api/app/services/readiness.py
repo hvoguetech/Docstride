@@ -37,6 +37,7 @@ _ASSESS_SYSTEM = (
 def objective_signals(db: Session, doc: Document) -> dict:
     from ..models.assumption import Assumption
     from ..models.change_event import ChangeEvent
+    from ..models.document import SpecQuestion
 
     ac_rows = (db.query(AcceptanceCriterion.status)
                .join(SpecSection, AcceptanceCriterion.section_id == SpecSection.id)
@@ -50,6 +51,16 @@ def objective_signals(db: Session, doc: Document) -> dict:
         if st in a_counts:
             a_counts[st] += 1
 
+    # Open questions by §15 taxonomy (atlas #612) — a spec riddled with unknowns / undecided forks
+    # isn't ready. needs_decision is a hard blocker (a fork nobody has chosen).
+    q_counts = {"total": 0, "unknown": 0, "needs_decision": 0, "inferred": 0, "known": 0}
+    for (cls,) in (db.query(SpecQuestion.classification)
+                   .filter(SpecQuestion.document_id == doc.id,
+                           SpecQuestion.status == "open").all()):
+        q_counts["total"] += 1
+        if cls in q_counts:
+            q_counts[cls] += 1
+
     open_changes = (db.query(ChangeEvent)
                     .filter(ChangeEvent.document_id == doc.id,
                             ChangeEvent.status == "impact_required").count())
@@ -58,9 +69,10 @@ def objective_signals(db: Session, doc: Document) -> dict:
         "ac": {"met": ac_met, "total": ac_total,
                "pct": round(100 * ac_met / ac_total) if ac_total else None},
         "assumptions": a_counts,
+        "open_questions": q_counts,
         "open_changes": open_changes,
-        # Load-bearing risks: assumptions shown false / at risk block "ready".
-        "blockers": a_counts["invalidated"] + a_counts["at_risk"],
+        # Load-bearing risks: assumptions shown false / at risk + undecided forks block "ready".
+        "blockers": a_counts["invalidated"] + a_counts["at_risk"] + q_counts["needs_decision"],
     }
 
 
