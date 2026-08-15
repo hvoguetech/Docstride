@@ -1,0 +1,6 @@
+fastapi>=0.115,<0.116
+uvicorn[standard]>=0.30,<0.35
+pydantic>=2.7,<3
+falkordb>=1.0.9,<2
+openai>=1.40,<2
+networkx>=3.2,<4

@@ -1,0 +1,87 @@
+"""graph-svc — Atlas-owned graph substrate service (atlas #626, epic #625).
+
+Lightweight + reproducible: FastAPI + FalkorDB + an OpenAI-compatible LLM + networkx. No heavy ML tree.
+Per-tenant (namespace = ws_<workspace_id>); all protected routes require the X-Internal-Token header
+(service-to-service). Atlas is the only caller.
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+
+from fastapi import Depends, FastAPI, Header, HTTPException
+from pydantic import BaseModel
+
+from .config import config
+from . import graph_store, extract
+
+app = FastAPI(title="atlas-graph-svc", version="0.1.0")
+
+
+def require_token(x_internal_token: Optional[str] = Header(None)) -> None:
+    if not config.INTERNAL_TOKEN:
+        raise HTTPException(status_code=503, detail="graph-svc not configured (GRAPH_SVC_TOKEN unset)")
+    if x_internal_token != config.INTERNAL_TOKEN:
+        raise HTTPException(status_code=401, detail="invalid or missing X-Internal-Token")
+
+
+@app.get("/health")
+def health() -> Dict[str, str]:
+    return {"status": "ok", "service": "atlas-graph-svc"}
+
+
+class IngestBody(BaseModel):
+    namespace: str
+    nodes: List[dict] = []
+    edges: List[dict] = []
+
+
+@app.post("/ingest", dependencies=[Depends(require_token)])
+def ingest(body: IngestBody) -> Dict[str, Any]:
+    if not body.namespace.strip():
+        raise HTTPException(status_code=422, detail="namespace required")
+    try:
+        persisted = graph_store.replace_structural(body.namespace, body.nodes, body.edges)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"graph store error: {exc}")
+    return {"namespace": body.namespace, "nodes": len(body.nodes),
+            "edges": len(body.edges), "persisted_nodes": persisted}
+
+
+class ExtractBody(BaseModel):
+    namespace: str
+    documents: List[dict] = []   # [{id, text}]
+
+
+@app.post("/extract-terms", dependencies=[Depends(require_token)])
+def extract_terms(body: ExtractBody) -> Dict[str, Any]:
+    if not body.namespace.strip():
+        raise HTTPException(status_code=422, detail="namespace required")
+    if not config.OPENAI_API_KEY:
+        raise HTTPException(status_code=503, detail="LLM not configured (OPENAI_API_KEY unset)")
+    term_nodes, mentions, shared = extract.extract_terms(body.namespace, body.documents)
+    try:
+        graph_store.merge_terms(body.namespace, term_nodes, mentions)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"graph store error: {exc}")
+    return {"namespace": body.namespace, "documents": len(body.documents),
+            "terms": len(term_nodes), "mentions": len(mentions), "shared_terms": shared}
+
+
+@app.get("/impact", dependencies=[Depends(require_token)])
+def impact(namespace: str, node_id: str, max_depth: int = 6) -> Dict[str, Any]:
+    return graph_store.impact(namespace, node_id, max_depth)
+
+
+@app.get("/coverage", dependencies=[Depends(require_token)])
+def coverage(namespace: str) -> Dict[str, Any]:
+    return {"namespace": namespace, "coverage_gaps": graph_store.coverage_gaps(namespace)}
+
+
+@app.get("/hotspots", dependencies=[Depends(require_token)])
+def hotspots(namespace: str, top_n: int = 10) -> Dict[str, Any]:
+    return {"namespace": namespace, "hotspots": graph_store.hotspots(namespace, top_n)}
+
+
+@app.get("/stats", dependencies=[Depends(require_token)])
+def stats(namespace: str) -> Dict[str, Any]:
+    return graph_store.stats(namespace)

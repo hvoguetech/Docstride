@@ -56,6 +56,9 @@ up_args() {   # `railway up` args, run from INSIDE the worktree
     # hocuspocus (atlas #602): real-time collab websocket svc; own /hocuspocus Dockerfile + pinned
     # rootDirectory, builds from a repo-root upload like the rest. Not in ALL_SERVICES (deploy explicitly).
     hocuspocus)         echo "--service $1" ;;
+    # graph-svc (atlas #625/#626): Atlas-owned graph substrate; own apps/graph-svc Dockerfile + pinned
+    # rootDirectory. Not in ALL_SERVICES (deploy explicitly).
+    graph-svc)          echo "--service $1" ;;
     *)                  echo "__ERR__" ;;
   esac
 }
