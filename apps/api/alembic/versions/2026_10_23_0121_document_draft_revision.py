@@ -6,8 +6,8 @@ lives here (null when there's no open draft). Publish promotes draft→current; 
 ``current_revision_id`` as a plain UUID column (no FK/relationship) to avoid mapper ambiguity. Additive
 + idempotent.
 
-Revision ID: 0120
-Revises: 0119
+Revision ID: 0121
+Revises: 0120
 """
 
 from alembic import op
@@ -15,8 +15,8 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 
-revision = "0120"
-down_revision = "0119"
+revision = "0121"
+down_revision = "0120"
 branch_labels = None
 depends_on = None
 
