@@ -379,9 +379,11 @@ class Settings(BaseSettings):
     # Onyx routes to the default ingestion cc-pair. Isolation is by document_set/metadata.
     ONYX_CC_PAIR_ID: Optional[int] = None
     # Auto-index a workspace's documents/specs into a per-workspace Onyx project
-    # (document set named after the workspace) on create/revision. Set False to
-    # disable the hooks (manual /onyx/reindex still works).
-    ONYX_AUTO_INDEX_DOCS: bool = True
+    # (document set named after the workspace) on create/revision. Manual /onyx/reindex still works.
+    # OFF by default: workspace-doc retrieval runs on in-house pgvector (context_assembly); nothing
+    # reads those docs back from Onyx (Onyx's query side is scoped to the support/customer KB), so this
+    # per-mutation indexing was write-only overhead. Onyx stays enabled for the support KB path.
+    ONYX_AUTO_INDEX_DOCS: bool = False
 
     # OpenFGA (ReBAC for the documents/folders graph — the "Confluence for agents"
     # permission layer). OFF until a store is provisioned; while off the Casbin path
