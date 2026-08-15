@@ -160,6 +160,10 @@ class Settings(BaseSettings):
     SEMANTICA_INGEST_ENABLED: bool = False
     SEMANTICA_URL: Optional[str] = None
     SEMANTICA_API_KEY: Optional[str] = None
+    # Event-driven refresh (atlas #622): on doc/issue/decision changes, enqueue an async, debounced
+    # per-workspace reindex so the graph stays fresh. OFF by default — flip on only after Semantica
+    # ops-scaling (single-worker blocks on sync LLM). Structural-only on events; terms via the periodic worker.
+    SEMANTICA_AUTO_REINDEX_ENABLED: bool = False
     # Pooled dev Supabase for generated-app previews (atlas #591). A single Atlas-owned Supabase
     # project injected as VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY into EVERY greenfield preview
     # during iteration — so a scaffolded app can talk to a real backend without per-app provisioning.
