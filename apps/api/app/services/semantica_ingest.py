@@ -100,17 +100,28 @@ def extract_workspace_spine(db: Session, workspace_id: str) -> Tuple[List[dict],
     return nodes, edges
 
 
+def _target():
+    """(base_url, headers, ingest_path, terms_path). Prefer the Atlas-owned graph-svc (#626, X-Internal-
+    Token); fall back to the legacy Semantica service (X-API-Key) when GRAPH_SVC_URL is unset."""
+    if settings.GRAPH_SVC_URL:
+        h = {"Content-Type": "application/json"}
+        if settings.GRAPH_SVC_TOKEN:
+            h["X-Internal-Token"] = settings.GRAPH_SVC_TOKEN
+        return settings.GRAPH_SVC_URL.rstrip("/"), h, "/ingest", "/extract-terms"
+    h = {"Content-Type": "application/json"}
+    if settings.SEMANTICA_API_KEY:
+        h["X-API-Key"] = settings.SEMANTICA_API_KEY
+    return (settings.SEMANTICA_URL or "").rstrip("/"), h, "/api/graph/ingest", "/api/graph/extract-terms"
+
+
 def push_graph(namespace: str, nodes: List[dict], edges: List[dict]) -> dict:
-    """Push a workspace graph to Semantica's namespaced ingest endpoint — one persistent FalkorDB graph
-    per tenant (graph key == namespace). Returns the service's response."""
+    """Push a workspace graph to the graph service — one persistent FalkorDB graph per tenant."""
     import httpx
 
-    headers = {"Content-Type": "application/json"}
-    if settings.SEMANTICA_API_KEY:
-        headers["X-API-Key"] = settings.SEMANTICA_API_KEY
-    url = settings.SEMANTICA_URL.rstrip("/") + "/api/graph/ingest"
+    base, headers, ingest_path, _ = _target()
     with httpx.Client(timeout=60.0) as client:
-        r = client.post(url, headers=headers, json={"namespace": namespace, "nodes": nodes, "edges": edges})
+        r = client.post(base + ingest_path, headers=headers,
+                        json={"namespace": namespace, "nodes": nodes, "edges": edges})
         r.raise_for_status()
         return r.json()
 
@@ -135,10 +146,8 @@ def push_terms(namespace: str, documents: List[dict], batch_size: int = 12) -> d
     under timeout. The endpoint MERGEs into the tenant FalkorDB graph, so batches accumulate."""
     import httpx
 
-    headers = {"Content-Type": "application/json"}
-    if settings.SEMANTICA_API_KEY:
-        headers["X-API-Key"] = settings.SEMANTICA_API_KEY
-    url = settings.SEMANTICA_URL.rstrip("/") + "/api/graph/extract-terms"
+    base, headers, _, terms_path = _target()
+    url = base + terms_path
     agg = {"documents": 0, "terms": 0, "mentions": 0, "method": None, "batches": 0}
     with httpx.Client(timeout=150.0) as client:
         for i in range(0, len(documents), batch_size):
@@ -160,11 +169,11 @@ def reindex_workspace(db: Session, workspace_id: str, with_terms: bool = True) -
     ns = _namespace(workspace_id)
     nodes, edges = extract_workspace_spine(db, workspace_id)
     base = {"workspace_id": str(workspace_id), "namespace": ns, "nodes": len(nodes), "edges": len(edges)}
-    if not settings.SEMANTICA_INGEST_ENABLED or not settings.SEMANTICA_URL:
-        return {**base, "status": "dry_run", "reason": "SEMANTICA_INGEST_ENABLED/SEMANTICA_URL not set"}
+    if not settings.SEMANTICA_INGEST_ENABLED or not (settings.GRAPH_SVC_URL or settings.SEMANTICA_URL):
+        return {**base, "status": "dry_run", "reason": "SEMANTICA_INGEST_ENABLED/target URL not set"}
     try:
         resp = push_graph(ns, nodes, edges)
-        out = {**base, "status": "pushed", "semantica": resp}
+        out = {**base, "status": "pushed", "graph_svc": resp}
     except Exception as exc:  # never let ingest break a request; surface the error
         logger.warning("semantica ingest failed for ws=%s: %s", workspace_id, exc)
         return {**base, "status": "error", "error": str(exc)}

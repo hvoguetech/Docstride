@@ -157,7 +157,11 @@ class Settings(BaseSettings):
     # node/edge lists to the standalone Semantica service — Atlas's DB never leaves its boundary.
     # Multi-tenant: one namespace/graph per workspace_id. OFF unless SEMANTICA_INGEST_ENABLED + URL set
     # (then reindex is a no-op dry-run returning counts). SEMANTICA_API_KEY is sent as X-API-Key.
-    SEMANTICA_INGEST_ENABLED: bool = False
+    SEMANTICA_INGEST_ENABLED: bool = False       # master switch for pushing the graph
+    # Target = the Atlas-owned graph-svc (atlas #626): reproducible, X-Internal-Token auth. Falls back
+    # to the legacy Semantica service (SEMANTICA_URL + X-API-Key) if GRAPH_SVC_URL is unset.
+    GRAPH_SVC_URL: Optional[str] = None
+    GRAPH_SVC_TOKEN: Optional[str] = None
     SEMANTICA_URL: Optional[str] = None
     SEMANTICA_API_KEY: Optional[str] = None
     # Event-driven refresh (atlas #622): on doc/issue/decision changes, enqueue an async, debounced
