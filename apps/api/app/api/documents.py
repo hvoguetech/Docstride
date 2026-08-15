@@ -5442,90 +5442,31 @@ async def refine_spec(
     # type's structure like the generate/run path — injects the type's section clause AND auto-repairs
     # a dropped required section before the human reviews the diff (atlas #372).
     if body and body.preview:
-        import re as _re
-        from ..services import ai_stage_resolver, document_template, spec_body_parse
-        from ..services.llm import call_llm
-        from ..services.spec_writer import (
-            _reference_context, _structure_clause, _missing_sections, _repair_structure)
-        # Resolve THIS doc type's structure template (repo → workspace → platform → code default).
-        _slug = getattr(getattr(document, "category", None), "slug", None)
-        _slug_used, _tmpl_sections = document_template.resolve_sections(db, _slug, repository)
-
-        # Capability override (docs/command-overrides-increment-1.md): if this workspace/repo binds
-        # 'refine' to an external command, dispatch to it and use its validated JSON in place of the
-        # in-app LLM call. Fail CLOSED — a bound override that errors or returns invalid JSON surfaces
-        # a clear error rather than silently running the built-in flow. We skip the LLM-based structure
-        # auto-repair here (the external workflow's output is authoritative) but keep the deterministic
-        # code-fence strip + acceptance-criteria dedupe.
-        from ..services import capability_override, capability_contract, command_dispatch
-        _override_cmd = capability_override.resolve(db, repository, "refine")
-        if _override_cmd is not None:
-            _payload = {
-                "capability": "refine",
-                "contract_version": capability_contract.CONTRACT_VERSION,
-                "document_id": str(document.id),
-                "title": document.title,
-                "instruction": instruction,
-                "answered_questions": qa,
-                "current_spec": content,
-                "sections": _tmpl_sections,
-                "reference_document_ids": ref_ids,
-            }
-            try:
-                _out = command_dispatch.dispatch_sync(db, _override_cmd, _payload)
-                _validated = capability_contract.validate("refine", _out)
-            except command_dispatch.DispatchError as e:
-                raise HTTPException(status_code=502, detail=f"External refine workflow failed: {e}")
-            except capability_contract.ContractError as e:
-                raise HTTPException(status_code=422,
-                                    detail=f"External refine workflow returned invalid output: {e}")
-            revised = _validated["content"].strip()
-            if revised.startswith("```"):
-                revised = _re.sub(r"^```[a-zA-Z]*\n?", "", revised)
-                revised = _re.sub(r"\n?```$", "", revised).strip()
-            revised = spec_body_parse.dedupe_acceptance_criteria(revised)
-            return {"preview": True, "proposed_body": revised, "current_body": content,
-                    "source": "command_override", "command": _override_cmd.slug}
-
-        # Built-in flow: the in-app spec_writer LLM.
-        creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_writer")
-        if not creds.api_key:
-            raise HTTPException(status_code=400, detail=(
-                "The spec writer isn't configured for this workspace yet — set an Anthropic API key "
-                "in workspace settings to enable it."))
-        system = (
-            "You revise an existing product specification. Apply the requested change and fold in any "
-            "answered clarifying questions, PRESERVING every stable identifier (G-N, NG-N, FR-N, NFR-N, "
-            "AC-N) exactly, keeping all sections and each acceptance criterion's '(verifies FR-N)' "
-            "reference. Output ONLY the revised Markdown spec — no preamble, no code fence.\n\n"
-            + _structure_clause(_tmpl_sections))
-        user = prompt
-        refs_block = _reference_context(db, ref_ids)
-        if refs_block:
-            user = f"{refs_block}\n\n{user}"
-        revised = (call_llm(system, user, model=creds.model, api_key=creds.api_key) or "").strip()
-        if revised.startswith("```"):
-            revised = _re.sub(r"^```[a-zA-Z]*\n?", "", revised)
-            revised = _re.sub(r"\n?```$", "", revised).strip()
-        if not revised:
-            raise HTTPException(status_code=502, detail="The refiner returned no content.")
-        # Structure auto-repair (atlas #372): if the refine dropped a section this document type
-        # requires, re-add it before the human reviews the diff — so preview-refine honors the type
-        # like generation does. Best-effort + guarded (repair must reduce the gap, not degrade).
-        _missing = _missing_sections(revised, _tmpl_sections)
-        if _missing:
-            try:
-                _repaired = _repair_structure(revised, _missing, system,
-                                              model=creds.model, api_key=creds.api_key)
-                if (_repaired and len(_repaired) >= 0.6 * len(revised)
-                        and len(_missing_sections(_repaired, _tmpl_sections)) < len(_missing)):
-                    revised = _repaired.strip()
-            except Exception:  # pragma: no cover - repair is best-effort
-                logger.debug("refine-preview structure auto-repair skipped", exc_info=True)
-        # Drop any acceptance criteria the refiner re-emitted (same AC-N twice) before the human
-        # reviews the diff — so applying the preview can't reintroduce duplicates (atlas #263).
-        revised = spec_body_parse.dedupe_acceptance_criteria(revised)
-        return {"preview": True, "proposed_body": revised, "current_body": content}
+        # One shared refine engine (spec_refine) backs BOTH the composer's /refine AND the SpecOps
+        # change loop: it honors a bound external 'refine' agent (fail-closed, contract-validated) and
+        # otherwise runs the in-app spec_writer — structure-aware, auto-repairing a dropped required
+        # section, with AC dedupe. Fail CLOSED — a bound override that errors or returns the wrong
+        # shape surfaces a clear error, never silently the built-in. ref_ids were access-validated above.
+        from ..services import spec_refine, capability_contract, command_dispatch
+        try:
+            result = spec_refine.refine_body(
+                db, document, repository, instruction=instruction, qa=qa,
+                reference_document_ids=ref_ids)
+        except command_dispatch.DispatchError as e:
+            raise HTTPException(status_code=502, detail=f"External refine workflow failed: {e}")
+        except capability_contract.ContractError as e:
+            raise HTTPException(status_code=422,
+                                detail=f"External refine workflow returned invalid output: {e}")
+        except spec_refine.RefineNotConfigured as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        except spec_refine.RefineEmpty as e:
+            raise HTTPException(status_code=502, detail=str(e))
+        resp = {"preview": True, "proposed_body": result["revised_body"],
+                "current_body": result["current_body"]}
+        if result["source"] == "command_override":
+            resp["source"] = "command_override"
+            resp["command"] = result["command"]
+        return resp
 
     run = AgentRun(
         agent_user_id=current_user.id, agent_name="spec-writer",

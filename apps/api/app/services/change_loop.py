@@ -1,16 +1,18 @@
 """Change loop (SpecOps, atlas #609) — close the loop after Impact Analysis.
 
-``propose`` turns a ChangeEvent + its impact into a proposed spec ADDENDUM (markdown) + a summary.
-``apply`` (human-gated) appends that addendum as a NEW DocumentRevision and records a Decision that
-cites the change (and its source/evidence doc) — so "why did this change?" answers precisely later.
+``propose`` turns a ChangeEvent + its impact into proposed per-section spec edits + a summary, and
+``apply`` (human-gated) splices them into a NEW DocumentRevision and records a Decision that cites the
+change (and its source/evidence doc) — so "why did this change?" answers precisely later.
 
-Appending an addendum (not rewriting the spec) is deliberate: it's safe, traceable, and matches the
-"reach a conclusion → attach an addendum" mental model.
+The proposal is drafted by the SHARED refine engine (``spec_refine``), the exact engine ``/refine``
+uses — so if a workspace binds ``refine`` to an external agent, the change loop routes through it too
+(fail-closed, contract-validated) with no parallel prompt to keep in sync. We then present the refined
+body as per-section edits (old→new) for review and splice those in place on apply, so the spec BODY
+stays the current truth (SpecOps §8) and what you review is exactly what you apply.
 """
 
 from __future__ import annotations
 
-import json
 import logging
 from datetime import datetime, timezone
 
@@ -19,18 +21,11 @@ from sqlalchemy.orm import Session
 from ..models.change_event import ChangeEvent
 from ..models.decision import Decision
 from ..models.document import Document, DocumentRevision, SpecSection
+from ..models.repository import Repository
 from ..models.user import User
-from . import doc_rules, llm, spec_sync
-from .impact_analysis import _extract_json
+from . import doc_rules, spec_refine, spec_sync
 
 logger = logging.getLogger(__name__)
-
-_PROPOSE_SYSTEM = (
-    "You are a product-management editor. Given a change signal, its impact, and a spec's current "
-    "sections, revise ONLY the sections that must change to reflect it — return each affected section's "
-    "FULL revised markdown (keep its exact heading). Preserve everything else; don't invent sections. "
-    "Reply with STRICT JSON and nothing else."
-)
 
 
 def _ws_slug(db: Session, change: ChangeEvent):
@@ -41,63 +36,75 @@ def _ws_slug(db: Session, change: ChangeEvent):
     return ws.slug if ws else None
 
 
+def _change_instruction(db: Session, change: ChangeEvent) -> str:
+    """Synthesize a refine instruction from the change signal + its impact report."""
+    impact = change.impact or {}
+    affected = "\n".join(
+        f"- {a.get('target_ref')} ({a.get('severity')}): {a.get('rationale')}"
+        for a in (impact.get("affected") or []) if isinstance(a, dict))
+    src_note = ""
+    if change.source_document_id:
+        sd = db.query(Document).filter(Document.id == change.source_document_id).first()
+        if sd:
+            src_note = f'\nReference/evidence doc: "{sd.title}"'
+    lines = [
+        "Fold this change into the spec, revising ONLY the sections it affects and preserving "
+        "everything else. Do not restructure the document or invent sections.",
+        f"Change: {change.title or ''}\nSource: {change.source or ''}{src_note}",
+    ]
+    if change.source_material:
+        lines.append(f"Details:\n{(change.source_material or '')[:4000]}")
+    if affected:
+        lines.append(f"Impact on requirements (revise these):\n{affected}")
+    return "\n\n".join(lines)
+
+
+def _section_edits(db: Session, doc: Document, current_md: str, revised_md: str) -> list[dict]:
+    """Diff the refined body against the current one over the spec's known sections → per-section
+    edits {section_title, old_content, new_content} for the human to review (and apply to splice)."""
+    sections = (db.query(SpecSection)
+                .filter(SpecSection.document_id == doc.id)
+                .order_by(SpecSection.position).all())
+    edits: list[dict] = []
+    for s in sections:
+        title = (s.title or "").strip()
+        if not title:
+            continue
+        new = doc_rules.extract_section(revised_md, title)
+        if new is None:
+            continue  # section not present in the refined body → nothing to splice
+        old = doc_rules.extract_section(current_md, title) or ""
+        if new.strip() != old.strip():
+            edits.append({"section_title": title, "old_content": old, "new_content": new})
+    return edits
+
+
 def propose(db: Session, change: ChangeEvent) -> dict:
-    """Propose per-section edits for ``change`` (old→new, spliceable in place); persist onto
-    ``change.proposal`` as {edits:[{section_title, old_content, new_content}], summary}."""
+    """Draft a proposal for ``change`` via the SHARED refine engine (so an external ``refine`` agent
+    backs this too), then persist per-section edits onto ``change.proposal`` as
+    {edits:[{section_title, old_content, new_content}], revised_body, summary, source, command}."""
     doc = db.query(Document).filter(Document.id == change.document_id).first()
     if doc is None:
         return {"edits": [], "summary": None, "error": "spec not found"}
 
     rev = db.query(DocumentRevision).filter(DocumentRevision.id == doc.current_revision_id).first()
     current_md = ((rev.content_text if rev else "") or "")
-    sections = (db.query(SpecSection)
-                .filter(SpecSection.document_id == doc.id)
-                .order_by(SpecSection.position).all())
-    section_block = "\n\n".join(
-        f"### SECTION: {s.title}\n{(s.content or '')[:1500]}" for s in sections[:60]) or "(no sections)"
 
-    impact = change.impact or {}
-    affected = "\n".join(
-        f"- {a.get('target_ref')} ({a.get('severity')}): {a.get('rationale')}"
-        for a in (impact.get("affected") or []) if isinstance(a, dict))
+    repository = (db.query(Repository).filter(Repository.id == doc.repository_id).first()
+                  if doc.repository_id else None)
+    try:
+        result = spec_refine.refine_body(
+            db, doc, repository, instruction=_change_instruction(db, change),
+            workspace_id=change.workspace_id, workspace_slug=_ws_slug(db, change))
+    except Exception as e:  # transport / contract / not-configured — fail closed, propose nothing
+        logger.error("change_loop.propose: refine failed for change %s: %s", change.id, e)
+        return {"edits": [], "summary": None, "error": f"could not draft a proposal: {e}"}
 
-    src_note = ""
-    if change.source_document_id:
-        sd = db.query(Document).filter(Document.id == change.source_document_id).first()
-        if sd:
-            src_note = f'\nReference/evidence doc: "{sd.title}"'
-
-    user = (
-        f"# Spec: {doc.title}\n\n# Current sections\n{section_block}\n\n"
-        f"# Change\nTitle: {change.title or ''}\nSource: {change.source or ''}{src_note}\n"
-        f"Material:\n{(change.source_material or '')[:4000]}\n\n"
-        f"# Impact on requirements\n{affected or '(none computed)'}\n\n"
-        'For EACH section that must change, return its FULL revised markdown (keep the exact "## Heading"). '
-        'Only include sections that genuinely change. Return JSON exactly: '
-        '{"edits":[{"section_title":"<exact existing section title>","new_content":"## Heading\\n\\n<revised full section markdown>"}],'
-        '"summary":"one sentence"}.'
-    )
-
-    raw = llm.call_llm(_PROPOSE_SYSTEM, user, stage="spec_writer", workspace_slug=_ws_slug(db, change))
-    edits: list[dict] = []
-    summary = None
-    if raw:
-        try:
-            p = json.loads(_extract_json(raw))
-            if isinstance(p, dict):
-                summary = p.get("summary")
-                for e in (p.get("edits") or []):
-                    if not isinstance(e, dict):
-                        continue
-                    st = str(e.get("section_title") or "").strip()
-                    nc = str(e.get("new_content") or "").strip()
-                    if not st or not nc:
-                        continue
-                    old = doc_rules.extract_section(current_md, st) or ""
-                    edits.append({"section_title": st, "old_content": old, "new_content": nc})
-        except Exception as e:
-            logger.error("change_loop.propose: unparseable LLM result: %s", e)
-    proposal = {"edits": edits, "summary": summary}
+    revised_body = result["revised_body"]
+    edits = _section_edits(db, doc, current_md, revised_body)
+    summary = result.get("summary") or (change.title or "Spec change")
+    proposal = {"edits": edits, "revised_body": revised_body, "summary": summary,
+                "source": result.get("source"), "command": result.get("command")}
     change.proposal = proposal
     db.commit()
     return proposal
@@ -109,8 +116,9 @@ def apply(db: Session, change: ChangeEvent, user: User) -> dict:
         return {"status": "applied", "decision_id": str(change.decision_id) if change.decision_id else None}
     proposal = change.proposal or {}
     edits = proposal.get("edits") or []
+    revised_body = (proposal.get("revised_body") or "").strip()
     addendum = (proposal.get("addendum") or "").strip()   # legacy append-only proposals
-    if not edits and not addendum:
+    if not edits and not revised_body and not addendum:
         return {"error": "no proposal to apply — run propose first"}
     doc = db.query(Document).filter(Document.id == change.document_id).first()
     if doc is None:
@@ -119,7 +127,8 @@ def apply(db: Session, change: ChangeEvent, user: User) -> dict:
     rev = db.query(DocumentRevision).filter(DocumentRevision.id == doc.current_revision_id).first()
     current = ((rev.content_text if rev else "") or "")
     if edits:
-        # In-place: splice each affected section so the spec BODY stays the current truth (SpecOps §8).
+        # In-place: splice each affected section so the spec BODY stays the current truth (SpecOps §8)
+        # and what the human reviewed (the per-section diff) is exactly what lands.
         body = current
         for e in edits:
             st = (e.get("section_title") or "").strip()
@@ -127,6 +136,10 @@ def apply(db: Session, change: ChangeEvent, user: User) -> dict:
             if st and nc:
                 body = doc_rules.splice_section(body, st, nc)
         new_body = body
+    elif revised_body:
+        # No per-section diff resolved (e.g. refine changed content outside known sections) but the
+        # engine produced an authoritative revised body → apply it whole.
+        new_body = revised_body
     else:
         new_body = f"{current.rstrip()}\n\n{addendum}\n"   # legacy fallback
     summary = (proposal.get("summary") or "")[:160]

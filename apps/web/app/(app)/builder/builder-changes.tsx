@@ -17,7 +17,8 @@ import { Loader2, Zap, Plus, X } from 'lucide-react';
 interface SectionEdit { section_title: string; old_content: string; new_content: string }
 interface ImpactItem { target_type: string; target_id: string; target_ref: string; severity: string; rationale: string }
 interface Impact { affected: ImpactItem[]; summary?: string | null; analyzed?: boolean }
-interface Proposal { addendum?: string | null; summary?: string | null; edits?: SectionEdit[] }
+interface Proposal { addendum?: string | null; summary?: string | null; edits?: SectionEdit[];
+  revised_body?: string | null; source?: string | null; command?: string | null }
 
 /** Old→new line diff for one section (reuses the app's lineDiff). */
 function DiffBlock({ oldText, newText }: { oldText: string; newText: string }) {
@@ -357,9 +358,16 @@ export function BuilderChanges({ slug, docId }: { slug: string; docId: string })
                   <p className="text-xs text-emerald-700 dark:text-emerald-300">✓ Applied to the spec — decision recorded.</p>
                 ) : c.status === 'dismissed' ? (
                   <p className="text-xs text-muted-foreground">Dismissed — no spec change.</p>
-                ) : (c.proposal?.edits?.length || c.proposal?.addendum) ? (
+                ) : (c.proposal?.edits?.length || c.proposal?.revised_body || c.proposal?.addendum) ? (
                   <div className="space-y-2">
-                    {c.proposal.summary && <p className="text-sm"><span className="font-medium">Proposed:</span> {c.proposal.summary}</p>}
+                    {c.proposal.summary && (
+                      <p className="text-sm">
+                        <span className="font-medium">Proposed:</span> {c.proposal.summary}
+                        {c.proposal.source === 'command_override' && c.proposal.command && (
+                          <span className="ml-1.5 text-xs text-muted-foreground">· via {c.proposal.command} (external)</span>
+                        )}
+                      </p>
+                    )}
                     <div className="flex items-center gap-2">
                       <Button size="sm" onClick={() => setReviewChange(c)}>
                         Review {c.proposal.edits?.length ? `${c.proposal.edits.length} edit${c.proposal.edits.length === 1 ? '' : 's'}` : 'proposal'}
@@ -398,6 +406,8 @@ export function BuilderChanges({ slug, docId }: { slug: string; docId: string })
                   <DiffBlock oldText={e.old_content} newText={e.new_content} />
                 </div>
               ))
+            ) : reviewChange?.proposal?.revised_body ? (
+              <pre className="whitespace-pre-wrap rounded bg-muted p-2 text-xs">{reviewChange.proposal.revised_body}</pre>
             ) : reviewChange?.proposal?.addendum ? (
               <pre className="whitespace-pre-wrap rounded bg-muted p-2 text-xs">{reviewChange.proposal.addendum}</pre>
             ) : (
