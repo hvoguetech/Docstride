@@ -10,11 +10,31 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { lineDiff } from '@/lib/line-diff';
 import { Loader2, Zap, Plus, X } from 'lucide-react';
 
+interface SectionEdit { section_title: string; old_content: string; new_content: string }
 interface ImpactItem { target_type: string; target_id: string; target_ref: string; severity: string; rationale: string }
 interface Impact { affected: ImpactItem[]; summary?: string | null; analyzed?: boolean }
-interface Proposal { addendum?: string | null; summary?: string | null }
+interface Proposal { addendum?: string | null; summary?: string | null; edits?: SectionEdit[] }
+
+/** Old→new line diff for one section (reuses the app's lineDiff). */
+function DiffBlock({ oldText, newText }: { oldText: string; newText: string }) {
+  const lines = lineDiff(oldText || '', newText || '');
+  return (
+    <pre className="max-h-64 overflow-auto rounded border font-mono text-xs leading-relaxed">
+      {lines.map((l, i) => (
+        <div key={i} className={
+          l.t === 'add' ? 'bg-emerald-50 px-2 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
+          : l.t === 'del' ? 'bg-red-50 px-2 text-red-800 dark:bg-red-950/40 dark:text-red-200'
+          : 'px-2 text-muted-foreground'}>
+          <span className="select-none opacity-50">{l.t === 'add' ? '+ ' : l.t === 'del' ? '- ' : '  '}</span>{l.s || ' '}
+        </div>
+      ))}
+    </pre>
+  );
+}
 interface Change {
   id: string; ref?: string | null; title?: string | null; source?: string | null;
   source_document_id?: string | null; status: string; impact?: Impact | null;
@@ -45,6 +65,7 @@ export function BuilderChanges({ slug, docId }: { slug: string; docId: string })
   const [reanalyzing, setReanalyzing] = useState<string | null>(null);
   const [actionId, setActionId] = useState<string | null>(null);   // per-change action in flight
   const [docs, setDocs] = useState<{ id: string; title: string }[]>([]);
+  const [reviewChange, setReviewChange] = useState<Change | null>(null);   // diff-review dialog
 
   const load = useCallback(async () => {
     if (!slug || !docId) return;
@@ -183,13 +204,12 @@ export function BuilderChanges({ slug, docId }: { slug: string; docId: string })
                   <p className="text-xs text-emerald-700 dark:text-emerald-300">✓ Applied to the spec — decision recorded.</p>
                 ) : c.status === 'dismissed' ? (
                   <p className="text-xs text-muted-foreground">Dismissed — no spec change.</p>
-                ) : c.proposal?.addendum ? (
+                ) : (c.proposal?.edits?.length || c.proposal?.addendum) ? (
                   <div className="space-y-2">
                     {c.proposal.summary && <p className="text-sm"><span className="font-medium">Proposed:</span> {c.proposal.summary}</p>}
-                    <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded bg-muted p-2 text-xs">{c.proposal.addendum}</pre>
                     <div className="flex items-center gap-2">
-                      <Button size="sm" onClick={() => act(c.id, 'apply')} disabled={actionId === c.id}>
-                        {actionId === c.id && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}Apply to spec
+                      <Button size="sm" onClick={() => setReviewChange(c)}>
+                        Review {c.proposal.edits?.length ? `${c.proposal.edits.length} edit${c.proposal.edits.length === 1 ? '' : 's'}` : 'proposal'}
                       </Button>
                       <button className="text-xs text-muted-foreground hover:text-foreground" onClick={() => act(c.id, 'dismiss')}>Dismiss</button>
                     </div>
@@ -207,6 +227,43 @@ export function BuilderChanges({ slug, docId }: { slug: string; docId: string })
           ))}
         </div>
       )}
+
+      {/* Diff review dialog (atlas #617): old→new per section; apply splices in place. */}
+      <Dialog open={!!reviewChange} onOpenChange={(o) => { if (!o) setReviewChange(null); }}>
+        <DialogContent className="max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>Review changes{reviewChange?.ref ? ` · ${reviewChange.ref}` : ''}</DialogTitle>
+          </DialogHeader>
+          {reviewChange?.proposal?.summary && (
+            <p className="text-sm text-muted-foreground">{reviewChange.proposal.summary}</p>
+          )}
+          <div className="max-h-[60vh] space-y-4 overflow-auto">
+            {reviewChange?.proposal?.edits?.length ? (
+              reviewChange.proposal.edits.map((e, i) => (
+                <div key={i} className="space-y-1">
+                  <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{e.section_title}</p>
+                  <DiffBlock oldText={e.old_content} newText={e.new_content} />
+                </div>
+              ))
+            ) : reviewChange?.proposal?.addendum ? (
+              <pre className="whitespace-pre-wrap rounded bg-muted p-2 text-xs">{reviewChange.proposal.addendum}</pre>
+            ) : (
+              <p className="text-sm text-muted-foreground">Nothing to show.</p>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              onClick={async () => { const id = reviewChange?.id; if (id) { await act(id, 'apply'); setReviewChange(null); } }}
+              disabled={!!reviewChange && actionId === reviewChange.id}>
+              {!!reviewChange && actionId === reviewChange.id && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}Apply to spec
+            </Button>
+            <Button variant="outline"
+              onClick={async () => { const id = reviewChange?.id; if (id) { await act(id, 'dismiss'); setReviewChange(null); } }}>
+              Dismiss
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
