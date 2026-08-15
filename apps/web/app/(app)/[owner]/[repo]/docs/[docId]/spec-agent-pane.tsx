@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
-import { Loader2, Sparkles, Send, Check, X, Lock, CircleDot, FileText } from 'lucide-react';
+import { Loader2, Sparkles, Send, Check, X, Lock, CircleDot, FileText, GitBranch } from 'lucide-react';
 import { toast } from 'sonner';
 
 // A reference the agent resolved from a turn (atlas #238): an issue #N or a spec.
@@ -64,6 +64,9 @@ export function SpecAgentPane({
   const [sending, setSending] = useState(false);
   const [applyingIdx, setApplyingIdx] = useState<number | null>(null);   // which turn's proposal is applying
   const [missing, setMissing] = useState<string[]>([]);   // required sections absent (per the type linter)
+  // Open working draft on this spec — publish/discard it FROM the chat (the doc surface is status-only).
+  const [draftInfo, setDraftInfo] = useState<{ num?: number; liveNum?: number } | null>(null);
+  const [draftActing, setDraftActing] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -71,6 +74,38 @@ export function SpecAgentPane({
       .then((r) => { if (r?.checked) setMissing(r.missing || []); })
       .catch(() => { /* best-effort */ });
   }, [base]);
+
+  const loadDraftInfo = async () => {
+    try {
+      const revs = await apiFetch<Array<{ revision_number: number; is_live?: boolean; is_draft?: boolean }>>(`${base}/revisions`);
+      const draft = revs.find((r) => r.is_draft);
+      const live = revs.find((r) => r.is_live);
+      setDraftInfo(draft ? { num: draft.revision_number, liveNum: live?.revision_number } : null);
+    } catch { setDraftInfo(null); }
+  };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { loadDraftInfo(); }, [base]);
+
+  const publishDraft = async () => {
+    if (draftActing) return;
+    setDraftActing(true);
+    try {
+      await apiFetch(`${base}/publish`, { method: 'POST' });
+      setMessages((m) => [...m, { role: 'assistant', content: `✓ Published${draftInfo?.num ? ` v${draftInfo.num}` : ''} — it's now the live version.` }]);
+      setDraftInfo(null); onApplied();
+    } catch (e: any) { toast.error(e?.message || 'Publish failed'); }
+    finally { setDraftActing(false); }
+  };
+  const discardDraft = async () => {
+    if (draftActing) return;
+    setDraftActing(true);
+    try {
+      await apiFetch(`${base}/draft`, { method: 'DELETE' });
+      setMessages((m) => [...m, { role: 'assistant', content: 'Discarded the draft — the live version is unchanged.' }]);
+      setDraftInfo(null); onApplied();
+    } catch (e: any) { toast.error(e?.message || 'Discard failed'); }
+    finally { setDraftActing(false); }
+  };
 
   useEffect(() => { scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight }); }, [messages, sending]);
 
@@ -114,6 +149,7 @@ export function SpecAgentPane({
       toast.success(p.title ? `Saved “${p.title}” to the draft.` : 'Saved to the draft — publish it to go live.');
       if (p.title) setMissing((mm) => mm.filter((t) => t !== p.title));
       setMessages((m) => m.map((x, i) => (i === idx ? { ...x, applied: true } : x)));
+      loadDraftInfo();   // surface Publish/Discard for the staged draft, in the chat
       onApplied();
     } catch (e: any) {
       toast.error(e?.message || 'Failed to apply');
@@ -269,6 +305,21 @@ export function SpecAgentPane({
         ))}
 
         {sending && <div className="flex items-center gap-1 text-xs text-muted-foreground"><Loader2 className="h-3 w-3 animate-spin" /> thinking…</div>}
+
+        {/* Staged-draft follow-up, IN the chat: publish it live or discard it (doc surface is status-only). */}
+        {draftInfo && (
+          <div className="flex flex-wrap items-center gap-1.5 rounded-lg border bg-muted/40 px-2.5 py-2 text-[11px]">
+            <GitBranch className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            <span className="font-medium">Draft v{draftInfo.num} staged</span>
+            <span className="text-muted-foreground">· live v{draftInfo.liveNum ?? '—'}</span>
+            <div className="ml-auto flex items-center gap-1">
+              <Button size="sm" className="h-6 text-[11px]" onClick={publishDraft} disabled={draftActing || isLocked}>
+                {draftActing ? <Loader2 className="h-3 w-3 animate-spin mr-1" /> : <Check className="h-3 w-3 mr-1" />} Publish
+              </Button>
+              <Button size="sm" variant="ghost" className="h-6 text-[11px]" onClick={discardDraft} disabled={draftActing}>Discard</Button>
+            </div>
+          </div>
+        )}
 
         {messages.length > 0 && !sending && (
           <div className="pt-1">

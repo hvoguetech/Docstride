@@ -18,7 +18,6 @@ import Link from 'next/link';
 import { useApiQuery } from '@/lib/api-query';
 import { queryKeys } from '@/lib/query-keys';
 import { apiFetch } from '@/lib/use-api';
-import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { DocumentEditor } from './document-editor';
 import { SpecQuestionsPanel } from './spec-questions-panel';
@@ -29,7 +28,7 @@ import { TransferOwnerDialog } from './transfer-owner-dialog';
 import { DocPresenceBar } from './doc-presence-bar';
 import { ShareDialog } from './share-dialog';
 import { SpecReferences } from './spec-references';
-import { Loader2, FileText, Target, MoreHorizontal, UserCog, Sparkles, GitBranch, Check, X } from 'lucide-react';
+import { Loader2, FileText, Target, MoreHorizontal, UserCog, Sparkles, GitBranch } from 'lucide-react';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu';
 
 interface ApiRevision {
@@ -149,7 +148,6 @@ export function RepoDocSurface({ owner, repo, docId }: { owner: string; repo: st
   const liveNum = apiDoc?.revisions?.find((r) => r.is_live)?.revision_number
     ?? apiDoc?.current_revision?.revision_number;
   const [draftContent, setDraftContent] = useState<string | null>(null);
-  const [draftBusy, setDraftBusy] = useState(false);
 
   useEffect(() => {
     if (!draftRevId) { setDraftContent(null); return; }
@@ -159,25 +157,6 @@ export function RepoDocSurface({ owner, repo, docId }: { owner: string; repo: st
       .catch(() => { if (!cancelled) setDraftContent(null); });
     return () => { cancelled = true; };
   }, [draftRevId, owner, repo, docId]);
-
-  const publishDraft = async () => {
-    setDraftBusy(true);
-    try {
-      await apiFetch(`/repos/${owner}/${repo}/documents/${docId}/publish`, { method: 'POST' });
-      toast.success(`Published v${draftRev?.revision_number ?? ''} — it's now the live version.`);
-      refetchDoc();
-    } catch (e: unknown) { toast.error(e instanceof Error ? e.message : 'Publish failed'); }
-    finally { setDraftBusy(false); }
-  };
-  const discardDraft = async () => {
-    setDraftBusy(true);
-    try {
-      await apiFetch(`/repos/${owner}/${repo}/documents/${docId}/draft`, { method: 'DELETE' });
-      toast.success('Draft discarded — the live version is unchanged.');
-      refetchDoc();
-    } catch (e: unknown) { toast.error(e instanceof Error ? e.message : 'Discard failed'); }
-    finally { setDraftBusy(false); }
-  };
 
   // The editor shows the draft (WIP) when one is open; the agent pane keeps the LIVE content.
   const editorDocument = document && draftRevId && draftContent != null
@@ -252,27 +231,14 @@ export function RepoDocSurface({ owner, repo, docId }: { owner: string; repo: st
               <SpecCoveragePanel owner={owner} repo={repo} docId={docId} docTitle={document.title} />
             </div>
 
-            {/* Draft banner — the Spec Agent stages edits into a draft; the live version stays frozen
-                until you publish. Editing below shows the draft (WIP) while one is open. */}
+            {/* Draft status — the Spec Agent stages edits into a draft; the live version stays frozen.
+                Status-only: Publish/Discard live in the agent chat, where you staged the edit. Editing
+                below shows the draft (WIP) while one is open. */}
             {draftRevId && (
-              <div className="mx-1 mt-3 flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs dark:border-amber-800 dark:bg-amber-950/40">
-                <GitBranch className="h-3.5 w-3.5 shrink-0 text-amber-700 dark:text-amber-300" />
-                <span className="font-medium text-amber-800 dark:text-amber-200">
-                  Working draft{draftRev ? ` v${draftRev.revision_number}` : ''}
-                </span>
-                <span className="text-amber-700/80 dark:text-amber-300/80">
-                  · live is v{liveNum ?? '—'} — the Spec Agent stages edits here until you publish.
-                </span>
-                <div className="ml-auto flex items-center gap-1.5">
-                  <button type="button" onClick={publishDraft} disabled={draftBusy}
-                    className="inline-flex items-center gap-1 rounded-md bg-primary px-2 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50">
-                    {draftBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />} Publish
-                  </button>
-                  <button type="button" onClick={discardDraft} disabled={draftBusy}
-                    className="inline-flex items-center gap-1 rounded-md border border-amber-300 px-2 py-1 text-xs text-amber-800 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-800 dark:text-amber-200 dark:hover:bg-amber-950/60">
-                    <X className="h-3.5 w-3.5" /> Discard
-                  </button>
-                </div>
+              <div className="mx-1 mt-3 flex flex-wrap items-center gap-2 rounded-md border bg-muted/40 px-3 py-1.5 text-xs">
+                <GitBranch className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                <span className="font-medium">Viewing draft{draftRev ? ` v${draftRev.revision_number}` : ''}</span>
+                <span className="text-muted-foreground">· live is v{liveNum ?? '—'} — publish it from the Spec Agent chat to go live.</span>
               </div>
             )}
 

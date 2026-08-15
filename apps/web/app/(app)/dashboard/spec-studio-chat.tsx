@@ -427,6 +427,9 @@ export function SpecStudioChat({
   const [following, setFollowing] = useState(false);   // this stream is someone else's run we're watching
   const [pendingRefine, setPendingRefine] = useState<PendingRefine | null>(null);
   const [applying, setApplying] = useState(false);
+  // Open working draft on the active spec (publish/discard from the chat, per the draft workflow).
+  const [draftInfo, setDraftInfo] = useState<{ num?: number; liveNum?: number } | null>(null);
+  const [draftActing, setDraftActing] = useState(false);
   const [done, setDone] = useState(false);
   // Transport + rAF-batched buffers: token deltas accumulate in a ref and flush to state once per
   // frame so a fast stream doesn't trigger a re-render storm.
@@ -760,13 +763,50 @@ export function SpecStudioChat({
       setPendingRefine(null); setPrompt('');
       // Leave a persistent trail in the conversation so a refine isn't an invisible mutation.
       await postSessionMessage('system',
-        `✓ Saved to the draft of “${activeSpecTitle || 'the spec'}”${section ? ` — ${section} section` : ''}. Publish it to make it live.`,
+        `✓ Saved to the draft of “${activeSpecTitle || 'the spec'}”${section ? ` — ${section} section` : ''}.`,
         { kind: 'refine-drafted', section: section ?? null });
+      loadDraftInfo();   // surface Publish/Discard for the staged draft, in the chat
       onSpecEdited?.();
     } catch (e: any) {
       setError(e?.message || 'Failed to apply the change');
     } finally { setApplying(false); }
   }
+
+  // Draft workflow — publish/discard the staged draft FROM the chat (where the edit was staged), so the
+  // Spec tab stays a quiet status view. draftInfo is refreshed on spec change + after each stage.
+  const loadDraftInfo = async () => {
+    const { owner, repo } = splitTarget();
+    if (!pickedSpec || !owner || !repo) { setDraftInfo(null); return; }
+    try {
+      const revs = await apiFetch<Array<{ revision_number: number; is_live?: boolean; is_draft?: boolean }>>(
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/revisions`);
+      const draft = revs.find((r) => r.is_draft);
+      const live = revs.find((r) => r.is_live);
+      setDraftInfo(draft ? { num: draft.revision_number, liveNum: live?.revision_number } : null);
+    } catch { setDraftInfo(null); }
+  };
+  const publishDraft = async () => {
+    const { owner, repo } = splitTarget();
+    if (!pickedSpec || !owner || !repo || draftActing) return;
+    setDraftActing(true);
+    try {
+      await apiFetch(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/publish`, { method: 'POST' });
+      await postSessionMessage('system', `✓ Published${draftInfo?.num ? ` v${draftInfo.num}` : ''} — it's now the live version.`, { kind: 'publish' });
+      setDraftInfo(null); onSpecEdited?.();
+    } catch (e: any) { setError(e?.message || 'Publish failed'); }
+    finally { setDraftActing(false); }
+  };
+  const discardDraft = async () => {
+    const { owner, repo } = splitTarget();
+    if (!pickedSpec || !owner || !repo || draftActing) return;
+    setDraftActing(true);
+    try {
+      await apiFetch(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/draft`, { method: 'DELETE' });
+      await postSessionMessage('system', 'Discarded the draft — the live version is unchanged.', { kind: 'discard' });
+      setDraftInfo(null); onSpecEdited?.();
+    } catch (e: any) { setError(e?.message || 'Discard failed'); }
+    finally { setDraftActing(false); }
+  };
 
   // Reject a previewed refine — clear the diff and record that nothing changed, so the chat reflects
   // the decision either way (not just applies).
@@ -778,6 +818,24 @@ export function SpecStudioChat({
       `Discarded the proposed changes${section ? ` to the ${section} section` : ''} — the spec is unchanged.`,
       { kind: 'refine-discarded', section: section ?? null });
   }
+
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { loadDraftInfo(); }, [pickedSpec, target]);
+
+  // The staged-draft follow-up, IN the chat: publish it live or discard it (the Spec tab is status-only).
+  const draftActionCard = draftInfo ? (
+    <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-xs">
+      <GitBranch className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+      <span className="font-medium">Draft v{draftInfo.num} staged</span>
+      <span className="text-muted-foreground">· live is v{draftInfo.liveNum ?? '—'} — publish to make it live, or keep refining.</span>
+      <div className="ml-auto flex items-center gap-1.5">
+        <Button size="sm" className="h-7 gap-1.5" onClick={publishDraft} disabled={draftActing}>
+          {draftActing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />} Publish
+        </Button>
+        <Button size="sm" variant="ghost" className="h-7" onClick={discardDraft} disabled={draftActing}>Discard</Button>
+      </div>
+    </div>
+  ) : null;
 
   // Pick the document TYPE before an upload is processed — so we don't assume it's a product spec
   // (which drives its structure template + whether it's decomposed into stories) (atlas #372).
@@ -1651,6 +1709,7 @@ export function SpecStudioChat({
           )}
           {sessionNode}
           {refineCard}
+          {draftActionCard}
           {askNode}
           {liveRunNode}
           {/* In-transcript activity indicator: the button spinner alone left the chat window looking
