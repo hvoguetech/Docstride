@@ -1,13 +1,13 @@
 'use client';
 
 /**
- * BuilderLibrary (atlas #604) — the Builder's unified left rail: Chats + Specs + Docs in one list,
- * driven by a Notion-style "view" menu (Filter · Group by · Sort · Compact). Additive P1 of the
- * consolidation (#603) that folds the standalone Documents surface into the Builder; the reader +
- * folder/upload parity (#605) and retiring Documents (#606) come next.
+ * BuilderLibrary (atlas #604) — the Builder's unified left rail: Chats + Specs in one list, driven by
+ * a Notion-style "view" menu (Filter · Group by · Sort · Compact). The rail is the things you AUTHOR:
+ * conversations and the specs they become. Plain (non-spec) documents are NOT listed here — they're
+ * reference material, attached on demand via the composer's "+" (Docs in workspace) / @-mention.
  *
- * Chats + specs are passed in by the Builder (it already loads them); documents are fetched here.
- * Specs ARE documents, so docs are de-duped against spec ids. Selecting an item is dispatched by kind.
+ * Chats + specs are passed in by the Builder (it already loads them); workspace-level (repo-less) specs
+ * are fetched here and de-duped by id. Selecting an item is dispatched by kind.
  * View state persists per-workspace in localStorage.
  */
 
@@ -26,7 +26,6 @@ import {
 
 type SpecRow = { id: string; title: string; readiness?: string; category?: { name: string } | null; updated_at?: string | null };
 type Session = { id: string; title: string | null; folder?: string | null; updated_at?: string | null; last_message?: string | null };
-type Doc = { id: string; title: string; updated_at?: string | null; category?: { name: string } | string | null };
 
 type Kind = 'chat' | 'spec' | 'doc';
 // `kind` drives DISPLAY (icon + Type group + Filter); `source` drives the OPEN path — a workspace-level
@@ -44,11 +43,6 @@ const KIND_LABEL: Record<Filter, string> = { all: 'All', chat: 'Chats', spec: 'S
 const GROUP_LABEL: Record<GroupBy, string> = { type: 'Type', category: 'Category', none: 'None' };
 const SORT_LABEL: Record<Sort, string> = { updated: 'Last updated', name: 'Name' };
 const KIND_ICON: Record<Kind, typeof FileText> = { chat: MessageSquare, spec: ScrollText, doc: FileText };
-
-function catName(c: Doc['category']): string {
-  if (!c) return 'Documents';
-  return typeof c === 'string' ? c : (c.name || 'Documents');
-}
 
 export function BuilderLibrary({
   workspaceSlug, specs, sessions, activeSpecId, activeSessionId,
@@ -70,7 +64,6 @@ export function BuilderLibrary({
   onSetChatFolder?: (id: string, folder: string | null) => void;
   refreshTick?: number;
 }) {
-  const [docs, setDocs] = useState<Doc[]>([]);
   // Workspace-level specs (repo-less docs) per the app's own definition — GET /workspaces/{slug}/specs.
   const [wsSpecs, setWsSpecs] = useState<{ id: string; title: string; updated_at?: string | null }[]>([]);
   const [query, setQuery] = useState('');
@@ -91,14 +84,11 @@ export function BuilderLibrary({
     return next;
   });
 
-  // Fetch workspace documents + the authoritative workspace-spec list (repo-less docs). Specs are
-  // documents too, so docs get de-duped against both spec sets below.
+  // Fetch the authoritative workspace-spec list (repo-less specs) to show alongside project specs.
+  // Plain documents are intentionally NOT fetched — they're reference material (attach via the "+").
   useEffect(() => {
-    if (!workspaceSlug) { setDocs([]); setWsSpecs([]); return; }
+    if (!workspaceSlug) { setWsSpecs([]); return; }
     let cancelled = false;
-    apiFetch<{ documents?: Doc[] }>(`/workspaces/${workspaceSlug}/documents`)
-      .then((r) => { if (!cancelled) setDocs(Array.isArray(r?.documents) ? r.documents : []); })
-      .catch(() => { if (!cancelled) setDocs([]); });
     apiFetch<{ id: string; title: string; updated_at?: string | null }[]>(`/workspaces/${workspaceSlug}/specs`)
       .then((r) => { if (!cancelled) setWsSpecs(Array.isArray(r) ? r : []); })
       .catch(() => { if (!cancelled) setWsSpecs([]); });
@@ -106,7 +96,6 @@ export function BuilderLibrary({
   }, [workspaceSlug, refreshTick]);
 
   const items = useMemo<Item[]>(() => {
-    const specIds = new Set<string>([...specs.map((s) => s.id), ...wsSpecs.map((s) => s.id)]);
     const chatItems: Item[] = sessions.map((s) => ({
       source: 'chat', kind: 'chat', id: s.id, title: s.title || 'New chat', updated_at: s.updated_at,
       // A chat's group IS its folder (a flat named bucket) — ungrouped chats fall under "Chats".
@@ -122,13 +111,7 @@ export function BuilderLibrary({
       source: 'doc', kind: 'spec', id: s.id, title: s.title || 'Untitled', updated_at: s.updated_at,
       group: 'Specs', active: activeSpecId === s.id,
     }));
-    const docItems: Item[] = docs
-      .filter((d) => !specIds.has(d.id))   // a spec is a document — don't list it twice
-      .map((d) => ({
-        source: 'doc', kind: 'doc', id: d.id, title: d.title || 'Untitled', updated_at: d.updated_at,
-        group: catName(d.category), active: activeSpecId === d.id,   // activeSpecId is the active doc id
-      }));
-    let all = [...chatItems, ...projSpecItems, ...wsSpecItems, ...docItems];
+    let all = [...chatItems, ...projSpecItems, ...wsSpecItems];
     if (view.filter !== 'all') all = all.filter((i) => i.kind === view.filter);
     const q = query.trim().toLowerCase();
     if (q) all = all.filter((i) => i.title.toLowerCase().includes(q));
@@ -136,7 +119,7 @@ export function BuilderLibrary({
       ? a.title.localeCompare(b.title)
       : (new Date(b.updated_at || 0).getTime() - new Date(a.updated_at || 0).getTime()));
     return all;
-  }, [sessions, specs, wsSpecs, docs, view.filter, view.sort, query, activeSessionId, activeSpecId]);
+  }, [sessions, specs, wsSpecs, view.filter, view.sort, query, activeSessionId, activeSpecId]);
 
   // Group for rendering.
   const groups = useMemo<{ name: string; items: Item[] }[]>(() => {
@@ -192,7 +175,7 @@ export function BuilderLibrary({
                 <span className="ml-auto text-xs text-muted-foreground">{KIND_LABEL[view.filter]}</span>
               </DropdownMenuSubTrigger>
               <DropdownMenuSubContent>
-                {(['all', 'chat', 'spec', 'doc'] as Filter[]).map((f) => (
+                {(['all', 'chat', 'spec'] as Filter[]).map((f) => (
                   <DropdownMenuItem key={f} onClick={() => setV({ filter: f })} className="gap-2">
                     {KIND_LABEL[f]}{view.filter === f && <Check className="ml-auto h-3.5 w-3.5" />}
                   </DropdownMenuItem>
