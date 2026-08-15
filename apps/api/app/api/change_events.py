@@ -19,7 +19,7 @@ from ..middleware.auth import get_current_user_or_api_key
 from ..models.change_event import ChangeEvent
 from ..models.document import Document
 from ..models.user import User
-from ..services import change_loop, impact_analysis, readiness, signal_intake
+from ..services import change_loop, dependencies, impact_analysis, readiness, signal_intake
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -219,12 +219,57 @@ def impact_graph(
             decisions.append({"id": str(d.id), "header": d.header, "prompt": d.prompt,
                               "rationale": d.rationale, "status": d.status,
                               "decided_at": d.decided_at.isoformat() if d.decided_at else None})
+    from ..models.spec_dependency import SpecDependency
+    deps = [{"id": str(e.id), "from_type": e.from_type, "from_id": e.from_id, "from_ref": e.from_ref,
+             "to_type": e.to_type, "to_id": e.to_id, "to_ref": e.to_ref, "kind": e.kind, "note": e.note}
+            for e in db.query(SpecDependency).filter(SpecDependency.document_id == doc.id).all()]
     return {
         "document_id": str(doc.id), "title": doc.title,
         "acceptance_criteria": acs, "assumptions": asms,
         "change_events": change_list, "decisions": decisions,
+        "dependencies": deps,
+        "at_risk_requirements": dependencies.at_risk_requirements(db, doc),
         "readiness": readiness.objective_signals(db, doc),
     }
+
+
+@router.get("/workspaces/{slug}/documents/{doc_id}/dependencies")
+def list_dependencies(
+    slug: str, doc_id: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Dependency edges for the spec + the derived at-risk requirements."""
+    from ..models.spec_dependency import SpecDependency
+    _ws, doc = _ws_and_doc(db, slug, doc_id, current_user)
+    edges = db.query(SpecDependency).filter(SpecDependency.document_id == doc.id).all()
+    return {
+        "dependencies": [{"id": str(e.id), "from_type": e.from_type, "from_id": e.from_id, "from_ref": e.from_ref,
+                          "to_type": e.to_type, "to_id": e.to_id, "to_ref": e.to_ref, "kind": e.kind, "note": e.note}
+                         for e in edges],
+        "at_risk_requirements": dependencies.at_risk_requirements(db, doc),
+    }
+
+
+@router.post("/workspaces/{slug}/documents/{doc_id}/dependencies/infer")
+def infer_dependencies(
+    slug: str, doc_id: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key),
+):
+    """LLM-infer + persist dependency edges (AC rests_on assumption / AC depends_on AC)."""
+    _ws, doc = _ws_and_doc(db, slug, doc_id, current_user)
+    created = dependencies.infer(db, doc, created_by=current_user.id)
+    return {"created": len(created),
+            "at_risk_requirements": dependencies.at_risk_requirements(db, doc)}
+
+
+@router.get("/workspaces/{slug}/documents/{doc_id}/impacted-by")
+def impacted_by(
+    slug: str, doc_id: str, target_type: str, target_id: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key),
+):
+    """What depends on a given object — "if we remove X, what's affected?" (one hop)."""
+    _ws, doc = _ws_and_doc(db, slug, doc_id, current_user)
+    return {"impacted": dependencies.impacted_by(db, doc, target_type, target_id)}
 
 
 @router.get("/workspaces/{slug}/documents/{doc_id}/change-events")

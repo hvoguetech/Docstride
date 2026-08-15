@@ -75,10 +75,17 @@ function scoreCls(s: number | null): string {
 function ReadinessPanel({ slug, docId }: { slug: string; docId: string }) {
   const [r, setR] = useState<Readiness | null>(null);
   const [assessing, setAssessing] = useState(false);
+  const [atRisk, setAtRisk] = useState<{ requirement_ref?: string; assumption_ref?: string; assumption_status?: string }[]>([]);
+  const [depCount, setDepCount] = useState(0);
+  const [inferring, setInferring] = useState(false);
 
   const load = useCallback(async () => {
     if (!slug || !docId) return;
     try { setR(await apiFetch<Readiness>(`/workspaces/${slug}/documents/${docId}/readiness`)); } catch { /* ignore */ }
+    try {
+      const d = await apiFetch<{ dependencies: unknown[]; at_risk_requirements: typeof atRisk }>(`/workspaces/${slug}/documents/${docId}/dependencies`);
+      setDepCount(d.dependencies?.length || 0); setAtRisk(d.at_risk_requirements || []);
+    } catch { /* ignore */ }
   }, [slug, docId]);
   useEffect(() => { load(); }, [load]);
 
@@ -86,6 +93,11 @@ function ReadinessPanel({ slug, docId }: { slug: string; docId: string }) {
     setAssessing(true);
     try { setR(await apiFetch<Readiness>(`/workspaces/${slug}/documents/${docId}/readiness/assess`, { method: 'POST', body: '{}' })); }
     catch { /* ignore */ } finally { setAssessing(false); }
+  };
+  const infer = async () => {
+    setInferring(true);
+    try { await apiFetch(`/workspaces/${slug}/documents/${docId}/dependencies/infer`, { method: 'POST', body: '{}' }); await load(); }
+    catch { /* ignore */ } finally { setInferring(false); }
   };
 
   if (!r) return null;
@@ -124,6 +136,24 @@ function ReadinessPanel({ slug, docId }: { slug: string; docId: string }) {
             );
           })}
         </div>
+      )}
+      <div className="flex items-center justify-between border-t pt-2">
+        <span className="text-xs text-muted-foreground">
+          Dependencies: {depCount}{atRisk.length > 0 ? ` · ${atRisk.length} requirement${atRisk.length === 1 ? '' : 's'} at risk` : ''}
+        </span>
+        <Button size="sm" variant="ghost" className="h-6 text-xs" onClick={infer} disabled={inferring}>
+          {inferring && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}{depCount ? 'Re-infer' : 'Infer dependencies'}
+        </Button>
+      </div>
+      {atRisk.length > 0 && (
+        <ul className="space-y-0.5">
+          {atRisk.map((x, i) => (
+            <li key={i} className="text-xs">
+              <span className="font-medium">{x.requirement_ref}</span> rests on <span className="font-medium">{x.assumption_ref}</span>{' '}
+              <span className="text-amber-700 dark:text-amber-300">({x.assumption_status})</span>
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   );

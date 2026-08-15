@@ -33,6 +33,7 @@ from .proposal import Proposal, PROPOSAL_KINDS, PROPOSAL_STATUSES
 from .decision import Decision, DecisionApproval, DECISION_SOURCES, DECISION_STATUSES, APPROVAL_STATUSES
 from .change_event import ChangeEvent, CHANGE_STATUSES
 from .assumption import Assumption, ASSUMPTION_STATUSES
+from .spec_dependency import SpecDependency, NODE_TYPES, DEPENDENCY_KINDS
 from .command import (
     Command, CommandInvocation, CommandTrigger, CommandBinding,
     INVOCATION_STATUSES, OVERRIDABLE_CAPABILITIES,
@@ -193,6 +194,7 @@ __all__ = [
     "DecisionApproval",
     "ChangeEvent",
     "Assumption",
+    "SpecDependency",
     "DECISION_SOURCES",
     "DECISION_STATUSES",
     "LinkedPullRequest",
