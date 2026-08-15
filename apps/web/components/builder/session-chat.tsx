@@ -59,8 +59,9 @@ export function SessionChat({
   // conversation instead of navigating away.
   const [draftedDocId, setDraftedDocId] = useState<string | null>(null);
   // Files uploaded via the "+" menu this composing session — shown as chips above the composer so an
-  // upload is visible, not a silent toast (atlas #612 follow-up).
-  const [attachments, setAttachments] = useState<{ id: string; name: string }[]>([]);
+  // upload is visible, not a silent toast (atlas #623). Readable ones are ingested as reference docs
+  // whose ids ride the next assistant turn so the agent actually READS them.
+  const [attachments, setAttachments] = useState<{ id: string; name: string; documentId?: string }[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
@@ -109,10 +110,13 @@ export function SessionChat({
         method: 'POST', body: JSON.stringify({ role: 'user', content }),
       });
       setMessages((cur) => [...cur, msg]);
-      setAttachments([]);   // uploaded files are in the workspace now; clear the chips
+      // Ground the assistant on any readable attached docs, then clear the chips.
+      const refIds = attachments.map((a) => a.documentId).filter((x): x is string => !!x);
+      setAttachments([]);
       setThinking(true);
       try {
-        const a = await apiFetch<Msg>(`/chat-sessions/${sessionId}/assistant`, { method: 'POST', body: '{}' });
+        const a = await apiFetch<Msg>(`/chat-sessions/${sessionId}/assistant`,
+          { method: 'POST', body: JSON.stringify({ reference_document_ids: refIds }) });
         setMessages((cur) => [...cur, a]);
       } catch { /* assistant is best-effort */ } finally { setThinking(false); }
     } catch {

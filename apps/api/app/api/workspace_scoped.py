@@ -569,6 +569,45 @@ async def create_workspace_document(
     return DocumentResponse.model_validate(document)
 
 
+@router.post("/documents/from-upload", status_code=status.HTTP_201_CREATED)
+async def ingest_upload_as_document(
+    slug: str,
+    file: UploadFile = File(...),
+    folder_id: Optional[str] = Form(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Parse an uploaded file (.md/.html/.pdf/.docx) into a workspace reference Document so the
+    agent can actually READ it (atlas #623 follow-up): the composer attaches the returned doc as a
+    ``reference_document_id`` that spec_writer/refine ground on. Unparseable types get a 415 so the
+    caller falls back to a plain file upload (chip only)."""
+    from ..services import doc_import
+
+    contents = await file.read()
+    name = file.filename or "upload"
+    ext = ("." + name.rsplit(".", 1)[-1].lower()) if "." in name else ""
+    if ext not in doc_import.SUPPORTED_EXTS:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail=f"Can't read '{ext or name}' as text. Readable types: {', '.join(doc_import.SUPPORTED_EXTS)}",
+        )
+    try:
+        title, markdown = doc_import.parse_to_markdown(name, contents, file.content_type)
+    except doc_import.DocImportError as e:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
+
+    data = DocumentCreate(
+        title=title,
+        folder_id=folder_id or None,
+        content_text=markdown,
+        content_json={"type": "doc", "format": "markdown", "source": markdown},
+        content_html="",
+        summary=f"Uploaded file: {name}",
+    )
+    doc = await create_workspace_document(slug, data, db, current_user)
+    return {"id": str(doc.id), "title": doc.title}
+
+
 # ── Workspace Dashboard ──────────────────────────────────────
 
 

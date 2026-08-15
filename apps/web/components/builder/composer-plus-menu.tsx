@@ -35,9 +35,10 @@ export function ComposerPlusMenu({
   onInsert: (text: string) => void;
   onImportRepo?: () => void;
   disabled?: boolean;
-  // Report successfully uploaded files so the host can show them as attachment chips above the
-  // composer (atlas #612 follow-up) — otherwise an upload silently vanishes into the workspace.
-  onUploaded?: (files: { id: string; name: string }[]) => void;
+  // Report successfully uploaded files so the host can show them as chips + ground the agent on them
+  // (atlas #623). ``documentId`` is set when the file was parsed into a readable reference Document
+  // (the agent can read it); absent for a plain, non-parseable file (chip only).
+  onUploaded?: (files: { id: string; name: string; documentId?: string }[]) => void;
   // Spec composer injects its spec-only items (New spec / Specs switcher) at the top of the menu.
   header?: ReactNode;
   // How to attach a doc (connector import + the built-in docs list). Default inserts a reference
@@ -72,16 +73,34 @@ export function ComposerPlusMenu({
   const connFor = (key: string) =>
     conns.find((c) => `${c.connector_key || ''} ${c.piece_name || ''}`.toLowerCase().includes(key));
 
-  async function upload(files: FileList | null) {
+  async function upload(files: FileList | null, asDocument = false) {
     if (!files || !files.length || !workspaceSlug) return;
     const token = getToken();
-    const done: { id: string; name: string }[] = [];
+    const auth: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+    const done: { id: string; name: string; documentId?: string }[] = [];
+    let readable = 0;
     for (const file of Array.from(files)) {
+      // Prefer ingesting as a READABLE reference Document so the agent can read it; fall back to a
+      // plain workspace file when the type isn't parseable (415/422).
+      if (asDocument) {
+        const fd = new FormData();
+        fd.append('file', file);
+        try {
+          const r = await fetch(`${API_URL}/api/v1/workspaces/${workspaceSlug}/documents/from-upload`,
+            { method: 'POST', headers: auth, body: fd });
+          if (r.ok) {
+            const j = await r.json().catch(() => null);
+            if (j?.id) { done.push({ id: j.id, name: j.title || file.name, documentId: j.id }); readable += 1; continue; }
+          } else if (r.status !== 415 && r.status !== 422) {
+            continue;   // a real error, not "unreadable" — don't double-post as a plain file
+          }
+        } catch { /* fall through to a plain upload */ }
+      }
       const fd = new FormData();
       fd.append('file', file);
       try {
         const r = await fetch(`${API_URL}/api/v1/workspaces/${workspaceSlug}/files`,
-          { method: 'POST', headers: token ? { Authorization: `Bearer ${token}` } : {}, body: fd });
+          { method: 'POST', headers: auth, body: fd });
         if (r.ok) {
           const j = await r.json().catch(() => null);
           done.push({ id: j?.id || '', name: j?.name || file.name });
@@ -90,8 +109,8 @@ export function ComposerPlusMenu({
     }
     [fileRef, folderRef, artifactRef].forEach((r) => { if (r.current) r.current.value = ''; });
     if (done.length) {
-      onUploaded?.(done);   // surface the names above the composer, not just a toast
-      toast.success(`Uploaded ${done.length} file${done.length === 1 ? '' : 's'} to the workspace`);
+      onUploaded?.(done);   // surface names above the composer + let the host ground on readable ones
+      toast.success(`Uploaded ${done.length} file${done.length === 1 ? '' : 's'}${readable ? ` — ${readable} readable by the agent` : ''}`);
     } else {
       toast.error('Upload failed');
     }
@@ -179,7 +198,7 @@ export function ComposerPlusMenu({
           )}
         </DropdownMenuContent>
       </DropdownMenu>
-      <input ref={fileRef} type="file" className="hidden" onChange={(e) => upload(e.target.files)} />
+      <input ref={fileRef} type="file" className="hidden" onChange={(e) => upload(e.target.files, true)} />
       <input ref={folderRef} type="file" multiple className="hidden"
              {...({ webkitdirectory: '', directory: '' } as any)} onChange={(e) => upload(e.target.files)} />
       <input ref={artifactRef} type="file" multiple className="hidden" onChange={(e) => upload(e.target.files)} />

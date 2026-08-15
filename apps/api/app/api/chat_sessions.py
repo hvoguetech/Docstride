@@ -37,6 +37,12 @@ class ChatMessageIn(BaseModel):
     meta: Optional[dict] = None
 
 
+class AssistantIn(BaseModel):
+    # Attached reference docs (e.g. uploaded files ingested as workspace docs) — the assistant grounds
+    # on their text so it actually READS what the user attached (atlas #623 follow-up).
+    reference_document_ids: Optional[list[str]] = None
+
+
 class PromoteIn(BaseModel):
     title: Optional[str] = None
     category_slug: Optional[str] = None  # the spec TYPE to create
@@ -278,11 +284,14 @@ _ASSISTANT_SYSTEM = (
 @router.post("/chat-sessions/{session_id}/assistant", status_code=status.HTTP_201_CREATED)
 async def assistant_reply(
     session_id: str,
+    body: Optional[AssistantIn] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """Generate + persist an assistant turn from the conversation so far, so a general chat
-    actually replies. Best-effort: if the LLM is unavailable, a system note is stored instead."""
+    actually replies. Best-effort: if the LLM is unavailable, a system note is stored instead.
+    Attached reference docs (``reference_document_ids``) are injected as grounding so the assistant
+    reads uploaded files, not just their names."""
     from ..services import llm_router
     s = _session_or_404(session_id, db, current_user)
     history = (
@@ -293,7 +302,29 @@ async def assistant_reply(
         .all()
     )
     transcript = "\n".join(f"{m.role}: {m.content}" for m in history if (m.content or "").strip())
-    reply = llm_router.complete(_ASSISTANT_SYSTEM, transcript + "\nassistant:") if transcript else None
+
+    # Ground on any attached reference docs (workspace-siblings only), so the agent reads the upload.
+    context = ""
+    ref_ids = (body.reference_document_ids if body else None) or []
+    if ref_ids and s.workspace_id:
+        from ..models.document import Document, DocumentRevision
+        blocks: list[str] = []
+        for rid in ref_ids[:10]:
+            doc = db.query(Document).filter(
+                Document.id == rid, Document.workspace_id == s.workspace_id).first()
+            if doc is None or not doc.current_revision_id:
+                continue
+            rev = db.query(DocumentRevision).filter(
+                DocumentRevision.id == doc.current_revision_id).first()
+            text = ((rev.content_text if rev else "") or "").strip()[:6000]
+            if text:
+                blocks.append(f"# {doc.title}\n{text}")
+        if blocks:
+            context = ("The user attached these reference documents — use them as context:\n\n"
+                       + "\n\n---\n\n".join(blocks) + "\n\n")
+
+    reply = (llm_router.complete(_ASSISTANT_SYSTEM, context + transcript + "\nassistant:")
+             if transcript else None)
 
     role = "assistant" if reply else "system"
     content = reply or "The assistant is unavailable right now — your message is saved."

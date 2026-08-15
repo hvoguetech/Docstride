@@ -1515,7 +1515,9 @@ export function SpecStudioChat({
           workspaceSlug={workspaceSlug || ''}
           disabled={busy}
           onInsert={insertIntoPrompt}
-          onUploaded={(fs) => setAttachments((p) => [...p, ...fs])}
+          onUploaded={(fs) => fs.forEach((f) => f.documentId
+            ? attachRefDoc({ id: f.documentId, title: f.name })   // readable → grounded reference chip
+            : setAttachments((p) => [...p, f]))}                  // non-parseable → plain file chip
           onAttachDoc={attachRefDoc}
           onOpenDocsPicker={openDocsPicker}
           docsEnabled={refsEnabled}
