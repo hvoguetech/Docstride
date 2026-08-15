@@ -129,18 +129,29 @@ def extract_doc_texts(db: Session, workspace_id: str) -> List[dict]:
     return out
 
 
-def push_terms(namespace: str, documents: List[dict]) -> dict:
-    """Send doc texts to Semantica's term-extraction endpoint (NER → Term nodes + MENTIONS edges)."""
+def push_terms(namespace: str, documents: List[dict], batch_size: int = 12) -> dict:
+    """Send doc texts to Semantica's term-extraction endpoint (LLM/NER → Term nodes + MENTIONS edges).
+    Batched: LLM extraction is one call per doc server-side, so we chunk to keep each HTTP request well
+    under timeout. The endpoint MERGEs into the tenant FalkorDB graph, so batches accumulate."""
     import httpx
 
     headers = {"Content-Type": "application/json"}
     if settings.SEMANTICA_API_KEY:
         headers["X-API-Key"] = settings.SEMANTICA_API_KEY
     url = settings.SEMANTICA_URL.rstrip("/") + "/api/graph/extract-terms"
-    with httpx.Client(timeout=180.0) as client:
-        r = client.post(url, headers=headers, json={"namespace": namespace, "documents": documents})
-        r.raise_for_status()
-        return r.json()
+    agg = {"documents": 0, "terms": 0, "mentions": 0, "method": None, "batches": 0}
+    with httpx.Client(timeout=150.0) as client:
+        for i in range(0, len(documents), batch_size):
+            batch = documents[i:i + batch_size]
+            r = client.post(url, headers=headers, json={"namespace": namespace, "documents": batch})
+            r.raise_for_status()
+            j = r.json()
+            agg["documents"] += j.get("documents", 0)
+            agg["terms"] += j.get("terms", 0)
+            agg["mentions"] += j.get("mentions", 0)
+            agg["method"] = j.get("method")
+            agg["batches"] += 1
+    return agg
 
 
 def reindex_workspace(db: Session, workspace_id: str, with_terms: bool = True) -> dict:
