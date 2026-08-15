@@ -20,18 +20,18 @@ import {
 } from '@/components/ui/dropdown-menu';
 import {
   SlidersHorizontal, Search, Plus, MessageSquare, FileText, ScrollText,
-  ArrowUpDown, Filter as FilterIcon, Rows, Check, MoreHorizontal, Pencil, Trash2,
+  ArrowUpDown, Filter as FilterIcon, Rows, Check, MoreHorizontal, Pencil, Trash2, Folder as FolderIcon,
 } from 'lucide-react';
 
 type SpecRow = { id: string; title: string; readiness?: string; category?: { name: string } | null; updated_at?: string | null };
-type Session = { id: string; title: string | null; updated_at?: string | null; last_message?: string | null };
+type Session = { id: string; title: string | null; folder?: string | null; updated_at?: string | null; last_message?: string | null };
 type Doc = { id: string; title: string; updated_at?: string | null; category?: { name: string } | string | null };
 
 type Kind = 'chat' | 'spec' | 'doc';
 // `kind` drives DISPLAY (icon + Type group + Filter); `source` drives the OPEN path — a workspace-level
 // spec displays as a spec (kind='spec') but opens in place like a doc (source='doc'), since it isn't in
 // the project-bound /builder/specs list that onSelectSpec/pickSpec needs owner/repo for.
-type Item = { source: Kind; kind: Kind; id: string; title: string; updated_at?: string | null; group: string; active: boolean };
+type Item = { source: Kind; kind: Kind; id: string; title: string; updated_at?: string | null; group: string; active: boolean; folder?: string | null };
 
 type Filter = 'all' | Kind;
 type GroupBy = 'type' | 'category' | 'none';
@@ -52,7 +52,7 @@ function catName(c: Doc['category']): string {
 export function BuilderLibrary({
   workspaceSlug, specs, sessions, activeSpecId, activeSessionId,
   onSelectSpec, onSelectChat, onSelectDoc, onNewChat,
-  onRenameChat, onDeleteChat, onPromoteChat, refreshTick,
+  onRenameChat, onDeleteChat, onPromoteChat, onSetChatFolder, refreshTick,
 }: {
   workspaceSlug: string;
   specs: SpecRow[];
@@ -66,6 +66,7 @@ export function BuilderLibrary({
   onRenameChat?: (id: string, current: string | null) => void;
   onDeleteChat?: (id: string) => void;
   onPromoteChat?: (id: string) => void;
+  onSetChatFolder?: (id: string, folder: string | null) => void;
   refreshTick?: number;
 }) {
   const [docs, setDocs] = useState<Doc[]>([]);
@@ -107,7 +108,8 @@ export function BuilderLibrary({
     const specIds = new Set<string>([...specs.map((s) => s.id), ...wsSpecs.map((s) => s.id)]);
     const chatItems: Item[] = sessions.map((s) => ({
       source: 'chat', kind: 'chat', id: s.id, title: s.title || 'New chat', updated_at: s.updated_at,
-      group: 'Chats', active: activeSessionId === s.id,
+      // A chat's group IS its folder (a flat named bucket) — ungrouped chats fall under "Chats".
+      group: s.folder || 'Chats', active: activeSessionId === s.id, folder: s.folder ?? null,
     }));
     // Project-bound specs (/builder/specs) open via pickSpec (they carry owner/repo).
     const projSpecItems: Item[] = specs.map((s) => ({
@@ -138,7 +140,11 @@ export function BuilderLibrary({
   // Group for rendering.
   const groups = useMemo<{ name: string; items: Item[] }[]>(() => {
     if (view.groupBy === 'none') return [{ name: '', items }];
-    const by = (i: Item) => view.groupBy === 'type' ? KIND_LABEL[i.kind] : i.group;
+    // 'type' view: chats group by their FOLDER (i.group = folder|'Chats'), specs/docs by kind — so
+    // folders read as sections in the rail. 'category' view groups everything by i.group.
+    const by = (i: Item) => view.groupBy === 'category'
+      ? i.group
+      : (i.kind === 'chat' ? i.group : KIND_LABEL[i.kind]);
     const out: { name: string; items: Item[] }[] = [];
     for (const i of items) {
       const name = by(i);
@@ -148,6 +154,12 @@ export function BuilderLibrary({
     }
     return out;
   }, [items, view.groupBy]);
+
+  // Existing folder names across chats — the "Folder" submenu offers them for one-click filing.
+  const folders = useMemo(
+    () => (Array.from(new Set(sessions.map((s) => s.folder).filter(Boolean))) as string[]).sort(),
+    [sessions],
+  );
 
   const select = (i: Item) =>
     i.source === 'chat' ? onSelectChat(i.id) : i.source === 'spec' ? onSelectSpec(i.id) : onSelectDoc(i.id);
@@ -243,17 +255,46 @@ export function BuilderLibrary({
                     onClick={() => select(i)}>
                     <Icon className={`h-3.5 w-3.5 shrink-0 ${i.active ? 'text-[hsl(var(--copper))]' : 'text-muted-foreground'}`} />
                     <span className="truncate">{i.title}</span>
-                    {i.kind === 'chat' && (onRenameChat || onDeleteChat || onPromoteChat) && (
+                    {i.kind === 'chat' && (onRenameChat || onDeleteChat || onPromoteChat || onSetChatFolder) && (
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild onClick={(e) => e.stopPropagation()}>
                           <button className="ml-auto opacity-0 group-hover:opacity-100" aria-label="Chat actions">
                             <MoreHorizontal className="h-3.5 w-3.5" />
                           </button>
                         </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
+                        <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()} className="w-52">
+                          {onSetChatFolder && (
+                            <>
+                              <DropdownMenuSub>
+                                <DropdownMenuSubTrigger className="gap-2"><FolderIcon className="h-4 w-4" /> Folder</DropdownMenuSubTrigger>
+                                <DropdownMenuSubContent>
+                                  {folders.map((f) => (
+                                    <DropdownMenuItem key={f} onClick={() => onSetChatFolder(i.id, f)} className="gap-2">
+                                      <FolderIcon className="h-4 w-4" /> <span className="truncate">{f}</span>
+                                      {i.folder === f && <Check className="ml-auto h-3.5 w-3.5" />}
+                                    </DropdownMenuItem>
+                                  ))}
+                                  <DropdownMenuItem
+                                    onClick={() => { const name = window.prompt('New folder name')?.trim(); if (name) onSetChatFolder(i.id, name); }}
+                                    className="gap-2">
+                                    <Plus className="h-4 w-4" /> New folder
+                                  </DropdownMenuItem>
+                                  {i.folder && (
+                                    <>
+                                      <DropdownMenuSeparator />
+                                      <DropdownMenuItem onClick={() => onSetChatFolder(i.id, null)} className="gap-2">
+                                        Remove from folder
+                                      </DropdownMenuItem>
+                                    </>
+                                  )}
+                                </DropdownMenuSubContent>
+                              </DropdownMenuSub>
+                              <DropdownMenuSeparator />
+                            </>
+                          )}
                           {onPromoteChat && (
                             <DropdownMenuItem onClick={() => onPromoteChat(i.id)} className="gap-2">
-                              <ScrollText className="h-4 w-4" /> Promote to spec
+                              <ScrollText className="h-4 w-4" /> Turn into spec
                             </DropdownMenuItem>
                           )}
                           {onRenameChat && (
