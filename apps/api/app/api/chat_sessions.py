@@ -424,6 +424,11 @@ async def promote_to_spec(
                 .order_by(SessionMessage.created_at.asc()).all())
         transcript = "\n\n".join(f"{(m.role or 'user').upper()}: {m.content}"
                                  for m in msgs if (m.content or "").strip())
+        # Bound the transcript so a long conversation can't overflow the writer's context and come back
+        # empty (a blank spec). Keep the most recent turns — usually the refined understanding.
+        _BUDGET = 24000
+        if len(transcript) > _BUDGET:
+            transcript = "…[earlier turns omitted]…\n\n" + transcript[-_BUDGET:]
         brief = (data.instruction or "").strip() or (
             "Turn the conversation below into a complete, well-structured product specification.")
         prompt = (f"{brief}\n\nUse this conversation as the source material for the spec:\n"
@@ -443,6 +448,9 @@ async def promote_to_spec(
             engine_input={"document_id": str(doc.id), "prompt": prompt,
                           "reference_document_ids": ref_ids,
                           "skill_slugs": (data.skill_slugs or None),
+                          # A promoted conversation is the source material — always draft a full spec
+                          # from it; don't run the ask-first gate (which can return a blank skeleton).
+                          "skip_ask_first": True,
                           "model": settings.SPEC_EXTRACTION_MODEL},
             status="running",
         )

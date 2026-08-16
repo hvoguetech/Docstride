@@ -480,7 +480,8 @@ class SpecWriterEngine(run_engine.RunEngine):
                                api_key=creds.api_key, on_delta=on_delta, writer=writer, sources=_sources,
                                skill_slugs=params.get("skill_slugs"))
 
-        if draft is None and params.get("mode") != "refine" and getattr(settings, "SPEC_ASK_FIRST_ENABLED", True):
+        if (draft is None and params.get("mode") != "refine" and not params.get("skip_ask_first")
+                and getattr(settings, "SPEC_ASK_FIRST_ENABLED", True)):
             suff = _sufficiency_check(prompt, _ctx, _tmpl_sections, model=_model, api_key=creds.api_key)
             if not suff["sufficient"]:
                 draft = _skeleton(document.title, prompt, _tmpl_sections, suff["questions"])
