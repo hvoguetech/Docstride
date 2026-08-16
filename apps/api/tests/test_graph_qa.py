@@ -92,3 +92,14 @@ def test_ask_fail_open_graph_unconfigured(db, owner, repo, monkeypatch):
     _ws(db, owner, repo)
     monkeypatch.setattr(settings, "GRAPH_SVC_URL", None)
     assert graph_qa.answer(db, "anything", repo, creds=_Creds())["error"] == "graph not configured"
+
+
+def test_resolve_subject_token_overlap(db, owner, repo, make_spec_doc):
+    """Regression: a subject with filler ("the … spec") must still resolve to a doc whose title lacks
+    that literal phrase — via token overlap, not a single ILIKE of the whole string."""
+    ws = _ws(db, owner, repo)
+    doc = make_spec_doc(); doc.workspace_id = ws.id
+    doc.title = "Highlight-to-issue: annotate a document span"
+    db.flush()
+    node = graph_qa._resolve_subject(db, repo, "the Highlight-to-issue spec")
+    assert node and node["kind"] == "Doc" and str(node["uuid"]) == str(doc.id)

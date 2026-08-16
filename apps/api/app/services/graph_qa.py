@@ -66,50 +66,81 @@ def _extract_json(raw: Optional[str]) -> dict:
         return {}
 
 
+# Question/doc-type filler stripped from a subject before matching, so "the Highlight-to-issue spec"
+# matches a doc titled "Highlight-to-issue: …" (the trailing "spec" must not break the match).
+_STOPWORDS = {"the", "a", "an", "of", "for", "to", "and", "or", "in", "on", "this", "that", "it",
+              "does", "do", "exist", "exists", "why", "what", "which", "how", "spec", "specification",
+              "document", "doc", "docs", "page", "feature", "requirement", "thing", "our", "we", "is"}
+
+
+def _subject_tokens(subject: str) -> list:
+    toks = [t for t in re.split(r"[^a-z0-9]+", (subject or "").lower()) if len(t) >= 3 and t not in _STOPWORDS]
+    return toks or [t for t in re.split(r"[^a-z0-9]+", (subject or "").lower()) if t]
+
+
+def _best(rows, toks, kind, label_fn):
+    """Score candidate rows by how many subject tokens appear in the label; tie-break to the shortest
+    (most specific) label. Returns (score, cand-dict) or None."""
+    best = None
+    for row in rows:
+        label = label_fn(row)
+        low = (label or "").lower()
+        score = sum(1 for t in toks if t in low)
+        if score <= 0:
+            continue
+        key = (score, -len(label or ""))
+        if best is None or key > best[0]:
+            best = (key, {"uuid": str(row[0]), "label": label, "kind": kind})
+    return best
+
+
 def _resolve_subject(db, repository, subject: str) -> Optional[dict]:
     """Map a free-text subject → a graph node: {uuid, label, kind}. Resolved against Atlas Postgres
-    (authoritative for labels), workspace/repo-scoped, prioritized issue → document → section → AC.
-    Returns None when nothing plausible matches."""
+    (authoritative for labels), workspace/repo-scoped. Token-overlap scored (not a single literal
+    ILIKE) so partial/rephrased subjects still resolve; prefers the candidate matching the most subject
+    words, then the shortest label. Returns None when nothing plausibly matches."""
     subj = (subject or "").strip()
     if not subj:
         return None
     ws = str(repository.workspace_id)
     rid = str(repository.id)
-    like = f"%{subj}%"
 
-    m = re.search(r"#?(\d{1,7})\b", subj)          # "issue #42" / "42"
+    m = re.search(r"#(\d{1,7})\b", subj) or re.fullmatch(r"\s*(\d{1,7})\s*", subj)   # "#42" / bare "42"
     if m:
         row = db.execute(text("select id, title, number from issues where repository_id = :r and number = :n"),
                          {"r": rid, "n": int(m.group(1))}).fetchone()
         if row:
             return {"uuid": str(row[0]), "label": f"#{row[2]} {row[1]}", "kind": "Issue"}
 
-    row = db.execute(text(
-        "select id, title from documents where workspace_id = :ws and title ilike :q "
-        "order by length(title) asc limit 1"), {"ws": ws, "q": like}).fetchone()
-    if row:
-        return {"uuid": str(row[0]), "label": row[1], "kind": "Doc"}
+    toks = _subject_tokens(subj)
+    ors = " OR ".join(f"{{col}} ILIKE :t{i}" for i in range(len(toks)))
+    params = {f"t{i}": f"%{t}%" for i, t in enumerate(toks)}
 
-    row = db.execute(text(
-        "select s.id, s.title from spec_sections s join documents d on d.id = s.document_id "
-        "where d.workspace_id = :ws and s.title ilike :q order by length(s.title) asc limit 1"),
-        {"ws": ws, "q": like}).fetchone()
-    if row:
-        return {"uuid": str(row[0]), "label": row[1], "kind": "Section"}
+    candidates = []
+    docs = db.execute(text(
+        f"select id, title from documents where workspace_id = :ws and ({ors.format(col='title')}) limit 30"),
+        {"ws": ws, **params}).fetchall()
+    candidates.append(_best(docs, toks, "Doc", lambda r: r[1]))
+    secs = db.execute(text(
+        f"select s.id, s.title from spec_sections s join documents d on d.id = s.document_id "
+        f"where d.workspace_id = :ws and ({ors.format(col='s.title')}) limit 30"),
+        {"ws": ws, **params}).fetchall()
+    candidates.append(_best(secs, toks, "Section", lambda r: r[1]))
+    iss = db.execute(text(
+        f"select id, title, number from issues where repository_id = :r and ({ors.format(col='title')}) limit 30"),
+        {"r": rid, **params}).fetchall()
+    candidates.append(_best(iss, toks, "Issue", lambda r: f"#{r[2]} {r[1]}"))
+    acs = db.execute(text(
+        f"select a.id, a.description from acceptance_criteria a join spec_sections s on s.id = a.section_id "
+        f"join documents d on d.id = s.document_id where d.workspace_id = :ws "
+        f"and ({ors.format(col='a.description')}) limit 30"), {"ws": ws, **params}).fetchall()
+    candidates.append(_best(acs, toks, "AC", lambda r: (r[1] or "")[:120]))
 
-    row = db.execute(text(
-        "select i.id, i.title, i.number from issues i where i.repository_id = :r and i.title ilike :q "
-        "order by length(i.title) asc limit 1"), {"r": rid, "q": like}).fetchone()
-    if row:
-        return {"uuid": str(row[0]), "label": f"#{row[2]} {row[1]}", "kind": "Issue"}
-
-    row = db.execute(text(
-        "select a.id, a.description from acceptance_criteria a join spec_sections s on s.id = a.section_id "
-        "join documents d on d.id = s.document_id where d.workspace_id = :ws and a.description ilike :q "
-        "order by length(a.description) asc limit 1"), {"ws": ws, "q": like}).fetchone()
-    if row:
-        return {"uuid": str(row[0]), "label": (row[1] or "")[:120], "kind": "AC"}
-    return None
+    scored = [c for c in candidates if c]
+    if not scored:
+        return None
+    scored.sort(key=lambda c: c[0], reverse=True)   # highest token-overlap, then shortest label
+    return scored[0][1]
 
 
 def answer(db, question: str, repository, *, creds) -> dict:
