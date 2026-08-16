@@ -112,6 +112,24 @@ def resolve_allowed_tools(db: Session, repository, workspace_id) -> list[str]:
 
 # ── Scan source: the repo to clone + read for grounding (independent of the owning project) ──────
 
+def resolve_skills(db: Session, workspace_id, slugs: Optional[list] = None) -> list:
+    """Active workspace skills as ``[{slug, skillMd}]`` for the VM's ~/.claude/skills (atlas #634).
+
+    ``slugs`` (picked in the chat composer) narrows to just those; None = all active workspace skills
+    (the baseline). Best-effort — a lookup failure just means the agent runs without extra skills."""
+    if not workspace_id:
+        return []
+    try:
+        from ..models.skill import Skill, render_skill_md
+        q = db.query(Skill).filter(Skill.workspace_id == workspace_id, Skill.is_active.is_(True))
+        if slugs:
+            q = q.filter(Skill.slug.in_([s for s in slugs if s]))
+        return [{"slug": s.slug, "skillMd": render_skill_md(s.name, s.description, s.body)}
+                for s in q.all()]
+    except Exception:
+        return []
+
+
 def _workspace_git_token(db: Session, workspace_id) -> Optional[str]:
     from . import github_install
     try:
@@ -309,6 +327,7 @@ def run_spec_writer_sdk(
         subdir=subdir,
         extra_repos=extra_repos or None,
         allowed_tools=resolve_allowed_tools(db, repository, workspace_id),
+        skills=resolve_skills(db, workspace_id),
         mcp_servers=mcp_servers,
         reuse_vm_id=reuse_vm_id,
         session_id=session_id,

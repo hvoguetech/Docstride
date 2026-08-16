@@ -579,6 +579,10 @@ export interface AgentRunInput {
   maxTurns?: number;
   keepWarm?: boolean;                       // don't tear the VM down (session reuse); default false
   timeoutMs?: number;
+  // Skills to drop into the VM's ~/.claude/skills for THIS run (atlas #634) — workspace skills +
+  // any picked in the chat composer. Each { slug, skillMd } is written to <slug>/SKILL.md; the agent
+  // discovers them like personal skills, so no snapshot rebake is needed to add/update a skill.
+  skills?: { slug: string; skillMd: string }[];
 }
 export interface AgentRunResult {
   ok: boolean;
@@ -588,6 +592,41 @@ export interface AgentRunResult {
   plan?: unknown;                           // agent-native: a proposed epic+stories (propose_plan), or null
   frames: unknown[];
   error?: string | null;
+}
+
+// Writes chat/workspace skills into the VM's ~/.claude/skills as <slug>/SKILL.md (atlas #634). Run
+// in-VM as `python3 /tmp/install_skills.py /tmp/skills.json`; the SDK/CLI then discovers them.
+const INSTALL_SKILLS_PY = String.raw`import json, os, re, sys
+try:
+    data = json.load(open(sys.argv[1]))
+except Exception:
+    data = {}
+base = os.path.expanduser("~/.claude/skills")
+os.makedirs(base, exist_ok=True)
+n = 0
+for slug, md in (data or {}).items():
+    s = re.sub(r"[^a-zA-Z0-9_-]", "", str(slug))[:80]
+    if not s or not md:
+        continue
+    os.makedirs(os.path.join(base, s), exist_ok=True)
+    with open(os.path.join(base, s, "SKILL.md"), "w") as f:
+        f.write(str(md))
+    n += 1
+print("installed skills:", n, "total:", len(os.listdir(base)))
+`;
+
+/** Best-effort: write the run's skills into the VM's ~/.claude/skills so the agent can use them
+ *  (atlas #634). Never throws — a skill-write failure must not kill the agent turn. */
+async function installSkills(vm: VmHandle, skills?: { slug: string; skillMd: string }[]): Promise<void> {
+  const valid = (skills ?? []).filter((s) => s && s.slug && s.skillMd);
+  if (!valid.length) return;
+  const map: Record<string, string> = {};
+  for (const s of valid) map[s.slug] = s.skillMd;
+  try {
+    await vm.fs.writeTextFile(`/tmp/skills.json`, JSON.stringify(map));
+    await vm.fs.writeTextFile(`/tmp/install_skills.py`, INSTALL_SKILLS_PY);
+    await vm.exec({ command: `bash -lc 'python3 /tmp/install_skills.py /tmp/skills.json'`, timeoutMs: 30000 });
+  } catch { /* best-effort */ }
 }
 
 export async function runAgentTurn(input: AgentRunInput): Promise<AgentRunResult> {
@@ -669,6 +708,10 @@ export async function runAgentTurn(input: AgentRunInput): Promise<AgentRunResult
     // agent turn (e.g. the connector agent, atlas #506) otherwise fails with "Working directory does
     // not exist". Idempotent; a no-op when a clone already populated it.
     await execChecked(vm, `bash -lc 'mkdir -p ${shq(workdir)}'`, 30_000, "mkdir-workdir");
+
+    // 1c. Drop this run's skills into ~/.claude/skills (atlas #634) so the agent can use workspace +
+    //     chat-selected skills without a snapshot rebake. Best-effort.
+    await installSkills(vm, input.skills);
 
     // 2. Upload the driver + the run-config (secrets go in the config file, not the argv/log).
     await vm.fs.writeTextFile(`/tmp/agent_driver.py`, AGENT_DRIVER_PY);
