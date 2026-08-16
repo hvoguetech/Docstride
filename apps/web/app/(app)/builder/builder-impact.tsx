@@ -10,7 +10,7 @@
 
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { apiFetch } from '@/lib/use-api';
-import { Loader2, AlertTriangle, HelpCircle, GitBranch, Zap, ScrollText, CheckCircle2 } from 'lucide-react';
+import { Loader2, AlertTriangle, HelpCircle, GitBranch, Zap, ScrollText, CheckCircle2, Radar } from 'lucide-react';
 
 interface Asm { id: string; ref?: string | null; statement: string; status: string; note?: string | null }
 interface Q { id: string; ref?: string | null; question: string; status: string; classification?: string | null }
@@ -34,6 +34,9 @@ interface ImpactGraph {
   at_risk_requirements: AtRisk[]; blocked_requirements: Blocked[];
   readiness?: Readiness | null;
 }
+// graph-svc (#625/#626) multi-hop blast radius — downstream reachable set from this doc's node, by type.
+interface GraphImpact { node_id: string; impacted_total: number; by_type: Record<string, number> }
+interface Freshness { status: string; staleness_secs?: number | null; breached?: boolean }
 
 const SEV_CLS: Record<string, string> = {
   high: 'bg-red-100 text-red-800 dark:bg-red-950/50 dark:text-red-200',
@@ -71,9 +74,11 @@ function Section({ icon: Icon, title, tone, children }: { icon: typeof Zap; titl
   );
 }
 
-export function BuilderImpact({ slug, docId }: { slug: string; docId?: string }) {
+export function BuilderImpact({ slug, docId, owner, repo }: { slug: string; docId?: string; owner?: string; repo?: string }) {
   const [g, setG] = useState<ImpactGraph | null>(null);
   const [loading, setLoading] = useState(false);
+  const [graph, setGraph] = useState<GraphImpact | null>(null);   // graph-svc blast radius (fail-open)
+  const [fresh, setFresh] = useState<Freshness | null>(null);
 
   const load = useCallback(async () => {
     if (!slug || !docId) { setG(null); return; }
@@ -83,6 +88,19 @@ export function BuilderImpact({ slug, docId }: { slug: string; docId?: string })
     finally { setLoading(false); }
   }, [slug, docId]);
   useEffect(() => { load(); }, [load]);
+
+  // graph-svc multi-hop blast radius for this doc's node (repo-scoped). Fail-open: 503 when GRAPH_SVC_URL
+  // is unset / the graph isn't built → we simply don't render the graph section.
+  useEffect(() => {
+    if (!owner || !repo || !docId) { setGraph(null); setFresh(null); return; }
+    let cancelled = false;
+    const base = `/repos/${owner}/${repo}/graph`;
+    apiFetch<Freshness>(`${base}/freshness`).then((f) => { if (!cancelled) setFresh(f); }).catch(() => { if (!cancelled) setFresh(null); });
+    apiFetch<GraphImpact>(`${base}/impact?document_id=${docId}&max_depth=6`)
+      .then((r) => { if (!cancelled) setGraph(r); })
+      .catch(() => { if (!cancelled) setGraph(null); });
+    return () => { cancelled = true; };
+  }, [owner, repo, docId]);
 
   if (!docId) return <div className="text-sm text-muted-foreground">Open a spec to see its impact graph.</div>;
   if (loading && !g) return <div className="flex justify-center py-8"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>;
@@ -96,7 +114,8 @@ export function BuilderImpact({ slug, docId }: { slug: string; docId?: string })
   const riskyAsms = (g.assumptions || []).filter((a) => a.status === 'at_risk' || a.status === 'invalidated');
   const openQs = (g.open_questions || []).filter((q) => q.status === 'open' || q.status === 'unknown' || q.status === 'needs_decision');
   const asmAtRisk = (r?.assumptions?.at_risk || 0) + (r?.assumptions?.invalidated || 0);
-  const nothing = !atRisk.length && !blocked.length && !changesWithImpact.length && !deps.length && !riskyAsms.length && !openQs.length;
+  const hasGraph = !!(graph && graph.impacted_total > 0);
+  const nothing = !atRisk.length && !blocked.length && !changesWithImpact.length && !deps.length && !riskyAsms.length && !openQs.length && !hasGraph;
 
   return (
     <div className="space-y-4 text-sm">
@@ -108,6 +127,27 @@ export function BuilderImpact({ slug, docId }: { slug: string; docId?: string })
           <Stat label="Blockers" value={String(r.blockers ?? 0)} tone={(r.blockers ?? 0) > 0 ? 'warn' : undefined} />
           <Stat label="Assumptions at risk" value={String(asmAtRisk)} tone={asmAtRisk > 0 ? 'warn' : undefined} />
         </div>
+      )}
+
+      {/* Multi-hop blast radius from the graph substrate (graph-svc) — renders only when the graph is
+          configured + has downstream links for this spec's node. Complements the one-hop Postgres edges. */}
+      {graph && graph.impacted_total > 0 && (
+        <Section icon={Radar} title="Blast radius · graph substrate">
+          <li className="flex flex-wrap items-baseline gap-1.5">
+            <span className="text-base font-semibold">{graph.impacted_total}</span>
+            <span className="text-muted-foreground">downstream node{graph.impacted_total === 1 ? '' : 's'} could be affected if this spec changes</span>
+            {fresh && fresh.status && fresh.status !== 'ok' && (
+              <span className="ml-1 rounded bg-amber-100 px-1 py-0.5 text-[10px] uppercase text-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+                graph {fresh.status === 'never' ? 'not built' : fresh.status}
+              </span>
+            )}
+          </li>
+          <li className="flex flex-wrap gap-1.5">
+            {Object.entries(graph.by_type).sort((a, b) => b[1] - a[1]).map(([t, n]) => (
+              <span key={t} className="rounded bg-muted px-1.5 py-0.5 text-[11px]"><span className="font-medium">{n}</span> {t}</span>
+            ))}
+          </li>
+        </Section>
       )}
 
       {(atRisk.length > 0 || blocked.length > 0) && (

@@ -773,7 +773,7 @@ export default function BuilderPage() {
 
               <TabsContent value="impact" className="mt-0">
                 {activeDocId && workspaceSlug ? (
-                  <BuilderImpact slug={workspaceSlug} docId={activeDocId} />
+                  <BuilderImpact slug={workspaceSlug} docId={activeDocId} owner={owner} repo={repo} />
                 ) : (
                   <EmptyState
                     icon={Radar}
