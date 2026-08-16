@@ -126,6 +126,19 @@ def push_graph(namespace: str, nodes: List[dict], edges: List[dict]) -> dict:
         return r.json()
 
 
+def graph_get(path: str, params: dict) -> dict:
+    """GET a graph-svc read endpoint (impact / coverage / hotspots / stats) — the query surface for the
+    #613/MCP read tools. graph-svc only (legacy Semantica has no such routes); callers gate on
+    GRAPH_SVC_URL. Read-only, per-tenant (namespace scopes the tenant graph)."""
+    import httpx
+
+    base, headers, _, _ = _target()
+    with httpx.Client(timeout=30.0) as client:
+        r = client.get(base + path, headers=headers, params=params)
+        r.raise_for_status()
+        return r.json()
+
+
 def extract_doc_texts(db: Session, workspace_id: str) -> List[dict]:
     """Each workspace doc's current-revision markdown → [{id: <namespaced doc id>, text}] for content
     extraction (#621). Node id matches the structural graph so terms link to the right doc node."""

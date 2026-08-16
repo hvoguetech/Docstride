@@ -229,6 +229,50 @@ def query_project_data(question: str, owner: str = "", repo: str = "") -> Any:
     return _request("POST", f"/repos/{o}/{r}/kb/ask", json={"question": question})
 
 
+# ── tools: graph substrate — impact / coverage / hotspots (atlas #625) ──────────
+
+
+@mcp.tool()
+def graph_impact(document_id: str = "", issue_number: int = 0, section_id: str = "",
+                 node_id: str = "", max_depth: int = 6, owner: str = "", repo: str = "") -> Any:
+    """Blast radius over the project's knowledge graph — "if we remove/change X, what's affected?".
+    Returns the downstream reachable set from a node grouped by type (sections, acceptance criteria,
+    tests, …) with a total. Identify X by ONE of document_id / issue_number / section_id / node_id
+    (a raw namespaced id). Grounded in the derived graph read-model — if the graph is stale
+    (graph_freshness), treat results as possibly out of date."""
+    o, r = _repo(owner, repo)
+    params = {k: v for k, v in {"document_id": document_id, "issue_number": issue_number or None,
+                                "section_id": section_id, "node_id": node_id,
+                                "max_depth": max_depth}.items() if v}
+    return _request("GET", f"/repos/{o}/{r}/graph/impact", params=params or None)
+
+
+@mcp.tool()
+def graph_coverage(owner: str = "", repo: str = "") -> Any:
+    """Structural accountability gaps in this project's graph: acceptance criteria with no test,
+    sections with no AC, issues with no PR, decisions with no run. Use to find where the
+    spec → code → test chain is broken before claiming work is done."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/graph/coverage")
+
+
+@mcp.tool()
+def graph_hotspots(top_n: int = 10, owner: str = "", repo: str = "") -> Any:
+    """The most load-bearing nodes by betweenness centrality — the specs/decisions/components where a
+    change ripples widest. Use to spot high-blast-radius areas before touching them."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/graph/hotspots", params={"top_n": top_n})
+
+
+@mcp.tool()
+def graph_freshness(owner: str = "", repo: str = "") -> Any:
+    """How current this project's knowledge graph is vs. the freshness SLO. Returns status
+    (ok | stale | never | unknown) + staleness. If stale/never, treat graph_impact / graph_coverage /
+    graph_hotspots results as possibly out of date."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/graph/freshness")
+
+
 @mcp.tool()
 def get_prior_directions(owner: str = "", repo: str = "", subtypes: str = "steer,interrupt",
                          min_occurrences: int = 1, limit: int = 50, since_days: int = 0) -> Any:

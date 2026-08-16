@@ -132,6 +132,28 @@ def test_query_project_data_path_and_body(api):
     assert _body(req) == {"question": "how many comments did ana leave?"}
 
 
+def test_graph_impact_by_issue_path_and_params(api):
+    server.graph_impact(issue_number=42, owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "GET"
+    assert req.url.path == "/api/v1/repos/alice/repo/graph/impact"
+    assert req.url.params["issue_number"] == "42"
+
+
+def test_graph_coverage_path(api):
+    server.graph_coverage(owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "GET"
+    assert req.url.path == "/api/v1/repos/alice/repo/graph/coverage"
+
+
+def test_graph_hotspots_top_n_query(api):
+    server.graph_hotspots(top_n=5, owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.url.path == "/api/v1/repos/alice/repo/graph/hotspots"
+    assert req.url.params["top_n"] == "5"
+
+
 def test_close_work_puts_reason_in_query_not_body(api):
     server.close_work(bead_id="bd-1", reason="all done", owner="alice", repo="repo")
     req = api.requests[0]

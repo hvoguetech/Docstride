@@ -1,0 +1,136 @@
+"""Graph query surface (atlas #625, epic #607) — repo-scoped read API over the graph-svc substrate.
+
+Thin, read-only proxy: resolve owner/repo → the tenant namespace (ws_<workspace_id>) and forward to the
+Atlas-owned graph-svc (impact / coverage / hotspots / stats), keeping the service-to-service internal
+token server-side. This is the surface the #613 Impact panel and the MCP graph tools sit on:
+
+  impact    "if we remove X, what's affected?" — downstream blast radius from a node, grouped by type.
+  coverage  structural accountability gaps (ACs without tests, sections without ACs, issues without PRs…).
+  hotspots  the most load-bearing nodes (betweenness centrality).
+  freshness how current this workspace's graph is vs. the SLO (a stale graph must not be trusted).
+
+Requires GRAPH_SVC_URL. Per-tenant + access-gated (same repo access as every other endpoint); agents may
+call it via their API key. The graph is a DERIVED read-model over Postgres — never a source of truth.
+"""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from ..core.access import ensure_repo_access
+from ..core.config import settings
+from ..core.database import get_db
+from ..middleware.auth import get_current_user_or_api_key
+from ..models.repository import Repository
+from ..models.user import User
+from ..services import semantica_ingest
+
+router = APIRouter()
+
+
+def _repo(owner: str, repo: str, db: Session, current_user: User) -> Repository:
+    repository = db.query(Repository).join(User, Repository.owner_id == User.id) \
+        .filter(User.username == owner, Repository.name == repo).first()
+    if not repository:
+        raise HTTPException(status_code=404, detail="Repository not found")
+    ensure_repo_access(repository, current_user, db)
+    return repository
+
+
+def _require_graph() -> None:
+    if not settings.GRAPH_SVC_URL:
+        raise HTTPException(status_code=503, detail="graph substrate not configured (GRAPH_SVC_URL unset)")
+
+
+def _ns(repository: Repository) -> str:
+    return f"ws_{repository.workspace_id}"
+
+
+def _call(path: str, params: dict) -> dict:
+    try:
+        return semantica_ingest.graph_get(path, params)
+    except Exception as exc:  # network / graph-svc error → 502 with the reason
+        raise HTTPException(status_code=502, detail=f"graph-svc error: {exc}")
+
+
+@router.get("/impact")
+async def impact(
+    owner: str, repo: str,
+    node_id: str = "", document_id: str = "", section_id: str = "", issue_number: int = 0,
+    max_depth: int = Query(6, ge=1, le=10),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Downstream blast radius from ONE node ("if we remove X, what's affected?"). Identify the node by
+    node_id (already namespaced) OR one of document_id / section_id / issue_number (resolved to the
+    tenant node id). Impact traverses parent→child edges (spec→section→AC→test, MENTIONS, RESTS_ON)."""
+    repository = _repo(owner, repo, db, current_user)
+    _require_graph()
+    ns = _ns(repository)
+    nid = node_id
+    if not nid and document_id:
+        nid = f"{ns}:{document_id}"
+    if not nid and section_id:
+        nid = f"{ns}:{section_id}"
+    if not nid and issue_number:
+        iid = db.execute(text("select id from issues where repository_id = :r and number = :n"),
+                         {"r": str(repository.id), "n": issue_number}).scalar()
+        if not iid:
+            raise HTTPException(status_code=404, detail=f"issue #{issue_number} not found")
+        nid = f"{ns}:{iid}"
+    if not nid:
+        raise HTTPException(status_code=422,
+                            detail="provide node_id, document_id, section_id, or issue_number")
+    return _call("/impact", {"namespace": ns, "node_id": nid, "max_depth": max_depth})
+
+
+@router.get("/coverage")
+async def coverage(
+    owner: str, repo: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Structural accountability gaps for this workspace's graph (ACs without a test, sections without an
+    AC, issues without a PR, decisions without a run)."""
+    repository = _repo(owner, repo, db, current_user)
+    _require_graph()
+    return _call("/coverage", {"namespace": _ns(repository)})
+
+
+@router.get("/hotspots")
+async def hotspots(
+    owner: str, repo: str,
+    top_n: int = Query(10, ge=1, le=50),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The most load-bearing nodes by betweenness centrality — where a change ripples widest."""
+    repository = _repo(owner, repo, db, current_user)
+    _require_graph()
+    return _call("/hotspots", {"namespace": _ns(repository), "top_n": top_n})
+
+
+@router.get("/stats")
+async def stats(
+    owner: str, repo: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Node/edge counts for this workspace's tenant graph."""
+    repository = _repo(owner, repo, db, current_user)
+    _require_graph()
+    return _call("/stats", {"namespace": _ns(repository)})
+
+
+@router.get("/freshness")
+async def freshness(
+    owner: str, repo: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """How current this workspace's graph is vs. the freshness SLO (atlas #631) — a stale/never graph
+    must not be trusted for decisions."""
+    repository = _repo(owner, repo, db, current_user)
+    from ..tasks.semantica_tasks import get_freshness
+    return get_freshness(str(repository.workspace_id))
