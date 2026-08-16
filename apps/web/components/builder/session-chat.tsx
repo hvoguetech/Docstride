@@ -81,7 +81,16 @@ export function SessionChat({
   const runSpecCommand = async (instruction: string) => {
     if (converting) return;
     setConverting(true);
+    const commandText = draft.trim() || '/spec';   // what the user sent — echo it so it isn't silently cleared
     setDraft('');
+    // /spec is a command (not a normal turn) so it wasn't shown anywhere → it looked like the message
+    // vanished. Echo it + a status line into the transcript so the conversion is visible (atlas #630).
+    const echoId = `local-spec-${Date.now()}`;
+    setMessages((cur) => [
+      ...cur,
+      { id: `${echoId}-cmd`, role: 'user', content: commandText } as Msg,
+      { id: echoId, role: 'system', content: 'Creating a spec from this chat — drafting in the Spec tab…' } as Msg,
+    ]);
     // Ground the draft on any files attached in this chat so /spec drafts FROM them (atlas #625).
     const refIds = attachments.map((a) => a.documentId).filter((x): x is string => !!x);
     try {
@@ -92,11 +101,15 @@ export function SessionChat({
       });
       setDraftedDocId(r.document_id);
       setAttachments([]);
+      setMessages((cur) => cur.map((m) => (m.id === echoId
+        ? { ...m, content: 'Spec created from this chat — drafting in the Spec tab. Use “View spec” above to open it.' }
+        : m)));
       toast.success('Spec created from this chat — drafting…');
       onPromoted?.(r.document_id);  // let the host refresh its lists (it does NOT navigate)
     } catch {
       toast.error('Could not turn this chat into a spec.');
-      setDraft(`/spec${instruction ? ` ${instruction}` : ''}`);  // restore the command so it isn't lost
+      setMessages((cur) => cur.filter((m) => m.id !== echoId && m.id !== `${echoId}-cmd`));  // roll back the echo
+      setDraft(commandText);  // restore the command so it isn't lost
     } finally { setConverting(false); }
   };
 

@@ -309,7 +309,8 @@ export default function BuilderPage() {
   // middle pane), and bind the repo-less doc so wsActive renders it in the Spec tab — no redirect to
   // the /docs window, no project required.
   const handleSpecDrafted = (docId: string) => {
-    loadSessions(workspaceSlug);
+    // NB: do NOT loadSessions here — promote sets the session's document_id, and loadSessions filters
+    // promoted sessions out, which would yank the active chat out of the switcher mid-use (atlas #630).
     loadSpecs();
     setActiveRepo('');                              // repo-less: use the workspace Spec render
     setActiveDoc({ slug: workspaceSlug, docId });   // show it in the Spec tab (wsActive path)
