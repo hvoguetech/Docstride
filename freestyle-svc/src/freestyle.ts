@@ -596,7 +596,7 @@ export interface AgentRunResult {
 
 // Writes chat/workspace skills into the VM's ~/.claude/skills as <slug>/SKILL.md (atlas #634). Run
 // in-VM as `python3 /tmp/install_skills.py /tmp/skills.json`; the SDK/CLI then discovers them.
-const INSTALL_SKILLS_PY = String.raw`import json, os, re, sys
+export const INSTALL_SKILLS_PY = String.raw`import json, os, re, sys
 try:
     data = json.load(open(sys.argv[1]))
 except Exception:
@@ -709,9 +709,20 @@ export async function runAgentTurn(input: AgentRunInput): Promise<AgentRunResult
     // not exist". Idempotent; a no-op when a clone already populated it.
     await execChecked(vm, `bash -lc 'mkdir -p ${shq(workdir)}'`, 30_000, "mkdir-workdir");
 
-    // 1c. Drop this run's skills into ~/.claude/skills (atlas #634) so the agent can use workspace +
-    //     chat-selected skills without a snapshot rebake. Best-effort.
+    // 1c. Skills (atlas #634): write them to ~/.claude/skills (for the `claude -p` CLI path) AND —
+    //     because the SDK driver runs isolated (setting_sources=[]) so it does NOT auto-load
+    //     ~/.claude/skills — inject them into the system prompt so the SDK agent actually uses them.
     await installSkills(vm, input.skills);
+    const _skills = (input.skills ?? []).filter((s) => s && s.slug && s.skillMd);
+    if (_skills.length) {
+      const CAP = 8, PER = 2400;
+      const blocks = _skills.slice(0, CAP).map((s) => `### ${s.slug}\n${s.skillMd.slice(0, PER)}`);
+      const more = _skills.length > CAP ? `\n\n(+${_skills.length - CAP} more in ~/.claude/skills)` : "";
+      systemPrompt +=
+        `\n\n## Skills (apply where relevant, atlas #634)\n` +
+        `These skills were selected for this task — follow them when they fit:\n\n` +
+        blocks.join("\n\n") + more;
+    }
 
     // 2. Upload the driver + the run-config (secrets go in the config file, not the argv/log).
     await vm.fs.writeTextFile(`/tmp/agent_driver.py`, AGENT_DRIVER_PY);

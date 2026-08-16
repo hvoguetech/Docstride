@@ -702,7 +702,8 @@ export function SpecStudioChat({
       try {
         const pr = await apiFetch<{ proposed_body: string; current_body: string }>(
           `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/refine`,
-          { method: 'POST', body: JSON.stringify({ instruction: effPrompt, reference_document_ids: refs.map((r) => r.id), preview: true }) });
+          { method: 'POST', body: JSON.stringify({ instruction: effPrompt, reference_document_ids: refs.map((r) => r.id),
+            ...(selSkills.length ? { skill_slugs: selSkills.map((s) => s.slug) } : {}), preview: true }) });
         setPendingRefine({ proposed: pr.proposed_body, current: pr.current_body, owner, repo, docId: pickedSpec, section: null });
       } catch (e: any) {
         setError(e?.message || 'Refine failed');

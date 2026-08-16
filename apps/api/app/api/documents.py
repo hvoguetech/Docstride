@@ -5497,6 +5497,9 @@ class RefineRequest(BaseModel):
     # Extra reference documents (same project) whose content is fed to the refiner as authoritative
     # context — the "attach additional reference" affordance in the Builder composer.
     reference_document_ids: Optional[list[str]] = None
+    # Skills picked in the chat composer to fold into the refiner's guidance (atlas #634 P2). Refine
+    # is a direct LLM call, so these are injected inline (only the selected ones).
+    skill_slugs: Optional[list[str]] = None
     # Propose-only (atlas #446): compute the revised spec SYNCHRONOUSLY and return it WITHOUT
     # persisting, so the Builder can show a diff and apply on confirm (via POST .../revisions).
     # Uses the same ID-preserving prompt as the run path, so conformance is unaffected.
@@ -5577,7 +5580,7 @@ async def refine_spec(
         try:
             result = spec_refine.refine_body(
                 db, document, repository, instruction=instruction, qa=qa,
-                reference_document_ids=ref_ids)
+                reference_document_ids=ref_ids, skill_slugs=(body.skill_slugs if body else None))
         except command_dispatch.DispatchError as e:
             raise HTTPException(status_code=502, detail=f"External refine workflow failed: {e}")
         except capability_contract.ContractError as e:

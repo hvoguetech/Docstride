@@ -328,7 +328,10 @@ def run_spec_writer_sdk(
         subdir=subdir,
         extra_repos=extra_repos or None,
         allowed_tools=resolve_allowed_tools(db, repository, workspace_id),
-        skills=resolve_skills(db, workspace_id, skill_slugs),
+        # Only chat-SELECTED skills are injected into the (isolated) SDK prompt — injecting every
+        # active workspace skill on each turn would bloat/steer it (atlas #634). Baseline-all was
+        # inert for the SDK anyway (setting_sources=[]).
+        skills=resolve_skills(db, workspace_id, skill_slugs) if skill_slugs else [],
         mcp_servers=mcp_servers,
         reuse_vm_id=reuse_vm_id,
         session_id=session_id,

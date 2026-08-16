@@ -61,10 +61,31 @@ def _build_prompt(title: str, instruction: str, qa, content: str) -> str:
     return "\n\n".join(parts)
 
 
+def _skills_guidance(db: Session, workspace_id, slugs) -> str:
+    """Render chat-SELECTED workspace skills as a system-prompt guidance block (atlas #634 P2). Refine
+    is a direct LLM call (no VM ~/.claude/skills), so selected skills are injected inline. Only the
+    explicitly picked slugs — never all active skills — to avoid bloating every refine prompt."""
+    slugs = [s for s in (slugs or []) if s]
+    if not workspace_id or not slugs:
+        return ""
+    try:
+        from ..models.skill import Skill
+        rows = (db.query(Skill).filter(Skill.workspace_id == workspace_id,
+                                       Skill.is_active.is_(True), Skill.slug.in_(slugs)).all())
+    except Exception:
+        return ""
+    blocks = [f"### {r.name}\n{(r.description or '').strip()}\n\n{(r.body or '').strip()}".strip()
+              for r in rows]
+    if not blocks:
+        return ""
+    return ("Apply these skills (workflows/guidance the user selected) where relevant:\n\n"
+            + "\n\n".join(blocks))
+
+
 def refine_body(db: Session, document: Document, repository: Optional[Repository], *,
                 instruction: str, qa=None, reference_document_ids=None, sections=None,
                 workspace_id=None, workspace_slug: Optional[str] = None,
-                auto_repair: bool = True) -> dict:
+                skill_slugs=None, auto_repair: bool = True) -> dict:
     """Produce a revised FULL spec body for ``document`` from ``instruction`` (+ optional answered Qs).
 
     Honors the ``refine`` capability override (external agent) when the repo binds one — fail-closed,
@@ -122,6 +143,9 @@ def refine_body(db: Session, document: Document, repository: Optional[Repository
         "AC-N) exactly, keeping all sections and each acceptance criterion's '(verifies FR-N)' "
         "reference. Output ONLY the revised Markdown spec — no preamble, no code fence.\n\n"
         + _structure_clause(sections))
+    skills_block = _skills_guidance(db, ws_id, skill_slugs)
+    if skills_block:
+        system = system + "\n\n" + skills_block
     user = _build_prompt(document.title, instruction, qa, content)
     refs_block = _reference_context(db, reference_document_ids)
     if refs_block:
