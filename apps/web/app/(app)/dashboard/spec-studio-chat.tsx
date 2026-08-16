@@ -72,6 +72,17 @@ function lineDiff(a: string, b: string): { t: 'ctx' | 'add' | 'del'; s: string }
 
 interface PendingRefine { proposed: string; current: string; owner: string; repo: string; docId: string; section?: string | null }
 
+// Unified result of the agent-native router (POST …/assistant, atlas #495): the agent self-routes
+// edit/plan/answer/clarify and returns this normalized shape — no classifier, no SDK-specific fields.
+interface AssistantResult {
+  intent: string;
+  reply?: string;
+  proposed_content?: string | null;
+  action?: string | null;
+  options?: string[];
+  enabled?: boolean;
+}
+
 // A turn in the shared, persisted spec-session conversation (atlas #464 P2). Seeded from the server
 // on open, streamed live to every participant, and posted back when the local user contributes.
 interface SessionMsg {
@@ -1326,47 +1337,56 @@ export function SpecStudioChat({
       run('generate');
       return;
     }
-    // Plan mode on an existing spec → CLASSIFY the message so a plain "build the code" still routes to
-    // a build (the explicit Build toggle above always builds; here we DETECT the intent), and
-    // refine/plan/ask route as before.
+    // Plan mode on an existing spec → AGENT-NATIVE ROUTING (atlas #495): the agent self-routes
+    // edit / plan / answer / clarify (no brittle upstream classifier) and returns a normalized result.
+    // Build is the explicit Build toggle above; a brand-new spec is /spec.
     if (!owner || !repo) { setError('Pick or create a project first'); return; }
     setAskIntent(false);
     postSessionMessage('user', text);
+    setPrompt('');
     setRouting(true); setError(null);
-    let intent = 'unsure';
     try {
-      const res = await apiFetch<{ intent: string }>('/studio/intent', {
-        method: 'POST', body: JSON.stringify({
-          owner, repo, prompt, document_id: pickedSpec,
-          conversation: sessionMsgs.slice(-8).map((m) => ({ role: m.role, content: m.content })),
-        }),
-      });
-      intent = res?.intent || 'unsure';
-    } catch { intent = 'unsure'; } finally { setRouting(false); }
-    if (intent === 'build') run('build');
-    else if (intent === 'generate') run('generate');
-    else if (intent === 'plan') {
-      onOpenPlan?.();
-      await postSessionMessage('assistant', 'Opening the planner to break this spec into an epic + issues.',
-        { kind: 'route', intent: 'plan' });
-      setPrompt('');
-    } else if (intent === 'refine') {
-      // The message intends to CHANGE the active spec (the classifier judged it a fix/extend/complete)
-      // → propose changes automatically — same inline diff + Save to draft as /refine, so you don't
-      // have to remember the command. Only questions/ambiguous messages converse (below).
-      setPrompt('');
-      run('refine', undefined, undefined, text);
-    } else {
-      // A question ('qa') or ambiguous ('unsure') is answered CONVERSATIONALLY (read-only /ask) — a
-      // spec CHANGE is proposed above, so converse-by-default now covers only non-edit messages.
+      const res = await apiFetch<AssistantResult>(
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/assistant`,
+        { method: 'POST', body: JSON.stringify({
+          messages: [
+            ...sessionMsgs.slice(-8)
+              .filter((m) => m.role === 'user' || m.role === 'assistant')
+              .map((m) => ({ role: m.role, content: m.content })),
+            { role: 'user', content: text },
+          ],
+        }) });
+      setRouting(false);
+      const intent = res?.intent || 'qa';
+      if (intent === 'plan' || res?.action === 'open_plan') {
+        onOpenPlan?.();
+        await postSessionMessage('assistant', res?.reply || 'Opening the planner to break this spec into an epic + issues.',
+          { kind: 'route', intent: 'plan' });
+      } else if (intent === 'spec_edit' && res?.proposed_content) {
+        // The agent proposed a spec change → review it as a diff + Save to draft (same gate as /refine).
+        if (res.reply) await postSessionMessage('assistant', res.reply, { kind: 'spec_edit' });
+        const cur = await apiFetch<{ current_revision?: { content_text?: string } }>(
+          `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}`).catch(() => null);
+        setPendingRefine({ proposed: res.proposed_content, current: cur?.current_revision?.content_text || '',
+                           owner, repo, docId: pickedSpec, section: null });
+      } else if (intent === 'clarify' && (res?.options?.length || 0) > 0) {
+        await postSessionMessage('assistant', res?.reply || 'I can take that a few ways — refine the spec, or start a new one?',
+          { kind: 'clarify' });
+        setAskIntent(true);   // surface the refine-vs-new choice
+      } else {
+        // qa (or a spec_edit turn with no proposal) — the agent already answered; show its reply.
+        await postSessionMessage('assistant', res?.reply || '…', { kind: intent === 'qa' ? 'ask' : 'route' });
+      }
+    } catch {
+      setRouting(false);
+      // Fail-open: the assistant path errored → a read-only answer so the message never dead-ends.
       setAsking(true);
       try {
-        const res = await apiFetch<{ answer: string; citations: string[] }>(
+        const a = await apiFetch<{ answer: string; citations: string[] }>(
           `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/documents/${pickedSpec}/ask`,
           { method: 'POST', body: JSON.stringify({ question: text }) });
-        await postSessionMessage('assistant', res.answer, { kind: 'ask', q: text, citations: res.citations || [] });
-        setPrompt('');
-      } catch (e: any) { setError(e?.message || 'Ask failed'); }
+        await postSessionMessage('assistant', a.answer, { kind: 'ask', q: text, citations: a.citations || [] });
+      } catch (e2: any) { setError(e2?.message || 'Assistant failed'); }
       finally { setAsking(false); }
     }
   }

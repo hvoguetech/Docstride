@@ -57,6 +57,28 @@ _MUTATING_HINTS = ("create", "update", "delete", "close", "add", "move", "set_",
                    "edit", "promote", "attach", "link", "comment", "transition", "mark_")
 
 
+# The ONLY shape agent frames take once they cross freestyle-svc → Atlas. The VM driver (Claude Agent
+# SDK today; OpenCode tomorrow) may emit richer objects, but Atlas sees exactly these primitive keys.
+_FRAME_KEYS = ("type", "text", "tool", "target", "role")
+
+
+def _normalize_frames(frames) -> list:
+    """Boundary guard (atlas #626): normalize the VM's turn frames to a fixed, primitive shape —
+    ``{type, text, tool, target, role}`` — dropping anything else the driver emits (raw SDK message /
+    tool_use objects, tool payloads, nested shapes). Keeping this the SINGLE normalization point at the
+    freestyle-svc boundary is what makes a future agent-harness swap a driver-only change: no SDK-
+    specific shape ever enters Atlas, so nothing above this line is coupled to Claude Code."""
+    out = []
+    for f in (frames or []):
+        if not isinstance(f, dict):
+            continue
+        nf = {k: f[k] for k in _FRAME_KEYS
+              if k in f and isinstance(f[k], (str, int, float, bool, type(None)))}
+        if nf.get("type"):
+            out.append(nf)
+    return out
+
+
 def summarize_tool_calls(frames: list) -> str:
     """One compact run-timeline line naming the agent's tool calls — the grounding proof (atlas #479).
     Names + count only (no tool payloads), so it's cheap on the DB and never touches the model context.
@@ -344,6 +366,6 @@ def run_spec_writer_sdk(
         return {"ok": False, "spec": "", "plan": None, "frames": [], "vm_id": None, "session_id": None,
                 "error": "freestyle-svc unavailable or disabled (FREESTYLE_SERVICE_URL unset)"}
     return {"ok": bool(result.get("ok")), "spec": result.get("spec", ""),
-            "plan": result.get("plan"), "frames": result.get("frames", []),
+            "plan": result.get("plan"), "frames": _normalize_frames(result.get("frames")),
             "vm_id": result.get("vmId"), "session_id": result.get("sessionId"),
             "error": result.get("error")}
