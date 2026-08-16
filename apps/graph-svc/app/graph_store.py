@@ -47,6 +47,93 @@ def replace_structural(namespace: str, nodes: List[dict], edges: List[dict]) -> 
     return res.result_set[0][0] if res.result_set else len(n_rows)
 
 
+def upsert(namespace: str, nodes: List[dict], stub_nodes: List[dict], edges: List[dict],
+           prune: List[dict], resets: List[dict], delete_node_ids: List[str]) -> Dict[str, Any]:
+    """Partial, entity-grain write (atlas #631) — mutate one entity's subtree/neighborhood WITHOUT
+    clearing the tenant graph. Order matters (prune → delete → reset → merge → link) so we never delete
+    an edge we just created:
+
+      prune            [{root_id, via_rtypes}] — DETACH DELETE every node reachable from root along ONLY
+                       those rtypes (root kept). Handles *removals* (e.g. a section/AC dropped in a new
+                       doc revision) that an additive MERGE can't.
+      delete_node_ids  hard-remove entities that no longer exist.
+      resets           [{id, dir:'out'|'in', rtype, peer_ntype?}] — delete a specific edge CLASS on an
+                       anchor. peer_ntype scopes it (so resetting an issue's inbound LINKED_TO from PRs
+                       does NOT touch Section/AC→Issue LINKED_TO owned by the doc side).
+      nodes            authoritative upsert (MERGE + SET label/ntype — always refresh).
+      stub_nodes       edge endpoints we reference but don't own (MERGE + ON CREATE only — never clobber
+                       a real node's label).
+      edges            (re)create via MERGE (idempotent; no duplicate rels).
+    """
+    g = _graph(namespace)
+    _ensure_index(g)
+    counts = {"pruned": 0, "deleted": 0, "reset": 0, "nodes": 0, "edges": 0}
+
+    for pr in prune or []:
+        root = str(pr.get("root_id") or "")
+        rts = [str(x) for x in (pr.get("via_rtypes") or [])]
+        depth = int(pr.get("max_depth", 3))
+        if not root or not rts:
+            continue
+        q = (f"MATCH path=(r:Entity {{id:$root}})-[:REL*1..{depth}]->(n:Entity) "
+             "WHERE ALL(rel IN relationships(path) WHERE rel.rtype IN $rts) "
+             "WITH DISTINCT n DETACH DELETE n RETURN count(n)")
+        res = g.query(q, {"root": root, "rts": rts})
+        counts["pruned"] += (res.result_set[0][0] if res.result_set else 0)
+
+    dn = [str(i) for i in (delete_node_ids or []) if i]
+    if dn:
+        res = g.query("UNWIND $ids AS id MATCH (n:Entity {id:id}) "
+                      "WITH n, count(n) AS c DETACH DELETE n RETURN sum(c)", {"ids": dn})
+        counts["deleted"] += (res.result_set[0][0] if res.result_set and res.result_set[0][0] else 0)
+
+    for rs in resets or []:
+        anchor = str(rs.get("id") or "")
+        rt = str(rs.get("rtype") or "")
+        d = rs.get("dir", "out")
+        peer = rs.get("peer_ntype")
+        if not anchor or not rt:
+            continue
+        if d == "in":                                  # (peer)-[rt]->(anchor)
+            q = "MATCH (p:Entity)-[r:REL {rtype:$rt}]->(a:Entity {id:$id}) "
+            q += ("WHERE p.ntype=$peer " if peer else "")
+        else:                                          # (anchor)-[rt]->(peer)
+            q = "MATCH (a:Entity {id:$id})-[r:REL {rtype:$rt}]->(p:Entity) "
+            q += ("WHERE p.ntype=$peer " if peer else "")
+        q += "DELETE r RETURN count(r)"
+        params = {"id": anchor, "rt": rt}
+        if peer:
+            params["peer"] = peer
+        res = g.query(q, params)
+        counts["reset"] += (res.result_set[0][0] if res.result_set else 0)
+
+    n_rows = [{"id": str(n["id"]), "label": str(n.get("label", ""))[:200],
+               "ntype": str(n.get("type") or (n.get("properties") or {}).get("type") or "Node")}
+              for n in (nodes or []) if n.get("id")]
+    if n_rows:
+        g.query("UNWIND $rows AS r MERGE (n:Entity {id:r.id}) SET n.label=r.label, n.ntype=r.ntype",
+                {"rows": n_rows})
+    counts["nodes"] = len(n_rows)
+
+    s_rows = [{"id": str(n["id"]), "label": str(n.get("label", ""))[:200],
+               "ntype": str(n.get("type") or (n.get("properties") or {}).get("type") or "Node")}
+              for n in (stub_nodes or []) if n.get("id")]
+    if s_rows:
+        g.query("UNWIND $rows AS r MERGE (n:Entity {id:r.id}) "
+                "ON CREATE SET n.label=r.label, n.ntype=r.ntype", {"rows": s_rows})
+
+    e_rows = [{"s": str(e["source"]), "t": str(e["target"]), "r": str(e.get("type") or "REL")}
+              for e in (edges or []) if e.get("source") and e.get("target")]
+    if e_rows:
+        g.query("UNWIND $rows AS r MATCH (a:Entity {id:r.s}), (b:Entity {id:r.t}) "
+                "MERGE (a)-[:REL {rtype:r.r}]->(b)", {"rows": e_rows})
+    counts["edges"] = len(e_rows)
+
+    total = g.query("MATCH (n) RETURN count(n)")
+    counts["graph_nodes"] = total.result_set[0][0] if total.result_set else None
+    return counts
+
+
 def merge_terms(namespace: str, terms: List[dict], mentions: List[dict]) -> None:
     """Additively MERGE Term nodes + (doc)-[:MENTIONS]->(term) edges (does not clear the graph)."""
     g = _graph(namespace)

@@ -61,6 +61,42 @@ def reindex_workspace_task(self, workspace_id: str | None = None, repository_id:
         db.close()
 
 
+@celery.task(name="semantica.reindex_entity", bind=True, max_retries=1, default_retry_delay=30)
+def reindex_entity_task(self, kind: str | None = None, entity_id: str | None = None,
+                        workspace_id: str | None = None, repository_id: str | None = None):
+    """Entity-grain incremental refresh (atlas #631): reindex just the changed entity's subtree/
+    neighborhood via graph-svc /upsert (falls back to a full-workspace reindex when incremental is off
+    or the target has no /upsert). Per-entity debounce coalesces rapid re-edits of the same entity."""
+    if not settings.SEMANTICA_INGEST_ENABLED or not (settings.GRAPH_SVC_URL or settings.SEMANTICA_URL):
+        return {"status": "disabled"}
+    if not (kind and entity_id):
+        return {"status": "no_entity"}
+    db = SessionLocal()
+    try:
+        wid = workspace_id
+        if not wid and repository_id:
+            wid = db.execute(text("select workspace_id from repositories where id = :r"),
+                             {"r": repository_id}).scalar()
+        if not wid:
+            return {"status": "no_workspace"}
+        wid = str(wid)
+        if not _debounce_acquire(f"{wid}:{kind}:{entity_id}"):
+            return {"status": "debounced", "workspace_id": wid, "kind": kind, "entity_id": entity_id}
+        from ..services import semantica_ingest
+        res = semantica_ingest.reindex_entity(db, wid, kind, str(entity_id))
+        if res.get("status") == "pushed":
+            _mark_fresh(wid)
+        return {"status": res.get("status"), "workspace_id": wid, "kind": kind,
+                "entity_id": str(entity_id), "graph_svc": res.get("graph_svc"),
+                "fallback": res.get("fallback")}
+    except Exception as exc:  # best-effort; a refresh failure must never wedge the worker
+        logger.warning("semantica entity reindex failed ws=%s %s=%s: %s",
+                       workspace_id, kind, entity_id, exc)
+        return {"status": "error", "error": str(exc)}
+    finally:
+        db.close()
+
+
 def _mark_fresh(workspace_id: str) -> None:
     """Record last-successful-reindex time (freshness/staleness signal, #628). Fail-safe."""
     try:
@@ -70,6 +106,65 @@ def _mark_fresh(workspace_id: str) -> None:
         r.set(f"sem:last_reindex:{workspace_id}", int(time.time()))
     except Exception:
         pass
+
+
+def get_freshness(workspace_id: str, now: int | None = None) -> dict:
+    """Freshness/staleness for one workspace (atlas #631). status: 'ok' | 'stale' | 'never' | 'unknown'
+    (unknown = Redis unavailable). Reads the `sem:last_reindex:<ws>` signal set on every reindex."""
+    import time
+    wid = str(workspace_id)
+    slo = int(settings.SEMANTICA_FRESHNESS_SLO_SECS)
+    now = int(now if now is not None else time.time())
+    out = {"workspace_id": wid, "last_reindex": None, "staleness_secs": None,
+           "slo_secs": slo, "breached": False, "status": "never"}
+    try:
+        import redis
+        r = redis.Redis.from_url(settings.REDIS_URL, socket_timeout=2)
+        raw = r.get(f"sem:last_reindex:{wid}")
+    except Exception:
+        out["status"] = "unknown"
+        return out
+    if not raw:
+        out["breached"] = True          # never refreshed = stale by definition
+        return out
+    last = int(raw)
+    stale = max(0, now - last)
+    out.update(last_reindex=last, staleness_secs=stale,
+               breached=stale > slo, status="stale" if stale > slo else "ok")
+    return out
+
+
+@celery.task(name="semantica.check_freshness", bind=True, max_retries=0)
+def check_freshness_task(self):
+    """Freshness SLO sweep (atlas #631): compute staleness for every non-empty workspace, emit an
+    alertable WARNING per breach (the exported staleness metric), and return a summary. Runs on the beat."""
+    if not settings.SEMANTICA_INGEST_ENABLED:
+        return {"status": "disabled"}
+    import time
+    now = int(time.time())
+    db = SessionLocal()
+    checked = 0
+    breaches = []
+    try:
+        rows = db.execute(text(
+            "select w.id from workspaces w where exists "
+            "(select 1 from repositories r where r.workspace_id = w.id) "
+            "or exists (select 1 from documents d where d.workspace_id = w.id)")).fetchall()
+        for (wid,) in rows:
+            checked += 1
+            f = get_freshness(str(wid), now=now)
+            if f["breached"]:
+                breaches.append(f)
+                logger.warning(
+                    "semantica.freshness.breach workspace=%s status=%s staleness_secs=%s slo_secs=%s",
+                    f["workspace_id"], f["status"], f["staleness_secs"], f["slo_secs"])
+        if breaches:
+            worst = max((b["staleness_secs"] or 0) for b in breaches)
+            logger.warning("semantica.freshness.summary checked=%s breached=%s worst_staleness_secs=%s",
+                           checked, len(breaches), worst)
+        return {"status": "done", "checked": checked, "breached": len(breaches)}
+    finally:
+        db.close()
 
 
 @celery.task(name="semantica.reconcile_all", bind=True, max_retries=0)

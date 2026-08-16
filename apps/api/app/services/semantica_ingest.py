@@ -163,6 +163,161 @@ def push_terms(namespace: str, documents: List[dict], batch_size: int = 12) -> d
     return agg
 
 
+# ── Entity-grain incremental (atlas #631) ──────────────────────────────────────────────────────────
+def extract_entity_delta(db: Session, workspace_id: str, kind: str, entity_id: str) -> dict:
+    """Extract just ONE changed entity's subtree/neighborhood → a partial-upsert payload for graph-svc
+    /upsert (not the whole workspace). Returns {status, namespace, nodes, stub_nodes, edges, prune,
+    resets, delete_node_ids, doc_texts}. ``status='gone'`` (with delete_node_ids) when the entity no
+    longer exists → its node is removed. Ownership is respected: a doc delta re-extracts its Section/AC
+    subtree (+VERIFIED_BY, +LINKED_TO, +terms) but KEEPS the Doc node so issue→doc SPECIFIED_BY survives;
+    an issue delta resets only edges the issue owns, scoped by peer type so it can't drop doc-owned edges."""
+    ns = _namespace(workspace_id)
+    def nid(raw):
+        return f"{ns}:{raw}"
+
+    nodes: List[dict] = []
+    stub_nodes: List[dict] = []
+    edges: List[dict] = []
+    prune: List[dict] = []
+    resets: List[dict] = []
+    doc_texts: List[dict] = []
+    seen: set = set()
+
+    def N(raw, ntype, label, stub=False):
+        if raw is None:
+            return
+        i = nid(raw)
+        if i in seen:
+            return
+        seen.add(i)
+        (stub_nodes if stub else nodes).append(
+            {"id": i, "type": ntype, "label": (label or "")[:120],
+             "properties": {"type": ntype, "workspace_id": str(workspace_id)}})
+
+    def E(s, d, t):
+        if s is not None and d is not None:
+            edges.append({"source": nid(s), "target": nid(d), "type": t})
+
+    base = {"namespace": ns, "nodes": nodes, "stub_nodes": stub_nodes, "edges": edges,
+            "prune": prune, "resets": resets, "delete_node_ids": [], "doc_texts": doc_texts}
+    ws = {"ws": str(workspace_id)}
+
+    if kind == "doc":
+        row = db.execute(text(
+            "select d.id, d.title, dr.content_text from documents d "
+            "left join document_revisions dr on dr.id = d.current_revision_id "
+            "where d.id = :id and d.workspace_id = :ws"), {"id": entity_id, **ws}).fetchone()
+        if not row:
+            return {**base, "status": "gone", "delete_node_ids": [nid(entity_id)]}
+        did, title, content = row
+        N(did, "Doc", title)                                 # authoritative — keep the node (SPECIFIED_BY safe)
+        # Replace the whole section/AC subtree so removed sections/ACs are dropped, not just added.
+        prune.append({"root_id": nid(did), "via_rtypes": ["HAS_SECTION", "HAS_AC"], "max_depth": 2})
+        resets.append({"id": nid(did), "dir": "out", "rtype": "MENTIONS"})   # cleared; re-added by push_terms
+        for sid, stitle, sli in db.execute(text(
+                "select id, title, linked_issue_id from spec_sections where document_id = :id"),
+                {"id": did}):
+            N(sid, "Section", stitle); E(did, sid, "HAS_SECTION")
+            if sli:
+                N(sli, "Issue", "issue", stub=True); E(sid, sli, "LINKED_TO")
+            for aid, adesc, ali in db.execute(text(
+                    "select id, description, linked_issue_id from acceptance_criteria where section_id = :sid"),
+                    {"sid": sid}):
+                N(aid, "AC", adesc); E(sid, aid, "HAS_AC")
+                if ali:
+                    N(ali, "Issue", "issue", stub=True); E(aid, ali, "LINKED_TO")
+                for (tid,) in db.execute(text(
+                        "select id from test_case_specs where acceptance_criterion_id = :aid"), {"aid": aid}):
+                    N(tid, "TestSpec", "test", stub=True); E(aid, tid, "VERIFIED_BY")
+        if content and content.strip():
+            doc_texts.append({"id": nid(did), "text": content})
+        return {**base, "status": "ok"}
+
+    if kind == "issue":
+        row = db.execute(text(
+            "select i.id, i.number, i.title from issues i join repositories r on r.id = i.repository_id "
+            "where i.id = :id and r.workspace_id = :ws"), {"id": entity_id, **ws}).fetchone()
+        if not row:
+            return {**base, "status": "gone", "delete_node_ids": [nid(entity_id)]}
+        iid, num, title = row
+        N(iid, "Issue", f"#{num} {title}")
+        # Reset only the edges the ISSUE owns (scoped by peer type so doc-owned Section/AC→Issue survive).
+        resets.append({"id": nid(iid), "dir": "out", "rtype": "SPECIFIED_BY"})
+        resets.append({"id": nid(iid), "dir": "in", "rtype": "WORKS_ON"})
+        resets.append({"id": nid(iid), "dir": "in", "rtype": "LINKED_TO", "peer_ntype": "PR"})
+        for (docid,) in db.execute(text(
+                "select document_id from issue_documents where issue_id = :id"), {"id": iid}):
+            N(docid, "Doc", "doc", stub=True); E(iid, docid, "SPECIFIED_BY")
+        for (rid,) in db.execute(text(
+                "select id from agent_runs where issue_id = :id"), {"id": iid}):
+            N(rid, "Run", "run", stub=True); E(rid, iid, "WORKS_ON")
+        for (pid,) in db.execute(text(
+                "select id from linked_pull_requests where issue_id = :id"), {"id": iid}):
+            N(pid, "PR", "pr", stub=True); E(pid, iid, "LINKED_TO")
+        return {**base, "status": "ok"}
+
+    if kind == "decision":
+        row = db.execute(text(
+            "select id, header, run_id from decisions where id = :id and workspace_id = :ws"),
+            {"id": entity_id, **ws}).fetchone()
+        if not row:
+            return {**base, "status": "gone", "delete_node_ids": [nid(entity_id)]}
+        deid, hdr, rid = row
+        N(deid, "Decision", hdr)
+        resets.append({"id": nid(deid), "dir": "out", "rtype": "FROM_RUN"})
+        if rid:
+            N(rid, "Run", "run", stub=True); E(deid, rid, "FROM_RUN")
+        return {**base, "status": "ok"}
+
+    return {**base, "status": "unknown_kind"}
+
+
+def push_upsert(namespace: str, payload: dict) -> dict:
+    """POST a partial-upsert payload to graph-svc /upsert (graph-svc only; the legacy Semantica target
+    has no partial path — callers fall back to a full reindex when GRAPH_SVC_URL is unset)."""
+    import httpx
+
+    base, headers, _, _ = _target()
+    with httpx.Client(timeout=120.0) as client:
+        r = client.post(base + "/upsert", headers=headers, json={"namespace": namespace, **payload})
+        r.raise_for_status()
+        return r.json()
+
+
+def reindex_entity(db: Session, workspace_id: str, kind: str, entity_id: str, with_terms: bool = True) -> dict:
+    """Incremental refresh of one changed entity (atlas #631). Falls back to a full-workspace reindex
+    when incremental is disabled or the target has no /upsert (legacy Semantica)."""
+    ns = _namespace(workspace_id)
+    meta = {"workspace_id": str(workspace_id), "namespace": ns, "kind": kind, "entity_id": str(entity_id)}
+    if not settings.SEMANTICA_INGEST_ENABLED or not (settings.GRAPH_SVC_URL or settings.SEMANTICA_URL):
+        return {**meta, "status": "dry_run", "reason": "SEMANTICA_INGEST_ENABLED/target URL not set"}
+    if not settings.SEMANTICA_INCREMENTAL_ENABLED or not settings.GRAPH_SVC_URL:
+        # No partial-upsert path (or incremental off) → keep it correct with a full structural refresh.
+        res = reindex_workspace(db, workspace_id, with_terms=False)
+        return {**meta, "status": res.get("status"), "fallback": "workspace", "workspace": res}
+
+    delta = extract_entity_delta(db, workspace_id, kind, str(entity_id))
+    if delta.get("status") == "unknown_kind":
+        return {**meta, "status": "unknown_kind"}
+    payload = {k: delta[k] for k in
+               ("nodes", "stub_nodes", "edges", "prune", "resets", "delete_node_ids")}
+    try:
+        resp = push_upsert(ns, payload)
+        out = {**meta, "status": "pushed", "removed": delta.get("status") == "gone", "graph_svc": resp}
+    except Exception as exc:
+        logger.warning("semantica entity upsert failed for ws=%s %s=%s: %s",
+                       workspace_id, kind, entity_id, exc)
+        return {**meta, "status": "error", "error": str(exc)}
+    if with_terms and kind == "doc" and delta.get("doc_texts"):
+        try:
+            out["terms"] = push_terms(ns, delta["doc_texts"])
+        except Exception as exc:
+            logger.warning("semantica entity term extraction failed for ws=%s doc=%s: %s",
+                           workspace_id, entity_id, exc)
+            out["terms_error"] = str(exc)
+    return out
+
+
 def reindex_workspace(db: Session, workspace_id: str, with_terms: bool = True) -> dict:
     """Extract + push one workspace's graph (structural spine + optional content terms). No-op dry-run
     (returns counts) when disabled/unconfigured."""

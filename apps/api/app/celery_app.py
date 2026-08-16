@@ -51,5 +51,10 @@ celery.conf.update(
             "task": "semantica.reconcile_all",
             "schedule": float(settings.SEMANTICA_RECONCILE_INTERVAL_SECS),
         },
+        # Freshness SLO sweep (atlas #631): flag/alert workspaces whose graph is stale past the SLO.
+        "semantica-freshness-check": {
+            "task": "semantica.check_freshness",
+            "schedule": float(settings.SEMANTICA_FRESHNESS_CHECK_INTERVAL_SECS),
+        },
     },
 )

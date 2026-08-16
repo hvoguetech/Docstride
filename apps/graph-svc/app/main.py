@@ -47,6 +47,30 @@ def ingest(body: IngestBody) -> Dict[str, Any]:
             "edges": len(body.edges), "persisted_nodes": persisted}
 
 
+class UpsertBody(BaseModel):
+    namespace: str
+    nodes: List[dict] = []            # authoritative upsert (MERGE + SET)
+    stub_nodes: List[dict] = []       # referenced endpoints (MERGE + ON CREATE only)
+    edges: List[dict] = []            # (re)created via MERGE
+    prune: List[dict] = []            # [{root_id, via_rtypes, max_depth?}]
+    resets: List[dict] = []           # [{id, dir, rtype, peer_ntype?}]
+    delete_node_ids: List[str] = []
+
+
+@app.post("/upsert", dependencies=[Depends(require_token)])
+def upsert(body: UpsertBody) -> Dict[str, Any]:
+    """Entity-grain partial write (atlas #631) — mutate one entity's subtree/neighborhood without a
+    whole-namespace rewrite. See graph_store.upsert for the ordering contract."""
+    if not body.namespace.strip():
+        raise HTTPException(status_code=422, detail="namespace required")
+    try:
+        counts = graph_store.upsert(body.namespace, body.nodes, body.stub_nodes, body.edges,
+                                    body.prune, body.resets, body.delete_node_ids)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"graph store error: {exc}")
+    return {"namespace": body.namespace, **counts}
+
+
 class ExtractBody(BaseModel):
     namespace: str
     documents: List[dict] = []   # [{id, text}]

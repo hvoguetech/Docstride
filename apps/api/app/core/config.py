@@ -170,6 +170,15 @@ class Settings(BaseSettings):
     SEMANTICA_AUTO_REINDEX_ENABLED: bool = False
     # Periodic full reindex (incl. LLM terms) of all workspaces — graph freshness backstop (#628).
     SEMANTICA_RECONCILE_INTERVAL_SECS: int = 21600  # 6h
+    # Entity-grain incremental (atlas #631): on a change event, reindex only the changed entity's
+    # subtree/neighborhood (doc→sections→ACs+terms | issue+its edges | decision) via graph-svc /upsert —
+    # not the whole workspace. Falls back to a full-workspace reindex when the target has no /upsert
+    # (legacy Semantica) or the event carries no entity id. The 6h reconcile stays the correctness backstop.
+    SEMANTICA_INCREMENTAL_ENABLED: bool = True
+    # Freshness SLO (atlas #631): a workspace whose graph hasn't refreshed within this window is STALE.
+    # Default = 2× the reconcile interval (so a single missed reconcile is tolerated, two is a breach).
+    SEMANTICA_FRESHNESS_SLO_SECS: int = 43200        # 12h
+    SEMANTICA_FRESHNESS_CHECK_INTERVAL_SECS: int = 3600  # hourly staleness sweep + alert
     # Pooled dev Supabase for generated-app previews (atlas #591). A single Atlas-owned Supabase
     # project injected as VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY into EVERY greenfield preview
     # during iteration — so a scaffolded app can talk to a real backend without per-app provisioning.
