@@ -39,12 +39,13 @@ import {
 import {
   Sparkles, Plus, LayoutGrid, PenTool, ClipboardCheck, Monitor, Activity, ArrowRight,
   ScrollText, Github, Search, ChevronDown, ExternalLink, Network, FileText, MessageSquare,
-  Loader2, SlidersHorizontal, Pencil, Trash2, Zap,
+  Loader2, SlidersHorizontal, Pencil, Trash2, Zap, Radar,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { SessionChat } from '@/components/builder/session-chat';
 import { BuilderLibrary } from '@/components/builder/builder-library';
 import { BuilderChanges, BuilderChangesDigest, OpenQuestionsPanel } from './builder-changes';
+import { BuilderImpact } from './builder-impact';
 import { DocumentPropertiesPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/document-properties-panel';
 import { AcAttributionPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/ac-attribution-panel';
 import { DocumentGovernancePanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/document-governance-panel';
@@ -119,6 +120,7 @@ const PRIMARY_TABS = [
   { v: 'changes', label: 'Changes', icon: Zap },
 ] as const;
 const MORE_TABS = [
+  { v: 'impact', label: 'Impact', icon: Radar },
   { v: 'context', label: 'Context', icon: Network },
   { v: 'decisions', label: 'Decisions', icon: ScrollText },
   { v: 'details', label: 'Governance', icon: SlidersHorizontal },
@@ -766,6 +768,18 @@ export default function BuilderPage() {
                   />
                 ) : (
                   <p className="py-8 text-center text-sm text-muted-foreground">Select a workspace.</p>
+                )}
+              </TabsContent>
+
+              <TabsContent value="impact" className="mt-0">
+                {activeDocId && workspaceSlug ? (
+                  <BuilderImpact slug={workspaceSlug} docId={activeDocId} />
+                ) : (
+                  <EmptyState
+                    icon={Radar}
+                    title="Impact"
+                    blurb="Open a spec to see its impact graph — what's at risk, what recent changes touch, and how requirements depend on assumptions."
+                  />
                 )}
               </TabsContent>
 
