@@ -96,8 +96,9 @@ interface SessionMsg {
 
 // Chat slash-commands — a keyboard-navigable menu appears while typing "/".
 const COMMANDS = [
-  { cmd: '/spec', args: '<type> — <what to build>', hint: 'draft a new spec of a given type',
-    usage: 'Usage: /spec <type> — <what to build>  ·  e.g. /spec Product Spec — a billing dashboard' },
+  { cmd: '/spec', args: '[type] — [extra steer]', hint: 'draft a spec from this conversation',
+    usage: 'Usage: /spec — drafts a spec from the whole conversation. Add a type/steer: '
+      + '/spec Product Spec — focus on billing  ·  or on an empty chat /spec API — a login system' },
   { cmd: '/ask', args: '<question>', hint: 'answer from the spec + its decision trail (read-only)',
     usage: 'Usage: /ask <question> — e.g. /ask what did we decide about auth?' },
   { cmd: '/refine', args: '<instruction>  ·  or  <section> - <change>',
@@ -1145,20 +1146,32 @@ export function SpecStudioChat({
     // "+ New → Spec → <type>" seeds this command; the type resolves to a category (falling back to
     // the current one), and only the description after the dash is sent as the spec prompt.
     if (text === '/spec' || text.startsWith('/spec ')) {
+      // Draft a spec FROM the whole conversation (atlas #630): send the transcript to the spec writer,
+      // with an optional "<type> — <extra steer>". Falls back to a description-only draft when there's
+      // no conversation yet, so `/spec API — a login system` still works on an empty chat.
       const arg = text.slice(5).trim();
-      let desc = arg, typeName = '';
+      let steer = arg, typeName = '';
       const m = arg.match(/^(.+?)\s+(?:—|--|-)\s+([\s\S]+)$/);
-      if (m) { typeName = m[1].trim(); desc = m[2].trim(); }
-      if (!desc) { setError(COMMANDS[0].usage); return; }
+      if (m) { typeName = m[1].trim(); steer = m[2].trim(); }
       let catSlug = category;
       if (typeName) {
         const found = categories.find(
           (c) => c.slug === typeName.toLowerCase() || c.name.toLowerCase() === typeName.toLowerCase());
         if (found) catSlug = found.slug;
       }
+      const transcript = sessionMsgs
+        .filter((mm) => mm.role === 'user' || mm.role === 'assistant')
+        .map((mm) => `${(mm.role || 'user').toUpperCase()}: ${mm.content}`)
+        .join('\n\n');
+      let genPrompt = steer;
+      if (transcript) {
+        const brief = steer || 'Turn the conversation below into a complete, well-structured product specification.';
+        genPrompt = `${brief}\n\nUse this conversation as the source material for the spec:\n"""\n${transcript}\n"""`;
+      }
+      if (!genPrompt) { setError('Have a conversation first (or describe the spec after /spec) — then /spec turns it into a spec.'); return; }
       setCategory(catSlug);
       setPrompt('');
-      run('generate', undefined, undefined, desc, catSlug);
+      run('generate', undefined, undefined, genPrompt, catSlug);
       return;
     }
 
