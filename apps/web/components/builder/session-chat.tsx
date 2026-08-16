@@ -12,7 +12,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
-import { Loader2, Send, Sparkles, ArrowUpRight, FileText, X } from 'lucide-react';
+import { Loader2, Send, Sparkles, ArrowUpRight, FileText, X, Puzzle } from 'lucide-react';
 import { toast } from 'sonner';
 import { ComposerPlusMenu } from './composer-plus-menu';
 import { ComposerActionsHeader } from './composer-actions-header';
@@ -63,6 +63,9 @@ export function SessionChat({
   // upload is visible, not a silent toast (atlas #623). Readable ones are ingested as reference docs
   // whose ids ride the next assistant turn so the agent actually READS them.
   const [attachments, setAttachments] = useState<{ id: string; name: string; documentId?: string }[]>([]);
+  // Skills picked in the "+" → Skills menu (atlas #634 P2) — ride /spec as skill_slugs so the draft
+  // agent loads just these. Empty → all active workspace skills (baseline).
+  const [selSkills, setSelSkills] = useState<{ slug: string; name: string }[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
@@ -91,16 +94,19 @@ export function SessionChat({
       { id: `${echoId}-cmd`, role: 'user', content: commandText } as Msg,
       { id: echoId, role: 'system', content: 'Creating a spec from this chat — drafting in the Spec tab…' } as Msg,
     ]);
-    // Ground the draft on any files attached in this chat so /spec drafts FROM them (atlas #625).
+    // Ground the draft on any files attached in this chat so /spec drafts FROM them (atlas #625),
+    // and load any picked skills (atlas #634 P2).
     const refIds = attachments.map((a) => a.documentId).filter((x): x is string => !!x);
+    const skillSlugs = selSkills.map((s) => s.slug);
     try {
       const r = await apiFetch<{ document_id: string }>(`/chat-sessions/${sessionId}/promote`, {
         method: 'POST',
         body: JSON.stringify({ instruction: instruction || null, draft: true, title: sessionTitle || null,
-                               reference_document_ids: refIds }),
+                               reference_document_ids: refIds, skill_slugs: skillSlugs }),
       });
       setDraftedDocId(r.document_id);
       setAttachments([]);
+      setSelSkills([]);
       setMessages((cur) => cur.map((m) => (m.id === echoId
         ? { ...m, content: 'Spec created from this chat — drafting in the Spec tab. Use “View spec” above to open it.' }
         : m)));
@@ -200,8 +206,17 @@ export function SessionChat({
       </div>
 
       <div className="border-t border-border p-3">
-        {attachments.length > 0 && (
+        {(attachments.length > 0 || selSkills.length > 0) && (
           <div className="mb-2 flex flex-wrap gap-1.5">
+            {selSkills.map((s) => (
+              <span key={`skill-${s.slug}`} className="inline-flex max-w-[220px] items-center gap-1 rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 text-xs text-primary">
+                <Puzzle className="h-3 w-3 shrink-0" />
+                <span className="truncate">{s.name}</span>
+                <button onClick={() => setSelSkills((p) => p.filter((x) => x.slug !== s.slug))} aria-label={`Remove skill ${s.name}`} className="shrink-0 hover:opacity-70">
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            ))}
             {attachments.map((a, i) => (
               <span key={a.id || `${a.name}-${i}`} className="inline-flex max-w-[220px] items-center gap-1 rounded-full border bg-muted px-2 py-0.5 text-xs">
                 <FileText className="h-3 w-3 shrink-0" />
@@ -216,6 +231,8 @@ export function SessionChat({
         <div className="flex items-end gap-2">
           <ComposerPlusMenu workspaceSlug={slug} onInsert={insertIntoDraft}
                             onUploaded={(fs) => setAttachments((p) => [...p, ...fs])}
+                            selectedSkillSlugs={selSkills.map((s) => s.slug)}
+                            onToggleSkill={(s) => setSelSkills((p) => p.some((x) => x.slug === s.slug) ? p.filter((x) => x.slug !== s.slug) : [...p, s])}
                             onImportRepo={onImportRepo} disabled={sending || converting}
                             header={
                               <ComposerActionsHeader

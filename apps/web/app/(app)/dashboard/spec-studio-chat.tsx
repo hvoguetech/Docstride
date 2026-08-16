@@ -250,6 +250,9 @@ export function SpecStudioChat({
   // Files uploaded via the "+" menu — shown as chips above the composer so an upload is visible,
   // not just a toast (atlas #612 follow-up).
   const [attachments, setAttachments] = useState<{ id: string; name: string }[]>([]);
+  // Skills picked in the "+" → Skills menu (atlas #634 P2) — sent as skill_slugs so the agent loads
+  // just these into ~/.claude/skills for the run. Empty → all active workspace skills (baseline).
+  const [selSkills, setSelSkills] = useState<{ slug: string; name: string }[]>([]);
   useEffect(() => {
     const [o, r] = target.split('/');
     // Spec types come from the project when one is attached, else from the WORKSPACE — so a repo-less
@@ -678,6 +681,7 @@ export function SpecStudioChat({
             ...(scanRepos?.length ? { scan_repos: scanRepos } : {}),
             // Attached workspace docs (imported items / picked docs) ground the draft too.
             ...(refs.length ? { reference_document_ids: refs.map((r) => r.id) } : {}),
+            ...(selSkills.length ? { skill_slugs: selSkills.map((s) => s.slug) } : {}),
           }) });
         onWorkspaceSpecCreated?.({ slug: workspaceSlug, docId: res.document_id, specUrl: res.spec_url });
       } catch (e: any) {
@@ -712,7 +716,9 @@ export function SpecStudioChat({
       if (mode === 'generate') {
         res = await apiFetch<LaunchResponse>('/studio/specs/generate', {
           method: 'POST',
-          body: JSON.stringify({ owner, repo, prompt: effPrompt, category: effCategory, reference_document_ids: refs.map((r) => r.id) }),
+          body: JSON.stringify({ owner, repo, prompt: effPrompt, category: effCategory,
+            reference_document_ids: refs.map((r) => r.id),
+            ...(selSkills.length ? { skill_slugs: selSkills.map((s) => s.slug) } : {}) }),
         });
       } else if (mode === 'build') {
         // Build the selected spec — the execution router picks preview vs autonomous.
@@ -1497,8 +1503,17 @@ export function SpecStudioChat({
         </div>
       )}
 
-      {attachments.length > 0 && (
+      {(attachments.length > 0 || selSkills.length > 0) && (
         <div className="flex flex-wrap gap-1.5">
+          {selSkills.map((s) => (
+            <span key={`skill-${s.slug}`} className="inline-flex max-w-[220px] items-center gap-1 rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 text-xs text-primary">
+              <Puzzle className="h-3 w-3 shrink-0" />
+              <span className="truncate">{s.name}</span>
+              <button type="button" onClick={() => setSelSkills((p) => p.filter((x) => x.slug !== s.slug))} aria-label={`Remove skill ${s.name}`} className="shrink-0 hover:opacity-70">
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ))}
           {attachments.map((a, i) => (
             <span key={a.id || `${a.name}-${i}`} className="inline-flex max-w-[220px] items-center gap-1 rounded-full border bg-muted px-2 py-0.5 text-xs">
               <FileText className="h-3 w-3 shrink-0" />
@@ -1518,6 +1533,8 @@ export function SpecStudioChat({
           onUploaded={(fs) => fs.forEach((f) => f.documentId
             ? attachRefDoc({ id: f.documentId, title: f.name })   // readable → grounded reference chip
             : setAttachments((p) => [...p, f]))}                  // non-parseable → plain file chip
+          selectedSkillSlugs={selSkills.map((s) => s.slug)}
+          onToggleSkill={(s) => setSelSkills((p) => p.some((x) => x.slug === s.slug) ? p.filter((x) => x.slug !== s.slug) : [...p, s])}
           onAttachDoc={attachRefDoc}
           onOpenDocsPicker={openDocsPicker}
           docsEnabled={refsEnabled}

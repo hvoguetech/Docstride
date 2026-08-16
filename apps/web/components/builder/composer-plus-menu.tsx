@@ -30,11 +30,17 @@ const CONN_HINT: Record<string, string> = { jira: 'PROJ-123', linear: 'ENG-42' }
 export function ComposerPlusMenu({
   workspaceSlug, onInsert, onImportRepo, disabled,
   header, onAttachDoc, onOpenDocsPicker, docsEnabled = true, onUploaded,
+  selectedSkillSlugs, onToggleSkill,
 }: {
   workspaceSlug: string;
   onInsert: (text: string) => void;
   onImportRepo?: () => void;
   disabled?: boolean;
+  // Skills selected for the run (atlas #634 P2). When onToggleSkill is set, the Skills menu toggles
+  // selection (chips shown by the host) + delivers the skills to the agent, instead of inserting a
+  // text hint. selectedSkillSlugs drives the checkmarks.
+  selectedSkillSlugs?: string[];
+  onToggleSkill?: (skill: { slug: string; name: string }) => void;
   // Report successfully uploaded files so the host can show them as chips + ground the agent on them
   // (atlas #623). ``documentId`` is set when the file was parsed into a readable reference Document
   // (the agent can read it); absent for a plain, non-parseable file (chip only).
@@ -146,9 +152,19 @@ export function ComposerPlusMenu({
           <DropdownMenuSub>
             <DropdownMenuSubTrigger className="gap-2"><Puzzle className="h-4 w-4" /> Skills</DropdownMenuSubTrigger>
             <DropdownMenuSubContent className="max-h-64 overflow-y-auto">
-              {skills.length ? skills.map((s) => (
-                <DropdownMenuItem key={s.slug} onClick={() => onInsert(`Use the "${s.name}" skill.`)}>{s.name}</DropdownMenuItem>
-              )) : <DropdownMenuItem disabled>No skills in this workspace</DropdownMenuItem>}
+              {skills.length ? skills.map((s) => {
+                const selected = !!selectedSkillSlugs?.includes(s.slug);
+                return (
+                  <DropdownMenuItem key={s.slug} className="gap-2"
+                    onClick={(e) => {
+                      if (onToggleSkill) { e.preventDefault(); onToggleSkill({ slug: s.slug, name: s.name }); }
+                      else onInsert(`Use the "${s.name}" skill.`);
+                    }}>
+                    <span className="truncate">{s.name}</span>
+                    {onToggleSkill && selected && <Check className="ml-auto h-3.5 w-3.5 text-emerald-600" />}
+                  </DropdownMenuItem>
+                );
+              }) : <DropdownMenuItem disabled>No skills in this workspace</DropdownMenuItem>}
             </DropdownMenuSubContent>
           </DropdownMenuSub>
           <DropdownMenuItem className="gap-2" disabled={!workspaceSlug} onClick={() => fileRef.current?.click()}>

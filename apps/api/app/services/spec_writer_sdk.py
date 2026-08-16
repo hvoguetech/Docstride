@@ -284,6 +284,7 @@ def run_spec_writer_sdk(
     session_id: Optional[str] = None,
     keep_warm: bool = False,
     router: bool = False,
+    skill_slugs: Optional[list] = None,   # chat-selected skills (atlas #634 P2); None = all active
     http_timeout: Optional[float] = None,
 ) -> dict:
     """Run one spec-writer turn in a Freestyle VM and return ``{ok, spec, frames, vm_id, error}``.
@@ -327,7 +328,7 @@ def run_spec_writer_sdk(
         subdir=subdir,
         extra_repos=extra_repos or None,
         allowed_tools=resolve_allowed_tools(db, repository, workspace_id),
-        skills=resolve_skills(db, workspace_id),
+        skills=resolve_skills(db, workspace_id, skill_slugs),
         mcp_servers=mcp_servers,
         reuse_vm_id=reuse_vm_id,
         session_id=session_id,

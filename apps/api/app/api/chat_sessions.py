@@ -52,6 +52,8 @@ class PromoteIn(BaseModel):
     # Attached reference docs (e.g. an uploaded file ingested as a workspace doc) to ground the draft
     # on — otherwise /spec would draft from the transcript alone and lose the file (atlas #625).
     reference_document_ids: Optional[list[str]] = None
+    # Skills picked in the chat composer to load for the draft run (atlas #634 P2). None → all active.
+    skill_slugs: Optional[list[str]] = None
 
 
 class ChatSessionUpdate(BaseModel):
@@ -439,7 +441,9 @@ async def promote_to_spec(
             model=settings.SPEC_EXTRACTION_MODEL, repository_id=doc.repository_id,
             workspace_id=doc.workspace_id, runtime="spec_writer",
             engine_input={"document_id": str(doc.id), "prompt": prompt,
-                          "reference_document_ids": ref_ids, "model": settings.SPEC_EXTRACTION_MODEL},
+                          "reference_document_ids": ref_ids,
+                          "skill_slugs": (data.skill_slugs or None),
+                          "model": settings.SPEC_EXTRACTION_MODEL},
             status="running",
         )
         db.add(run); db.commit(); db.refresh(run)

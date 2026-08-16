@@ -45,6 +45,9 @@ class GenerateSpecRequest(BaseModel):
     # Existing documents (ids) to reference: their content is fed to spec_writer as context AND the
     # new spec is linked to them (document_references backlink graph).
     reference_document_ids: list[str] | None = None
+    # Skills picked in the chat composer to load into the agent's ~/.claude/skills for this run
+    # (atlas #634 P2). None/empty → all active workspace skills (the baseline).
+    skill_slugs: list[str] | None = None
     # EXTRA repos to scan for grounding (atlas #502), beyond this project's own repo. No project
     # created for them. List of {owner, repo, github_url, branch}.
     scan_repos: list[dict] | None = None
@@ -170,6 +173,7 @@ async def generate_spec(
         owner=body.owner, repo=body.repo, runtime="spec_writer", agent_name="spec-writer",
         engine_input={"document_id": str(document.id), "prompt": body.prompt,
                       "reference_document_ids": ref_ids,
+                      "skill_slugs": body.skill_slugs or None,
                       "model": settings.SPEC_EXTRACTION_MODEL},
     )
 
@@ -183,6 +187,8 @@ class GenerateWorkspaceSpecRequest(BaseModel):
     # Workspace docs the user attached as grounding (e.g. imported Jira/Linear items). Validated to
     # this workspace before use, then resolved into the writer's context.
     reference_document_ids: list[str] | None = None
+    # Skills picked in the chat composer (atlas #634 P2). None/empty → all active workspace skills.
+    skill_slugs: list[str] | None = None
     # Repos to SCAN for grounding (atlas #502) — attached to the spec WITHOUT creating a project;
     # cloned read-only by the spec-writer VM. List of {owner, repo, github_url, branch}.
     scan_repos: list[dict] | None = None
@@ -292,7 +298,8 @@ async def generate_workspace_spec(
     return _launch_workspace(
         db, workspace=ws, document=document, current_user=current_user,
         engine_input={"document_id": str(document.id), "prompt": body.prompt,
-                      "reference_document_ids": ref_ids, "model": settings.SPEC_EXTRACTION_MODEL},
+                      "reference_document_ids": ref_ids, "skill_slugs": body.skill_slugs or None,
+                      "model": settings.SPEC_EXTRACTION_MODEL},
     )
 
 

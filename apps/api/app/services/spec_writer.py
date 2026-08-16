@@ -301,7 +301,8 @@ def _skeleton(title: str, prompt: str, sections, questions) -> str:
     return "\n".join(out)
 
 
-def _sdk_draft(db, repository, document, *, user_prompt, model, api_key, on_delta, writer, sources=None):
+def _sdk_draft(db, repository, document, *, user_prompt, model, api_key, on_delta, writer, sources=None,
+               skill_slugs=None):
     """Agentic spec draft via a Freestyle VM (atlas #479) — the SDK reads the real repo(s) (+ atlas
     MCP) to ground the spec. Returns the spec markdown, or None to fall back to the single-shot writer.
     Best-effort: never raises into the engine, and logs the fallback reason to the run timeline.
@@ -329,6 +330,7 @@ def _sdk_draft(db, repository, document, *, user_prompt, model, api_key, on_delt
             ref=primary.get("branch"),
             extra_repos=[{"repo_url": s["repo_url"], "git_token": s.get("git_token"),
                           "ref": s.get("branch"), "label": s.get("full_name")} for s in extras],
+            skill_slugs=skill_slugs,   # chat-selected skills (atlas #634 P2); None = all active
         )
         if result.get("ok") and result.get("spec"):
             # Surface the agent's tool calls in the run timeline (observability + grounding proof, #479).
@@ -464,7 +466,8 @@ class SpecWriterEngine(run_engine.RunEngine):
         _sources = spec_writer_sdk.resolve_scan_sources(db, document, repository)  # project repo + attached scan repos (#501/#502)
         if spec_writer_sdk.is_enabled() and _sources:
             draft = _sdk_draft(db, repository, document, user_prompt=user, model=_model,
-                               api_key=creds.api_key, on_delta=on_delta, writer=writer, sources=_sources)
+                               api_key=creds.api_key, on_delta=on_delta, writer=writer, sources=_sources,
+                               skill_slugs=params.get("skill_slugs"))
 
         if draft is None and params.get("mode") != "refine" and getattr(settings, "SPEC_ASK_FIRST_ENABLED", True):
             suff = _sufficiency_check(prompt, _ctx, _tmpl_sections, model=_model, api_key=creds.api_key)
