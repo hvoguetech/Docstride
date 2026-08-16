@@ -431,6 +431,17 @@ class SpecWriterEngine(run_engine.RunEngine):
         _slug = getattr(getattr(document, "category", None), "slug", None)
         _slug_used, _tmpl_sections = document_template.resolve_sections(db, _slug, repository)
         system = _compose_system(writer_prompt.system, _tmpl_sections)
+        # Fold in chat-SELECTED skills as guidance (atlas #634). The live single-shot writer has no
+        # tools, so — unlike the VM agent — it can't auto-invoke/read skills on demand; only the picked
+        # skills are injected here. (Full auto-invoke lives in the VM agent path, gated separately.)
+        _ws_id = getattr(document, "workspace_id", None) or getattr(repository, "workspace_id", None)
+        try:
+            from . import spec_refine
+            _sk = spec_refine._skills_guidance(db, _ws_id, params.get("skill_slugs"))
+            if _sk:
+                system = f"{system}\n\n{_sk}"
+        except Exception:
+            pass
         user = (
             "Write a complete product specification in Markdown for this idea:\n\n"
             f"\"\"\"\n{prompt}\n\"\"\"\n"
