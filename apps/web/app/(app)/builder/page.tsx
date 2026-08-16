@@ -39,7 +39,7 @@ import {
 import {
   Sparkles, Plus, LayoutGrid, PenTool, ClipboardCheck, Monitor, Activity, ArrowRight,
   ScrollText, Github, Search, ChevronDown, ExternalLink, Network, FileText, MessageSquare,
-  Loader2, SlidersHorizontal, Pencil, Trash2, Zap, Radar,
+  Loader2, SlidersHorizontal, Pencil, Trash2, Zap, Radar, X, Check,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { SessionChat } from '@/components/builder/session-chat';
@@ -162,6 +162,28 @@ export default function BuilderPage() {
   const [activeDoc, setActiveDoc] = useState<{ owner?: string; repo?: string; slug?: string; docId: string } | null>(null);
   // Right-pane tab focus.
   const [activeTab, setActiveTab] = useState('plan');
+  // Secondary ("More") tabs the user has opened — they persist as pills in the canvas header instead of
+  // collapsing back into the More menu, and accumulate as you open more. Kept in localStorage so the set
+  // survives reloads. Opening = add + focus; the × on a pill closes it.
+  const [openedMore, setOpenedMore] = useState<string[]>([]);
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem('builder:openedTabs');
+      const arr = raw ? JSON.parse(raw) : null;
+      if (Array.isArray(arr)) setOpenedMore(arr.filter((v: string) => VISIBLE_MORE.some((t) => t.v === v)));
+    } catch { /* ignore bad/absent storage */ }
+  }, []);
+  useEffect(() => {
+    try { localStorage.setItem('builder:openedTabs', JSON.stringify(openedMore)); } catch { /* ignore */ }
+  }, [openedMore]);
+  const openMoreTab = (v: string) => {
+    setOpenedMore((prev) => (prev.includes(v) ? prev : [...prev, v]));
+    setActiveTab(v);
+  };
+  const closeMoreTab = (v: string) => {
+    setOpenedMore((prev) => prev.filter((x) => x !== v));
+    setActiveTab((cur) => (cur === v ? 'plan' : cur));
+  };
   // Bumped when the chat asks to plan (/plan command or the "plan" intent) → the Plan tab auto-runs
   // the planner instead of just opening (atlas #525 follow-up).
   const [planNonce, setPlanNonce] = useState(0);
@@ -493,7 +515,6 @@ export default function BuilderPage() {
   };
 
 
-  const moreActive = VISIBLE_MORE.find((t) => t.v === activeTab) || null;
 
   return (
     <div className="builder-scope flex h-[calc(100vh-4rem)] flex-col overflow-hidden bg-background">
@@ -680,26 +701,37 @@ export default function BuilderPage() {
                   {t.label}
                 </TabPill>
               ))}
+              {/* Opened secondary tabs persist as their own pills (and accumulate) instead of collapsing
+                  into the More menu — each closable with its ×. */}
+              {openedMore.map((v) => {
+                const t = VISIBLE_MORE.find((x) => x.v === v);
+                if (!t) return null;
+                return (
+                  <TabPill key={t.v} active={activeTab === t.v} onClick={() => setActiveTab(t.v)}
+                           onClose={() => closeMoreTab(t.v)} icon={t.icon}>
+                    {t.label}
+                  </TabPill>
+                );
+              })}
               {VISIBLE_MORE.length > 0 && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <button
                     className={cn(
                       'ml-auto inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
-                      moreActive
-                        ? 'bg-[hsl(var(--copper))] text-white shadow-sm'
-                        : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
+                      'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
                     )}
                   >
-                    {moreActive ? <moreActive.icon className="h-3.5 w-3.5" /> : null}
-                    {moreActive ? moreActive.label : 'More'}
+                    <Plus className="h-3.5 w-3.5" />
+                    More
                     <ChevronDown className="h-3.5 w-3.5 opacity-70" />
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
                   {VISIBLE_MORE.map((t) => (
-                    <DropdownMenuItem key={t.v} onClick={() => setActiveTab(t.v)} className="gap-2">
+                    <DropdownMenuItem key={t.v} onClick={() => openMoreTab(t.v)} className="gap-2">
                       <t.icon className="h-4 w-4" /> {t.label}
+                      {openedMore.includes(t.v) && <Check className="ml-auto h-3.5 w-3.5 opacity-60" />}
                     </DropdownMenuItem>
                   ))}
                 </DropdownMenuContent>
@@ -831,26 +863,39 @@ export default function BuilderPage() {
 function TabPill({
   active,
   onClick,
+  onClose,
   icon: Icon,
   children,
 }: {
   active: boolean;
   onClick: () => void;
+  onClose?: () => void;
   icon: React.ComponentType<{ className?: string }>;
   children: React.ReactNode;
 }) {
   return (
-    <button
-      onClick={onClick}
+    <span
       className={cn(
-        'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
+        'inline-flex items-center rounded-lg text-xs font-medium transition-colors',
         active
           ? 'bg-[hsl(var(--copper))] text-white shadow-sm'
           : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
       )}
     >
-      <Icon className="h-3.5 w-3.5" /> {children}
-    </button>
+      <button onClick={onClick} className={cn('inline-flex items-center gap-1.5 py-1.5 pl-2.5', onClose ? 'pr-1' : 'pr-2.5')}>
+        <Icon className="h-3.5 w-3.5" /> {children}
+      </button>
+      {onClose && (
+        <button
+          type="button"
+          aria-label="Close tab"
+          onClick={(e) => { e.stopPropagation(); onClose(); }}
+          className={cn('mr-1 rounded p-0.5 opacity-60 hover:opacity-100', active ? 'hover:bg-white/20' : 'hover:bg-accent-foreground/10')}
+        >
+          <X className="h-3 w-3" />
+        </button>
+      )}
+    </span>
   );
 }
 
