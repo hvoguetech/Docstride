@@ -32,7 +32,10 @@ def _debounce_acquire(workspace_id: str) -> bool:
 
 @celery.task(name="semantica.reindex_workspace", bind=True, max_retries=1, default_retry_delay=30)
 def reindex_workspace_task(self, workspace_id: str | None = None, repository_id: str | None = None):
-    if not settings.SEMANTICA_INGEST_ENABLED or not settings.SEMANTICA_URL:
+    # Enabled when a target is configured — the Atlas-owned graph-svc (GRAPH_SVC_URL, intended path) OR
+    # the legacy Semantica service (SEMANTICA_URL). Checking only SEMANTICA_URL silently disabled every
+    # event-driven reindex on a graph-svc-only config → the graph went stale (atlas #632 follow-up).
+    if not settings.SEMANTICA_INGEST_ENABLED or not (settings.GRAPH_SVC_URL or settings.SEMANTICA_URL):
         return {"status": "disabled"}
     db = SessionLocal()
     try:

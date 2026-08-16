@@ -66,6 +66,21 @@ def test_reindex_entity_task_disabled(monkeypatch):
     assert res["status"] == "disabled"
 
 
+def test_reindex_workspace_task_gate_accepts_graph_svc_only(monkeypatch):
+    """Regression (atlas #632): a GRAPH_SVC_URL-only config (no legacy SEMANTICA_URL) must NOT disable the
+    workspace reindex — the gate previously checked SEMANTICA_URL only and silently no-op'd."""
+    from app.services import semantica_ingest
+    monkeypatch.setattr(settings, "SEMANTICA_INGEST_ENABLED", True)
+    monkeypatch.setattr(settings, "GRAPH_SVC_URL", "https://graph-svc.example")
+    monkeypatch.setattr(settings, "SEMANTICA_URL", None)
+    monkeypatch.setattr(semantica_tasks, "_debounce_acquire", lambda *a, **k: True)
+    monkeypatch.setattr(semantica_tasks, "_mark_fresh", lambda wid: None)
+    monkeypatch.setattr(semantica_ingest, "reindex_workspace",
+                        lambda db, wid, with_terms=False: {"status": "pushed", "namespace": f"ws_{wid}"})
+    res = semantica_tasks.reindex_workspace_task.apply(kwargs={"workspace_id": "w1"}).get()
+    assert res["status"] == "pushed"          # gate passed on GRAPH_SVC_URL alone, not "disabled"
+
+
 class _FakeRedis:
     def __init__(self, val):
         self._val = val
