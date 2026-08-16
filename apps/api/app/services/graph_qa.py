@@ -72,6 +72,9 @@ _STOPWORDS = {"the", "a", "an", "of", "for", "to", "and", "or", "in", "on", "thi
               "does", "do", "exist", "exists", "why", "what", "which", "how", "spec", "specification",
               "document", "doc", "docs", "page", "feature", "requirement", "thing", "our", "we", "is"}
 
+# Tie-break rank when candidates match the same number of subject tokens — prefer the higher-level node.
+_KIND_RANK = {"Doc": 3, "Section": 2, "Issue": 1, "AC": 0}
+
 
 def _subject_tokens(subject: str) -> list:
     toks = [t for t in re.split(r"[^a-z0-9]+", (subject or "").lower()) if len(t) >= 3 and t not in _STOPWORDS]
@@ -139,7 +142,9 @@ def _resolve_subject(db, repository, subject: str) -> Optional[dict]:
     scored = [c for c in candidates if c]
     if not scored:
         return None
-    scored.sort(key=lambda c: c[0], reverse=True)   # highest token-overlap, then shortest label
+    # Rank across kinds: most tokens matched, then higher-level node (a "spec" question should land on
+    # the Doc, not one of its sections, when they tie), then shortest (most specific) label.
+    scored.sort(key=lambda c: (c[0][0], _KIND_RANK.get(c[1]["kind"], 0), c[0][1]), reverse=True)
     return scored[0][1]
 
 
