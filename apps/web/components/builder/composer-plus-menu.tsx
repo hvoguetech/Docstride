@@ -156,12 +156,18 @@ export function ComposerPlusMenu({
                 const selected = !!selectedSkillSlugs?.includes(s.slug);
                 return (
                   <DropdownMenuItem key={s.slug} className="gap-2"
-                    onClick={(e) => {
+                    onSelect={(e) => {
+                      // onSelect (not onClick) is Radix's reliable menu action; preventDefault keeps
+                      // the menu OPEN so the checkmark toggles live as you (de)select (atlas #634).
                       if (onToggleSkill) { e.preventDefault(); onToggleSkill({ slug: s.slug, name: s.name }); }
                       else onInsert(`Use the "${s.name}" skill.`);
                     }}>
+                    {onToggleSkill && (
+                      <span className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[3px] border ${selected ? 'border-primary bg-primary text-primary-foreground' : 'border-muted-foreground/40'}`}>
+                        {selected && <Check className="h-3 w-3" />}
+                      </span>
+                    )}
                     <span className="truncate">{s.name}</span>
-                    {onToggleSkill && selected && <Check className="ml-auto h-3.5 w-3.5 text-emerald-600" />}
                   </DropdownMenuItem>
                 );
               }) : <DropdownMenuItem disabled>No skills in this workspace</DropdownMenuItem>}
