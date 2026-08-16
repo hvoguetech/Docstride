@@ -15,6 +15,7 @@ call it via their API key. The graph is a DERIVED read-model over Postgres — n
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -134,3 +135,22 @@ async def freshness(
     repository = _repo(owner, repo, db, current_user)
     from ..tasks.semantica_tasks import get_freshness
     return get_freshness(str(repository.workspace_id))
+
+
+class AskBody(BaseModel):
+    question: str
+
+
+@router.post("/ask")
+async def ask(
+    owner: str, repo: str, body: AskBody,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Natural-language Q&A over the graph (atlas #633) — impact / provenance / coverage / hotspots
+    routed from free text, answered by traversal (not NL→SQL). Grounded + tenant-scoped; fail-open."""
+    repository = _repo(owner, repo, db, current_user)
+    _require_graph()
+    from ..services import ai_stage_resolver, graph_qa
+    creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_writer")
+    return graph_qa.answer(db, body.question, repository, creds=creds)

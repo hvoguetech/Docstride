@@ -96,6 +96,12 @@ def impact(namespace: str, node_id: str, max_depth: int = 6) -> Dict[str, Any]:
     return graph_store.impact(namespace, node_id, max_depth)
 
 
+@app.get("/provenance", dependencies=[Depends(require_token)])
+def provenance(namespace: str, node_id: str, max_depth: int = 5) -> Dict[str, Any]:
+    """Upstream ancestry of a node ("why does this exist?") — labeled ancestors, nearest first."""
+    return graph_store.provenance(namespace, node_id, max_depth)
+
+
 @app.get("/coverage", dependencies=[Depends(require_token)])
 def coverage(namespace: str) -> Dict[str, Any]:
     return {"namespace": namespace, "coverage_gaps": graph_store.coverage_gaps(namespace)}

@@ -154,6 +154,14 @@ def test_graph_hotspots_top_n_query(api):
     assert req.url.params["top_n"] == "5"
 
 
+def test_graph_ask_path_and_body(api):
+    server.graph_ask(question="why does auth exist?", owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/repos/alice/repo/graph/ask"
+    assert _body(req) == {"question": "why does auth exist?"}
+
+
 def test_close_work_puts_reason_in_query_not_body(api):
     server.close_work(bead_id="bd-1", reason="all done", owner="alice", repo="repo")
     req = api.requests[0]

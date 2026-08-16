@@ -12,6 +12,10 @@ from .config import config
 
 # edge rtypes a change propagates DOWN along (parent → child / thing → its dependents)
 _DOWNSTREAM = ("HAS_SECTION", "HAS_AC", "VERIFIED_BY", "LINKED_TO", "RESTS_ON", "MENTIONS")
+# rtypes that explain why a node EXISTS — walked in reverse (nodes from which it's reachable): its
+# containers/specifiers/precedents (spec→section→AC, issue↔doc, run→decision, assumption). Provenance.
+_PROVENANCE = ("HAS_SECTION", "HAS_AC", "LINKED_TO", "SPECIFIED_BY", "WORKS_ON",
+               "FROM_RUN", "VERIFIED_BY", "RESTS_ON", "MENTIONS")
 
 
 def _graph(namespace: str):
@@ -158,6 +162,23 @@ def impact(namespace: str, node_id: str, max_depth: int = 6) -> Dict[str, Any]:
     by_type = {row[0]: row[1] for row in (res.result_set or [])}
     total = sum(by_type.values())
     return {"node_id": node_id, "impacted_total": total, "by_type": by_type}
+
+
+def provenance(namespace: str, node_id: str, max_depth: int = 5) -> Dict[str, Any]:
+    """Why does this node exist? — the upstream ancestry: nodes from which node_id is reachable along
+    provenance edges (its containers/specifiers/precedents), nearest first. Returns labeled ancestors so
+    a caller can narrate the chain ("this AC belongs to section S of spec D, which traces to decision X")."""
+    g = _graph(namespace)
+    q = (f"MATCH path=(a:Entity)-[:REL*1..{int(max_depth)}]->(t:Entity {{id:$nid}}) "
+         "WHERE ALL(rel IN relationships(path) WHERE rel.rtype IN $rt) "
+         "RETURN a.id AS id, a.label AS label, a.ntype AS ntype, min(length(path)) AS depth "
+         "ORDER BY depth ASC, ntype ASC LIMIT 50")
+    res = g.query(q, {"nid": node_id, "rt": list(_PROVENANCE)})
+    ancestors = [{"id": r[0], "label": r[1], "type": r[2], "depth": r[3]} for r in (res.result_set or [])]
+    by_type: Dict[str, int] = {}
+    for a in ancestors:
+        by_type[a["type"]] = by_type.get(a["type"], 0) + 1
+    return {"node_id": node_id, "ancestors_total": len(ancestors), "by_type": by_type, "ancestors": ancestors}
 
 
 def coverage_gaps(namespace: str) -> Dict[str, int]:

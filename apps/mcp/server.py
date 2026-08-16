@@ -274,6 +274,18 @@ def graph_freshness(owner: str = "", repo: str = "") -> Any:
 
 
 @mcp.tool()
+def graph_ask(question: str, owner: str = "", repo: str = "") -> Any:
+    """Ask a natural-language question answered by traversing the project's knowledge graph (not NL→SQL).
+    Handles impact ("if we remove X, what's affected?"), provenance ("why does X exist / what led to
+    it?"), coverage gaps, and hotspots — it routes the question, runs the traversal, and returns a
+    grounded answer with the underlying graph result + citations. Use for structural/dependency/why
+    questions; use query_project_data for relational counts and assemble_context for 'what does the
+    spec say'."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/graph/ask", json={"question": question})
+
+
+@mcp.tool()
 def get_prior_directions(owner: str = "", repo: str = "", subtypes: str = "steer,interrupt",
                          min_occurrences: int = 1, limit: int = 50, since_days: int = 0) -> Any:
     """Pull the recurring directions humans have already given agents working THIS repo —
