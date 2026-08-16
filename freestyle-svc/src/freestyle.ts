@@ -579,10 +579,13 @@ export interface AgentRunInput {
   maxTurns?: number;
   keepWarm?: boolean;                       // don't tear the VM down (session reuse); default false
   timeoutMs?: number;
-  // Skills to drop into the VM's ~/.claude/skills for THIS run (atlas #634) — workspace skills +
-  // any picked in the chat composer. Each { slug, skillMd } is written to <slug>/SKILL.md; the agent
-  // discovers them like personal skills, so no snapshot rebake is needed to add/update a skill.
-  skills?: { slug: string; skillMd: string }[];
+  // Skills for THIS run (atlas #634). ``skills`` = ALL active workspace skills (the AVAILABLE set):
+  // each { slug, name?, description?, skillMd } is written to <slug>/SKILL.md AND listed as a
+  // name+description catalog in the prompt, so the agent auto-selects one and Reads its SKILL.md on
+  // demand (Claude-parity progressive disclosure). ``forcedSkillSlugs`` = the chat-selected ones,
+  // injected in full ("apply these").
+  skills?: { slug: string; name?: string; description?: string; skillMd: string }[];
+  forcedSkillSlugs?: string[];
 }
 export interface AgentRunResult {
   ok: boolean;
@@ -715,13 +718,26 @@ export async function runAgentTurn(input: AgentRunInput): Promise<AgentRunResult
     await installSkills(vm, input.skills);
     const _skills = (input.skills ?? []).filter((s) => s && s.slug && s.skillMd);
     if (_skills.length) {
-      const CAP = 8, PER = 2400;
-      const blocks = _skills.slice(0, CAP).map((s) => `### ${s.slug}\n${s.skillMd.slice(0, PER)}`);
-      const more = _skills.length > CAP ? `\n\n(+${_skills.length - CAP} more in ~/.claude/skills)` : "";
-      systemPrompt +=
-        `\n\n## Skills (apply where relevant, atlas #634)\n` +
-        `These skills were selected for this task — follow them when they fit:\n\n` +
-        blocks.join("\n\n") + more;
+      const forced = new Set(input.forcedSkillSlugs ?? []);
+      const nameOf = (s: { slug: string; name?: string }) => s.name || s.slug;
+      const descOf = (s: { description?: string }) => (s.description || "").replace(/\s+/g, " ").slice(0, 240);
+      // Catalog = every available skill (name + description + where to read it). Lightweight, so the
+      // agent self-selects and Reads the full SKILL.md only when a task matches (progressive disclosure).
+      const catalog = _skills
+        .map((s) => `- **${nameOf(s)}** (\`${s.slug}\`): ${descOf(s)} — read \`/root/.claude/skills/${s.slug}/SKILL.md\` and follow it when it applies.`)
+        .join("\n");
+      let section =
+        `\n\n## Skills (atlas #634)\n` +
+        `When your task matches one of these skills, READ its SKILL.md and follow it — that is how you use a skill.\n\n` +
+        `Available skills:\n${catalog}`;
+      // Forced = chat-selected → inject in full so the agent definitely applies them this run.
+      const forcedItems = _skills.filter((s) => forced.has(s.slug));
+      if (forcedItems.length) {
+        const bodies = forcedItems.slice(0, 8)
+          .map((s) => `### ${nameOf(s)} (${s.slug})\n${s.skillMd.slice(0, 2400)}`).join("\n\n");
+        section += `\n\nThe user explicitly selected these skills for this task — apply them:\n\n${bodies}`;
+      }
+      systemPrompt += section;
     }
 
     // 2. Upload the driver + the run-config (secrets go in the config file, not the argv/log).

@@ -140,6 +140,7 @@ def run_agent_turn(*, user_prompt: str, system_prompt: str, anthropic_api_key: s
                    reuse_vm_id: Optional[str] = None, session_id: Optional[str] = None,
                    keep_warm: bool = False, timeout_ms: Optional[int] = None,
                    run_id: Optional[str] = None, skills: Optional[list] = None,
+                   forced_skill_slugs: Optional[list] = None,
                    http_timeout: float = 900.0) -> Optional[dict]:
     """Run ONE spec-writer agent turn inside a Freestyle VM (atlas #478) via freestyle-svc
     ``POST /agent/run`` — the Claude Agent SDK executes IN the VM (where the repo checkout + tools
@@ -165,10 +166,11 @@ def run_agent_turn(*, user_prompt: str, system_prompt: str, anthropic_api_key: s
         "mcpServers": mcp_servers or {},
         "maxTurns": max_turns, "reuseVmId": reuse_vm_id, "sessionId": session_id,
         "keepWarm": keep_warm, "timeoutMs": timeout_ms, "runId": run_id,
-        # Skills to drop into the VM's ~/.claude/skills for THIS run (atlas #634): workspace skills +
-        # any selected in the chat composer. Each = {slug, skillMd} (rendered SKILL.md). The agent
-        # discovers them like personal skills — no snapshot rebake needed.
+        # Skills for THIS run (atlas #634). ``skills`` = ALL active workspace skills (the available
+        # set: {slug, name, description, skillMd}) → catalog + files the agent can Read on demand.
+        # ``forcedSkillSlugs`` = the chat-selected ones, injected in full ("apply these").
         "skills": skills,
+        "forcedSkillSlugs": forced_skill_slugs,
     }
     # Drop None so the service applies its own defaults (mirrors the TS AgentRunInput optionals).
     body = {k: v for k, v in body.items() if v is not None}

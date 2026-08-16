@@ -146,7 +146,8 @@ def resolve_skills(db: Session, workspace_id, slugs: Optional[list] = None) -> l
         q = db.query(Skill).filter(Skill.workspace_id == workspace_id, Skill.is_active.is_(True))
         if slugs:
             q = q.filter(Skill.slug.in_([s for s in slugs if s]))
-        return [{"slug": s.slug, "skillMd": render_skill_md(s.name, s.description, s.body)}
+        return [{"slug": s.slug, "name": s.name, "description": s.description,
+                 "skillMd": render_skill_md(s.name, s.description, s.body)}
                 for s in q.all()]
     except Exception:
         return []
@@ -350,10 +351,11 @@ def run_spec_writer_sdk(
         subdir=subdir,
         extra_repos=extra_repos or None,
         allowed_tools=resolve_allowed_tools(db, repository, workspace_id),
-        # Only chat-SELECTED skills are injected into the (isolated) SDK prompt — injecting every
-        # active workspace skill on each turn would bloat/steer it (atlas #634). Baseline-all was
-        # inert for the SDK anyway (setting_sources=[]).
-        skills=resolve_skills(db, workspace_id, skill_slugs) if skill_slugs else [],
+        # Claude-parity auto-invoke (atlas #634): make ALL active workspace skills AVAILABLE (the VM
+        # gets a lightweight name+description catalog + each SKILL.md on disk to Read on demand), and
+        # mark the chat-SELECTED ones as forced (injected in full = "apply these").
+        skills=resolve_skills(db, workspace_id),
+        forced_skill_slugs=[s for s in (skill_slugs or []) if s],
         mcp_servers=mcp_servers,
         reuse_vm_id=reuse_vm_id,
         session_id=session_id,
