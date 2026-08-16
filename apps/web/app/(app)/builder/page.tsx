@@ -188,7 +188,9 @@ export default function BuilderPage() {
     if (!slug) { setSessions([]); return; }
     apiFetch<{ sessions: { id: string; title: string | null; folder?: string | null; document_id: string | null; updated_at?: string | null; last_message?: string | null }[] }>(
       `/workspaces/${slug}/chat-sessions`)
-      .then((r) => setSessions((r?.sessions ?? []).filter((s) => !s.document_id)
+      // Show ALL chats — including ones already turned into a spec (document_id set). They're real
+      // conversations that persist; filtering promoted ones out made them vanish on refresh (atlas #630).
+      .then((r) => setSessions((r?.sessions ?? [])
         .map((s) => ({ id: s.id, title: s.title, folder: s.folder, updated_at: s.updated_at, last_message: s.last_message }))))
       .catch(() => setSessions([]));
   }, []);
