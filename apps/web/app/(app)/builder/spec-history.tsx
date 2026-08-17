@@ -52,10 +52,14 @@ function lineDiff(oldText: string, newText: string): DiffRow[] {
   return rows;
 }
 
-export function SpecHistory({ owner, repo, docId }: { owner: string; repo: string; docId: string }) {
+export function SpecHistory({ owner, repo, docId, slug }: { owner?: string; repo?: string; docId: string; slug?: string }) {
   const qc = useQueryClient();
-  const base = `/repos/${owner}/${repo}/documents/${docId}`;
-  const { data: doc } = useApiQuery<ApiDoc>(queryKeys.docs.detail(owner, repo, docId), base);
+  // Scope-agnostic: a repo-bound spec uses /repos/{owner}/{repo}/…, a repo-less workspace spec uses
+  // /workspaces/{slug}/… (same revision list / view / diff / revert contract) — atlas.
+  const wsMode = Boolean(slug) && (!owner || !repo);
+  const base = wsMode ? `/workspaces/${slug}/documents/${docId}` : `/repos/${owner}/${repo}/documents/${docId}`;
+  const detailKey = wsMode ? ['builder', 'ws-doc-detail', slug, docId] : queryKeys.docs.detail(owner!, repo!, docId);
+  const { data: doc } = useApiQuery<ApiDoc>(detailKey, base);
   const revisions = doc?.revisions ?? [];
   const currentNum = doc?.current_revision?.revision_number ?? 0;
   const currentText = doc?.current_revision?.content_text || doc?.current_revision?.content || '';
@@ -108,7 +112,7 @@ export function SpecHistory({ owner, repo, docId }: { owner: string; repo: strin
     setReverting(true);
     try {
       await apiFetch(`${base}/revert`, { method: 'POST', body: JSON.stringify({ revision_number: rev.revision_number }) });
-      qc.invalidateQueries({ queryKey: queryKeys.docs.detail(owner, repo, docId) });
+      qc.invalidateQueries({ queryKey: detailKey });
       toast.success(`Reverted to v${rev.revision_number}`);
       setConfirmRevert(false); setViewing(null);
     } catch (e) { toast.error(e instanceof Error ? e.message : 'Revert failed'); } finally { setReverting(false); }

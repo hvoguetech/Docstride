@@ -934,12 +934,18 @@ async def workspace_document(
             DocumentRevision.id == document.draft_revision_id).first()
         if draft_rev:
             resp.draft_revision = DocumentRevisionResponse.model_validate(draft_rev)
-    resp.revisions = [
-        DocumentRevisionSummaryResponse.model_validate(r)
-        for r in db.query(DocumentRevision).filter(
-            DocumentRevision.document_id == document.id,
-        ).order_by(DocumentRevision.revision_number.desc()).all()
-    ]
+    # Flag each revision live/draft so the History panel can badge them and gate revert (mirrors the
+    # repo document GET). Without these the workspace History showed no live/draft markers.
+    _cur_id = document.current_revision_id
+    _draft_id = getattr(document, "draft_revision_id", None)
+    resp.revisions = []
+    for r in db.query(DocumentRevision).filter(
+        DocumentRevision.document_id == document.id,
+    ).order_by(DocumentRevision.revision_number.desc()).all():
+        item = DocumentRevisionSummaryResponse.model_validate(r)
+        item.is_live = (r.id == _cur_id)
+        item.is_draft = (_draft_id is not None and r.id == _draft_id)
+        resp.revisions.append(item)
     return resp
 
 
@@ -1006,6 +1012,69 @@ async def discard_workspace_draft(
             DocumentRevision.document_id == document.id).delete(synchronize_session=False)
         db.commit()
     return None
+
+
+@router.get("/documents/{doc_id}/revisions/{rev_id}", response_model=DocumentRevisionResponse)
+async def workspace_document_revision(
+    slug: str, doc_id: str, rev_id: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Full content of ONE revision of a workspace (repo-less) document — powers the History
+    view/diff for a repo-less spec (the repo ``/revisions/{id}`` route's twin)."""
+    _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user)
+    rev = db.query(DocumentRevision).filter(
+        DocumentRevision.id == rev_id, DocumentRevision.document_id == document.id).first()
+    if not rev:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Revision not found")
+    return DocumentRevisionResponse.model_validate(rev)
+
+
+class WorkspaceRevertRequest(BaseModel):
+    revision_number: int
+    summary: Optional[str] = None
+
+
+@router.post("/documents/{doc_id}/revert", response_model=DocumentRevisionResponse)
+async def revert_workspace_document(
+    slug: str, doc_id: str, body: WorkspaceRevertRequest,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Revert a workspace (repo-less) spec to a revision number — creates a NEW revision copying that
+    revision's content and points current at it, so history is preserved. The repo ``/revert`` twin."""
+    _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user, need_edit=True)
+    if getattr(document, "is_locked", False):
+        raise HTTPException(status_code=423,
+                            detail="Document is locked — unlock it first to make changes.")
+    target = db.query(DocumentRevision).filter(
+        DocumentRevision.document_id == document.id,
+        DocumentRevision.revision_number == body.revision_number).first()
+    if not target:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail=f"Revision #{body.revision_number} not found")
+    max_rev = (db.query(func.max(DocumentRevision.revision_number))
+               .filter(DocumentRevision.document_id == document.id).scalar() or 0)
+    new_rev = DocumentRevision(
+        document_id=document.id, revision_number=max_rev + 1, editor_id=current_user.id,
+        title=target.title, content_json=target.content_json, content_html=target.content_html,
+        content_text=target.content_text,
+        summary=body.summary or f"Reverted to revision #{body.revision_number}")
+    db.add(new_rev)
+    db.flush()
+    document.current_revision_id = new_rev.id
+    try:  # rebuild retrieval chunks after revert (best-effort)
+        from ..services import chunking
+        chunking.reindex_document(db, document)
+    except Exception:  # pragma: no cover
+        pass
+    db.commit()
+    db.refresh(new_rev)
+    try:  # re-decompose + re-embed the reverted content (best-effort)
+        from .documents import _schedule_spec_extraction, _schedule_doc_embedding
+        _schedule_spec_extraction(document.id)
+        _schedule_doc_embedding(document.id)
+    except Exception:  # pragma: no cover
+        pass
+    return DocumentRevisionResponse.model_validate(new_rev)
 
 
 class RouteDocumentRequest(BaseModel):

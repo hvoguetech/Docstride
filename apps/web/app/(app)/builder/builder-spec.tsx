@@ -8,10 +8,11 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { apiFetch } from '@/lib/use-api';
-import { FileText, Loader2, ExternalLink, ShieldCheck, AlertTriangle, Boxes, MessageSquare, GitBranch } from 'lucide-react';
+import { FileText, Loader2, ExternalLink, ShieldCheck, AlertTriangle, Boxes, MessageSquare, GitBranch, History } from 'lucide-react';
 import { LineCommentsView } from '@/app/(app)/[owner]/[repo]/docs/[docId]/line-comments-view';
 import { DocAnnotationLayer } from '@/app/(app)/[owner]/[repo]/docs/[docId]/doc-annotation-layer';
 import { renderMarkdown } from '@/lib/render-markdown';
+import { SpecHistory } from './spec-history';
 
 interface RevInfo { id: string; revision_number: number; is_live?: boolean; is_draft?: boolean }
 interface Doc {
@@ -58,6 +59,10 @@ export function BuilderSpec({ owner, repo, slug, docId, refreshTick, annotate: a
   const [internalAnnotate, setInternalAnnotate] = useState(false);
   const annotate = annotateProp ?? internalAnnotate;
   const setAnnotate = onAnnotateChange ?? setInternalAnnotate;
+  // Version history / diff / revert for a repo-less workspace spec (repo-bound specs get this via the
+  // SpecActions toolbar). Toggled from the header; the panel renders above the body.
+  const [showHistory, setShowHistory] = useState(false);
+  useEffect(() => { setShowHistory(false); }, [docId]);
 
   useEffect(() => {
     if (!docId) { setDoc(null); return; }
@@ -166,11 +171,30 @@ export function BuilderSpec({ owner, repo, slug, docId, refreshTick, annotate: a
             <MessageSquare className="h-3.5 w-3.5" /> {annotate ? 'Exit annotate' : 'Annotate'}
           </button>
         )}
+        {wsMode && (
+          <button
+            type="button"
+            onClick={() => setShowHistory((v) => !v)}
+            className={
+              'inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs ' +
+              (showHistory ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-accent hover:text-foreground')
+            }
+            title="Version history, diff & revert"
+          >
+            <History className="h-3.5 w-3.5" /> History
+          </button>
+        )}
         <Link href={wsMode ? `/workspaces/${slug}/docs/${doc.id}` : `/${owner}/${repo}/docs/${doc.id}`}
           className="shrink-0 text-xs text-primary hover:underline">
           <ExternalLink className="mr-0.5 inline h-3 w-3" />Open
         </Link>
       </div>
+
+      {/* Version history / diff / revert for a repo-less workspace spec (repo-bound specs get this in
+          the SpecActions toolbar). refreshTick re-mounts it so it reflects the latest revision. */}
+      {wsMode && showHistory && docId && (
+        <SpecHistory key={`hist-${docId}-${refreshTick ?? 0}`} slug={slug} docId={docId} />
+      )}
 
       {/* Draft status (atlas — draft/publish): chat edits stage into the draft; the live version stays
           frozen. Status-only here — Publish/Discard live in the chat, where you staged the edit. */}
