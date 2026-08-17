@@ -154,6 +154,14 @@ def test_graph_hotspots_top_n_query(api):
     assert req.url.params["top_n"] == "5"
 
 
+def test_graph_dedup_path_and_params(api):
+    server.graph_dedup(min_docs=3, owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "GET"
+    assert req.url.path == "/api/v1/repos/alice/repo/graph/dedup"
+    assert req.url.params["min_docs"] == "3"
+
+
 def test_graph_ask_path_and_body(api):
     server.graph_ask(question="why does auth exist?", owner="alice", repo="repo")
     req = api.requests[0]

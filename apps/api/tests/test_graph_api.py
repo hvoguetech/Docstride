@@ -46,6 +46,20 @@ def test_graph_impact_needs_ref(client, db, owner, repo, monkeypatch):
     assert client.get(_url(owner, repo, "impact")).status_code == 422  # no node ref
 
 
+def test_graph_dedup_proxy(client, db, owner, repo, monkeypatch):
+    ws = _ws(db, owner, repo)
+    monkeypatch.setattr(settings, "GRAPH_SVC_URL", "https://graph-svc.example")
+    seen = {}
+    monkeypatch.setattr(semantica_ingest, "graph_get",
+                        lambda p, q: (seen.update(path=p, params=q) or
+                                      {"namespace": q["namespace"], "suggestions": [], "count": 0}))
+    r = client.get(_url(owner, repo, "dedup"), params={"min_docs": 3})
+    assert r.status_code == 200
+    assert seen["path"] == "/dedup/suggest"
+    assert seen["params"]["min_docs"] == 3
+    assert seen["params"]["namespace"] == f"ws_{ws.id}"
+
+
 def test_graph_impact_by_issue_resolves_node(client, db, owner, repo, make_issue, monkeypatch):
     ws = _ws(db, owner, repo)
     issue = make_issue(); db.flush()

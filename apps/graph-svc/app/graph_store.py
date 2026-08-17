@@ -151,6 +151,26 @@ def merge_terms(namespace: str, terms: List[dict], mentions: List[dict]) -> None
 
 
 # ── queries ───────────────────────────────────────────────────────────────────────────────────────
+def list_terms(namespace: str, min_docs: int = 1, limit: int = 1500) -> List[tuple]:
+    """The glossary: (term_id, label, doc_count) for Term nodes mentioned by ≥ min_docs docs, most-
+    mentioned first. Feeds dedup candidate generation (atlas #636)."""
+    g = _graph(namespace)
+    q = ("MATCH (d:Entity)-[:REL {rtype:'MENTIONS'}]->(t:Entity {ntype:'Term'}) "
+         "WITH t, count(DISTINCT d) AS docs WHERE docs >= $m "
+         "RETURN t.id AS id, t.label AS label, docs ORDER BY docs DESC LIMIT $lim")
+    res = g.query(q, {"m": int(min_docs), "lim": int(limit)})
+    return [(r[0], r[1], r[2]) for r in (res.result_set or [])]
+
+
+def shared_mention_docs(namespace: str, id_a: str, id_b: str) -> int:
+    """How many docs mention BOTH terms — the evidence a candidate merge is real (atlas #636)."""
+    g = _graph(namespace)
+    res = g.query("MATCH (d:Entity)-[:REL {rtype:'MENTIONS'}]->(:Entity {id:$a}) "
+                  "WHERE (d)-[:REL {rtype:'MENTIONS'}]->(:Entity {id:$b}) RETURN count(DISTINCT d)",
+                  {"a": id_a, "b": id_b})
+    return res.result_set[0][0] if res.result_set else 0
+
+
 def impact(namespace: str, node_id: str, max_depth: int = 6) -> Dict[str, Any]:
     """Blast radius: downstream reachable set from node_id, grouped by type."""
     g = _graph(namespace)

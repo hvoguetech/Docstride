@@ -12,7 +12,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
 from .config import config
-from . import graph_store, extract
+from . import graph_store, extract, dedup
 
 app = FastAPI(title="atlas-graph-svc", version="0.1.0")
 
@@ -115,3 +115,12 @@ def hotspots(namespace: str, top_n: int = 10) -> Dict[str, Any]:
 @app.get("/stats", dependencies=[Depends(require_token)])
 def stats(namespace: str) -> Dict[str, Any]:
     return graph_store.stats(namespace)
+
+
+@app.get("/dedup/suggest", dependencies=[Depends(require_token)])
+async def dedup_suggest(namespace: str, min_docs: int = 2, limit: int = 50) -> Dict[str, Any]:
+    """Suggested near-duplicate glossary merges (atlas #636) — detection only, human-confirmed later."""
+    if not config.OPENAI_API_KEY:
+        raise HTTPException(status_code=503, detail="LLM not configured (OPENAI_API_KEY unset)")
+    suggestions = await dedup.suggest(namespace, min_docs=min_docs, limit=limit)
+    return {"namespace": namespace, "suggestions": suggestions, "count": len(suggestions)}

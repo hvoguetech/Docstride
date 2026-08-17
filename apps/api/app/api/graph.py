@@ -124,6 +124,22 @@ async def stats(
     return _call("/stats", {"namespace": _ns(repository)})
 
 
+@router.get("/dedup")
+async def dedup(
+    owner: str, repo: str,
+    min_docs: int = Query(2, ge=1, le=20),
+    limit: int = Query(50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Suggested near-duplicate glossary merges (atlas #636 / #629) — same concept, different surface form
+    (e.g. OMS ↔ Order Management System), with a canonical label, confidence, and shared-doc evidence.
+    Detection only: nothing is merged; these are suggestions for human confirmation."""
+    repository = _repo(owner, repo, db, current_user)
+    _require_graph()
+    return _call("/dedup/suggest", {"namespace": _ns(repository), "min_docs": min_docs, "limit": limit})
+
+
 @router.get("/freshness")
 async def freshness(
     owner: str, repo: str,

@@ -274,6 +274,16 @@ def graph_freshness(owner: str = "", repo: str = "") -> Any:
 
 
 @mcp.tool()
+def graph_dedup(min_docs: int = 2, limit: int = 50, owner: str = "", repo: str = "") -> Any:
+    """Suggested near-duplicate glossary terms in this project — the same concept written two ways (an
+    acronym vs its expansion like OMS ↔ Order Management System, or a synonym). Returns each pair with a
+    canonical label, a confidence, and how many docs mention both (evidence). Detection only — these are
+    suggestions for a human to confirm, nothing is merged. min_docs filters to terms used in ≥N docs."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/graph/dedup", params={"min_docs": min_docs, "limit": limit})
+
+
+@mcp.tool()
 def graph_ask(question: str, owner: str = "", repo: str = "") -> Any:
     """Ask a natural-language question answered by traversing the project's knowledge graph (not NL→SQL).
     Handles impact ("if we remove X, what's affected?"), provenance ("why does X exist / what led to
