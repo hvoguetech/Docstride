@@ -569,7 +569,12 @@ class SpecWriterEngine(run_engine.RunEngine):
             if not (parsed and parsed.get("sections")):
                 parsed = spec_body_parse.parse_body_to_structure(document.title, body)
             if parsed and parsed.get("sections"):
-                summary = spec_extraction.persist_extraction(db, document, parsed)
+                # SAVEPOINT: structuring is best-effort and MUST NOT be able to roll back the
+                # already-flushed draft revision. Without the nested transaction, a failed INSERT
+                # here poisons the session and detonates at the worker's outer commit, discarding
+                # the whole draft → a blank spec. The savepoint contains any such failure.
+                with db.begin_nested():
+                    summary = spec_extraction.persist_extraction(db, document, parsed)
                 logger.info("spec_writer structured %s: %s", document.id, summary)
         except Exception:  # pragma: no cover - structuring is best-effort
             logger.debug("spec section extraction after draft skipped", exc_info=True)

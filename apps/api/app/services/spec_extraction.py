@@ -257,7 +257,11 @@ def persist_extraction(db, document: Document, parsed: dict) -> dict:
                 existing_ac_by_norm[norm] = new_ac
                 counts["acs"] += 1
 
-            for spec in sec.get("test_case_specs", []) or []:
+            # test_case_specs.repository_id is NOT NULL — a proposed test binds to a repo for CI.
+            # A repo-less workspace spec has no repository, so skip its test-case rows entirely (the
+            # draft, sections, and acceptance criteria still persist). Staging a null-repo row here
+            # instead detonates at the caller's commit and rolls the whole draft back → a blank spec.
+            for spec in (sec.get("test_case_specs", []) or []) if document.repository_id else []:
                 span = spec.get("source_span", "")
                 spec_title = (spec.get("title") or "").strip()
                 if not spec_title or not _span_verified(span, normalized_doc):

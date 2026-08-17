@@ -63,6 +63,45 @@ def doc_with_content(db, repo, owner):
     return doc
 
 
+@pytest.fixture()
+def repoless_doc(db, owner):
+    """A workspace spec with no repository — repository_id is None (mirrors a /spec draft)."""
+    doc = Document(repository_id=None, title="Order Management Spec", author_id=owner.id,
+                   readiness="draft")
+    db.add(doc)
+    db.flush()
+    rev = DocumentRevision(
+        document_id=doc.id, revision_number=1, editor_id=owner.id, title=doc.title,
+        content_json={"type": "doc", "content": []}, content_html="<p></p>",
+        content_text=_DOC_TEXT,
+    )
+    db.add(rev)
+    db.flush()
+    doc.current_revision_id = rev.id
+    db.flush()
+    return doc
+
+
+def test_repoless_spec_skips_test_cases_and_commits(db, repoless_doc, monkeypatch):
+    """Regression: a repo-less spec must persist ACs/sections WITHOUT staging null-repo test cases.
+
+    test_case_specs.repository_id is NOT NULL; staging one for a repo-less doc used to detonate at
+    the caller's commit and roll back the whole drafted revision → a blank spec (the /spec bug).
+    """
+    monkeypatch.setattr(spec_extraction, "call_llm", lambda *a, **k: _LLM_JSON)
+    parsed = spec_extraction.extract_from_text(repoless_doc.title, _DOC_TEXT)
+    summary = spec_extraction.persist_extraction(db, repoless_doc, parsed)
+    db.commit()  # the poisoning failure would surface here, not at persist_extraction
+
+    assert summary["specs_created"] == 0                       # no test cases for a repo-less spec
+    assert summary["acs_created"] == 1                         # ACs still persist
+    assert db.query(TestCaseSpec).filter(
+        TestCaseSpec.document_id == repoless_doc.id).count() == 0
+    assert db.query(AcceptanceCriterion).join(
+        SpecSection, AcceptanceCriterion.section_id == SpecSection.id
+    ).filter(SpecSection.document_id == repoless_doc.id).count() == 1
+
+
 def test_call_llm_disabled_without_key():
     from app.services.llm import call_llm, is_enabled
     assert is_enabled() is False
