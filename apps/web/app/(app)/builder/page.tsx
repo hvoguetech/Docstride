@@ -668,6 +668,7 @@ export default function BuilderPage() {
               slug={workspaceSlug}
               sessionId={activeSessionId}
               sessionTitle={activeSessionTitle}
+              boundDocId={sessions.find((s) => s.id === activeSessionId)?.document_id || null}
               onPromoted={handleSpecDrafted}
               onSpecEdited={() => { setSpecRefreshTick((t) => t + 1); loadSpecs(); }}
               onOpenSpec={(docId) => { setActiveRepo(''); setActiveDoc({ slug: workspaceSlug, docId }); setActiveTab('spec'); }}
@@ -778,7 +779,15 @@ export default function BuilderPage() {
                 ) : wsActive ? (
                   // Repo-less (workspace-level) spec — read-only render via the workspace doc route.
                   // The action toolbar/annotations are repo-scoped, so they're omitted here.
-                  <BuilderSpec slug={wsActive.slug} docId={wsActive.docId} refreshTick={specRefreshTick} />
+                  <BuilderSpec slug={wsActive.slug} docId={wsActive.docId} refreshTick={specRefreshTick}
+                    onEditInChat={() => {
+                      // "Edit this version in chat" from History: focus the chat attached to this spec
+                      // (so the next message edits the just-reverted head), and refresh the Spec tab.
+                      const sess = sessions.find((s) => s.document_id === wsActive.docId);
+                      if (sess) setActiveSessionId(sess.id);
+                      setSpecRefreshTick((t) => t + 1);
+                      loadSpecs();
+                    }} />
                 ) : (
                   <EmptyState icon={FileText} title="Spec" blurb="Generate or pick a spec to read it here." />
                 )}

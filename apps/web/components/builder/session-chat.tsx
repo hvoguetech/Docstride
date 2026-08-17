@@ -32,12 +32,15 @@ interface Msg {
 const SPEC_CMD = /^\/spec(?:\s+([\s\S]*))?$/i;
 
 export function SessionChat({
-  slug, sessionId, sessionTitle, onPromoted, onSpecEdited, onOpenSpec, onImportRepo,
+  slug, sessionId, sessionTitle, boundDocId, onPromoted, onSpecEdited, onOpenSpec, onImportRepo,
   onNewSpec, onNewBlankSpec, specs, onSelectSpec, activeSpecId, onOpenScanPicker, onGenerateApp,
 }: {
   slug: string;
   sessionId: string;
   sessionTitle?: string | null;
+  // The spec this session is already attached to (its document_id), so reopening an attached chat
+  // still shows the spec link — local draftedDocId only knows about a /spec run in THIS mount (atlas).
+  boundDocId?: string | null;
   // Called after /spec drafts a spec — the host refreshes its lists. It does NOT navigate: /spec
   // keeps you in the conversation (the spec drafts in the right-pane Spec tab).
   onPromoted?: (documentId: string) => void;
@@ -195,10 +198,10 @@ export function SessionChat({
       <header className="flex items-center justify-between border-b border-border px-4 py-2.5">
         <div className="min-w-0">
           <h3 className="truncate text-sm font-semibold">{sessionTitle || 'New chat'}</h3>
-          {draftedDocId ? (
+          {(draftedDocId ?? boundDocId) ? (
             <p className="text-xs text-muted-foreground">
-              This chat is now a spec — drafting in the Spec tab.{' '}
-              <button type="button" onClick={() => onOpenSpec?.(draftedDocId)}
+              This chat is a spec — edits stage a draft in the Spec tab.{' '}
+              <button type="button" onClick={() => onOpenSpec?.((draftedDocId ?? boundDocId)!)}
                 className="inline-flex items-center gap-0.5 font-medium text-primary hover:underline">
                 View spec <ArrowUpRight className="h-3 w-3" />
               </button>

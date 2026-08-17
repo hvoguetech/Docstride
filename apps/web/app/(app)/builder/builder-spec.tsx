@@ -44,7 +44,7 @@ interface Lint {
   template_slug?: string | null;
 }
 
-export function BuilderSpec({ owner, repo, slug, docId, refreshTick, annotate: annotateProp, onAnnotateChange }: { owner?: string; repo?: string; slug?: string; docId?: string; refreshTick?: number; annotate?: boolean; onAnnotateChange?: (v: boolean) => void }) {
+export function BuilderSpec({ owner, repo, slug, docId, refreshTick, annotate: annotateProp, onAnnotateChange, onEditInChat }: { owner?: string; repo?: string; slug?: string; docId?: string; refreshTick?: number; annotate?: boolean; onAnnotateChange?: (v: boolean) => void; onEditInChat?: () => void }) {
   // Workspace mode: a repo-less (workspace-level) spec, read via /workspaces/{slug}/documents/{id}.
   // Repo-only extras (structure-lint, line comments, span annotations) have no workspace route, so
   // they're skipped here and the body renders as plain read-only markdown.
@@ -193,7 +193,8 @@ export function BuilderSpec({ owner, repo, slug, docId, refreshTick, annotate: a
       {/* Version history / diff / revert for a repo-less workspace spec (repo-bound specs get this in
           the SpecActions toolbar). refreshTick re-mounts it so it reflects the latest revision. */}
       {wsMode && showHistory && docId && (
-        <SpecHistory key={`hist-${docId}-${refreshTick ?? 0}`} slug={slug} docId={docId} />
+        <SpecHistory key={`hist-${docId}-${refreshTick ?? 0}`} slug={slug} docId={docId}
+          onEditInChat={onEditInChat} />
       )}
 
       {/* Draft status (atlas — draft/publish): chat edits stage into the draft; the live version stays

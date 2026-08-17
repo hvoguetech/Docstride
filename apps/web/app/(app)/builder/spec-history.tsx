@@ -10,7 +10,7 @@ import { useApiQuery } from '@/lib/api-query';
 import { queryKeys } from '@/lib/query-keys';
 import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
-import { Loader2, RotateCcw } from 'lucide-react';
+import { Loader2, RotateCcw, MessageSquare } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 
@@ -52,7 +52,7 @@ function lineDiff(oldText: string, newText: string): DiffRow[] {
   return rows;
 }
 
-export function SpecHistory({ owner, repo, docId, slug }: { owner?: string; repo?: string; docId: string; slug?: string }) {
+export function SpecHistory({ owner, repo, docId, slug, onEditInChat }: { owner?: string; repo?: string; docId: string; slug?: string; onEditInChat?: () => void }) {
   const qc = useQueryClient();
   // Scope-agnostic: a repo-bound spec uses /repos/{owner}/{repo}/…, a repo-less workspace spec uses
   // /workspaces/{slug}/… (same revision list / view / diff / revert contract) — atlas.
@@ -118,6 +118,25 @@ export function SpecHistory({ owner, repo, docId, slug }: { owner?: string; repo
     } catch (e) { toast.error(e instanceof Error ? e.message : 'Revert failed'); } finally { setReverting(false); }
   };
 
+  // One-click "edit this version in chat": bring the chosen version's content to the head (revert —
+  // unless it's already the live/draft head), then hand off to the chat composer (onEditInChat). The
+  // chat edits the head, so after this the next message refines exactly this version (atlas).
+  const editInChat = async (rev: ApiRevision) => {
+    const needsRevert = !rev.is_live && !rev.is_draft && rev.revision_number !== currentNum;
+    setReverting(true);
+    try {
+      if (needsRevert) {
+        await apiFetch(`${base}/revert`, { method: 'POST', body: JSON.stringify({ revision_number: rev.revision_number }) });
+        qc.invalidateQueries({ queryKey: detailKey });
+        toast.success(`Reverted to v${rev.revision_number} — now ask the chat to change it`);
+      } else {
+        toast.message('Ask the chat to change this spec');
+      }
+      setConfirmRevert(false); setViewing(null);
+      onEditInChat?.();
+    } catch (e) { toast.error(e instanceof Error ? e.message : 'Could not start editing'); } finally { setReverting(false); }
+  };
+
   if (!revisions.length) {
     return <div className="rounded-md border p-2 text-xs text-muted-foreground">No revisions yet.</div>;
   }
@@ -147,8 +166,15 @@ export function SpecHistory({ owner, repo, docId, slug }: { owner?: string; repo
                 </select>
               </label>
             )}
+            {onEditInChat && (
+              <Button variant="secondary" size="sm" className="ml-auto" disabled={reverting}
+                onClick={() => editInChat(viewing)}>
+                <MessageSquare className="mr-1.5 h-3.5 w-3.5" /> Edit in chat
+              </Button>
+            )}
             {!viewing.is_live && !viewing.is_draft && viewing.revision_number !== currentNum && (
-              <Button variant="outline" size="sm" className="ml-auto" onClick={() => setConfirmRevert(true)}>
+              <Button variant="outline" size="sm" className={onEditInChat ? '' : 'ml-auto'}
+                onClick={() => setConfirmRevert(true)}>
                 <RotateCcw className="mr-1.5 h-3.5 w-3.5" /> Revert
               </Button>
             )}
@@ -189,25 +215,39 @@ export function SpecHistory({ owner, repo, docId, slug }: { owner?: string; repo
       ) : (
         <div className="space-y-1">
           {revisions.map((rev) => (
-            <button
-              key={rev.id}
-              type="button"
-              onClick={() => openRevision(rev)}
-              className="flex w-full items-start gap-2 rounded p-1.5 text-left hover:bg-accent"
-            >
-              <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-muted text-[10px] font-mono font-bold">{rev.revision_number}</span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate">
-                  {rev.summary || 'No summary'}
-                  {rev.is_live ? (
-                    <span className="ml-1.5 rounded bg-emerald-100 px-1 py-0.5 text-[9px] font-medium uppercase text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">live</span>
-                  ) : rev.is_draft ? (
-                    <span className="ml-1.5 rounded bg-amber-100 px-1 py-0.5 text-[9px] font-medium uppercase text-amber-800 dark:bg-amber-950/50 dark:text-amber-200">draft</span>
-                  ) : null}
+            <div key={rev.id} className="group flex items-start gap-2 rounded p-1.5 hover:bg-accent">
+              <button
+                type="button"
+                onClick={() => openRevision(rev)}
+                className="flex min-w-0 flex-1 items-start gap-2 text-left"
+              >
+                <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-muted text-[10px] font-mono font-bold">{rev.revision_number}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate">
+                    {rev.summary || 'No summary'}
+                    {rev.is_live ? (
+                      <span className="ml-1.5 rounded bg-emerald-100 px-1 py-0.5 text-[9px] font-medium uppercase text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">live</span>
+                    ) : rev.is_draft ? (
+                      <span className="ml-1.5 rounded bg-amber-100 px-1 py-0.5 text-[9px] font-medium uppercase text-amber-800 dark:bg-amber-950/50 dark:text-amber-200">draft</span>
+                    ) : null}
+                  </span>
+                  <span className="block text-[11px] text-muted-foreground">{rev.editor_id}</span>
                 </span>
-                <span className="block text-[11px] text-muted-foreground">{rev.editor_id}</span>
-              </span>
-            </button>
+              </button>
+              {/* One-click "edit this version in chat": revert to it (if it's an older version) then
+                  hand off to the composer. Shown on row hover; the live/draft head needs no revert. */}
+              {onEditInChat && (
+                <button
+                  type="button"
+                  onClick={() => editInChat(rev)}
+                  disabled={reverting}
+                  title="Bring this version to the top and edit it in chat"
+                  className="shrink-0 self-center inline-flex items-center gap-1 rounded px-1.5 py-1 text-[11px] text-primary opacity-0 transition hover:bg-primary/10 focus:opacity-100 group-hover:opacity-100"
+                >
+                  <MessageSquare className="h-3 w-3" /> Edit in chat
+                </button>
+              )}
+            </div>
           ))}
         </div>
       )}
