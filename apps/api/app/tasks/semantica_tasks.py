@@ -31,10 +31,13 @@ def _debounce_acquire(workspace_id: str) -> bool:
 
 
 @celery.task(name="semantica.reindex_workspace", bind=True, max_retries=1, default_retry_delay=30)
-def reindex_workspace_task(self, workspace_id: str | None = None, repository_id: str | None = None):
+def reindex_workspace_task(self, workspace_id: str | None = None, repository_id: str | None = None,
+                           with_terms: bool = False, force: bool = False):
     # Enabled when a target is configured — the Atlas-owned graph-svc (GRAPH_SVC_URL, intended path) OR
     # the legacy Semantica service (SEMANTICA_URL). Checking only SEMANTICA_URL silently disabled every
     # event-driven reindex on a graph-svc-only config → the graph went stale (atlas #632 follow-up).
+    # with_terms/force: events call structural-only + debounced (cheap); a manual "Reindex now" button
+    # passes with_terms=True + force=True for a full, non-debounced pass (atlas #635).
     if not settings.SEMANTICA_INGEST_ENABLED or not (settings.GRAPH_SVC_URL or settings.SEMANTICA_URL):
         return {"status": "disabled"}
     db = SessionLocal()
@@ -46,12 +49,11 @@ def reindex_workspace_task(self, workspace_id: str | None = None, repository_id:
         if not wid:
             return {"status": "no_workspace"}
         wid = str(wid)
-        if not _debounce_acquire(wid):
+        if not force and not _debounce_acquire(wid):
             return {"status": "debounced", "workspace_id": wid}
 
         from ..services import semantica_ingest
-        # Structural-only on events (cheap); the periodic reconcile does the LLM term pass.
-        res = semantica_ingest.reindex_workspace(db, wid, with_terms=False)
+        res = semantica_ingest.reindex_workspace(db, wid, with_terms=with_terms)
         if res.get("status") == "pushed":
             _mark_fresh(wid)
         return {"status": res.get("status"), "workspace_id": wid,

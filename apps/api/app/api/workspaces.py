@@ -460,6 +460,25 @@ async def reindex_onyx(
     return index_workspace(db, ws.id)
 
 
+@router.post("/{slug}/graph/reindex")
+async def reindex_graph(
+    slug: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """(Re)index this workspace's docs/specs into the Semantica knowledge graph — full pass (structural
+    spine + LLM term glossary). Runs async on the worker (a full pass can take a while); owner only (atlas
+    #635). The graph is a derived read-model over Postgres, so nothing is written back to app data."""
+    ws = _ws_owner_or_403(slug, db, current_user)
+    if not (settings.SEMANTICA_INGEST_ENABLED and settings.GRAPH_SVC_URL):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="Knowledge graph is not configured (SEMANTICA_INGEST_ENABLED + GRAPH_SVC_URL).")
+    from ..celery_app import celery
+    celery.send_task("semantica.reindex_workspace",
+                     kwargs={"workspace_id": str(ws.id), "with_terms": True, "force": True})
+    return {"status": "queued", "workspace_id": str(ws.id)}
+
+
 @router.delete("/{slug}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_workspace(
     slug: str,

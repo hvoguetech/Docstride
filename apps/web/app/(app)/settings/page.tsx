@@ -43,6 +43,7 @@ import {
   Key,
   Copy,
   Database,
+  Network,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -193,6 +194,20 @@ export default function SettingsPage() {
     } catch (e: any) {
       setOnyxMsg({ ok: false, text: e.message || 'Reindex failed' });
     } finally { setOnyxBusy(false); }
+  };
+
+  // Knowledge graph (Semantica/graph-svc) — reindex this workspace's docs/specs into the graph.
+  const [graphBusy, setGraphBusy] = useState(false);
+  const [graphMsg, setGraphMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const reindexGraph = async () => {
+    if (!workspace) return;
+    setGraphBusy(true); setGraphMsg(null);
+    try {
+      await apiFetch(`/workspaces/${workspace.slug}/graph/reindex`, { method: 'POST' });
+      setGraphMsg({ ok: true, text: 'Reindex started — the knowledge graph updates in the background (structural spine + term glossary).' });
+    } catch (e: any) {
+      setGraphMsg({ ok: false, text: e.message || 'Reindex failed' });
+    } finally { setGraphBusy(false); }
   };
 
   // Slack app install ("Add to Slack") — owner only.
@@ -700,6 +715,37 @@ export default function SettingsPage() {
               </Button>
               <span className="text-xs text-muted-foreground">
                 Ensures the project exists and re-indexes all documents in this workspace.
+              </span>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Knowledge graph (Semantica/graph-svc) — owner only (storageCanManage ⇒ owner) */}
+      {storageCanManage && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2"><Network className="h-5 w-5" /> Knowledge graph</CardTitle>
+            <CardDescription>
+              This workspace&apos;s documents, specs, issues &amp; decisions are indexed into a per-workspace
+              knowledge graph (structural links + a term glossary), kept fresh automatically on every edit and
+              a periodic sweep. It powers impact / provenance / coverage and graph Q&amp;A. Reindex to rebuild it now.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {graphMsg && (
+              <div className={`text-sm rounded-md px-3 py-2 ${graphMsg.ok
+                ? 'bg-green-50 text-green-700 dark:bg-green-950 dark:text-green-300'
+                : 'bg-red-50 text-red-700 dark:bg-red-950 dark:text-red-300'}`}>
+                {graphMsg.text}
+              </div>
+            )}
+            <div className="flex items-center gap-2">
+              <Button size="sm" onClick={reindexGraph} disabled={graphBusy}>
+                {graphBusy && <Loader2 className="h-4 w-4 mr-1 animate-spin" />} Reindex now
+              </Button>
+              <span className="text-xs text-muted-foreground">
+                Rebuilds the graph for every document in this workspace (runs in the background).
               </span>
             </div>
           </CardContent>

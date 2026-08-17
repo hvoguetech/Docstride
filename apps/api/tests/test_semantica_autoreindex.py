@@ -66,6 +66,25 @@ def test_reindex_entity_task_disabled(monkeypatch):
     assert res["status"] == "disabled"
 
 
+def test_reindex_task_force_bypasses_debounce_and_requests_terms(monkeypatch):
+    """The manual 'Reindex now' button (atlas #635) passes force=True + with_terms=True — a full,
+    non-debounced pass — while events still debounce + go structural-only."""
+    from app.services import semantica_ingest
+    monkeypatch.setattr(settings, "SEMANTICA_INGEST_ENABLED", True)
+    monkeypatch.setattr(settings, "GRAPH_SVC_URL", "https://g.example")
+    monkeypatch.setattr(settings, "SEMANTICA_URL", None)
+    monkeypatch.setattr(semantica_tasks, "_debounce_acquire", lambda *a, **k: False)  # would normally debounce
+    monkeypatch.setattr(semantica_tasks, "_mark_fresh", lambda wid: None)
+    seen = {}
+    monkeypatch.setattr(semantica_ingest, "reindex_workspace",
+                        lambda db, wid, with_terms=False: seen.update(wid=wid, with_terms=with_terms) or {"status": "pushed"})
+    res = semantica_tasks.reindex_workspace_task.apply(
+        kwargs={"workspace_id": "w1", "with_terms": True, "force": True}).get()
+    assert res["status"] == "pushed" and seen["with_terms"] is True     # forced full pass
+    res2 = semantica_tasks.reindex_workspace_task.apply(kwargs={"workspace_id": "w1"}).get()
+    assert res2["status"] == "debounced"                                # unforced → debounce still applies
+
+
 def test_reindex_workspace_task_gate_accepts_graph_svc_only(monkeypatch):
     """Regression (atlas #632): a GRAPH_SVC_URL-only config (no legacy SEMANTICA_URL) must NOT disable the
     workspace reindex — the gate previously checked SEMANTICA_URL only and silently no-op'd."""
