@@ -199,7 +199,7 @@ export default function BuilderPage() {
 
   // Chat sessions (atlas #527) — pre-spec conversations that live in the Builder. Only the
   // NOT-yet-promoted ones (no document_id) are "chats"; promoted ones appear as specs above.
-  const [sessions, setSessions] = useState<{ id: string; title: string | null; folder?: string | null; updated_at?: string | null; last_message?: string | null }[]>([]);
+  const [sessions, setSessions] = useState<{ id: string; title: string | null; folder?: string | null; document_id?: string | null; updated_at?: string | null; last_message?: string | null }[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
 
   const loadSpecs = useCallback(() => {
@@ -214,8 +214,10 @@ export default function BuilderPage() {
       `/workspaces/${slug}/chat-sessions`)
       // Show ALL chats — including ones already turned into a spec (document_id set). They're real
       // conversations that persist; filtering promoted ones out made them vanish on refresh (atlas #630).
+      // Keep document_id: a promoted chat's spec must stay reachable so selecting it shows the spec
+      // in the right-pane Spec tab (dropping it here left every chat's Spec tab blank, atlas #630).
       .then((r) => setSessions((r?.sessions ?? [])
-        .map((s) => ({ id: s.id, title: s.title, folder: s.folder, updated_at: s.updated_at, last_message: s.last_message }))))
+        .map((s) => ({ id: s.id, title: s.title, folder: s.folder, document_id: s.document_id, updated_at: s.updated_at, last_message: s.last_message }))))
       .catch(() => setSessions([]));
   }, []);
 
@@ -255,7 +257,24 @@ export default function BuilderPage() {
     } catch { /* stay put on failure */ }
   };
 
-  const pickSession = (id: string) => { setActiveDoc(null); setActiveSessionId(id); };
+  // Select a chat: the conversation owns the middle pane. If this chat already produced a spec
+  // (document_id set), bind it so the right-pane Spec tab shows that spec immediately on select or
+  // refresh — otherwise a promoted chat's Spec tab sat permanently blank (atlas #630). Repo-bound
+  // specs resolve owner/repo from the spec list; a repo-less workspace spec renders via the slug.
+  const pickSession = (id: string) => {
+    setActiveSessionId(id);
+    const docId = sessions.find((s) => s.id === id)?.document_id || null;
+    if (!docId) { setActiveDoc(null); setActiveRepo(''); return; }
+    const row = allSpecs.find((s) => s.id === docId);
+    if (row?.owner && row?.repo) {
+      setActiveRepo(`${row.owner}/${row.repo}`);
+      setActiveDoc({ owner: row.owner, repo: row.repo, docId });
+    } else {
+      setActiveRepo('');
+      setActiveDoc({ slug: workspaceSlug, docId });
+    }
+    setActiveTab('spec');   // land on the spec so a promoted chat's doc is visible right away
+  };
 
   // Rail row actions — rename / delete / promote-to-spec, so a chat is manageable in place.
   const renameSession = async (id: string, current: string | null) => {
