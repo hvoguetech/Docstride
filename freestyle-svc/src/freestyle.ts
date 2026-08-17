@@ -231,6 +231,10 @@ async function waitForReady(vm: VmHandle, devPort: number, attempts: number): Pr
 // The toolchain that brings a Freestyle VM to parity with the E2B claude-runner image. Shared by
 // the boot-time prepare (below) and the snapshot builder (build-image.ts) so they never drift.
 export const TOOLCHAIN_STEPS: string[] = [
+  // $HOME is unset in the VM exec env — set it so installers that write to ~ (claude → ~/.local,
+  // bun → ~/.bun) and our `cp "$HOME/…"` steps resolve to /root instead of / (atlas #634). Persists
+  // for every step below since they run in one shell.
+  `export HOME="\${HOME:-/root}"`,
   `export DEBIAN_FRONTEND=noninteractive`,
   `(apt-get update && apt-get install -y --no-install-recommends build-essential git curl wget ca-certificates gnupg jq ripgrep unzip postgresql-client sqlite3 python3-venv python3-pip openssh-client) || true`,
   `(command -v gh >/dev/null 2>&1) || (curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg && chmod go+r /usr/share/keyrings/githubcli-archive-keyring.gpg && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list && apt-get update && apt-get install -y gh) || true`,

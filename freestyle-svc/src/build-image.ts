@@ -31,7 +31,8 @@ async function bakeRosSkills(vm: any): Promise<void> {
   );
   await vm.fs.writeTextFile("/tmp/claude.tar.gz.b64", tar.toString("base64"));
   const r: any = await vm.exec({
-    command: `bash -lc 'base64 -d /tmp/claude.tar.gz.b64 | tar xzf - -C "$HOME" && echo "skills: $(ls "$HOME/.claude/skills" | wc -l)"'`,
+    // $HOME is unset in the VM exec env → resolve it so skills extract into /root/.claude, not / (atlas #634).
+    command: `bash -lc 'export HOME="\${HOME:-/root}"; mkdir -p "$HOME" && base64 -d /tmp/claude.tar.gz.b64 | tar xzf - -C "$HOME" && echo "skills: $(ls "$HOME/.claude/skills" | wc -l)"'`,
     timeoutMs: 30000,
   });
   console.log("BUILD-IMAGE: baked ros skills/hooks/settings →", `${r.stdout ?? ""}`.trim());
