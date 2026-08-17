@@ -238,6 +238,10 @@ export const TOOLCHAIN_STEPS: string[] = [
   // install pnpm into the /usr/local prefix (→ /usr/local/bin/pnpm, on PATH). Uses node's npm, no
   // external download. Best-effort.
   `npm install -g --prefix /usr/local pnpm@latest >/dev/null 2>&1 && /usr/local/bin/pnpm --version || true`,
+  // yarn (classic) into /usr/local/bin, same reason as pnpm (nvm global prefix isn't on the login PATH).
+  `npm install -g --prefix /usr/local yarn@latest >/dev/null 2>&1 && /usr/local/bin/yarn --version || true`,
+  // bun (atlas #634 follow-up) — installs to ~/.bun/bin; copy onto the login PATH like claude.
+  `(command -v bun >/dev/null 2>&1) || (curl -fsSL https://bun.sh/install | bash && cp "$HOME/.bun/bin/bun" /usr/local/bin/bun && chmod 0755 /usr/local/bin/bun) || true`,
   `(command -v uv >/dev/null 2>&1) || (curl -fsSL https://astral.sh/uv/install.sh | sh) || true`,
   `(npx -y playwright@latest install --with-deps chromium) || true`,
   // Claude Code CLI — makes the VM agent-capable (build from spec inside the preview VM). Download
