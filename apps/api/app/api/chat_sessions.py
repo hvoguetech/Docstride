@@ -366,51 +366,61 @@ async def promote_to_spec(
     from ..services import document_categories
 
     s = _session_or_404(session_id, db, current_user)
+
+    # Already promoted: for the /spec command (draft=True) RE-DRAFT against the existing doc rather
+    # than no-op — so re-running /spec redrafts from the (updated) conversation and, crucially,
+    # RECOVERS a spec whose first draft run failed and left the doc blank (there's otherwise no UI
+    # path back to a drafted spec). Without draft (legacy blank promote) it stays a no-op so we never
+    # create a duplicate doc.
     if s.document_id:
-        return {"document_id": str(s.document_id), "already_promoted": True}
+        existing = db.query(Document).filter(Document.id == s.document_id).first()
+        if existing is None or not data.draft:
+            return {"document_id": str(s.document_id), "already_promoted": True}
+        doc = existing
+        title = doc.title
+    else:
+        category = None
+        if data.category_slug:
+            try:
+                category = document_categories.resolve(db, s.workspace_id, category=data.category_slug)
+            except ValueError:
+                raise HTTPException(status_code=422, detail="Unknown document type")
 
-    category = None
-    if data.category_slug:
-        try:
-            category = document_categories.resolve(db, s.workspace_id, category=data.category_slug)
-        except ValueError:
-            raise HTTPException(status_code=422, detail="Unknown document type")
+        title = (data.title or s.title or "Untitled spec")[:200]
+        # File a repo-less (workspace-level) spec into the workspace's 'Drafts' folder so it's organized
+        # from creation instead of landing at the Documents root. Repo-bound specs live under their
+        # project, so they're left folder-less here. Best-effort.
+        folder_id = None
+        if s.repository_id is None and s.workspace_id is not None:
+            from ..services import spec_folders
+            _drafts = spec_folders.ensure_drafts_folder(db, s.workspace_id)
+            folder_id = _drafts.id if _drafts else None
+        doc = Document(
+            repository_id=s.repository_id,
+            workspace_id=s.workspace_id,
+            folder_id=folder_id,
+            title=title,
+            author_id=current_user.id,
+            authored_by_type=(getattr(current_user, "user_type", "human") or "human"),
+            context_type=ContextType.durable_knowledge,
+            category_id=category.id if category else None,
+        )
+        db.add(doc)
+        db.flush()
+        rev = DocumentRevision(
+            document_id=doc.id, revision_number=1, editor_id=current_user.id, title=title,
+            content_json={}, content_html="", content_text="", summary="Created from a chat session",
+        )
+        db.add(rev)
+        db.flush()
+        doc.current_revision_id = rev.id
 
-    title = (data.title or s.title or "Untitled spec")[:200]
-    # File a repo-less (workspace-level) spec into the workspace's 'Drafts' folder so it's organized
-    # from creation instead of landing at the Documents root. Repo-bound specs live under their
-    # project, so they're left folder-less here. Best-effort.
-    folder_id = None
-    if s.repository_id is None and s.workspace_id is not None:
-        from ..services import spec_folders
-        _drafts = spec_folders.ensure_drafts_folder(db, s.workspace_id)
-        folder_id = _drafts.id if _drafts else None
-    doc = Document(
-        repository_id=s.repository_id,
-        workspace_id=s.workspace_id,
-        folder_id=folder_id,
-        title=title,
-        author_id=current_user.id,
-        authored_by_type=(getattr(current_user, "user_type", "human") or "human"),
-        context_type=ContextType.durable_knowledge,
-        category_id=category.id if category else None,
-    )
-    db.add(doc)
-    db.flush()
-    rev = DocumentRevision(
-        document_id=doc.id, revision_number=1, editor_id=current_user.id, title=title,
-        content_json={}, content_html="", content_text="", summary="Created from a chat session",
-    )
-    db.add(rev)
-    db.flush()
-    doc.current_revision_id = rev.id
-
-    # Attach the conversation to the new spec and link the session both ways.
-    s.document_id = doc.id
-    db.query(SessionMessage).filter(SessionMessage.session_id == s.id).update(
-        {SessionMessage.document_id: doc.id}, synchronize_session=False
-    )
-    db.commit()
+        # Attach the conversation to the new spec and link the session both ways.
+        s.document_id = doc.id
+        db.query(SessionMessage).filter(SessionMessage.session_id == s.id).update(
+            {SessionMessage.document_id: doc.id}, synchronize_session=False
+        )
+        db.commit()
 
     # Draft-now (/spec command): seed a spec_writer run from the transcript + the extra prompt, so the
     # spec streams in a first draft (same run path as Generate) instead of starting blank.
