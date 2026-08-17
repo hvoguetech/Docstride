@@ -89,18 +89,20 @@ export function BuilderImpact({ slug, docId, owner, repo }: { slug: string; docI
   }, [slug, docId]);
   useEffect(() => { load(); }, [load]);
 
-  // graph-svc multi-hop blast radius for this doc's node (repo-scoped). Fail-open: 503 when GRAPH_SVC_URL
-  // is unset / the graph isn't built → we simply don't render the graph section.
+  // graph-svc multi-hop blast radius for this doc's node. The graph is workspace-namespaced, so a
+  // repo-less spec addresses the SAME substrate via /workspaces/{slug}/graph — no repo needed (atlas:
+  // a spec is a spec). Repo-bound specs keep the repo route. Fail-open: 503/empty → section hidden.
   useEffect(() => {
-    if (!owner || !repo || !docId) { setGraph(null); setFresh(null); return; }
+    if (!docId) { setGraph(null); setFresh(null); return; }
+    const base = (owner && repo) ? `/repos/${owner}/${repo}/graph` : (slug ? `/workspaces/${slug}/graph` : null);
+    if (!base) { setGraph(null); setFresh(null); return; }
     let cancelled = false;
-    const base = `/repos/${owner}/${repo}/graph`;
     apiFetch<Freshness>(`${base}/freshness`).then((f) => { if (!cancelled) setFresh(f); }).catch(() => { if (!cancelled) setFresh(null); });
     apiFetch<GraphImpact>(`${base}/impact?document_id=${docId}&max_depth=6`)
       .then((r) => { if (!cancelled) setGraph(r); })
       .catch(() => { if (!cancelled) setGraph(null); });
     return () => { cancelled = true; };
-  }, [owner, repo, docId]);
+  }, [owner, repo, slug, docId]);
 
   if (!docId) return <div className="text-sm text-muted-foreground">Open a spec to see its impact graph.</div>;
   if (loading && !g) return <div className="flex justify-center py-8"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>;

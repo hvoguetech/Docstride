@@ -180,7 +180,7 @@ from .api.code_index import router as code_index_router
 from .api.beads_api import router as beads_router
 from .api.reviews import router as reviews_router
 from .api.context import router as context_router
-from .api.graph import router as graph_router
+from .api.graph import router as graph_router, ws_router as graph_ws_router
 from .api.runs import router as runs_router
 from .api.run_analysis import router as run_analysis_router
 from .api.proposals import router as proposals_router
@@ -272,6 +272,7 @@ app.include_router(beads_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/
 app.include_router(beads_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/beads", tags=["tasks"], include_in_schema=False)
 app.include_router(context_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/context", tags=["context"])
 app.include_router(graph_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/graph", tags=["graph"])
+app.include_router(graph_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/graph", tags=["graph"])
 app.include_router(rework_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/rework", tags=["rework"])
 # run_analysis is a SECOND router on the /runs prefix (nhi.10 deep-debugging). It is
 # registered BEFORE runs_router so its static path GET /runs/diff matches ahead of

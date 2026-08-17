@@ -154,3 +154,87 @@ async def ask(
     from ..services import ai_stage_resolver, graph_qa
     creds = ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_writer")
     return graph_qa.answer(db, body.question, repository, creds=creds)
+
+
+# ── Workspace-addressable graph surface ──────────────────────────────────────
+# The graph namespace IS the workspace (ws_<workspace_id>) — a repo only ever served to resolve that
+# workspace. So repo-less workspace specs are first-class here: address the SAME substrate by slug, no
+# repo (real or default) required (atlas — "a spec is a spec"). Mounted at /workspaces/{slug}/graph.
+ws_router = APIRouter()
+
+
+def _workspace(slug: str, db: Session, current_user: User):
+    from .workspace_scoped import get_workspace_or_404
+    return get_workspace_or_404(slug, db, current_user)
+
+
+def _ns_ws(workspace) -> str:
+    return f"ws_{workspace.id}"
+
+
+@ws_router.get("/impact")
+async def ws_impact(
+    slug: str,
+    node_id: str = "", document_id: str = "", section_id: str = "",
+    max_depth: int = Query(6, ge=1, le=10),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Downstream blast radius for a workspace spec's node — identify it by node_id / document_id /
+    section_id. Workspace-namespaced, so no repo needed (the repo-scoped twin's workspace-native form)."""
+    workspace = _workspace(slug, db, current_user)
+    _require_graph()
+    ns = _ns_ws(workspace)
+    nid = node_id or (f"{ns}:{document_id}" if document_id else (f"{ns}:{section_id}" if section_id else ""))
+    if not nid:
+        raise HTTPException(status_code=422, detail="provide node_id, document_id, or section_id")
+    return _call("/impact", {"namespace": ns, "node_id": nid, "max_depth": max_depth})
+
+
+@ws_router.get("/coverage")
+async def ws_coverage(
+    slug: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Structural accountability gaps for this workspace's graph."""
+    workspace = _workspace(slug, db, current_user)
+    _require_graph()
+    return _call("/coverage", {"namespace": _ns_ws(workspace)})
+
+
+@ws_router.get("/hotspots")
+async def ws_hotspots(
+    slug: str,
+    top_n: int = Query(10, ge=1, le=50),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The most load-bearing nodes by betweenness centrality for this workspace's graph."""
+    workspace = _workspace(slug, db, current_user)
+    _require_graph()
+    return _call("/hotspots", {"namespace": _ns_ws(workspace), "top_n": top_n})
+
+
+@ws_router.get("/stats")
+async def ws_stats(
+    slug: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Node/edge counts for this workspace's tenant graph."""
+    workspace = _workspace(slug, db, current_user)
+    _require_graph()
+    return _call("/stats", {"namespace": _ns_ws(workspace)})
+
+
+@ws_router.get("/freshness")
+async def ws_freshness(
+    slug: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """How current this workspace's graph is vs. the freshness SLO."""
+    workspace = _workspace(slug, db, current_user)
+    from ..tasks.semantica_tasks import get_freshness
+    return get_freshness(str(workspace.id))
