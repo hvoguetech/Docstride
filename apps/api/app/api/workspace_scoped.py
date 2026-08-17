@@ -927,6 +927,13 @@ async def workspace_document(
         ).first()
         if revision:
             resp.current_revision = DocumentRevisionResponse.model_validate(revision)
+    # Expose the open draft's body so a repo-less spec's Spec tab can render the staged next version
+    # (chat edits stage a draft; publish/discard live in the chat) — atlas.
+    if getattr(document, "draft_revision_id", None):
+        draft_rev = db.query(DocumentRevision).filter(
+            DocumentRevision.id == document.draft_revision_id).first()
+        if draft_rev:
+            resp.draft_revision = DocumentRevisionResponse.model_validate(draft_rev)
     resp.revisions = [
         DocumentRevisionSummaryResponse.model_validate(r)
         for r in db.query(DocumentRevision).filter(
@@ -934,6 +941,71 @@ async def workspace_document(
         ).order_by(DocumentRevision.revision_number.desc()).all()
     ]
     return resp
+
+
+# ── Draft version workflow for repo-less workspace specs (chat edits → draft → publish) ──
+
+
+@router.post("/documents/{doc_id}/publish", response_model=DocumentRevisionResponse)
+async def publish_workspace_draft(
+    slug: str, doc_id: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Publish the working draft of a workspace (repo-less) spec: promote the staged draft revision to
+    the live/current version. THIS is when the KB/agents/readiness catch up (reindex + re-extract).
+    400 when there's no open draft. The repo-less twin of the repo ``/publish`` (no owner/repo route)."""
+    _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user, need_edit=True)
+    if getattr(document, "is_locked", False):
+        raise HTTPException(status_code=423,
+                            detail="Document is locked — unlock it first to make changes.")
+    if not document.draft_revision_id:
+        raise HTTPException(status_code=400,
+                            detail="No draft to publish — make an edit in the draft first.")
+    draft = db.query(DocumentRevision).filter(
+        DocumentRevision.id == document.draft_revision_id).first()
+    if draft is None:
+        document.draft_revision_id = None
+        db.commit()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Draft revision not found.")
+
+    document.current_revision_id = draft.id
+    document.draft_revision_id = None
+    try:  # the draft is now live — rebuild retrieval chunks (best-effort)
+        from ..services import chunking
+        chunking.reindex_document(db, document)
+    except Exception:  # pragma: no cover
+        pass
+    db.commit()
+    db.refresh(draft)
+    try:  # re-decompose / score / structure / embed the newly-live content (best-effort)
+        from .documents import (_schedule_spec_extraction, _schedule_spec_scoring,
+                                 _schedule_spec_structure, _schedule_doc_embedding)
+        _schedule_spec_extraction(document.id)
+        _schedule_spec_scoring(document.id)
+        _schedule_spec_structure(document.id)
+        _schedule_doc_embedding(document.id)
+    except Exception:  # pragma: no cover
+        pass
+    return DocumentRevisionResponse.model_validate(draft)
+
+
+@router.delete("/documents/{doc_id}/draft", status_code=status.HTTP_204_NO_CONTENT)
+async def discard_workspace_draft(
+    slug: str, doc_id: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Discard the working draft of a workspace spec: drop the staged revision, live version untouched.
+    Idempotent — 204 even when there's no open draft."""
+    _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user, need_edit=True)
+    draft_id = document.draft_revision_id
+    if draft_id:
+        document.draft_revision_id = None
+        db.flush()
+        db.query(DocumentRevision).filter(
+            DocumentRevision.id == draft_id,
+            DocumentRevision.document_id == document.id).delete(synchronize_session=False)
+        db.commit()
+    return None
 
 
 class RouteDocumentRequest(BaseModel):

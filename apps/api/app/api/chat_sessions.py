@@ -6,6 +6,7 @@ message store is unified: turns key on ``session_id`` (a spec's own thread is ju
 whose ``document_id`` is set).
 """
 
+import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status, Query
@@ -22,6 +23,8 @@ from ..models.chat_session import ChatSession
 from ..models.session_message import SessionMessage, SESSION_MESSAGE_ROLES
 from ..services import run_stream
 from .workspace_scoped import get_workspace_or_404
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -286,6 +289,80 @@ _ASSISTANT_SYSTEM = (
 )
 
 
+def _try_spec_edit(db: Session, s: ChatSession, current_user: User, ref_ids: list) -> Optional[dict]:
+    """When this chat is attached to a spec, a message that intends to CHANGE the spec should actually
+    edit it — stage the change as a draft to review — instead of only replying (atlas). Classify the
+    latest user message; on ``spec_edit`` (confident), refine the doc and stage the result as its
+    working draft, then persist + return an assistant message carrying the draft in ``meta`` so the
+    chat can offer Publish/Discard and the Spec tab can refresh. Returns None (fall through to a plain
+    reply) for any non-edit intent, no API key, or error — never raises into the turn."""
+    from ..models.document import Document, DocumentRevision
+    from ..services import intent_router, spec_refine, ai_stage_resolver
+    try:
+        document = db.query(Document).filter(Document.id == s.document_id).first()
+        if document is None or not document.current_revision_id:
+            return None
+        last = (db.query(SessionMessage)
+                .filter(SessionMessage.session_id == s.id, SessionMessage.role == "user")
+                .order_by(SessionMessage.created_at.desc()).first())
+        prompt = (last.content or "").strip() if last else ""
+        if not prompt:
+            return None
+        repository = (db.query(Repository).filter(Repository.id == document.repository_id).first()
+                      if document.repository_id else None)
+        creds = (ai_stage_resolver.effective_creds_for_repository(db, repository, "spec_writer")
+                 if repository is not None
+                 else ai_stage_resolver.effective_creds(db, document.workspace_id, "spec_writer"))
+        if not creds.api_key:
+            return None
+        cls = intent_router.classify(prompt, model=creds.model, api_key=creds.api_key,
+                                     context=f"spec '{document.title}'", fallback="qa")
+        if cls.get("intent") != "spec_edit" or float(cls.get("confidence", 0)) < 0.6:
+            return None
+
+        ws_slug = s.workspace.slug if s.workspace is not None else None
+        result = spec_refine.refine_body(
+            db, document, repository, instruction=prompt,
+            reference_document_ids=([str(r) for r in ref_ids] or None),
+            workspace_id=document.workspace_id, workspace_slug=ws_slug)
+        revised = ((result or {}).get("revised_body") or "").strip()
+        if not revised:
+            return None
+        summary = ((result or {}).get("summary") or "").strip()
+        draft = spec_refine.stage_draft_revision(
+            db, document, revised, editor_id=current_user.id,
+            summary=(summary or "Edited via chat")[:200])
+        cur = db.query(DocumentRevision).filter(
+            DocumentRevision.id == document.current_revision_id).first()
+        live_num = cur.revision_number if cur else None
+
+        content = (f"Updated **{document.title}** and staged it as a draft"
+                   + (f" (v{draft.revision_number})" if draft.revision_number else "")
+                   + " — review it in the Spec tab, then Publish or Discard below."
+                   + (f"\n\n{summary}" if summary else ""))
+        meta = {"spec_updated": True, "draft": True, "document_id": str(document.id),
+                "draft_revision_id": str(draft.id), "draft_number": draft.revision_number,
+                "live_number": live_num}
+        msg = SessionMessage(session_id=s.id, document_id=s.document_id, author_id=None,
+                             role="assistant", content=content, meta=meta)
+        db.add(msg)
+        from sqlalchemy import func as _func
+        s.updated_at = _func.now()
+        db.commit()
+        db.refresh(msg)
+        payload = _msg_dict(msg, None)
+        try:
+            run_stream.publish(_topic(s.id), {"type": "session_message", "message": payload},
+                               repo_id=s.repository_id)
+        except Exception:  # pragma: no cover
+            pass
+        return payload
+    except Exception:  # never let a spec-edit attempt break the chat — fall back to a plain reply
+        logger.debug("chat spec-edit failed; falling back to conversational reply", exc_info=True)
+        db.rollback()
+        return None
+
+
 @router.post("/chat-sessions/{session_id}/assistant", status_code=status.HTTP_201_CREATED)
 async def assistant_reply(
     session_id: str,
@@ -299,6 +376,16 @@ async def assistant_reply(
     reads uploaded files, not just their names."""
     from ..services import llm_router
     s = _session_or_404(session_id, db, current_user)
+    ref_ids = (body.reference_document_ids if body else None) or []
+
+    # Attached to a spec? A message that wants to CHANGE it edits the spec (staged as a draft to
+    # review) instead of only replying — the whole point of an "attached" chat (atlas). Fail-open: a
+    # non-edit intent / no key / any error returns None and we fall through to the conversational reply.
+    if s.document_id:
+        edited = _try_spec_edit(db, s, current_user, ref_ids)
+        if edited is not None:
+            return edited
+
     history = (
         db.query(SessionMessage)
         .filter(SessionMessage.session_id == s.id)
@@ -310,7 +397,6 @@ async def assistant_reply(
 
     # Ground on any attached reference docs (workspace-siblings only), so the agent reads the upload.
     context = ""
-    ref_ids = (body.reference_document_ids if body else None) or []
     if ref_ids and s.workspace_id:
         from ..models.document import Document, DocumentRevision
         blocks: list[str] = []

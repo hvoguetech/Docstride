@@ -22,6 +22,9 @@ interface Msg {
   role: 'user' | 'assistant' | 'system';
   content: string;
   created_at: string | null;
+  // When the assistant edits the attached spec, it stages a draft and carries it here so the chat can
+  // offer Publish/Discard and refresh the Spec tab (atlas): {spec_updated, draft, document_id, …}.
+  meta?: Record<string, any> | null;
 }
 
 // `/spec` (optionally followed by an extra prompt). Matches "/spec", "/spec ", "/spec do X" — but not
@@ -29,7 +32,7 @@ interface Msg {
 const SPEC_CMD = /^\/spec(?:\s+([\s\S]*))?$/i;
 
 export function SessionChat({
-  slug, sessionId, sessionTitle, onPromoted, onOpenSpec, onImportRepo,
+  slug, sessionId, sessionTitle, onPromoted, onSpecEdited, onOpenSpec, onImportRepo,
   onNewSpec, onNewBlankSpec, specs, onSelectSpec, activeSpecId, onOpenScanPicker, onGenerateApp,
 }: {
   slug: string;
@@ -38,6 +41,9 @@ export function SessionChat({
   // Called after /spec drafts a spec — the host refreshes its lists. It does NOT navigate: /spec
   // keeps you in the conversation (the spec drafts in the right-pane Spec tab).
   onPromoted?: (documentId: string) => void;
+  // Called after a chat message edits the attached spec (staged as a draft, or published/discarded)
+  // so the host refreshes the right-pane Spec tab to show the change.
+  onSpecEdited?: () => void;
   // Focus the drafted spec in the Builder's Spec tab (in-place — NOT a full-page /docs redirect).
   onOpenSpec?: (documentId: string) => void;
   onImportRepo?: () => void;
@@ -66,7 +72,34 @@ export function SessionChat({
   // Skills picked in the "+" → Skills menu (atlas #634 P2) — ride /spec as skill_slugs so the draft
   // agent loads just these. Empty → all active workspace skills (baseline).
   const [selSkills, setSelSkills] = useState<{ slug: string; name: string }[]>([]);
+  // Draft edits staged from chat: track which draft revisions were published/discarded so the action
+  // card collapses to a status line after you act (keyed by the message's draft_revision_id).
+  const [resolvedDrafts, setResolvedDrafts] = useState<Record<string, 'published' | 'discarded'>>({});
+  const [draftActing, setDraftActing] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+
+  // Publish / discard a chat-staged spec draft, then refresh the Spec tab (atlas). Publish promotes the
+  // draft to the live spec; discard drops it, leaving the live version untouched.
+  const publishEdit = async (docId: string, draftRevId: string) => {
+    setDraftActing(true);
+    try {
+      await apiFetch(`/workspaces/${slug}/documents/${docId}/publish`, { method: 'POST', body: '{}' });
+      setResolvedDrafts((p) => ({ ...p, [draftRevId]: 'published' }));
+      toast.success('Published — the draft is now the live spec.');
+      onSpecEdited?.();
+    } catch { toast.error('Could not publish the draft.'); }
+    finally { setDraftActing(false); }
+  };
+  const discardEdit = async (docId: string, draftRevId: string) => {
+    setDraftActing(true);
+    try {
+      await apiFetch(`/workspaces/${slug}/documents/${docId}/draft`, { method: 'DELETE' });
+      setResolvedDrafts((p) => ({ ...p, [draftRevId]: 'discarded' }));
+      toast.success('Discarded the draft — the live spec is unchanged.');
+      onSpecEdited?.();
+    } catch { toast.error('Could not discard the draft.'); }
+    finally { setDraftActing(false); }
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -142,6 +175,8 @@ export function SessionChat({
         const a = await apiFetch<Msg>(`/chat-sessions/${sessionId}/assistant`,
           { method: 'POST', body: JSON.stringify({ reference_document_ids: refIds }) });
         setMessages((cur) => [...cur, a]);
+        // The assistant edited the attached spec (staged a draft) → refresh the Spec tab so the change shows.
+        if (a?.meta?.spec_updated) onSpecEdited?.();
       } catch { /* assistant is best-effort */ } finally { setThinking(false); }
     } catch {
       toast.error('Message failed to send.');
@@ -192,6 +227,31 @@ export function SessionChat({
                   : m.role === 'system' ? 'bg-muted text-muted-foreground italic' : 'bg-muted'
               }`}>
                 <div className="whitespace-pre-wrap break-words">{m.content}</div>
+                {/* Chat-staged spec edit: Publish/Discard the draft right here (the Spec-tab banner is
+                    status-only — "publish from the chat"). Collapses to a status line once you act. */}
+                {m.meta?.spec_updated && m.meta?.document_id && m.meta?.draft_revision_id ? (
+                  resolvedDrafts[m.meta.draft_revision_id] ? (
+                    <div className="mt-2 text-xs text-muted-foreground">
+                      {resolvedDrafts[m.meta.draft_revision_id] === 'published'
+                        ? '✓ Published — now the live spec.' : 'Draft discarded — live spec unchanged.'}
+                    </div>
+                  ) : (
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <Button size="sm" className="h-7 px-2 text-xs" disabled={draftActing}
+                        onClick={() => publishEdit(m.meta!.document_id, m.meta!.draft_revision_id)}>
+                        Publish
+                      </Button>
+                      <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={draftActing}
+                        onClick={() => discardEdit(m.meta!.document_id, m.meta!.draft_revision_id)}>
+                        Discard
+                      </Button>
+                      <button type="button" className="text-xs text-primary hover:underline"
+                        onClick={() => onOpenSpec?.(m.meta!.document_id)}>
+                        Review in Spec tab
+                      </button>
+                    </div>
+                  )
+                ) : null}
               </div>
             </div>
           ))

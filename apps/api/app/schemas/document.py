@@ -250,6 +250,9 @@ class DocumentDetailResponse(DocumentResponse):
     # Open working draft (staged next version, not yet live) — null when there's no draft. The matching
     # entry in `revisions` carries is_draft=True; publish promotes it to current, discard drops it.
     draft_revision_id: Optional[uuid.UUID] = None
+    # The open draft's full content, so a reader (e.g. the Builder Spec tab for a repo-less spec) can
+    # render the staged next version without a second fetch. Null when there's no draft.
+    draft_revision: Optional[DocumentRevisionResponse] = None
     # Real revision history (newest first), so the UI surfaces authored revisions
     # instead of mock data. Content is omitted here — fetch a specific revision for it.
     revisions: List[DocumentRevisionSummaryResponse] = []

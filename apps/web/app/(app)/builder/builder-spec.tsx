@@ -23,6 +23,9 @@ interface Doc {
   // Draft workflow: the open working draft (staged next version, not yet live) + the revision list
   // flagged live/draft, so the Builder can show a "Working draft vN · live vM" banner (atlas).
   draft_revision_id?: string | null;
+  // The open draft's body — the workspace GET includes it so a repo-less spec can render the draft
+  // without a repo revision route (repo-bound specs still fetch it via /repos/…/revisions/{id}).
+  draft_revision?: { content_text?: string; revision_number?: number } | null;
   revisions?: RevInfo[];
   // What project context the writer grounded the last generation on (atlas #401).
   grounding?: { specs?: number; code?: number; issues?: number } | null;
@@ -68,17 +71,20 @@ export function BuilderSpec({ owner, repo, slug, docId, refreshTick, annotate: a
     return () => { cancelled = true; };
   }, [owner, repo, slug, wsMode, docId, refreshTick]);
 
-  // Draft workflow (repo-bound specs): when a draft is open, load its content so the Spec tab shows the
-  // work-in-progress (not the frozen live version). Publish/Discard are the only mutations here.
+  // Draft workflow: when a draft is open, show its content so the Spec tab shows the work-in-progress
+  // (not the frozen live version). Repo-less workspace specs get the draft body inline from the GET;
+  // repo-bound specs fetch it from the repo revision route. Publish/Discard live in the chat.
   useEffect(() => {
     const draftId = doc?.draft_revision_id;
-    if (!draftId || wsMode || !owner || !repo || !docId) { setDraftBody(null); return; }
+    if (!draftId) { setDraftBody(null); return; }
+    if (wsMode) { setDraftBody((doc?.draft_revision?.content_text || '').trim() || null); return; }
+    if (!owner || !repo || !docId) { setDraftBody(null); return; }
     let cancelled = false;
     apiFetch<{ content_text?: string }>(`/repos/${owner}/${repo}/documents/${docId}/revisions/${draftId}`)
       .then((r) => { if (!cancelled) setDraftBody((r.content_text || '').trim()); })
       .catch(() => { if (!cancelled) setDraftBody(null); });
     return () => { cancelled = true; };
-  }, [doc?.draft_revision_id, owner, repo, docId, wsMode]);
+  }, [doc?.draft_revision_id, doc?.draft_revision?.content_text, owner, repo, docId, wsMode]);
 
   // Structure conformance — computed on read, so it reflects live edits (not just the draft).
   // No workspace-scoped structure-lint route yet, so skip it for a repo-less spec (badge hidden).
@@ -113,10 +119,11 @@ export function BuilderSpec({ owner, repo, slug, docId, refreshTick, annotate: a
   const liveBody = (doc.content_text || doc.current_revision?.content_text || '').trim();
   // Draft workflow: a repo-bound spec with an open draft shows the DRAFT content (WIP) + a banner;
   // otherwise the live version. Annotations are for the live version, so they're off in draft view.
-  const hasDraft = Boolean(!wsMode && doc.draft_revision_id);
-  const draftNum = doc.revisions?.find((r) => r.is_draft)?.revision_number;
-  const liveNum = doc.revisions?.find((r) => r.is_live)?.revision_number
-    ?? doc.current_revision?.revision_number;
+  const hasDraft = Boolean(doc.draft_revision_id);
+  const draftNum = doc.draft_revision?.revision_number
+    ?? doc.revisions?.find((r) => r.is_draft)?.revision_number;
+  const liveNum = doc.current_revision?.revision_number
+    ?? doc.revisions?.find((r) => r.is_live)?.revision_number;
   const showingDraft = hasDraft && draftBody != null;
   const body = showingDraft ? draftBody! : liveBody;
 

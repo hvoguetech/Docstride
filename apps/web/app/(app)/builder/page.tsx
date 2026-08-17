@@ -669,6 +669,7 @@ export default function BuilderPage() {
               sessionId={activeSessionId}
               sessionTitle={activeSessionTitle}
               onPromoted={handleSpecDrafted}
+              onSpecEdited={() => { setSpecRefreshTick((t) => t + 1); loadSpecs(); }}
               onOpenSpec={(docId) => { setActiveRepo(''); setActiveDoc({ slug: workspaceSlug, docId }); setActiveTab('spec'); }}
               onImportRepo={() => setImportOpen(true)}
               onGenerateApp={() => { setGenPrompt(''); setGenOpen(true); }}

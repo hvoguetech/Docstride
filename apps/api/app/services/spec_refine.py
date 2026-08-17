@@ -13,6 +13,7 @@ import logging
 import re as _re
 from typing import Optional
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ..models.document import Document, DocumentRevision
@@ -32,6 +33,38 @@ class RefineNotConfigured(RuntimeError):
 
 class RefineEmpty(RuntimeError):
     """The writer returned no content (caller → HTTP 502)."""
+
+
+def stage_draft_revision(db: Session, document: Document, body: str, *, editor_id,
+                         summary: str = "Edited via chat") -> DocumentRevision:
+    """Stage ``body`` as the document's single working DRAFT revision (draft/publish workflow).
+
+    Overwrites the one open draft row in place when present, else creates it and points
+    ``document.draft_revision_id`` at it — WITHOUT touching the live/current version, the KB, or the
+    agents (publish is when those catch up). Mirrors the documents API's draft branch so a chat-staged
+    edit and an editor-staged edit produce an identical draft. The caller commits."""
+    content_json = {"type": "doc", "format": "markdown", "source": body}
+    draft = (db.query(DocumentRevision)
+             .filter(DocumentRevision.id == document.draft_revision_id).first()
+             if document.draft_revision_id else None)
+    if draft is not None:
+        draft.title = document.title
+        draft.content_json = content_json
+        draft.content_html = ""
+        draft.content_text = body
+        draft.summary = summary
+        draft.editor_id = editor_id
+    else:
+        max_rev = (db.query(func.max(DocumentRevision.revision_number))
+                   .filter(DocumentRevision.document_id == document.id).scalar() or 0)
+        draft = DocumentRevision(
+            document_id=document.id, revision_number=max_rev + 1, editor_id=editor_id,
+            title=document.title, content_json=content_json, content_html="",
+            content_text=body, summary=summary)
+        db.add(draft)
+        db.flush()
+        document.draft_revision_id = draft.id
+    return draft
 
 
 def _strip_fence(text: Optional[str]) -> str:
