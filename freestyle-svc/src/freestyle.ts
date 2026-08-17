@@ -247,11 +247,15 @@ export const TOOLCHAIN_STEPS: string[] = [
   // bun (atlas #634 follow-up) — installs to ~/.bun/bin; copy onto the login PATH like claude.
   `(command -v bun >/dev/null 2>&1) || (curl -fsSL https://bun.sh/install | bash && cp "$HOME/.bun/bin/bun" /usr/local/bin/bun && chmod 0755 /usr/local/bin/bun) || true`,
   `(command -v uv >/dev/null 2>&1) || (curl -fsSL https://astral.sh/uv/install.sh | sh) || true`,
+  // uv/claude install into ~/.local/bin and rely on ~/.local/bin/env being sourced by .profile — but
+  // $HOME is unset even at boot, so that PATH line fails. Copy them to /usr/local/bin (always on the
+  // login PATH), same as pnpm/yarn/bun, so they resolve regardless of $HOME (atlas #634).
+  `(cp "$HOME/.local/bin/uv" /usr/local/bin/uv 2>/dev/null; cp "$HOME/.local/bin/uvx" /usr/local/bin/uvx 2>/dev/null) || true`,
   `(npx -y playwright@latest install --with-deps chromium) || true`,
   // Claude Code CLI — makes the VM agent-capable (build from spec inside the preview VM). Download
   // then run with a timeout + /dev/null stdin so the installer can't hang the detached build; copy
   // onto the login PATH. ros skills/hooks are baked separately (build-image.ts).
-  `(curl -fsSL https://claude.ai/install.sh -o /tmp/ci.sh && timeout 300 bash /tmp/ci.sh </dev/null && cp "$HOME/.local/bin/claude" /usr/local/bin/claude && chmod 0755 /usr/local/bin/claude) || true`,
+  `(curl -fsSL https://claude.ai/install.sh -o /tmp/ci.sh && timeout 600 bash /tmp/ci.sh </dev/null; for p in "$HOME/.local/bin/claude" "$HOME/.claude/local/claude" "$HOME/.claude/bin/claude"; do [ -x "$p" ] && cp "$p" /usr/local/bin/claude && chmod 0755 /usr/local/bin/claude && break; done) || true`,
   // Claude Agent SDK (atlas #478) — the Python harness the in-VM spec-writer driver (agent-driver.ts)
   // imports to run an agentic turn. Best-effort; --break-system-packages for Debian's PEP 668 guard.
   `(python3 -m pip install --break-system-packages -q claude-agent-sdk || python3 -m pip install -q claude-agent-sdk) || true`,
