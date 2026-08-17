@@ -12,7 +12,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
-import { Loader2, Send, Sparkles, ArrowUpRight, FileText, X, Puzzle } from 'lucide-react';
+import { Loader2, Send, Sparkles, ArrowUpRight, FileText, X, Puzzle, Copy, GitFork } from 'lucide-react';
 import { toast } from 'sonner';
 import { ComposerPlusMenu } from './composer-plus-menu';
 import { ComposerActionsHeader } from './composer-actions-header';
@@ -32,7 +32,7 @@ interface Msg {
 const SPEC_CMD = /^\/spec(?:\s+([\s\S]*))?$/i;
 
 export function SessionChat({
-  slug, sessionId, sessionTitle, boundDocId, onPromoted, onSpecEdited, onOpenSpec, onImportRepo,
+  slug, sessionId, sessionTitle, boundDocId, onPromoted, onSpecEdited, onForked, onOpenSpec, onImportRepo,
   onNewSpec, onNewBlankSpec, specs, onSelectSpec, activeSpecId, onOpenScanPicker, onGenerateApp,
 }: {
   slug: string;
@@ -47,6 +47,8 @@ export function SessionChat({
   // Called after a chat message edits the attached spec (staged as a draft, or published/discarded)
   // so the host refreshes the right-pane Spec tab to show the change.
   onSpecEdited?: () => void;
+  // Called after a message is forked into a new chat (ChatGPT-style branch) so the host opens it.
+  onForked?: (newSessionId: string) => void;
   // Focus the drafted spec in the Builder's Spec tab (in-place — NOT a full-page /docs redirect).
   onOpenSpec?: (documentId: string) => void;
   onImportRepo?: () => void;
@@ -79,7 +81,26 @@ export function SessionChat({
   // card collapses to a status line after you act (keyed by the message's draft_revision_id).
   const [resolvedDrafts, setResolvedDrafts] = useState<Record<string, 'published' | 'discarded'>>({});
   const [draftActing, setDraftActing] = useState(false);
+  const [forking, setForking] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+
+  // Per-message CTAs (ChatGPT-style). Copy the response; Fork = branch the conversation up to this
+  // message into a NEW, unattached chat so you can explore a different direction (atlas).
+  const copyMsg = async (text: string) => {
+    try { await navigator.clipboard.writeText(text); toast.success('Copied'); }
+    catch { toast.error('Copy failed'); }
+  };
+  const forkFrom = async (messageId: string) => {
+    if (forking) return;
+    setForking(true);
+    try {
+      const r = await apiFetch<{ id: string }>(`/chat-sessions/${sessionId}/fork`,
+        { method: 'POST', body: JSON.stringify({ message_id: messageId }) });
+      toast.success('Forked into a new chat');
+      onForked?.(r.id);
+    } catch { toast.error('Could not fork the chat'); }
+    finally { setForking(false); }
+  };
 
   // Publish / discard a chat-staged spec draft, then refresh the Spec tab (atlas). Publish promotes the
   // draft to the live spec; discard drops it, leaving the live version untouched.
@@ -224,7 +245,7 @@ export function SessionChat({
           </p>
         ) : (
           messages.map((m) => (
-            <div key={m.id} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+            <div key={m.id} className={`group/msg flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
               <div className={`max-w-[80%] rounded-2xl px-3 py-2 text-sm ${
                 m.role === 'user' ? 'bg-[hsl(var(--copper))] text-white'
                   : m.role === 'system' ? 'bg-muted text-muted-foreground italic' : 'bg-muted'
@@ -254,6 +275,21 @@ export function SessionChat({
                       </button>
                     </div>
                   )
+                ) : null}
+                {/* Per-response CTAs (ChatGPT-style): copy, or fork the conversation from here into a
+                    new chat. Subtle — revealed on hover over the message. */}
+                {m.role === 'assistant' && m.content ? (
+                  <div className="mt-1.5 flex items-center gap-1 text-muted-foreground opacity-0 transition group-hover/msg:opacity-100">
+                    <button type="button" onClick={() => copyMsg(m.content)} title="Copy"
+                      className="rounded p-1 hover:bg-background/60 hover:text-foreground">
+                      <Copy className="h-3 w-3" />
+                    </button>
+                    <button type="button" onClick={() => forkFrom(m.id)} disabled={forking}
+                      title="Fork the conversation from here into a new chat"
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-[11px] hover:bg-background/60 hover:text-foreground">
+                      <GitFork className="h-3 w-3" /> Fork
+                    </button>
+                  </div>
                 ) : null}
               </div>
             </div>

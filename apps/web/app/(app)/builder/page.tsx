@@ -671,6 +671,7 @@ export default function BuilderPage() {
               boundDocId={sessions.find((s) => s.id === activeSessionId)?.document_id || null}
               onPromoted={handleSpecDrafted}
               onSpecEdited={() => { setSpecRefreshTick((t) => t + 1); loadSpecs(); }}
+              onForked={(newId) => { setActiveDoc(null); setActiveRepo(''); setActiveSessionId(newId); loadSessions(workspaceSlug); }}
               onOpenSpec={(docId) => { setActiveRepo(''); setActiveDoc({ slug: workspaceSlug, docId }); setActiveTab('spec'); }}
               onImportRepo={() => setImportOpen(true)}
               onGenerateApp={() => { setGenPrompt(''); setGenOpen(true); }}

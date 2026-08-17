@@ -282,6 +282,45 @@ async def post_chat_message(
     return payload
 
 
+class ForkIn(BaseModel):
+    message_id: Optional[str] = None   # fork up to & including this message; omit = the whole thread
+    title: Optional[str] = None
+
+
+@router.post("/chat-sessions/{session_id}/fork", status_code=status.HTTP_201_CREATED)
+async def fork_session(
+    session_id: str,
+    data: ForkIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Branch a conversation into a NEW chat seeded with the messages up to (and including)
+    ``message_id`` — or the whole thread if omitted (ChatGPT-style fork). The fork is a fresh,
+    UNATTACHED chat (no document_id): explore a different direction without touching the original
+    or its spec. Copied messages drop their meta so a stale draft-action card can't reference the
+    original spec's draft."""
+    s = _session_or_404(session_id, db, current_user)
+    msgs = (db.query(SessionMessage)
+            .filter(SessionMessage.session_id == s.id)
+            .order_by(SessionMessage.created_at.asc(), SessionMessage.id.asc()).all())
+    if data.message_id:
+        idx = next((i for i, m in enumerate(msgs) if str(m.id) == str(data.message_id)), None)
+        if idx is not None:
+            msgs = msgs[:idx + 1]
+
+    title = (data.title or f"{s.title or 'Chat'} (fork)")[:200]
+    fork = ChatSession(workspace_id=s.workspace_id, repository_id=s.repository_id,
+                       created_by_id=current_user.id, title=title, document_id=None)
+    db.add(fork)
+    db.flush()
+    for m in msgs:
+        db.add(SessionMessage(session_id=fork.id, document_id=None, author_id=m.author_id,
+                              role=m.role, content=m.content, meta=None))
+    db.commit()
+    db.refresh(fork)
+    return _session_dict(fork, count=len(msgs))
+
+
 _ASSISTANT_SYSTEM = (
     "You are a helpful product and software assistant inside a spec/project tool. Answer the "
     "user's latest message using the conversation so far. Be concise and concrete. If the "
