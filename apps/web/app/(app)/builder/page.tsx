@@ -341,6 +341,14 @@ export default function BuilderPage() {
     setActiveRepo('');                              // repo-less: use the workspace Spec render
     setActiveDoc({ slug: workspaceSlug, docId });   // show it in the Spec tab (wsActive path)
     setActiveTab('spec');
+    // The spec drafts in a BACKGROUND run (promote) that doesn't stream into this chat, so the Spec
+    // tab's one-shot read lands before the draft does → it looks "still empty". Poll-refresh it until
+    // the content lands (bounded ~90s; each tick just bumps refreshTick → BuilderSpec refetches).
+    let n = 0;
+    const iv = setInterval(() => {
+      setSpecRefreshTick((t) => t + 1);
+      if (++n >= 30) clearInterval(iv);
+    }, 3000);
     // NOTE: activeSessionId stays set — the middle pane keeps showing this conversation.
   };
 
