@@ -148,6 +148,45 @@ def sync_mentions(
     return [m.id for m in new_mentions]
 
 
+def create_ask_mentions(db: Session, *, source_id, workspace_id, author_id, user_ids) -> list:
+    """File ``chat_ask`` inbox notifications for the "Ask" CTA on a chat conversation.
+
+    Programmatic (not text-parsed), like ``doc_share``: one ``Mention`` row per recipient,
+    the author excluded, deduped against the ``(source_type, source_id, user)`` uniqueness.
+    ``source_id`` is the ask message id so each Ask is its own source (repeated Asks re-notify).
+    Flushes but does NOT commit — the caller owns the transaction. Returns the NEW row ids
+    (so the caller can Slack-DM them after commit via ``notify_new_mentions``)."""
+    desired = {uid for uid in (user_ids or []) if uid and uid != author_id}
+    if not desired:
+        return []
+    existing = {
+        m.mentioned_user_id
+        for m in db.query(Mention)
+        .filter(Mention.source_type == "chat_ask", Mention.source_id == source_id)
+        .all()
+    }
+    new_mentions = []
+    for uid in desired - existing:
+        m = Mention(
+            source_type="chat_ask",
+            source_id=source_id,
+            repository_id=None,
+            workspace_id=workspace_id,
+            mentioned_user_id=uid,
+            author_id=author_id,
+        )
+        db.add(m)
+        new_mentions.append(m)
+    db.flush()
+    return [m.id for m in new_mentions]
+
+
+def notify_new_mentions(new_ids) -> None:
+    """Post-commit, best-effort Slack DM for each newly-created mention id. Safe to call with []."""
+    for mid in new_ids or []:
+        _schedule_slack_dm(mid)
+
+
 def sync_mentions_safe(db: Session, **kwargs) -> None:
     """Best-effort ``sync_mentions`` for call sites where the primary write is already
     committed — a mention failure must never break commenting/editing. On error, roll
@@ -325,6 +364,20 @@ def resolve_context(db: Session, mention: Mention) -> dict:
         if doc is not None:
             title = f"shared “{doc.title}” with you"
             link = doc_link(mention.source_id)
+    elif mention.source_type == "chat_ask":
+        # The "Ask" CTA on a chat: someone pulled you into a conversation. source_id is the ask
+        # message; resolve its session and deep-link to that chat in the Builder (the same
+        # /builder?chat=<id> link "Copy session link" uses).
+        from ..models.chat_session import ChatSession
+        from ..models.session_message import SessionMessage
+        msg = db.query(SessionMessage).filter(SessionMessage.id == mention.source_id).first()
+        session = (
+            db.query(ChatSession).filter(ChatSession.id == msg.session_id).first() if msg else None
+        )
+        if session is not None:
+            label = session.title or "a chat"
+            title = f"asked for your input in “{label}”"
+            link = f"/builder?chat={session.id}"
 
     author = db.query(User).filter(User.id == mention.author_id).first() if mention.author_id else None
     return {

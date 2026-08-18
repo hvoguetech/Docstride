@@ -12,10 +12,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
-import { Loader2, Send, Sparkles, ArrowUpRight, FileText, X, Puzzle, Copy, GitFork } from 'lucide-react';
+import { Loader2, Send, Sparkles, ArrowUpRight, FileText, X, Puzzle, Copy, GitFork, AtSign } from 'lucide-react';
 import { toast } from 'sonner';
 import { ComposerPlusMenu } from './composer-plus-menu';
 import { ComposerActionsHeader } from './composer-actions-header';
+import { AskDialog } from './ask-dialog';
 
 interface Msg {
   id: string;
@@ -82,6 +83,8 @@ export function SessionChat({
   const [resolvedDrafts, setResolvedDrafts] = useState<Record<string, 'published' | 'discarded'>>({});
   const [draftActing, setDraftActing] = useState(false);
   const [forking, setForking] = useState(false);
+  // Open the "Ask" dialog for this conversation (pull a teammate/team into the chat via the inbox).
+  const [asking, setAsking] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   // Per-message CTAs (ChatGPT-style). Copy the response; Fork = branch the conversation up to this
@@ -289,6 +292,11 @@ export function SessionChat({
                       className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-[11px] hover:bg-background/60 hover:text-foreground">
                       <GitFork className="h-3 w-3" /> Fork
                     </button>
+                    <button type="button" onClick={() => setAsking(true)}
+                      title="Ask a teammate or team about this chat — sends them an inbox notification"
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-[11px] hover:bg-background/60 hover:text-foreground">
+                      <AtSign className="h-3 w-3" /> Ask
+                    </button>
                   </div>
                 ) : null}
               </div>
@@ -364,6 +372,14 @@ export function SessionChat({
           </p>
         )}
       </div>
+      {asking && (
+        <AskDialog
+          workspaceSlug={slug}
+          sessionId={sessionId}
+          sessionTitle={sessionTitle}
+          onClose={() => setAsking(false)}
+        />
+      )}
     </div>
   );
 }

@@ -64,6 +64,14 @@ class ChatSessionUpdate(BaseModel):
     folder: Optional[str] = None   # provide to (re)assign; null/"" removes from its folder
 
 
+class AskIn(BaseModel):
+    # The note to leave in the conversation. May itself carry @handles, which are resolved too.
+    text: str = ""
+    # Explicit recipients from the picker: workspace member usernames + team ids (expanded to members).
+    usernames: list[str] = []
+    team_ids: list[str] = []
+
+
 def _topic(session_id) -> str:
     return f"chatsession:{session_id}"
 
@@ -319,6 +327,77 @@ async def fork_session(
     db.commit()
     db.refresh(fork)
     return _session_dict(fork, count=len(msgs))
+
+
+@router.post("/chat-sessions/{session_id}/ask", status_code=status.HTTP_201_CREATED)
+async def ask_in_session(
+    session_id: str,
+    data: AskIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Ask a person/team about this conversation. Posts the note as a turn (so it's in the
+    transcript) and files an inbox mention — plus a best-effort Slack DM — for each recipient
+    via the shared mention pipeline (source_type ``chat_ask``)."""
+    from ..services import mentions
+    from ..models.team import Team, TeamMember
+
+    s = _session_or_404(session_id, db, current_user)
+    note = (data.text or "").strip()
+    if not note:
+        raise HTTPException(status_code=422, detail="Add a note for the people you're asking.")
+
+    # Recipients = explicit picker usernames ∪ @handles typed in the note ∪ expanded team members.
+    handles = {h for h in (data.usernames or []) if h} | mentions.extract_mention_handles(note)
+    user_ids: set = set()
+    if handles:
+        for u in db.query(User).filter(User.username.in_(handles)).all():
+            user_ids.add(u.id)
+    if data.team_ids and s.workspace_id:
+        rows = (
+            db.query(TeamMember.user_id)
+            .join(Team, Team.id == TeamMember.team_id)
+            .filter(Team.workspace_id == s.workspace_id, Team.id.in_(data.team_ids))
+            .all()
+        )
+        for (uid,) in rows:
+            user_ids.add(uid)
+    user_ids.discard(current_user.id)
+    if not user_ids:
+        raise HTTPException(status_code=422, detail="Mention at least one teammate or team to notify.")
+
+    # Post the ask as a real turn, so the mention has a stable per-ask source and the note is in context.
+    msg = SessionMessage(
+        session_id=s.id,
+        document_id=s.document_id,
+        author_id=current_user.id,
+        role="user",
+        content=note,
+        meta={"ask": True},
+    )
+    db.add(msg)
+    db.flush()  # need msg.id before filing the mentions against it
+    new_ids = mentions.create_ask_mentions(
+        db,
+        source_id=msg.id,
+        workspace_id=s.workspace_id,
+        author_id=current_user.id,
+        user_ids=list(user_ids),
+    )
+    from sqlalchemy import func as _func
+    s.updated_at = _func.now()
+    db.commit()
+    db.refresh(msg)
+
+    mentions.notify_new_mentions(new_ids)  # post-commit, best-effort Slack DMs
+
+    payload = _msg_dict(msg, current_user.username)
+    try:  # best-effort live fan-out to anyone watching the conversation
+        run_stream.publish(_topic(s.id), {"type": "session_message", "message": payload},
+                           repo_id=s.repository_id)
+    except Exception:  # pragma: no cover
+        pass
+    return {"message": payload, "notified": len(new_ids)}
 
 
 _ASSISTANT_SYSTEM = (

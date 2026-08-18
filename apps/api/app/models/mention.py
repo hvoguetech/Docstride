@@ -25,7 +25,10 @@ from ..core.database import Base
 # Where a mention lives. Kept as plain strings (validated at the service layer).
 # ``doc_share`` is a non-@-mention notification: someone granted you access to a document
 # (e.g. /invite in the Builder) — it lands in the same inbox so the grantee is actually told.
-MENTION_SOURCE_TYPES = ("issue_comment", "doc_comment", "issue_body", "spec_body", "doc_share")
+# ``chat_ask`` is the "Ask" CTA on a chat conversation: someone pulled you into a chat and
+# wants your input — same programmatic (non-text-parsed) shape as ``doc_share``. ``source_id``
+# is the ask MESSAGE id, so a second Ask to the same person creates a fresh notification.
+MENTION_SOURCE_TYPES = ("issue_comment", "doc_comment", "issue_body", "spec_body", "doc_share", "chat_ask")
 
 
 class Mention(Base):
