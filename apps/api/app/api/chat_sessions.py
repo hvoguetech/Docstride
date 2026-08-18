@@ -400,6 +400,57 @@ async def ask_in_session(
     return {"message": payload, "notified": len(new_ids)}
 
 
+# The one tool the chat assistant may call: turn the user's request into a downloadable file. The
+# model decides (tool_choice=auto) — "make me a markdown file about X" → a create_file call whose
+# `content` is the full document; we persist it as a workspace file and hang it on the message meta,
+# and the transcript renders a download card. No slash command — ChatGPT-style tool use.
+_CREATE_FILE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "create_file",
+        "description": (
+            "Create a downloadable file for the user. Call this whenever the user asks to generate, "
+            "write, export, save, or download a document or file (e.g. 'make a markdown file about…', "
+            "'export this as .md', 'give me a downloadable doc'). Put the COMPLETE file body in "
+            "`content` — never summarize or truncate it."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string",
+                             "description": "Short, descriptive file name with extension, e.g. 'release-notes.md'."},
+                "content": {"type": "string", "description": "The full file contents, as Markdown."},
+            },
+            "required": ["filename", "content"],
+        },
+    },
+}
+
+
+def _create_ws_markdown_file(db: Session, *, workspace_id, uploader_id, name: str, data: bytes):
+    """Persist ``data`` as a workspace FileAsset + first FileVersion (bytes in the object store),
+    mirroring the upload path so the existing GET /workspaces/{slug}/files/{id}/download serves it.
+    Returns the FileAsset. Flushes but does NOT commit — the caller owns the transaction."""
+    import hashlib
+    import uuid as _uuid
+    from ..models.file import FileAsset, FileVersion
+    from ..services.object_store import blob_store, make_key
+
+    storage_key = make_key(f"files/ws/{workspace_id}/{_uuid.uuid4()}", name)
+    blob_store.put_bytes(storage_key, data, "text/markdown")
+    asset = FileAsset(workspace_id=workspace_id, repository_id=None, folder_id=None,
+                      name=name, uploader_id=uploader_id)
+    db.add(asset)
+    db.flush()
+    version = FileVersion(file_asset_id=asset.id, version_number=1, storage_key=storage_key,
+                          mime_type="text/markdown", size_bytes=len(data),
+                          checksum=hashlib.sha256(data).hexdigest(), uploader_id=uploader_id)
+    db.add(version)
+    db.flush()
+    asset.current_version_id = version.id
+    return asset
+
+
 _ASSISTANT_SYSTEM = (
     "You are a helpful product and software assistant inside a spec/project tool. Answer the "
     "user's latest message using the conversation so far. Be concise and concrete. If the "
@@ -532,13 +583,46 @@ async def assistant_reply(
             context = ("The user attached these reference documents — use them as context:\n\n"
                        + "\n\n---\n\n".join(blocks) + "\n\n")
 
-    reply = (llm_router.complete(_ASSISTANT_SYSTEM, context + transcript + "\nassistant:")
-             if transcript else None)
+    prompt = context + transcript + "\nassistant:"
+    import json as _json
+    file_meta = None
+    reply = None
+    # Let the model choose: a normal reply, OR a create_file tool call when the user asks for a file
+    # (ChatGPT-style — no slash command). On tool-support/proxy failure we fall back to a plain
+    # completion below, so adding the tool never regresses ordinary replies.
+    msg_obj = (llm_router.complete_with_tools(
+        _ASSISTANT_SYSTEM, prompt, tools=[_CREATE_FILE_TOOL],
+        workspace_slug=(s.workspace.slug if s.workspace is not None else None),
+    ) if transcript else None)
+    if msg_obj is not None:
+        for tc in (getattr(msg_obj, "tool_calls", None) or []):
+            fn = getattr(tc, "function", None)
+            if getattr(fn, "name", None) != "create_file" or not s.workspace_id:
+                continue
+            raw = getattr(fn, "arguments", None)
+            try:
+                args = raw if isinstance(raw, dict) else _json.loads(raw or "{}")
+            except Exception:
+                continue
+            name = (args.get("filename") or "document.md").strip() or "document.md"
+            if not name.lower().endswith(".md"):
+                name = f"{name}.md"
+            data = (args.get("content") or "").encode("utf-8")
+            asset = _create_ws_markdown_file(db, workspace_id=s.workspace_id,
+                                             uploader_id=current_user.id, name=name, data=data)
+            file_meta = {"file": {"id": str(asset.id), "name": asset.name,
+                                  "mime_type": "text/markdown", "size_bytes": len(data)}}
+            reply = getattr(msg_obj, "content", None) or f"Generated **{asset.name}** — download below."
+            break
+        if reply is None:
+            reply = getattr(msg_obj, "content", None)
+    if reply is None and transcript:
+        reply = llm_router.complete(_ASSISTANT_SYSTEM, prompt)
 
     role = "assistant" if reply else "system"
     content = reply or "The assistant is unavailable right now — your message is saved."
     msg = SessionMessage(session_id=s.id, document_id=s.document_id, author_id=None,
-                         role=role, content=content, meta=None)
+                         role=role, content=content, meta=file_meta)
     db.add(msg)
     from sqlalchemy import func as _func
     s.updated_at = _func.now()
@@ -551,6 +635,25 @@ async def assistant_reply(
     except Exception:  # pragma: no cover
         pass
     return payload
+
+
+def _latest_spec_draft(msgs) -> Optional[str]:
+    """The most recent assistant turn that already looks like a drafted spec — substantial and
+    structured (markdown headings, or several bulleted/numbered sections). ``/spec`` reproduces THIS
+    so the drafted spec matches what the user just saw, instead of the writer re-deriving a different
+    one. Returns None when no assistant turn qualifies (then we fall back to whole-conversation draft)."""
+    import re
+    for m in reversed(list(msgs)):
+        if (m.role or "") != "assistant":
+            continue
+        text = (m.content or "").strip()
+        if len(text) < 200:
+            continue
+        headings = len(re.findall(r"(?m)^\s{0,3}#{1,6}\s+\S", text))
+        bullets = len(re.findall(r"(?m)^\s*(?:[-*+]|\d+[.)])\s+\S", text))
+        if headings >= 2 or (headings >= 1 and bullets >= 3) or bullets >= 6:
+            return text
+    return None
 
 
 @router.post("/chat-sessions/{session_id}/promote")
@@ -643,10 +746,29 @@ async def promote_to_spec(
         _BUDGET = 24000
         if len(transcript) > _BUDGET:
             transcript = "…[earlier turns omitted]…\n\n" + transcript[-_BUDGET:]
-        brief = (data.instruction or "").strip() or (
-            "Turn the conversation below into a complete, well-structured product specification.")
-        prompt = (f"{brief}\n\nUse this conversation as the source material for the spec:\n"
-                  f'"""\n{transcript}\n"""')
+        # If the assistant already laid out the spec in the conversation, PIN the writer to reproduce
+        # that draft (structure + wording) rather than re-deriving a different spec — otherwise the
+        # output doesn't match what the user just saw. An explicit instruction (the user asked to
+        # change something) overrides this and re-drafts from the conversation as before.
+        instruction = (data.instruction or "").strip()
+        spec_draft = None if instruction else _latest_spec_draft(msgs)
+        if spec_draft:
+            spec_draft = spec_draft[:_BUDGET]
+            brief = (
+                "The assistant has already drafted the specification below in this conversation. "
+                "Reproduce it FAITHFULLY as the spec: preserve its sections, headings, order, and "
+                "wording. Only clean up formatting and fill obvious gaps — do NOT reorganize, "
+                "summarize, or rewrite it."
+            )
+            prompt = (f"{brief}\n\n"
+                      f"=== SPECIFICATION DRAFT (reproduce this) ===\n{spec_draft}\n\n"
+                      f"=== FULL CONVERSATION (supporting context only) ===\n"
+                      f'"""\n{transcript}\n"""')
+        else:
+            brief = instruction or (
+                "Turn the conversation below into a complete, well-structured product specification.")
+            prompt = (f"{brief}\n\nUse this conversation as the source material for the spec:\n"
+                      f'"""\n{transcript}\n"""')
         # Ground the draft on any attached reference docs (workspace-siblings) — e.g. a file the user
         # uploaded in the chat, so /spec drafts FROM it rather than losing it (atlas #625).
         ref_ids: list[str] = []

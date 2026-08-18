@@ -9,10 +9,10 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { apiFetch } from '@/lib/use-api';
+import { apiFetch, getToken, API_URL } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
-import { Loader2, Send, Sparkles, ArrowUpRight, FileText, X, Puzzle, Copy, GitFork, AtSign } from 'lucide-react';
+import { Loader2, Send, Sparkles, ArrowUpRight, FileText, X, Puzzle, Copy, GitFork, AtSign, Download } from 'lucide-react';
 import { toast } from 'sonner';
 import { ComposerPlusMenu } from './composer-plus-menu';
 import { ComposerActionsHeader } from './composer-actions-header';
@@ -31,6 +31,12 @@ interface Msg {
 // `/spec` (optionally followed by an extra prompt). Matches "/spec", "/spec ", "/spec do X" — but not
 // "/specification". The captured group 1 is the trailing instruction, if any.
 const SPEC_CMD = /^\/spec(?:\s+([\s\S]*))?$/i;
+
+function fmtBytes(n: number): string {
+  if (!Number.isFinite(n) || n < 1024) return `${Math.max(0, n | 0)} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 export function SessionChat({
   slug, sessionId, sessionTitle, boundDocId, onPromoted, onSpecEdited, onForked, onOpenSpec, onImportRepo,
@@ -85,6 +91,8 @@ export function SessionChat({
   const [forking, setForking] = useState(false);
   // Open the "Ask" dialog for this conversation (pull a teammate/team into the chat via the inbox).
   const [asking, setAsking] = useState(false);
+  // The file currently downloading (a message's meta.file.id), so its card shows a spinner.
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   // Per-message CTAs (ChatGPT-style). Copy the response; Fork = branch the conversation up to this
@@ -103,6 +111,26 @@ export function SessionChat({
       onForked?.(r.id);
     } catch { toast.error('Could not fork the chat'); }
     finally { setForking(false); }
+  };
+
+  // Download an assistant-generated file (meta.file). Bearer-auth → blob → object-URL save, the same
+  // pattern the docs/files views use (a plain <a href> can't carry the token cross-origin).
+  const downloadChatFile = async (fileId: string, name: string) => {
+    if (!slug || downloadingId) return;
+    setDownloadingId(fileId);
+    try {
+      const token = getToken();
+      const res = await fetch(`${API_URL}/api/v1/workspaces/${slug}/files/${fileId}/download`,
+        { headers: token ? { Authorization: `Bearer ${token}` } : undefined });
+      if (!res.ok) throw new Error(`Download failed (${res.status})`);
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement('a');
+      a.href = url; a.download = name || 'document.md';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Download failed');
+    } finally { setDownloadingId(null); }
   };
 
   // Publish / discard a chat-staged spec draft, then refresh the Spec tab (atlas). Publish promotes the
@@ -254,6 +282,22 @@ export function SessionChat({
                   : m.role === 'system' ? 'bg-muted text-muted-foreground italic' : 'bg-muted'
               }`}>
                 <div className="whitespace-pre-wrap break-words">{m.content}</div>
+                {/* Assistant-generated file (create_file tool): a download card in the transcript. */}
+                {m.meta?.file?.id ? (
+                  <button type="button"
+                    onClick={() => downloadChatFile(m.meta!.file.id, m.meta!.file.name)}
+                    disabled={downloadingId === m.meta.file.id}
+                    className="mt-2 flex w-full items-center gap-2 rounded-lg border bg-background/60 px-2.5 py-2 text-left text-foreground transition hover:bg-background disabled:opacity-70">
+                    <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1 truncate text-xs font-medium">{m.meta.file.name}</span>
+                    {typeof m.meta.file.size_bytes === 'number' && (
+                      <span className="shrink-0 text-[10px] text-muted-foreground">{fmtBytes(m.meta.file.size_bytes)}</span>
+                    )}
+                    {downloadingId === m.meta.file.id
+                      ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                      : <Download className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />}
+                  </button>
+                ) : null}
                 {/* Chat-staged spec edit: Publish/Discard the draft right here (the Spec-tab banner is
                     status-only — "publish from the chat"). Collapses to a status line once you act. */}
                 {m.meta?.spec_updated && m.meta?.document_id && m.meta?.draft_revision_id ? (

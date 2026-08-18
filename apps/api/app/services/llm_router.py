@@ -130,6 +130,50 @@ def complete(system: str, user: str, model: Optional[str] = None,
         return None
 
 
+def complete_with_tools(system: str, user: str, tools: list, *, model: Optional[str] = None,
+                        api_key: Optional[str] = None, tool_choice: str = "auto",
+                        stage: str = "chat", workspace_slug: Optional[str] = None):
+    """Single-shot completion WITH tools → the response ``message`` object (carries ``.content`` and
+    ``.tool_calls``), or None when no key/failed. Lets the model DECIDE (tool_choice=auto) to call a
+    tool — e.g. ``create_file`` when the user asks for a downloadable file — instead of, or alongside,
+    a text reply. Same proxy/direct routing + tagging as ``complete``; caller falls back to ``complete``
+    on None so a model without tool support never breaks normal replies."""
+    from . import llm_proxy
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+    def _direct():
+        key = api_key or settings.OPENAI_API_KEY
+        if not key:
+            return None
+        import litellm
+        return litellm.completion(model=model or settings.DEDUP_ADJUDICATION_MODEL,
+                                  messages=messages, api_key=key, temperature=0,
+                                  tools=tools, tool_choice=tool_choice)
+
+    def _proxy():
+        import litellm
+        return litellm.completion(
+            model=llm_proxy.proxy_model(model or settings.DEDUP_ADJUDICATION_MODEL),
+            messages=messages, api_base=settings.LLM_PROXY_URL, api_key=llm_proxy.current_key(),
+            temperature=0, tools=tools, tool_choice=tool_choice,
+            extra_body={"metadata": llm_proxy.metadata(stage, workspace_slug or llm_proxy.current_ws())},
+        )
+    try:
+        use_proxy = llm_proxy.enabled()
+        try:
+            resp = _proxy() if use_proxy else _direct()
+        except Exception as e:
+            if use_proxy and llm_proxy.is_connection_error(e) and (api_key or settings.OPENAI_API_KEY):
+                logger.warning("complete_with_tools proxy unreachable; falling back to direct", exc_info=True)
+                resp = _direct()
+            else:
+                raise
+        return resp["choices"][0]["message"] if resp else None
+    except Exception:
+        logger.exception("LLM tool completion failed")
+        return None
+
+
 def adjudicate(system: str, user: str, model: Optional[str] = None,
                api_key: Optional[str] = None) -> Optional[str]:
     """Dedup adjudication completion (kept as a named seam for tests)."""

@@ -160,7 +160,10 @@ def test_session_folder_assign_list_and_remove(client, owner, support_ws, db):
 
 def test_assistant_reply_persists_and_reads_back(client, owner, support_ws, db, monkeypatch):
     from app.services import llm_router
-    monkeypatch.setattr(llm_router, "complete", lambda *a, **k: "Here is a plan.")
+    # The assistant turn now routes through tool-calling (the create_file tool). Stub that seam;
+    # tool_calls=None → a plain text reply, exactly as before.
+    monkeypatch.setattr(llm_router, "complete_with_tools",
+                        lambda *a, **k: type("_M", (), {"content": "Here is a plan.", "tool_calls": None})())
     sid = client.post(f"/api/v1/workspaces/{support_ws.slug}/chat-sessions", json={}).json()["id"]
     client.post(f"/api/v1/chat-sessions/{sid}/messages", json={"content": "help me scope this"})
 
