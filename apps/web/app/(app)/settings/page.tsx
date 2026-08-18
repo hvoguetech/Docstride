@@ -61,6 +61,7 @@ interface Repository {
   name: string;
   description: string | null;
   visibility: string;
+  workspace_id?: string | null;
   owner?: { username: string } | null;
   github_owner: string | null;
   github_repo: string | null;
@@ -753,8 +754,12 @@ export default function SettingsPage() {
         </Card>
       )}
 
-      {/* Glossary quality — dedup / conflict / applied-merges over the knowledge graph (atlas #640) */}
-      {storageCanManage && <GlossaryQualityPanel repos={repos} />}
+      {/* Glossary quality — dedup / conflict / applied-merges over the knowledge graph (atlas #640).
+          Scoped to THIS workspace's repos: single-product ⇒ one repo ⇒ the panel's selector auto-hides,
+          so the repo dimension disappears from the UX. Multi-product later re-surfaces it as a filter. */}
+      {storageCanManage && repos.some((r) => r.workspace_id === workspace?.id) && (
+        <GlossaryQualityPanel repos={repos.filter((r) => r.workspace_id === workspace?.id)} />
+      )}
 
       {/* GitHub App (tokenless install) */}
       <Card>
