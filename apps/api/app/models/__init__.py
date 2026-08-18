@@ -30,6 +30,7 @@ from .reference import (
 )
 from .automation import AutomationRule, AutomationExecution
 from .proposal import Proposal, PROPOSAL_KINDS, PROPOSAL_STATUSES
+from .term_alias import TermAlias
 from .decision import Decision, DecisionApproval, DECISION_SOURCES, DECISION_STATUSES, APPROVAL_STATUSES
 from .change_event import ChangeEvent, CHANGE_STATUSES
 from .assumption import Assumption, ASSUMPTION_STATUSES
@@ -193,6 +194,7 @@ __all__ = [
     "Proposal",
     "PROPOSAL_KINDS",
     "PROPOSAL_STATUSES",
+    "TermAlias",
     "Decision",
     "DecisionApproval",
     "ChangeEvent",

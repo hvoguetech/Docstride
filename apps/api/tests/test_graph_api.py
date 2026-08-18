@@ -60,6 +60,119 @@ def test_graph_dedup_proxy(client, db, owner, repo, monkeypatch):
     assert seen["params"]["namespace"] == f"ws_{ws.id}"
 
 
+def _mk_alias(db, ws, alias_id, canon_id, alias_label="OMS", canon_label="Order Management System"):
+    from app.models.term_alias import TermAlias
+    a = TermAlias(workspace_id=ws.id, alias_term_id=alias_id, canonical_term_id=canon_id,
+                  alias_label=alias_label, canonical_label=canon_label)
+    db.add(a); db.flush()
+    return a
+
+
+# ── slice 2 (#637): human-confirm dedup merge ────────────────────────────────
+
+def test_dedup_merge_creates_pending_proposal(client, db, owner, repo):
+    ws = _ws(db, owner, repo)
+    ns = f"ws_{ws.id}"
+    r = client.post(_url(owner, repo, "dedup/merge"), json={
+        "from_id": f"{ns}:term:oms", "into_id": f"{ns}:term:order-management-system",
+        "canonical": "Order Management System", "from_label": "OMS"})
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["kind"] == "dedup_merge" and body["status"] == "pending"
+    from app.models.proposal import Proposal
+    prop = db.query(Proposal).filter(Proposal.id == body["proposal_id"]).first()
+    assert prop is not None
+    assert prop.workspace_id == ws.id                       # workspace-scoped for the handler
+    assert prop.payload["from_id"] == f"{ns}:term:oms"
+    assert prop.payload["namespace"] == ns
+
+
+def test_dedup_merge_rejects_identical_ids(client, db, owner, repo):
+    ws = _ws(db, owner, repo)
+    r = client.post(_url(owner, repo, "dedup/merge"),
+                    json={"from_id": f"ws_{ws.id}:term:x", "into_id": f"ws_{ws.id}:term:x",
+                          "canonical": "X"})
+    assert r.status_code == 422
+
+
+def test_accept_dedup_merge_persists_alias_and_calls_graph(client, db, owner, repo, monkeypatch):
+    ws = _ws(db, owner, repo)
+    ns = f"ws_{ws.id}"
+    calls = {}
+    from app.services import proposal_apply
+    monkeypatch.setattr(proposal_apply.semantica_ingest, "graph_merge",
+                        lambda namespace, from_id, into_id, canonical_label: (
+                            calls.update(namespace=namespace, from_id=from_id, into_id=into_id,
+                                         canonical=canonical_label) or {"repointed": 4, "deleted": 1}))
+    pid = client.post(_url(owner, repo, "dedup/merge"), json={
+        "from_id": f"{ns}:term:oms", "into_id": f"{ns}:term:order-management-system",
+        "canonical": "Order Management System", "from_label": "OMS"}).json()["proposal_id"]
+
+    resp = client.post(f"/api/v1/proposals/{pid}/decide", json={"decision": "accepted", "reason": "same"})
+    assert resp.status_code == 200, resp.text
+    enacted = resp.json()["payload"]["_enacted"]
+    assert enacted["kind"] == "dedup_merge"
+    assert enacted["graph"] == {"repointed": 4, "deleted": 1}
+    # the live graph merge was invoked with the right namespaced ids
+    assert calls["from_id"] == f"{ns}:term:oms" and calls["into_id"] == f"{ns}:term:order-management-system"
+    # the durable alias is persisted (survives reconcile)
+    from app.models.term_alias import TermAlias
+    alias = db.query(TermAlias).filter(TermAlias.workspace_id == ws.id).one()
+    assert alias.alias_term_id == f"{ns}:term:oms"
+    assert alias.canonical_label == "Order Management System"
+
+
+def test_accept_dedup_merge_survives_graph_svc_failure(client, db, owner, repo, monkeypatch):
+    """A graph-svc hiccup must NOT roll back the accept — the alias is authoritative + reconcile applies it."""
+    ws = _ws(db, owner, repo)
+    ns = f"ws_{ws.id}"
+    from app.services import proposal_apply
+
+    def _boom(*a, **k):
+        raise RuntimeError("graph-svc down")
+
+    monkeypatch.setattr(proposal_apply.semantica_ingest, "graph_merge", _boom)
+    pid = client.post(_url(owner, repo, "dedup/merge"), json={
+        "from_id": f"{ns}:term:oms", "into_id": f"{ns}:term:oms-full",
+        "canonical": "Order Management System"}).json()["proposal_id"]
+    resp = client.post(f"/api/v1/proposals/{pid}/decide", json={"decision": "accepted"})
+    assert resp.status_code == 200                          # accept still succeeds
+    assert resp.json()["payload"]["_enacted"]["graph"]["status"] == "deferred"
+    from app.models.term_alias import TermAlias
+    assert db.query(TermAlias).filter(TermAlias.workspace_id == ws.id).count() == 1
+
+
+def test_aliases_list(client, db, owner, repo):
+    ws = _ws(db, owner, repo)
+    ns = f"ws_{ws.id}"
+    _mk_alias(db, ws, f"{ns}:term:oms", f"{ns}:term:order-management-system")
+    r = client.get(_url(owner, repo, "aliases"))
+    assert r.status_code == 200
+    body = r.json()
+    assert body["count"] == 1
+    assert body["aliases"][0]["alias_term_id"] == f"{ns}:term:oms"
+    assert body["aliases"][0]["canonical_label"] == "Order Management System"
+
+
+def test_unmerge_removes_alias(client, db, owner, repo):
+    ws = _ws(db, owner, repo)
+    ns = f"ws_{ws.id}"
+    _mk_alias(db, ws, f"{ns}:term:oms", f"{ns}:term:order-management-system")
+    r = client.delete(_url(owner, repo, f"aliases/{ns}:term:oms"))
+    assert r.status_code == 200, r.text
+    from app.models.term_alias import TermAlias
+    assert db.query(TermAlias).filter(TermAlias.workspace_id == ws.id).count() == 0
+
+
+def test_unmerge_forbidden_for_agent(client, db, owner, repo, agent_user):
+    ws = _ws(db, owner, repo)
+    ns = f"ws_{ws.id}"
+    _mk_alias(db, ws, f"{ns}:term:oms", f"{ns}:term:order-management-system")
+    client.set_user(agent_user)
+    r = client.delete(_url(owner, repo, f"aliases/{ns}:term:oms"))
+    assert r.status_code == 403
+
+
 def test_graph_impact_by_issue_resolves_node(client, db, owner, repo, make_issue, monkeypatch):
     ws = _ws(db, owner, repo)
     issue = make_issue(); db.flush()

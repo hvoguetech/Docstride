@@ -48,6 +48,13 @@ def _ns(repository: Repository) -> str:
     return f"ws_{repository.workspace_id}"
 
 
+def _require_human(user: User) -> None:
+    """Accountability gate (F13): only a human may reassign/retire work. Un-merging a confirmed dedup is
+    such an action (it re-splits a term a person vouched for), so agents are refused."""
+    if getattr(user, "user_type", "human") == "agent":
+        raise HTTPException(status_code=403, detail="human-only action")
+
+
 def _call(path: str, params: dict) -> dict:
     try:
         return semantica_ingest.graph_get(path, params)
@@ -138,6 +145,85 @@ async def dedup(
     repository = _repo(owner, repo, db, current_user)
     _require_graph()
     return _call("/dedup/suggest", {"namespace": _ns(repository), "min_docs": min_docs, "limit": limit})
+
+
+class DedupMergeBody(BaseModel):
+    from_id: str
+    into_id: str
+    canonical: str
+    from_label: str = ""
+    into_label: str = ""
+
+
+@router.post("/dedup/merge", status_code=201)
+async def dedup_merge(
+    owner: str, repo: str, body: DedupMergeBody,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """PROPOSE folding one glossary term into another (atlas #637) — takes a pair from ``/dedup`` and files
+    a human-gated ``dedup_merge`` proposal. Agents MAY propose; a HUMAN approves it via
+    ``POST /proposals/{id}/decide``, which persists the alias (so the merge survives the 6h reconcile) and
+    merges the live graph. Nothing is merged on this call — it only creates the pending proposal."""
+    repository = _repo(owner, repo, db, current_user)
+    if repository.workspace_id is None:
+        raise HTTPException(status_code=422, detail="repository has no workspace (dedup is workspace-scoped)")
+    if not body.from_id or not body.into_id or body.from_id == body.into_id:
+        raise HTTPException(status_code=422, detail="from_id/into_id must be distinct and non-empty")
+    from ..models.proposal import Proposal
+    prop = Proposal(
+        repository_id=repository.id, workspace_id=repository.workspace_id,
+        kind="dedup_merge", status="pending", proposed_by=current_user.id,
+        rationale=f"Merge '{body.from_label or body.from_id}' → '{body.canonical}'",
+        payload={"namespace": _ns(repository), "from_id": body.from_id, "into_id": body.into_id,
+                 "canonical": body.canonical, "from_label": body.from_label, "into_label": body.into_label},
+    )
+    db.add(prop)
+    db.commit()
+    db.refresh(prop)
+    return {"proposal_id": str(prop.id), "status": prop.status, "kind": prop.kind}
+
+
+@router.get("/aliases")
+async def aliases(
+    owner: str, repo: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Confirmed glossary merges applied to this workspace's graph (atlas #637) — the aliases re-applied on
+    every reindex so a human-approved merge survives the 6h reconcile."""
+    repository = _repo(owner, repo, db, current_user)
+    from ..models.term_alias import TermAlias
+    rows = (db.query(TermAlias)
+            .filter(TermAlias.workspace_id == repository.workspace_id)
+            .order_by(TermAlias.created_at.desc()).all())
+    return {"aliases": [{"alias_term_id": r.alias_term_id, "canonical_term_id": r.canonical_term_id,
+                         "alias_label": r.alias_label, "canonical_label": r.canonical_label,
+                         "reason": r.reason,
+                         "created_at": r.created_at.isoformat() if r.created_at else None}
+                        for r in rows],
+            "count": len(rows)}
+
+
+@router.delete("/aliases/{alias_term_id}")
+async def unmerge(
+    owner: str, repo: str, alias_term_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Undo a confirmed merge (atlas #637) — remove the alias so future reindexes stop folding the term.
+    Human-only (un-merging reassigns accountability). The live graph re-splits on the next reconcile."""
+    _require_human(current_user)
+    repository = _repo(owner, repo, db, current_user)
+    from ..models.term_alias import TermAlias
+    row = (db.query(TermAlias)
+           .filter(TermAlias.workspace_id == repository.workspace_id,
+                   TermAlias.alias_term_id == alias_term_id).first())
+    if row is None:
+        raise HTTPException(status_code=404, detail="alias not found")
+    db.delete(row)
+    db.commit()
+    return {"status": "removed", "alias_term_id": alias_term_id}
 
 
 @router.get("/freshness")

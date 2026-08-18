@@ -284,6 +284,19 @@ def graph_dedup(min_docs: int = 2, limit: int = 50, owner: str = "", repo: str =
 
 
 @mcp.tool()
+def graph_dedup_merge(from_id: str, into_id: str, canonical: str,
+                      from_label: str = "", into_label: str = "", owner: str = "", repo: str = "") -> Any:
+    """PROPOSE merging two near-duplicate glossary terms (from graph_dedup) into one canonical term. Files a
+    human-gated proposal — a PERSON approves it before anything merges; nothing changes on this call.
+    from_id/into_id are the term ids graph_dedup returned; canonical is the surviving label (its suggested
+    `canonical`). Run graph_dedup first to get the pair. Returns the pending proposal id."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/graph/dedup/merge",
+                    json={"from_id": from_id, "into_id": into_id, "canonical": canonical,
+                          "from_label": from_label, "into_label": into_label})
+
+
+@mcp.tool()
 def graph_ask(question: str, owner: str = "", repo: str = "") -> Any:
     """Ask a natural-language question answered by traversing the project's knowledge graph (not NL→SQL).
     Handles impact ("if we remove X, what's affected?"), provenance ("why does X exist / what led to

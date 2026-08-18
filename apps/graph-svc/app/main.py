@@ -74,6 +74,7 @@ def upsert(body: UpsertBody) -> Dict[str, Any]:
 class ExtractBody(BaseModel):
     namespace: str
     documents: List[dict] = []   # [{id, text}]
+    aliases: List[dict] = []     # [{from, to, label}] confirmed merges re-applied each extraction (#637)
 
 
 @app.post("/extract-terms", dependencies=[Depends(require_token)])
@@ -84,11 +85,34 @@ async def extract_terms(body: ExtractBody) -> Dict[str, Any]:
         raise HTTPException(status_code=503, detail="LLM not configured (OPENAI_API_KEY unset)")
     term_nodes, mentions, shared = await extract.extract_terms_async(body.namespace, body.documents)
     try:
-        graph_store.merge_terms(body.namespace, term_nodes, mentions)
+        graph_store.merge_terms(body.namespace, term_nodes, mentions, aliases=body.aliases)
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"graph store error: {exc}")
     return {"namespace": body.namespace, "documents": len(body.documents),
             "terms": len(term_nodes), "mentions": len(mentions), "shared_terms": shared}
+
+
+class MergeBody(BaseModel):
+    namespace: str
+    from_id: str
+    into_id: str
+    canonical_label: str = ""
+
+
+@app.post("/merge", dependencies=[Depends(require_token)])
+def merge(body: MergeBody) -> Dict[str, Any]:
+    """Fold one glossary Term into another in the live tenant graph (atlas #637) — the human-confirmed
+    dedup merge, applied after a `dedup_merge` proposal is accepted (detection/suggestion is
+    /dedup/suggest). Repoints MENTIONS onto the canonical node and deletes the absorbed one."""
+    if not body.namespace.strip() or not body.from_id or not body.into_id:
+        raise HTTPException(status_code=422, detail="namespace, from_id, into_id required")
+    if body.from_id == body.into_id:
+        raise HTTPException(status_code=422, detail="from_id and into_id must differ")
+    try:
+        counts = graph_store.apply_merge(body.namespace, body.from_id, body.into_id, body.canonical_label)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"graph store error: {exc}")
+    return {"namespace": body.namespace, **counts}
 
 
 @app.get("/impact", dependencies=[Depends(require_token)])

@@ -138,8 +138,38 @@ def upsert(namespace: str, nodes: List[dict], stub_nodes: List[dict], edges: Lis
     return counts
 
 
-def merge_terms(namespace: str, terms: List[dict], mentions: List[dict]) -> None:
-    """Additively MERGE Term nodes + (doc)-[:MENTIONS]->(term) edges (does not clear the graph)."""
+def _apply_aliases(terms: List[dict], mentions: List[dict], aliases: List[dict]):
+    """Rewrite absorbed term ids → their canonical (id + confirmed label) BEFORE the MERGE, so a human-
+    confirmed merge (atlas #637) is re-applied on every extraction and survives the 6h reconcile.
+    aliases: [{from, to, label}]. Terms are de-duped by canonical id; mentions are repointed."""
+    remap: Dict[str, str] = {}
+    canon_label: Dict[str, str] = {}
+    for a in (aliases or []):
+        f, to = a.get("from"), a.get("to")
+        if f and to and f != to:
+            remap[f] = to
+            if a.get("label"):
+                canon_label[to] = str(a["label"])[:200]
+    if not remap:
+        return terms, mentions
+    out_terms: List[dict] = []
+    seen: set = set()
+    for t in terms:
+        tid = remap.get(t["id"], t["id"])
+        if tid in seen:
+            continue
+        seen.add(tid)
+        out_terms.append({"id": tid, "label": canon_label.get(tid, t.get("label", ""))})
+    out_mentions = [{"doc": m["doc"], "term_id": remap.get(m["term_id"], m["term_id"])} for m in mentions]
+    return out_terms, out_mentions
+
+
+def merge_terms(namespace: str, terms: List[dict], mentions: List[dict],
+                aliases: List[dict] = None) -> None:
+    """Additively MERGE Term nodes + (doc)-[:MENTIONS]->(term) edges (does not clear the graph). Confirmed
+    ``aliases`` ([{from, to, label}], atlas #637) fold absorbed terms into their canonical BEFORE writing,
+    so approved merges hold across every reconcile."""
+    terms, mentions = _apply_aliases(terms, mentions, aliases)
     g = _graph(namespace)
     _ensure_index(g)
     if terms:
@@ -148,6 +178,25 @@ def merge_terms(namespace: str, terms: List[dict], mentions: List[dict]) -> None
     if mentions:
         g.query("UNWIND $rows AS r MATCH (d:Entity {id:r.doc}), (t:Entity {id:r.term_id}) "
                 "MERGE (d)-[:REL {rtype:'MENTIONS'}]->(t)", {"rows": mentions})
+
+
+def apply_merge(namespace: str, from_id: str, into_id: str, canonical_label: str = "") -> Dict[str, int]:
+    """Immediately fold Term ``from_id`` into ``into_id`` in the live graph (atlas #637 human-confirmed
+    merge): ensure the canonical node exists (label set), repoint every (doc)-[:MENTIONS]->(from) onto it,
+    then DETACH DELETE the absorbed node. Idempotent — a second call once ``from_id`` is gone is a no-op."""
+    g = _graph(namespace)
+    _ensure_index(g)
+    g.query("MERGE (t:Entity {id:$id}) SET t.ntype='Term', t.label=$label",
+            {"id": into_id, "label": (canonical_label or "")[:200]})
+    res = g.query("MATCH (d:Entity)-[:REL {rtype:'MENTIONS'}]->(:Entity {id:$from}) "
+                  "MATCH (c:Entity {id:$into}) "
+                  "MERGE (d)-[:REL {rtype:'MENTIONS'}]->(c) RETURN count(DISTINCT d)",
+                  {"from": from_id, "into": into_id})
+    repointed = res.result_set[0][0] if res.result_set else 0
+    d = g.query("MATCH (n:Entity {id:$from}) WITH n, count(n) AS c DETACH DELETE n RETURN sum(c)",
+                {"from": from_id})
+    deleted = d.result_set[0][0] if d.result_set and d.result_set[0][0] else 0
+    return {"repointed": repointed, "deleted": deleted}
 
 
 # ── queries ───────────────────────────────────────────────────────────────────────────────────────

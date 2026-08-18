@@ -170,6 +170,19 @@ def test_graph_ask_path_and_body(api):
     assert _body(req) == {"question": "why does auth exist?"}
 
 
+def test_graph_dedup_merge_path_and_body(api):
+    server.graph_dedup_merge(from_id="ws_x:term:oms", into_id="ws_x:term:order-management-system",
+                             canonical="Order Management System", from_label="OMS",
+                             owner="alice", repo="repo")
+    req = api.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/repos/alice/repo/graph/dedup/merge"
+    body = _body(req)
+    assert body["from_id"] == "ws_x:term:oms"
+    assert body["into_id"] == "ws_x:term:order-management-system"
+    assert body["canonical"] == "Order Management System"
+
+
 def test_close_work_puts_reason_in_query_not_body(api):
     server.close_work(bead_id="bd-1", reason="all done", owner="alice", repo="repo")
     req = api.requests[0]

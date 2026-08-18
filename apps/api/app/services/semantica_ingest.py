@@ -126,6 +126,38 @@ def push_graph(namespace: str, nodes: List[dict], edges: List[dict]) -> dict:
         return r.json()
 
 
+def graph_merge(namespace: str, from_id: str, into_id: str, canonical_label: str) -> dict:
+    """Immediately fold one Term node into another in the LIVE tenant graph (atlas #637) — repoint its
+    MENTIONS onto the canonical node, set the canonical label, delete the absorbed node. graph-svc only
+    (POST /merge); returns a skipped status when GRAPH_SVC_URL is unset. The DURABLE record is the
+    persisted term alias (re-applied on every reindex); this is just the instant path at confirm time."""
+    import httpx
+
+    if not settings.GRAPH_SVC_URL:
+        return {"status": "skipped", "reason": "GRAPH_SVC_URL unset"}
+    base, headers, _, _ = _target()
+    with httpx.Client(timeout=60.0) as client:
+        r = client.post(base + "/merge", headers=headers,
+                        json={"namespace": namespace, "from_id": from_id, "into_id": into_id,
+                              "canonical_label": canonical_label})
+        r.raise_for_status()
+        return r.json()
+
+
+def workspace_aliases(db: Session, workspace_id: str) -> List[dict]:
+    """Confirmed glossary merges for a workspace → [{from, to, label}], sent with every term ingest so a
+    human-approved merge (atlas #637) is re-folded on each reindex and survives the 6h reconcile. Returns
+    [] on any read error (e.g. a fresh dev DB before the 0124 migration) so ingest degrades gracefully."""
+    try:
+        rows = db.execute(text(
+            "select alias_term_id, canonical_term_id, canonical_label from term_aliases "
+            "where workspace_id = :ws"), {"ws": str(workspace_id)}).fetchall()
+    except Exception as exc:  # never let alias lookup break ingest
+        logger.warning("term_aliases lookup failed for ws=%s: %s", workspace_id, exc)
+        return []
+    return [{"from": r[0], "to": r[1], "label": r[2]} for r in rows]
+
+
 def graph_get(path: str, params: dict) -> dict:
     """GET a graph-svc read endpoint (impact / coverage / hotspots / stats) — the query surface for the
     #613/MCP read tools. graph-svc only (legacy Semantica has no such routes); callers gate on
@@ -153,10 +185,12 @@ def extract_doc_texts(db: Session, workspace_id: str) -> List[dict]:
     return out
 
 
-def push_terms(namespace: str, documents: List[dict], batch_size: int = 12) -> dict:
+def push_terms(namespace: str, documents: List[dict], batch_size: int = 12,
+               aliases: "List[dict] | None" = None) -> dict:
     """Send doc texts to Semantica's term-extraction endpoint (LLM/NER → Term nodes + MENTIONS edges).
     Batched: LLM extraction is one call per doc server-side, so we chunk to keep each HTTP request well
-    under timeout. The endpoint MERGEs into the tenant FalkorDB graph, so batches accumulate."""
+    under timeout. The endpoint MERGEs into the tenant FalkorDB graph, so batches accumulate. ``aliases``
+    ([{from, to, label}], atlas #637) are re-applied server-side so human-confirmed merges survive."""
     import httpx
 
     base, headers, _, terms_path = _target()
@@ -165,7 +199,10 @@ def push_terms(namespace: str, documents: List[dict], batch_size: int = 12) -> d
     with httpx.Client(timeout=150.0) as client:
         for i in range(0, len(documents), batch_size):
             batch = documents[i:i + batch_size]
-            r = client.post(url, headers=headers, json={"namespace": namespace, "documents": batch})
+            body = {"namespace": namespace, "documents": batch}
+            if aliases:
+                body["aliases"] = aliases
+            r = client.post(url, headers=headers, json=body)
             r.raise_for_status()
             j = r.json()
             agg["documents"] += j.get("documents", 0)
@@ -323,7 +360,7 @@ def reindex_entity(db: Session, workspace_id: str, kind: str, entity_id: str, wi
         return {**meta, "status": "error", "error": str(exc)}
     if with_terms and kind == "doc" and delta.get("doc_texts"):
         try:
-            out["terms"] = push_terms(ns, delta["doc_texts"])
+            out["terms"] = push_terms(ns, delta["doc_texts"], aliases=workspace_aliases(db, workspace_id))
         except Exception as exc:
             logger.warning("semantica entity term extraction failed for ws=%s doc=%s: %s",
                            workspace_id, entity_id, exc)
@@ -348,7 +385,8 @@ def reindex_workspace(db: Session, workspace_id: str, with_terms: bool = True) -
     if with_terms:                              # content extraction (#621) — best-effort on top of spine
         try:
             docs = extract_doc_texts(db, workspace_id)
-            out["terms"] = push_terms(ns, docs) if docs else {"documents": 0, "terms": 0}
+            aliases = workspace_aliases(db, workspace_id)
+            out["terms"] = push_terms(ns, docs, aliases=aliases) if docs else {"documents": 0, "terms": 0}
         except Exception as exc:
             logger.warning("semantica term extraction failed for ws=%s: %s", workspace_id, exc)
             out["terms_error"] = str(exc)

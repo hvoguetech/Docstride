@@ -21,8 +21,9 @@ from ..models.repository import Repository
 from ..models.issue import Issue
 from ..models.document import SpecSection
 from ..models.proposal import Proposal
-from ..schemas.proposal import DecompositionPlanPayload
-from . import issue_graph
+from ..models.term_alias import TermAlias
+from ..schemas.proposal import DecompositionPlanPayload, DedupMergePayload
+from . import issue_graph, semantica_ingest
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +115,56 @@ def _apply_decomposition_plan(db: Session, proposal: Proposal, actor: User) -> d
     }
 
 
+def _apply_dedup_merge(db: Session, proposal: Proposal, actor: User) -> dict:
+    """Fold one glossary term into another (atlas #637, slice 2 of #629) — the human-confirmed dedup
+    merge. Two effects: (1) persist a per-workspace ``TermAlias`` — the AUTHORITATIVE record, re-applied
+    on every reindex so the merge survives the 6h reconcile; (2) best-effort merge the LIVE graph now
+    (repoint MENTIONS, drop the absorbed node) for instant effect. A graph-svc hiccup does NOT fail the
+    accept: the alias is the source of truth and the next reconcile applies it regardless."""
+    if proposal.workspace_id is None:
+        raise HTTPException(status_code=422, detail="dedup_merge must be a workspace-scoped proposal")
+    try:
+        payload = DedupMergePayload.model_validate(proposal.payload or {})
+    except Exception as exc:  # pydantic ValidationError → 422
+        raise HTTPException(status_code=422, detail=f"invalid dedup_merge payload: {exc}")
+    if not payload.from_id or not payload.into_id or payload.from_id == payload.into_id:
+        raise HTTPException(status_code=422, detail="dedup_merge needs distinct, non-empty from_id/into_id")
+
+    # (1) Persist the alias — idempotent on (workspace_id, alias_term_id); re-approving retargets it.
+    existing = (
+        db.query(TermAlias)
+        .filter(TermAlias.workspace_id == proposal.workspace_id,
+                TermAlias.alias_term_id == payload.from_id)
+        .first()
+    )
+    if existing is None:
+        db.add(TermAlias(
+            workspace_id=proposal.workspace_id,
+            alias_term_id=payload.from_id, canonical_term_id=payload.into_id,
+            alias_label=(payload.from_label or payload.from_id)[:200],
+            canonical_label=payload.canonical[:200],
+            created_by=actor.id, reason=proposal.rationale,
+        ))
+    else:
+        existing.canonical_term_id = payload.into_id
+        existing.canonical_label = payload.canonical[:200]
+    db.flush()
+
+    # (2) Instant-gratification live merge — the alias already guarantees eventual consistency, so a
+    # graph-svc failure is logged + deferred, never fatal to the human's accept.
+    try:
+        graph = semantica_ingest.graph_merge(
+            payload.namespace, payload.from_id, payload.into_id, payload.canonical)
+    except Exception as exc:
+        logger.warning("dedup_merge live graph merge failed (alias persisted; reconcile will apply): %s", exc)
+        graph = {"status": "deferred", "error": str(exc)}
+
+    return {"kind": "dedup_merge",
+            "alias": {"from": payload.from_id, "into": payload.into_id, "canonical": payload.canonical},
+            "graph": graph}
+
+
 _HANDLERS: dict[str, Callable[[Session, Proposal, User], dict]] = {
     "decomposition_plan": _apply_decomposition_plan,
+    "dedup_merge": _apply_dedup_merge,
 }

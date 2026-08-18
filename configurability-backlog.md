@@ -154,6 +154,7 @@ File later as needed. Grouped by scope; priority in brackets.
 - [P1] Per-workspace/user rate limits (currently global `1000/min` authenticated).
 - [P2] White-label product name/logo (currently `Ramanaos`).
 - [P2] Misc timeouts/TTLs: MCP HTTP 30s / upload 120s, OAuth state 600s, JWKS 10s, token exchange 15s, DB pool recycle 3600s, S3 presign upload 3600s / download 300s, payload preview 2000 chars, SSE keepalive 15s, run-diff lookahead 8, auto-checksum 25MB.
+- [P2] KG dedup/conflict (#629): enable flags (`SEMANTICA_DEDUP_ENABLED` / `SEMANTICA_CONFLICT_ENABLED`), adjudication model (`OPENAI_EXTRACT_MODEL`, already env), LLM cost caps (`_BATCH`, adjudication `Semaphore(6)`, `_MAX_CANDIDATES`, block-size skip `>40`), conflict-scan beat cadence (cf. `SEMANTICA_RECONCILE_INTERVAL_SECS`).
 
 ### Workspace (owner)
 - [P1] Baseline spec invariants (`BASELINE_CONDITIONS`) — which apply at `closed` vs `completed`.
@@ -168,6 +169,7 @@ File later as needed. Grouped by scope; priority in brackets.
 - [P2] AC status / verification-method / context-type taxonomies & defaults.
 - [P2] Context scoring + chunking tunables (freshness curve, authority weights, chunk target 220/max 320/overlap 20, candidate cap 2000).
 - [P2] Stuck-agent lock TTL (4h); label color / artifact kind / dependency-type defaults.
+- [P1] KG quality & governance policy (#629): dedup suggestion **confidence floor** (0.6), candidate **recall** (Jaccard 0.5 / acronym + containment toggles), `min_docs` evidence floor (2), **confidence-scoring bands** (suggested / needs-review / high, for LLM edges *and* terms), **conflict sensitivity**, and **who-may-confirm-a-merge** role. Guardrail: merges & conflict-resolution stay **human-applied** — confidence gates visibility/ordering, **never auto-apply** ([[accountability-sits-with-humans]]).
 
 ### Repository (maintainer)
 - [P1] `CLOSE_STATES` (`{closed, completed}`) — which terminal states trigger spec invariants.
@@ -177,6 +179,7 @@ File later as needed. Grouped by scope; priority in brackets.
 - [P1] Release `force` policy (escalate to workspace; forbid or require owner sign-off).
 - [P2] Spec lock policy (mandatory at `agent_ready`); issue lock / re-claim / auto-reopen behavior.
 - [P2] Evidence requirement for met + waived ACs; activity-log/related-issues context limits; spec diff truncation (300 lines).
+- [P2] Per-repo override of the workspace KG dedup/conflict thresholds (#629) — a noisy repo raises its own confidence floor without changing the workspace default.
 
 ### Already configurable (do NOT rebuild)
 CI gate mode (workspace + per-repo override), required CI stages per repo, transition gates (data-driven per repo), Slack/agent webhooks + notifications toggle, BYO S3, storage driver/CORS/base-URLs (env), context `budget_tokens`, `model_prices` table, automation rule AND/OR (`match_mode`), pagination/rework thresholds, rate limits (env).

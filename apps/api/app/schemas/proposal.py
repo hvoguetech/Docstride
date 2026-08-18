@@ -49,6 +49,20 @@ class DecompositionPlanPayload(BaseModel):
     stories: list[DecompositionStory] = Field(default_factory=list)
 
 
+class DedupMergePayload(BaseModel):
+    """Payload for a ``dedup_merge`` proposal (atlas #637, slice 2 of #629): fold one glossary term into
+    another (the human-confirmed half). ``from_id``/``into_id`` are graph Term node ids (ns:term:<slug>)
+    surfaced by ``/dedup``; ``canonical`` is the surviving label. On accept, an alias is persisted (so the
+    merge survives the 6h reconcile) and the live graph is merged. Nothing merges until a human accepts."""
+
+    namespace: str
+    from_id: str
+    into_id: str
+    canonical: str
+    from_label: str = ""
+    into_label: str = ""
+
+
 class ProposalResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
