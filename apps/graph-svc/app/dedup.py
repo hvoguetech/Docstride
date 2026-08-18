@@ -18,6 +18,7 @@ from typing import Dict, List, Tuple
 
 from .config import config
 from . import graph_store
+from .scoring import band
 
 _STOP = {"the", "a", "an", "of", "and", "for", "to", "in", "on", "with", "by", "or"}
 _MAX_CANDIDATES = 300          # cap LLM work regardless of glossary size
@@ -140,11 +141,13 @@ async def suggest(namespace: str, min_docs: int = 2, limit: int = 50) -> List[di
             continue
         la, lb = labels[a], labels[b]
         canonical = (v.get("canonical") or (la if len(la) >= len(lb) else lb)).strip()
+        conf = round(float(v["confidence"]), 2)
         out.append({
             "a": {"id": a, "label": la, "docs": docs[a]},
             "b": {"id": b, "label": lb, "docs": docs[b]},
             "canonical": canonical,
-            "confidence": round(float(v["confidence"]), 2),
+            "confidence": conf,
+            "band": band(conf),
             "shared_docs": graph_store.shared_mention_docs(namespace, a, b),
         })
     out.sort(key=lambda s: (-s["confidence"], -s["shared_docs"]))

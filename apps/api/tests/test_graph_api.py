@@ -173,6 +173,30 @@ def test_unmerge_forbidden_for_agent(client, db, owner, repo, agent_user):
     assert r.status_code == 403
 
 
+def test_conflicts_proxy_ships_doc_texts(client, db, owner, repo, monkeypatch):
+    ws = _ws(db, owner, repo)
+    monkeypatch.setattr(settings, "GRAPH_SVC_URL", "https://graph-svc.example")
+    # graph-svc doesn't persist doc text, so the proxy must gather + POST it
+    monkeypatch.setattr(semantica_ingest, "extract_doc_texts",
+                        lambda _db, _wsid: [{"id": f"ws_{ws.id}:d1", "text": "the Order is X"}])
+    seen = {}
+    monkeypatch.setattr(semantica_ingest, "graph_post",
+                        lambda path, payload: (seen.update(path=path, payload=payload) or
+                                               {"namespace": payload["namespace"], "conflicts": [], "count": 0}))
+    r = client.get(_url(owner, repo, "conflicts"), params={"min_docs": 3})
+    assert r.status_code == 200, r.text
+    assert seen["path"] == "/conflict/suggest"
+    assert seen["payload"]["namespace"] == f"ws_{ws.id}"
+    assert seen["payload"]["min_docs"] == 3
+    assert seen["payload"]["documents"][0]["text"] == "the Order is X"
+
+
+def test_conflicts_requires_graph_config(client, db, owner, repo, monkeypatch):
+    _ws(db, owner, repo)
+    monkeypatch.setattr(settings, "GRAPH_SVC_URL", None)
+    assert client.get(_url(owner, repo, "conflicts")).status_code == 503
+
+
 def test_graph_impact_by_issue_resolves_node(client, db, owner, repo, make_issue, monkeypatch):
     ws = _ws(db, owner, repo)
     issue = make_issue(); db.flush()

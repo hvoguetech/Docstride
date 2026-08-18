@@ -12,7 +12,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
 from .config import config
-from . import graph_store, extract, dedup
+from . import graph_store, extract, dedup, conflict
 
 app = FastAPI(title="atlas-graph-svc", version="0.1.0")
 
@@ -143,8 +143,28 @@ def stats(namespace: str) -> Dict[str, Any]:
 
 @app.get("/dedup/suggest", dependencies=[Depends(require_token)])
 async def dedup_suggest(namespace: str, min_docs: int = 2, limit: int = 50) -> Dict[str, Any]:
-    """Suggested near-duplicate glossary merges (atlas #636) — detection only, human-confirmed later."""
+    """Suggested near-duplicate glossary merges (atlas #636) — detection only, human-confirmed later.
+    Each suggestion carries a confidence + band (atlas #639)."""
     if not config.OPENAI_API_KEY:
         raise HTTPException(status_code=503, detail="LLM not configured (OPENAI_API_KEY unset)")
     suggestions = await dedup.suggest(namespace, min_docs=min_docs, limit=limit)
     return {"namespace": namespace, "suggestions": suggestions, "count": len(suggestions)}
+
+
+class ConflictBody(BaseModel):
+    namespace: str
+    documents: List[dict] = []   # [{id, text}] — graph-svc doesn't persist doc text, so Atlas supplies it
+    min_docs: int = 2
+    limit: int = 50
+
+
+@app.post("/conflict/suggest", dependencies=[Depends(require_token)])
+async def conflict_suggest(body: ConflictBody) -> Dict[str, Any]:
+    """Glossary terms DEFINED DIVERGENTLY across documents (atlas #639) — one term, contradictory meanings
+    a human must reconcile. Detection only, confidence-scored + banded. Sibling of /dedup/suggest."""
+    if not body.namespace.strip():
+        raise HTTPException(status_code=422, detail="namespace required")
+    if not config.OPENAI_API_KEY:
+        raise HTTPException(status_code=503, detail="LLM not configured (OPENAI_API_KEY unset)")
+    findings = await conflict.suggest(body.namespace, body.documents, body.min_docs, body.limit)
+    return {"namespace": body.namespace, "conflicts": findings, "count": len(findings)}

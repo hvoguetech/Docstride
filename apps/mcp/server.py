@@ -297,6 +297,16 @@ def graph_dedup_merge(from_id: str, into_id: str, canonical: str,
 
 
 @mcp.tool()
+def graph_conflicts(min_docs: int = 2, limit: int = 50, owner: str = "", repo: str = "") -> Any:
+    """Glossary terms this project DEFINES DIVERGENTLY across documents — one term used with contradictory
+    meanings a human must reconcile (the sibling of graph_dedup's duplicate-terms). Returns each with the
+    per-doc definitions, a confidence + band (high / needs-review), and a one-line summary of the
+    divergence. Detection only — nothing is changed. min_docs filters to terms used in ≥N docs."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/graph/conflicts", params={"min_docs": min_docs, "limit": limit})
+
+
+@mcp.tool()
 def graph_ask(question: str, owner: str = "", repo: str = "") -> Any:
     """Ask a natural-language question answered by traversing the project's knowledge graph (not NL→SQL).
     Handles impact ("if we remove X, what's affected?"), provenance ("why does X exist / what led to

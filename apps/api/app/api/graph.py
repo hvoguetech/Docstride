@@ -62,6 +62,13 @@ def _call(path: str, params: dict) -> dict:
         raise HTTPException(status_code=502, detail=f"graph-svc error: {exc}")
 
 
+def _call_post(path: str, payload: dict) -> dict:
+    try:
+        return semantica_ingest.graph_post(path, payload)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"graph-svc error: {exc}")
+
+
 @router.get("/impact")
 async def impact(
     owner: str, repo: str,
@@ -224,6 +231,24 @@ async def unmerge(
     db.delete(row)
     db.commit()
     return {"status": "removed", "alias_term_id": alias_term_id}
+
+
+@router.get("/conflicts")
+async def conflicts(
+    owner: str, repo: str,
+    min_docs: int = Query(2, ge=1, le=20),
+    limit: int = Query(50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Glossary terms defined DIVERGENTLY across this workspace's docs (atlas #639 / #629) — one term,
+    contradictory meanings a human must reconcile, each with a confidence + band. Detection only. graph-svc
+    doesn't persist doc text, so we ship the workspace's current-revision doc texts with the request."""
+    repository = _repo(owner, repo, db, current_user)
+    _require_graph()
+    docs = semantica_ingest.extract_doc_texts(db, str(repository.workspace_id))
+    return _call_post("/conflict/suggest",
+                      {"namespace": _ns(repository), "documents": docs, "min_docs": min_docs, "limit": limit})
 
 
 @router.get("/freshness")

@@ -171,6 +171,19 @@ def graph_get(path: str, params: dict) -> dict:
         return r.json()
 
 
+def graph_post(path: str, payload: dict) -> dict:
+    """POST to a graph-svc analysis endpoint that needs a request body (e.g. /conflict/suggest, which is
+    fed the tenant's doc texts because graph-svc doesn't persist them). graph-svc only; callers gate on
+    GRAPH_SVC_URL. Generous timeout — these run per-term LLM adjudication server-side (atlas #639)."""
+    import httpx
+
+    base, headers, _, _ = _target()
+    with httpx.Client(timeout=150.0) as client:
+        r = client.post(base + path, headers=headers, json=payload)
+        r.raise_for_status()
+        return r.json()
+
+
 def extract_doc_texts(db: Session, workspace_id: str) -> List[dict]:
     """Each workspace doc's current-revision markdown → [{id: <namespaced doc id>, text}] for content
     extraction (#621). Node id matches the structural graph so terms link to the right doc node."""
