@@ -53,15 +53,20 @@ const ASM_CLS: Record<string, string> = {
 function Ref({ children }: { children: ReactNode }) {
   return <code className="rounded bg-muted px-1 py-0.5 text-[11px] font-medium">{children}</code>;
 }
-function Stat({ label, value, sub, tone }: { label: string; value: string; sub?: string; tone?: 'warn' }) {
-  return (
-    <div className={`rounded-md border px-2.5 py-1 ${tone === 'warn' ? 'border-amber-300 bg-amber-50 dark:border-amber-900 dark:bg-amber-950/30' : ''}`}>
+function Stat({ label, value, sub, tone, hint, onClick }:
+  { label: string; value: string; sub?: string; tone?: 'warn'; hint?: string; onClick?: () => void }) {
+  const cls = `rounded-md border px-2.5 py-1 text-left ${tone === 'warn' ? 'border-amber-300 bg-amber-50 dark:border-amber-900 dark:bg-amber-950/30' : ''} ${onClick ? 'cursor-pointer hover:bg-muted/60' : ''}`;
+  const inner = (
+    <>
       <div className={`text-sm font-semibold ${tone === 'warn' ? 'text-amber-800 dark:text-amber-200' : ''}`}>
         {value}{sub && <span className="ml-1 text-[10px] font-normal text-muted-foreground">{sub}</span>}
       </div>
       <div className="text-[10px] uppercase tracking-wide text-muted-foreground">{label}</div>
-    </div>
+    </>
   );
+  return onClick
+    ? <button type="button" title={hint} onClick={onClick} className={cls}>{inner}</button>
+    : <div title={hint} className={cls}>{inner}</div>;
 }
 function Section({ icon: Icon, title, tone, children }: { icon: typeof Zap; title: string; tone?: 'warn'; children: ReactNode }) {
   return (
@@ -74,7 +79,8 @@ function Section({ icon: Icon, title, tone, children }: { icon: typeof Zap; titl
   );
 }
 
-export function BuilderImpact({ slug, docId, owner, repo }: { slug: string; docId?: string; owner?: string; repo?: string }) {
+export function BuilderImpact({ slug, docId, owner, repo, onNavigate }:
+  { slug: string; docId?: string; owner?: string; repo?: string; onNavigate?: (tab: string) => void }) {
   const [g, setG] = useState<ImpactGraph | null>(null);
   const [loading, setLoading] = useState(false);
   const [graph, setGraph] = useState<GraphImpact | null>(null);   // graph-svc blast radius (fail-open)
@@ -115,6 +121,8 @@ export function BuilderImpact({ slug, docId, owner, repo }: { slug: string; docI
   const deps = g.dependencies || [];
   const riskyAsms = (g.assumptions || []).filter((a) => a.status === 'at_risk' || a.status === 'invalidated');
   const openQs = (g.open_questions || []).filter((q) => q.status === 'open' || q.status === 'unknown' || q.status === 'needs_decision');
+  const needsDecision = openQs.filter((q) => q.status === 'needs_decision').length;
+  const toChanges = onNavigate ? () => onNavigate('changes') : undefined;
   const asmAtRisk = (r?.assumptions?.at_risk || 0) + (r?.assumptions?.invalidated || 0);
   const hasGraph = !!(graph && graph.impacted_total > 0);
   const nothing = !atRisk.length && !blocked.length && !changesWithImpact.length && !deps.length && !riskyAsms.length && !openQs.length && !hasGraph;
@@ -122,31 +130,47 @@ export function BuilderImpact({ slug, docId, owner, repo }: { slug: string; docI
   return (
     <div className="space-y-4 text-sm">
       {r && (
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border p-3">
-          <span className="mr-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">Readiness</span>
-          {r.ac && <Stat label="AC coverage" value={r.ac.pct != null ? `${r.ac.pct}%` : '—'} sub={`${r.ac.met}/${r.ac.total}`} />}
-          <Stat label="Open changes" value={String(r.open_changes ?? 0)} tone={(r.open_changes ?? 0) > 0 ? 'warn' : undefined} />
-          <Stat label="Blockers" value={String(r.blockers ?? 0)} tone={(r.blockers ?? 0) > 0 ? 'warn' : undefined} />
-          <Stat label="Assumptions at risk" value={String(asmAtRisk)} tone={asmAtRisk > 0 ? 'warn' : undefined} />
+        <div className="rounded-lg border p-3">
+          <div className="mb-2 flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+            <CheckCircle2 className="h-3.5 w-3.5" /> Readiness
+            <span className="ml-0.5 text-[11px] font-normal normal-case tracking-normal text-muted-foreground">— is this spec ready to build?</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {r.ac && <Stat label="AC coverage" value={r.ac.pct != null ? `${r.ac.pct}%` : '—'} sub={`${r.ac.met}/${r.ac.total}`}
+              hint="Share of this spec's acceptance criteria marked met (met / total)." />}
+            <Stat label="Open changes" value={String(r.open_changes ?? 0)} tone={(r.open_changes ?? 0) > 0 ? 'warn' : undefined}
+              hint="Change signals captured but not yet resolved. Click to work them in the Changes tab."
+              onClick={(r.open_changes ?? 0) > 0 ? toChanges : undefined} />
+            <Stat label="Blockers" value={String(r.blockers ?? 0)} tone={(r.blockers ?? 0) > 0 ? 'warn' : undefined}
+              hint="Requirements currently blocked — e.g. waiting on an unanswered question. Click to open the Changes tab."
+              onClick={(r.blockers ?? 0) > 0 ? toChanges : undefined} />
+            <Stat label="Assumptions at risk" value={String(asmAtRisk)} tone={asmAtRisk > 0 ? 'warn' : undefined}
+              hint="Assumptions marked at-risk or invalidated that requirements depend on." />
+          </div>
         </div>
       )}
 
       {/* Multi-hop blast radius from the graph substrate (graph-svc) — renders only when the graph is
           configured + has downstream links for this spec's node. Complements the one-hop Postgres edges. */}
       {graph && graph.impacted_total > 0 && (
-        <Section icon={Radar} title="Blast radius · graph substrate">
+        <Section icon={Radar} title="Blast radius">
+          <li className="-mt-0.5 text-[11px] text-muted-foreground">
+            Everything in the knowledge graph that depends on this spec — sections, acceptance criteria,
+            tests, issues, PRs. If you change the spec, these may need to change too.
+          </li>
           <li className="flex flex-wrap items-baseline gap-1.5">
             <span className="text-base font-semibold">{graph.impacted_total}</span>
-            <span className="text-muted-foreground">downstream node{graph.impacted_total === 1 ? '' : 's'} could be affected if this spec changes</span>
+            <span className="text-muted-foreground">downstream item{graph.impacted_total === 1 ? '' : 's'} could be affected if this spec changes</span>
             {fresh && fresh.status && fresh.status !== 'ok' && (
-              <span className="ml-1 rounded bg-amber-100 px-1 py-0.5 text-[10px] uppercase text-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+              <span className="ml-1 rounded bg-amber-100 px-1 py-0.5 text-[10px] uppercase text-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
+                title="The graph hasn't been rebuilt recently, so this count may be stale. Rebuild it from Settings → Knowledge graph.">
                 graph {fresh.status === 'never' ? 'not built' : fresh.status}
               </span>
             )}
           </li>
           <li className="flex flex-wrap gap-1.5">
             {Object.entries(graph.by_type).sort((a, b) => b[1] - a[1]).map(([t, n]) => (
-              <span key={t} className="rounded bg-muted px-1.5 py-0.5 text-[11px]"><span className="font-medium">{n}</span> {t}</span>
+              <span key={t} className="rounded bg-muted px-1.5 py-0.5 text-[11px]" title={`${n} downstream ${t} item(s)`}><span className="font-medium">{n}</span> {t}</span>
             ))}
           </li>
         </Section>
@@ -225,13 +249,19 @@ export function BuilderImpact({ slug, docId, owner, repo }: { slug: string; docI
 
       {openQs.length > 0 && (
         <Section icon={HelpCircle} title="Open questions">
-          {openQs.map((q) => (
-            <li key={q.id} className="flex flex-wrap items-center gap-1.5">
-              {q.ref && <Ref>{q.ref}</Ref>}
-              <span className="min-w-0 flex-1 truncate">{q.question}</span>
-              {q.classification && <span className="rounded bg-muted px-1 py-0.5 text-[10px] text-muted-foreground">{q.classification}</span>}
-            </li>
-          ))}
+          {/* Summary only — the full list + add/classify/answer workflow lives in the Changes tab, so
+              this at-a-glance view links there instead of duplicating it (atlas #640 follow-up). */}
+          <li className="flex flex-wrap items-center gap-2">
+            <span>
+              <span className="font-semibold">{openQs.length}</span> open
+              {needsDecision > 0 && <> · <span className="text-amber-700 dark:text-amber-300">{needsDecision} need{needsDecision === 1 ? 's' : ''} a decision</span></>}
+            </span>
+            {toChanges && (
+              <button type="button" onClick={toChanges} className="text-xs font-medium text-primary hover:underline">
+                Manage in Changes →
+              </button>
+            )}
+          </li>
         </Section>
       )}
 
