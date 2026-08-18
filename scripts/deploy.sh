@@ -82,7 +82,10 @@ verify() {    # <svc> <deployId> → 0 iff SUCCESS
 # catch a runtime failure that fires on real requests (e.g. the 2026-08-14 ChangeEvent mapper-init
 # outage: every DB query 500'd while /health stayed 200 and the deploy read SUCCESS). So we hit the
 # DB-backed /health/ready and FAIL the deploy on a 5xx. api only (it owns the DB + that endpoint).
-SMOKE_URL="${SMOKE_URL:-https://api.revora.dev}"
+# The api's public Railway domain (matches web's NEXT_PUBLIC_API_URL). The old api.revora.dev default
+# was dead — the probe silently returned "inconclusive" every deploy, disabling this safeguard. If a
+# custom api domain is added later, override via SMOKE_URL=… or update this default.
+SMOKE_URL="${SMOKE_URL:-https://api-production-55536.up.railway.app}"
 smoke() {
   local svc="$1" code
   [ "$svc" = "api" ] || return 0
