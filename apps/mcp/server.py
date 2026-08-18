@@ -307,6 +307,18 @@ def graph_conflicts(min_docs: int = 2, limit: int = 50, owner: str = "", repo: s
 
 
 @mcp.tool()
+def graph_conflict_resolve(term_id: str, canonical_definition: str, label: str = "",
+                           owner: str = "", repo: str = "") -> Any:
+    """PROPOSE resolving a conflicting-definition term (from graph_conflicts) by declaring its authoritative
+    definition. Files a human-gated proposal — a PERSON approves it before it takes effect; nothing changes
+    on this call. Once resolved, the term stops being surfaced as a conflict. term_id is from
+    graph_conflicts; canonical_definition is the meaning that should win. Returns the pending proposal id."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/graph/conflicts/resolve",
+                    json={"term_id": term_id, "canonical_definition": canonical_definition, "label": label})
+
+
+@mcp.tool()
 def graph_ask(question: str, owner: str = "", repo: str = "") -> Any:
     """Ask a natural-language question answered by traversing the project's knowledge graph (not NL→SQL).
     Handles impact ("if we remove X, what's affected?"), provenance ("why does X exist / what led to

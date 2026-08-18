@@ -22,7 +22,8 @@ from ..models.issue import Issue
 from ..models.document import SpecSection
 from ..models.proposal import Proposal
 from ..models.term_alias import TermAlias
-from ..schemas.proposal import DecompositionPlanPayload, DedupMergePayload
+from ..models.term_resolution import TermResolution
+from ..schemas.proposal import DecompositionPlanPayload, DedupMergePayload, ConflictResolutionPayload
 from . import issue_graph, semantica_ingest
 
 logger = logging.getLogger(__name__)
@@ -164,7 +165,46 @@ def _apply_dedup_merge(db: Session, proposal: Proposal, actor: User) -> dict:
             "graph": graph}
 
 
+def _apply_conflict_resolution(db: Session, proposal: Proposal, actor: User) -> dict:
+    """Resolve a divergent-definition conflict (atlas #641, part of #629) — persist the authoritative
+    definition a human declared for a term. The ``TermResolution`` is the durable record: detection
+    (#639) skips resolved term_ids, so the conflict stops being re-surfaced across reconciles. The
+    governance Decision is auto-captured by the caller (``record_proposal_decision``) — no graph
+    mutation, since the graph is a derived read-model. Idempotent on (workspace_id, term_id)."""
+    if proposal.workspace_id is None:
+        raise HTTPException(status_code=422, detail="conflict_resolution must be a workspace-scoped proposal")
+    try:
+        payload = ConflictResolutionPayload.model_validate(proposal.payload or {})
+    except Exception as exc:  # pydantic ValidationError → 422
+        raise HTTPException(status_code=422, detail=f"invalid conflict_resolution payload: {exc}")
+    if not payload.term_id or not payload.canonical_definition.strip():
+        raise HTTPException(status_code=422, detail="conflict_resolution needs a term_id and a canonical_definition")
+
+    existing = (
+        db.query(TermResolution)
+        .filter(TermResolution.workspace_id == proposal.workspace_id,
+                TermResolution.term_id == payload.term_id)
+        .first()
+    )
+    if existing is None:
+        db.add(TermResolution(
+            workspace_id=proposal.workspace_id,
+            term_id=payload.term_id, label=(payload.label or payload.term_id)[:200],
+            canonical_definition=payload.canonical_definition,
+            created_by=actor.id, reason=proposal.rationale,
+        ))
+    else:
+        existing.canonical_definition = payload.canonical_definition
+        existing.label = (payload.label or existing.label)[:200]
+    db.flush()
+
+    return {"kind": "conflict_resolution",
+            "resolution": {"term_id": payload.term_id, "label": payload.label,
+                           "canonical_definition": payload.canonical_definition}}
+
+
 _HANDLERS: dict[str, Callable[[Session, Proposal, User], dict]] = {
     "decomposition_plan": _apply_decomposition_plan,
     "dedup_merge": _apply_dedup_merge,
+    "conflict_resolution": _apply_conflict_resolution,
 }

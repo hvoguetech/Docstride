@@ -63,6 +63,18 @@ class DedupMergePayload(BaseModel):
     into_label: str = ""
 
 
+class ConflictResolutionPayload(BaseModel):
+    """Payload for a ``conflict_resolution`` proposal (atlas #641, part of #629): declare the authoritative
+    definition for a glossary term that #639 flagged as defined divergently across docs. ``term_id`` is the
+    graph Term node id (ns:term:<slug>). On accept, a ``TermResolution`` is persisted (so detection stops
+    re-surfacing it) and a governance Decision is recorded. Nothing changes until a human accepts."""
+
+    namespace: str
+    term_id: str
+    label: str
+    canonical_definition: str
+
+
 class ProposalResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

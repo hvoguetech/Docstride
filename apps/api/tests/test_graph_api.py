@@ -197,6 +197,78 @@ def test_conflicts_requires_graph_config(client, db, owner, repo, monkeypatch):
     assert client.get(_url(owner, repo, "conflicts")).status_code == 503
 
 
+# ── slice 5 (#641): conflict resolution ──────────────────────────────────────
+
+def test_conflict_resolve_creates_pending_proposal(client, db, owner, repo):
+    ws = _ws(db, owner, repo); ns = f"ws_{ws.id}"
+    r = client.post(_url(owner, repo, "conflicts/resolve"), json={
+        "term_id": f"{ns}:term:order", "label": "Order", "canonical_definition": "A confirmed purchase."})
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["kind"] == "conflict_resolution" and body["status"] == "pending"
+    from app.models.proposal import Proposal
+    prop = db.query(Proposal).filter(Proposal.id == body["proposal_id"]).first()
+    assert prop is not None and prop.workspace_id == ws.id
+    assert prop.payload["term_id"] == f"{ns}:term:order"
+
+
+def test_conflict_resolve_requires_definition(client, db, owner, repo):
+    ws = _ws(db, owner, repo)
+    r = client.post(_url(owner, repo, "conflicts/resolve"),
+                    json={"term_id": f"ws_{ws.id}:term:x", "canonical_definition": "   "})
+    assert r.status_code == 422
+
+
+def test_accept_conflict_resolution_persists(client, db, owner, repo):
+    ws = _ws(db, owner, repo); ns = f"ws_{ws.id}"
+    pid = client.post(_url(owner, repo, "conflicts/resolve"), json={
+        "term_id": f"{ns}:term:order", "label": "Order",
+        "canonical_definition": "A confirmed purchase."}).json()["proposal_id"]
+    resp = client.post(f"/api/v1/proposals/{pid}/decide", json={"decision": "accepted", "reason": "canonical"})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["payload"]["_enacted"]["kind"] == "conflict_resolution"
+    from app.models.term_resolution import TermResolution
+    row = db.query(TermResolution).filter(TermResolution.workspace_id == ws.id).one()
+    assert row.term_id == f"{ns}:term:order"
+    assert row.canonical_definition == "A confirmed purchase."
+
+
+def test_conflicts_proxy_passes_resolved(client, db, owner, repo, monkeypatch):
+    ws = _ws(db, owner, repo); ns = f"ws_{ws.id}"
+    from app.models.term_resolution import TermResolution
+    db.add(TermResolution(workspace_id=ws.id, term_id=f"{ns}:term:order", label="Order",
+                          canonical_definition="x")); db.flush()
+    monkeypatch.setattr(settings, "GRAPH_SVC_URL", "https://graph-svc.example")
+    monkeypatch.setattr(semantica_ingest, "extract_doc_texts", lambda _db, _w: [{"id": "d1", "text": "t"}])
+    seen = {}
+    monkeypatch.setattr(semantica_ingest, "graph_post",
+                        lambda path, payload: (seen.update(payload=payload) or {"conflicts": [], "count": 0}))
+    assert client.get(_url(owner, repo, "conflicts")).status_code == 200
+    assert seen["payload"]["resolved"] == [f"{ns}:term:order"]      # detection skips resolved terms
+
+
+def test_resolutions_list_and_unresolve(client, db, owner, repo):
+    ws = _ws(db, owner, repo); ns = f"ws_{ws.id}"
+    from app.models.term_resolution import TermResolution
+    db.add(TermResolution(workspace_id=ws.id, term_id=f"{ns}:term:order", label="Order",
+                          canonical_definition="A confirmed purchase.")); db.flush()
+    r = client.get(_url(owner, repo, "conflicts/resolutions"))
+    assert r.status_code == 200 and r.json()["count"] == 1
+    assert r.json()["resolutions"][0]["canonical_definition"] == "A confirmed purchase."
+    d = client.delete(_url(owner, repo, f"conflicts/resolutions/{ns}:term:order"))
+    assert d.status_code == 200
+    assert db.query(TermResolution).filter(TermResolution.workspace_id == ws.id).count() == 0
+
+
+def test_unresolve_forbidden_for_agent(client, db, owner, repo, agent_user):
+    ws = _ws(db, owner, repo); ns = f"ws_{ws.id}"
+    from app.models.term_resolution import TermResolution
+    db.add(TermResolution(workspace_id=ws.id, term_id=f"{ns}:term:order", label="Order",
+                          canonical_definition="x")); db.flush()
+    client.set_user(agent_user)
+    assert client.delete(_url(owner, repo, f"conflicts/resolutions/{ns}:term:order")).status_code == 403
+
+
 def test_graph_impact_by_issue_resolves_node(client, db, owner, repo, make_issue, monkeypatch):
     ws = _ws(db, owner, repo)
     issue = make_issue(); db.flush()

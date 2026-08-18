@@ -158,6 +158,20 @@ def workspace_aliases(db: Session, workspace_id: str) -> List[dict]:
     return [{"from": r[0], "to": r[1], "label": r[2]} for r in rows]
 
 
+def workspace_resolution_ids(db: Session, workspace_id: str) -> List[str]:
+    """Term ids a human has RESOLVED for a workspace (atlas #641) — conflict detection skips these so a
+    resolved conflict stops re-surfacing (and it holds across the 6h reconcile). [] on any read error
+    (e.g. a fresh dev DB before the 0125 migration)."""
+    try:
+        rows = db.execute(text(
+            "select term_id from term_resolutions where workspace_id = :ws"),
+            {"ws": str(workspace_id)}).fetchall()
+    except Exception as exc:
+        logger.warning("term_resolutions lookup failed for ws=%s: %s", workspace_id, exc)
+        return []
+    return [r[0] for r in rows]
+
+
 def graph_get(path: str, params: dict) -> dict:
     """GET a graph-svc read endpoint (impact / coverage / hotspots / stats) — the query surface for the
     #613/MCP read tools. graph-svc only (legacy Semantica has no such routes); callers gate on

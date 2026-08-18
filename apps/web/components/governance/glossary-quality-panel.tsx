@@ -19,7 +19,8 @@ import { apiFetch } from '@/lib/use-api';
 import { toast } from 'sonner';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { Loader2, GitMerge, AlertTriangle, Combine, ArrowRight, Trash2 } from 'lucide-react';
+import { Textarea } from '@/components/ui/textarea';
+import { Loader2, GitMerge, AlertTriangle, Combine, ArrowRight, Trash2, CheckCircle2 } from 'lucide-react';
 
 interface RepoOpt { id: string; name: string; owner?: { username: string } | null }
 interface TermRef { id: string; label: string; docs: number }
@@ -27,6 +28,8 @@ interface DedupPair { a: TermRef; b: TermRef; canonical: string; confidence: num
 interface ConflictItem { term_id: string; label: string; confidence: number; band?: string; summary?: string;
   definitions: { doc: string; snippet: string }[] }
 interface Alias { alias_term_id: string; canonical_term_id: string; alias_label: string; canonical_label: string;
+  reason?: string | null; created_at?: string | null }
+interface Resolution { term_id: string; label: string; canonical_definition: string;
   reason?: string | null; created_at?: string | null }
 
 // Static class map (never interpolate Tailwind fragments — standalone build purges dynamic classes).
@@ -111,6 +114,42 @@ export function GlossaryQualityPanel({ repos }: { repos: RepoOpt[] }) {
     } catch (e: any) { toast.error(e?.message || 'Un-merge failed'); }
   };
 
+  // Resolved conflicts — cheap (Postgres), auto-load.
+  const [resolutions, setResolutions] = useState<Resolution[] | null>(null);
+  const loadResolutions = useCallback(async () => {
+    if (!base) { setResolutions(null); return; }
+    try { const r = await apiFetch<{ resolutions: Resolution[] }>(`${base}/conflicts/resolutions`); setResolutions(r.resolutions || []); }
+    catch { setResolutions([]); }
+  }, [base]);
+  useEffect(() => { loadResolutions(); }, [loadResolutions]);
+
+  const [resolvingTerm, setResolvingTerm] = useState<string | null>(null);
+  const [defText, setDefText] = useState('');
+  const [savingResolve, setSavingResolve] = useState(false);
+  const [resolvedProposed, setResolvedProposed] = useState<Set<string>>(new Set());
+  const submitResolve = async (c: ConflictItem) => {
+    if (!base || !defText.trim()) return;
+    setSavingResolve(true);
+    try {
+      await apiFetch(`${base}/conflicts/resolve`, {
+        method: 'POST',
+        body: JSON.stringify({ term_id: c.term_id, label: c.label, canonical_definition: defText.trim() }),
+      });
+      setResolvedProposed((s) => new Set(s).add(c.term_id));
+      setResolvingTerm(null); setDefText('');
+      toast.success('Resolution proposed — approve it in Governance → Proposals to apply.');
+    } catch (e: any) { toast.error(e?.message || 'Resolve failed'); }
+    finally { setSavingResolve(false); }
+  };
+  const unresolve = async (termId: string) => {
+    if (!base) return;
+    try {
+      await apiFetch(`${base}/conflicts/resolutions/${encodeURIComponent(termId)}`, { method: 'DELETE' });
+      toast.success('Resolution removed — the term can be flagged again.');
+      loadResolutions();
+    } catch (e: any) { toast.error(e?.message || 'Un-resolve failed'); }
+  };
+
   return (
     <Card>
       <CardHeader>
@@ -185,16 +224,36 @@ export function GlossaryQualityPanel({ repos }: { repos: RepoOpt[] }) {
                 <p className="text-xs text-muted-foreground">No conflicting definitions found.</p>
               ) : (
                 <ul className="space-y-1.5">
-                  {conflicts.map((c) => (
-                    <li key={c.term_id} className="space-y-1 rounded-md border px-2.5 py-1.5 text-sm">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-medium">{c.label}</span>
-                        <BandChip band={c.band} confidence={c.confidence} />
-                        <span className="text-[11px] text-muted-foreground">{c.definitions.length} docs</span>
-                      </div>
-                      {c.summary && <p className="text-xs text-muted-foreground">{c.summary}</p>}
-                    </li>
-                  ))}
+                  {conflicts.map((c) => {
+                    const open = resolvingTerm === c.term_id; const done = resolvedProposed.has(c.term_id);
+                    return (
+                      <li key={c.term_id} className="space-y-1 rounded-md border px-2.5 py-1.5 text-sm">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium">{c.label}</span>
+                          <BandChip band={c.band} confidence={c.confidence} />
+                          <span className="text-[11px] text-muted-foreground">{c.definitions.length} docs</span>
+                          <Button size="sm" variant={done ? 'ghost' : 'outline'} className="ml-auto" disabled={done}
+                            onClick={() => { setResolvingTerm(open ? null : c.term_id); setDefText(''); }}>
+                            {done ? 'Proposed' : open ? 'Cancel' : 'Resolve'}
+                          </Button>
+                        </div>
+                        {c.summary && <p className="text-xs text-muted-foreground">{c.summary}</p>}
+                        {open && (
+                          <div className="space-y-2 rounded-md bg-muted/40 p-2">
+                            <p className="text-[10px] uppercase tracking-wide text-muted-foreground">How each doc defines it</p>
+                            {c.definitions.map((d, i) => <p key={i} className="text-[11px] text-muted-foreground">• {d.snippet}</p>)}
+                            <Textarea value={defText} onChange={(e) => setDefText(e.target.value)} rows={2}
+                              className="text-xs" placeholder="Declare the authoritative definition for this term…" />
+                            <div className="flex justify-end">
+                              <Button size="sm" disabled={savingResolve || !defText.trim()} onClick={() => submitResolve(c)}>
+                                {savingResolve && <Loader2 className="mr-1 h-4 w-4 animate-spin" />} Propose resolution
+                              </Button>
+                            </div>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </section>
@@ -215,6 +274,30 @@ export function GlossaryQualityPanel({ repos }: { repos: RepoOpt[] }) {
                       <span className="font-medium">{a.canonical_label}</span>
                       <Button size="sm" variant="ghost" className="ml-auto text-red-600 hover:text-red-700" onClick={() => unmerge(a)}>
                         <Trash2 className="mr-1 h-4 w-4" /> Un-merge
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            {/* Resolved conflicts */}
+            <section className="space-y-2">
+              <h4 className="flex items-center gap-1.5 text-sm font-medium"><CheckCircle2 className="h-4 w-4" /> Resolved terms</h4>
+              {resolutions === null ? (
+                <p className="text-xs text-muted-foreground">Loading…</p>
+              ) : resolutions.length === 0 ? (
+                <p className="text-xs text-muted-foreground">No resolved conflicts yet.</p>
+              ) : (
+                <ul className="space-y-1.5">
+                  {resolutions.map((r) => (
+                    <li key={r.term_id} className="flex flex-wrap items-start gap-2 rounded-md border px-2.5 py-1.5 text-sm">
+                      <div className="min-w-0 flex-1">
+                        <span className="font-medium">{r.label}</span>
+                        <p className="text-xs text-muted-foreground">{r.canonical_definition}</p>
+                      </div>
+                      <Button size="sm" variant="ghost" className="text-red-600 hover:text-red-700" onClick={() => unresolve(r.term_id)}>
+                        <Trash2 className="mr-1 h-4 w-4" /> Un-resolve
                       </Button>
                     </li>
                   ))}

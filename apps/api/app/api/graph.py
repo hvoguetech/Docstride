@@ -247,8 +247,85 @@ async def conflicts(
     repository = _repo(owner, repo, db, current_user)
     _require_graph()
     docs = semantica_ingest.extract_doc_texts(db, str(repository.workspace_id))
+    resolved = semantica_ingest.workspace_resolution_ids(db, str(repository.workspace_id))
     return _call_post("/conflict/suggest",
-                      {"namespace": _ns(repository), "documents": docs, "min_docs": min_docs, "limit": limit})
+                      {"namespace": _ns(repository), "documents": docs, "min_docs": min_docs,
+                       "limit": limit, "resolved": resolved})
+
+
+class ConflictResolveBody(BaseModel):
+    term_id: str
+    label: str = ""
+    canonical_definition: str
+
+
+@router.post("/conflicts/resolve", status_code=201)
+async def conflicts_resolve(
+    owner: str, repo: str, body: ConflictResolveBody,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """PROPOSE resolving a divergent-definition conflict (atlas #641) — declare the authoritative definition
+    for a term #639 flagged. Files a human-gated `conflict_resolution` proposal; a HUMAN approves it via
+    `POST /proposals/{id}/decide`, which persists the resolution (detection then skips it) + records a
+    Decision. Nothing changes on this call — it only creates the pending proposal."""
+    repository = _repo(owner, repo, db, current_user)
+    if repository.workspace_id is None:
+        raise HTTPException(status_code=422, detail="repository has no workspace (glossary is workspace-scoped)")
+    if not body.term_id or not body.canonical_definition.strip():
+        raise HTTPException(status_code=422, detail="term_id and canonical_definition are required")
+    from ..models.proposal import Proposal
+    prop = Proposal(
+        repository_id=repository.id, workspace_id=repository.workspace_id,
+        kind="conflict_resolution", status="pending", proposed_by=current_user.id,
+        rationale=f"Resolve '{body.label or body.term_id}': {body.canonical_definition[:200]}",
+        payload={"namespace": _ns(repository), "term_id": body.term_id, "label": body.label,
+                 "canonical_definition": body.canonical_definition},
+    )
+    db.add(prop)
+    db.commit()
+    db.refresh(prop)
+    return {"proposal_id": str(prop.id), "status": prop.status, "kind": prop.kind}
+
+
+@router.get("/conflicts/resolutions")
+async def conflict_resolutions(
+    owner: str, repo: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Resolved glossary conflicts for this workspace (atlas #641) — the authoritative definitions a human
+    declared. Detection skips these terms."""
+    repository = _repo(owner, repo, db, current_user)
+    from ..models.term_resolution import TermResolution
+    rows = (db.query(TermResolution)
+            .filter(TermResolution.workspace_id == repository.workspace_id)
+            .order_by(TermResolution.created_at.desc()).all())
+    return {"resolutions": [{"term_id": r.term_id, "label": r.label,
+                             "canonical_definition": r.canonical_definition, "reason": r.reason,
+                             "created_at": r.created_at.isoformat() if r.created_at else None}
+                            for r in rows],
+            "count": len(rows)}
+
+
+@router.delete("/conflicts/resolutions/{term_id}")
+async def conflict_unresolve(
+    owner: str, repo: str, term_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Undo a conflict resolution (atlas #641) — remove it so detection surfaces the term again. Human-only."""
+    _require_human(current_user)
+    repository = _repo(owner, repo, db, current_user)
+    from ..models.term_resolution import TermResolution
+    row = (db.query(TermResolution)
+           .filter(TermResolution.workspace_id == repository.workspace_id,
+                   TermResolution.term_id == term_id).first())
+    if row is None:
+        raise HTTPException(status_code=404, detail="resolution not found")
+    db.delete(row)
+    db.commit()
+    return {"status": "removed", "term_id": term_id}
 
 
 @router.get("/freshness")

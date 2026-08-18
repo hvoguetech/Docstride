@@ -103,11 +103,16 @@ async def _adjudicate(items: List[dict]) -> Dict[int, dict]:
     return verdicts
 
 
-async def suggest(namespace: str, documents: List[dict], min_docs: int = 2, limit: int = 50) -> List[dict]:
+async def suggest(namespace: str, documents: List[dict], min_docs: int = 2, limit: int = 50,
+                  resolved: List[str] = None) -> List[dict]:
     """Divergently-defined glossary terms for a tenant: [{term_id, label, definitions, confidence, band,
     summary}], most-divergent first. `documents` ([{id, text}]) are the tenant's doc texts (Atlas-supplied,
-    as for /extract-terms) — graph-svc doesn't persist doc text, so definitions come from these."""
+    as for /extract-terms) — graph-svc doesn't persist doc text, so definitions come from these. Term ids
+    in `resolved` (a human already declared the canonical definition, atlas #641) are skipped."""
     terms = graph_store.list_terms(namespace, min_docs=min_docs, limit=1500)
+    if resolved:
+        skip = set(resolved)
+        terms = [t for t in terms if t[0] not in skip]
     if len(terms) < 1 or not documents:
         return []
     cand = term_doc_snippets(terms, documents)

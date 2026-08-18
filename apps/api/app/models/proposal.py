@@ -24,6 +24,7 @@ PROPOSAL_KINDS = (
     "roadmap_order",
     "blocker_answer",
     "dedup_merge",
+    "conflict_resolution",
     "direction_nomination",
     "template_amendment",
     "measurement_result",

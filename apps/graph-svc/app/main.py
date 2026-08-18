@@ -156,15 +156,18 @@ class ConflictBody(BaseModel):
     documents: List[dict] = []   # [{id, text}] — graph-svc doesn't persist doc text, so Atlas supplies it
     min_docs: int = 2
     limit: int = 50
+    resolved: List[str] = []     # term ids a human has already resolved — skip them (atlas #641)
 
 
 @app.post("/conflict/suggest", dependencies=[Depends(require_token)])
 async def conflict_suggest(body: ConflictBody) -> Dict[str, Any]:
     """Glossary terms DEFINED DIVERGENTLY across documents (atlas #639) — one term, contradictory meanings
-    a human must reconcile. Detection only, confidence-scored + banded. Sibling of /dedup/suggest."""
+    a human must reconcile. Detection only, confidence-scored + banded. Sibling of /dedup/suggest. Terms in
+    `resolved` (a human declared the canonical definition, #641) are skipped."""
     if not body.namespace.strip():
         raise HTTPException(status_code=422, detail="namespace required")
     if not config.OPENAI_API_KEY:
         raise HTTPException(status_code=503, detail="LLM not configured (OPENAI_API_KEY unset)")
-    findings = await conflict.suggest(body.namespace, body.documents, body.min_docs, body.limit)
+    findings = await conflict.suggest(body.namespace, body.documents, body.min_docs, body.limit,
+                                      resolved=body.resolved)
     return {"namespace": body.namespace, "conflicts": findings, "count": len(findings)}
