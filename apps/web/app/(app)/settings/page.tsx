@@ -46,6 +46,7 @@ import {
   Network,
 } from 'lucide-react';
 import Link from 'next/link';
+import { GlossaryQualityPanel } from '@/components/governance/glossary-quality-panel';
 
 interface Workspace {
   id: string;
@@ -751,6 +752,9 @@ export default function SettingsPage() {
           </CardContent>
         </Card>
       )}
+
+      {/* Glossary quality — dedup / conflict / applied-merges over the knowledge graph (atlas #640) */}
+      {storageCanManage && <GlossaryQualityPanel repos={repos} />}
 
       {/* GitHub App (tokenless install) */}
       <Card>

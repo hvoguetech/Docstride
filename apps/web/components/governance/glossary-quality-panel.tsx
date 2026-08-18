@@ -1,0 +1,229 @@
+'use client';
+
+/**
+ * GlossaryQualityPanel (atlas #640, part of #629) — the human surface for the knowledge-graph glossary
+ * quality tools shipped in #636/#637/#639. Lives in workspace Settings next to the #635 "Knowledge graph"
+ * card (owner-only). Detection is AI-backed + on-demand (Scan buttons); a HUMAN approves every merge —
+ * "Propose merge" only files a governance proposal, it does not apply anything.
+ *
+ * Endpoints (all repo-scoped → the repo's workspace graph namespace):
+ *   GET  /repos/{o}/{r}/graph/dedup        near-duplicate terms  (#636)
+ *   POST /repos/{o}/{r}/graph/dedup/merge  file a dedup_merge proposal (#637)
+ *   GET  /repos/{o}/{r}/graph/conflicts    divergently-defined terms (#639)
+ *   GET  /repos/{o}/{r}/graph/aliases      applied merges (#637)
+ *   DELETE /repos/{o}/{r}/graph/aliases/{id}  un-merge (human-only)
+ */
+
+import { useCallback, useEffect, useState } from 'react';
+import { apiFetch } from '@/lib/use-api';
+import { toast } from 'sonner';
+import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Loader2, GitMerge, AlertTriangle, Combine, ArrowRight, Trash2 } from 'lucide-react';
+
+interface RepoOpt { id: string; name: string; owner?: { username: string } | null }
+interface TermRef { id: string; label: string; docs: number }
+interface DedupPair { a: TermRef; b: TermRef; canonical: string; confidence: number; band?: string; shared_docs: number }
+interface ConflictItem { term_id: string; label: string; confidence: number; band?: string; summary?: string;
+  definitions: { doc: string; snippet: string }[] }
+interface Alias { alias_term_id: string; canonical_term_id: string; alias_label: string; canonical_label: string;
+  reason?: string | null; created_at?: string | null }
+
+// Static class map (never interpolate Tailwind fragments — standalone build purges dynamic classes).
+const BAND_CLS: Record<string, string> = {
+  high: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200',
+  'needs-review': 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-200',
+  low: 'bg-muted text-muted-foreground',
+};
+function BandChip({ band, confidence }: { band?: string; confidence: number }) {
+  const b = band || 'low';
+  return (
+    <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium uppercase ${BAND_CLS[b] || BAND_CLS.low}`}
+      title={`AI confidence ${(confidence * 100).toFixed(0)}%`}>{b.replace('-', ' ')}</span>
+  );
+}
+
+export function GlossaryQualityPanel({ repos }: { repos: RepoOpt[] }) {
+  const usable = repos.filter((r) => r.owner?.username);
+  const [repoId, setRepoId] = useState('');
+  useEffect(() => { if (!repoId && usable.length) setRepoId(usable[0].id); }, [usable, repoId]);
+  const repo = usable.find((r) => r.id === repoId);
+  const base = repo ? `/repos/${repo.owner!.username}/${repo.name}/graph` : null;
+
+  // Applied merges — cheap (Postgres), auto-load.
+  const [aliases, setAliases] = useState<Alias[] | null>(null);
+  const loadAliases = useCallback(async () => {
+    if (!base) { setAliases(null); return; }
+    try { const r = await apiFetch<{ aliases: Alias[] }>(`${base}/aliases`); setAliases(r.aliases || []); }
+    catch { setAliases([]); }
+  }, [base]);
+  useEffect(() => { loadAliases(); }, [loadAliases]);
+
+  // Duplicate terms — AI-backed, on-demand.
+  const [dupes, setDupes] = useState<DedupPair[] | null>(null);
+  const [dupeBusy, setDupeBusy] = useState(false);
+  const [proposing, setProposing] = useState<string | null>(null);
+  const [proposed, setProposed] = useState<Set<string>>(new Set());
+  const scanDupes = async () => {
+    if (!base) return;
+    setDupeBusy(true);
+    try { const r = await apiFetch<{ suggestions: DedupPair[] }>(`${base}/dedup?min_docs=2&limit=50`); setDupes(r.suggestions || []); }
+    catch (e: any) { toast.error(e?.message || 'Duplicate scan failed'); setDupes([]); }
+    finally { setDupeBusy(false); }
+  };
+  const proposeMerge = async (p: DedupPair) => {
+    if (!base) return;
+    const key = `${p.a.id}|${p.b.id}`;
+    // Survivor = the term whose label is the canonical; the other folds into it.
+    const canonIsA = p.a.label.trim().toLowerCase() === p.canonical.trim().toLowerCase();
+    const into = canonIsA ? p.a : p.b;
+    const from = canonIsA ? p.b : p.a;
+    setProposing(key);
+    try {
+      await apiFetch(`${base}/dedup/merge`, {
+        method: 'POST',
+        body: JSON.stringify({ from_id: from.id, into_id: into.id, canonical: p.canonical,
+          from_label: from.label, into_label: into.label }),
+      });
+      setProposed((s) => new Set(s).add(key));
+      toast.success('Merge proposed — approve it in Governance → Proposals to apply.');
+    } catch (e: any) { toast.error(e?.message || 'Propose failed'); }
+    finally { setProposing(null); }
+  };
+
+  // Conflicting definitions — AI-backed, on-demand.
+  const [conflicts, setConflicts] = useState<ConflictItem[] | null>(null);
+  const [confBusy, setConfBusy] = useState(false);
+  const scanConflicts = async () => {
+    if (!base) return;
+    setConfBusy(true);
+    try { const r = await apiFetch<{ conflicts: ConflictItem[] }>(`${base}/conflicts?min_docs=2&limit=50`); setConflicts(r.conflicts || []); }
+    catch (e: any) { toast.error(e?.message || 'Conflict scan failed'); setConflicts([]); }
+    finally { setConfBusy(false); }
+  };
+
+  const unmerge = async (a: Alias) => {
+    if (!base) return;
+    try {
+      await apiFetch(`${base}/aliases/${encodeURIComponent(a.alias_term_id)}`, { method: 'DELETE' });
+      toast.success('Merge undone — the terms re-split on the next reindex.');
+      loadAliases();
+    } catch (e: any) { toast.error(e?.message || 'Un-merge failed'); }
+  };
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2"><Combine className="h-5 w-5" /> Glossary quality</CardTitle>
+        <CardDescription>
+          Find near-duplicate glossary terms (e.g. OMS ↔ Order Management System) and terms defined
+          differently across documents. Detection is AI-assisted — a human approves every merge; nothing
+          is changed automatically.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-5">
+        {usable.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No repositories available.</p>
+        ) : (
+          <>
+            {usable.length > 1 && (
+              <div className="flex items-center gap-2">
+                <label className="text-xs text-muted-foreground">Repository</label>
+                <select className="rounded-md border bg-background px-2 py-1 text-sm"
+                  value={repoId} onChange={(e) => { setRepoId(e.target.value); setDupes(null); setConflicts(null); }}>
+                  {usable.map((r) => <option key={r.id} value={r.id}>{r.owner!.username}/{r.name}</option>)}
+                </select>
+              </div>
+            )}
+
+            {/* Duplicate terms */}
+            <section className="space-y-2">
+              <div className="flex items-center justify-between">
+                <h4 className="flex items-center gap-1.5 text-sm font-medium"><GitMerge className="h-4 w-4" /> Duplicate terms</h4>
+                <Button size="sm" variant="outline" onClick={scanDupes} disabled={dupeBusy || !base}>
+                  {dupeBusy && <Loader2 className="mr-1 h-4 w-4 animate-spin" />} Scan
+                </Button>
+              </div>
+              {dupes === null ? (
+                <p className="text-xs text-muted-foreground">Scan to find near-duplicate terms (AI-assisted; may take a few seconds).</p>
+              ) : dupes.length === 0 ? (
+                <p className="text-xs text-muted-foreground">No duplicate terms found.</p>
+              ) : (
+                <ul className="space-y-1.5">
+                  {dupes.map((p) => {
+                    const key = `${p.a.id}|${p.b.id}`; const done = proposed.has(key);
+                    return (
+                      <li key={key} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
+                        <span className="font-medium">{p.a.label}</span>
+                        <ArrowRight className="h-3.5 w-3.5 text-muted-foreground" />
+                        <span className="font-medium">{p.canonical}</span>
+                        <BandChip band={p.band} confidence={p.confidence} />
+                        <span className="text-[11px] text-muted-foreground">{p.shared_docs} shared doc{p.shared_docs === 1 ? '' : 's'}</span>
+                        <Button size="sm" variant={done ? 'ghost' : 'outline'} className="ml-auto"
+                          disabled={done || proposing === key} onClick={() => proposeMerge(p)}>
+                          {proposing === key && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
+                          {done ? 'Proposed' : 'Propose merge'}
+                        </Button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
+
+            {/* Conflicting definitions */}
+            <section className="space-y-2">
+              <div className="flex items-center justify-between">
+                <h4 className="flex items-center gap-1.5 text-sm font-medium"><AlertTriangle className="h-4 w-4" /> Conflicting definitions</h4>
+                <Button size="sm" variant="outline" onClick={scanConflicts} disabled={confBusy || !base}>
+                  {confBusy && <Loader2 className="mr-1 h-4 w-4 animate-spin" />} Scan
+                </Button>
+              </div>
+              {conflicts === null ? (
+                <p className="text-xs text-muted-foreground">Scan to find terms defined differently across docs (AI-assisted).</p>
+              ) : conflicts.length === 0 ? (
+                <p className="text-xs text-muted-foreground">No conflicting definitions found.</p>
+              ) : (
+                <ul className="space-y-1.5">
+                  {conflicts.map((c) => (
+                    <li key={c.term_id} className="space-y-1 rounded-md border px-2.5 py-1.5 text-sm">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium">{c.label}</span>
+                        <BandChip band={c.band} confidence={c.confidence} />
+                        <span className="text-[11px] text-muted-foreground">{c.definitions.length} docs</span>
+                      </div>
+                      {c.summary && <p className="text-xs text-muted-foreground">{c.summary}</p>}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            {/* Applied merges */}
+            <section className="space-y-2">
+              <h4 className="flex items-center gap-1.5 text-sm font-medium"><Combine className="h-4 w-4" /> Applied merges</h4>
+              {aliases === null ? (
+                <p className="text-xs text-muted-foreground">Loading…</p>
+              ) : aliases.length === 0 ? (
+                <p className="text-xs text-muted-foreground">No merges applied yet.</p>
+              ) : (
+                <ul className="space-y-1.5">
+                  {aliases.map((a) => (
+                    <li key={a.alias_term_id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
+                      <span className="text-muted-foreground line-through">{a.alias_label}</span>
+                      <ArrowRight className="h-3.5 w-3.5 text-muted-foreground" />
+                      <span className="font-medium">{a.canonical_label}</span>
+                      <Button size="sm" variant="ghost" className="ml-auto text-red-600 hover:text-red-700" onClick={() => unmerge(a)}>
+                        <Trash2 className="mr-1 h-4 w-4" /> Un-merge
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
