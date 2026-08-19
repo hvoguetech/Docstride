@@ -19,21 +19,24 @@ const SOURCES: Array<{ key: string; label: string }> = [
 /** The Decisions history: every option an agent surfaced + the choice a human made, unified across
  *  in-session AskUserQuestion, spec MCQs, and decided proposals. Read-only — this is the capture
  *  read model, populated forward-only as decisions happen. */
-export function DecisionsSection() {
+export function DecisionsSection({ workspaceId }: { workspaceId?: string } = {}) {
   const { owner, repo } = useParams<{ owner: string; repo: string }>();
   const [source, setSource] = useState('');
 
+  // Workspace-first (atlas #644): scope by workspace when given, else the repo route.
   const { data: repoObj } = useQuery<{ id: string }>({
     queryKey: ['repo', owner, repo],
+    enabled: !workspaceId && !!owner && !!repo,
     queryFn: () => apiFetch<{ id: string }>(`/repos/${owner}/${repo}`),
   });
-  const repositoryId = repoObj?.id;
+  const scopeId = workspaceId || repoObj?.id;
+  const scopeQ = workspaceId ? `workspace_id=${workspaceId}` : `repository_id=${repoObj?.id}`;
 
   const srcQ = source ? `&source=${source}` : '';
   const { data, isLoading, isError, error } = useQuery<Decision[]>({
-    queryKey: ['decisions', repositoryId, source],
-    enabled: !!repositoryId,
-    queryFn: () => apiFetch<Decision[]>(`/decisions?repository_id=${repositoryId}${srcQ}&limit=200`),
+    queryKey: ['decisions', scopeId, source],
+    enabled: !!scopeId,
+    queryFn: () => apiFetch<Decision[]>(`/decisions?${scopeQ}${srcQ}&limit=200`),
   });
 
   const decisions = data ?? [];

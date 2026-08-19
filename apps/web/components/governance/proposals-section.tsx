@@ -40,24 +40,27 @@ function fmt(ts: string | null): string {
 
 /** "Agents propose, humans decide." Pending proposals to accept (enacts them) or reject with a
  *  reason. Accepting is human-only; a decomposition plan creates the child issues. */
-export function ProposalsSection() {
+export function ProposalsSection({ workspaceId }: { workspaceId?: string } = {}) {
   const { owner, repo } = useParams<{ owner: string; repo: string }>();
   const qc = useQueryClient();
   const [pendingOnly, setPendingOnly] = useState(true);
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [reason, setReason] = useState('');
 
+  // Workspace-first (atlas #644): scope by workspace when a workspaceId is given, else the repo route.
   const { data: repoObj } = useQuery<{ id: string }>({
     queryKey: ['repo', owner, repo],
+    enabled: !workspaceId && !!owner && !!repo,
     queryFn: () => apiFetch<{ id: string }>(`/repos/${owner}/${repo}`),
   });
-  const repositoryId = repoObj?.id;
+  const scopeId = workspaceId || repoObj?.id;
+  const scopeQ = workspaceId ? `workspace_id=${workspaceId}` : `repository_id=${repoObj?.id}`;
 
   const statusQ = pendingOnly ? '&status=pending' : '';
   const { data, isLoading, isError, error } = useQuery<Proposal[]>({
-    queryKey: ['proposals', repositoryId, pendingOnly],
-    enabled: !!repositoryId,
-    queryFn: () => apiFetch<Proposal[]>(`/proposals?repository_id=${repositoryId}${statusQ}&limit=100`),
+    queryKey: ['proposals', scopeId, pendingOnly],
+    enabled: !!scopeId,
+    queryFn: () => apiFetch<Proposal[]>(`/proposals?${scopeQ}${statusQ}&limit=100`),
   });
 
   const decide = useMutation({
@@ -70,9 +73,9 @@ export function ProposalsSection() {
       toast.success(v.decision === 'accepted' ? 'Proposal accepted — enacted.' : 'Proposal rejected.');
       setRejectingId(null);
       setReason('');
-      qc.invalidateQueries({ queryKey: ['proposals', repositoryId] });
-      qc.invalidateQueries({ queryKey: ['decisions', repositoryId] });
-      qc.invalidateQueries({ queryKey: ['issues', owner, repo] });
+      qc.invalidateQueries({ queryKey: ['proposals', scopeId] });
+      qc.invalidateQueries({ queryKey: ['decisions', scopeId] });
+      if (owner && repo) qc.invalidateQueries({ queryKey: ['issues', owner, repo] });
     },
     onError: (e: any) => toast.error(e?.message || 'Could not record the decision'),
   });

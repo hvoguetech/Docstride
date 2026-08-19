@@ -356,6 +356,61 @@ def test_impact_graph_referenced_terms(client, db, owner, repo):
     assert next(t for t in rt if t["label"] == "OMS")["status"] == "verified"
 
 
+# ── workspace-first (#644): glossary quality on the workspace route ───────────
+
+def test_ws_dedup_proxy(client, db, owner, repo, monkeypatch):
+    ws = _ws(db, owner, repo)
+    monkeypatch.setattr(settings, "GRAPH_SVC_URL", "https://graph-svc.example")
+    seen = {}
+    monkeypatch.setattr(semantica_ingest, "graph_get",
+                        lambda p, q: (seen.update(path=p, params=q) or {"suggestions": [], "count": 0}))
+    r = client.get(_wsurl(ws, "dedup"), params={"min_docs": 3})
+    assert r.status_code == 200
+    assert seen["path"] == "/dedup/suggest"
+    assert seen["params"]["namespace"] == f"ws_{ws.id}"
+    assert seen["params"]["min_docs"] == 3
+
+
+def test_ws_dedup_merge_is_workspace_scoped(client, db, owner, repo):
+    ws = _ws(db, owner, repo); ns = f"ws_{ws.id}"
+    r = client.post(_wsurl(ws, "dedup/merge"), json={
+        "from_id": f"{ns}:term:oms", "into_id": f"{ns}:term:order-management-system",
+        "canonical": "Order Management System", "from_label": "OMS"})
+    assert r.status_code == 201, r.text
+    from app.models.proposal import Proposal
+    prop = db.query(Proposal).filter(Proposal.id == r.json()["proposal_id"]).first()
+    assert prop.workspace_id == ws.id and prop.repository_id is None   # workspace-scoped proposal
+    assert prop.kind == "dedup_merge"
+
+
+def test_ws_conflicts_passes_resolved(client, db, owner, repo, monkeypatch):
+    ws = _ws(db, owner, repo); ns = f"ws_{ws.id}"
+    from app.models.term_resolution import TermResolution
+    db.add(TermResolution(workspace_id=ws.id, term_id=f"{ns}:term:order", label="Order",
+                          canonical_definition="x")); db.flush()
+    monkeypatch.setattr(settings, "GRAPH_SVC_URL", "https://graph-svc.example")
+    monkeypatch.setattr(semantica_ingest, "extract_doc_texts", lambda _db, _w: [{"id": "d1", "text": "t"}])
+    seen = {}
+    monkeypatch.setattr(semantica_ingest, "graph_post",
+                        lambda path, payload: (seen.update(payload=payload) or {"conflicts": [], "count": 0}))
+    assert client.get(_wsurl(ws, "conflicts")).status_code == 200
+    assert seen["payload"]["namespace"] == f"ws_{ws.id}"
+    assert seen["payload"]["resolved"] == [f"{ns}:term:order"]
+
+
+def test_ws_aliases_list_and_unmerge_human_only(client, db, owner, repo, agent_user):
+    ws = _ws(db, owner, repo); ns = f"ws_{ws.id}"
+    from app.models.term_alias import TermAlias
+    db.add(TermAlias(workspace_id=ws.id, alias_term_id=f"{ns}:term:oms",
+                     canonical_term_id=f"{ns}:term:order-management-system",
+                     alias_label="OMS", canonical_label="Order Management System")); db.flush()
+    assert client.get(_wsurl(ws, "aliases")).json()["count"] == 1
+    client.set_user(agent_user)
+    assert client.delete(_wsurl(ws, f"aliases/{ns}:term:oms")).status_code == 403   # human-only
+    client.set_user(owner)
+    assert client.delete(_wsurl(ws, f"aliases/{ns}:term:oms")).status_code == 200
+
+
 def test_graph_impact_by_issue_resolves_node(client, db, owner, repo, make_issue, monkeypatch):
     ws = _ws(db, owner, repo)
     issue = make_issue(); db.flush()

@@ -571,3 +571,154 @@ async def ws_term_delete(
     db.delete(d)
     db.commit()
     return {"status": "removed", "term_id": term_id}
+
+
+# ── Workspace-scoped glossary quality (atlas #629 workspace-first) — twins of the repo endpoints, so the
+# glossary panel + governance address the workspace directly (repo is a later override). Merge/resolution
+# proposals are workspace-scoped (repository_id null) and approved in the workspace Governance surface.
+@ws_router.get("/dedup")
+async def ws_dedup(
+    slug: str,
+    min_docs: int = Query(2, ge=1, le=20),
+    limit: int = Query(50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Suggested near-duplicate glossary merges for this workspace (atlas #636/#629). Detection only."""
+    workspace = _workspace(slug, db, current_user)
+    _require_graph()
+    return _call("/dedup/suggest", {"namespace": _ns_ws(workspace), "min_docs": min_docs, "limit": limit})
+
+
+@ws_router.post("/dedup/merge", status_code=201)
+async def ws_dedup_merge(
+    slug: str, body: DedupMergeBody,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Propose folding one glossary term into another (atlas #637) — files a human-gated, workspace-scoped
+    dedup_merge proposal, approved in the workspace Governance surface. Nothing merges on this call."""
+    workspace = _workspace(slug, db, current_user)
+    if not body.from_id or not body.into_id or body.from_id == body.into_id:
+        raise HTTPException(status_code=422, detail="from_id/into_id must be distinct and non-empty")
+    from ..models.proposal import Proposal
+    prop = Proposal(
+        repository_id=None, workspace_id=workspace.id,
+        kind="dedup_merge", status="pending", proposed_by=current_user.id,
+        rationale=f"Merge '{body.from_label or body.from_id}' → '{body.canonical}'",
+        payload={"namespace": _ns_ws(workspace), "from_id": body.from_id, "into_id": body.into_id,
+                 "canonical": body.canonical, "from_label": body.from_label, "into_label": body.into_label},
+    )
+    db.add(prop); db.commit(); db.refresh(prop)
+    return {"proposal_id": str(prop.id), "status": prop.status, "kind": prop.kind}
+
+
+@ws_router.get("/aliases")
+async def ws_aliases(
+    slug: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Confirmed glossary merges applied to this workspace (atlas #637)."""
+    workspace = _workspace(slug, db, current_user)
+    from ..models.term_alias import TermAlias
+    rows = (db.query(TermAlias).filter(TermAlias.workspace_id == workspace.id)
+            .order_by(TermAlias.created_at.desc()).all())
+    return {"aliases": [{"alias_term_id": r.alias_term_id, "canonical_term_id": r.canonical_term_id,
+                         "alias_label": r.alias_label, "canonical_label": r.canonical_label,
+                         "reason": r.reason,
+                         "created_at": r.created_at.isoformat() if r.created_at else None}
+                        for r in rows], "count": len(rows)}
+
+
+@ws_router.delete("/aliases/{alias_term_id}")
+async def ws_unmerge(
+    slug: str, alias_term_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Undo a confirmed merge (atlas #637) — human-only."""
+    _require_human(current_user)
+    workspace = _workspace(slug, db, current_user)
+    from ..models.term_alias import TermAlias
+    row = (db.query(TermAlias).filter(TermAlias.workspace_id == workspace.id,
+                                      TermAlias.alias_term_id == alias_term_id).first())
+    if row is None:
+        raise HTTPException(status_code=404, detail="alias not found")
+    db.delete(row); db.commit()
+    return {"status": "removed", "alias_term_id": alias_term_id}
+
+
+@ws_router.get("/conflicts")
+async def ws_conflicts(
+    slug: str,
+    min_docs: int = Query(2, ge=1, le=20),
+    limit: int = Query(50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Divergently-defined glossary terms for this workspace (atlas #639). Detection only."""
+    workspace = _workspace(slug, db, current_user)
+    _require_graph()
+    docs = semantica_ingest.extract_doc_texts(db, str(workspace.id))
+    resolved = semantica_ingest.workspace_resolution_ids(db, str(workspace.id))
+    return _call_post("/conflict/suggest",
+                      {"namespace": _ns_ws(workspace), "documents": docs, "min_docs": min_docs,
+                       "limit": limit, "resolved": resolved})
+
+
+@ws_router.post("/conflicts/resolve", status_code=201)
+async def ws_conflicts_resolve(
+    slug: str, body: ConflictResolveBody,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Propose resolving a divergent-definition conflict (atlas #641) — workspace-scoped, human-gated."""
+    workspace = _workspace(slug, db, current_user)
+    if not body.term_id or not body.canonical_definition.strip():
+        raise HTTPException(status_code=422, detail="term_id and canonical_definition are required")
+    from ..models.proposal import Proposal
+    prop = Proposal(
+        repository_id=None, workspace_id=workspace.id,
+        kind="conflict_resolution", status="pending", proposed_by=current_user.id,
+        rationale=f"Resolve '{body.label or body.term_id}': {body.canonical_definition[:200]}",
+        payload={"namespace": _ns_ws(workspace), "term_id": body.term_id, "label": body.label,
+                 "canonical_definition": body.canonical_definition},
+    )
+    db.add(prop); db.commit(); db.refresh(prop)
+    return {"proposal_id": str(prop.id), "status": prop.status, "kind": prop.kind}
+
+
+@ws_router.get("/conflicts/resolutions")
+async def ws_conflict_resolutions(
+    slug: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Resolved glossary conflicts for this workspace (atlas #641)."""
+    workspace = _workspace(slug, db, current_user)
+    from ..models.term_resolution import TermResolution
+    rows = (db.query(TermResolution).filter(TermResolution.workspace_id == workspace.id)
+            .order_by(TermResolution.created_at.desc()).all())
+    return {"resolutions": [{"term_id": r.term_id, "label": r.label,
+                             "canonical_definition": r.canonical_definition, "reason": r.reason,
+                             "created_at": r.created_at.isoformat() if r.created_at else None}
+                            for r in rows], "count": len(rows)}
+
+
+@ws_router.delete("/conflicts/resolutions/{term_id}")
+async def ws_conflict_unresolve(
+    slug: str, term_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Undo a conflict resolution (atlas #641) — human-only."""
+    _require_human(current_user)
+    workspace = _workspace(slug, db, current_user)
+    from ..models.term_resolution import TermResolution
+    row = (db.query(TermResolution).filter(TermResolution.workspace_id == workspace.id,
+                                           TermResolution.term_id == term_id).first())
+    if row is None:
+        raise HTTPException(status_code=404, detail="resolution not found")
+    db.delete(row); db.commit()
+    return {"status": "removed", "term_id": term_id}

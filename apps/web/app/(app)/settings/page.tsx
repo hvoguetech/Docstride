@@ -754,11 +754,10 @@ export default function SettingsPage() {
         </Card>
       )}
 
-      {/* Glossary quality — dedup / conflict / applied-merges over the knowledge graph (atlas #640).
-          Scoped to THIS workspace's repos: single-product ⇒ one repo ⇒ the panel's selector auto-hides,
-          so the repo dimension disappears from the UX. Multi-product later re-surfaces it as a filter. */}
-      {storageCanManage && repos.some((r) => r.workspace_id === workspace?.id) && (
-        <GlossaryQualityPanel repos={repos.filter((r) => r.workspace_id === workspace?.id)} wsSlug={workspace?.slug} />
+      {/* Glossary quality — dedup / conflict / definitions / applied-merges over the knowledge graph
+          (atlas #640/#644). Workspace-scoped: addresses the workspace directly, no repo needed. */}
+      {storageCanManage && workspace?.slug && (
+        <GlossaryQualityPanel wsSlug={workspace.slug} />
       )}
 
       {/* GitHub App (tokenless install) */}

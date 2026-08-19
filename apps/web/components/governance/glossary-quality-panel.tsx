@@ -53,13 +53,10 @@ function BandChip({ band, confidence }: { band?: string; confidence: number }) {
   );
 }
 
-export function GlossaryQualityPanel({ repos, wsSlug }: { repos: RepoOpt[]; wsSlug?: string }) {
-  const usable = repos.filter((r) => r.owner?.username);
+export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
+  // Workspace-first (atlas #644): every glossary op addresses the workspace directly — no repo selector.
   const wsBase = wsSlug ? `/workspaces/${wsSlug}/graph` : null;
-  const [repoId, setRepoId] = useState('');
-  useEffect(() => { if (!repoId && usable.length) setRepoId(usable[0].id); }, [usable, repoId]);
-  const repo = usable.find((r) => r.id === repoId);
-  const base = repo ? `/repos/${repo.owner!.username}/${repo.name}/graph` : null;
+  const base = wsBase;
 
   // Applied merges — cheap (Postgres), auto-load.
   const [aliases, setAliases] = useState<Alias[] | null>(null);
@@ -214,6 +211,12 @@ export function GlossaryQualityPanel({ repos, wsSlug }: { repos: RepoOpt[]; wsSl
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
+        {wsSlug && (
+          <p className="text-[11px] text-muted-foreground">
+            Proposed merges &amp; conflict resolutions are approved in{' '}
+            <a href={`/workspaces/${wsSlug}/governance`} className="text-primary hover:underline">Governance</a>.
+          </p>
+        )}
         {/* Definitions — workspace-scoped authoring (atlas #642); available even with no repo tools. */}
         {wsBase && (
           <section className="space-y-2">
@@ -264,20 +267,8 @@ export function GlossaryQualityPanel({ repos, wsSlug }: { repos: RepoOpt[]; wsSl
           </section>
         )}
 
-        {usable.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No repositories available.</p>
-        ) : (
+        {wsBase && (
           <>
-            {usable.length > 1 && (
-              <div className="flex items-center gap-2">
-                <label className="text-xs text-muted-foreground">Repository</label>
-                <select className="rounded-md border bg-background px-2 py-1 text-sm"
-                  value={repoId} onChange={(e) => { setRepoId(e.target.value); setDupes(null); setConflicts(null); }}>
-                  {usable.map((r) => <option key={r.id} value={r.id}>{r.owner!.username}/{r.name}</option>)}
-                </select>
-              </div>
-            )}
-
             {/* Duplicate terms */}
             <section className="space-y-2">
               <div className="flex items-center justify-between">
