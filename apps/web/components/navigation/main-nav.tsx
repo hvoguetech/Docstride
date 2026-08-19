@@ -153,11 +153,8 @@ export function getRepoNavigation(owner: string, repo: string): NavItem[] {
       href: `/${owner}/${repo}/runs`,
       icon: Activity
     },
-    {
-      title: 'Governance',
-      href: `/${owner}/${repo}/governance`,
-      icon: Compass
-    },
+    // 'Governance' moved into the workspace nav — governance is workspace-scoped now (proposals/decisions
+    // per workspace, atlas #644). The repo /governance URL still resolves for repo-scoped directions.
     {
       title: 'CI',
       href: `/${owner}/${repo}/ci`,
@@ -300,6 +297,11 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
       title: 'AI Models',
       href: `/workspaces/${slug}/ai-settings`,
       icon: Cpu,
+    },
+    {
+      title: 'Governance',
+      href: `/workspaces/${slug}/governance`,
+      icon: Compass,
     },
     {
       title: 'Support',
