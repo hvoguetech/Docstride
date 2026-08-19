@@ -19,8 +19,9 @@ import {
 } from '@/components/ui/dropdown-menu';
 import {
   SlidersHorizontal, Search, Plus, MessageSquare, FileText, ScrollText,
-  ArrowUpDown, Rows, Check, MoreHorizontal, Pencil, Trash2, Folder as FolderIcon, Link2,
+  ArrowUpDown, Rows, Check, MoreHorizontal, Pencil, Trash2, Folder as FolderIcon, Link2, Sparkles,
 } from 'lucide-react';
+import { WorkspaceSearchDialog } from './workspace-search-dialog';
 
 type SpecRow = { id: string; title: string; readiness?: string; category?: { name: string } | null; updated_at?: string | null };
 type Session = { id: string; title: string | null; folder?: string | null; updated_at?: string | null; last_message?: string | null };
@@ -63,6 +64,8 @@ export function BuilderLibrary({
 }) {
   const [query, setQuery] = useState('');
   const [view, setView] = useState<View>(DEFAULT_VIEW);
+  // Workspace-wide semantic search over spec CONTENT (distinct from the title filter above).
+  const [searchOpen, setSearchOpen] = useState(false);
 
   // Persist the view per workspace.
   useEffect(() => {
@@ -170,10 +173,20 @@ export function BuilderLibrary({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+        <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => setSearchOpen(true)}
+          title="Search all specs (semantic)">
+          <Sparkles className="h-4 w-4" />
+        </Button>
         <Button size="icon" variant="ghost" className="h-7 w-7" onClick={onNewChat} title="New chat">
           <Plus className="h-4 w-4" />
         </Button>
       </div>
+      {searchOpen && workspaceSlug && (
+        <WorkspaceSearchDialog
+          workspaceSlug={workspaceSlug}
+          onClose={() => setSearchOpen(false)}
+        />
+      )}
 
       {/* List */}
       <div className="min-h-0 flex-1 overflow-y-auto py-1">

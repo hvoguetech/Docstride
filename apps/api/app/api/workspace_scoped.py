@@ -1673,6 +1673,25 @@ def _serialize_ws_file(f: FileAsset) -> dict:
     }
 
 
+class DocSearchRequest(BaseModel):
+    query: str
+    limit: int = 20
+
+
+@router.post("/documents/search")
+async def workspace_document_search(
+    slug: str, body: DocSearchRequest,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Workspace-wide semantic search over spec content (atlas) — embed the query and return the nearest
+    chunks across EVERY spec, so you can find a term / scenario / any content without knowing the spec.
+    ``{results: [{document_id, doc_title, heading, snippet, score}], count}``."""
+    workspace = get_workspace_or_404(slug, db, current_user)
+    from ..services import doc_search
+    results = doc_search.search(db, workspace, body.query, limit=max(1, min(body.limit, 50)))
+    return {"results": results, "count": len(results)}
+
+
 @router.get("/files")
 async def list_workspace_files(
     slug: str,
