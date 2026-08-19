@@ -86,8 +86,8 @@ function Section({ icon: Icon, title, tone, children }: { icon: typeof Zap; titl
   );
 }
 
-export function BuilderImpact({ slug, docId, owner, repo, onNavigate }:
-  { slug: string; docId?: string; owner?: string; repo?: string; onNavigate?: (tab: string) => void }) {
+export function BuilderImpact({ slug, docId, owner, repo, onNavigate, graphOnly = false }:
+  { slug: string; docId?: string; owner?: string; repo?: string; onNavigate?: (tab: string) => void; graphOnly?: boolean }) {
   const [g, setG] = useState<ImpactGraph | null>(null);
   const [loading, setLoading] = useState(false);
   const [graph, setGraph] = useState<GraphImpact | null>(null);   // graph-svc blast radius (fail-open)
@@ -137,7 +137,7 @@ export function BuilderImpact({ slug, docId, owner, repo, onNavigate }:
 
   return (
     <div className="space-y-4 text-sm">
-      {r && (
+      {!graphOnly && r && (
         <div className="rounded-lg border p-3">
           <div className="mb-2 flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">
             <CheckCircle2 className="h-3.5 w-3.5" /> Readiness
@@ -184,7 +184,7 @@ export function BuilderImpact({ slug, docId, owner, repo, onNavigate }:
         </Section>
       )}
 
-      {(atRisk.length > 0 || blocked.length > 0) && (
+      {!graphOnly && (atRisk.length > 0 || blocked.length > 0) && (
         <Section icon={AlertTriangle} title="Requirements at risk" tone="warn">
           {atRisk.map((x, i) => (
             <li key={`ar${i}`} className="flex flex-wrap items-center gap-1.5">
@@ -207,7 +207,7 @@ export function BuilderImpact({ slug, docId, owner, repo, onNavigate }:
         </Section>
       )}
 
-      {changesWithImpact.length > 0 && (
+      {!graphOnly && changesWithImpact.length > 0 && (
         <Section icon={Zap} title="Change impact">
           {changesWithImpact.map((c) => (
             <li key={c.id} className="space-y-1">
@@ -230,7 +230,7 @@ export function BuilderImpact({ slug, docId, owner, repo, onNavigate }:
         </Section>
       )}
 
-      {deps.length > 0 && (
+      {!graphOnly && deps.length > 0 && (
         <Section icon={GitBranch} title={`Dependencies (${deps.length})`}>
           {deps.map((e) => (
             <li key={e.id} className="flex flex-wrap items-center gap-1.5">
@@ -243,7 +243,7 @@ export function BuilderImpact({ slug, docId, owner, repo, onNavigate }:
         </Section>
       )}
 
-      {riskyAsms.length > 0 && (
+      {!graphOnly && riskyAsms.length > 0 && (
         <Section icon={AlertTriangle} title="Assumptions to watch">
           {riskyAsms.map((a) => (
             <li key={a.id} className="flex flex-wrap items-center gap-1.5">
@@ -270,7 +270,7 @@ export function BuilderImpact({ slug, docId, owner, repo, onNavigate }:
         </Section>
       )}
 
-      {openQs.length > 0 && (
+      {!graphOnly && openQs.length > 0 && (
         <Section icon={HelpCircle} title="Open questions">
           {/* Summary only — the full list + add/classify/answer workflow lives in the Changes tab, so
               this at-a-glance view links there instead of duplicating it (atlas #640 follow-up). */}
@@ -288,7 +288,7 @@ export function BuilderImpact({ slug, docId, owner, repo, onNavigate }:
         </Section>
       )}
 
-      {(g.decisions || []).length > 0 && (
+      {!graphOnly && (g.decisions || []).length > 0 && (
         <Section icon={ScrollText} title="Decisions">
           {g.decisions.map((d) => (
             <li key={d.id} className="space-y-0.5">
@@ -303,7 +303,7 @@ export function BuilderImpact({ slug, docId, owner, repo, onNavigate }:
         </Section>
       )}
 
-      {nothing && (
+      {!graphOnly && nothing && (
         <div className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
           No risks, open changes, or dependencies flagged for this spec yet.
         </div>

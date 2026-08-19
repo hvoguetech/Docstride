@@ -117,10 +117,9 @@ const TONE_CLS: Record<Tone, string> = {
 const PRIMARY_TABS = [
   { v: 'spec', label: 'Spec', icon: FileText },
   { v: 'plan', label: 'Plan', icon: LayoutGrid },
-  { v: 'changes', label: 'Changes', icon: Zap },
+  { v: 'readiness', label: 'Readiness', icon: Radar },
 ] as const;
 const MORE_TABS = [
-  { v: 'impact', label: 'Impact', icon: Radar },
   { v: 'context', label: 'Context', icon: Network },
   { v: 'decisions', label: 'Decisions', icon: ScrollText },
   { v: 'details', label: 'Governance', icon: SlidersHorizontal },
@@ -828,9 +827,15 @@ export default function BuilderPage() {
                 <BuilderDecisions owner={owner} repo={repo} docId={activeDocId || null} />
               </TabsContent>
 
-              <TabsContent value="changes" className="mt-0">
+              {/* Readiness = merged Changes + Impact (atlas #629): the full readiness workspace (coverage,
+                  assumptions, open questions, capture-a-change) + the graph blast-radius/referenced-terms.
+                  BuilderImpact runs graphOnly so it adds only its unique graph bits, no duplication. */}
+              <TabsContent value="readiness" className="mt-0">
                 {activeDocId && workspaceSlug ? (
-                  <BuilderChanges slug={workspaceSlug} docId={activeDocId} />
+                  <div className="space-y-6">
+                    <BuilderChanges slug={workspaceSlug} docId={activeDocId} />
+                    <BuilderImpact slug={workspaceSlug} docId={activeDocId} owner={owner} repo={repo} graphOnly />
+                  </div>
                 ) : workspaceSlug ? (
                   <BuilderChangesDigest
                     slug={workspaceSlug}
@@ -838,18 +843,6 @@ export default function BuilderPage() {
                   />
                 ) : (
                   <p className="py-8 text-center text-sm text-muted-foreground">Select a workspace.</p>
-                )}
-              </TabsContent>
-
-              <TabsContent value="impact" className="mt-0">
-                {activeDocId && workspaceSlug ? (
-                  <BuilderImpact slug={workspaceSlug} docId={activeDocId} owner={owner} repo={repo} onNavigate={setActiveTab} />
-                ) : (
-                  <EmptyState
-                    icon={Radar}
-                    title="Impact"
-                    blurb="Open a spec to see its impact graph — what's at risk, what recent changes touch, and how requirements depend on assumptions."
-                  />
                 )}
               </TabsContent>
 
