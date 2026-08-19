@@ -328,6 +328,23 @@ async def conflict_unresolve(
     return {"status": "removed", "term_id": term_id}
 
 
+@router.get("/terms")
+async def repo_terms(
+    owner: str, repo: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Authored glossary definitions for this repo's workspace (atlas #642) — a read alias of the
+    workspace endpoint so the repo-bound doc read view can resolve ``[[term]]`` chips by owner/repo
+    (matching how it already resolves ``[[spec]]`` cross-links via /repos/{o}/{r}/documents)."""
+    repository = _repo(owner, repo, db, current_user)
+    from ..models.term_definition import TermDefinition
+    rows = (db.query(TermDefinition)
+            .filter(TermDefinition.workspace_id == repository.workspace_id)
+            .order_by(TermDefinition.updated_at.desc()).all())
+    return {"terms": [_term_row(d) for d in rows], "count": len(rows)}
+
+
 @router.get("/freshness")
 async def freshness(
     owner: str, repo: str,
@@ -442,3 +459,115 @@ async def ws_freshness(
     workspace = _workspace(slug, db, current_user)
     from ..tasks.semantica_tasks import get_freshness
     return get_freshness(str(workspace.id))
+
+
+# ── Authored term definitions + [[term]] references (atlas #642, part of #629) ──
+# The human-authored source of truth for a glossary term's meaning (the extracted graph has labels only),
+# referenced inline from PRDs via [[Term]]. Workspace-scoped — docs may be repo-less and the glossary is
+# per-workspace. term_id is derived from the label deterministically (same slug as graph-svc extraction).
+class TermDefineBody(BaseModel):
+    label: str
+    definition: str
+    term_id: str = ""
+
+
+def _term_row(d) -> dict:
+    return {"term_id": d.term_id, "label": d.label, "definition": d.definition, "status": d.status,
+            "created_at": d.created_at.isoformat() if d.created_at else None,
+            "updated_at": d.updated_at.isoformat() if d.updated_at else None}
+
+
+@ws_router.get("/terms")
+async def ws_terms(
+    slug: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The workspace glossary's AUTHORED definitions (atlas #642) — most-recent first."""
+    workspace = _workspace(slug, db, current_user)
+    from ..models.term_definition import TermDefinition
+    rows = (db.query(TermDefinition).filter(TermDefinition.workspace_id == workspace.id)
+            .order_by(TermDefinition.updated_at.desc()).all())
+    return {"terms": [_term_row(d) for d in rows], "count": len(rows)}
+
+
+@ws_router.get("/terms/lookup")
+async def ws_term_lookup(
+    slug: str, label: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Resolve a ``[[label]]`` reference to its definition (atlas #642) — powers the inline term chip's
+    hover. Case-insensitive on the label. ``found: false`` when the term has no authored definition yet."""
+    workspace = _workspace(slug, db, current_user)
+    from ..models.term_definition import TermDefinition
+    tid = semantica_ingest.term_id_for(str(workspace.id), label)
+    d = (db.query(TermDefinition)
+         .filter(TermDefinition.workspace_id == workspace.id, TermDefinition.term_id == tid).first())
+    if d is None:
+        return {"found": False, "term_id": tid, "label": label}
+    return {"found": True, **_term_row(d)}
+
+
+@ws_router.get("/terms/backlinks")
+async def ws_term_backlinks(
+    slug: str, label: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Docs in this workspace that reference ``[[label]]`` (atlas #642) — the term's backlinks."""
+    workspace = _workspace(slug, db, current_user)
+    docs = semantica_ingest.term_backlinks(db, str(workspace.id), label)
+    return {"label": label, "backlinks": docs, "count": len(docs)}
+
+
+@ws_router.post("/terms/define", status_code=201)
+async def ws_term_define(
+    slug: str, body: TermDefineBody,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Author (or update) a glossary term's canonical definition (atlas #642). A human's authored
+    definition is ``verified`` (top trust); an agent's is ``suggested`` until a human confirms it —
+    accountability. Idempotent on (workspace, term_id); re-defining updates in place."""
+    workspace = _workspace(slug, db, current_user)
+    if not body.label.strip() or not body.definition.strip():
+        raise HTTPException(status_code=422, detail="label and definition are required")
+    from ..models.term_definition import TermDefinition
+    tid = body.term_id or semantica_ingest.term_id_for(str(workspace.id), body.label)
+    is_human = getattr(current_user, "user_type", "human") != "agent"
+    status = "verified" if is_human else "suggested"
+    d = (db.query(TermDefinition)
+         .filter(TermDefinition.workspace_id == workspace.id, TermDefinition.term_id == tid).first())
+    if d is None:
+        d = TermDefinition(workspace_id=workspace.id, term_id=tid, label=body.label.strip()[:200],
+                           definition=body.definition.strip(), status=status, authored_by=current_user.id)
+        db.add(d)
+    else:
+        d.label = body.label.strip()[:200]
+        d.definition = body.definition.strip()
+        d.status = status
+        d.authored_by = current_user.id
+    db.commit()
+    db.refresh(d)
+    return _term_row(d)
+
+
+@ws_router.delete("/terms/{term_id}")
+async def ws_term_delete(
+    slug: str, term_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Remove an authored definition (atlas #642) — human-only (deleting a vouched-for definition
+    reassigns accountability)."""
+    _require_human(current_user)
+    workspace = _workspace(slug, db, current_user)
+    from ..models.term_definition import TermDefinition
+    d = (db.query(TermDefinition)
+         .filter(TermDefinition.workspace_id == workspace.id, TermDefinition.term_id == term_id).first())
+    if d is None:
+        raise HTTPException(status_code=404, detail="term definition not found")
+    db.delete(d)
+    db.commit()
+    return {"status": "removed", "term_id": term_id}

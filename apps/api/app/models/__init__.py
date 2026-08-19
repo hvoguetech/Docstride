@@ -32,6 +32,7 @@ from .automation import AutomationRule, AutomationExecution
 from .proposal import Proposal, PROPOSAL_KINDS, PROPOSAL_STATUSES
 from .term_alias import TermAlias
 from .term_resolution import TermResolution
+from .term_definition import TermDefinition, TERM_DEFINITION_STATUSES
 from .decision import Decision, DecisionApproval, DECISION_SOURCES, DECISION_STATUSES, APPROVAL_STATUSES
 from .change_event import ChangeEvent, CHANGE_STATUSES
 from .assumption import Assumption, ASSUMPTION_STATUSES
@@ -197,6 +198,8 @@ __all__ = [
     "PROPOSAL_STATUSES",
     "TermAlias",
     "TermResolution",
+    "TermDefinition",
+    "TERM_DEFINITION_STATUSES",
     "Decision",
     "DecisionApproval",
     "ChangeEvent",

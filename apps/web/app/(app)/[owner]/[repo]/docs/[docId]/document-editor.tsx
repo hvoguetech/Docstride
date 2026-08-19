@@ -1009,14 +1009,35 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth, readOnl
     ['docs', 'list', owner, repo],
     `/repos/${owner}/${repo}/documents`,
   );
+  // Authored glossary definitions (atlas #642) — a [[X]] that names a defined term renders as a term
+  // chip (definition on hover) and WINS over the spec cross-link; otherwise the spec resolution runs.
+  const { data: termDefs } = useApiQuery<{ terms: { label: string; definition: string; status: string }[] }>(
+    ['graph', 'terms', owner, repo],
+    `/repos/${owner}/${repo}/graph/terms`,
+  );
   useEffect(() => {
     const map = new Map<string, string>();
     for (const d of docsForLinks?.documents ?? []) {
       const t = (d.title || '').trim().toLowerCase();
       if (t && !map.has(t)) map.set(t, d.id);
     }
+    const terms = new Map<string, string>();
+    for (const t of termDefs?.terms ?? []) {
+      const k = (t.label || '').trim().toLowerCase();
+      if (k && !terms.has(k)) terms.set(k, t.definition);
+    }
     window.document.querySelectorAll<HTMLAnchorElement>('a[data-spec-link]').forEach((el) => {
-      const id = map.get((el.getAttribute('data-spec-link') || '').trim().toLowerCase());
+      const key = (el.getAttribute('data-spec-link') || '').trim();
+      const def = terms.get(key.toLowerCase());
+      if (def) {                                   // a defined term wins over the spec cross-link
+        el.removeAttribute('href');
+        el.classList.remove('underline', 'text-muted-foreground');
+        el.classList.add('text-primary', 'border-b', 'border-dotted', 'cursor-help');
+        el.setAttribute('data-term', '1');
+        el.setAttribute('title', def);
+        return;
+      }
+      const id = map.get(key.toLowerCase());
       if (id) {
         el.setAttribute('href', `/${owner}/${repo}/docs/${id}`);
         el.classList.add('text-primary'); el.classList.remove('text-muted-foreground');
@@ -1024,10 +1045,10 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth, readOnl
       } else {
         el.removeAttribute('href');
         el.classList.remove('text-primary'); el.classList.add('text-muted-foreground');
-        el.setAttribute('title', `No spec titled “${el.getAttribute('data-spec-link') || ''}”`);
+        el.setAttribute('title', `No spec titled “${key}”`);
       }
     });
-  }, [content, viewRevContent, docsForLinks, owner, repo]);
+  }, [content, viewRevContent, docsForLinks, termDefs, owner, repo]);
   const [lockReasonInput, setLockReasonInput] = useState('');
   const [unlockReasonInput, setUnlockReasonInput] = useState('');
   const [isLocking, setIsLocking] = useState(false);

@@ -20,7 +20,8 @@ import { toast } from 'sonner';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
-import { Loader2, GitMerge, AlertTriangle, Combine, ArrowRight, Trash2, CheckCircle2 } from 'lucide-react';
+import { Input } from '@/components/ui/input';
+import { Loader2, GitMerge, AlertTriangle, Combine, ArrowRight, Trash2, CheckCircle2, BookOpen, Link2, Pencil } from 'lucide-react';
 
 interface RepoOpt { id: string; name: string; owner?: { username: string } | null }
 interface TermRef { id: string; label: string; docs: number }
@@ -31,6 +32,12 @@ interface Alias { alias_term_id: string; canonical_term_id: string; alias_label:
   reason?: string | null; created_at?: string | null }
 interface Resolution { term_id: string; label: string; canonical_definition: string;
   reason?: string | null; created_at?: string | null }
+interface TermDef { term_id: string; label: string; definition: string; status: string }
+
+const STATUS_CLS: Record<string, string> = {
+  verified: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200',
+  suggested: 'bg-muted text-muted-foreground',
+};
 
 // Static class map (never interpolate Tailwind fragments — standalone build purges dynamic classes).
 const BAND_CLS: Record<string, string> = {
@@ -46,8 +53,9 @@ function BandChip({ band, confidence }: { band?: string; confidence: number }) {
   );
 }
 
-export function GlossaryQualityPanel({ repos }: { repos: RepoOpt[] }) {
+export function GlossaryQualityPanel({ repos, wsSlug }: { repos: RepoOpt[]; wsSlug?: string }) {
   const usable = repos.filter((r) => r.owner?.username);
+  const wsBase = wsSlug ? `/workspaces/${wsSlug}/graph` : null;
   const [repoId, setRepoId] = useState('');
   useEffect(() => { if (!repoId && usable.length) setRepoId(usable[0].id); }, [usable, repoId]);
   const repo = usable.find((r) => r.id === repoId);
@@ -150,6 +158,51 @@ export function GlossaryQualityPanel({ repos }: { repos: RepoOpt[] }) {
     } catch (e: any) { toast.error(e?.message || 'Un-resolve failed'); }
   };
 
+  // Authored term definitions (atlas #642) — workspace-scoped; write once, referenced from PRDs via [[term]].
+  const [defs, setDefs] = useState<TermDef[] | null>(null);
+  const loadDefs = useCallback(async () => {
+    if (!wsBase) { setDefs(null); return; }
+    try { const r = await apiFetch<{ terms: TermDef[] }>(`${wsBase}/terms`); setDefs(r.terms || []); }
+    catch { setDefs([]); }
+  }, [wsBase]);
+  useEffect(() => { loadDefs(); }, [loadDefs]);
+
+  const [defLabel, setDefLabel] = useState('');
+  const [defBody, setDefBody] = useState('');
+  const [savingDef, setSavingDef] = useState(false);
+  const saveDef = async () => {
+    if (!wsBase || !defLabel.trim() || !defBody.trim()) return;
+    setSavingDef(true);
+    try {
+      await apiFetch(`${wsBase}/terms/define`, {
+        method: 'POST', body: JSON.stringify({ label: defLabel.trim(), definition: defBody.trim() }),
+      });
+      setDefLabel(''); setDefBody('');
+      toast.success('Definition saved — reference it in a PRD with [[' + defLabel.trim() + ']].');
+      loadDefs();
+    } catch (e: any) { toast.error(e?.message || 'Save failed'); }
+    finally { setSavingDef(false); }
+  };
+  const deleteDef = async (d: TermDef) => {
+    if (!wsBase) return;
+    try {
+      await apiFetch(`${wsBase}/terms/${encodeURIComponent(d.term_id)}`, { method: 'DELETE' });
+      toast.success('Definition removed.');
+      loadDefs();
+    } catch (e: any) { toast.error(e?.message || 'Delete failed'); }
+  };
+  const [backlinksFor, setBacklinksFor] = useState<string | null>(null);
+  const [backlinks, setBacklinks] = useState<{ id: string; title: string }[]>([]);
+  const toggleBacklinks = async (d: TermDef) => {
+    if (!wsBase) return;
+    if (backlinksFor === d.term_id) { setBacklinksFor(null); return; }
+    try {
+      const r = await apiFetch<{ backlinks: { id: string; title: string }[] }>(
+        `${wsBase}/terms/backlinks?label=${encodeURIComponent(d.label)}`);
+      setBacklinks(r.backlinks || []); setBacklinksFor(d.term_id);
+    } catch (e: any) { toast.error(e?.message || 'Backlinks failed'); }
+  };
+
   return (
     <Card>
       <CardHeader>
@@ -161,6 +214,56 @@ export function GlossaryQualityPanel({ repos }: { repos: RepoOpt[] }) {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
+        {/* Definitions — workspace-scoped authoring (atlas #642); available even with no repo tools. */}
+        {wsBase && (
+          <section className="space-y-2">
+            <h4 className="flex items-center gap-1.5 text-sm font-medium"><BookOpen className="h-4 w-4" /> Definitions</h4>
+            <p className="text-[11px] text-muted-foreground">
+              Write a term&apos;s canonical meaning once; reference it in any PRD with{' '}
+              <code className="rounded bg-muted px-1">[[term]]</code> — it renders with the definition on hover.
+            </p>
+            <div className="space-y-1.5 rounded-md border p-2">
+              <Input value={defLabel} onChange={(e) => setDefLabel(e.target.value)}
+                placeholder="Term (e.g. OMS)" className="h-8 text-sm" />
+              <Textarea value={defBody} onChange={(e) => setDefBody(e.target.value)} rows={2}
+                className="text-xs" placeholder="Definition…" />
+              <div className="flex justify-end">
+                <Button size="sm" disabled={savingDef || !defLabel.trim() || !defBody.trim()} onClick={saveDef}>
+                  {savingDef && <Loader2 className="mr-1 h-4 w-4 animate-spin" />} Save definition
+                </Button>
+              </div>
+            </div>
+            {defs === null ? (
+              <p className="text-xs text-muted-foreground">Loading…</p>
+            ) : defs.length === 0 ? (
+              <p className="text-xs text-muted-foreground">No definitions yet — write one above.</p>
+            ) : (
+              <ul className="space-y-1.5">
+                {defs.map((d) => (
+                  <li key={d.term_id} className="space-y-1 rounded-md border px-2.5 py-1.5 text-sm">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium">{d.label}</span>
+                      <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium uppercase ${STATUS_CLS[d.status] || STATUS_CLS.suggested}`}>{d.status}</span>
+                      <div className="ml-auto flex items-center gap-1">
+                        <Button size="sm" variant="ghost" title="Edit" onClick={() => { setDefLabel(d.label); setDefBody(d.definition); }}><Pencil className="h-4 w-4" /></Button>
+                        <Button size="sm" variant="ghost" title="Backlinks" onClick={() => toggleBacklinks(d)}><Link2 className="h-4 w-4" /></Button>
+                        <Button size="sm" variant="ghost" className="text-red-600 hover:text-red-700" title="Delete" onClick={() => deleteDef(d)}><Trash2 className="h-4 w-4" /></Button>
+                      </div>
+                    </div>
+                    <p className="text-xs text-muted-foreground">{d.definition}</p>
+                    {backlinksFor === d.term_id && (
+                      <div className="rounded-md bg-muted/40 p-2 text-[11px] text-muted-foreground">
+                        {backlinks.length === 0 ? 'Not referenced by any doc yet.'
+                          : <>Referenced in: {backlinks.map((b) => b.title).join(', ')}</>}
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
+
         {usable.length === 0 ? (
           <p className="text-sm text-muted-foreground">No repositories available.</p>
         ) : (

@@ -14,6 +14,7 @@ join once those tables land (#611/#610).
 from __future__ import annotations
 
 import logging
+import re
 from typing import List, Tuple
 
 from sqlalchemy import text
@@ -23,9 +24,37 @@ from ..core.config import settings
 
 logger = logging.getLogger(__name__)
 
+_TERM_SLUG_RE = re.compile(r"[^a-z0-9]+")
+
 
 def _namespace(workspace_id: str) -> str:
     return f"ws_{workspace_id}"
+
+
+def term_slug(label: str) -> str:
+    """Mirror graph-svc extract._slug so a label deterministically maps to its Term node id (atlas #642)."""
+    return _TERM_SLUG_RE.sub("-", (label or "").lower().strip()).strip("-")[:60]
+
+
+def term_id_for(workspace_id: str, label: str) -> str:
+    """The graph Term node id for a label — ``ws_<id>:term:<slug>`` (deterministic, no lookup)."""
+    return f"{_namespace(workspace_id)}:term:{term_slug(label)}"
+
+
+def term_backlinks(db: Session, workspace_id: str, label: str) -> List[dict]:
+    """Docs in a workspace whose current markdown references ``[[label]]`` (atlas #642 backlinks). Case-
+    insensitive + whitespace-tolerant inside the brackets. Returns [{id, title}]. Read-only text scan."""
+    lbl = (label or "").strip()
+    if not lbl:
+        return []
+    esc = re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", lbl)          # escape regex metachars in the label
+    pattern = r"\[\[[[:space:]]*" + esc + r"[[:space:]]*\]\]"      # POSIX class — Postgres regex
+    rows = db.execute(text(
+        "select d.id, d.title from documents d "
+        "join document_revisions dr on dr.id = d.current_revision_id "
+        "where d.workspace_id = :ws and dr.content_text ~* :pat"),
+        {"ws": str(workspace_id), "pat": pattern}).fetchall()
+    return [{"id": str(r[0]), "title": r[1]} for r in rows]
 
 
 def extract_workspace_spine(db: Session, workspace_id: str) -> Tuple[List[dict], List[dict]]:

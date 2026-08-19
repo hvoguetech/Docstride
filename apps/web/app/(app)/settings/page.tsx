@@ -758,7 +758,7 @@ export default function SettingsPage() {
           Scoped to THIS workspace's repos: single-product ⇒ one repo ⇒ the panel's selector auto-hides,
           so the repo dimension disappears from the UX. Multi-product later re-surfaces it as a filter. */}
       {storageCanManage && repos.some((r) => r.workspace_id === workspace?.id) && (
-        <GlossaryQualityPanel repos={repos.filter((r) => r.workspace_id === workspace?.id)} />
+        <GlossaryQualityPanel repos={repos.filter((r) => r.workspace_id === workspace?.id)} wsSlug={workspace?.slug} />
       )}
 
       {/* GitHub App (tokenless install) */}

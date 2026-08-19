@@ -269,6 +269,71 @@ def test_unresolve_forbidden_for_agent(client, db, owner, repo, agent_user):
     assert client.delete(_url(owner, repo, f"conflicts/resolutions/{ns}:term:order")).status_code == 403
 
 
+# ── slice 6 (#642): authored term definitions + [[term]] references ───────────
+
+def _wsurl(ws, path):
+    return f"/api/v1/workspaces/{ws.slug}/graph/{path}"
+
+
+def test_term_define_and_lookup(client, db, owner, repo):
+    ws = _ws(db, owner, repo)
+    r = client.post(_wsurl(ws, "terms/define"),
+                    json={"label": "OMS", "definition": "Order Management System — owns fulfilment."})
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["status"] == "verified"                       # human author ⇒ verified
+    assert body["term_id"] == f"ws_{ws.id}:term:oms"
+    lk = client.get(_wsurl(ws, "terms/lookup"), params={"label": "oms"})   # case-insensitive
+    assert lk.status_code == 200 and lk.json()["found"] is True
+    assert lk.json()["definition"].startswith("Order Management System")
+
+
+def test_term_lookup_not_found(client, db, owner, repo):
+    ws = _ws(db, owner, repo)
+    r = client.get(_wsurl(ws, "terms/lookup"), params={"label": "Nope"})
+    assert r.status_code == 200 and r.json()["found"] is False
+
+
+def test_term_define_requires_fields(client, db, owner, repo):
+    ws = _ws(db, owner, repo)
+    assert client.post(_wsurl(ws, "terms/define"), json={"label": "X", "definition": "   "}).status_code == 422
+
+
+def test_term_list(client, db, owner, repo):
+    ws = _ws(db, owner, repo)
+    client.post(_wsurl(ws, "terms/define"), json={"label": "OMS", "definition": "d1"})
+    r = client.get(_wsurl(ws, "terms"))
+    assert r.status_code == 200 and r.json()["count"] == 1
+    assert r.json()["terms"][0]["label"] == "OMS"
+
+
+def test_term_backlinks(client, db, owner, repo):
+    from app.models.document import Document, DocumentRevision
+    ws = _ws(db, owner, repo)
+    doc = Document(workspace_id=ws.id, title="PRD one", author_id=owner.id, readiness="draft")
+    db.add(doc); db.flush()
+    rev = DocumentRevision(document_id=doc.id, revision_number=1, editor_id=owner.id, title=doc.title,
+                           content_json={"type": "doc", "content": []}, content_html="<p></p>",
+                           content_text="The [[OMS]] owns fulfilment state.")
+    db.add(rev); db.flush()
+    doc.current_revision_id = rev.id; db.flush()
+    r = client.get(_wsurl(ws, "terms/backlinks"), params={"label": "OMS"})
+    assert r.status_code == 200 and r.json()["count"] == 1
+    assert r.json()["backlinks"][0]["title"] == "PRD one"
+
+
+def test_term_delete_and_agent_forbidden(client, db, owner, repo, agent_user):
+    ws = _ws(db, owner, repo)
+    client.post(_wsurl(ws, "terms/define"), json={"label": "OMS", "definition": "d"})
+    tid = f"ws_{ws.id}:term:oms"
+    client.set_user(agent_user)
+    assert client.delete(_wsurl(ws, f"terms/{tid}")).status_code == 403   # human-only
+    client.set_user(owner)
+    assert client.delete(_wsurl(ws, f"terms/{tid}")).status_code == 200
+    from app.models.term_definition import TermDefinition
+    assert db.query(TermDefinition).filter(TermDefinition.workspace_id == ws.id).count() == 0
+
+
 def test_graph_impact_by_issue_resolves_node(client, db, owner, repo, make_issue, monkeypatch):
     ws = _ws(db, owner, repo)
     issue = make_issue(); db.flush()
