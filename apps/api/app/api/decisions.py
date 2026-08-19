@@ -122,7 +122,13 @@ async def list_decisions(
     if repository_id is not None:
         q = q.filter(Decision.repository_id == repository_id)
     if workspace_id is not None:
-        q = q.filter(Decision.workspace_id == workspace_id)
+        # Workspace-first (atlas #645): a workspace's Governance shows its OWN decisions AND those of its
+        # repos. Accessibility is already enforced by the base scope above.
+        from ..models.repository import Repository
+        repo_ids_in_ws = [r[0] for r in
+                          db.query(Repository.id).filter(Repository.workspace_id == workspace_id).all()]
+        q = q.filter(or_(Decision.workspace_id == workspace_id,
+                         Decision.repository_id.in_(repo_ids_in_ws)))
     if run_id is not None:
         q = q.filter(Decision.run_id == run_id)
     if source is not None:

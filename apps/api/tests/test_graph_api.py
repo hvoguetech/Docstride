@@ -356,6 +356,19 @@ def test_impact_graph_referenced_terms(client, db, owner, repo):
     assert next(t for t in rt if t["label"] == "OMS")["status"] == "verified"
 
 
+# ── workspace-first (#645): workspace Governance unions its repos' proposals ──
+
+def test_ws_proposals_union_includes_repo_scoped(client, db, owner, repo):
+    ws = _ws(db, owner, repo)   # sets repo.workspace_id = ws.id
+    from app.models.proposal import Proposal
+    p = Proposal(repository_id=repo.id, workspace_id=None, kind="decomposition_plan",
+                 status="pending", proposed_by=owner.id)
+    db.add(p); db.flush()
+    r = client.get(f"/api/v1/proposals?workspace_id={ws.id}")
+    assert r.status_code == 200
+    assert str(p.id) in {x["id"] for x in r.json()}   # a repo's proposal surfaces in the workspace union
+
+
 # ── workspace-first (#644): glossary quality on the workspace route ───────────
 
 def test_ws_dedup_proxy(client, db, owner, repo, monkeypatch):

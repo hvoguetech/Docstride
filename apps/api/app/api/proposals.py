@@ -160,7 +160,12 @@ async def list_proposals(
     if repository_id is not None:
         q = q.filter(Proposal.repository_id == repository_id)
     if workspace_id is not None:
-        q = q.filter(Proposal.workspace_id == workspace_id)
+        # Workspace-first (atlas #645): a workspace's Governance shows its OWN proposals AND those of its
+        # repos (e.g. decomposition_plan). Accessibility is already enforced by the base scope above.
+        repo_ids_in_ws = [r[0] for r in
+                          db.query(Repository.id).filter(Repository.workspace_id == workspace_id).all()]
+        q = q.filter(or_(Proposal.workspace_id == workspace_id,
+                         Proposal.repository_id.in_(repo_ids_in_ws)))
 
     rows = q.order_by(Proposal.created_at.desc()).limit(limit).all()
     return [ProposalResponse.model_validate(r) for r in rows]
