@@ -138,6 +138,45 @@ async def stats(
     return _call("/stats", {"namespace": _ns(repository)})
 
 
+def _store_scan(db: Session, workspace_id, kind: str, result, params, user_id) -> None:
+    """Best-effort upsert of the LAST dedup/conflicts scan for a workspace (keep only the latest run).
+    A storage failure must never break the scan response, so it swallows + rolls back on error."""
+    if not workspace_id:
+        return
+    try:
+        from ..models.graph_scan import GraphScan
+        from sqlalchemy import func as _func
+        row = (db.query(GraphScan)
+               .filter(GraphScan.workspace_id == workspace_id, GraphScan.kind == kind).first())
+        if row is None:
+            row = GraphScan(workspace_id=workspace_id, kind=kind)
+            db.add(row)
+        row.result = result
+        row.params = params
+        row.ran_by = user_id
+        row.ran_at = _func.now()
+        db.commit()
+    except Exception:  # pragma: no cover - persistence is best-effort
+        db.rollback()
+
+
+def _last_scan(db: Session, workspace_id, kind: str) -> dict:
+    """The stored last run for (workspace, kind): {ran_at, ran_by_username, params, result} — nulls if
+    it's never been run. Pure Postgres, no graph-svc call, so it's instant."""
+    from ..models.graph_scan import GraphScan
+    row = (db.query(GraphScan)
+           .filter(GraphScan.workspace_id == workspace_id, GraphScan.kind == kind).first()
+           if workspace_id else None)
+    if row is None:
+        return {"ran_at": None, "ran_by_username": None, "params": None, "result": None}
+    uname = None
+    if row.ran_by:
+        u = db.query(User).filter(User.id == row.ran_by).first()
+        uname = u.username if u else None
+    return {"ran_at": row.ran_at.isoformat() if row.ran_at else None,
+            "ran_by_username": uname, "params": row.params, "result": row.result}
+
+
 @router.get("/dedup")
 async def dedup(
     owner: str, repo: str,
@@ -148,10 +187,26 @@ async def dedup(
 ):
     """Suggested near-duplicate glossary merges (atlas #636 / #629) — same concept, different surface form
     (e.g. OMS ↔ Order Management System), with a canonical label, confidence, and shared-doc evidence.
-    Detection only: nothing is merged; these are suggestions for human confirmation."""
+    Detection only: nothing is merged; these are suggestions for human confirmation. The run is stored as
+    this workspace's last dedup scan (GET .../dedup/last) so the panel can show it without recomputing."""
     repository = _repo(owner, repo, db, current_user)
     _require_graph()
-    return _call("/dedup/suggest", {"namespace": _ns(repository), "min_docs": min_docs, "limit": limit})
+    result = _call("/dedup/suggest", {"namespace": _ns(repository), "min_docs": min_docs, "limit": limit})
+    _store_scan(db, repository.workspace_id, "dedup", result, {"min_docs": min_docs, "limit": limit},
+                current_user.id)
+    return result
+
+
+@router.get("/dedup/last")
+async def dedup_last(
+    owner: str, repo: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The stored last dedup scan for this workspace (no recompute) — {ran_at, ran_by_username, params,
+    result}, or nulls if it's never been scanned."""
+    repository = _repo(owner, repo, db, current_user)
+    return _last_scan(db, repository.workspace_id, "dedup")
 
 
 class DedupMergeBody(BaseModel):
@@ -248,9 +303,24 @@ async def conflicts(
     _require_graph()
     docs = semantica_ingest.extract_doc_texts(db, str(repository.workspace_id))
     resolved = semantica_ingest.workspace_resolution_ids(db, str(repository.workspace_id))
-    return _call_post("/conflict/suggest",
-                      {"namespace": _ns(repository), "documents": docs, "min_docs": min_docs,
-                       "limit": limit, "resolved": resolved})
+    result = _call_post("/conflict/suggest",
+                        {"namespace": _ns(repository), "documents": docs, "min_docs": min_docs,
+                         "limit": limit, "resolved": resolved})
+    _store_scan(db, repository.workspace_id, "conflicts", result, {"min_docs": min_docs, "limit": limit},
+                current_user.id)
+    return result
+
+
+@router.get("/conflicts/last")
+async def conflicts_last(
+    owner: str, repo: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The stored last conflicts scan for this workspace (no recompute) — {ran_at, ran_by_username,
+    params, result}, or nulls if it's never been scanned."""
+    repository = _repo(owner, repo, db, current_user)
+    return _last_scan(db, repository.workspace_id, "conflicts")
 
 
 class ConflictResolveBody(BaseModel):
@@ -584,10 +654,24 @@ async def ws_dedup(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Suggested near-duplicate glossary merges for this workspace (atlas #636/#629). Detection only."""
+    """Suggested near-duplicate glossary merges for this workspace (atlas #636/#629). Detection only.
+    Stored as this workspace's last dedup scan (GET .../dedup/last) so the panel shows it without recomputing."""
     workspace = _workspace(slug, db, current_user)
     _require_graph()
-    return _call("/dedup/suggest", {"namespace": _ns_ws(workspace), "min_docs": min_docs, "limit": limit})
+    result = _call("/dedup/suggest", {"namespace": _ns_ws(workspace), "min_docs": min_docs, "limit": limit})
+    _store_scan(db, workspace.id, "dedup", result, {"min_docs": min_docs, "limit": limit}, current_user.id)
+    return result
+
+
+@ws_router.get("/dedup/last")
+async def ws_dedup_last(
+    slug: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """This workspace's stored last dedup scan (no recompute)."""
+    workspace = _workspace(slug, db, current_user)
+    return _last_scan(db, workspace.id, "dedup")
 
 
 @ws_router.post("/dedup/merge", status_code=201)
@@ -657,14 +741,28 @@ async def ws_conflicts(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Divergently-defined glossary terms for this workspace (atlas #639). Detection only."""
+    """Divergently-defined glossary terms for this workspace (atlas #639). Detection only. Stored as this
+    workspace's last conflicts scan (GET .../conflicts/last) so the panel shows it without recomputing."""
     workspace = _workspace(slug, db, current_user)
     _require_graph()
     docs = semantica_ingest.extract_doc_texts(db, str(workspace.id))
     resolved = semantica_ingest.workspace_resolution_ids(db, str(workspace.id))
-    return _call_post("/conflict/suggest",
-                      {"namespace": _ns_ws(workspace), "documents": docs, "min_docs": min_docs,
-                       "limit": limit, "resolved": resolved})
+    result = _call_post("/conflict/suggest",
+                        {"namespace": _ns_ws(workspace), "documents": docs, "min_docs": min_docs,
+                         "limit": limit, "resolved": resolved})
+    _store_scan(db, workspace.id, "conflicts", result, {"min_docs": min_docs, "limit": limit}, current_user.id)
+    return result
+
+
+@ws_router.get("/conflicts/last")
+async def ws_conflicts_last(
+    slug: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """This workspace's stored last conflicts scan (no recompute)."""
+    workspace = _workspace(slug, db, current_user)
+    return _last_scan(db, workspace.id, "conflicts")
 
 
 @ws_router.post("/conflicts/resolve", status_code=201)

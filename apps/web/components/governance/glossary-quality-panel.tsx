@@ -53,6 +53,20 @@ function BandChip({ band, confidence }: { band?: string; confidence: number }) {
   );
 }
 
+function agoLabel(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return '';
+  const secs = Math.max(0, Math.round((Date.now() - then) / 1000));
+  if (secs < 60) return 'just now';
+  const mins = Math.round(secs / 60); if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.round(mins / 60); if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.round(hrs / 24); if (days < 7) return `${days}d ago`;
+  return new Date(iso).toLocaleDateString();
+}
+
+type LastRun = { ran_at: string | null; ran_by_username: string | null };
+
 export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
   // Workspace-first (atlas #644): every glossary op addresses the workspace directly — no repo selector.
   const wsBase = wsSlug ? `/workspaces/${wsSlug}/graph` : null;
@@ -67,15 +81,21 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
   }, [base]);
   useEffect(() => { loadAliases(); }, [loadAliases]);
 
-  // Duplicate terms — AI-backed, on-demand.
+  // Duplicate terms — AI-backed. The last run is persisted (server-side), so it loads instantly on
+  // mount and re-scan is explicit.
   const [dupes, setDupes] = useState<DedupPair[] | null>(null);
+  const [lastDedupAt, setLastDedupAt] = useState<LastRun | null>(null);
   const [dupeBusy, setDupeBusy] = useState(false);
   const [proposing, setProposing] = useState<string | null>(null);
   const [proposed, setProposed] = useState<Set<string>>(new Set());
   const scanDupes = async () => {
     if (!base) return;
     setDupeBusy(true);
-    try { const r = await apiFetch<{ suggestions: DedupPair[] }>(`${base}/dedup?min_docs=2&limit=50`); setDupes(r.suggestions || []); }
+    try {
+      const r = await apiFetch<{ suggestions: DedupPair[] }>(`${base}/dedup?min_docs=2&limit=50`);
+      setDupes(r.suggestions || []);
+      setLastDedupAt({ ran_at: new Date().toISOString(), ran_by_username: null });
+    }
     catch (e: any) { toast.error(e?.message || 'Duplicate scan failed'); setDupes([]); }
     finally { setDupeBusy(false); }
   };
@@ -99,16 +119,34 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
     finally { setProposing(null); }
   };
 
-  // Conflicting definitions — AI-backed, on-demand.
+  // Conflicting definitions — AI-backed. Last run persisted server-side (loads on mount).
   const [conflicts, setConflicts] = useState<ConflictItem[] | null>(null);
+  const [lastConflictAt, setLastConflictAt] = useState<LastRun | null>(null);
   const [confBusy, setConfBusy] = useState(false);
   const scanConflicts = async () => {
     if (!base) return;
     setConfBusy(true);
-    try { const r = await apiFetch<{ conflicts: ConflictItem[] }>(`${base}/conflicts?min_docs=2&limit=50`); setConflicts(r.conflicts || []); }
+    try {
+      const r = await apiFetch<{ conflicts: ConflictItem[] }>(`${base}/conflicts?min_docs=2&limit=50`);
+      setConflicts(r.conflicts || []);
+      setLastConflictAt({ ran_at: new Date().toISOString(), ran_by_username: null });
+    }
     catch (e: any) { toast.error(e?.message || 'Conflict scan failed'); setConflicts([]); }
     finally { setConfBusy(false); }
   };
+
+  // Load the persisted last runs so the panel shows results instantly, no recompute (atlas).
+  useEffect(() => {
+    if (!base) return;
+    let cancelled = false;
+    apiFetch<{ ran_at: string | null; ran_by_username: string | null; result: { suggestions?: DedupPair[] } | null }>(`${base}/dedup/last`)
+      .then((r) => { if (cancelled) return; if (r.result?.suggestions) setDupes(r.result.suggestions); if (r.ran_at) setLastDedupAt({ ran_at: r.ran_at, ran_by_username: r.ran_by_username }); })
+      .catch(() => {});
+    apiFetch<{ ran_at: string | null; ran_by_username: string | null; result: { conflicts?: ConflictItem[] } | null }>(`${base}/conflicts/last`)
+      .then((r) => { if (cancelled) return; if (r.result?.conflicts) setConflicts(r.result.conflicts); if (r.ran_at) setLastConflictAt({ ran_at: r.ran_at, ran_by_username: r.ran_by_username }); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [base]);
 
   const unmerge = async (a: Alias) => {
     if (!base) return;
@@ -274,9 +312,14 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
               <div className="flex items-center justify-between">
                 <h4 className="flex items-center gap-1.5 text-sm font-medium"><GitMerge className="h-4 w-4" /> Duplicate terms</h4>
                 <Button size="sm" variant="outline" onClick={scanDupes} disabled={dupeBusy || !base}>
-                  {dupeBusy && <Loader2 className="mr-1 h-4 w-4 animate-spin" />} Scan
+                  {dupeBusy && <Loader2 className="mr-1 h-4 w-4 animate-spin" />} {lastDedupAt?.ran_at ? 'Re-scan' : 'Scan'}
                 </Button>
               </div>
+              {lastDedupAt?.ran_at && (
+                <p className="text-[11px] text-muted-foreground">
+                  Last scanned {agoLabel(lastDedupAt.ran_at)}{lastDedupAt.ran_by_username ? ` by ${lastDedupAt.ran_by_username}` : ''}.
+                </p>
+              )}
               {dupes === null ? (
                 <p className="text-xs text-muted-foreground">Scan to find near-duplicate terms (AI-assisted; may take a few seconds).</p>
               ) : dupes.length === 0 ? (
@@ -309,9 +352,14 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
               <div className="flex items-center justify-between">
                 <h4 className="flex items-center gap-1.5 text-sm font-medium"><AlertTriangle className="h-4 w-4" /> Conflicting definitions</h4>
                 <Button size="sm" variant="outline" onClick={scanConflicts} disabled={confBusy || !base}>
-                  {confBusy && <Loader2 className="mr-1 h-4 w-4 animate-spin" />} Scan
+                  {confBusy && <Loader2 className="mr-1 h-4 w-4 animate-spin" />} {lastConflictAt?.ran_at ? 'Re-scan' : 'Scan'}
                 </Button>
               </div>
+              {lastConflictAt?.ran_at && (
+                <p className="text-[11px] text-muted-foreground">
+                  Last scanned {agoLabel(lastConflictAt.ran_at)}{lastConflictAt.ran_by_username ? ` by ${lastConflictAt.ran_by_username}` : ''}.
+                </p>
+              )}
               {conflicts === null ? (
                 <p className="text-xs text-muted-foreground">Scan to find terms defined differently across docs (AI-assisted).</p>
               ) : conflicts.length === 0 ? (
