@@ -229,12 +229,36 @@ def impact_graph(
     deps = [{"id": str(e.id), "from_type": e.from_type, "from_id": e.from_id, "from_ref": e.from_ref,
              "to_type": e.to_type, "to_id": e.to_id, "to_ref": e.to_ref, "kind": e.kind, "note": e.note}
             for e in db.query(SpecDependency).filter(SpecDependency.document_id == doc.id).all()]
+
+    # Glossary terms this spec references via [[term]] (atlas #643, part of #642): each with its
+    # definition status, so a spec's dependency on a term — and an unverified reference — surfaces where
+    # impact is assessed. Only DEFINED terms are included (an undefined [[X]] is a spec cross-link).
+    import re as _re
+    from ..models.document import DocumentRevision as _Rev
+    from ..models.term_definition import TermDefinition as _TD
+    from ..services import semantica_ingest as _si
+    referenced_terms: list = []
+    content = ((db.query(_Rev.content_text).filter(_Rev.id == doc.current_revision_id).scalar() or "")
+               if doc.current_revision_id else "")
+    seen_lbl, labels = set(), []
+    for _m in _re.finditer(r"\[\[\s*([^\]|]+?)\s*(?:\|[^\]]*)?\]\]", content):
+        lbl = _m.group(1).strip()
+        if lbl and lbl.lower() not in seen_lbl:
+            seen_lbl.add(lbl.lower()); labels.append(lbl)
+    if labels and _ws is not None:
+        defs = {d.term_id: d for d in db.query(_TD).filter(_TD.workspace_id == _ws.id).all()}
+        for lbl in labels:
+            d = defs.get(_si.term_id_for(str(_ws.id), lbl))
+            if d is not None:
+                referenced_terms.append({"label": lbl, "status": d.status, "term_id": d.term_id})
+
     return {
         "document_id": str(doc.id), "title": doc.title,
         "acceptance_criteria": acs, "assumptions": asms,
         "open_questions": questions,
         "change_events": change_list, "decisions": decisions,
         "dependencies": deps,
+        "referenced_terms": referenced_terms,
         "at_risk_requirements": dependencies.at_risk_requirements(db, doc),
         "blocked_requirements": dependencies.blocked_requirements(db, doc),
         "readiness": readiness.objective_signals(db, doc),

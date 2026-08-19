@@ -334,6 +334,28 @@ def test_term_delete_and_agent_forbidden(client, db, owner, repo, agent_user):
     assert db.query(TermDefinition).filter(TermDefinition.workspace_id == ws.id).count() == 0
 
 
+# ── slice 6b (#643): term-reference impact in the impact-graph feed ───────────
+
+def test_impact_graph_referenced_terms(client, db, owner, repo):
+    from app.models.document import Document, DocumentRevision
+    ws = _ws(db, owner, repo)
+    doc = Document(workspace_id=ws.id, title="PRD", author_id=owner.id, readiness="draft")
+    db.add(doc); db.flush()
+    rev = DocumentRevision(document_id=doc.id, revision_number=1, editor_id=owner.id, title=doc.title,
+                           content_json={"type": "doc", "content": []}, content_html="<p></p>",
+                           content_text="The [[OMS]] owns fulfilment; see also [[Undefined Thing]].")
+    db.add(rev); db.flush(); doc.current_revision_id = rev.id; db.flush()
+    client.post(f"/api/v1/workspaces/{ws.slug}/graph/terms/define",
+                json={"label": "OMS", "definition": "Order Management System."})
+    r = client.get(f"/api/v1/workspaces/{ws.slug}/documents/{doc.id}/impact-graph")
+    assert r.status_code == 200, r.text
+    rt = r.json()["referenced_terms"]
+    labels = {t["label"] for t in rt}
+    assert "OMS" in labels                        # defined term → surfaced as a dependency
+    assert "Undefined Thing" not in labels        # undefined [[X]] is a spec cross-link, not a term
+    assert next(t for t in rt if t["label"] == "OMS")["status"] == "verified"
+
+
 def test_graph_impact_by_issue_resolves_node(client, db, owner, repo, make_issue, monkeypatch):
     ws = _ws(db, owner, repo)
     issue = make_issue(); db.flush()

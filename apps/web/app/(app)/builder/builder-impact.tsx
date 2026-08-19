@@ -10,7 +10,7 @@
 
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { apiFetch } from '@/lib/use-api';
-import { Loader2, AlertTriangle, HelpCircle, GitBranch, Zap, ScrollText, CheckCircle2, Radar } from 'lucide-react';
+import { Loader2, AlertTriangle, HelpCircle, GitBranch, Zap, ScrollText, CheckCircle2, Radar, BookOpen } from 'lucide-react';
 
 interface Asm { id: string; ref?: string | null; statement: string; status: string; note?: string | null }
 interface Q { id: string; ref?: string | null; question: string; status: string; classification?: string | null }
@@ -27,13 +27,20 @@ interface Readiness {
   open_changes?: number;
   blockers?: number;
 }
+interface RefTerm { label: string; status: string; term_id: string }
 interface ImpactGraph {
   document_id: string; title: string;
   assumptions: Asm[]; open_questions: Q[];
   change_events: ChangeEvt[]; decisions: Decision[]; dependencies: Dep[];
   at_risk_requirements: AtRisk[]; blocked_requirements: Blocked[];
+  referenced_terms?: RefTerm[];
   readiness?: Readiness | null;
 }
+
+const TERM_CLS: Record<string, string> = {
+  verified: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200',
+  suggested: 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-200',
+};
 // graph-svc (#625/#626) multi-hop blast radius — downstream reachable set from this doc's node, by type.
 interface GraphImpact { node_id: string; impacted_total: number; by_type: Record<string, number> }
 interface Freshness { status: string; staleness_secs?: number | null; breached?: boolean }
@@ -122,10 +129,11 @@ export function BuilderImpact({ slug, docId, owner, repo, onNavigate }:
   const riskyAsms = (g.assumptions || []).filter((a) => a.status === 'at_risk' || a.status === 'invalidated');
   const openQs = (g.open_questions || []).filter((q) => q.status === 'open' || q.status === 'unknown' || q.status === 'needs_decision');
   const needsDecision = openQs.filter((q) => q.status === 'needs_decision').length;
+  const refTerms = g.referenced_terms || [];
   const toChanges = onNavigate ? () => onNavigate('changes') : undefined;
   const asmAtRisk = (r?.assumptions?.at_risk || 0) + (r?.assumptions?.invalidated || 0);
   const hasGraph = !!(graph && graph.impacted_total > 0);
-  const nothing = !atRisk.length && !blocked.length && !changesWithImpact.length && !deps.length && !riskyAsms.length && !openQs.length && !hasGraph;
+  const nothing = !atRisk.length && !blocked.length && !changesWithImpact.length && !deps.length && !riskyAsms.length && !openQs.length && !refTerms.length && !hasGraph;
 
   return (
     <div className="space-y-4 text-sm">
@@ -244,6 +252,21 @@ export function BuilderImpact({ slug, docId, owner, repo, onNavigate }:
               <span className={`text-[10px] uppercase ${ASM_CLS[a.status] || ''}`}>{a.status.replace(/_/g, ' ')}</span>
             </li>
           ))}
+        </Section>
+      )}
+
+      {refTerms.length > 0 && (
+        <Section icon={BookOpen} title="Referenced terms">
+          {/* Glossary terms this spec references via [[term]] (atlas #643). This spec depends on their
+              definitions — if one changes, this spec is affected; a 'suggested' (unverified) one is a risk. */}
+          <li className="flex flex-wrap items-center gap-1.5">
+            {refTerms.map((t) => (
+              <span key={t.term_id} className={`rounded px-1.5 py-0.5 text-[11px] ${TERM_CLS[t.status] || TERM_CLS.suggested}`}
+                title={t.status === 'verified' ? 'Verified definition' : 'Definition not yet verified'}>
+                {t.label}
+              </span>
+            ))}
+          </li>
         </Section>
       )}
 
