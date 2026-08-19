@@ -1,58 +1,69 @@
 'use client';
 
-import { useState } from 'react';
-import { useSearchParams } from 'next/navigation';
-import { ShieldCheck, Inbox, GitBranch, Compass } from 'lucide-react';
-import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
+/**
+ * Repo Governance → redirects to the workspace Governance surface (atlas #645). Governance is
+ * workspace-scoped now: proposals + decisions are unioned across the workspace's repos there. Directions
+ * was dropped from the surface (low-signal telemetry-mined list; the capture + the get_prior_directions
+ * MCP stay, they're just no longer surfaced here). A repo with no workspace falls back to a minimal
+ * repo-scoped proposals/decisions view (no directions).
+ */
+
+import { useEffect } from 'react';
+import { useParams, useRouter } from 'next/navigation';
+import { useQuery } from '@tanstack/react-query';
+import { apiFetch } from '@/lib/use-api';
+import { Loader2, ShieldCheck } from 'lucide-react';
 import { ProposalsSection } from '@/components/governance/proposals-section';
 import { DecisionsSection } from '@/components/governance/decisions-section';
-import { DirectionsSection } from '@/components/governance/directions-section';
-
-/** Unified Governance surface — one place for "agents propose / surface options, humans decide,"
- *  and for turning what humans keep steering into standing guidance. Merges the former Directions
- *  and Proposals tabs and adds the captured-decisions history. */
-const TABS = new Set(['decide', 'decisions', 'directions']);
 
 export default function GovernancePage() {
-  const initial = useSearchParams().get('tab');
-  const [tab, setTab] = useState(initial && TABS.has(initial) ? initial : 'decide');
+  const { owner, repo } = useParams<{ owner: string; repo: string }>();
+  const router = useRouter();
 
+  const { data: repoObj, isLoading: repoLoading } = useQuery<{ workspace_id: string | null }>({
+    queryKey: ['repo', owner, repo],
+    queryFn: () => apiFetch<{ workspace_id: string | null }>(`/repos/${owner}/${repo}`),
+  });
+  const { data: wsData } = useQuery<{ workspaces: { id: string; slug: string }[] }>({
+    queryKey: ['workspaces-nav'],
+    queryFn: () => apiFetch<{ workspaces: { id: string; slug: string }[] }>(`/workspaces`),
+  });
+
+  const slug = repoObj?.workspace_id
+    ? wsData?.workspaces.find((w) => w.id === repoObj.workspace_id)?.slug
+    : undefined;
+
+  useEffect(() => {
+    if (slug) router.replace(`/workspaces/${slug}/governance`);
+  }, [slug, router]);
+
+  if (repoLoading) {
+    return (
+      <div className="flex items-center gap-2 py-10 text-sm text-muted-foreground">
+        <Loader2 className="h-4 w-4 animate-spin" /> Loading…
+      </div>
+    );
+  }
+
+  // Has a workspace → Governance lives there; redirecting.
+  if (repoObj?.workspace_id) {
+    return (
+      <div className="flex items-center gap-2 py-10 text-sm text-muted-foreground">
+        <Loader2 className="h-4 w-4 animate-spin" /> Governance moved to the workspace — redirecting…
+      </div>
+    );
+  }
+
+  // Repo with no workspace — minimal repo-scoped fallback (proposals + decisions; no directions).
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="flex items-center gap-2 text-2xl font-bold">
-          <ShieldCheck className="h-6 w-6" />
-          Governance
-        </h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Agents propose and surface options; humans decide. Decide pending proposals, review the
-          decisions made across sessions, and promote recurring directions to standing guidance.
-        </p>
+      <h1 className="flex items-center gap-2 text-2xl font-bold">
+        <ShieldCheck className="h-6 w-6" /> Governance
+      </h1>
+      <div className="space-y-8">
+        <ProposalsSection />
+        <DecisionsSection />
       </div>
-
-      <Tabs value={tab} onValueChange={setTab}>
-        <TabsList>
-          <TabsTrigger value="decide" className="gap-1.5">
-            <Inbox className="h-4 w-4" /> Decide
-          </TabsTrigger>
-          <TabsTrigger value="decisions" className="gap-1.5">
-            <GitBranch className="h-4 w-4" /> Decisions
-          </TabsTrigger>
-          <TabsTrigger value="directions" className="gap-1.5">
-            <Compass className="h-4 w-4" /> Directions
-          </TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="decide" className="mt-4">
-          <ProposalsSection />
-        </TabsContent>
-        <TabsContent value="decisions" className="mt-4">
-          <DecisionsSection />
-        </TabsContent>
-        <TabsContent value="directions" className="mt-4">
-          <DirectionsSection />
-        </TabsContent>
-      </Tabs>
     </div>
   );
 }
