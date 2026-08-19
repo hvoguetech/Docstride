@@ -8,6 +8,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Loader2 } from 'lucide-react';
 import { DecisionCard, type Decision } from './decision-card';
+import { DecisionsAsk } from './decisions-ask';
 
 const SOURCES: Array<{ key: string; label: string }> = [
   { key: '', label: 'All' },
@@ -47,6 +48,8 @@ export function DecisionsSection({ workspaceId }: { workspaceId?: string } = {})
         Every choice made here — the options an agent surfaced and what was picked — captured across
         in-session questions, spec clarifications, and decided proposals.
       </p>
+
+      {owner && repo && <DecisionsAsk owner={owner} repo={repo} />}
 
       <div className="flex flex-wrap items-center gap-2">
         {SOURCES.map((s) => (
