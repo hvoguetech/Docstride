@@ -299,6 +299,11 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
       icon: Cpu,
     },
     {
+      title: 'Glossary',
+      href: `/workspaces/${slug}/glossary`,
+      icon: BookOpen,
+    },
+    {
       title: 'Governance',
       href: `/workspaces/${slug}/governance`,
       icon: Compass,
