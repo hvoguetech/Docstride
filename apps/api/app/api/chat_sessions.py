@@ -57,6 +57,9 @@ class PromoteIn(BaseModel):
     reference_document_ids: Optional[list[str]] = None
     # Skills picked in the chat composer to load for the draft run (atlas #634 P2). None → all active.
     skill_slugs: Optional[list[str]] = None
+    # "Save as draft": stage the drafted spec in the DRAFT slot (leave live blank) so it's reviewed +
+    # section-merged, instead of the writer auto-applying it to live. Only meaningful with draft=True.
+    stage: bool = False
 
 
 class ChatSessionUpdate(BaseModel):
@@ -784,6 +787,7 @@ async def promote_to_spec(
             engine_input={"document_id": str(doc.id), "prompt": prompt,
                           "reference_document_ids": ref_ids,
                           "skill_slugs": (data.skill_slugs or None),
+                          "stage": bool(data.stage),  # "Save as draft" → stage, don't auto-apply to live
                           # A promoted conversation is the source material — always draft a full spec
                           # from it; don't run the ask-first gate (which can return a blank skeleton).
                           "skip_ask_first": True,

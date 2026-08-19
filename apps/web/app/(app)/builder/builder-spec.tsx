@@ -8,11 +8,12 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { apiFetch } from '@/lib/use-api';
-import { FileText, Loader2, ExternalLink, ShieldCheck, AlertTriangle, Boxes, MessageSquare, GitBranch, History } from 'lucide-react';
+import { FileText, Loader2, ExternalLink, ShieldCheck, AlertTriangle, Boxes, MessageSquare, GitBranch, History, GitMerge } from 'lucide-react';
 import { LineCommentsView } from '@/app/(app)/[owner]/[repo]/docs/[docId]/line-comments-view';
 import { DocAnnotationLayer } from '@/app/(app)/[owner]/[repo]/docs/[docId]/doc-annotation-layer';
 import { renderMarkdown } from '@/lib/render-markdown';
 import { SpecHistory } from './spec-history';
+import { DraftMergeDialog } from '@/components/builder/draft-merge-dialog';
 
 interface RevInfo { id: string; revision_number: number; is_live?: boolean; is_draft?: boolean }
 interface Doc {
@@ -63,6 +64,10 @@ export function BuilderSpec({ owner, repo, slug, docId, refreshTick, annotate: a
   // SpecActions toolbar). Toggled from the header; the panel renders above the body.
   const [showHistory, setShowHistory] = useState(false);
   useEffect(() => { setShowHistory(false); }, [docId]);
+  // Section-level "Review & merge" of the open draft (atlas: pick-and-choose). Bumping localTick
+  // re-fetches the doc after a merge so the banner + body reflect the new live version.
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [localTick, setLocalTick] = useState(0);
 
   useEffect(() => {
     if (!docId) { setDoc(null); return; }
@@ -74,7 +79,7 @@ export function BuilderSpec({ owner, repo, slug, docId, refreshTick, annotate: a
       .catch(() => { if (!cancelled) setDoc(null); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [owner, repo, slug, wsMode, docId, refreshTick]);
+  }, [owner, repo, slug, wsMode, docId, refreshTick, localTick]);
 
   // Draft workflow: when a draft is open, show its content so the Spec tab shows the work-in-progress
   // (not the frozen live version). Repo-less workspace specs get the draft body inline from the GET;
@@ -203,8 +208,24 @@ export function BuilderSpec({ owner, repo, slug, docId, refreshTick, annotate: a
         <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/40 px-3 py-1.5 text-xs">
           <GitBranch className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
           <span className="font-medium">Viewing draft{draftNum ? ` v${draftNum}` : ''}</span>
-          <span className="text-muted-foreground">· live is v{liveNum ?? '—'} — publish it from the chat to go live.</span>
+          <span className="text-muted-foreground">· live is v{liveNum ?? '—'}</span>
+          {slug ? (
+            <button type="button" onClick={() => setMergeOpen(true)}
+              className="ml-auto inline-flex items-center gap-1 rounded-md border bg-background px-2 py-1 font-medium hover:bg-accent">
+              <GitMerge className="h-3.5 w-3.5" /> Review &amp; merge
+            </button>
+          ) : (
+            <span className="text-muted-foreground">— publish it from the chat to go live.</span>
+          )}
         </div>
+      )}
+      {mergeOpen && slug && docId && (
+        <DraftMergeDialog
+          workspaceSlug={slug}
+          docId={docId}
+          onClose={() => setMergeOpen(false)}
+          onMerged={() => setLocalTick((t) => t + 1)}
+        />
       )}
 
       {doc.grounding && (doc.grounding.specs || doc.grounding.code || doc.grounding.issues) ? (

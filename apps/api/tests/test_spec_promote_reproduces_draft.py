@@ -70,3 +70,21 @@ def test_explicit_instruction_still_redrafts(client, owner, support_ws, db, monk
     prompt = _run_for(db, r.json()["run_id"]).engine_input["prompt"]
     assert "focus on multi-currency" in prompt
     assert "Reproduce it FAITHFULLY" not in prompt
+
+
+def test_save_as_draft_flags_the_run_to_stage(client, owner, support_ws, db, monkeypatch):
+    """'Save as draft' (/spec staged) → the spec_writer run carries stage=True so it lands in the draft
+    slot instead of auto-applying to live. Default promote does not stage."""
+    _stub_dispatcher(monkeypatch)
+    slug = support_ws.slug
+    sid = client.post(f"/api/v1/workspaces/{slug}/chat-sessions", json={}).json()["id"]
+    client.post(f"/api/v1/chat-sessions/{sid}/messages", json={"content": "draft a spec"})
+
+    staged = client.post(f"/api/v1/chat-sessions/{sid}/promote", json={"draft": True, "stage": True})
+    assert staged.status_code == 200, staged.text
+    assert _run_for(db, staged.json()["run_id"]).engine_input.get("stage") is True
+
+    sid2 = client.post(f"/api/v1/workspaces/{slug}/chat-sessions", json={}).json()["id"]
+    client.post(f"/api/v1/chat-sessions/{sid2}/messages", json={"content": "draft a spec"})
+    plain = client.post(f"/api/v1/chat-sessions/{sid2}/promote", json={"draft": True})
+    assert _run_for(db, plain.json()["run_id"]).engine_input.get("stage") is False

@@ -543,6 +543,17 @@ class SpecWriterEngine(run_engine.RunEngine):
         )
         db.add(revision)
         db.flush()
+        if bool(params.get("stage")):
+            # "Save as draft" (/spec staged — atlas pick-and-choose merge): put the drafted spec in the
+            # DRAFT slot and leave the live version frozen. The KB / sections / questions catch up at
+            # publish (the section-level merge), mirroring spec_refine.stage_draft_revision's contract.
+            document.draft_revision_id = revision.id
+            writer.write(type="message", role="assistant", preview=body[:_PREVIEW_MAX])
+            return run_engine.RunOutcome(
+                status="completed",
+                outcome=f"Drafted “{document.title}” as a reviewable draft ({len(draft)} chars).",
+                detail={"document_id": str(document.id), "staged": True},
+            )
         document.current_revision_id = revision.id
         try:
             chunking.reindex_document(db, document)  # rebuild retrieval chunks for the new content

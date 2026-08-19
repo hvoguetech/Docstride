@@ -1014,6 +1014,97 @@ async def discard_workspace_draft(
     return None
 
 
+class PublishSectionsRequest(BaseModel):
+    # Section keys (from GET .../draft/section-diff) the human accepts; everything else keeps the live
+    # version. Empty list → merge nothing (live unchanged), which still consumes the draft.
+    accepted: list[str] = []
+
+
+def _rev_text(db: Session, rev_id) -> str:
+    if not rev_id:
+        return ""
+    rev = db.query(DocumentRevision).filter(DocumentRevision.id == rev_id).first()
+    return (rev.content_text if rev else "") or ""
+
+
+@router.get("/documents/{doc_id}/draft/section-diff")
+async def workspace_draft_section_diff(
+    slug: str, doc_id: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Per-section diff of the open draft vs the live spec — the data behind the pick-and-choose merge
+    UI. ``has_draft=false`` when nothing is staged. Read access is enough (no edit gate)."""
+    _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user)
+    if not document.draft_revision_id:
+        return {"has_draft": False, "sections": []}
+    from ..services import section_merge
+    live = _rev_text(db, document.current_revision_id)
+    draft = _rev_text(db, document.draft_revision_id)
+    return {"has_draft": True, "sections": section_merge.diff_sections(live, draft)}
+
+
+@router.post("/documents/{doc_id}/publish-sections", response_model=DocumentRevisionResponse)
+async def workspace_publish_sections(
+    slug: str, doc_id: str, body: PublishSectionsRequest,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Merge ONLY the accepted sections of the draft into the live spec (section-level publish). Applies
+    each accepted section over live, leaves rejected sections as-is, writes the result as the new current
+    revision, then runs the same post-publish pipeline as a full publish and consumes the draft."""
+    _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user, need_edit=True)
+    if getattr(document, "is_locked", False):
+        raise HTTPException(status_code=423,
+                            detail="Document is locked — unlock it first to make changes.")
+    if not document.draft_revision_id:
+        raise HTTPException(status_code=400, detail="No draft to merge — make an edit in the draft first.")
+    draft = db.query(DocumentRevision).filter(
+        DocumentRevision.id == document.draft_revision_id).first()
+    if draft is None:
+        document.draft_revision_id = None
+        db.commit()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Draft revision not found.")
+
+    from ..services import section_merge
+    live_text = _rev_text(db, document.current_revision_id)
+    merged = section_merge.merge_sections(live_text, draft.content_text or "", set(body.accepted or []))
+
+    max_rev = (db.query(func.max(DocumentRevision.revision_number))
+               .filter(DocumentRevision.document_id == document.id).scalar() or 0)
+    new_rev = DocumentRevision(
+        document_id=document.id, revision_number=max_rev + 1, editor_id=current_user.id,
+        title=document.title,
+        content_json={"type": "doc", "format": "markdown", "source": merged},
+        content_html="", content_text=merged,
+        summary=f"Merged {len(set(body.accepted or []))} section(s) from the draft",
+    )
+    db.add(new_rev)
+    db.flush()
+    document.current_revision_id = new_rev.id
+    # Consume the draft (the human made their choices; rejected changes are dropped).
+    old_draft_id = document.draft_revision_id
+    document.draft_revision_id = None
+    db.query(DocumentRevision).filter(
+        DocumentRevision.id == old_draft_id,
+        DocumentRevision.document_id == document.id).delete(synchronize_session=False)
+    try:  # the merged result is now live — rebuild retrieval chunks (best-effort)
+        from ..services import chunking
+        chunking.reindex_document(db, document)
+    except Exception:  # pragma: no cover
+        pass
+    db.commit()
+    db.refresh(new_rev)
+    try:  # re-decompose / score / structure / embed the newly-live content (best-effort)
+        from .documents import (_schedule_spec_extraction, _schedule_spec_scoring,
+                                 _schedule_spec_structure, _schedule_doc_embedding)
+        _schedule_spec_extraction(document.id)
+        _schedule_spec_scoring(document.id)
+        _schedule_spec_structure(document.id)
+        _schedule_doc_embedding(document.id)
+    except Exception:  # pragma: no cover
+        pass
+    return DocumentRevisionResponse.model_validate(new_rev)
+
+
 @router.get("/documents/{doc_id}/revisions/{rev_id}", response_model=DocumentRevisionResponse)
 async def workspace_document_revision(
     slug: str, doc_id: str, rev_id: str,

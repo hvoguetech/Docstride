@@ -12,11 +12,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch, getToken, API_URL } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
-import { Loader2, Send, Sparkles, ArrowUpRight, FileText, X, Puzzle, Copy, GitFork, AtSign, Download } from 'lucide-react';
+import { Loader2, Send, Sparkles, ArrowUpRight, FileText, X, Puzzle, Copy, GitFork, AtSign, Download, GitMerge } from 'lucide-react';
 import { toast } from 'sonner';
 import { ComposerPlusMenu } from './composer-plus-menu';
 import { ComposerActionsHeader } from './composer-actions-header';
 import { AskDialog } from './ask-dialog';
+import { DraftMergeDialog } from './draft-merge-dialog';
 
 interface Msg {
   id: string;
@@ -91,6 +92,8 @@ export function SessionChat({
   const [forking, setForking] = useState(false);
   // Open the "Ask" dialog for this conversation (pull a teammate/team into the chat via the inbox).
   const [asking, setAsking] = useState(false);
+  // The staged draft targeted by "Review & merge" (section-level pick-and-choose). null = closed.
+  const [mergeDraft, setMergeDraft] = useState<{ docId: string; draftRevId: string } | null>(null);
   // The file currently downloading (a message's meta.file.id), so its card shows a spinner.
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -169,10 +172,10 @@ export function SessionChat({
   // Turn this conversation into a spec, drafted from the transcript + the extra prompt (the `/spec`
   // command). The spec drafts in the BACKGROUND — we stay in the chat and surface an "open spec"
   // banner rather than navigating away (which would drop the conversation).
-  const runSpecCommand = async (instruction: string) => {
+  const runSpecCommand = async (instruction: string, stage = false) => {
     if (converting) return;
     setConverting(true);
-    const commandText = draft.trim() || '/spec';   // what the user sent — echo it so it isn't silently cleared
+    const commandText = stage ? 'Save as draft' : (draft.trim() || '/spec');   // echo the action so it isn't silently cleared
     setDraft('');
     // /spec is a command (not a normal turn) so it wasn't shown anywhere → it looked like the message
     // vanished. Echo it + a status line into the transcript so the conversion is visible (atlas #630).
@@ -180,7 +183,9 @@ export function SessionChat({
     setMessages((cur) => [
       ...cur,
       { id: `${echoId}-cmd`, role: 'user', content: commandText } as Msg,
-      { id: echoId, role: 'system', content: 'Creating a spec from this chat — drafting in the Spec tab…' } as Msg,
+      { id: echoId, role: 'system', content: stage
+          ? 'Saving this chat as a spec draft — review & merge it into the spec.'
+          : 'Creating a spec from this chat — drafting in the Spec tab…' } as Msg,
     ]);
     // Ground the draft on any files attached in this chat so /spec drafts FROM them (atlas #625),
     // and load any picked skills (atlas #634 P2).
@@ -189,21 +194,23 @@ export function SessionChat({
     try {
       const r = await apiFetch<{ document_id: string }>(`/chat-sessions/${sessionId}/promote`, {
         method: 'POST',
-        body: JSON.stringify({ instruction: instruction || null, draft: true, title: sessionTitle || null,
+        body: JSON.stringify({ instruction: instruction || null, draft: true, stage, title: sessionTitle || null,
                                reference_document_ids: refIds, skill_slugs: skillSlugs }),
       });
       setDraftedDocId(r.document_id);
       setAttachments([]);
       setSelSkills([]);
       setMessages((cur) => cur.map((m) => (m.id === echoId
-        ? { ...m, content: 'Spec created from this chat — drafting in the Spec tab. Use “View spec” above to open it.' }
+        ? { ...m, content: stage
+            ? 'Saved as a spec draft — open the Spec tab and “Review & merge” to pick which sections go live.'
+            : 'Spec created from this chat — drafting in the Spec tab. Use “View spec” above to open it.' }
         : m)));
-      toast.success('Spec created from this chat — drafting…');
+      toast.success(stage ? 'Saved as a spec draft' : 'Spec created from this chat — drafting…');
       onPromoted?.(r.document_id);  // let the host refresh its lists (it does NOT navigate)
     } catch {
-      toast.error('Could not turn this chat into a spec.');
+      toast.error(stage ? 'Could not save the chat as a draft.' : 'Could not turn this chat into a spec.');
       setMessages((cur) => cur.filter((m) => m.id !== echoId && m.id !== `${echoId}-cmd`));  // roll back the echo
-      setDraft(commandText);  // restore the command so it isn't lost
+      if (!stage) setDraft(commandText);  // restore the command so it isn't lost (button has no composer text)
     } finally { setConverting(false); }
   };
 
@@ -260,7 +267,9 @@ export function SessionChat({
             </p>
           ) : (
             <p className="text-xs text-muted-foreground">
-              Not a spec yet — type <code className="rounded bg-muted px-1 py-0.5">/spec</code> to turn it into one
+              Not a spec yet — type <code className="rounded bg-muted px-1 py-0.5">/spec</code> to turn it into one, or{' '}
+              <button type="button" onClick={() => runSpecCommand('', true)} disabled={converting}
+                className="font-medium text-primary hover:underline disabled:opacity-50">Save as draft</button>
             </p>
           )}
         </div>
@@ -308,9 +317,13 @@ export function SessionChat({
                     </div>
                   ) : (
                     <div className="mt-2 flex flex-wrap items-center gap-2">
-                      <Button size="sm" className="h-7 px-2 text-xs" disabled={draftActing}
+                      <Button size="sm" className="h-7 gap-1 px-2 text-xs" disabled={draftActing}
+                        onClick={() => setMergeDraft({ docId: m.meta!.document_id, draftRevId: m.meta!.draft_revision_id })}>
+                        <GitMerge className="h-3.5 w-3.5" /> Review &amp; merge
+                      </Button>
+                      <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={draftActing}
                         onClick={() => publishEdit(m.meta!.document_id, m.meta!.draft_revision_id)}>
-                        Publish
+                        Publish all
                       </Button>
                       <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={draftActing}
                         onClick={() => discardEdit(m.meta!.document_id, m.meta!.draft_revision_id)}>
@@ -422,6 +435,17 @@ export function SessionChat({
           sessionId={sessionId}
           sessionTitle={sessionTitle}
           onClose={() => setAsking(false)}
+        />
+      )}
+      {mergeDraft && (
+        <DraftMergeDialog
+          workspaceSlug={slug}
+          docId={mergeDraft.docId}
+          onClose={() => setMergeDraft(null)}
+          onMerged={() => {
+            setResolvedDrafts((p) => ({ ...p, [mergeDraft.draftRevId]: 'published' }));
+            onSpecEdited?.();
+          }}
         />
       )}
     </div>
