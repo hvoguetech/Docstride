@@ -41,8 +41,11 @@ const TERM_CLS: Record<string, string> = {
   verified: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200',
   suggested: 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-200',
 };
-// graph-svc (#625/#626) multi-hop blast radius — downstream reachable set from this doc's node, by type.
-interface GraphImpact { node_id: string; impacted_total: number; by_type: Record<string, number> }
+// graph-svc (#625/#626) multi-hop blast radius — downstream reachable set from this doc's node, by type +
+// the actual items (id/label/type, capped) so the count drills down to WHICH items (atlas #646).
+interface ImpactedItem { id: string; label: string; type: string }
+interface GraphImpact { node_id: string; impacted_total: number; by_type: Record<string, number>;
+  items?: ImpactedItem[]; items_truncated?: boolean }
 interface Freshness { status: string; staleness_secs?: number | null; breached?: boolean }
 
 const SEV_CLS: Record<string, string> = {
@@ -92,6 +95,7 @@ export function BuilderImpact({ slug, docId, owner, repo, onNavigate, graphOnly 
   const [loading, setLoading] = useState(false);
   const [graph, setGraph] = useState<GraphImpact | null>(null);   // graph-svc blast radius (fail-open)
   const [fresh, setFresh] = useState<Freshness | null>(null);
+  const [showItems, setShowItems] = useState(false);              // blast-radius item drill-down (#646)
 
   const load = useCallback(async () => {
     if (!slug || !docId) { setG(null); return; }
@@ -181,6 +185,37 @@ export function BuilderImpact({ slug, docId, owner, repo, onNavigate, graphOnly 
               <span key={t} className="rounded bg-muted px-1.5 py-0.5 text-[11px]" title={`${n} downstream ${t} item(s)`}><span className="font-medium">{n}</span> {t}</span>
             ))}
           </li>
+          {/* Drill-down (atlas #646): the count is not enough — name the actual items so there's a
+              reference/citation, and link the ones with a UI route (Docs → the doc view). */}
+          {graph.items && graph.items.length > 0 && (
+            <li className="mt-0.5">
+              <button type="button" onClick={() => setShowItems((v) => !v)}
+                className="text-[11px] font-medium text-primary hover:underline">
+                {showItems ? 'Hide' : 'Show'} which item{graph.impacted_total === 1 ? '' : 's'}
+              </button>
+              {showItems && (
+                <ul className="mt-1 space-y-0.5 border-l pl-2">
+                  {graph.items.map((it) => {
+                    const raw = it.id.slice(it.id.indexOf(':') + 1);   // strip the ws_<id>: namespace
+                    const href = it.type === 'Doc' && slug ? `/workspaces/${slug}/docs/${raw}` : null;
+                    return (
+                      <li key={it.id} className="flex items-baseline gap-1.5 text-[11px]">
+                        <span className="rounded bg-muted px-1 py-0.5 text-[10px] text-muted-foreground">{it.type}</span>
+                        {href
+                          ? <a href={href} className="text-primary hover:underline">{it.label || raw}</a>
+                          : <span>{it.label || raw}</span>}
+                      </li>
+                    );
+                  })}
+                  {graph.items_truncated && (
+                    <li className="text-[11px] text-muted-foreground">
+                      …and {graph.impacted_total - graph.items.length} more (showing the first {graph.items.length})
+                    </li>
+                  )}
+                </ul>
+              )}
+            </li>
+          )}
         </Section>
       )}
 

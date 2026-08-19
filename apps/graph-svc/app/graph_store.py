@@ -220,17 +220,25 @@ def shared_mention_docs(namespace: str, id_a: str, id_b: str) -> int:
     return res.result_set[0][0] if res.result_set else 0
 
 
+_IMPACT_ITEMS_CAP = 500
+
+
 def impact(namespace: str, node_id: str, max_depth: int = 6) -> Dict[str, Any]:
-    """Blast radius: downstream reachable set from node_id, grouped by type."""
+    """Blast radius: downstream reachable set from node_id — grouped-by-type counts AND the actual items
+    (id/label/type, capped) so a caller can show WHICH items are affected, not just a number (atlas #646)."""
     g = _graph(namespace)
     # Bind the path so we can constrain every hop to a downstream rtype.
-    q = (f"MATCH path=(s:Entity {{id:$nid}})-[:REL*1..{int(max_depth)}]->(n:Entity) "
-         "WHERE ALL(rel IN relationships(path) WHERE rel.rtype IN $rt) "
-         "RETURN n.ntype AS type, count(DISTINCT n) AS cnt ORDER BY cnt DESC")
-    res = g.query(q, {"nid": node_id, "rt": list(_DOWNSTREAM)})
-    by_type = {row[0]: row[1] for row in (res.result_set or [])}
+    base = (f"MATCH path=(s:Entity {{id:$nid}})-[:REL*1..{int(max_depth)}]->(n:Entity) "
+            "WHERE ALL(rel IN relationships(path) WHERE rel.rtype IN $rt) ")
+    params = {"nid": node_id, "rt": list(_DOWNSTREAM)}
+    cres = g.query(base + "RETURN n.ntype AS type, count(DISTINCT n) AS cnt ORDER BY cnt DESC", params)
+    by_type = {row[0]: row[1] for row in (cres.result_set or [])}
     total = sum(by_type.values())
-    return {"node_id": node_id, "impacted_total": total, "by_type": by_type}
+    ires = g.query(base + f"RETURN DISTINCT n.id AS id, n.label AS label, n.ntype AS type "
+                          f"ORDER BY type ASC LIMIT {_IMPACT_ITEMS_CAP}", params)
+    items = [{"id": r[0], "label": r[1], "type": r[2]} for r in (ires.result_set or [])]
+    return {"node_id": node_id, "impacted_total": total, "by_type": by_type,
+            "items": items, "items_truncated": len(items) < total}
 
 
 def provenance(namespace: str, node_id: str, max_depth: int = 5) -> Dict[str, Any]:
