@@ -299,11 +299,7 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
       icon: Cpu,
     },
     {
-      title: 'Glossary',
-      href: `/workspaces/${slug}/glossary`,
-      icon: BookOpen,
-    },
-    {
+      // Governance = the merged quality & governance surface: Decide · Decisions · Glossary (atlas #629).
       title: 'Governance',
       href: `/workspaces/${slug}/governance`,
       icon: Compass,
