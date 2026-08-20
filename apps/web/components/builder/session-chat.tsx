@@ -12,7 +12,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch, getToken, API_URL } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
-import { Loader2, Send, Sparkles, ArrowUpRight, FileText, X, Puzzle, Copy, GitFork, AtSign, Download, GitMerge, Search } from 'lucide-react';
+import { Loader2, Send, Sparkles, ArrowUpRight, FileText, X, Puzzle, Copy, GitFork, AtSign, Download, GitMerge, Search, Quote } from 'lucide-react';
 import { toast } from 'sonner';
 import { ComposerPlusMenu } from './composer-plus-menu';
 import { ComposerActionsHeader } from './composer-actions-header';
@@ -98,6 +98,12 @@ export function SessionChat({
   const [forking, setForking] = useState(false);
   // Open the "Ask" dialog for this conversation (pull a teammate/team into the chat via the inbox).
   const [asking, setAsking] = useState(false);
+  // Note the Ask dialog opens with. The per-response "Ask" CTA opens it empty; the "Ask" CTA on a
+  // double-clicked response line seeds the quoted line as context.
+  const [askNote, setAskNote] = useState('');
+  // Double-click a line in an assistant response to select it (Perplexity-style) and reveal the
+  // Followup/Ask CTAs under that line. { msgId, line index, text }; null = nothing selected.
+  const [lineSel, setLineSel] = useState<{ msgId: string; line: number; text: string } | null>(null);
   // The staged draft targeted by "Review & merge" (section-level pick-and-choose). null = closed.
   const [mergeDraft, setMergeDraft] = useState<{ docId: string; draftRevId: string } | null>(null);
   // The file currently downloading (a message's meta.file.id), so its card shows a spinner.
@@ -106,6 +112,7 @@ export function SessionChat({
   // '' from the "+"-menu "Ask across all specs"). Distinct scope from this chat — see SEARCH_CMD.
   const [search, setSearch] = useState<{ q: string } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
 
   // Per-message CTAs (ChatGPT-style). Copy the response; Fork = branch the conversation up to this
   // message into a NEW, unattached chat so you can explore a different direction (atlas).
@@ -263,6 +270,25 @@ export function SessionChat({
   const insertIntoDraft = (text: string) =>
     setDraft((d) => (d.trim() ? d.replace(/\s*$/, '') + '\n\n' : '') + text + ' ');
 
+  // "Followup" on a double-clicked response line (Perplexity-style): quote the line into the composer
+  // as a blockquote so the next turn carries it as context, then focus the composer to type the ask.
+  const followupLine = (line: string) => {
+    const quoted = line.trim();
+    setLineSel(null);
+    if (!quoted) return;
+    setDraft((d) => (d.trim() ? d.replace(/\s*$/, '') + '\n\n' : '') + `> ${quoted}\n\n`);
+    setTimeout(() => composerRef.current?.focus(), 0);
+  };
+
+  // "Ask" on a double-clicked line behaves like an @mention: open the Ask dialog seeded with the line
+  // so the recipient sees the quoted context (the shared mention pipeline notifies them + posts a turn).
+  const askLine = (line: string) => {
+    const quoted = line.trim();
+    setLineSel(null);
+    setAskNote(quoted ? `Re: “${quoted}”\n\n` : '');
+    setAsking(true);
+  };
+
   const isSpecCmd = SPEC_CMD.test(draft.trim());
   const isSearchCmd = SEARCH_CMD.test(draft.trim());
 
@@ -304,7 +330,42 @@ export function SessionChat({
                 m.role === 'user' ? 'bg-[hsl(var(--copper))] text-white'
                   : m.role === 'system' ? 'bg-muted text-muted-foreground italic' : 'bg-muted'
               }`}>
-                <div className="whitespace-pre-wrap break-words">{m.content}</div>
+                {m.role === 'assistant' ? (
+                  // Per-line so double-clicking a line selects it and reveals the Followup/Ask CTAs
+                  // under it (Perplexity-style). Plain text, same as before — this chat isn't markdown.
+                  <div className="break-words">
+                    {m.content.split('\n').map((ln, i) => {
+                      const sel = lineSel?.msgId === m.id && lineSel.line === i;
+                      return (
+                        <div key={i}>
+                          <span
+                            onDoubleClick={() => { if (ln.trim()) setLineSel((cur) =>
+                              cur && cur.msgId === m.id && cur.line === i ? null : { msgId: m.id, line: i, text: ln }); }}
+                            className={`whitespace-pre-wrap ${sel ? 'rounded bg-primary/15 box-decoration-clone px-0.5' : ln.trim() ? 'cursor-text' : ''}`}
+                          >
+                            {ln || ' '}
+                          </span>
+                          {sel && (
+                            <div className="my-1 flex items-center gap-1.5">
+                              <button type="button" onClick={() => followupLine(ln)}
+                                title="Quote this line into the composer as a follow-up"
+                                className="inline-flex items-center gap-1 rounded-md border bg-background px-2 py-1 text-[11px] font-medium shadow-sm hover:bg-accent">
+                                <Quote className="h-3 w-3" /> Followup
+                              </button>
+                              <button type="button" onClick={() => askLine(ln)}
+                                title="Ask a teammate or team about this line — sends an inbox notification"
+                                className="inline-flex items-center gap-1 rounded-md border bg-background px-2 py-1 text-[11px] font-medium shadow-sm hover:bg-accent">
+                                <AtSign className="h-3 w-3" /> Ask
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="whitespace-pre-wrap break-words">{m.content}</div>
+                )}
                 {/* Assistant-generated file (create_file tool): a download card in the transcript. */}
                 {m.meta?.file?.id ? (
                   <button type="button"
@@ -363,7 +424,7 @@ export function SessionChat({
                       className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-[11px] hover:bg-background/60 hover:text-foreground">
                       <GitFork className="h-3 w-3" /> Fork
                     </button>
-                    <button type="button" onClick={() => setAsking(true)}
+                    <button type="button" onClick={() => { setAskNote(''); setAsking(true); }}
                       title="Ask a teammate or team about this chat — sends them an inbox notification"
                       className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-[11px] hover:bg-background/60 hover:text-foreground">
                       <AtSign className="h-3 w-3" /> Ask
@@ -426,6 +487,7 @@ export function SessionChat({
                               />
                             } />
           <Textarea
+            ref={composerRef}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }}
@@ -456,6 +518,7 @@ export function SessionChat({
           workspaceSlug={slug}
           sessionId={sessionId}
           sessionTitle={sessionTitle}
+          initialNote={askNote}
           onClose={() => setAsking(false)}
         />
       )}

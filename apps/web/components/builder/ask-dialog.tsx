@@ -25,19 +25,22 @@ type Member = { username: string; email?: string | null; user_type?: string | nu
 type Team = { id: string; name: string; member_count?: number };
 
 export function AskDialog({
-  workspaceSlug, sessionId, sessionTitle, onClose, onAsked,
+  workspaceSlug, sessionId, sessionTitle, onClose, onAsked, initialNote,
 }: {
   workspaceSlug: string;
   sessionId: string;
   sessionTitle?: string | null;
   onClose: () => void;
   onAsked?: () => void;
+  // Pre-fill the note — e.g. the "Ask" CTA on a double-clicked response line seeds the quoted line
+  // as context so the recipient sees what's being asked about. Absent = empty (the per-message CTA).
+  initialNote?: string;
 }) {
   const [members, setMembers] = useState<Member[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
-  const [note, setNote] = useState('');
+  const [note, setNote] = useState(initialNote ?? '');
   const [people, setPeople] = useState<Set<string>>(new Set());   // usernames
   const [teamIds, setTeamIds] = useState<Set<string>>(new Set());
   const [sending, setSending] = useState(false);
