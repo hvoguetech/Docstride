@@ -1677,6 +1677,7 @@ class DocSearchRequest(BaseModel):
     query: str
     limit: int = 20
     answer: bool = False   # also synthesize a grounded, cited answer from the top hits (RAG)
+    history: Optional[list[dict]] = None   # prior [{role, content}] turns → resolve follow-ups (conversational)
 
 
 @router.post("/documents/search")
@@ -1691,7 +1692,7 @@ async def workspace_document_search(
     workspace = get_workspace_or_404(slug, db, current_user)
     from ..services import doc_search
     if body.answer:
-        out = doc_search.answer(db, workspace, body.query)
+        out = doc_search.answer(db, workspace, body.query, history=body.history)
         return {"answer": out.get("answer"), "results": out.get("results", []),
                 "count": len(out.get("results", []))}
     results = doc_search.search(db, workspace, body.query, limit=max(1, min(body.limit, 50)))

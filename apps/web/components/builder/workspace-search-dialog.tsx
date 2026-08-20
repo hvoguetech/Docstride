@@ -56,7 +56,9 @@ export function WorkspaceSearchDialog({
   const [q, setQ] = useState('');
   const [busy, setBusy] = useState(false);
   const [hits, setHits] = useState<Hit[] | null>(null);
-  const [answer, setAnswer] = useState<string | null>(null);
+  // Conversational: the Q&A thread. Follow-ups are answered with the prior turns as context; the
+  // sources panel always reflects the latest turn.
+  const [turns, setTurns] = useState<{ role: 'user' | 'assistant'; content: string }[]>([]);
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
@@ -84,19 +86,23 @@ export function WorkspaceSearchDialog({
   const run = async () => {
     const query = q.trim();
     if (!query || busy) return;
+    const history = turns;                       // prior turns → context for a follow-up
+    setTurns((t) => [...t, { role: 'user', content: query }]);
+    setQ('');
     setBusy(true);
-    setAnswer(null);
     setSelectedIdx(null);
     setPreview(null);
     try {
       const r = await apiFetch<{ answer: string | null; results: Hit[] }>(
         `/workspaces/${workspaceSlug}/documents/search`,
-        { method: 'POST', body: JSON.stringify({ query, answer: true }) });
+        { method: 'POST', body: JSON.stringify({ query, answer: true, history }) });
       const results = r.results || [];
-      setAnswer(r.answer ?? null);
+      setTurns((t) => [...t, { role: 'assistant',
+        content: r.answer || 'No grounded answer for that — see the sources below.' }]);
       setHits(results);
       if (results.length) { setSelectedIdx(0); previewHit(results[0]); }   // auto-open the top hit
     } catch {
+      setTurns((t) => [...t, { role: 'assistant', content: 'Search failed — try again.' }]);
       setHits([]);
     } finally {
       setBusy(false);
@@ -121,19 +127,32 @@ export function WorkspaceSearchDialog({
             value={q}
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter') run(); }}
-            placeholder="e.g. how do we handle guest checkout?"
+            placeholder={turns.length ? 'Ask a follow-up…' : 'e.g. how do we handle guest checkout?'}
             className="h-9"
             disabled={busy}
           />
           <Button onClick={run} disabled={busy || !q.trim()} className="gap-1.5">
-            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />} Search
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />} {turns.length ? 'Ask' : 'Search'}
           </Button>
         </div>
 
-        {answer && (
-          <div className="flex gap-2 rounded-md border bg-muted/30 p-3 text-sm">
-            <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
-            <p className="whitespace-pre-wrap">{answer}</p>
+        {turns.length > 0 && (
+          <div className="max-h-[28vh] space-y-2 overflow-auto rounded-md border bg-muted/20 p-3">
+            {turns.map((t, i) => (
+              t.role === 'user' ? (
+                <p key={i} className="text-sm font-medium">{t.content}</p>
+              ) : (
+                <div key={i} className="flex gap-2 text-sm">
+                  <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+                  <p className="whitespace-pre-wrap">{t.content}</p>
+                </div>
+              )
+            ))}
+            {busy && (
+              <div className="flex items-center gap-1.5 text-sm text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin" /> thinking…
+              </div>
+            )}
           </div>
         )}
 

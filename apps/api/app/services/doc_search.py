@@ -84,10 +84,11 @@ def search(db: Session, workspace, query: str, *, limit: int = 20) -> list[dict]
     return out
 
 
-def answer(db, workspace, query: str, *, top_k: int = 8) -> dict:
+def answer(db, workspace, query: str, *, top_k: int = 8, history=None) -> dict:
     """RAG over the workspace: retrieve (search + rerank), then synthesize a grounded, cited answer from
-    the top hits. Returns ``{answer, results}``. Fail-open: no hits → a plain 'not found'; no LLM key →
-    the results with no synthesized answer (so search still works)."""
+    the top hits. ``history`` (prior ``[{role, content}]`` turns) is folded in so follow-ups resolve
+    ("…and refunds?") — but the answer must still come ONLY from the retrieved Material. Returns
+    ``{answer, results}``. Fail-open: no hits → a plain 'not found'; no LLM key → results, no answer."""
     q = (query or "").strip()
     if not q:
         return {"answer": "", "results": []}
@@ -109,7 +110,21 @@ def answer(db, workspace, query: str, *, top_k: int = 8) -> dict:
         "from across the workspace's specs). Be concise. Cite the specs you used inline like (Spec "
         "title). If the answer isn't in the material, say so plainly — do not invent."
     )
-    user = f"Material (spec excerpts):\n\n{material}\n\n---\nQuestion: {q}"
+    # Prior turns give context for resolving the current (possibly anaphoric) question — NOT a source.
+    convo = ""
+    lines = []
+    for turn in (history or [])[-6:]:
+        if not isinstance(turn, dict):
+            continue
+        content = (turn.get("content") or "").strip()
+        if not content:
+            continue
+        who = "User" if turn.get("role") == "user" else "Assistant"
+        lines.append(f"{who}: {content[:800]}")
+    if lines:
+        convo = ("Conversation so far (context for the follow-up; do NOT treat as source material):\n"
+                 + "\n".join(lines) + "\n\n")
+    user = f"Material (spec excerpts):\n\n{material}\n\n---\n{convo}Question: {q}"
     try:
         ans = (call_llm(system, user, model=creds.model, api_key=creds.api_key) or "").strip()
     except Exception:  # pragma: no cover - answer is best-effort; results still stand

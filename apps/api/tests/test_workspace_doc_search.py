@@ -99,3 +99,26 @@ def test_search_falls_open_when_embeddings_unavailable(client, owner, support_ws
     _mk_doc_with_chunk(db, support_ws, owner, "Checkout", "payments", hot=0)
     monkeypatch.setattr(llm_router, "embed", lambda q: None)  # no embed key
     assert _search(client, support_ws, query="payments").json()["results"] == []
+
+
+def test_answer_folds_in_conversation_history(client, owner, support_ws, db, monkeypatch):
+    """A follow-up resolves against prior turns — history is passed into the answer prompt as context."""
+    from app.services import chunking, llm_router, reranker, ai_stage_resolver
+    import app.services.llm as llm_mod
+    monkeypatch.setattr(chunking, "embed_missing_chunks", lambda db, ids, **k: 0)
+    monkeypatch.setattr(reranker, "rerank", lambda q, docs, **k: None)
+    _mk_doc_with_chunk(db, support_ws, owner, "Checkout", "refunds are allowed within 30 days", hot=0)
+    monkeypatch.setattr(llm_router, "embed", lambda q: _vec(0))
+    monkeypatch.setattr(ai_stage_resolver, "effective_creds",
+                        lambda db, ws, stage: type("C", (), {"api_key": "k", "model": "m"})())
+    captured = {}
+    monkeypatch.setattr(llm_mod, "call_llm",
+                        lambda system, user, **k: captured.update(user=user) or "Within 30 days (Checkout).")
+
+    r = _search(client, support_ws, query="and refunds?", answer=True,
+                history=[{"role": "user", "content": "is guest checkout supported?"},
+                         {"role": "assistant", "content": "Yes, guest checkout is supported."}])
+    assert r.status_code == 200, r.text
+    assert "Conversation so far" in captured["user"]
+    assert "is guest checkout supported?" in captured["user"]
+    assert r.json()["answer"] == "Within 30 days (Checkout)."
