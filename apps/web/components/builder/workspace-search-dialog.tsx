@@ -7,7 +7,7 @@
  * (fetched from the doc) on the right, and "Open spec" navigates only when you choose to leave.
  */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { apiFetch } from '@/lib/use-api';
 import { renderMarkdown } from '@/lib/render-markdown';
@@ -47,10 +47,13 @@ function extractSection(md: string, heading: string | null): string {
 }
 
 export function WorkspaceSearchDialog({
-  workspaceSlug, onClose,
+  workspaceSlug, onClose, initialQuery,
 }: {
   workspaceSlug: string;
   onClose: () => void;
+  // Seed the box when opened from a `/search <query>` command — auto-runs that query once on mount.
+  // Absent/empty (e.g. the "+"-menu entry) opens an empty, autofocused search.
+  initialQuery?: string;
 }) {
   const router = useRouter();
   const [q, setQ] = useState('');
@@ -83,8 +86,8 @@ export function WorkspaceSearchDialog({
     if (hits && hits[i]) previewHit(hits[i]);
   };
 
-  const run = async () => {
-    const query = q.trim();
+  const run = async (queryArg?: string) => {
+    const query = (queryArg ?? q).trim();
     if (!query || busy) return;
     const history = turns;                       // prior turns → context for a follow-up
     setTurns((t) => [...t, { role: 'user', content: query }]);
@@ -109,6 +112,12 @@ export function WorkspaceSearchDialog({
     }
   };
 
+  // Opened from `/search <query>`: run that query once on mount. The empty-query "+"-menu open is a no-op.
+  useEffect(() => {
+    if (initialQuery && initialQuery.trim()) run(initialQuery);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const selected = selectedIdx != null && hits ? hits[selectedIdx] : null;
 
   return (
@@ -131,7 +140,7 @@ export function WorkspaceSearchDialog({
             className="h-9"
             disabled={busy}
           />
-          <Button onClick={run} disabled={busy || !q.trim()} className="gap-1.5">
+          <Button onClick={() => run()} disabled={busy || !q.trim()} className="gap-1.5">
             {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />} {turns.length ? 'Ask' : 'Search'}
           </Button>
         </div>

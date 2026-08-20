@@ -12,12 +12,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch, getToken, API_URL } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
-import { Loader2, Send, Sparkles, ArrowUpRight, FileText, X, Puzzle, Copy, GitFork, AtSign, Download, GitMerge } from 'lucide-react';
+import { Loader2, Send, Sparkles, ArrowUpRight, FileText, X, Puzzle, Copy, GitFork, AtSign, Download, GitMerge, Search } from 'lucide-react';
 import { toast } from 'sonner';
 import { ComposerPlusMenu } from './composer-plus-menu';
 import { ComposerActionsHeader } from './composer-actions-header';
 import { AskDialog } from './ask-dialog';
 import { DraftMergeDialog } from './draft-merge-dialog';
+import { WorkspaceSearchDialog } from './workspace-search-dialog';
 
 interface Msg {
   id: string;
@@ -32,6 +33,11 @@ interface Msg {
 // `/spec` (optionally followed by an extra prompt). Matches "/spec", "/spec ", "/spec do X" — but not
 // "/specification". The captured group 1 is the trailing instruction, if any.
 const SPEC_CMD = /^\/spec(?:\s+([\s\S]*))?$/i;
+
+// `/search [query]` — a command (not a chat turn) that opens the workspace-wide spec search dialog.
+// Group 1 is the query, auto-run on open; bare "/search" opens an empty search. Scope stays distinct
+// from the chat: this searches ACROSS all specs, it doesn't route the turn into the session thread.
+const SEARCH_CMD = /^\/search(?:\s+([\s\S]*))?$/i;
 
 function fmtBytes(n: number): string {
   if (!Number.isFinite(n) || n < 1024) return `${Math.max(0, n | 0)} B`;
@@ -96,6 +102,9 @@ export function SessionChat({
   const [mergeDraft, setMergeDraft] = useState<{ docId: string; draftRevId: string } | null>(null);
   // The file currently downloading (a message's meta.file.id), so its card shows a spinner.
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  // Workspace-wide spec search dialog: null = closed; { q } = open, seeded with a `/search` query (or
+  // '' from the "+"-menu "Ask across all specs"). Distinct scope from this chat — see SEARCH_CMD.
+  const [search, setSearch] = useState<{ q: string } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   // Per-message CTAs (ChatGPT-style). Copy the response; Fork = branch the conversation up to this
@@ -218,6 +227,10 @@ export function SessionChat({
     const content = draft.trim();
     if (!content || sending || converting) return;
 
+    // `/search [query]` opens the workspace-wide spec search (across all specs) — not a chat turn.
+    const s = content.match(SEARCH_CMD);
+    if (s) { setSearch({ q: (s[1] ?? '').trim() }); setDraft(''); return; }
+
     // `/spec [extra prompt]` is a command, not a chat turn — it drafts the spec.
     const m = content.match(SPEC_CMD);
     if (m) { await runSpecCommand((m[1] ?? '').trim()); return; }
@@ -251,6 +264,7 @@ export function SessionChat({
     setDraft((d) => (d.trim() ? d.replace(/\s*$/, '') + '\n\n' : '') + text + ' ');
 
   const isSpecCmd = SPEC_CMD.test(draft.trim());
+  const isSearchCmd = SEARCH_CMD.test(draft.trim());
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -398,6 +412,7 @@ export function SessionChat({
                             selectedSkillSlugs={selSkills.map((s) => s.slug)}
                             onToggleSkill={(s) => setSelSkills((p) => p.some((x) => x.slug === s.slug) ? p.filter((x) => x.slug !== s.slug) : [...p, s])}
                             onImportRepo={onImportRepo} disabled={sending || converting}
+                            onSearchSpecs={() => setSearch({ q: '' })}
                             header={
                               <ComposerActionsHeader
                                 workspaceSlug={slug}
@@ -414,11 +429,12 @@ export function SessionChat({
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }}
-            placeholder="Message…   ·   /spec to turn this chat into a spec   ·   (Enter to send, Shift+Enter for newline)"
+            placeholder="Message…   ·   /spec to turn this chat into a spec   ·   /search to search all specs   ·   (Enter to send, Shift+Enter for newline)"
             className="min-h-[44px] max-h-40 flex-1 resize-none"
           />
           <Button className="h-11 gap-1" disabled={sending || converting || !draft.trim()} onClick={send}>
             {sending || converting ? <Loader2 className="h-4 w-4 animate-spin" />
+              : isSearchCmd ? <Search className="h-4 w-4" />
               : isSpecCmd ? <Sparkles className="h-4 w-4" /> : <Send className="h-4 w-4" />}
           </Button>
         </div>
@@ -428,6 +444,12 @@ export function SessionChat({
             Turns this conversation into a spec{draft.trim().length > '/spec'.length ? ', drafted with your prompt' : ''}.
           </p>
         )}
+        {isSearchCmd && (
+          <p className="mt-1.5 flex items-center gap-1 text-xs text-muted-foreground">
+            <Search className="h-3 w-3" />
+            Searches across all specs in this workspace{draft.trim().length > '/search'.length ? ' for your query' : ''} — opens the search browser.
+          </p>
+        )}
       </div>
       {asking && (
         <AskDialog
@@ -435,6 +457,13 @@ export function SessionChat({
           sessionId={sessionId}
           sessionTitle={sessionTitle}
           onClose={() => setAsking(false)}
+        />
+      )}
+      {search && (
+        <WorkspaceSearchDialog
+          workspaceSlug={slug}
+          initialQuery={search.q}
+          onClose={() => setSearch(null)}
         />
       )}
       {mergeDraft && (

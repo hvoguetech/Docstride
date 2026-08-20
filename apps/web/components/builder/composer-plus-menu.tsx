@@ -17,7 +17,7 @@ import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem,
   DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent, DropdownMenuSeparator,
 } from '@/components/ui/dropdown-menu';
-import { Plus, Puzzle, Upload, Folder, Sparkles, Plug, GitBranch, FileText, Check } from 'lucide-react';
+import { Plus, Puzzle, Upload, Folder, Sparkles, Plug, GitBranch, FileText, Check, Search } from 'lucide-react';
 import { toast } from 'sonner';
 
 type Skill = { slug: string; name: string; description?: string };
@@ -30,12 +30,16 @@ const CONN_HINT: Record<string, string> = { jira: 'PROJ-123', linear: 'ENG-42' }
 export function ComposerPlusMenu({
   workspaceSlug, onInsert, onImportRepo, disabled,
   header, onAttachDoc, onOpenDocsPicker, docsEnabled = true, onUploaded,
-  selectedSkillSlugs, onToggleSkill,
+  selectedSkillSlugs, onToggleSkill, onSearchSpecs,
 }: {
   workspaceSlug: string;
   onInsert: (text: string) => void;
   onImportRepo?: () => void;
   disabled?: boolean;
+  // If set, adds an "Ask across all specs" item that opens the workspace-wide spec search (a second
+  // entry point to WorkspaceSearchDialog, alongside the Builder library's ✨ button). Opt-in: composers
+  // that don't pass it (e.g. the spec composer) don't show the item. Scope stays distinct from chat.
+  onSearchSpecs?: () => void;
   // Skills selected for the run (atlas #634 P2). When onToggleSkill is set, the Skills menu toggles
   // selection (chips shown by the host) + delivers the skills to the agent, instead of inserting a
   // text hint. selectedSkillSlugs drives the checkmarks.
@@ -217,6 +221,14 @@ export function ComposerPlusMenu({
                 )) : <DropdownMenuItem disabled>No documents in this workspace</DropdownMenuItem>}
               </DropdownMenuSubContent>
             </DropdownMenuSub>
+          )}
+          {onSearchSpecs && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem className="gap-2" onClick={onSearchSpecs}>
+                <Search className="h-4 w-4" /> Ask across all specs
+              </DropdownMenuItem>
+            </>
           )}
         </DropdownMenuContent>
       </DropdownMenu>
