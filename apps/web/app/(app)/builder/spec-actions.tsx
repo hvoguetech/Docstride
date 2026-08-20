@@ -28,12 +28,14 @@ import { relativeTime } from '@/lib/relative-time';
 import { MentionTextarea } from '@/components/mention-textarea';
 import { MarkdownText } from '@/components/markdown-text';
 import { ShareDialog } from '../[owner]/[repo]/docs/[docId]/share-dialog';
+import { WorkspaceShareDialog } from '../documents/share-dialog';
 import { SpecReviewPanel } from '../[owner]/[repo]/docs/[docId]/spec-review-panel';
 import { SpecHistory } from './spec-history';
 import { AttachmentUploader, type UploadedAttachment } from '@/components/attachments/attachment-uploader';
 
 interface ApiDoc {
   id: string;
+  title?: string | null;
   readiness?: string | null;
   is_locked?: boolean;
   locked_by_username?: string | null;
@@ -43,16 +45,25 @@ interface ApiDoc {
 interface Review { id: string; reviewer_username: string; status: string; body?: string | null; }
 interface DocComment { id: string; body: string; section_ref?: string | null; author_username: string; resolved: boolean; resolved_by_username?: string | null; resolved_at?: string | null; created_at?: string | null; line_start?: number | null; line_end?: number | null; attachments?: { id: string; filename: string; url?: string; is_image?: boolean }[]; }
 
-export function SpecActions({ owner, repo, docId, annotate, onAnnotateChange, openAiReviewSignal }: { owner: string; repo: string; docId: string; annotate?: boolean; onAnnotateChange?: (v: boolean) => void; openAiReviewSignal?: number }) {
+export function SpecActions({ owner, repo, docId, slug, annotate, onAnnotateChange, openAiReviewSignal }: { owner?: string; repo?: string; docId: string; slug?: string; annotate?: boolean; onAnnotateChange?: (v: boolean) => void; openAiReviewSignal?: number }) {
   const qc = useQueryClient();
-  const base = `/repos/${owner}/${repo}/documents/${docId}`;
+  // Repo-less (workspace) specs post to the workspace-scoped doc routes; repo specs to the repo
+  // routes. Both expose the same reviews/comments/revisions contract — specs are repo-independent.
+  const wsMode = !!slug && (!owner || !repo);
+  const base = wsMode ? `/workspaces/${slug}/documents/${docId}` : `/repos/${owner}/${repo}/documents/${docId}`;
+  // Reuse the repo doc caches when repo-scoped; a stable workspace-keyed tuple otherwise.
+  const kDetail = wsMode ? ['ws-doc', slug, docId, 'detail'] : queryKeys.docs.detail(owner!, repo!, docId);
+  const kReviews = wsMode ? ['ws-doc', slug, docId, 'reviews'] : queryKeys.docs.reviews(owner!, repo!, docId);
+  const kComments = wsMode ? ['ws-doc', slug, docId, 'comments'] : queryKeys.docs.comments(owner!, repo!, docId);
   // Shares the doc page's caches so readiness transitions / comment changes refresh in place.
-  const { data: doc } = useApiQuery<ApiDoc>(queryKeys.docs.detail(owner, repo, docId), base);
-  const { data: reviews } = useApiQuery<Review[]>(queryKeys.docs.reviews(owner, repo, docId), `${base}/reviews`);
-  const { data: comments } = useApiQuery<DocComment[]>(queryKeys.docs.comments(owner, repo, docId), `${base}/comments`);
+  const { data: doc } = useApiQuery<ApiDoc>(kDetail, base);
+  const { data: reviews } = useApiQuery<Review[]>(kReviews, `${base}/reviews`);
+  const { data: comments } = useApiQuery<DocComment[]>(kComments, `${base}/comments`);
   const revisionNumber = doc?.current_revision?.revision_number ?? 0;
-  const refetchReviews = () => qc.invalidateQueries({ queryKey: queryKeys.docs.reviews(owner, repo, docId) });
-  const refetchComments = () => qc.invalidateQueries({ queryKey: queryKeys.docs.comments(owner, repo, docId) });
+  const refetchReviews = () => qc.invalidateQueries({ queryKey: kReviews });
+  const refetchComments = () => qc.invalidateQueries({ queryKey: kComments });
+  // Repo-less Share is the workspace share dialog (controlled) — open state lives here.
+  const [wsShareOpen, setWsShareOpen] = useState(false);
 
   const [showThreads, setShowThreads] = useState(false);
   const [showAiReview, setShowAiReview] = useState(false);
@@ -90,8 +101,8 @@ export function SpecActions({ owner, repo, docId, annotate, onAnnotateChange, op
   const runReadiness = async (action: string, extra?: Record<string, unknown>) => {
     try {
       await apiFetch(`${base}/${action}`, { method: 'POST', ...(extra ? { body: JSON.stringify(extra) } : {}) });
-      qc.invalidateQueries({ queryKey: queryKeys.docs.detail(owner, repo, docId) });
-      qc.invalidateQueries({ queryKey: queryKeys.docs.all(owner, repo) });
+      qc.invalidateQueries({ queryKey: kDetail });
+      if (!wsMode) qc.invalidateQueries({ queryKey: queryKeys.docs.all(owner!, repo!) });
       toast.success('Readiness updated');
     } catch (e) { toast.error(e instanceof Error ? e.message : 'Update failed'); }
   };
@@ -136,15 +147,16 @@ export function SpecActions({ owner, repo, docId, annotate, onAnnotateChange, op
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start">
-            {/* Readiness gate — folded in (no bold standalone button), shown per current stage. */}
-            {r === 'draft' && <DropdownMenuItem onClick={() => runReadiness('submit-for-review')}>Submit for review</DropdownMenuItem>}
-            {r === 'in_review' && <DropdownMenuItem onClick={() => runReadiness('approve')}><CheckCircle2 className="mr-2 h-4 w-4" /> Approve</DropdownMenuItem>}
-            {r === 'in_review' && <DropdownMenuItem onClick={() => setShowRequestChanges(true)}>Request changes</DropdownMenuItem>}
-            {r === 'needs_rework' && <DropdownMenuItem onClick={() => runReadiness('resume-editing')}>Resume editing</DropdownMenuItem>}
-            {(r === 'draft' || r === 'in_review' || r === 'needs_rework') && <DropdownMenuSeparator />}
-            <DropdownMenuItem onClick={() => setShowRequest(true)}><Users className="mr-2 h-4 w-4" /> Request review</DropdownMenuItem>
+            {/* Readiness gate + reviewer workflow are repo-scoped — omitted for repo-less specs, which
+                keep the collaborative core (comment + threads). */}
+            {!wsMode && r === 'draft' && <DropdownMenuItem onClick={() => runReadiness('submit-for-review')}>Submit for review</DropdownMenuItem>}
+            {!wsMode && r === 'in_review' && <DropdownMenuItem onClick={() => runReadiness('approve')}><CheckCircle2 className="mr-2 h-4 w-4" /> Approve</DropdownMenuItem>}
+            {!wsMode && r === 'in_review' && <DropdownMenuItem onClick={() => setShowRequestChanges(true)}>Request changes</DropdownMenuItem>}
+            {!wsMode && r === 'needs_rework' && <DropdownMenuItem onClick={() => runReadiness('resume-editing')}>Resume editing</DropdownMenuItem>}
+            {!wsMode && (r === 'draft' || r === 'in_review' || r === 'needs_rework') && <DropdownMenuSeparator />}
+            {!wsMode && <DropdownMenuItem onClick={() => setShowRequest(true)}><Users className="mr-2 h-4 w-4" /> Request review</DropdownMenuItem>}
             {/* Submit a review verdict only when I've actually been asked to review this spec. */}
-            {iAmReviewer && <DropdownMenuItem onClick={() => setShowSubmit(true)}><CheckCircle2 className="mr-2 h-4 w-4" /> Submit review</DropdownMenuItem>}
+            {!wsMode && iAmReviewer && <DropdownMenuItem onClick={() => setShowSubmit(true)}><CheckCircle2 className="mr-2 h-4 w-4" /> Submit review</DropdownMenuItem>}
             <DropdownMenuItem onClick={() => setShowComment(true)}><MessageSquare className="mr-2 h-4 w-4" /> Add comment</DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem onClick={() => setShowThreads((v) => !v)}>
@@ -165,7 +177,18 @@ export function SpecActions({ owner, repo, docId, annotate, onAnnotateChange, op
             <MessageSquare className="h-4 w-4" />
           </Button>
         )}
-        <ShareDialog owner={owner} repo={repo} docId={docId} />
+        {wsMode ? (
+          <>
+            <Button size="sm" variant="outline" onClick={() => setWsShareOpen(true)}>Share</Button>
+            <WorkspaceShareDialog
+              slug={slug!}
+              target={wsShareOpen ? { kind: 'document', id: docId, title: doc?.title || 'this spec' } : null}
+              onClose={() => setWsShareOpen(false)}
+            />
+          </>
+        ) : (
+          <ShareDialog owner={owner!} repo={repo!} docId={docId} />
+        )}
       </div>
 
       {/* All comments in one place (reviews shown as verdicts; every inline/doc comment listed
@@ -220,7 +243,7 @@ export function SpecActions({ owner, repo, docId, annotate, onAnnotateChange, op
         </div>
       )}
 
-      {showAiReview && (
+      {showAiReview && !wsMode && (
         <div className="max-h-72 overflow-y-auto rounded-md border p-2">
           <div className="mb-1 flex items-center justify-between">
             <span className="text-xs font-medium text-muted-foreground">AI review</span>
@@ -229,11 +252,11 @@ export function SpecActions({ owner, repo, docId, annotate, onAnnotateChange, op
               <X className="h-3.5 w-3.5" />
             </button>
           </div>
-          <SpecReviewPanel owner={owner} repo={repo} docId={docId} />
+          <SpecReviewPanel owner={owner!} repo={repo!} docId={docId} />
         </div>
       )}
 
-      {showHistory && <SpecHistory owner={owner} repo={repo} docId={docId} />}
+      {showHistory && <SpecHistory owner={owner} repo={repo} slug={slug} docId={docId} />}
 
       {/* Dialogs */}
       <Dialog open={showRequest} onOpenChange={setShowRequest}>
@@ -277,12 +300,17 @@ export function SpecActions({ owner, repo, docId, annotate, onAnnotateChange, op
         <DialogContent>
           <DialogHeader><DialogTitle>Add Comment</DialogTitle></DialogHeader>
           <div className="space-y-3">
-            <MentionTextarea owner={owner} repo={repo} value={commentBody} onChange={(e) => setCommentBody(e.target.value)} rows={4} placeholder="Your comment… @ people, issues, docs · # issues" autoFocus />
+            {/* @mentions + attachments are repo-scoped services; repo-less specs get a plain comment box. */}
+            {wsMode ? (
+              <Textarea value={commentBody} onChange={(e) => setCommentBody(e.target.value)} rows={4} placeholder="Your comment…" autoFocus />
+            ) : (
+              <MentionTextarea owner={owner!} repo={repo!} value={commentBody} onChange={(e) => setCommentBody(e.target.value)} rows={4} placeholder="Your comment… @ people, issues, docs · # issues" autoFocus />
+            )}
             <div className="space-y-1.5">
               <Label htmlFor="comment-section">Section (optional)</Label>
               <Input id="comment-section" value={commentSection} onChange={(e) => setCommentSection(e.target.value)} placeholder="e.g. Section 2: OAuth" />
             </div>
-            <AttachmentUploader owner={owner} repo={repo} value={commentAttachments} onChange={setCommentAttachments} />
+            {!wsMode && <AttachmentUploader owner={owner!} repo={repo!} value={commentAttachments} onChange={setCommentAttachments} />}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => { setShowComment(false); setCommentAttachments([]); }}>Cancel</Button>

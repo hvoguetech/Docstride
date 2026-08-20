@@ -777,9 +777,12 @@ export default function BuilderPage() {
                     <BuilderSpec owner={owner} repo={repo} docId={activeDocId || undefined} refreshTick={specRefreshTick} annotate={specAnnotate} onAnnotateChange={setSpecAnnotate} />
                   </>
                 ) : wsActive ? (
-                  // Repo-less (workspace-level) spec — read-only render via the workspace doc route.
-                  // The action toolbar/annotations are repo-scoped, so they're omitted here.
-                  <BuilderSpec slug={wsActive.slug} docId={wsActive.docId} refreshTick={specRefreshTick}
+                  // Repo-less (workspace-level) spec — specs are repo-independent, so it gets the same
+                  // Review/Comment/History/Share toolbar via the workspace-scoped doc routes (the
+                  // repo-only readiness/request-review/AI-review items degrade inside SpecActions).
+                  <>
+                    <SpecActions slug={wsActive.slug} docId={wsActive.docId} />
+                    <BuilderSpec slug={wsActive.slug} docId={wsActive.docId} refreshTick={specRefreshTick}
                     onEditInChat={() => {
                       // "Edit this version in chat" from History: focus the chat attached to this spec
                       // (so the next message edits the just-reverted head), and refresh the Spec tab.
@@ -788,6 +791,7 @@ export default function BuilderPage() {
                       setSpecRefreshTick((t) => t + 1);
                       loadSpecs();
                     }} />
+                  </>
                 ) : (
                   <EmptyState icon={FileText} title="Spec" blurb="Generate or pick a spec to read it here." />
                 )}

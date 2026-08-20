@@ -5,7 +5,7 @@ import io
 import os
 import uuid
 from typing import Optional
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form
 from fastapi.responses import FileResponse, StreamingResponse, RedirectResponse
 from sqlalchemy.orm import Session, joinedload
@@ -20,7 +20,10 @@ from ..models.repository import Repository
 from ..models.project import Project, ProjectColumn, ProjectState
 from ..models.release import Release, ReleaseState
 from ..models.issue import Issue, IssueState, Milestone
-from ..models.document import Document, DocumentRevision, Folder, ContextStatus
+from ..models.document import (
+    Document, DocumentRevision, Folder, ContextStatus,
+    DocumentReview, DocumentComment, DocumentCommentReaction,
+)
 from ..models.file import FileAsset, FileVersion
 from ..models.document_share import DocumentShare, SHARE_ROLES
 from ..services.object_store import blob_store, make_key
@@ -32,6 +35,9 @@ from ..schemas.document import (
     DocumentDetailResponse,
     DocumentRevisionResponse,
     DocumentRevisionSummaryResponse,
+    DocumentReviewCreate,
+    DocumentReviewResponse,
+    DocumentCommentCreate,
     FolderCreate,
     FolderUpdate,
     FolderResponse,
@@ -2222,6 +2228,236 @@ def _ws_remove_share(kind: str, obj_id: str, slug: str, grantee: str, db: Sessio
                 unshare_fn(obj_id, revoked, username=u.username, mirror=True)
         except Exception:
             pass
+
+
+# ── Reviews & comments for repo-less workspace specs (atlas: specs are repo-independent) ──────────
+# Workspace-scoped twins of the repo document review/comment routes (documents.py). Reviews and
+# comments are keyed purely by ``document_id`` in the data model, so these reuse the same
+# models/serialisation; auth is workspace doc access via ``_ws_doc_or_403`` (viewer = may see the
+# doc = may comment/react, matching the repo routes). @mention sync + attachment linking are
+# repo-scoped services and are intentionally omitted here (comments carry no attachments yet).
+
+
+class DocumentReactionBody(BaseModel):
+    emoji: str = Field(..., min_length=1, max_length=16)
+
+
+@router.post("/documents/{doc_id}/reviews", response_model=DocumentReviewResponse)
+async def submit_workspace_review(
+    slug: str, doc_id: str, data: DocumentReviewCreate,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Submit (or update the caller's pending) review for a workspace spec. Mirrors the repo
+    ``POST /documents/{doc_id}/reviews`` and rolls the doc's ``review_status`` the same way."""
+    _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user)
+    existing_review = db.query(DocumentReview).filter(
+        DocumentReview.document_id == document.id,
+        DocumentReview.reviewer_id == current_user.id,
+        DocumentReview.status == "pending",
+    ).first()
+    if existing_review:
+        existing_review.status = data.status
+        existing_review.body = data.body
+        if data.revision_number is not None:
+            existing_review.revision_number = data.revision_number
+        review = existing_review
+    else:
+        review = DocumentReview(
+            document_id=document.id, issue_id=data.issue_id, reviewer_id=current_user.id,
+            status=data.status, body=data.body, revision_number=data.revision_number,
+        )
+        db.add(review)
+    if data.status == "approved":
+        pending = db.query(DocumentReview).filter(
+            DocumentReview.document_id == document.id,
+            DocumentReview.status == "pending",
+        ).count()
+        document.review_status = "approved" if pending == 0 else "partially_approved"
+    elif data.status == "changes_requested":
+        document.review_status = "changes_requested"
+    db.commit()
+    db.refresh(review)
+    return DocumentReviewResponse(
+        id=review.id, document_id=review.document_id, issue_id=review.issue_id,
+        reviewer_id=review.reviewer_id, reviewer_username=current_user.username,
+        status=str(review.status.value) if hasattr(review.status, "value") else str(review.status),
+        body=review.body, revision_number=review.revision_number,
+        created_at=review.created_at, updated_at=review.updated_at, comments=[],
+    )
+
+
+@router.get("/documents/{doc_id}/reviews")
+async def list_workspace_reviews(
+    slug: str, doc_id: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """List all reviews for a workspace spec (with their linked comments)."""
+    _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user)
+    reviews = db.query(DocumentReview).filter(
+        DocumentReview.document_id == document.id,
+    ).order_by(DocumentReview.created_at.desc()).all()
+    return [
+        {
+            "id": str(r.id),
+            "document_id": str(r.document_id),
+            "issue_id": str(r.issue_id) if r.issue_id else None,
+            "reviewer_id": str(r.reviewer_id),
+            "reviewer_username": r.reviewer.username,
+            "status": str(r.status.value) if hasattr(r.status, "value") else str(r.status),
+            "body": r.body,
+            "revision_number": r.revision_number,
+            "created_at": str(r.created_at),
+            "updated_at": str(r.updated_at),
+            "comments": [
+                {
+                    "id": str(c.id),
+                    "body": c.body,
+                    "section_ref": c.section_ref,
+                    "author_username": c.author.username,
+                    "resolved": c.resolved,
+                    "resolved_by_username": c.resolver.username if c.resolver else None,
+                    "resolved_at": str(c.resolved_at) if c.resolved_at else None,
+                    "created_at": str(c.created_at),
+                }
+                for c in r.comments
+            ],
+        }
+        for r in reviews
+    ]
+
+
+@router.post("/documents/{doc_id}/comments")
+async def add_workspace_document_comment(
+    slug: str, doc_id: str, data: DocumentCommentCreate,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Add a comment on a workspace spec (optionally tied to a review, section, or line span)."""
+    _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user)
+    if data.parent_comment_id is not None:
+        parent = db.query(DocumentComment).filter(
+            DocumentComment.id == data.parent_comment_id,
+            DocumentComment.document_id == document.id,
+        ).first()
+        if not parent:
+            raise HTTPException(status_code=404, detail="Parent comment not found on this document")
+    comment = DocumentComment(
+        document_id=document.id, review_id=data.review_id, author_id=current_user.id,
+        body=data.body, section_ref=data.section_ref,
+        line_start=data.line_start, line_end=data.line_end, anchor_text=data.anchor_text,
+        revision_number=data.revision_number, parent_comment_id=data.parent_comment_id,
+    )
+    db.add(comment)
+    db.commit()
+    db.refresh(comment)
+    return {
+        "id": str(comment.id),
+        "body": comment.body,
+        "section_ref": comment.section_ref,
+        "line_start": comment.line_start,
+        "line_end": comment.line_end,
+        "anchor_text": comment.anchor_text,
+        "author_username": current_user.username,
+        "resolved": comment.resolved,
+        "resolved_by_username": None,
+        "resolved_at": None,
+        "revision_number": comment.revision_number,
+        "parent_comment_id": str(comment.parent_comment_id) if comment.parent_comment_id else None,
+        "reactions": {},
+        "created_at": str(comment.created_at),
+        "attachments": [],
+    }
+
+
+@router.get("/documents/{doc_id}/comments")
+async def list_workspace_document_comments(
+    slug: str, doc_id: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """List all comments on a workspace spec, with per-comment emoji reactions."""
+    from .documents import _reactions_map
+    _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user)
+    comments = db.query(DocumentComment).filter(
+        DocumentComment.document_id == document.id,
+    ).order_by(DocumentComment.created_at).all()
+    reactions = _reactions_map(db, [c.id for c in comments], current_user.id)
+    return [
+        {
+            "id": str(c.id),
+            "document_id": str(c.document_id),
+            "review_id": str(c.review_id) if c.review_id else None,
+            "author_id": str(c.author_id),
+            "body": c.body,
+            "section_ref": c.section_ref,
+            "line_start": c.line_start,
+            "line_end": c.line_end,
+            "anchor_text": c.anchor_text,
+            "author_username": c.author.username,
+            "resolved": c.resolved,
+            "resolved_by_username": c.resolver.username if c.resolver else None,
+            "resolved_at": str(c.resolved_at) if c.resolved_at else None,
+            "revision_number": c.revision_number,
+            "parent_comment_id": str(c.parent_comment_id) if c.parent_comment_id else None,
+            "reactions": reactions.get(str(c.id), {}),
+            "created_at": str(c.created_at),
+            "attachments": [],
+        }
+        for c in comments
+    ]
+
+
+@router.patch("/documents/{doc_id}/comments/{comment_id}/resolve")
+async def resolve_workspace_comment(
+    slug: str, doc_id: str, comment_id: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Toggle resolved status of a workspace spec comment."""
+    from datetime import datetime, timezone
+    _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user)
+    comment = db.query(DocumentComment).filter(
+        DocumentComment.id == comment_id, DocumentComment.document_id == document.id,
+    ).first()
+    if not comment:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Comment not found")
+    comment.resolved = not comment.resolved
+    if comment.resolved:
+        comment.resolved_by_id = current_user.id
+        comment.resolved_at = datetime.now(timezone.utc)
+    else:
+        comment.resolved_by_id = None
+        comment.resolved_at = None
+    db.commit()
+    db.refresh(comment)
+    return {
+        "resolved": comment.resolved,
+        "resolved_by_username": comment.resolver.username if comment.resolver else None,
+        "resolved_at": str(comment.resolved_at) if comment.resolved_at else None,
+    }
+
+
+@router.post("/documents/{doc_id}/comments/{comment_id}/reactions")
+async def toggle_workspace_comment_reaction(
+    slug: str, doc_id: str, comment_id: str, data: DocumentReactionBody,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Toggle an emoji reaction on a workspace spec comment (any doc reader may react)."""
+    from .documents import _reactions_map
+    _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user)
+    comment = db.query(DocumentComment).filter(
+        DocumentComment.id == comment_id, DocumentComment.document_id == document.id,
+    ).first()
+    if not comment:
+        raise HTTPException(status_code=404, detail="Comment not found")
+    existing = db.query(DocumentCommentReaction).filter(
+        DocumentCommentReaction.comment_id == comment_id,
+        DocumentCommentReaction.user_id == current_user.id,
+        DocumentCommentReaction.emoji == data.emoji,
+    ).first()
+    if existing:
+        db.delete(existing)
+    else:
+        db.add(DocumentCommentReaction(comment_id=comment.id, user_id=current_user.id, emoji=data.emoji))
+    db.commit()
+    return {"comment_id": comment_id, "reactions": _reactions_map(db, [comment.id], current_user.id).get(comment_id, {})}
 
 
 @router.get("/documents/{doc_id}/shares")
