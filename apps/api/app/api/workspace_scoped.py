@@ -1676,6 +1676,7 @@ def _serialize_ws_file(f: FileAsset) -> dict:
 class DocSearchRequest(BaseModel):
     query: str
     limit: int = 20
+    answer: bool = False   # also synthesize a grounded, cited answer from the top hits (RAG)
 
 
 @router.post("/documents/search")
@@ -1683,11 +1684,16 @@ async def workspace_document_search(
     slug: str, body: DocSearchRequest,
     db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
 ):
-    """Workspace-wide semantic search over spec content (atlas) — embed the query and return the nearest
-    chunks across EVERY spec, so you can find a term / scenario / any content without knowing the spec.
-    ``{results: [{document_id, doc_title, heading, snippet, score}], count}``."""
+    """Workspace-wide semantic search over spec content (atlas) — embed the query, rerank, and return the
+    nearest chunks across EVERY spec, so you can find a term / scenario / any content without knowing the
+    spec. With ``answer: true`` it also synthesizes a grounded, cited answer from the top hits (RAG).
+    ``{results: [{document_id, doc_title, heading, snippet, score}], count, answer?}``."""
     workspace = get_workspace_or_404(slug, db, current_user)
     from ..services import doc_search
+    if body.answer:
+        out = doc_search.answer(db, workspace, body.query)
+        return {"answer": out.get("answer"), "results": out.get("results", []),
+                "count": len(out.get("results", []))}
     results = doc_search.search(db, workspace, body.query, limit=max(1, min(body.limit, 50)))
     return {"results": results, "count": len(results)}
 

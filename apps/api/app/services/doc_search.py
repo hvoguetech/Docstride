@@ -1,9 +1,9 @@
 """Workspace-wide semantic search over spec content (atlas).
 
 Embed the query and pull the nearest document chunks (pgvector cosine) across EVERY spec in the
-workspace — so you can find a term, a scenario, or any content without knowing which spec it's in.
-Reuses the same embedding + chunk store the /ask RAG uses, and self-heals missing embeddings first so
-freshly-edited specs are findable. Fail-open: no embed key / no embedded chunks → empty results.
+workspace, then optionally sharpen the order with the cross-encoder reranker and synthesize a grounded,
+cited answer. Reuses the /ask RAG store (self-heals missing embeddings first). Every layer is fail-open:
+no embed key → empty; no rerank key → cosine order; no LLM key → results without an answer.
 """
 
 from __future__ import annotations
@@ -21,9 +21,9 @@ _SIM_FLOOR = 0.28         # ignore weak matches (cosine similarity 0..1)
 
 
 def search(db: Session, workspace, query: str, *, limit: int = 20) -> list[dict]:
-    """Top matching chunks for ``query`` across the workspace's specs, best-first:
-    ``[{document_id, doc_title, heading, snippet, score}]``. Empty when there's nothing to search or
-    embeddings are unavailable."""
+    """Top matching chunks for ``query`` across the workspace's specs, best-first (cosine, then a
+    cross-encoder rerank when available): ``[{document_id, doc_title, heading, snippet, score}]``.
+    Empty when there's nothing to search or embeddings are unavailable."""
     q = (query or "").strip()
     if not q:
         return []
@@ -34,7 +34,7 @@ def search(db: Session, workspace, query: str, *, limit: int = 20) -> list[dict]
     if not doc_ids:
         return []
 
-    from . import chunking, llm_router
+    from . import chunking, llm_router, reranker
     # Self-heal: embed any not-yet-embedded chunks so recently-edited specs are searchable (best-effort).
     try:
         if chunking.embed_missing_chunks(db, doc_ids):
@@ -53,13 +53,21 @@ def search(db: Session, workspace, query: str, *, limit: int = 20) -> list[dict]
     rows = (db.query(DocumentChunk, dist)
             .filter(DocumentChunk.document_id.in_(doc_ids), DocumentChunk.embedding.isnot(None))
             .order_by(dist).limit(limit * 4).all())
+    # (chunk, cosine_sim) candidates above the noise floor, cosine-ordered.
+    cand = [(ch, 1.0 - float(d)) for ch, d in rows if (1.0 - float(d)) >= _SIM_FLOOR]
+    if not cand:
+        return []
+
+    # Cross-encoder rerank (fail-open): re-score each (query, chunk) pair jointly so loosely-related
+    # chunks that merely share vocabulary drop down. None when rerank is off → keep cosine order. The
+    # DISPLAYED score stays the cosine similarity (a stable 0..1); rerank only changes ordering.
+    order = reranker.rerank(q, [(ch.content or "") for ch, _ in cand], top_n=limit * 3)
+    if order:
+        cand = [cand[i] for i, _score in order]
 
     out: list[dict] = []
     per_doc: dict = {}
-    for ch, d in rows:
-        sim = 1.0 - float(d)
-        if sim < _SIM_FLOOR:
-            break  # distance-ordered → everything after is weaker too
+    for ch, sim in cand:
         if per_doc.get(ch.document_id, 0) >= _PER_DOC_CAP:
             continue
         per_doc[ch.document_id] = per_doc.get(ch.document_id, 0) + 1
@@ -74,3 +82,36 @@ def search(db: Session, workspace, query: str, *, limit: int = 20) -> list[dict]
         if len(out) >= limit:
             break
     return out
+
+
+def answer(db, workspace, query: str, *, top_k: int = 8) -> dict:
+    """RAG over the workspace: retrieve (search + rerank), then synthesize a grounded, cited answer from
+    the top hits. Returns ``{answer, results}``. Fail-open: no hits → a plain 'not found'; no LLM key →
+    the results with no synthesized answer (so search still works)."""
+    q = (query or "").strip()
+    if not q:
+        return {"answer": "", "results": []}
+    hits = search(db, workspace, q, limit=top_k)
+    if not hits:
+        return {"answer": "No matching spec content found in this workspace.", "results": []}
+
+    from . import ai_stage_resolver
+    from .llm import call_llm
+    creds = ai_stage_resolver.effective_creds(db, workspace.id, "spec_writer")
+    if not creds.api_key:
+        return {"answer": None, "results": hits}  # search still returns; just no synthesized answer
+
+    material = "\n\n".join(
+        f"[{h['doc_title'] or 'Untitled spec'}{(' · ' + h['heading']) if h['heading'] else ''}]\n{h['snippet']}"
+        for h in hits)
+    system = (
+        "You answer a question about a set of product specs using ONLY the provided material (excerpts "
+        "from across the workspace's specs). Be concise. Cite the specs you used inline like (Spec "
+        "title). If the answer isn't in the material, say so plainly — do not invent."
+    )
+    user = f"Material (spec excerpts):\n\n{material}\n\n---\nQuestion: {q}"
+    try:
+        ans = (call_llm(system, user, model=creds.model, api_key=creds.api_key) or "").strip()
+    except Exception:  # pragma: no cover - answer is best-effort; results still stand
+        ans = None
+    return {"answer": ans or None, "results": hits}
