@@ -69,6 +69,38 @@ def _call_post(path: str, payload: dict) -> dict:
         raise HTTPException(status_code=502, detail=f"graph-svc error: {exc}")
 
 
+# ── KG quality policy (atlas #638) ────────────────────────────────────────────────────────────────────
+# The dedup/conflict detection knobs live as a resolved workspace/repo policy; these helpers turn a
+# resolved policy dict into the graph-svc query/body knobs so every scan honours the configured thresholds.
+
+def _dedup_query(policy: dict) -> dict:
+    return {
+        "confidence_floor": policy["dedup_confidence_floor"],
+        "jaccard": policy["dedup_jaccard"],
+        "acronym": policy["dedup_acronym_blocking"],
+        "containment": policy["dedup_containment_blocking"],
+        "band_high": policy["band_high"],
+    }
+
+
+def _conflict_body(policy: dict) -> dict:
+    return {"confidence_floor": policy["conflict_confidence_floor"], "band_high": policy["band_high"]}
+
+
+def _resolve_policy(db: Session, workspace=None, repository: Repository = None) -> dict:
+    from ..models.graph_quality_config import resolve_graph_quality_policy
+    return resolve_graph_quality_policy(db, workspace=workspace, repository=repository)
+
+
+def _require_ws_owner(workspace, user: User) -> None:
+    """Editing the KG quality policy is a governance act — workspace owner (or a platform superadmin) only.
+    Reading the policy stays open to any workspace member (the scans they trigger already gate on access)."""
+    if getattr(user, "is_superadmin", False):
+        return
+    if getattr(workspace, "owner_id", None) != user.id:
+        raise HTTPException(status_code=403, detail="Workspace owner only")
+
+
 @router.get("/impact")
 async def impact(
     owner: str, repo: str,
@@ -180,19 +212,23 @@ def _last_scan(db: Session, workspace_id, kind: str) -> dict:
 @router.get("/dedup")
 async def dedup(
     owner: str, repo: str,
-    min_docs: int = Query(2, ge=1, le=20),
+    min_docs: int | None = Query(None, ge=1, le=20),
     limit: int = Query(50, ge=1, le=200),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Suggested near-duplicate glossary merges (atlas #636 / #629) — same concept, different surface form
     (e.g. OMS ↔ Order Management System), with a canonical label, confidence, and shared-doc evidence.
-    Detection only: nothing is merged; these are suggestions for human confirmation. The run is stored as
-    this workspace's last dedup scan (GET .../dedup/last) so the panel can show it without recomputing."""
+    Detection only: nothing is merged; these are suggestions for human confirmation. Honours the resolved
+    KG-quality policy (atlas #638; repo override → workspace). Stored as the last dedup scan (GET
+    .../dedup/last) so the panel can show it without recomputing."""
     repository = _repo(owner, repo, db, current_user)
     _require_graph()
-    result = _call("/dedup/suggest", {"namespace": _ns(repository), "min_docs": min_docs, "limit": limit})
-    _store_scan(db, repository.workspace_id, "dedup", result, {"min_docs": min_docs, "limit": limit},
+    policy = _resolve_policy(db, repository=repository)
+    md = min_docs if min_docs is not None else policy["min_docs"]
+    params = {"namespace": _ns(repository), "min_docs": md, "limit": limit, **_dedup_query(policy)}
+    result = _call("/dedup/suggest", params)
+    _store_scan(db, repository.workspace_id, "dedup", result, {"min_docs": md, "limit": limit},
                 current_user.id)
     return result
 
@@ -291,22 +327,25 @@ async def unmerge(
 @router.get("/conflicts")
 async def conflicts(
     owner: str, repo: str,
-    min_docs: int = Query(2, ge=1, le=20),
+    min_docs: int | None = Query(None, ge=1, le=20),
     limit: int = Query(50, ge=1, le=200),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Glossary terms defined DIVERGENTLY across this workspace's docs (atlas #639 / #629) — one term,
-    contradictory meanings a human must reconcile, each with a confidence + band. Detection only. graph-svc
-    doesn't persist doc text, so we ship the workspace's current-revision doc texts with the request."""
+    contradictory meanings a human must reconcile, each with a confidence + band. Detection only. Honours
+    the resolved KG-quality policy (atlas #638; repo override → workspace). graph-svc doesn't persist doc
+    text, so we ship the workspace's current-revision doc texts with the request."""
     repository = _repo(owner, repo, db, current_user)
     _require_graph()
+    policy = _resolve_policy(db, repository=repository)
+    md = min_docs if min_docs is not None else policy["min_docs"]
     docs = semantica_ingest.extract_doc_texts(db, str(repository.workspace_id))
     resolved = semantica_ingest.workspace_resolution_ids(db, str(repository.workspace_id))
     result = _call_post("/conflict/suggest",
-                        {"namespace": _ns(repository), "documents": docs, "min_docs": min_docs,
-                         "limit": limit, "resolved": resolved})
-    _store_scan(db, repository.workspace_id, "conflicts", result, {"min_docs": min_docs, "limit": limit},
+                        {"namespace": _ns(repository), "documents": docs, "min_docs": md,
+                         "limit": limit, "resolved": resolved, **_conflict_body(policy)})
+    _store_scan(db, repository.workspace_id, "conflicts", result, {"min_docs": md, "limit": limit},
                 current_user.id)
     return result
 
@@ -649,17 +688,22 @@ async def ws_term_delete(
 @ws_router.get("/dedup")
 async def ws_dedup(
     slug: str,
-    min_docs: int = Query(2, ge=1, le=20),
+    min_docs: int | None = Query(None, ge=1, le=20),
     limit: int = Query(50, ge=1, le=200),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Suggested near-duplicate glossary merges for this workspace (atlas #636/#629). Detection only.
-    Stored as this workspace's last dedup scan (GET .../dedup/last) so the panel shows it without recomputing."""
+    Honours the workspace's resolved KG-quality policy (atlas #638): confidence floor, recall, evidence
+    floor, band cut-off. Stored as this workspace's last dedup scan so the panel shows it without recomputing."""
     workspace = _workspace(slug, db, current_user)
     _require_graph()
-    result = _call("/dedup/suggest", {"namespace": _ns_ws(workspace), "min_docs": min_docs, "limit": limit})
-    _store_scan(db, workspace.id, "dedup", result, {"min_docs": min_docs, "limit": limit}, current_user.id)
+    policy = _resolve_policy(db, workspace=workspace)
+    md = min_docs if min_docs is not None else policy["min_docs"]
+    params = {"namespace": _ns_ws(workspace), "min_docs": md, "limit": limit, **_dedup_query(policy)}
+    result = _call("/dedup/suggest", params)
+    _store_scan(db, workspace.id, "dedup", result, {"min_docs": md, "limit": limit},
+                current_user.id)
     return result
 
 
@@ -736,21 +780,25 @@ async def ws_unmerge(
 @ws_router.get("/conflicts")
 async def ws_conflicts(
     slug: str,
-    min_docs: int = Query(2, ge=1, le=20),
+    min_docs: int | None = Query(None, ge=1, le=20),
     limit: int = Query(50, ge=1, le=200),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Divergently-defined glossary terms for this workspace (atlas #639). Detection only. Stored as this
+    """Divergently-defined glossary terms for this workspace (atlas #639). Detection only. Honours the
+    workspace's resolved KG-quality policy (atlas #638): conflict sensitivity + band cut-off. Stored as this
     workspace's last conflicts scan (GET .../conflicts/last) so the panel shows it without recomputing."""
     workspace = _workspace(slug, db, current_user)
     _require_graph()
+    policy = _resolve_policy(db, workspace=workspace)
+    md = min_docs if min_docs is not None else policy["min_docs"]
     docs = semantica_ingest.extract_doc_texts(db, str(workspace.id))
     resolved = semantica_ingest.workspace_resolution_ids(db, str(workspace.id))
     result = _call_post("/conflict/suggest",
-                        {"namespace": _ns_ws(workspace), "documents": docs, "min_docs": min_docs,
-                         "limit": limit, "resolved": resolved})
-    _store_scan(db, workspace.id, "conflicts", result, {"min_docs": min_docs, "limit": limit}, current_user.id)
+                        {"namespace": _ns_ws(workspace), "documents": docs, "min_docs": md,
+                         "limit": limit, "resolved": resolved, **_conflict_body(policy)})
+    _store_scan(db, workspace.id, "conflicts", result, {"min_docs": md, "limit": limit},
+                current_user.id)
     return result
 
 
@@ -820,3 +868,132 @@ async def ws_conflict_unresolve(
         raise HTTPException(status_code=404, detail="resolution not found")
     db.delete(row); db.commit()
     return {"status": "removed", "term_id": term_id}
+
+
+# ── KG quality & governance policy config (atlas #638) ────────────────────────────────────────────────
+
+class PolicyUpdateBody(BaseModel):
+    # All knobs optional — only the ones supplied are set (None ⇒ leave as-is / inherit). The web panel
+    # sends the full set. `reason` is required: every policy change writes actor + reason to the audit log.
+    dedup_confidence_floor: float | None = None
+    dedup_jaccard: float | None = None
+    dedup_acronym_blocking: bool | None = None
+    dedup_containment_blocking: bool | None = None
+    min_docs: int | None = None
+    band_high: float | None = None
+    conflict_confidence_floor: float | None = None
+    reason: str = ""
+    reset_to_default: bool = False    # null every knob → revert this scope to the inherited defaults
+
+
+def _policy_payload(db: Session, workspace, row) -> dict:
+    from ..models.graph_quality_config import GRAPH_QUALITY_DEFAULTS, resolve_graph_quality_policy
+    uname = None
+    if row is not None and row.updated_by:
+        u = db.query(User).filter(User.id == row.updated_by).first()
+        uname = u.username if u else None
+    return {
+        "effective": resolve_graph_quality_policy(db, workspace=workspace),
+        "workspace_overrides": row.overrides() if row is not None else {},
+        "defaults": dict(GRAPH_QUALITY_DEFAULTS),
+        "updated_by_username": uname,
+        "updated_at": row.updated_at.isoformat() if (row is not None and row.updated_at) else None,
+    }
+
+
+@ws_router.get("/config")
+async def ws_graph_config(
+    slug: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """This workspace's resolved KG-quality policy (atlas #638) — the effective knobs, the workspace's own
+    overrides, and the system defaults. Readable by any workspace member; editing is owner-only (PUT)."""
+    workspace = _workspace(slug, db, current_user)
+    from ..models.graph_quality_config import GraphQualityConfig
+    row = db.query(GraphQualityConfig).filter(GraphQualityConfig.workspace_id == workspace.id).first()
+    return _policy_payload(db, workspace, row)
+
+
+@ws_router.put("/config")
+async def ws_graph_config_update(
+    slug: str, body: PolicyUpdateBody,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Update this workspace's KG-quality policy (atlas #638) — workspace owner only. Confidence gates
+    VISIBILITY/ordering of findings; it never gates auto-apply (merges/resolutions stay human-applied via
+    governance — accountability-sits-with-humans). Every change records actor + reason in the audit log."""
+    workspace = _workspace(slug, db, current_user)
+    _require_ws_owner(workspace, current_user)
+    if not body.reason.strip():
+        raise HTTPException(status_code=422, detail="a reason is required for a policy change")
+
+    from ..models.graph_quality_config import (
+        GraphQualityConfig, GraphQualityConfigAudit, GRAPH_QUALITY_FIELDS, GRAPH_QUALITY_BOUNDS,
+        GRAPH_QUALITY_DEFAULTS, _coerce,
+    )
+
+    # Validate every supplied knob against its bounds before touching the row.
+    supplied = {f: getattr(body, f) for f in GRAPH_QUALITY_FIELDS if getattr(body, f) is not None}
+    for f, v in supplied.items():
+        lo, hi = GRAPH_QUALITY_BOUNDS.get(f, (None, None))
+        if lo is not None and not (lo <= v <= hi):
+            raise HTTPException(status_code=422, detail=f"{f} must be between {lo} and {hi}")
+
+    row = db.query(GraphQualityConfig).filter(GraphQualityConfig.workspace_id == workspace.id).first()
+    if row is None:
+        row = GraphQualityConfig(workspace_id=workspace.id)
+        db.add(row)
+
+    changes: dict = {}
+    if body.reset_to_default:
+        for f in GRAPH_QUALITY_FIELDS:
+            old = _coerce(f, getattr(row, f))
+            if old is not None:
+                changes[f] = {"from": old, "to": None}
+            setattr(row, f, None)
+    else:
+        for f, v in supplied.items():
+            old = _coerce(f, getattr(row, f))
+            if old != v:
+                changes[f] = {"from": old, "to": v}
+            setattr(row, f, v)
+
+    # Guardrail: the high band must sit above the floors, else "needs-review" collapses to nothing.
+    # Compute from the pending row in-memory (the session may run with autoflush off).
+    effective = dict(GRAPH_QUALITY_DEFAULTS); effective.update(row.overrides())
+    if effective["band_high"] <= effective["dedup_confidence_floor"] or \
+       effective["band_high"] <= effective["conflict_confidence_floor"]:
+        db.rollback()
+        raise HTTPException(status_code=422,
+                            detail="band_high must be greater than the dedup/conflict confidence floors")
+
+    row.updated_by = current_user.id
+    if changes:
+        db.add(GraphQualityConfigAudit(workspace_id=workspace.id, changed_by=current_user.id,
+                                       reason=body.reason.strip(), changes=changes))
+    db.commit(); db.refresh(row)
+    return _policy_payload(db, workspace, row)
+
+
+@ws_router.get("/config/audit")
+async def ws_graph_config_audit(
+    slug: str,
+    limit: int = Query(50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The policy change history (atlas #638) — actor + reason + before/after diff. Owner-only."""
+    workspace = _workspace(slug, db, current_user)
+    _require_ws_owner(workspace, current_user)
+    from ..models.graph_quality_config import GraphQualityConfigAudit
+    rows = (db.query(GraphQualityConfigAudit)
+            .filter(GraphQualityConfigAudit.workspace_id == workspace.id)
+            .order_by(GraphQualityConfigAudit.created_at.desc()).limit(limit).all())
+    users = {u.id: u.username for u in db.query(User).filter(
+        User.id.in_([r.changed_by for r in rows if r.changed_by])).all()} if rows else {}
+    return {"audit": [{"changed_by_username": users.get(r.changed_by), "reason": r.reason,
+                       "changes": r.changes,
+                       "created_at": r.created_at.isoformat() if r.created_at else None}
+                      for r in rows], "count": len(rows)}

@@ -104,11 +104,15 @@ async def _adjudicate(items: List[dict]) -> Dict[int, dict]:
 
 
 async def suggest(namespace: str, documents: List[dict], min_docs: int = 2, limit: int = 50,
-                  resolved: List[str] = None) -> List[dict]:
+                  resolved: List[str] = None, confidence_floor: float = _MIN_CONFIDENCE,
+                  band_high: float = 0.85) -> List[dict]:
     """Divergently-defined glossary terms for a tenant: [{term_id, label, definitions, confidence, band,
     summary}], most-divergent first. `documents` ([{id, text}]) are the tenant's doc texts (Atlas-supplied,
     as for /extract-terms) — graph-svc doesn't persist doc text, so definitions come from these. Term ids
-    in `resolved` (a human already declared the canonical definition, atlas #641) are skipped."""
+    in `resolved` (a human already declared the canonical definition, atlas #641) are skipped. The
+    `confidence_floor` (conflict sensitivity — how sure the LLM must be before a divergence is raised) and
+    the `band_high` cut-off are the resolved workspace/repo policy (atlas #638); both default to the
+    original constants."""
     terms = graph_store.list_terms(namespace, min_docs=min_docs, limit=1500)
     if resolved:
         skip = set(resolved)
@@ -123,13 +127,14 @@ async def suggest(namespace: str, documents: List[dict], min_docs: int = 2, limi
     out: List[dict] = []
     for idx, c in enumerate(cand):
         v = verdicts.get(idx)
-        if not v or not v.get("conflict") or float(v.get("confidence") or 0) < _MIN_CONFIDENCE:
+        if not v or not v.get("conflict") or float(v.get("confidence") or 0) < confidence_floor:
             continue
         conf = round(float(v["confidence"]), 2)
         out.append({
             "term_id": c["term_id"], "label": c["label"],
             "definitions": [{"doc": d["doc"], "snippet": d["snippet"]} for d in c["defs"]],
-            "confidence": conf, "band": band(conf), "summary": (v.get("summary") or "").strip(),
+            "confidence": conf, "band": band(conf, floor=confidence_floor, high=band_high),
+            "summary": (v.get("summary") or "").strip(),
         })
     out.sort(key=lambda s: (-s["confidence"], -len(s["definitions"])))
     return out[:limit]

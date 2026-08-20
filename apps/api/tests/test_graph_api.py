@@ -434,3 +434,107 @@ def test_graph_impact_by_issue_resolves_node(client, db, owner, repo, make_issue
     r = client.get(_url(owner, repo, "impact"), params={"issue_number": issue.number})
     assert r.status_code == 200
     assert seen["node_id"] == f"ws_{ws.id}:{issue.id}"           # friendly ref → namespaced node id
+
+
+# ── KG quality & governance policy config (#638) ──────────────────────────────
+
+def test_graph_config_defaults(client, db, owner, repo):
+    ws = _ws(db, owner, repo)
+    r = client.get(_wsurl(ws, "config"))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["effective"]["dedup_confidence_floor"] == 0.6    # system default
+    assert body["effective"]["band_high"] == 0.85
+    assert body["workspace_overrides"] == {}                     # nothing set yet
+
+
+def test_graph_config_update_and_effective(client, db, owner, repo):
+    ws = _ws(db, owner, repo)
+    r = client.put(_wsurl(ws, "config"),
+                   json={"dedup_confidence_floor": 0.75, "dedup_jaccard": 0.7, "band_high": 0.9,
+                         "dedup_acronym_blocking": False, "reason": "noisy glossary — raise the bar"})
+    assert r.status_code == 200, r.text
+    eff = r.json()["effective"]
+    assert eff["dedup_confidence_floor"] == 0.75 and eff["dedup_jaccard"] == 0.7 and eff["band_high"] == 0.9
+    assert eff["dedup_acronym_blocking"] is False
+    assert eff["min_docs"] == 2                                  # untouched knob still inherits the default
+    assert r.json()["workspace_overrides"]["dedup_confidence_floor"] == 0.75
+    # persisted → a fresh GET reflects it
+    assert client.get(_wsurl(ws, "config")).json()["effective"]["dedup_confidence_floor"] == 0.75
+
+
+def test_graph_config_requires_reason(client, db, owner, repo):
+    ws = _ws(db, owner, repo)
+    assert client.put(_wsurl(ws, "config"), json={"band_high": 0.9}).status_code == 422
+
+
+def test_graph_config_bounds(client, db, owner, repo):
+    ws = _ws(db, owner, repo)
+    r = client.put(_wsurl(ws, "config"), json={"dedup_confidence_floor": 1.5, "reason": "x"})
+    assert r.status_code == 422
+
+
+def test_graph_config_band_high_guardrail(client, db, owner, repo):
+    ws = _ws(db, owner, repo)
+    # band_high below the floors would collapse the needs-review band → rejected.
+    r = client.put(_wsurl(ws, "config"), json={"band_high": 0.5, "reason": "oops"})
+    assert r.status_code == 422
+
+
+def test_graph_config_reset_to_default(client, db, owner, repo):
+    ws = _ws(db, owner, repo)
+    client.put(_wsurl(ws, "config"), json={"dedup_confidence_floor": 0.8, "reason": "raise"})
+    r = client.put(_wsurl(ws, "config"), json={"reset_to_default": True, "reason": "back to defaults"})
+    assert r.status_code == 200
+    assert r.json()["workspace_overrides"] == {}
+    assert r.json()["effective"]["dedup_confidence_floor"] == 0.6
+
+
+def test_graph_config_audit_trail(client, db, owner, repo):
+    ws = _ws(db, owner, repo)
+    client.put(_wsurl(ws, "config"), json={"dedup_confidence_floor": 0.7, "reason": "tune recall"})
+    r = client.get(_wsurl(ws, "config/audit"))
+    assert r.status_code == 200
+    assert r.json()["count"] == 1
+    entry = r.json()["audit"][0]
+    assert entry["reason"] == "tune recall"
+    assert entry["changes"]["dedup_confidence_floor"]["to"] == 0.7
+    assert entry["changed_by_username"] == owner.username
+
+
+def test_graph_config_edit_owner_only(client, db, owner, repo, agent_user):
+    ws = _ws(db, owner, repo)
+    client.set_user(agent_user)                                  # not the workspace owner
+    assert client.put(_wsurl(ws, "config"), json={"band_high": 0.9, "reason": "x"}).status_code in (403, 404)
+    client.set_user(owner)
+
+
+def test_dedup_scan_honours_policy(client, db, owner, repo, monkeypatch):
+    ws = _ws(db, owner, repo)
+    client.put(_wsurl(ws, "config"),
+               json={"dedup_confidence_floor": 0.72, "dedup_jaccard": 0.66, "band_high": 0.9,
+                     "dedup_containment_blocking": False, "reason": "policy"})
+    monkeypatch.setattr(settings, "GRAPH_SVC_URL", "https://graph-svc.example")
+    seen = {}
+    monkeypatch.setattr(semantica_ingest, "graph_get",
+                        lambda p, q: (seen.update(q) or {"suggestions": [], "count": 0}))
+    r = client.get(_wsurl(ws, "dedup"))
+    assert r.status_code == 200
+    assert seen["confidence_floor"] == 0.72 and seen["jaccard"] == 0.66 and seen["band_high"] == 0.9
+    assert seen["containment"] is False and seen["acronym"] is True   # toggled vs default
+    assert seen["min_docs"] == 2                                       # policy default flows through
+
+
+def test_conflict_scan_honours_policy(client, db, owner, repo, monkeypatch):
+    ws = _ws(db, owner, repo)
+    client.put(_wsurl(ws, "config"),
+               json={"conflict_confidence_floor": 0.8, "band_high": 0.92, "reason": "policy"})
+    monkeypatch.setattr(settings, "GRAPH_SVC_URL", "https://graph-svc.example")
+    monkeypatch.setattr(semantica_ingest, "extract_doc_texts", lambda d, w: [])
+    monkeypatch.setattr(semantica_ingest, "workspace_resolution_ids", lambda d, w: [])
+    seen = {}
+    monkeypatch.setattr(semantica_ingest, "graph_post",
+                        lambda p, b: (seen.update(b) or {"conflicts": [], "count": 0}))
+    r = client.get(_wsurl(ws, "conflicts"))
+    assert r.status_code == 200
+    assert seen["confidence_floor"] == 0.8 and seen["band_high"] == 0.92

@@ -35,6 +35,14 @@ from .term_resolution import TermResolution
 from .term_definition import TermDefinition, TERM_DEFINITION_STATUSES
 from .decision import Decision, DecisionApproval, DECISION_SOURCES, DECISION_STATUSES, APPROVAL_STATUSES
 from .graph_scan import GraphScan, GRAPH_SCAN_KINDS
+from .graph_quality_config import (
+    GraphQualityConfig,
+    GraphQualityConfigAudit,
+    GRAPH_QUALITY_DEFAULTS,
+    GRAPH_QUALITY_FIELDS,
+    GRAPH_QUALITY_BOUNDS,
+    resolve_graph_quality_policy,
+)
 from .change_event import ChangeEvent, CHANGE_STATUSES
 from .assumption import Assumption, ASSUMPTION_STATUSES
 from .spec_dependency import SpecDependency, NODE_TYPES, DEPENDENCY_KINDS
@@ -204,6 +212,12 @@ __all__ = [
     "Decision",
     "DecisionApproval",
     "GraphScan",
+    "GraphQualityConfig",
+    "GraphQualityConfigAudit",
+    "GRAPH_QUALITY_DEFAULTS",
+    "GRAPH_QUALITY_FIELDS",
+    "GRAPH_QUALITY_BOUNDS",
+    "resolve_graph_quality_policy",
     "ChangeEvent",
     "Assumption",
     "SpecDependency",

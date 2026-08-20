@@ -34,8 +34,12 @@ def _acronym(tokens: List[str]) -> str:
     return "".join(t[0] for t in tokens if t and t not in _STOP)
 
 
-def candidate_pairs(terms: List[tuple]) -> List[Tuple[str, str]]:
-    """Blocking → candidate (id_a, id_b) pairs worth adjudicating. terms: (id, label, docs)."""
+def candidate_pairs(terms: List[tuple], jaccard: float = 0.5, acronym: bool = True,
+                    containment: bool = True) -> List[Tuple[str, str]]:
+    """Blocking → candidate (id_a, id_b) pairs worth adjudicating. terms: (id, label, docs). The recall
+    knobs (Jaccard threshold + acronym/containment toggles) are workspace/repo-configurable (atlas #638) —
+    higher recall finds more candidates but costs more LLM adjudication; they default to the original
+    behaviour."""
     lab: Dict[str, Tuple[str, List[str]]] = {tid: (label, _tokens(label)) for tid, label, _ in terms}
     cands: set = set()
     by_token: Dict[str, list] = defaultdict(list)
@@ -53,11 +57,12 @@ def candidate_pairs(terms: List[tuple]) -> List[Tuple[str, str]]:
             shorts.append(tid)
 
     # acronym block: a short all-caps term whose letters match a multi-word term's acronym
-    for tid in shorts:
-        letters = "".join(c for c in lab[tid][0].lower() if c.isalpha())
-        for other in acro.get(letters, []):
-            if other != tid:
-                cands.add(frozenset((tid, other)))
+    if acronym:
+        for tid in shorts:
+            letters = "".join(c for c in lab[tid][0].lower() if c.isalpha())
+            for other in acro.get(letters, []):
+                if other != tid:
+                    cands.add(frozenset((tid, other)))
 
     # token blocks: containment or high Jaccard within a shared significant token
     for _tok, tids in by_token.items():
@@ -69,8 +74,8 @@ def candidate_pairs(terms: List[tuple]) -> List[Tuple[str, str]]:
             lb, tb = lab[b]
             sa, sb = set(ta), set(tb)
             jac = len(sa & sb) / max(1, len(sa | sb))
-            contained = la.lower() in lb.lower() or lb.lower() in la.lower()
-            if contained or jac >= 0.5:
+            contained = containment and (la.lower() in lb.lower() or lb.lower() in la.lower())
+            if contained or jac >= jaccard:
                 cands.add(frozenset((a, b)))
 
     return [tuple(p) for p in cands][:_MAX_CANDIDATES]
@@ -122,12 +127,17 @@ async def _adjudicate(pairs_labels: List[Tuple[str, str]]) -> Dict[int, dict]:
     return verdicts
 
 
-async def suggest(namespace: str, min_docs: int = 2, limit: int = 50) -> List[dict]:
-    """Suggested glossary merges for a tenant: [{a, b, canonical, confidence, shared_docs}], best first."""
+async def suggest(namespace: str, min_docs: int = 2, limit: int = 50, confidence_floor: float = _MIN_CONFIDENCE,
+                  jaccard: float = 0.5, acronym: bool = True, containment: bool = True,
+                  band_high: float = 0.85) -> List[dict]:
+    """Suggested glossary merges for a tenant: [{a, b, canonical, confidence, shared_docs}], best first.
+    The policy knobs (`confidence_floor` below which a suggestion is dropped, the `jaccard`/`acronym`/
+    `containment` recall controls, and the `band_high` cut-off) are the resolved workspace/repo policy
+    (atlas #638); all default to the original constants."""
     terms = graph_store.list_terms(namespace, min_docs=min_docs, limit=1500)
     if len(terms) < 2:
         return []
-    pairs = candidate_pairs(terms)
+    pairs = candidate_pairs(terms, jaccard=jaccard, acronym=acronym, containment=containment)
     if not pairs:
         return []
     labels = {tid: label for tid, label, _ in terms}
@@ -137,7 +147,7 @@ async def suggest(namespace: str, min_docs: int = 2, limit: int = 50) -> List[di
     out: List[dict] = []
     for idx, (a, b) in enumerate(pairs):
         v = verdicts.get(idx)
-        if not v or not v.get("same") or float(v.get("confidence") or 0) < _MIN_CONFIDENCE:
+        if not v or not v.get("same") or float(v.get("confidence") or 0) < confidence_floor:
             continue
         la, lb = labels[a], labels[b]
         canonical = (v.get("canonical") or (la if len(la) >= len(lb) else lb)).strip()
@@ -147,7 +157,7 @@ async def suggest(namespace: str, min_docs: int = 2, limit: int = 50) -> List[di
             "b": {"id": b, "label": lb, "docs": docs[b]},
             "canonical": canonical,
             "confidence": conf,
-            "band": band(conf),
+            "band": band(conf, floor=confidence_floor, high=band_high),
             "shared_docs": graph_store.shared_mention_docs(namespace, a, b),
         })
     out.sort(key=lambda s: (-s["confidence"], -s["shared_docs"]))

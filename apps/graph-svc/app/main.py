@@ -142,12 +142,19 @@ def stats(namespace: str) -> Dict[str, Any]:
 
 
 @app.get("/dedup/suggest", dependencies=[Depends(require_token)])
-async def dedup_suggest(namespace: str, min_docs: int = 2, limit: int = 50) -> Dict[str, Any]:
+async def dedup_suggest(namespace: str, min_docs: int = 2, limit: int = 50,
+                        confidence_floor: float = 0.6, jaccard: float = 0.5,
+                        acronym: bool = True, containment: bool = True,
+                        band_high: float = 0.85) -> Dict[str, Any]:
     """Suggested near-duplicate glossary merges (atlas #636) — detection only, human-confirmed later.
-    Each suggestion carries a confidence + band (atlas #639)."""
+    Each suggestion carries a confidence + band (atlas #639). The `confidence_floor`/`jaccard`/`acronym`/
+    `containment`/`band_high` knobs are the caller's resolved workspace/repo policy (atlas #638) — Atlas
+    passes them; they default to the original constants for any other caller."""
     if not config.OPENAI_API_KEY:
         raise HTTPException(status_code=503, detail="LLM not configured (OPENAI_API_KEY unset)")
-    suggestions = await dedup.suggest(namespace, min_docs=min_docs, limit=limit)
+    suggestions = await dedup.suggest(namespace, min_docs=min_docs, limit=limit,
+                                      confidence_floor=confidence_floor, jaccard=jaccard,
+                                      acronym=acronym, containment=containment, band_high=band_high)
     return {"namespace": namespace, "suggestions": suggestions, "count": len(suggestions)}
 
 
@@ -157,17 +164,21 @@ class ConflictBody(BaseModel):
     min_docs: int = 2
     limit: int = 50
     resolved: List[str] = []     # term ids a human has already resolved — skip them (atlas #641)
+    confidence_floor: float = 0.6  # conflict sensitivity — resolved workspace/repo policy (atlas #638)
+    band_high: float = 0.85        # confidence band cut-off — resolved workspace/repo policy (atlas #638)
 
 
 @app.post("/conflict/suggest", dependencies=[Depends(require_token)])
 async def conflict_suggest(body: ConflictBody) -> Dict[str, Any]:
     """Glossary terms DEFINED DIVERGENTLY across documents (atlas #639) — one term, contradictory meanings
     a human must reconcile. Detection only, confidence-scored + banded. Sibling of /dedup/suggest. Terms in
-    `resolved` (a human declared the canonical definition, #641) are skipped."""
+    `resolved` (a human declared the canonical definition, #641) are skipped. `confidence_floor`/`band_high`
+    are the caller's resolved workspace/repo policy (atlas #638)."""
     if not body.namespace.strip():
         raise HTTPException(status_code=422, detail="namespace required")
     if not config.OPENAI_API_KEY:
         raise HTTPException(status_code=503, detail="LLM not configured (OPENAI_API_KEY unset)")
     findings = await conflict.suggest(body.namespace, body.documents, body.min_docs, body.limit,
-                                      resolved=body.resolved)
+                                      resolved=body.resolved, confidence_floor=body.confidence_floor,
+                                      band_high=body.band_high)
     return {"namespace": body.namespace, "conflicts": findings, "count": len(findings)}

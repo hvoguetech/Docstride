@@ -11,11 +11,13 @@ HIGH = 0.85          # confident enough to act on with a light review
 FLOOR = 0.6          # below this a finding isn't surfaced at all
 
 
-def band(confidence: float, floor: float = FLOOR) -> str:
-    """`high` (≥0.85) · `needs-review` (floor–0.85) · `low` (<floor). Surfaced findings are only ever
-    needs-review/high (low ones are filtered), but the band travels with the datum regardless."""
+def band(confidence: float, floor: float = FLOOR, high: float = HIGH) -> str:
+    """`high` (≥high) · `needs-review` (floor–high) · `low` (<floor). Surfaced findings are only ever
+    needs-review/high (low ones are filtered), but the band travels with the datum regardless. `floor`
+    and `high` are the workspace/repo-configurable band cut-offs (atlas #638); they default to the
+    module constants so callers that don't pass a policy keep the original behaviour."""
     c = float(confidence or 0)
-    if c >= HIGH:
+    if c >= high:
         return "high"
     if c >= floor:
         return "needs-review"
