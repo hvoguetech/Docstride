@@ -42,6 +42,7 @@ import {
   PanelLeftOpen,
   Plug,
   User,
+  KeyRound,
   HelpCircle,
 } from 'lucide-react';
 
@@ -270,6 +271,11 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
       title: 'Roles',
       href: `/workspaces/${slug}/roles`,
       icon: ShieldCheck,
+    },
+    {
+      title: 'Access',
+      href: `/workspaces/${slug}/access`,
+      icon: KeyRound,
     },
     {
       title: 'Document Types',

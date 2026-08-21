@@ -32,7 +32,6 @@ from sqlalchemy.orm import Session
 
 from ..core.database import get_db
 from ..middleware.auth import get_current_user_or_api_key
-from ..rbac.enforcer import get_user_roles
 from ..services import run_lifecycle
 from ..models.user import User
 from ..models.repository import Repository
@@ -52,22 +51,11 @@ router = APIRouter()
 
 
 def _accessible_repo_ids(db: Session, user: User) -> set:
-    """Repository ids the caller may see — repos they own + repos in workspaces they're a
-    member of. Mirrors core.access.ensure_repo_access / fleet._accessible_repo_ids;
-    replicated locally to keep this router free of churny sibling imports."""
-    ids = {
-        rid for (rid,) in db.query(Repository.id).filter(Repository.owner_id == user.id).all()
-    }
-    for ws in db.query(Workspace).all():
-        try:
-            if get_user_roles(user.username, ws.slug):
-                ids.update(
-                    rid for (rid,) in
-                    db.query(Repository.id).filter(Repository.workspace_id == ws.id).all()
-                )
-        except Exception:  # pragma: no cover - RBAC lookup is best-effort
-            pass
-    return ids
+    """Repository ids the caller may see. Delegates to the shared role-aware accessor so scoping
+    stays consistent with ensure_repo_access (members see all workspace projects; a ``customer``
+    stays confined to owned + assigned)."""
+    from ..core.access import accessible_repo_ids_for_user
+    return accessible_repo_ids_for_user(db, user)
 
 
 def _require_run_access(db: Session, run: AgentRun, current_user: User) -> None:

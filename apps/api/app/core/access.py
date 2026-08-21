@@ -1,11 +1,13 @@
 """Shared repository (project) access control.
 
-Two tiers of workspace role:
+Workspace membership grants project access — being a member of a workspace means you can reach its
+projects, no per-project grant needed. Roles differ only in what MORE they can do:
 
-* Full-access roles — owner / admin / agent — can reach every repository
+* Project-access roles — owner / admin / agent / user (internal members) — reach every repository
   ("project") in their workspace.
-* Confined roles — user / customer — can only reach a project they own or one an
-  admin has explicitly granted them via the ``repository_members`` table.
+* Confined role — customer (external support clients) — can only reach a project they own or one an
+  admin has explicitly granted them via the ``repository_members`` table. Support clients must not
+  see the whole workspace, so they stay per-project.
 
 All repo/project/issue/document access funnels through ``ensure_repo_access``,
 so the confinement is enforced in one place. List endpoints use
@@ -20,10 +22,15 @@ from ..models.repository import Repository, RepositoryMember
 from ..rbac.enforcer import get_user_roles
 from ..rbac import fga
 
-# Roles that see every project in a workspace.
+# Roles that may place/own projects & administer the workspace (the stronger tier — gates attaching
+# a project to a workspace via ``ensure_workspace_full_access``).
 FULL_ACCESS_ROLES = {"owner", "admin", "agent"}
-# Roles confined to projects they own or were assigned to.
-CONFINED_ROLES = {"user", "customer"}
+# Roles that can REACH every project in their workspace (membership ⇒ project access). Adds the
+# internal member role ``user`` to the full-access set — a member sees all projects with no per-repo
+# grant. ``customer`` (external support client) is intentionally excluded and stays confined.
+PROJECT_ACCESS_ROLES = FULL_ACCESS_ROLES | {"user"}
+# Roles confined to projects they own or were explicitly assigned to.
+CONFINED_ROLES = {"customer"}
 
 
 def is_repo_member(db: Session, repository_id, user_id) -> bool:
@@ -41,6 +48,12 @@ def is_repo_member(db: Session, repository_id, user_id) -> bool:
 
 def _has_full_access(roles) -> bool:
     return any(r in FULL_ACCESS_ROLES for r in roles)
+
+
+def _has_project_access(roles) -> bool:
+    """True if any role reaches every project in the workspace (owner/admin/agent/user).
+    ``customer`` is excluded — support clients stay confined to assigned projects."""
+    return any(r in PROJECT_ACCESS_ROLES for r in roles)
 
 
 def ensure_workspace_full_access(db: Session, workspace_id, current_user) -> Workspace:
@@ -77,8 +90,8 @@ def ensure_repo_access(repository, current_user, db: Session) -> None:
 
     Allowed when the user:
       * owns the repo, or
-      * holds a full-access role (owner/admin/agent) in its workspace, or
-      * is a confined member (user/customer) with an explicit grant for it.
+      * is a workspace member with a project-access role (owner/admin/agent/user), or
+      * is a confined member (customer) with an explicit grant for it.
     """
     if repository is None:
         return
@@ -107,11 +120,11 @@ def ensure_repo_access(repository, current_user, db: Session) -> None:
     if not roles:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
-    # Full-access roles see every project in the workspace.
-    if _has_full_access(roles):
+    # Members (owner/admin/agent/user) reach every project in the workspace.
+    if _has_project_access(roles):
         return
 
-    # Confined roles need an explicit per-project grant.
+    # Confined roles (customer) need an explicit per-project grant.
     if is_repo_member(db, repository.id, current_user.id):
         return
 
@@ -140,10 +153,10 @@ def accessible_repo_ids(db: Session, workspace, current_user):
         roles = get_user_roles(current_user.username, workspace.slug) or []
     except Exception:
         roles = []
-    if _has_full_access(roles):
+    if _has_project_access(roles):
         return None
 
-    # Confined: projects they own in this workspace + explicit grants.
+    # Confined (customer): projects they own in this workspace + explicit grants.
     owned = {
         r.id
         for r in db.query(Repository.id)
@@ -167,24 +180,30 @@ def accessible_repo_ids(db: Session, workspace, current_user):
 
 
 def accessible_repo_ids_for_user(db: Session, user) -> set:
-    """All repository ids the user may see across EVERY workspace — repos they own plus
-    repos in any workspace they hold a role in. User-global (not per-workspace); use for
-    cross-workspace list/feed endpoints (mirrors fleet._accessible_repo_ids)."""
+    """All repository ids the user may see across EVERY workspace — ROLE-AWARE (mirrors
+    ``ensure_repo_access``): repos they own + explicit per-project grants, plus every repo in a
+    workspace where they own it or hold a project-access role (owner/admin/agent/user). A ``customer``
+    (confined) gets only owned + assigned — support clients don't see the whole workspace."""
     if fga.enabled():
         allowed = set(fga.list_objects(fga.user_ref(user.username), "reader", "repository"))
         return {rid for (rid,) in db.query(Repository.id).all() if str(rid) in allowed}
     ids = {
         rid for (rid,) in db.query(Repository.id).filter(Repository.owner_id == user.id).all()
     }
+    ids.update(
+        rm.repository_id
+        for rm in db.query(RepositoryMember.repository_id).filter(RepositoryMember.user_id == user.id).all()
+    )
     for ws in db.query(Workspace).all():
         try:
-            if get_user_roles(user.username, ws.slug):
-                ids.update(
-                    rid for (rid,) in
-                    db.query(Repository.id).filter(Repository.workspace_id == ws.id).all()
-                )
+            roles = get_user_roles(user.username, ws.slug) or []
         except Exception:  # pragma: no cover - RBAC lookup is best-effort
-            pass
+            roles = []
+        if ws.owner_id == user.id or _has_project_access(roles):
+            ids.update(
+                rid for (rid,) in
+                db.query(Repository.id).filter(Repository.workspace_id == ws.id).all()
+            )
     return ids
 
 
@@ -193,11 +212,11 @@ def listable_repo_ids_for_user(db: Session, user) -> set:
     the list never shows a project they'd be 403'd from opening (mirrors ensure_repo_access):
 
       * repos they own (anywhere) + explicit per-project grants (repository_members), plus
-      * every repo in a workspace where they own it or hold a FULL-ACCESS role (owner/admin/agent).
+      * every repo in a workspace where they own it or hold a PROJECT-ACCESS role (owner/admin/agent/user).
 
-    Confined roles (user/customer) do NOT get the whole workspace — only owned + assigned. This is
+    The confined role (customer) does NOT get the whole workspace — only owned + assigned. This is
     what /repos should filter on; the owner-OR-member-only filter it used before hid projects from
-    workspace admins/agents who own no repo and have no explicit grant."""
+    workspace members who own no repo and have no explicit grant."""
     if fga.enabled():
         allowed = set(fga.list_objects(fga.user_ref(user.username), "reader", "repository"))
         return {rid for (rid,) in db.query(Repository.id).all() if str(rid) in allowed}
@@ -211,7 +230,7 @@ def listable_repo_ids_for_user(db: Session, user) -> set:
             roles = get_user_roles(user.username, ws.slug) or []
         except Exception:  # pragma: no cover - RBAC lookup is best-effort
             roles = []
-        if ws.owner_id == user.id or _has_full_access(roles):
+        if ws.owner_id == user.id or _has_project_access(roles):
             ids.update(
                 rid for (rid,) in
                 db.query(Repository.id).filter(Repository.workspace_id == ws.id).all()

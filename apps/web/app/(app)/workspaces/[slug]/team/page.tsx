@@ -57,8 +57,9 @@ interface MemberProject {
   assigned: boolean;
 }
 
-// Roles confined to assigned projects (mirrors CONFINED_ROLES in core/access.py).
-const CONFINED_ROLES = new Set(['user', 'customer']);
+// Roles confined to assigned projects (mirrors CONFINED_ROLES in core/access.py). Members ('user')
+// now reach every project via workspace membership; only 'customer' (support clients) stays confined.
+const CONFINED_ROLES = new Set(['customer']);
 
 // Team-assignable roles. Mirrors VALID_ROLES in apps/api/app/api/members.py.
 const ROLES = [
