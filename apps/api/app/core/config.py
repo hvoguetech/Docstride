@@ -164,6 +164,11 @@ class Settings(BaseSettings):
     GRAPH_SVC_TOKEN: Optional[str] = None
     SEMANTICA_URL: Optional[str] = None
     SEMANTICA_API_KEY: Optional[str] = None
+    # Document parsing (atlas #648): the Docling parse-svc. When set, doc_import routes PDF/Word here for
+    # high-fidelity markdown; it FALLS BACK to the in-process pypdf/python-docx parser on any failure, so
+    # this is a fidelity upgrade, never a hard dependency. PARSE_SVC_TOKEN is sent as X-Internal-Token.
+    PARSE_SVC_URL: Optional[str] = None
+    PARSE_SVC_TOKEN: Optional[str] = None
     # Event-driven refresh (atlas #622): on doc/issue/decision changes, enqueue an async, debounced
     # per-workspace reindex so the graph stays fresh. OFF by default — flip on only after Semantica
     # ops-scaling (single-worker blocks on sync LLM). Structural-only on events; terms via the periodic worker.

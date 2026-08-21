@@ -59,6 +59,9 @@ up_args() {   # `railway up` args, run from INSIDE the worktree
     # graph-svc (atlas #625/#626): Atlas-owned graph substrate; own apps/graph-svc Dockerfile + pinned
     # rootDirectory. Not in ALL_SERVICES (deploy explicitly).
     graph-svc)          echo "--service $1" ;;
+    # parse-svc (atlas #648): Docling document parsing; own apps/parse-svc Dockerfile + pinned
+    # rootDirectory. Not in ALL_SERVICES (deploy explicitly).
+    parse-svc)          echo "--service $1" ;;
     *)                  echo "__ERR__" ;;
   esac
 }

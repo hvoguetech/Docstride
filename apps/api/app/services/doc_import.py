@@ -127,6 +127,32 @@ def _parse_docx(content: bytes) -> str:
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
+def _parse_via_service(filename: str, content: bytes, content_type: str | None) -> str | None:
+    """Route a PDF/Word upload to the Docling parse-svc (atlas #648) for high-fidelity markdown when it's
+    configured. Returns the markdown, or ``None`` to fall back to the in-process parser below — the service
+    being unset, unreachable, or DECLINING the file (415/413/5xx) all fall back, so parsing never hard-fails
+    on the service. Kept dependency-light + lazy so `.md`/`.txt` imports don't pull settings/httpx."""
+    try:
+        from ..core.config import settings
+        base = getattr(settings, "PARSE_SVC_URL", None)
+        if not base:
+            return None
+        import httpx
+        with httpx.Client(timeout=120.0) as client:
+            resp = client.post(
+                base.rstrip("/") + "/parse",
+                headers={"X-Internal-Token": getattr(settings, "PARSE_SVC_TOKEN", None) or ""},
+                files={"file": (filename or "upload", content,
+                                content_type or "application/octet-stream")},
+            )
+        if resp.status_code != 200:
+            return None
+        md = (resp.json().get("markdown") or "").strip()
+        return md or None
+    except Exception:  # unreachable / timeout / bad response → fall back to local parsing
+        return None
+
+
 def parse_to_markdown(filename: str, content: bytes,
                       content_type: str | None = None) -> tuple[str, str]:
     """Parse a parseable upload into (title, markdown_text).
@@ -148,9 +174,9 @@ def parse_to_markdown(filename: str, content: bytes,
         parser.feed(content.decode("utf-8", errors="replace"))
         md = parser.text()
     elif ext in _PDF_EXTS:
-        md = _parse_pdf(content)
+        md = _parse_via_service(filename, content, content_type) or _parse_pdf(content)
     elif ext in _DOCX_EXTS:
-        md = _parse_docx(content)
+        md = _parse_via_service(filename, content, content_type) or _parse_docx(content)
     else:
         raise DocImportError(
             f"Unsupported file type '{ext or filename}'. Supported: {', '.join(SUPPORTED_EXTS)}."
