@@ -25,11 +25,22 @@ _converter = None
 
 
 def _get_converter():
-    """Build + cache a Docling DocumentConverter (defaults; no OCR). First call may download models."""
+    """Build + cache a Docling DocumentConverter. OCR stays off; code/formula enrichment is ON by default
+    (atlas #651) so code in PDFs comes out as fenced ```code blocks instead of flattened prose. First call
+    may download models (pre-warmed at build)."""
     global _converter
     if _converter is None:
-        from docling.document_converter import DocumentConverter  # heavy, lazy
-        _converter = DocumentConverter()
+        from docling.document_converter import DocumentConverter, PdfFormatOption
+        from docling.datamodel.base_models import InputFormat
+        from docling.datamodel.pipeline_options import PdfPipelineOptions
+        if config.CODE_ENRICHMENT:
+            opts = PdfPipelineOptions()
+            opts.do_code_enrichment = True
+            opts.do_formula_enrichment = True
+            _converter = DocumentConverter(
+                format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=opts)})
+        else:
+            _converter = DocumentConverter()
     return _converter
 
 

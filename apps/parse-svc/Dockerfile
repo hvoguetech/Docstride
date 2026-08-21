@@ -11,10 +11,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 \
 
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
-# Warm Docling's layout/table models at BUILD time (into HF_HOME) so the first parse isn't a slow cold
-# download. NB: do NOT set DOCLING_ARTIFACTS_PATH — that tells Docling models are pre-staged and disables
-# auto-download; leaving it unset lets Docling fetch/find them in HF_HOME normally.
-RUN python -c "from docling.document_converter import DocumentConverter; DocumentConverter()"
+# Warm Docling's layout/table + code/formula-enrichment models at BUILD time (into HF_HOME) so the first
+# parse isn't a slow cold download. Must match parse.py's converter options (code+formula enrichment, #651)
+# so the CodeFormula model is baked too. NB: do NOT set DOCLING_ARTIFACTS_PATH — that tells Docling models
+# are pre-staged and disables auto-download; leaving it unset lets Docling fetch/find them in HF_HOME.
+RUN python -c "from docling.document_converter import DocumentConverter, PdfFormatOption; from docling.datamodel.base_models import InputFormat; from docling.datamodel.pipeline_options import PdfPipelineOptions; o=PdfPipelineOptions(); o.do_code_enrichment=True; o.do_formula_enrichment=True; DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=o)})"
 COPY app ./app
 EXPOSE 8000
 # Default to 1 worker: a parse holds the layout model in memory, so more workers multiply RAM. Raise
