@@ -39,6 +39,14 @@ class Repository(Base):
         nullable=False,
         index=True
     )
+    # The Product this project belongs to (atlas: Product-centric workflow). A product may bind many
+    # projects; a project belongs to ≤1 product. Null = unbound. Backref: Product.repositories.
+    product_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("products.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True
+    )
     name = Column(
         String(100),
         nullable=False,

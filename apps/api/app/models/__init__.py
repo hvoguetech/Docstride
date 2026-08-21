@@ -44,6 +44,7 @@ from .graph_quality_config import (
     resolve_graph_quality_policy,
 )
 from .change_event import ChangeEvent, CHANGE_STATUSES
+from .product import Product
 from .assumption import Assumption, ASSUMPTION_STATUSES
 from .spec_dependency import SpecDependency, NODE_TYPES, DEPENDENCY_KINDS
 from .command import (
@@ -219,6 +220,7 @@ __all__ = [
     "GRAPH_QUALITY_BOUNDS",
     "resolve_graph_quality_policy",
     "ChangeEvent",
+    "Product",
     "Assumption",
     "SpecDependency",
     "DECISION_SOURCES",

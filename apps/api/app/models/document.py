@@ -154,6 +154,14 @@ class Document(Base):
         nullable=True,
         index=True
     )
+    # The Product this spec/doc belongs to (atlas: Product-centric workflow). Repo-independent — a
+    # product owns its specs directly. Null = not yet homed on a product. Backref: Product.documents.
+    product_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("products.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True
+    )
     folder_id = Column(
         UUID(as_uuid=True),
         ForeignKey("folders.id", ondelete="CASCADE"),

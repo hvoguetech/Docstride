@@ -151,6 +151,7 @@ from .api.gates import router as gates_router
 from .api.agent import router as agent_router
 from .api.members import router as members_router
 from .api.teams import router as teams_router
+from .api.products import router as products_router
 from .api.invitations import router as invitations_router, accept_router as invitations_accept_router
 from .api.prompts import prompts_repo_router, prompts_ws_router
 from .api.document_categories import categories_repo_router, categories_ws_router
@@ -214,6 +215,7 @@ app.include_router(change_events_router, prefix=settings.API_V1_STR, tags=["chan
 app.include_router(assumptions_router, prefix=settings.API_V1_STR, tags=["assumptions"])
 app.include_router(document_fields_router, prefix=settings.API_V1_STR, tags=["document-fields"])
 app.include_router(teams_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/teams", tags=["teams"])
+app.include_router(products_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/products", tags=["products"])
 app.include_router(invitations_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/invitations", tags=["invitations"])
 # Token-scoped accept — no slug in the path (the invite token resolves the workspace).
 app.include_router(invitations_accept_router, prefix=f"{settings.API_V1_STR}/invitations", tags=["invitations"])
