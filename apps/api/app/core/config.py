@@ -180,6 +180,9 @@ class Settings(BaseSettings):
     # this is a fidelity upgrade, never a hard dependency. PARSE_SVC_TOKEN is sent as X-Internal-Token.
     PARSE_SVC_URL: Optional[str] = None
     PARSE_SVC_TOKEN: Optional[str] = None
+    # Max size of a document upload ingested into a Document (atlas #649). Larger uploads are rejected
+    # (413) before we store/parse them. 5 MB default.
+    DOC_UPLOAD_MAX_BYTES: int = 5 * 1024 * 1024
     # Event-driven refresh (atlas #622): on doc/issue/decision changes, enqueue an async, debounced
     # per-workspace reindex so the graph stays fresh. OFF by default — flip on only after Semantica
     # ops-scaling (single-worker blocks on sync LLM). Structural-only on events; terms via the periodic worker.

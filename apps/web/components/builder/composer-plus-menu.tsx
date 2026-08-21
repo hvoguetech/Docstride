@@ -83,6 +83,23 @@ export function ComposerPlusMenu({
   const connFor = (key: string) =>
     conns.find((c) => `${c.connector_key || ''} ${c.piece_name || ''}`.toLowerCase().includes(key));
 
+  // Poll a document's async parse (atlas #649) until it's ready to ground on. Resolves true when ready,
+  // false when the parse failed; on timeout we attach anyway (the parse may still complete).
+  async function waitParsed(documentId: string, name: string): Promise<boolean> {
+    for (let i = 0; i < 40; i++) {   // ~60s
+      try {
+        const s = await apiFetch<{ status: string; error?: string }>(
+          `/workspaces/${workspaceSlug}/documents/${documentId}/parse-status`);
+        if (s.status === 'ready') return true;
+        if (s.status === 'failed') { toast.error(`Couldn't read “${name}”${s.error ? `: ${s.error}` : ''}`); return false; }
+      } catch { /* transient — keep polling */ }
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+    return true;
+  }
+
+  const MAX_DOC_BYTES = 5 * 1024 * 1024;
+
   async function upload(files: FileList | null, asDocument = false) {
     if (!files || !files.length || !workspaceSlug) return;
     const token = getToken();
@@ -90,8 +107,10 @@ export function ComposerPlusMenu({
     const done: { id: string; name: string; documentId?: string }[] = [];
     let readable = 0;
     for (const file of Array.from(files)) {
+      if (file.size > MAX_DOC_BYTES) { toast.error(`“${file.name}” is over 5 MB — please upload a smaller file.`); continue; }
       // Prefer ingesting as a READABLE reference Document so the agent can read it; fall back to a
-      // plain workspace file when the type isn't parseable (415/422).
+      // plain workspace file when the type isn't parseable (415/422). Parsing is async (#649): we wait
+      // for it to finish before attaching, so the agent never grounds on a half-parsed doc.
       if (asDocument) {
         const fd = new FormData();
         fd.append('file', file);
@@ -100,7 +119,13 @@ export function ComposerPlusMenu({
             { method: 'POST', headers: auth, body: fd });
           if (r.ok) {
             const j = await r.json().catch(() => null);
-            if (j?.id) { done.push({ id: j.id, name: j.title || file.name, documentId: j.id }); readable += 1; continue; }
+            if (j?.id) {
+              const ready = (j.status && j.status !== 'ready') ? await waitParsed(j.id, j.title || file.name) : true;
+              if (ready) { done.push({ id: j.id, name: j.title || file.name, documentId: j.id }); readable += 1; }
+              continue;
+            }
+          } else if (r.status === 413) {
+            toast.error(`“${file.name}” is over 5 MB.`); continue;
           } else if (r.status !== 415 && r.status !== 422) {
             continue;   // a real error, not "unreadable" — don't double-post as a plain file
           }

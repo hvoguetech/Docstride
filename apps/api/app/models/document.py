@@ -310,6 +310,11 @@ class Document(Base):
     # What project context the writer grounded the last generation on (atlas #401): {specs, code,
     # issues} counts — powers the "Grounded on N specs · M code · K issues" chip.
     grounding = Column(JSONB, nullable=True)
+    # Original uploaded source file (atlas #649): when a Document is created from an upload, the raw file
+    # is kept in object_store and this records its provenance so we can re-parse or download it —
+    # {blob_key, name, mime, size, status: parsing|ready|failed, parser, parsed_at, error}. Markdown is
+    # the working copy (content_text); this is the source of truth. NULL for authored (non-uploaded) docs.
+    source_file = Column(JSONB, nullable=True)
     # ── Scan target (atlas #501): a GitHub repo the spec-writer VM clones + reads for GROUNDING,
     # independent of the owning project (repository_id). Lets a workspace-level (project-less) spec
     # attach a repo to scan without turning it into a project. NULL = nothing to scan (unless the doc

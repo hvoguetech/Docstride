@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import logging
 import os
 import uuid
 from typing import Optional
@@ -59,6 +60,8 @@ from ..schemas.issue import (
     MilestoneResponse,
 )
 from ..schemas.workspace import WorkspaceResponse
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -576,6 +579,21 @@ async def create_workspace_document(
     return DocumentResponse.model_validate(document)
 
 
+def _title_from_filename(name: str) -> str:
+    base = (name or "").rsplit("/", 1)[-1].rsplit(".", 1)[0].replace("_", " ").replace("-", " ").strip()
+    return (base or "Uploaded document")[:255]
+
+
+def _enqueue_parse(document_id) -> None:
+    """Enqueue the async parse (atlas #649). Best-effort — a broker hiccup leaves the doc in `parsing`;
+    a re-parse recovers it."""
+    try:
+        from ..tasks.doc_parse_tasks import parse_document_task
+        parse_document_task.delay(str(document_id))
+    except Exception:
+        logger.warning("could not enqueue parse for document %s", document_id, exc_info=True)
+
+
 @router.post("/documents/from-upload", status_code=status.HTTP_201_CREATED)
 async def ingest_upload_as_document(
     slug: str,
@@ -584,10 +602,13 @@ async def ingest_upload_as_document(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Parse an uploaded file (.md/.html/.pdf/.docx) into a workspace reference Document so the
-    agent can actually READ it (atlas #623 follow-up): the composer attaches the returned doc as a
-    ``reference_document_id`` that spec_writer/refine ground on. Unparseable types get a 415 so the
-    caller falls back to a plain file upload (chip only)."""
+    """Ingest an uploaded file (.md/.html/.pdf/.docx) into a workspace reference Document (atlas #623/#649).
+    ASYNC: we store the ORIGINAL, create the Document in a ``parsing`` state, and enqueue a worker that
+    normalizes it to markdown (Docling parse-svc, local fallback) off the request path — the response
+    returns immediately. The composer polls ``/documents/{id}/parse-status`` and attaches the doc as a
+    ``reference_document_id`` once ready. Unparseable types get a 415 so the caller falls back to a plain
+    file upload (chip only); oversize uploads get a 413."""
+    from ..core.config import settings
     from ..services import doc_import
 
     contents = await file.read()
@@ -598,21 +619,76 @@ async def ingest_upload_as_document(
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
             detail=f"Can't read '{ext or name}' as text. Readable types: {', '.join(doc_import.SUPPORTED_EXTS)}",
         )
-    try:
-        title, markdown = doc_import.parse_to_markdown(name, contents, file.content_type)
-    except doc_import.DocImportError as e:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
+    if len(contents) > settings.DOC_UPLOAD_MAX_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"File too large — the limit is {settings.DOC_UPLOAD_MAX_BYTES // (1024 * 1024)} MB.",
+        )
 
+    # Create the Document in a `parsing` state (placeholder revision — nobody sees it until the parse
+    # publishes the markdown), then store the original blob and enqueue the async parse.
     data = DocumentCreate(
-        title=title,
+        title=_title_from_filename(name),
         folder_id=folder_id or None,
-        content_text=markdown,
-        content_json={"type": "doc", "format": "markdown", "source": markdown},
+        content_text="",
+        content_json={"type": "doc", "format": "markdown", "source": "", "parsing": True},
         content_html="",
         summary=f"Uploaded file: {name}",
     )
-    doc = await create_workspace_document(slug, data, db, current_user)
-    return {"id": str(doc.id), "title": doc.title}
+    resp = await create_workspace_document(slug, data, db, current_user)
+    doc = db.query(Document).filter(Document.id == resp.id).first()
+
+    key = make_key(f"uploads/ws/{doc.workspace_id}", f"{doc.id}/{name}")
+    blob_store.put_bytes(key, contents, file.content_type or "application/octet-stream")
+    doc.source_file = {
+        "blob_key": key, "name": name, "mime": file.content_type,
+        "size": len(contents), "status": "parsing",
+    }
+    db.commit()
+
+    _enqueue_parse(doc.id)
+    return {"id": str(doc.id), "title": doc.title, "status": "parsing"}
+
+
+@router.get("/documents/{document_id}/parse-status")
+async def document_parse_status(
+    slug: str, document_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Poll an uploaded doc's parse state (atlas #649): {status: parsing|ready|failed, error?}. A doc with
+    no source_file (authored, not uploaded) reports ``ready``."""
+    workspace = get_workspace_or_404(slug, db, current_user)
+    doc = (db.query(Document)
+           .filter(Document.id == document_id, Document.workspace_id == workspace.id).first())
+    if doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    sf = doc.source_file or {}
+    return {"id": str(doc.id), "status": sf.get("status", "ready"), "error": sf.get("error")}
+
+
+@router.post("/documents/{document_id}/reparse", status_code=status.HTTP_202_ACCEPTED)
+async def reparse_document(
+    slug: str, document_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Re-run the async parse on the stored original (atlas #649) — e.g. after enabling OCR or a parser
+    upgrade. 409 if the doc wasn't ingested from an upload (no original to re-parse)."""
+    workspace = get_workspace_or_404(slug, db, current_user)
+    doc = (db.query(Document)
+           .filter(Document.id == document_id, Document.workspace_id == workspace.id).first())
+    if doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    sf = dict(doc.source_file or {})
+    if not sf.get("blob_key"):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="This document wasn't created from an uploaded file.")
+    sf["status"] = "parsing"; sf["error"] = None
+    doc.source_file = sf
+    db.commit()
+    _enqueue_parse(doc.id)
+    return {"id": str(doc.id), "status": "parsing"}
 
 
 # ── Workspace Dashboard ──────────────────────────────────────
