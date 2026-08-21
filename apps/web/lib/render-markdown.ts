@@ -13,6 +13,15 @@ export function renderMarkdown(text: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
 
+  // Reflow run-together spec items (atlas): some drafts jam multiple identified items onto one line
+  // ("G-1: … G-2: … G-3: …") which then render as a run-on paragraph. Break before a bold identifier
+  // (**FR-2**) OR an "ID-N:" item start that appears MID-line, so each item lands on its own line.
+  // References like "(verifies FR-1)" have no trailing colon and aren't bold, so they're untouched.
+  html = html.replace(
+    /(\S)[ \t]+(\*\*(?:G|NG|FR|NFR|AC)-\d+\*\*|(?:G|NG|FR|NFR|AC)-\d+[ \t]*:)/g,
+    '$1\n$2',
+  );
+
   // Code blocks (```)
   html = html.replace(/```(\w*)\n([\s\S]*?)```/g, (_match, _lang, code) => {
     return `<pre class="bg-muted rounded-md p-4 overflow-x-auto my-4 text-sm"><code>${code.trim()}</code></pre>`;
