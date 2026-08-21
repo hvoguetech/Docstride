@@ -109,18 +109,21 @@ export function BuilderSpec({ owner, repo, slug, docId, refreshTick, annotate: a
 
   // If the doc already has line-anchored comments, open the annotate view automatically so existing
   // annotations are visible without toggling. Reset per doc; the user can still toggle back to read.
-  // Line comments are repo-scoped only → skip for a repo-less spec (it renders plain read-only).
+  // Works for both repo-bound and repo-less specs (workspace comments carry the same line anchors).
   useEffect(() => {
     setAnnotate(false);
-    if (!docId || wsMode) return;
+    if (!docId) return;
+    const commentsUrl = wsMode
+      ? `/workspaces/${slug}/documents/${docId}/comments`
+      : `/repos/${owner}/${repo}/documents/${docId}/comments`;
     let cancelled = false;
-    apiFetch<Array<{ line_start?: number | null }>>(`/repos/${owner}/${repo}/documents/${docId}/comments`)
+    apiFetch<Array<{ line_start?: number | null }>>(commentsUrl)
       .then((cs) => {
         if (!cancelled && Array.isArray(cs) && cs.some((c) => c.line_start != null)) setAnnotate(true);
       })
       .catch(() => { /* best-effort — annotate stays a manual toggle if this fails */ });
     return () => { cancelled = true; };
-  }, [owner, repo, wsMode, docId]);
+  }, [owner, repo, slug, wsMode, docId]);
 
   if (!docId) return <div className="text-sm text-muted-foreground">Generate or pick a spec to read it here.</div>;
   if (loading && !doc) return <div className="flex justify-center py-8"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>;
@@ -163,7 +166,7 @@ export function BuilderSpec({ owner, repo, slug, docId, refreshTick, annotate: a
         {doc.readiness && (
           <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase text-muted-foreground">{doc.readiness}</span>
         )}
-        {body && !onAnnotateChange && !wsMode && !showingDraft && (
+        {body && !onAnnotateChange && !showingDraft && (
           <button
             type="button"
             onClick={() => setAnnotate(!annotate)}
@@ -253,19 +256,27 @@ export function BuilderSpec({ owner, repo, slug, docId, refreshTick, annotate: a
       )}
 
       {body ? (
-        (wsMode || showingDraft) ? (
-          // Repo-less spec OR the draft view: plain read-only markdown. (Annotations/line-comments are
-          // repo-scoped and anchor to the LIVE revision, so they're off while viewing the draft.)
+        showingDraft ? (
+          // Draft view: plain read-only markdown. Annotations/line-comments anchor to the LIVE
+          // revision, so they're off while viewing the draft.
           <div className="prose prose-sm dark:prose-invert max-w-none"
             dangerouslySetInnerHTML={{ __html: renderMarkdown(body) }} />
         ) : annotate ? (
+          // Line-anchored comments — works for repo-bound (repo routes) and repo-less (workspace
+          // routes) specs alike; LineCommentsView switches on slug.
           <LineCommentsView
-            owner={owner!}
-            repo={repo!}
+            owner={owner}
+            repo={repo}
+            slug={slug}
             docId={doc.id}
             content={body}
             revisionNumber={doc.current_revision?.revision_number ?? 0}
           />
+        ) : wsMode ? (
+          // Repo-less read view: plain markdown. The span→issue annotation layer (#540) is repo-only
+          // (issues belong to a repo), so it's omitted here — toggle Annotate for line comments.
+          <div className="prose prose-sm dark:prose-invert max-w-none"
+            dangerouslySetInnerHTML={{ __html: renderMarkdown(body) }} />
         ) : (
           // Read view = the span-annotation layer (#540): existing highlight-to-issue annotations
           // show inline, and selecting text offers "Create issue from selection". Fail-open — if the

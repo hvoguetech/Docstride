@@ -803,8 +803,8 @@ export default function BuilderPage() {
                   // Review/Comment/History/Share toolbar via the workspace-scoped doc routes (the
                   // repo-only readiness/request-review/AI-review items degrade inside SpecActions).
                   <>
-                    <SpecActions slug={wsActive.slug} docId={wsActive.docId} />
-                    <BuilderSpec slug={wsActive.slug} docId={wsActive.docId} refreshTick={specRefreshTick}
+                    <SpecActions slug={wsActive.slug} docId={wsActive.docId} annotate={specAnnotate} onAnnotateChange={setSpecAnnotate} />
+                    <BuilderSpec slug={wsActive.slug} docId={wsActive.docId} refreshTick={specRefreshTick} annotate={specAnnotate} onAnnotateChange={setSpecAnnotate}
                     onEditInChat={() => {
                       // "Edit this version in chat" from History: focus the chat attached to this spec
                       // (so the next message edits the just-reverted head), and refresh the Spec tab.

@@ -22,7 +22,7 @@ from ..models.release import Release, ReleaseState
 from ..models.issue import Issue, IssueState, Milestone
 from ..models.document import (
     Document, DocumentRevision, Folder, ContextStatus,
-    DocumentReview, DocumentComment, DocumentCommentReaction,
+    DocumentReview, DocumentComment, DocumentCommentReaction, DocumentSuggestion,
 )
 from ..models.file import FileAsset, FileVersion
 from ..models.document_share import DocumentShare, SHARE_ROLES
@@ -38,11 +38,12 @@ from ..schemas.document import (
     DocumentReviewCreate,
     DocumentReviewResponse,
     DocumentCommentCreate,
+    DocumentSuggestionCreate,
     FolderCreate,
     FolderUpdate,
     FolderResponse,
 )
-from ..rbac.enforcer import get_user_roles
+from ..rbac.enforcer import get_user_roles, get_workspace_members
 from ..schemas.project import (
     ProjectCreate,
     ProjectResponse,
@@ -2332,7 +2333,7 @@ async def add_workspace_document_comment(
     db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
 ):
     """Add a comment on a workspace spec (optionally tied to a review, section, or line span)."""
-    _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user)
+    workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user)
     if data.parent_comment_id is not None:
         parent = db.query(DocumentComment).filter(
             DocumentComment.id == data.parent_comment_id,
@@ -2349,6 +2350,12 @@ async def add_workspace_document_comment(
     db.add(comment)
     db.commit()
     db.refresh(comment)
+    # @mentions in the comment → inbox + best-effort Slack (workspace-scoped, repo-independent).
+    from ..services import mentions
+    mentions.sync_workspace_mentions_safe(
+        db, source_type="doc_comment", source_id=comment.id,
+        text=comment.body, author_id=current_user.id, workspace_id=workspace.id,
+    )
     return {
         "id": str(comment.id),
         "body": comment.body,
@@ -2458,6 +2465,174 @@ async def toggle_workspace_comment_reaction(
         db.add(DocumentCommentReaction(comment_id=comment.id, user_id=current_user.id, emoji=data.emoji))
     db.commit()
     return {"comment_id": comment_id, "reactions": _reactions_map(db, [comment.id], current_user.id).get(comment_id, {})}
+
+
+@router.get("/mentions/suggest")
+async def suggest_workspace_mentions(
+    slug: str, q: str = "",
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """@-typeahead for a workspace-scoped compose box (repo-less spec comments). People only —
+    cross-referencing issues/docs stays repo-scoped. Shape mirrors the repo /mentions/suggest
+    ({users, items}) so the shared MentionTextarea can consume either."""
+    get_workspace_or_404(slug, db, current_user)
+    ql = (q or "").strip().lstrip("@#").strip().lower()
+    unames = sorted({m["username"] for m in (get_workspace_members(slug) or []) if m.get("username")})
+    if ql:
+        unames = [u for u in unames if ql in u.lower()]
+    rows = db.query(User).filter(User.username.in_(unames)).all() if unames else []
+    users = [
+        {"username": r.username, "avatar_url": getattr(r, "avatar_url", None),
+         "user_type": getattr(r, "user_type", None)}
+        for r in rows if getattr(r, "user_type", None) != "agent"   # agents don't read an inbox
+    ]
+    users.sort(key=lambda u: u["username"])
+    users = users[:8]
+    items = [
+        {"type": "user", "label": u["username"], "sublabel": u.get("user_type") or "member",
+         "insert": f"@{u['username']} ", "href": None}
+        for u in users
+    ]
+    return {"users": users, "items": items}
+
+
+# ── Track-changes suggestions for repo-less workspace specs (atlas #600, repo-independent) ────────
+# Workspace-scoped twins of the repo document suggestion routes (documents.py). Accept splices the
+# proposed text over the re-located anchor and commits a NEW revision — human-gated, like the repo
+# route (accountability sits with humans). Suggestions have no repository, only a document.
+
+
+@router.post("/documents/{doc_id}/suggestions")
+async def create_workspace_suggestion(
+    slug: str, doc_id: str, data: DocumentSuggestionCreate,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Propose a track-changes edit to an anchored span. Any collaborator with doc access may
+    propose; it stays ``pending`` until a human editor accepts or rejects it."""
+    from .documents import _suggestion_dict
+    _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user)
+    s = DocumentSuggestion(
+        document_id=document.id, author_id=current_user.id, proposed_text=data.proposed_text,
+        line_start=data.line_start, line_end=data.line_end, anchor_text=data.anchor_text,
+        note=data.note, revision_number=data.revision_number,
+    )
+    db.add(s)
+    db.commit()
+    db.refresh(s)
+    return _suggestion_dict(s)
+
+
+@router.get("/documents/{doc_id}/suggestions")
+async def list_workspace_suggestions(
+    slug: str, doc_id: str, status_filter: Optional[str] = None,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """List a workspace spec's suggestions (newest first). ``status_filter`` = pending|accepted|rejected."""
+    from .documents import _suggestion_dict
+    _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user)
+    qy = db.query(DocumentSuggestion).filter(DocumentSuggestion.document_id == document.id)
+    if status_filter:
+        qy = qy.filter(DocumentSuggestion.status == status_filter)
+    return [_suggestion_dict(s) for s in qy.order_by(DocumentSuggestion.created_at.desc()).all()]
+
+
+@router.post("/documents/{doc_id}/suggestions/{suggestion_id}/accept")
+async def accept_workspace_suggestion(
+    slug: str, doc_id: str, suggestion_id: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Accept a suggestion — splice ``proposed_text`` over its anchored span and commit a new revision.
+    Human-gated. Refuses if the anchored text no longer appears (would corrupt the doc)."""
+    from .documents import _locate_block, _suggestion_dict
+    _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user, need_edit=True)
+    if getattr(current_user, "user_type", "human") == "agent":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Accountability action: only a human can accept a suggestion")
+    if getattr(document, "is_locked", False):
+        raise HTTPException(status_code=423, detail="Document is locked — unlock it first to make changes.")
+
+    s = db.query(DocumentSuggestion).filter(
+        DocumentSuggestion.id == suggestion_id, DocumentSuggestion.document_id == document.id,
+    ).first()
+    if not s:
+        raise HTTPException(status_code=404, detail="Suggestion not found")
+    if s.status != "pending":
+        raise HTTPException(status_code=409, detail=f"Suggestion already {s.status}")
+
+    cur = db.query(DocumentRevision).filter(
+        DocumentRevision.id == document.current_revision_id).first()
+    base_md = (cur.content_text if cur else "") or ""
+    lines = base_md.split("\n")
+    at = _locate_block(s.anchor_text, lines)
+    if at is None:
+        raise HTTPException(
+            status_code=409,
+            detail="Suggestion is outdated — the original text no longer appears in the current revision.",
+        )
+    start, end = at
+    new_lines = lines[:start] + (s.proposed_text.split("\n") if s.proposed_text != "" else []) + lines[end:]
+    new_md = "\n".join(new_lines)
+
+    max_rev = db.query(func.max(DocumentRevision.revision_number)).filter(
+        DocumentRevision.document_id == document.id).scalar() or 0
+    revision = DocumentRevision(
+        document_id=document.id, revision_number=max_rev + 1, editor_id=current_user.id,
+        title=document.title,
+        content_json={"type": "doc", "format": "markdown", "source": new_md},
+        content_html=new_md, content_text=new_md,
+        summary=f"Accepted suggestion by {s.author.username if s.author else 'collaborator'}",
+    )
+    db.add(revision)
+    db.flush()
+    document.current_revision_id = revision.id
+    s.status = "accepted"
+    s.resolved_by_id = current_user.id
+    s.resolved_at = func.now()
+    s.applied_revision_number = revision.revision_number
+    try:  # the spec content changed — rebuild retrieval chunks (best-effort)
+        from ..services import chunking
+        chunking.reindex_document(db, document)
+    except Exception:  # pragma: no cover
+        pass
+    db.commit()
+    db.refresh(s)
+    db.refresh(revision)
+    try:  # re-decompose / score / structure / embed the newly-live content (best-effort)
+        from .documents import (_schedule_spec_extraction, _schedule_spec_scoring,
+                                 _schedule_spec_structure, _schedule_doc_embedding)
+        _schedule_spec_extraction(document.id)
+        _schedule_spec_scoring(document.id)
+        _schedule_spec_structure(document.id)
+        _schedule_doc_embedding(document.id)
+    except Exception:  # pragma: no cover
+        pass
+    return _suggestion_dict(s)
+
+
+@router.post("/documents/{doc_id}/suggestions/{suggestion_id}/reject")
+async def reject_workspace_suggestion(
+    slug: str, doc_id: str, suggestion_id: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Reject a suggestion (no doc change). Human-gated, like request-changes on a spec."""
+    from .documents import _suggestion_dict
+    _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user, need_edit=True)
+    if getattr(current_user, "user_type", "human") == "agent":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Accountability action: only a human can reject a suggestion")
+    s = db.query(DocumentSuggestion).filter(
+        DocumentSuggestion.id == suggestion_id, DocumentSuggestion.document_id == document.id,
+    ).first()
+    if not s:
+        raise HTTPException(status_code=404, detail="Suggestion not found")
+    if s.status != "pending":
+        raise HTTPException(status_code=409, detail=f"Suggestion already {s.status}")
+    s.status = "rejected"
+    s.resolved_by_id = current_user.id
+    s.resolved_at = func.now()
+    db.commit()
+    db.refresh(s)
+    return _suggestion_dict(s)
 
 
 @router.get("/documents/{doc_id}/shares")

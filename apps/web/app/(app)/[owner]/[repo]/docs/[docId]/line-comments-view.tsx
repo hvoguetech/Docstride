@@ -150,6 +150,7 @@ function CommentCard({
   readOnly,
   owner,
   repo,
+  slug,
   onReact,
   onReply,
   onToggleResolve,
@@ -159,8 +160,9 @@ function CommentCard({
   meta: ReactNode;         // descriptor spans shown after the author name
   snapshot?: string | null; // verbatim outdated snapshot to show above the body, if any
   readOnly: boolean;
-  owner: string;
-  repo: string;
+  owner?: string;
+  repo?: string;
+  slug?: string;           // repo-less workspace spec → workspace-scoped @mention typeahead
   onReact: (commentId: string, emoji: string) => void;
   onReply: (parentId: string, body: string) => Promise<void>;
   onToggleResolve: (id: string) => void;
@@ -223,11 +225,12 @@ function CommentCard({
             <MentionTextarea
               owner={owner}
               repo={repo}
+              slug={slug}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               rows={2}
               autoFocus
-              placeholder="Reply… @ people, issues, docs · # issues"
+              placeholder={slug && (!owner || !repo) ? 'Reply… @ people' : 'Reply… @ people, issues, docs · # issues'}
               className="text-sm"
             />
             <div className="mt-1 flex justify-end gap-2">
@@ -254,13 +257,17 @@ function CommentCard({
 export function LineCommentsView({
   owner,
   repo,
+  slug,
   docId,
   content,
   revisionNumber,
   readOnly = false,
 }: {
-  owner: string;
-  repo: string;
+  owner?: string;
+  repo?: string;
+  // Repo-less workspace spec: comments go through /workspaces/{slug}/documents/{id}/comments (same
+  // line-anchor contract). Suggestions (track-changes) have no workspace route yet, so they're off.
+  slug?: string;
   docId: string;
   content: string;
   revisionNumber: number;
@@ -269,14 +276,12 @@ export function LineCommentsView({
   readOnly?: boolean;
 }) {
   const qc = useQueryClient();
-  const { data: comments } = useApiQuery<LineComment[]>(
-    queryKeys.docs.comments(owner, repo, docId),
-    `/repos/${owner}/${repo}/documents/${docId}/comments`,
-  );
-  const { data: suggestions } = useApiQuery<Suggestion[]>(
-    queryKeys.docs.suggestions(owner, repo, docId),
-    `/repos/${owner}/${repo}/documents/${docId}/suggestions`,
-  );
+  const wsMode = !!slug && (!owner || !repo);
+  const base = wsMode ? `/workspaces/${slug}/documents/${docId}` : `/repos/${owner}/${repo}/documents/${docId}`;
+  const cKey = wsMode ? ['ws-doc', slug, docId, 'comments'] : queryKeys.docs.comments(owner!, repo!, docId);
+  const sKey = wsMode ? ['ws-doc', slug, docId, 'suggestions'] : queryKeys.docs.suggestions(owner!, repo!, docId);
+  const { data: comments } = useApiQuery<LineComment[]>(cKey, `${base}/comments`);
+  const { data: suggestions } = useApiQuery<Suggestion[]>(sKey, `${base}/suggestions`);
   const lines = useMemo(() => content.split('\n'), [content]);
 
   // Group replies under their parent so top-level threads can render them nested (atlas #599).
@@ -343,8 +348,8 @@ export function LineCommentsView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, s?.start, s?.end]);
 
-  const invalidate = () => qc.invalidateQueries({ queryKey: queryKeys.docs.comments(owner, repo, docId) });
-  const invalidateSuggestions = () => qc.invalidateQueries({ queryKey: queryKeys.docs.suggestions(owner, repo, docId) });
+  const invalidate = () => qc.invalidateQueries({ queryKey: cKey });
+  const invalidateSuggestions = () => qc.invalidateQueries({ queryKey: sKey });
 
   const submit = async () => {
     if (!s || !draft.trim() || busy) return;
@@ -353,7 +358,7 @@ export function LineCommentsView({
       // Capture the verbatim text of the selected span as the durable anchor, so the comment can be
       // re-located after later revisions shift line numbers.
       const anchorText = lines.slice(s.start - 1, s.end).join('\n');
-      await apiFetch(`/repos/${owner}/${repo}/documents/${docId}/comments`, {
+      await apiFetch(`${base}/comments`, {
         method: 'POST',
         body: JSON.stringify({
           body: draft.trim(), line_start: s.start, line_end: s.end,
@@ -373,7 +378,7 @@ export function LineCommentsView({
 
   const toggleResolve = async (id: string) => {
     try {
-      await apiFetch(`/repos/${owner}/${repo}/documents/${docId}/comments/${id}/resolve`, { method: 'PATCH' });
+      await apiFetch(`${base}/comments/${id}/resolve`, { method: 'PATCH' });
       invalidate();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Failed to update comment');
@@ -382,7 +387,7 @@ export function LineCommentsView({
 
   const react = async (commentId: string, emoji: string) => {
     try {
-      await apiFetch(`/repos/${owner}/${repo}/documents/${docId}/comments/${commentId}/reactions`, {
+      await apiFetch(`${base}/comments/${commentId}/reactions`, {
         method: 'POST', body: JSON.stringify({ emoji }),
       });
       invalidate();
@@ -393,7 +398,7 @@ export function LineCommentsView({
 
   const reply = async (parentId: string, body: string) => {
     try {
-      await apiFetch(`/repos/${owner}/${repo}/documents/${docId}/comments`, {
+      await apiFetch(`${base}/comments`, {
         method: 'POST', body: JSON.stringify({ body, parent_comment_id: parentId }),
       });
       invalidate();
@@ -410,7 +415,7 @@ export function LineCommentsView({
     if (!s || busy || proposed === spanText) return; // no-op if unchanged
     setBusy(true);
     try {
-      await apiFetch(`/repos/${owner}/${repo}/documents/${docId}/suggestions`, {
+      await apiFetch(`${base}/suggestions`, {
         method: 'POST',
         body: JSON.stringify({
           line_start: s.start, line_end: s.end, anchor_text: spanText,
@@ -429,11 +434,11 @@ export function LineCommentsView({
 
   const resolveSuggestion = async (id: string, action: 'accept' | 'reject') => {
     try {
-      await apiFetch(`/repos/${owner}/${repo}/documents/${docId}/suggestions/${id}/${action}`, { method: 'POST' });
+      await apiFetch(`${base}/suggestions/${id}/${action}`, { method: 'POST' });
       invalidateSuggestions();
       if (action === 'accept') {
         // Accepting splices a new revision — refresh the doc content + comment anchors.
-        qc.invalidateQueries({ queryKey: queryKeys.docs.detail(owner, repo, docId) });
+        if (!wsMode) qc.invalidateQueries({ queryKey: queryKeys.docs.detail(owner!, repo!, docId) });
         invalidate();
         toast.success('Suggestion applied');
       } else {
@@ -519,11 +524,12 @@ export function LineCommentsView({
                     <MentionTextarea
                       owner={owner}
                       repo={repo}
+                      slug={slug}
                       value={draft}
                       onChange={(e) => setDraft(e.target.value)}
                       rows={2}
                       autoFocus
-                      placeholder="Leave a comment… @ people, issues, docs · # issues"
+                      placeholder={wsMode ? 'Leave a comment… @ people' : 'Leave a comment… @ people, issues, docs · # issues'}
                       className="text-sm"
                     />
                     <div className="mt-1.5 flex justify-end gap-2">
@@ -572,6 +578,7 @@ export function LineCommentsView({
                     readOnly={readOnly}
                     owner={owner}
                     repo={repo}
+                    slug={slug}
                     onReact={react}
                     onReply={reply}
                     onToggleResolve={toggleResolve}
@@ -613,6 +620,7 @@ export function LineCommentsView({
                 readOnly={readOnly}
                 owner={owner}
                 repo={repo}
+                slug={slug}
                 onReact={react}
                 onReply={reply}
                 onToggleResolve={toggleResolve}

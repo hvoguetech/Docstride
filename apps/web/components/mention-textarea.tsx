@@ -44,14 +44,16 @@ function activeTrigger(value: string, caret: number): { start: number; query: st
 }
 
 type Props = Omit<React.ComponentProps<'textarea'>, 'onChange'> & {
-  owner: string;
-  repo: string;
+  owner?: string;
+  repo?: string;
+  // Repo-less workspace spec: typeahead comes from /workspaces/{slug}/mentions/suggest (people only).
+  slug?: string;
   value: string;
   // Matches the existing call sites' `onChange={(e) => setX(e.target.value)}`.
   onChange: (e: { target: { value: string } }) => void;
 };
 
-export function MentionTextarea({ owner, repo, value, onChange, onKeyDown, ...rest }: Props) {
+export function MentionTextarea({ owner, repo, slug, value, onChange, onKeyDown, ...rest }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<RefItem[]>([]);
@@ -74,9 +76,11 @@ export function MentionTextarea({ owner, repo, value, onChange, onKeyDown, ...re
     const id = ++reqId.current;
     // '#' scopes to issues (the fast path); '@' searches everything.
     const typesParam = m.sigil === '#' ? '&types=issue' : '';
-    apiFetch<{ items: RefItem[] }>(
-      `/repos/${owner}/${repo}/mentions/suggest?q=${encodeURIComponent(m.query)}${typesParam}`,
-    )
+    // Repo-less workspace spec → the workspace people typeahead (no repo issues/docs to reference).
+    const url = slug && (!owner || !repo)
+      ? `/workspaces/${slug}/mentions/suggest?q=${encodeURIComponent(m.query)}`
+      : `/repos/${owner}/${repo}/mentions/suggest?q=${encodeURIComponent(m.query)}${typesParam}`;
+    apiFetch<{ items: RefItem[] }>(url)
       .then((res) => {
         if (id !== reqId.current) return; // stale response
         const list = res.items || [];
@@ -85,7 +89,7 @@ export function MentionTextarea({ owner, repo, value, onChange, onKeyDown, ...re
         setOpen(list.length > 0);
       })
       .catch(() => { if (id === reqId.current) close(); });
-  }, [owner, repo, close]);
+  }, [owner, repo, slug, close]);
 
   const debouncedRefresh = (val: string, caret: number) => {
     if (timer.current) clearTimeout(timer.current);

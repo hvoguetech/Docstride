@@ -42,7 +42,7 @@ def extract_mention_handles(text: Optional[str]) -> set[str]:
 def resolve_mentioned_users(
     db: Session,
     text: Optional[str],
-    repository: Repository,
+    repository: Optional[Repository] = None,
     exclude_user_id=None,
 ) -> list[User]:
     """Resolve ``@handles`` in text to real users. Self-mentions (``exclude_user_id``)
@@ -205,6 +205,55 @@ def sync_mentions_safe(db: Session, **kwargs) -> None:
         _schedule_slack_dm(mid)
 
 
+def sync_workspace_mentions(db: Session, *, source_type: str, source_id, text: Optional[str],
+                            author_id, workspace_id) -> list:
+    """Repo-less twin of ``sync_mentions`` for workspace-scoped sources (e.g. comments on a
+    workspace/repo-less spec). Same reconcile semantics; the ``Mention`` rows carry ``workspace_id``
+    and no ``repository_id``. Resolution is by @handle (``resolve_mentioned_users`` is repo-agnostic).
+    Flushes but does NOT commit — the caller owns the transaction."""
+    if source_type not in MENTION_SOURCE_TYPES:
+        raise ValueError(f"unknown mention source_type: {source_type}")
+    desired = {u.id for u in resolve_mentioned_users(db, text, None, exclude_user_id=author_id)}
+    existing = (
+        db.query(Mention)
+        .filter(Mention.source_type == source_type, Mention.source_id == source_id)
+        .all()
+    )
+    existing_ids = {m.mentioned_user_id for m in existing}
+    for m in existing:
+        if m.mentioned_user_id not in desired:
+            db.delete(m)
+    new_mentions = []
+    for uid in desired - existing_ids:
+        m = Mention(
+            source_type=source_type,
+            source_id=source_id,
+            repository_id=None,
+            workspace_id=workspace_id,
+            mentioned_user_id=uid,
+            author_id=author_id,
+        )
+        db.add(m)
+        new_mentions.append(m)
+    db.flush()
+    return [m.id for m in new_mentions]
+
+
+def sync_workspace_mentions_safe(db: Session, **kwargs) -> None:
+    """Best-effort ``sync_workspace_mentions`` for call sites whose primary write already committed —
+    a mention failure must never break commenting. Slack-DMs each newly-mentioned person post-commit."""
+    new_ids: list = []
+    try:
+        new_ids = sync_workspace_mentions(db, **kwargs)
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.warning("workspace mention sync failed for %s", kwargs.get("source_type"), exc_info=True)
+        return
+    for mid in new_ids:
+        _schedule_slack_dm(mid)
+
+
 def _schedule_slack_dm(mention_id) -> None:
     """Fire-and-forget Slack DM for a newly-created mention, off the request path (own session).
     Gated by MENTION_SLACK_NOTIFY; never raises. Skipped under pytest — a background thread opening
@@ -330,6 +379,7 @@ def resolve_context(db: Session, mention: Mention) -> dict:
     Best-effort — a source deleted out from under a mention yields a graceful stub."""
     from ..models.issue import Issue, Comment
     from ..models.document import Document, DocumentComment
+    from ..models.workspace import Workspace
 
     owner_name = repo_name = None
     if mention.repository_id:
@@ -373,6 +423,11 @@ def resolve_context(db: Session, mention: Mention) -> dict:
             verb = "commented on" if mention.source_type == "doc_comment" else "mentioned you in"
             title = f"{verb} {doc.title}"
             link = doc_link(doc_id)
+            # Repo-less (workspace) spec: no owner/repo, so deep-link to the workspace doc reader instead.
+            if link is None and mention.workspace_id:
+                ws = db.query(Workspace).filter(Workspace.id == mention.workspace_id).first()
+                if ws:
+                    link = f"/workspaces/{ws.slug}/docs/{doc_id}"
             if mention.source_type == "doc_comment":
                 preview = _snippet(dc.body)
     elif mention.source_type == "doc_share":
