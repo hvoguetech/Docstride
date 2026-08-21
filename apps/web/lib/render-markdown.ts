@@ -78,5 +78,20 @@ export function renderMarkdown(text: string): string {
   // Remove empty paragraphs
   html = html.replace(/<p class="my-2 leading-relaxed"><\/p>/g, '');
 
+  // Spec cross-references (atlas): give each item DEFINITION (a bold identifier like **FR-12**) an
+  // anchor id, then turn plain references (e.g. "verifies FR-12") into in-page links to it — so a
+  // reader can jump straight to the requirement/goal/AC being named. Visible text is unchanged.
+  // 1) anchor the definitions (the bold identifiers the renderer already produced).
+  html = html.replace(
+    /<strong>(G|NG|FR|NFR|AC)-(\d+)<\/strong>/g,
+    (_m, kind, n) => `<strong id="${kind.toLowerCase()}-${n}">${kind}-${n}</strong>`,
+  );
+  // 2) linkify plain references — the leading [^">\w-] boundary skips attribute values (id="fr-1"),
+  //    a definition's own text (>FR-1<), and mid-word hits, so we never double-wrap or link the anchor.
+  html = html.replace(
+    /(^|[^">\w-])((?:G|NG|FR|NFR|AC)-\d+)\b/g,
+    (_m, pre, ref) => `${pre}<a href="#${ref.toLowerCase()}" class="text-primary underline">${ref}</a>`,
+  );
+
   return html;
 }
