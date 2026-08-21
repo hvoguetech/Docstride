@@ -528,9 +528,14 @@ export function AppNav() {
   // stays uncluttered. "Workspace" itself is the switcher, so it's dropped from the flat list.
   const primaryHrefs = ['/builder', '/projects', '/documents', '/inbox'];
   const primary = navigation.filter((i) => primaryHrefs.includes(i.href));
-  const wsAdmin = effectiveWs ? getWorkspaceNavigation(effectiveWs) : [];
+  // Workspace "Settings" is dropped from the overlay — it re-exports the same screen as Personal ›
+  // Preferences (/settings), so it's a redundant entry point here.
+  const wsAdmin = effectiveWs
+    ? getWorkspaceNavigation(effectiveWs).filter((i) => !i.href.endsWith('/settings'))
+    : [];
+  // Fleet and Migrate are hidden from the overlay (occasional tools, de-cluttered out).
   const moreItems: NavItem[] = [
-    ...navigation.filter((i) => ['/reviews', '/fleet', '/migrate'].includes(i.href)),
+    ...navigation.filter((i) => ['/reviews'].includes(i.href)),
     ...(user?.isSuperadmin
       ? [{ title: 'Platform AI', href: '/admin/ai-config', icon: SlidersHorizontal } as NavItem]
       : []),
