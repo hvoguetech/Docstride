@@ -3,8 +3,7 @@
 # OCR is not enabled in this first cut, so no tesseract/OpenCV system packages are needed.
 FROM python:3.12-slim AS runtime
 WORKDIR /app
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
-    HF_HOME=/app/.cache/hf DOCLING_ARTIFACTS_PATH=/app/.cache/docling
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HF_HOME=/app/.cache/hf
 
 # libgomp1 is required by torch (Docling's layout model runtime).
 RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 \
@@ -12,6 +11,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 \
 
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
+# Warm Docling's layout/table models at BUILD time (into HF_HOME) so the first parse isn't a slow cold
+# download. NB: do NOT set DOCLING_ARTIFACTS_PATH — that tells Docling models are pre-staged and disables
+# auto-download; leaving it unset lets Docling fetch/find them in HF_HOME normally.
+RUN python -c "from docling.document_converter import DocumentConverter; DocumentConverter()"
 COPY app ./app
 EXPOSE 8000
 # Default to 1 worker: a parse holds the layout model in memory, so more workers multiply RAM. Raise
