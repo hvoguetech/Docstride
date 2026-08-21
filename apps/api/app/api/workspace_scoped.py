@@ -604,12 +604,12 @@ def _ensure_uploads_folder(db: Session, workspace, current_user) -> str:
     return str(new_id)
 
 
-def _enqueue_parse(document_id) -> None:
-    """Enqueue the async parse (atlas #649). Best-effort — a broker hiccup leaves the doc in `parsing`;
-    a re-parse recovers it."""
+def _enqueue_parse(document_id, parser: str = None) -> None:
+    """Enqueue the async parse (atlas #649). ``parser`` optionally overrides the workspace default
+    ('docling'|'ai', #652). Best-effort — a broker hiccup leaves the doc in `parsing`; a re-parse recovers it."""
     try:
         from ..tasks.doc_parse_tasks import parse_document_task
-        parse_document_task.delay(str(document_id))
+        parse_document_task.delay(str(document_id), parser)
     except Exception:
         logger.warning("could not enqueue parse for document %s", document_id, exc_info=True)
 
@@ -695,11 +695,16 @@ async def document_parse_status(
 @router.post("/documents/{document_id}/reparse", status_code=status.HTTP_202_ACCEPTED)
 async def reparse_document(
     slug: str, document_id: str,
+    parser: Optional[str] = Query(None, description="Override the workspace default: 'docling' or 'ai'"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Re-run the async parse on the stored original (atlas #649) — e.g. after enabling OCR or a parser
-    upgrade. 409 if the doc wasn't ingested from an upload (no original to re-parse)."""
+    """Re-run the async parse on the stored original (atlas #649). ``parser`` overrides the workspace
+    default for this run (#652) — e.g. 'ai' to reparse a code/scanned PDF with Claude. 409 if the doc
+    wasn't ingested from an upload (no original to re-parse)."""
+    if parser is not None and parser not in ("docling", "ai"):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail="parser must be 'docling' or 'ai'")
     workspace = get_workspace_or_404(slug, db, current_user)
     doc = (db.query(Document)
            .filter(Document.id == document_id, Document.workspace_id == workspace.id).first())
@@ -712,8 +717,8 @@ async def reparse_document(
     sf["status"] = "parsing"; sf["error"] = None
     doc.source_file = sf
     db.commit()
-    _enqueue_parse(doc.id)
-    return {"id": str(doc.id), "status": "parsing"}
+    _enqueue_parse(doc.id, parser)
+    return {"id": str(doc.id), "status": "parsing", "parser": parser}
 
 
 # ── Workspace Dashboard ──────────────────────────────────────

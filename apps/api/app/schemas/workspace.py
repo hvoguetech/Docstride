@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from typing import Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 import uuid
 
 
@@ -17,6 +17,15 @@ class WorkspaceUpdate(BaseModel):
     """Schema for workspace updates."""
     name: Optional[str] = Field(None, min_length=1, max_length=100)
     description: Optional[str] = None
+    # Default document parser for uploaded docs (atlas #652): 'docling' | 'ai'.
+    doc_parser: Optional[str] = None
+
+    @field_validator("doc_parser")
+    @classmethod
+    def _valid_parser(cls, v):
+        if v is not None and v not in ("docling", "ai"):
+            raise ValueError("doc_parser must be 'docling' or 'ai'")
+        return v
 
 
 class WorkspaceResponse(BaseModel):
@@ -26,6 +35,7 @@ class WorkspaceResponse(BaseModel):
     slug: str
     description: Optional[str] = None
     owner_id: uuid.UUID
+    doc_parser: Optional[str] = None   # workspace default parser (atlas #652); None ⇒ 'docling'
     created_at: datetime
     updated_at: datetime
 

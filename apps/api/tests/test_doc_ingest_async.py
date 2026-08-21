@@ -112,3 +112,65 @@ def test_parse_document_task_marks_failed_on_empty(client, db, owner, monkeypatc
     assert out["status"] == "failed"
     doc = db.query(Document).filter(Document.id == did).first()
     assert doc.source_file["status"] == "failed" and doc.source_file["error"]
+
+
+# ── AI parser: workspace default (B) + per-doc override (A) (#652) ─────────────
+
+def _pdf_doc(client, db, owner, monkeypatch):
+    ws = _ws(db, owner)
+    monkeypatch.setattr(ws_api, "_enqueue_parse", lambda doc_id, parser=None: None)
+    monkeypatch.setattr(ws_api.blob_store, "put_bytes", lambda k, d, ct=None: k)
+    did = _upload(client, ws, "spec.pdf", b"%PDF placeholder", "application/pdf").json()["id"]
+    return ws, did
+
+
+def test_reparse_parser_override_validation(client, db, owner, monkeypatch):
+    ws, did = _pdf_doc(client, db, owner, monkeypatch)
+    enq = {}
+    monkeypatch.setattr(ws_api, "_enqueue_parse", lambda doc_id, parser=None: enq.update(parser=parser))
+    assert client.post(f"/api/v1/workspaces/{ws.slug}/documents/{did}/reparse?parser=nope").status_code == 422
+    r = client.post(f"/api/v1/workspaces/{ws.slug}/documents/{did}/reparse?parser=ai")
+    assert r.status_code == 202 and enq["parser"] == "ai"     # per-doc override reaches the task
+
+
+def test_workspace_default_ai_routes_to_llm_parser(client, db, owner, monkeypatch):
+    ws, did = _pdf_doc(client, db, owner, monkeypatch)
+    ws.doc_parser = "ai"; db.flush()                          # workspace default = AI
+    from app.services import object_store, chunking, llm_doc_parse
+    from app.tasks import doc_parse_tasks
+    monkeypatch.setattr(object_store.blob_store, "get_bytes", lambda key: b"%PDF real")
+    monkeypatch.setattr(chunking, "reindex_document", lambda _db, _doc: None)
+    monkeypatch.setattr(chunking, "run_embed_for_document", lambda _id: None)
+    monkeypatch.setattr(llm_doc_parse, "parse_pdf_to_markdown",
+                        lambda db, ws_id, content, name: ("AI Title", "# AI Title\n\n```py\nx = 1\n```"))
+    out = doc_parse_tasks._parse_document(db, did)            # no override → workspace default 'ai'
+    assert out["status"] == "ready" and out["parser"] == "ai"
+    doc = db.query(Document).filter(Document.id == did).first()
+    assert doc.source_file["parser"] == "ai"
+    rev = db.query(DocumentRevision).filter(DocumentRevision.id == doc.current_revision_id).first()
+    assert "```py" in rev.content_text                        # code preserved as a fenced block
+
+
+def test_ai_parse_falls_back_to_docling_on_error(client, db, owner, monkeypatch):
+    ws, did = _pdf_doc(client, db, owner, monkeypatch)
+    ws.doc_parser = "ai"; db.flush()
+    from app.services import object_store, chunking, llm_doc_parse, doc_import
+    from app.tasks import doc_parse_tasks
+    monkeypatch.setattr(object_store.blob_store, "get_bytes", lambda key: b"%PDF")
+    monkeypatch.setattr(chunking, "reindex_document", lambda _db, _doc: None)
+    monkeypatch.setattr(chunking, "run_embed_for_document", lambda _id: None)
+
+    def _boom(*a, **k):
+        raise llm_doc_parse.DocParseError("no key")
+    monkeypatch.setattr(llm_doc_parse, "parse_pdf_to_markdown", _boom)
+    monkeypatch.setattr(doc_import, "parse_to_markdown", lambda name, content, mime=None: ("Fallback", "docling md"))
+    out = doc_parse_tasks._parse_document(db, did)
+    assert out["status"] == "ready" and out["parser"] == "docling"   # AI failed → Docling, not a hard failure
+
+
+def test_workspace_update_sets_doc_parser(client, db, owner):
+    ws = _ws(db, owner)
+    r = client.patch(f"/api/v1/workspaces/{ws.slug}", json={"doc_parser": "ai"})
+    assert r.status_code == 200, r.text
+    assert r.json()["doc_parser"] == "ai"
+    assert client.patch(f"/api/v1/workspaces/{ws.slug}", json={"doc_parser": "nope"}).status_code == 422

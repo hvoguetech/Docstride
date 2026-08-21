@@ -90,6 +90,60 @@ def call_llm(
         return None
 
 
+def call_llm_document(
+    system: str, user: str, *, document: bytes, media_type: str = "application/pdf",
+    model: Optional[str] = None, api_key: Optional[str] = None,
+    stage: Optional[str] = None, workspace_slug: Optional[str] = None,
+    max_tokens: Optional[int] = None,
+) -> Optional[str]:
+    """Single-shot completion over an attached DOCUMENT (atlas #652) — the same client/proxy/fallback
+    path as :func:`call_llm`, but the user turn carries an Anthropic document block (base64 PDF) plus the
+    instruction text. Used by the AI document parser (Claude reads the PDF directly — layout + OCR).
+    Returns the model's text, or None when disabled. Raises on a hard provider error (the caller decides
+    whether to fall back to Docling)."""
+    import base64
+
+    key = api_key or settings.ANTHROPIC_API_KEY
+    if not (settings.SPEC_EXTRACTION_ENABLED and key):
+        return None
+    try:
+        import anthropic  # lazy
+    except ImportError:
+        logger.warning("anthropic package not installed; AI document parse disabled")
+        return None
+
+    from . import llm_proxy
+    mdl = model or settings.SPEC_EXTRACTION_MODEL
+    b64 = base64.standard_b64encode(document).decode("ascii")
+    content = [
+        {"type": "document", "source": {"type": "base64", "media_type": media_type, "data": b64}},
+        {"type": "text", "text": user},
+    ]
+
+    def _do(use_proxy: bool) -> Optional[str]:
+        if use_proxy:
+            client = anthropic.Anthropic(api_key=llm_proxy.current_key(), base_url=llm_proxy.anthropic_base_url())
+            extra = llm_proxy.tags_header(stage, workspace_slug or llm_proxy.current_ws()) or None
+        else:
+            client = anthropic.Anthropic(api_key=key)
+            extra = None
+        resp = client.messages.create(
+            model=mdl, max_tokens=max_tokens or _MAX_TOKENS, system=system,
+            messages=[{"role": "user", "content": content}], extra_headers=extra,
+        )
+        parts = [block.text for block in resp.content if getattr(block, "type", None) == "text"]
+        return "".join(parts) if parts else None
+
+    use_proxy = llm_proxy.enabled()
+    try:
+        return _do(use_proxy)
+    except Exception as e:
+        if use_proxy and llm_proxy.is_connection_error(e):
+            logger.warning("call_llm_document proxy unreachable; falling back to direct provider", exc_info=True)
+            return _do(False)
+        raise
+
+
 def stream_llm(
     system: str,
     user: str,

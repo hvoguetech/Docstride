@@ -57,6 +57,11 @@ class Workspace(Base):
     # A repo's own ci_gate_mode overrides this; NULL here ⇒ fall back to 'annotate'.
     ci_gate_mode = Column(String(16), nullable=True)  # one of CI_GATE_MODES
 
+    # Default document parser for uploaded docs (atlas #652): 'docling' (deterministic layout+tables,
+    # the default) or 'ai' (LLM/Claude document parse — handles scanned/complex PDFs + OCR, costs a
+    # per-doc LLM call). A per-doc Re-parse can override this. NULL ⇒ DOC_PARSER_DEFAULT.
+    doc_parser = Column(String(16), nullable=True)  # one of DOC_PARSERS
+
     # Bring-your-own object storage (artifacts/files). When fully set, the workspace's repos
     # upload/download artifacts to THIS bucket instead of the central one. Secret is encrypted
     # at rest (Fernet). All NULL/blank ⇒ fall back to central storage.
@@ -90,3 +95,16 @@ class Workspace(Base):
 
     def __repr__(self) -> str:
         return f"<Workspace(id={self.id}, name={self.name}, slug={self.slug})>"
+
+
+# Document parser choice (atlas #652). 'docling' = deterministic Docling parse-svc (default);
+# 'ai' = LLM/Claude document parse (scanned/complex PDFs + OCR, costs a per-doc LLM call).
+DOC_PARSERS = ("docling", "ai")
+DOC_PARSER_DEFAULT = "docling"
+
+
+def resolve_doc_parser(workspace) -> str:
+    """Effective default parser for a workspace: its ``doc_parser`` or the system default. A per-doc
+    Re-parse override is applied by the caller, not here."""
+    val = getattr(workspace, "doc_parser", None)
+    return val if val in DOC_PARSERS else DOC_PARSER_DEFAULT
