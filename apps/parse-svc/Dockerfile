@@ -3,7 +3,10 @@
 # OCR is not enabled in this first cut, so no tesseract/OpenCV system packages are needed.
 FROM python:3.12-slim AS runtime
 WORKDIR /app
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HF_HOME=/app/.cache/hf
+# Bake Docling models into a POPULATED artifacts dir and point Docling at it (offline, fast parses).
+# NB: DOCLING_ARTIFACTS_PATH must point at a POPULATED dir — an empty one makes Docling 415 every parse
+# (that bit us once). We populate /app/models at build below, so this is safe.
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HF_HOME=/app/.cache/hf DOCLING_ARTIFACTS_PATH=/app/models
 
 # libgomp1 is required by torch (Docling's layout model runtime).
 RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 \
@@ -11,11 +14,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 \
 
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
-# Warm Docling's layout/table + code/formula-enrichment models at BUILD time (into HF_HOME) so the first
-# parse isn't a slow cold download. Must match parse.py's converter options (code+formula enrichment, #651)
-# so the CodeFormula model is baked too. NB: do NOT set DOCLING_ARTIFACTS_PATH — that tells Docling models
-# are pre-staged and disables auto-download; leaving it unset lets Docling fetch/find them in HF_HOME.
-RUN python -c "from docling.document_converter import DocumentConverter, PdfFormatOption; from docling.datamodel.base_models import InputFormat; from docling.datamodel.pipeline_options import PdfPipelineOptions; o=PdfPipelineOptions(); o.do_code_enrichment=True; o.do_formula_enrichment=True; DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=o)})"
+# Prefetch Docling models at BUILD into DOCLING_ARTIFACTS_PATH so parses are fast + fully offline. Include
+# the CodeFormula model (code + formula enrichment, #651); skip picture-classifier + OCR models we don't
+# use. Constructing a DocumentConverter does NOT download weights (lazy) — download_models() does.
+RUN python -c "from pathlib import Path; from docling.utils.model_downloader import download_models; download_models(output_dir=Path('/app/models'), with_picture_classifier=False, with_rapidocr=False)"
 COPY app ./app
 EXPOSE 8000
 # Default to 1 worker: a parse holds the layout model in memory, so more workers multiply RAM. Raise
