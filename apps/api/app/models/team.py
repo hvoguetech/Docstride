@@ -29,6 +29,10 @@ class Team(Base):
     )
     name = Column(String(100), nullable=False)
     description = Column(Text, nullable=True)
+    # A team can confer a workspace role on its members (atlas: teams as an access unit). null = the
+    # team is just a group (sharing / @-grants); set (admin/user/customer) = members are treated as
+    # holding that role for PROJECT access (resolved in core/access.py:workspace_roles).
+    granted_role = Column(String(32), nullable=True)
     created_by = Column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True,
     )

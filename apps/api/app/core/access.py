@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from ..models.workspace import Workspace
 from ..models.repository import Repository, RepositoryMember
+from ..models.team import Team, TeamMember
 from ..rbac.enforcer import get_user_roles
 from ..rbac import fga
 
@@ -54,6 +55,38 @@ def _has_project_access(roles) -> bool:
     """True if any role reaches every project in the workspace (owner/admin/agent/user).
     ``customer`` is excluded — support clients stay confined to assigned projects."""
     return any(r in PROJECT_ACCESS_ROLES for r in roles)
+
+
+def _team_granted_roles(db: Session, user, workspace_id) -> list:
+    """Roles conferred on this user by teams they belong to in the workspace (teams as an access
+    unit). A team with ``granted_role`` set treats its members as holding that role for project
+    access. Best-effort — never raises."""
+    try:
+        rows = (
+            db.query(Team.granted_role)
+            .join(TeamMember, TeamMember.team_id == Team.id)
+            .filter(
+                Team.workspace_id == workspace_id,
+                Team.granted_role.isnot(None),
+                TeamMember.user_id == user.id,
+            )
+            .all()
+        )
+        return [r for (r,) in rows if r]
+    except Exception:  # pragma: no cover - the teams table/column may be mid-migration
+        return []
+
+
+def workspace_roles(db: Session, user, workspace) -> list:
+    """A user's effective workspace roles for ACCESS decisions: their own Casbin role(s) PLUS any
+    role a team they belong to confers. This is what the project-access gate + list helpers resolve,
+    so adding someone to a team with a granted role grants them that team's project access."""
+    try:
+        roles = list(get_user_roles(user.username, workspace.slug) or [])
+    except Exception:
+        roles = []
+    roles.extend(_team_granted_roles(db, user, workspace.id))
+    return roles
 
 
 def ensure_workspace_full_access(db: Session, workspace_id, current_user) -> Workspace:
@@ -112,15 +145,12 @@ def ensure_repo_access(repository, current_user, db: Session) -> None:
     if ws is None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
-    try:
-        roles = get_user_roles(current_user.username, ws.slug) or []
-    except Exception:
-        roles = []
+    roles = workspace_roles(db, current_user, ws)
 
     if not roles:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
-    # Members (owner/admin/agent/user) reach every project in the workspace.
+    # Members (owner/admin/agent/user, incl. via a team's granted role) reach every project.
     if _has_project_access(roles):
         return
 
@@ -149,10 +179,7 @@ def accessible_repo_ids(db: Session, workspace, current_user):
         allowed = set(fga.list_objects(u, "reader", "repository"))
         rows = db.query(Repository.id).filter(Repository.workspace_id == workspace.id).all()
         return [rid for (rid,) in rows if str(rid) in allowed]
-    try:
-        roles = get_user_roles(current_user.username, workspace.slug) or []
-    except Exception:
-        roles = []
+    roles = workspace_roles(db, current_user, workspace)
     if _has_project_access(roles):
         return None
 
@@ -195,10 +222,7 @@ def accessible_repo_ids_for_user(db: Session, user) -> set:
         for rm in db.query(RepositoryMember.repository_id).filter(RepositoryMember.user_id == user.id).all()
     )
     for ws in db.query(Workspace).all():
-        try:
-            roles = get_user_roles(user.username, ws.slug) or []
-        except Exception:  # pragma: no cover - RBAC lookup is best-effort
-            roles = []
+        roles = workspace_roles(db, user, ws)
         if ws.owner_id == user.id or _has_project_access(roles):
             ids.update(
                 rid for (rid,) in
@@ -226,10 +250,7 @@ def listable_repo_ids_for_user(db: Session, user) -> set:
         for rm in db.query(RepositoryMember.repository_id).filter(RepositoryMember.user_id == user.id).all()
     )
     for ws in db.query(Workspace).all():
-        try:
-            roles = get_user_roles(user.username, ws.slug) or []
-        except Exception:  # pragma: no cover - RBAC lookup is best-effort
-            roles = []
+        roles = workspace_roles(db, user, ws)
         if ws.owner_id == user.id or _has_project_access(roles):
             ids.update(
                 rid for (rid,) in

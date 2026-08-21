@@ -13,10 +13,21 @@ import { Input } from '@/components/ui/input';
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription,
 } from '@/components/ui/dialog';
-import { Users2, Plus, Loader2, Trash2, X, UserPlus } from 'lucide-react';
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from '@/components/ui/select';
+import { Users2, Plus, Loader2, Trash2, X, UserPlus, ShieldCheck } from 'lucide-react';
 
 interface TeamMemberOut { user_id: string; username: string; email?: string | null; user_type?: string | null; }
-interface Team { id: string; name: string; description?: string | null; member_count: number; members: TeamMemberOut[]; }
+interface Team { id: string; name: string; description?: string | null; granted_role?: string | null; member_count: number; members: TeamMemberOut[]; }
+
+// Roles a team can confer on its members for project access (mirrors _GRANTABLE_ROLES in teams.py).
+const GRANT_ROLES = [
+  { value: 'none', label: 'No access role' },
+  { value: 'admin', label: 'Admin' },
+  { value: 'user', label: 'User' },
+  { value: 'customer', label: 'Customer' },
+];
 
 export function TeamsSection({ slug }: { slug: string }) {
   const [teams, setTeams] = useState<Team[]>([]);
@@ -91,7 +102,14 @@ export function TeamsSection({ slug }: { slug: string }) {
             {teams.map((t) => (
               <div key={t.id} className="flex items-center gap-3 py-2.5">
                 <div className="flex-1 min-w-0">
-                  <div className="text-sm font-medium truncate">{t.name}</div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-sm font-medium truncate">{t.name}</span>
+                    {t.granted_role && (
+                      <Badge variant="outline" className="gap-1 text-[10px] capitalize">
+                        <ShieldCheck className="h-3 w-3" /> {t.granted_role}
+                      </Badge>
+                    )}
+                  </div>
                   <div className="text-xs text-muted-foreground truncate">
                     {t.member_count} member{t.member_count === 1 ? '' : 's'}
                     {t.members.length > 0 && (
@@ -125,9 +143,25 @@ function TeamManageDialog({
   const [ident, setIdent] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [grantRole, setGrantRole] = useState<string>('none');
+  const [grantBusy, setGrantBusy] = useState(false);
 
   const base = team ? `/workspaces/${slug}/teams/${team.id}` : '';
-  useEffect(() => { setMembers(team?.members ?? []); setError(null); setIdent(''); }, [team]);
+  useEffect(() => {
+    setMembers(team?.members ?? []); setError(null); setIdent('');
+    setGrantRole(team?.granted_role ?? 'none');
+  }, [team]);
+
+  const changeGrant = async (value: string) => {
+    if (!team) return;
+    setGrantRole(value);
+    setGrantBusy(true); setError(null);
+    try {
+      await apiFetch(base, { method: 'PATCH', body: JSON.stringify({ granted_role: value === 'none' ? null : value }) });
+      onChanged();
+    } catch (e: any) { setError(e?.message || 'Failed to update access role'); }
+    finally { setGrantBusy(false); }
+  };
 
   const add = async () => {
     const v = ident.trim();
@@ -186,6 +220,21 @@ function TeamManageDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
+          <div className="rounded-md border bg-muted/20 p-3">
+            <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+              <ShieldCheck className="h-3.5 w-3.5" /> Access role
+            </div>
+            <div className="flex items-center gap-2">
+              <Select value={grantRole} onValueChange={changeGrant} disabled={grantBusy}>
+                <SelectTrigger className="h-8 w-44"><SelectValue /></SelectTrigger>
+                <SelectContent>{GRANT_ROLES.map((r) => <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>)}</SelectContent>
+              </Select>
+              {grantBusy && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />}
+            </div>
+            <p className="mt-1.5 text-[11px] text-muted-foreground">
+              Members inherit this role for project access. &ldquo;No access role&rdquo; = the team is just a group for sharing.
+            </p>
+          </div>
           <div className="flex gap-2">
             <Input
               placeholder="username or email"

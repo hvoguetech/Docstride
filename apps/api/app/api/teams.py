@@ -27,11 +27,29 @@ router = APIRouter()
 class TeamCreate(BaseModel):
     name: str
     description: Optional[str] = None
+    granted_role: Optional[str] = None   # admin/user/customer — members inherit it for project access
 
 
 class TeamUpdate(BaseModel):
     name: Optional[str] = None
     description: Optional[str] = None
+    granted_role: Optional[str] = None   # send explicit null to clear; omit to leave unchanged
+
+
+# Roles a team may confer (structural owner/agent are never team-granted).
+_GRANTABLE_ROLES = {"admin", "user", "customer"}
+
+
+def _valid_granted_role(role: Optional[str]) -> Optional[str]:
+    """Normalise a team's granted role: blank/None → None (no grant); else must be grantable."""
+    if role is None:
+        return None
+    role = role.strip()
+    if not role:
+        return None
+    if role not in _GRANTABLE_ROLES:
+        raise HTTPException(400, f"Role must be one of {sorted(_GRANTABLE_ROLES)} (or empty to clear)")
+    return role
 
 
 class AddTeamMemberRequest(BaseModel):
@@ -50,6 +68,7 @@ class TeamResponse(BaseModel):
     id: str
     name: str
     description: Optional[str] = None
+    granted_role: Optional[str] = None
     member_count: int
     members: List[TeamMemberOut] = []
 
@@ -75,6 +94,7 @@ def _serialize(db: Session, team: Team) -> TeamResponse:
     ]
     return TeamResponse(
         id=str(team.id), name=team.name, description=team.description,
+        granted_role=team.granted_role,
         member_count=len(members), members=members,
     )
 
@@ -108,7 +128,8 @@ async def create_team(
         raise HTTPException(400, "Team name is required")
     if db.query(Team).filter(Team.workspace_id == ws.id, Team.name == name).first():
         raise HTTPException(409, "A team with this name already exists in this workspace")
-    team = Team(workspace_id=ws.id, name=name, description=data.description, created_by=current_user.id)
+    team = Team(workspace_id=ws.id, name=name, description=data.description,
+                granted_role=_valid_granted_role(data.granted_role), created_by=current_user.id)
     db.add(team)
     db.commit()
     db.refresh(team)
@@ -147,6 +168,9 @@ async def update_team(
         team.name = name
     if data.description is not None:
         team.description = data.description
+    # Explicit in the payload (even null) → set/clear the conferred role; omitted → leave unchanged.
+    if "granted_role" in data.model_fields_set:
+        team.granted_role = _valid_granted_role(data.granted_role)
     db.commit()
     db.refresh(team)
     return _serialize(db, team)

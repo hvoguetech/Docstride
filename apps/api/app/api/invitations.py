@@ -20,10 +20,13 @@ from sqlalchemy.orm import Session
 
 from ..core.config import settings
 from ..core.database import get_db
+from ..core.access import CONFINED_ROLES
 from ..middleware.auth import get_current_user
 from ..models.user import User
 from ..models.invitation import Invitation
-from ..rbac.enforcer import get_workspace_members
+from ..models.workspace import Workspace
+from ..models.repository import Repository, RepositoryMember
+from ..rbac.enforcer import get_workspace_members, get_user_roles, assign_role
 from .members import (
     get_workspace_or_404,
     _require_member_admin,
@@ -192,3 +195,135 @@ async def revoke_invitation(
         inv.status = "revoked"
         db.commit()
     return {"status": "revoked", "id": str(inv.id)}
+
+
+# ── Token-scoped accept (atlas #274) ──────────────────────────────────────────────────────────────
+# The invitee lands on /invite/{token} without knowing the workspace slug — the token resolves it.
+# Mounted at {API_V1_STR}/invitations (NOT under /workspaces/{slug}). Accepting grants the invited
+# role via the normal RBAC path (membership ⇒ project access), plus any per-project scope for a
+# confined ``customer``.
+
+accept_router = APIRouter()
+
+
+def _lookup_invite(token: str, db: Session) -> Optional[Invitation]:
+    if not token:
+        return None
+    return db.query(Invitation).filter(Invitation.token_hash == _hash_token(token)).first()
+
+
+def _is_expired(inv: Invitation) -> bool:
+    exp = inv.expires_at
+    if exp is None:
+        return False
+    if exp.tzinfo is None:                    # stored naive → treat as UTC
+        exp = exp.replace(tzinfo=timezone.utc)
+    return exp < datetime.now(timezone.utc)
+
+
+class InvitePreview(BaseModel):
+    workspace_slug: str
+    workspace_name: Optional[str] = None
+    role: str
+    email: str
+    invited_by: Optional[str] = None
+    status: str            # pending | expired | accepted | revoked
+    valid: bool            # true only when it can still be accepted
+    email_matches: Optional[bool] = None   # does the signed-in user's email match the invite?
+
+
+@accept_router.get("/{token}", response_model=InvitePreview)
+async def preview_invitation(
+    token: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Preview an invite from its token so the /invite/{token} page can show what you're joining
+    (and whether you're signed in with the invited email) before you accept."""
+    inv = _lookup_invite(token, db)
+    if not inv:
+        raise HTTPException(404, "Invitation not found")
+    ws = db.query(Workspace).filter(Workspace.id == inv.workspace_id).first()
+    status_val = inv.status
+    if status_val == "pending" and _is_expired(inv):
+        status_val = "expired"
+    return InvitePreview(
+        workspace_slug=ws.slug if ws else "",
+        workspace_name=getattr(ws, "name", None) if ws else None,
+        role=inv.role,
+        email=inv.email,
+        invited_by=(inv.invited_by.username if inv.invited_by else None),
+        status=status_val,
+        valid=(status_val == "pending" and ws is not None),
+        email_matches=((current_user.email or "").strip().lower() == inv.email.lower()),
+    )
+
+
+@accept_router.post("/{token}/accept")
+async def accept_invitation(
+    token: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Redeem an invite: add the signed-in user to the workspace with the invited role (+ any
+    per-project scope for a confined customer). Requires signing in with the invited email."""
+    inv = _lookup_invite(token, db)
+    if not inv:
+        raise HTTPException(404, "Invitation not found")
+    ws = db.query(Workspace).filter(Workspace.id == inv.workspace_id).first()
+    if not ws:
+        raise HTTPException(404, "That workspace no longer exists")
+    if inv.status == "revoked":
+        raise HTTPException(409, "This invitation was revoked")
+    if inv.status == "accepted":
+        # Idempotent for the same user; otherwise the token was already used.
+        if inv.accepted_user_id == current_user.id:
+            return {"status": "accepted", "workspace_slug": ws.slug, "role": inv.role, "granted_projects": []}
+        raise HTTPException(409, "This invitation has already been accepted")
+    if _is_expired(inv):
+        inv.status = "expired"
+        db.commit()
+        raise HTTPException(410, "This invitation has expired — ask for a new one")
+    # Invites target a specific email; the accepting account must match it.
+    if (current_user.email or "").strip().lower() != inv.email.lower():
+        raise HTTPException(
+            403, f"This invite was sent to {inv.email}. Sign in with that address to accept it.")
+
+    # Grant the workspace role (only if they aren't already a member — don't clobber an existing role).
+    if not (get_user_roles(current_user.username, ws.slug) or []):
+        assign_role(current_user.username, inv.role, ws.slug)
+
+    # Per-project scope applies only to a confined role (customer); members reach all projects anyway.
+    granted: list[str] = []
+    if inv.role in CONFINED_ROLES and inv.project_repo_ids:
+        for rid in inv.project_repo_ids:
+            repo = (
+                db.query(Repository)
+                .filter(Repository.id == rid, Repository.workspace_id == ws.id)
+                .first()
+            )
+            if not repo:
+                continue
+            exists = (
+                db.query(RepositoryMember)
+                .filter(RepositoryMember.repository_id == repo.id, RepositoryMember.user_id == current_user.id)
+                .first()
+            )
+            if not exists:
+                db.add(RepositoryMember(repository_id=repo.id, user_id=current_user.id,
+                                        granted_by=inv.invited_by_id))
+                granted.append(str(repo.id))
+
+    inv.status = "accepted"
+    inv.accepted_at = datetime.now(timezone.utc)
+    inv.accepted_user_id = current_user.id
+    db.commit()
+
+    for rid in granted:  # mirror per-project grants into FGA (no-op while off)
+        try:
+            from ..rbac import fga
+            fga.grant_repo_member(current_user.username, rid)
+        except Exception:
+            pass
+
+    return {"status": "accepted", "workspace_slug": ws.slug, "role": inv.role, "granted_projects": granted}
