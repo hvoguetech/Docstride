@@ -13,7 +13,7 @@
  * copper/terracotta accent (see globals.css) — scoped so the rest of the app stays neutral.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { apiFetch } from '@/lib/use-api';
@@ -200,6 +200,9 @@ export default function BuilderPage() {
   // NOT-yet-promoted ones (no document_id) are "chats"; promoted ones appear as specs above.
   const [sessions, setSessions] = useState<{ id: string; title: string | null; folder?: string | null; document_id?: string | null; updated_at?: string | null; last_message?: string | null }[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  // A one-shot message anchor from a deep-link (/builder?chat=…&msg=…, e.g. an "Ask" inbox item):
+  // SessionChat scrolls to + highlights this turn once, then clears it.
+  const [focusMsgId, setFocusMsgId] = useState<string | null>(null);
 
   const loadSpecs = useCallback(() => {
     apiFetch<{ specs: BuilderSpecRow[] }>('/builder/specs')
@@ -221,6 +224,21 @@ export default function BuilderPage() {
   }, []);
 
   const activeSessionTitle = sessions.find((s) => s.id === activeSessionId)?.title ?? null;
+
+  // Reflect the selected chat in the browser URL (/builder?chat=<id>) so each conversation is a
+  // shareable, refresh-safe, back/forward-navigable link. We skip the first run so the initial
+  // deep-link params (?chat/?msg above) are read before this can strip them; the one-shot ?msg
+  // anchor is never persisted past the first navigation.
+  const urlSyncReady = useRef(false);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!urlSyncReady.current) { urlSyncReady.current = true; return; }
+    const u = new URL(window.location.href);
+    if (activeSessionId) u.searchParams.set('chat', activeSessionId);
+    else u.searchParams.delete('chat');
+    u.searchParams.delete('msg');
+    window.history.replaceState({}, '', u.toString());
+  }, [activeSessionId]);
 
   // A finished generation focuses its project + spec so every pane lines up on it.
   const onSpecCreated = (info: { owner: string; repo: string; docId: string }) => {
@@ -414,11 +432,13 @@ export default function BuilderPage() {
           const linkRepo = params?.get('repo');
           const linkDoc = params?.get('doc');
           const linkChat = params?.get('chat');  // /builder?chat=<id> → open that chat ("Copy session link")
+          const linkMsg = params?.get('msg');    // …&msg=<id> → scroll to + highlight that turn (Ask deep-link)
           const shareToken = params?.get('s');   // share-link token (atlas #272) → claim viewer on open
           // /builder?new=workspace opens a fresh WORKSPACE-level (repo-less) draft — don't auto-bind a project.
           const wantsWorkspaceNew = params?.get('new') === 'workspace';
           if (linkChat) {
             setActiveSessionId(linkChat);   // open the shared chat
+            if (linkMsg) setFocusMsgId(linkMsg);   // …and anchor to the linked turn
           } else if (linkOwner && linkRepo && linkDoc) {
             if (shareToken) {
               // Claim-on-open: redeem the share link BEFORE binding the spec so the doc load has access.
@@ -667,6 +687,8 @@ export default function BuilderPage() {
               slug={workspaceSlug}
               sessionId={activeSessionId}
               sessionTitle={activeSessionTitle}
+              focusMessageId={focusMsgId}
+              onFocusHandled={() => setFocusMsgId(null)}
               boundDocId={sessions.find((s) => s.id === activeSessionId)?.document_id || null}
               onPromoted={handleSpecDrafted}
               onSpecEdited={() => { setSpecRefreshTick((t) => t + 1); loadSpecs(); }}

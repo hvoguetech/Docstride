@@ -48,10 +48,14 @@ function fmtBytes(n: number): string {
 export function SessionChat({
   slug, sessionId, sessionTitle, boundDocId, onPromoted, onSpecEdited, onForked, onOpenSpec, onImportRepo,
   onNewSpec, onNewBlankSpec, specs, onSelectSpec, activeSpecId, onOpenScanPicker, onGenerateApp,
+  focusMessageId, onFocusHandled,
 }: {
   slug: string;
   sessionId: string;
   sessionTitle?: string | null;
+  // A turn to scroll to + briefly highlight once (e.g. an "Ask" inbox deep-link, /builder?chat=…&msg=…).
+  focusMessageId?: string | null;
+  onFocusHandled?: () => void;
   // The spec this session is already attached to (its document_id), so reopening an attached chat
   // still shows the spec link — local draftedDocId only knows about a /spec run in THIS mount (atlas).
   boundDocId?: string | null;
@@ -104,6 +108,8 @@ export function SessionChat({
   // Double-click a line in an assistant response to select it (Perplexity-style) and reveal the
   // Followup/Ask CTAs under that line. { msgId, line index, text }; null = nothing selected.
   const [lineSel, setLineSel] = useState<{ msgId: string; line: number; text: string } | null>(null);
+  // The turn currently flashed from a deep-link anchor (focusMessageId); cleared after the highlight.
+  const [flashId, setFlashId] = useState<string | null>(null);
   // The staged draft targeted by "Review & merge" (section-level pick-and-choose). null = closed.
   const [mergeDraft, setMergeDraft] = useState<{ docId: string; draftRevId: string } | null>(null);
   // The file currently downloading (a message's meta.file.id), so its card shows a spinner.
@@ -184,6 +190,18 @@ export function SessionChat({
   }, [sessionId]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => { scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight }); }, [messages, thinking]);
+  // Deep-link anchor: once the target turn is loaded, scroll to it + flash a highlight (overriding the
+  // scroll-to-bottom above, since this effect runs after it), then clear the anchor so it fires once.
+  useEffect(() => {
+    if (!focusMessageId || loading || !messages.some((m) => m.id === focusMessageId)) return;
+    const el = scrollRef.current?.querySelector<HTMLElement>(`[data-mid="${focusMessageId}"]`);
+    if (!el) return;
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    setFlashId(focusMessageId);
+    onFocusHandled?.();
+    const t = setTimeout(() => setFlashId(null), 2600);
+    return () => clearTimeout(t);
+  }, [focusMessageId, loading, messages, onFocusHandled]);
 
   // Turn this conversation into a spec, drafted from the transcript + the extra prompt (the `/spec`
   // command). The spec drafts in the BACKGROUND — we stay in the chat and surface an "open spec"
@@ -325,11 +343,11 @@ export function SessionChat({
           </p>
         ) : (
           messages.map((m) => (
-            <div key={m.id} className={`group/msg flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-              <div className={`max-w-[80%] rounded-2xl px-3 py-2 text-sm ${
+            <div key={m.id} data-mid={m.id} className={`group/msg flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+              <div className={`max-w-[80%] rounded-2xl px-3 py-2 text-sm transition-shadow ${
                 m.role === 'user' ? 'bg-[hsl(var(--copper))] text-white'
                   : m.role === 'system' ? 'bg-muted text-muted-foreground italic' : 'bg-muted'
-              }`}>
+              } ${flashId === m.id ? 'ring-2 ring-primary ring-offset-2 ring-offset-background' : ''}`}>
                 {m.role === 'assistant' ? (
                   // Per-line so double-clicking a line selects it and reveals the Followup/Ask CTAs
                   // under it (Perplexity-style). Plain text, same as before — this chat isn't markdown.

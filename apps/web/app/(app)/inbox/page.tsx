@@ -15,6 +15,7 @@ interface MentionItem {
   id: string;
   source_type: string;
   title: string;
+  preview?: string | null;
   link: string | null;
   is_read: boolean;
   created_at: string;
@@ -117,6 +118,9 @@ export default function InboxPage() {
                   <span className="text-muted-foreground">@{item.author_username ?? 'someone'}</span>{' '}
                   {item.title}
                 </p>
+                {item.preview && (
+                  <p className="mt-0.5 line-clamp-2 text-sm text-muted-foreground">“{item.preview}”</p>
+                )}
                 <p className="mt-0.5 text-xs text-muted-foreground">
                   {SOURCE_LABEL[item.source_type] ?? item.source_type} · {formatDateTime(new Date(item.created_at))}
                 </p>

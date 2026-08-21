@@ -256,10 +256,15 @@ def notify_mention_slack(mention_id, db: Optional[Session] = None) -> None:
         ctx = resolve_context(db, mention)
         author = ctx.get("author_username") or "Someone"
         title = ctx.get("title") or "mentioned you"
+        preview = ctx.get("preview")
         link = ctx.get("link")
         base = (settings.FRONTEND_BASE_URL or "").rstrip("/")
         url = f"{base}{link}" if link else f"{base}/inbox"
-        slack_api.post_message(bot, slack_uid, f"*@{author}* {title}\n{url}")
+        text = f"*@{author}* {title}"
+        if preview:
+            text += f"\n> {preview}"
+        text += f"\n{url}"
+        slack_api.post_message(bot, slack_uid, text)
     except Exception:  # pragma: no cover - delivery is best-effort
         logger.debug("slack mention DM failed for %s", mention_id, exc_info=True)
     finally:
@@ -310,8 +315,17 @@ def mark_all_read(db: Session, user_id) -> int:
     return n
 
 
+def _snippet(text: Optional[str], limit: int = 140) -> Optional[str]:
+    """A short, single-line preview of a mention's source text for the inbox / Slack DM — collapses
+    whitespace and truncates with an ellipsis. None/empty in → None out."""
+    if not text:
+        return None
+    s = " ".join(str(text).split())
+    return s if len(s) <= limit else s[: limit - 1].rstrip() + "…"
+
+
 def resolve_context(db: Session, mention: Mention) -> dict:
-    """Resolve a mention to display fields for the inbox: title, deep-link, author.
+    """Resolve a mention to display fields for the inbox: title, preview, deep-link, author.
 
     Best-effort — a source deleted out from under a mention yields a graceful stub."""
     from ..models.issue import Issue, Comment
@@ -327,6 +341,7 @@ def resolve_context(db: Session, mention: Mention) -> dict:
 
     title = "(source unavailable)"
     link = None
+    preview: Optional[str] = None
 
     def issue_link(issue):
         return f"/{owner_name}/{repo_name}/issues/{issue.number}" if owner_name and repo_name else None
@@ -347,6 +362,7 @@ def resolve_context(db: Session, mention: Mention) -> dict:
             title = f"#{issue.number} {issue.title}"
             link = (issue_link(issue) + ("#comments" if mention.source_type == "issue_comment" else "")) if issue_link(issue) else None
             title = f"{verb} {title}"
+            preview = _snippet(c.body) if mention.source_type == "issue_comment" else _snippet(issue.body)
     elif mention.source_type in ("spec_body", "doc_comment"):
         doc_id = mention.source_id
         if mention.source_type == "doc_comment":
@@ -357,6 +373,8 @@ def resolve_context(db: Session, mention: Mention) -> dict:
             verb = "commented on" if mention.source_type == "doc_comment" else "mentioned you in"
             title = f"{verb} {doc.title}"
             link = doc_link(doc_id)
+            if mention.source_type == "doc_comment":
+                preview = _snippet(dc.body)
     elif mention.source_type == "doc_share":
         # Someone shared a document with you (e.g. /invite in the Builder). source_id is the doc id;
         # link straight to it — the doc view has an "Open in Builder" affordance to watch it live.
@@ -377,13 +395,17 @@ def resolve_context(db: Session, mention: Mention) -> dict:
         if session is not None:
             label = session.title or "a chat"
             title = f"asked for your input in “{label}”"
-            link = f"/builder?chat={session.id}"
+            # Anchor the deep-link to the ask message so the Builder scrolls to (and highlights) that
+            # exact turn — the quoted line lives there — rather than just opening the conversation.
+            link = f"/builder?chat={session.id}&msg={msg.id}"
+            preview = _snippet(msg.content)
 
     author = db.query(User).filter(User.id == mention.author_id).first() if mention.author_id else None
     return {
         "id": str(mention.id),
         "source_type": mention.source_type,
         "title": title,
+        "preview": preview,
         "link": link,
         "is_read": mention.is_read,
         "created_at": mention.created_at,
