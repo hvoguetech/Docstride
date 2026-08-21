@@ -38,6 +38,7 @@ export function WorkspaceDocsExplorer({ slug, initialDocId = null }: {
   const [busy, setBusy] = useState(false);
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [docParser, setDocParser] = useState<string>('docling');   // workspace default parser (#652)
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -49,8 +50,20 @@ export function WorkspaceDocsExplorer({ slug, initialDocId = null }: {
     apiFetch(`/workspaces/${slug}/doc-grants`)
       .then(() => { if (!cancelled) setIsManager(true); })
       .catch(() => { if (!cancelled) setIsManager(false); });
+    apiFetch<{ doc_parser?: string | null }>(`/workspaces/${slug}`)
+      .then((w) => { if (!cancelled) setDocParser(w?.doc_parser || 'docling'); })
+      .catch(() => {});
     return () => { cancelled = true; };
   }, [slug]);
+
+  const setParser = async (p: string) => {
+    const prev = docParser;
+    setDocParser(p);
+    try {
+      await apiFetch(`/workspaces/${slug}`, { method: 'PATCH', body: JSON.stringify({ doc_parser: p }) });
+      toast.success(`New uploads will be parsed with ${p === 'ai' ? 'AI (Claude — handles scans/complex PDFs)' : 'Docling'}.`);
+    } catch (e: any) { setDocParser(prev); toast.error(e?.message || 'Could not update the parser'); }
+  };
 
   const switchWorkspace = (s: string) => {
     if (typeof window !== 'undefined') localStorage.setItem(ACTIVE_WS_KEY, s);
@@ -116,6 +129,17 @@ export function WorkspaceDocsExplorer({ slug, initialDocId = null }: {
           </select>
         )}
         <div className="ml-auto flex items-center gap-2">
+          {isManager && (
+            <label className="flex items-center gap-1 text-xs text-muted-foreground"
+              title="Default parser for uploaded PDFs/Word. AI (Claude) handles scanned/complex PDFs, code + OCR; Docling is faster/cheaper. Per-doc Re-parse can override.">
+              Parser
+              <select value={docParser} onChange={(e) => setParser(e.target.value)}
+                className="h-8 rounded-md border bg-background px-2 text-sm" aria-label="Default document parser">
+                <option value="docling">Docling</option>
+                <option value="ai">AI (Claude)</option>
+              </select>
+            </label>
+          )}
           {isManager && <ManageAccessDialog slug={slug} />}
           <input
             ref={fileInputRef}

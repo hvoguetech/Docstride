@@ -24,7 +24,7 @@ import {
 import {
   ChevronRight, ChevronDown, Folder, FolderOpen, FileText, File, Image, FileCode,
   FolderPlus, FilePlus, Upload, MoreHorizontal, Edit, Trash2, Loader2, Rocket, X,
-  Eye, Download, Share2, Highlighter, RefreshCw,
+  Eye, Download, Share2, Highlighter, RefreshCw, Sparkles,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -81,7 +81,7 @@ interface DocumentsTreeViewProps {
   onRenameDoc?: (id: string, current: string) => void;
   onDeleteDoc?: (id: string, name: string) => void;
   onMoveDoc?: (id: string, destFolderId: string | null) => void;
-  onReparseDoc?: (id: string, title: string) => void;   // re-run async parse on a failed upload (#650)
+  onReparseDoc?: (id: string, title: string, parser?: string) => void;   // re-run async parse (#650/#652)
 }
 
 type MoveTarget = { kind: 'document' | 'file' | 'folder' | 'folder-merge'; id: string; name: string; folderId: string | null };
@@ -118,7 +118,7 @@ interface TreeActions {
   onRenameDoc?: (id: string, current: string) => void;
   onDeleteDoc?: (id: string, name: string) => void;
   onMoveDoc?: (id: string, destFolderId: string | null) => void;
-  onReparseDoc?: (id: string, title: string) => void;
+  onReparseDoc?: (id: string, title: string, parser?: string) => void;
   busy: string | null;
   openFolder: (id: string) => void;
   newDoc: (folderId: string) => void;
@@ -409,7 +409,7 @@ function DocRow({ doc, owner, repo, level, activeDocId }: {
         </Button>
       )}
       {a.readOnly && (a.onRenameDoc || a.onDeleteDoc || a.onMoveDoc || a.onShareDoc
-                      || (doc.parseStatus === 'failed' && a.onReparseDoc)) && (
+                      || (doc.parseStatus && a.onReparseDoc)) && (
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button variant="ghost" size="sm" className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0">
@@ -417,10 +417,16 @@ function DocRow({ doc, owner, repo, level, activeDocId }: {
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          {doc.parseStatus === 'failed' && a.onReparseDoc && (
-            <DropdownMenuItem onClick={() => a.onReparseDoc!(doc.id, doc.title)}>
-              <RefreshCw className="h-4 w-4 mr-2" /> Re-parse
-            </DropdownMenuItem>
+          {doc.parseStatus && a.onReparseDoc && (
+            <>
+              <DropdownMenuItem onClick={() => a.onReparseDoc!(doc.id, doc.title, 'ai')}>
+                <Sparkles className="h-4 w-4 mr-2" /> Re-parse with AI
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => a.onReparseDoc!(doc.id, doc.title, 'docling')}>
+                <RefreshCw className="h-4 w-4 mr-2" /> Re-parse (Docling)
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+            </>
           )}
           {a.onRenameDoc && (
             <DropdownMenuItem onClick={() => a.onRenameDoc!(doc.id, doc.title)}>

@@ -134,10 +134,12 @@ export function WorkspaceDocsSidebar({ slug, activeDocId, onSelectDoc, canManage
       .then(() => { toast.success('Document moved'); invalidate(); })
       .catch((e: unknown) => toast.error((e as Error)?.message || 'Failed to move document'));
   } : undefined;
-  // Re-parse a failed upload (#650) — available to any member (the endpoint gates on workspace access).
-  const onReparseDoc = (id: string, title: string) => {
-    apiFetch(`/workspaces/${slug}/documents/${id}/reparse`, { method: 'POST' })
-      .then(() => { toast.success(`Re-parsing “${title}”…`); invalidate(); })
+  // Re-parse an uploaded doc (#650/#652) — optional parser override (ai|docling). Any member (the
+  // endpoint gates on workspace access).
+  const onReparseDoc = (id: string, title: string, parser?: string) => {
+    const qs = parser ? `?parser=${parser}` : '';
+    apiFetch(`/workspaces/${slug}/documents/${id}/reparse${qs}`, { method: 'POST' })
+      .then(() => { toast.success(`Re-parsing “${title}”${parser === 'ai' ? ' with AI' : ''}…`); invalidate(); })
       .catch((e: unknown) => toast.error((e as Error)?.message || 'Re-parse failed'));
   };
   const onDeleteDoc = canManage ? (id: string, name: string) => {
