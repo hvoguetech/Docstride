@@ -21,6 +21,7 @@ interface Invitation {
   role: string;
   status: string;
   invite_url?: string | null;
+  emailed?: boolean | null;
 }
 
 const ROLES = [
@@ -37,6 +38,7 @@ export function InvitationsSection({ slug, canManage }: { slug: string; canManag
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastLink, setLastLink] = useState<string | null>(null);
+  const [lastEmailed, setLastEmailed] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   const load = () => {
@@ -50,13 +52,14 @@ export function InvitationsSection({ slug, canManage }: { slug: string; canManag
   async function send() {
     const value = email.trim();
     if (!value) return;
-    setSending(true); setError(null); setLastLink(null); setCopied(false);
+    setSending(true); setError(null); setLastLink(null); setLastEmailed(null); setCopied(false);
     try {
       const inv = await apiFetch<Invitation>(`/workspaces/${slug}/invitations`, {
         method: 'POST', body: JSON.stringify({ email: value, role }),
       });
-      setEmail('');
       if (inv.invite_url) setLastLink(inv.invite_url);
+      if (inv.emailed) setLastEmailed(value);
+      setEmail('');
       load();
     } catch (e: any) { setError(e?.message || 'Failed to create invitation'); }
     finally { setSending(false); }
@@ -92,6 +95,12 @@ export function InvitationsSection({ slug, canManage }: { slug: string; canManag
             {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <><Send className="h-4 w-4 mr-1" /> Invite</>}
           </Button>
         </div>
+
+        {lastEmailed && (
+          <p className="flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-500">
+            <Check className="h-3.5 w-3.5" /> Invite emailed to {lastEmailed}. You can also share the link below.
+          </p>
+        )}
 
         {lastLink && (
           <div className="flex items-center gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-sm">

@@ -66,9 +66,12 @@ class InvitationResponse(BaseModel):
     accepted_at: Optional[str] = None
     # Present ONLY on create — the raw link is shown once so the admin can copy/share it.
     invite_url: Optional[str] = None
+    # Present ONLY on create — True when an invite email was dispatched (SMTP configured).
+    emailed: Optional[bool] = None
 
 
-def _to_response(inv: Invitation, db: Session, *, invite_url: Optional[str] = None) -> InvitationResponse:
+def _to_response(inv: Invitation, db: Session, *, invite_url: Optional[str] = None,
+                 emailed: Optional[bool] = None) -> InvitationResponse:
     inviter = None
     if inv.invited_by_id:
         u = db.query(User).filter(User.id == inv.invited_by_id).first()
@@ -84,6 +87,7 @@ def _to_response(inv: Invitation, db: Session, *, invite_url: Optional[str] = No
         expires_at=str(inv.expires_at) if inv.expires_at else None,
         accepted_at=str(inv.accepted_at) if inv.accepted_at else None,
         invite_url=invite_url,
+        emailed=emailed,
     )
 
 
@@ -147,9 +151,17 @@ async def create_invitation(
     db.commit()
     db.refresh(inv)
 
-    # Email delivery is atlas #275; for now the create response carries the link so the
-    # UI can show/copy it.
-    return _to_response(inv, db, invite_url=_invite_url(token))
+    # Best-effort invite email (atlas #275). No-op when SMTP is unconfigured, so the copyable link
+    # in the response stays the reliable fallback either way.
+    url = _invite_url(token)
+    from ..services import email as email_svc
+    ws_name = getattr(ws, "name", None) or slug
+    email_svc.send_email_background(
+        email,
+        f"You're invited to join {ws_name}",
+        email_svc.invitation_html(ws_name, current_user.username, data.role, url),
+    )
+    return _to_response(inv, db, invite_url=url, emailed=email_svc.email_enabled())
 
 
 @router.get("", response_model=List[InvitationResponse])

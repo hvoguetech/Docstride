@@ -57,6 +57,17 @@ class Settings(BaseSettings):
     # workspace's Slack install + a matching email). Off-switch for the whole behavior.
     MENTION_SLACK_NOTIFY: bool = True
 
+    # Outbound email (invitations #275, best-effort) via SMTP — provider-agnostic (SES / Postmark /
+    # Resend / Mailgun / Gmail all speak SMTP). Configure in Railway. Unset SMTP_HOST or EMAIL_FROM →
+    # email is skipped and features fall back (invites still work via the copyable /invite link).
+    SMTP_HOST: Optional[str] = None
+    SMTP_PORT: int = 587
+    SMTP_USERNAME: Optional[str] = None
+    SMTP_PASSWORD: Optional[str] = None
+    SMTP_STARTTLS: bool = True                  # STARTTLS on 587/25; port 465 uses implicit SSL
+    EMAIL_FROM: Optional[str] = None            # e.g. no-reply@revora.dev (domain must be verified)
+    EMAIL_FROM_NAME: str = "Revora"
+
     # Scoped-agent-key ros-tool enforcement (enforcement increment 1). Applies ONLY to bound
     # agent keys (agent-user with agent_definition_key + agent_workspace_id set); legacy/unbound
     # keys and humans are never affected. Modes:
