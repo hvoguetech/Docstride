@@ -11,7 +11,7 @@ code-less) product is representable. Additive + ``create_all``-friendly (no DB e
 import uuid
 
 from sqlalchemy import Column, DateTime, ForeignKey, String, Text, UniqueConstraint
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 
@@ -30,6 +30,12 @@ class Product(Base):
     slug = Column(String(200), nullable=False, index=True)
     # Identity & purpose — what the app is / the problem it solves (the Product Model's top field).
     description = Column(Text, nullable=True)
+    # The validated Product Model (Flow 1). ``model`` = confirmed source of truth; ``model_draft`` =
+    # the latest agent draft the user is reflecting on before confirming. Shape: {identity, personas,
+    # features, glossary, decisions, assumptions, open_questions}.
+    model = Column(JSONB, nullable=True)
+    model_draft = Column(JSONB, nullable=True)
+    model_confirmed_at = Column(DateTime(timezone=True), nullable=True)
     created_by = Column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

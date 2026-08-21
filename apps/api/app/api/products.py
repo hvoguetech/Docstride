@@ -20,9 +20,10 @@ from ..models.user import User
 from ..models.workspace import Workspace
 from ..models.product import Product
 from ..models.repository import Repository
-from ..models.document import Document
+from ..models.document import Document, DocumentRevision
 from ..rbac.enforcer import get_user_roles
-from ..schemas.product import ProductCreate, ProductUpdate, ProductResponse
+from ..schemas.product import ProductCreate, ProductUpdate, ProductResponse, OnboardRequest
+from ..services import product_onboard
 from .members import get_workspace_or_404, _require_member_admin
 
 router = APIRouter()
@@ -56,13 +57,17 @@ def _unique_slug(db: Session, workspace_id, base: str, exclude_id=None) -> str:
         candidate = f"{base}-{n}"
 
 
-def _serialize(db: Session, p: Product) -> ProductResponse:
+def _serialize(db: Session, p: Product, *, detail: bool = False) -> ProductResponse:
     project_count = db.query(func.count(Repository.id)).filter(Repository.product_id == p.id).scalar() or 0
     spec_count = db.query(func.count(Document.id)).filter(Document.product_id == p.id).scalar() or 0
     return ProductResponse(
         id=str(p.id), name=p.name, slug=p.slug, description=p.description,
         project_count=int(project_count), spec_count=int(spec_count),
         created_at=str(p.created_at) if p.created_at else None,
+        # The Model is only carried on the detail/onboard/confirm views (kept out of the list).
+        model=(p.model if detail else None),
+        model_draft=(p.model_draft if detail else None),
+        model_confirmed_at=(str(p.model_confirmed_at) if (detail and p.model_confirmed_at) else None),
     )
 
 
@@ -110,7 +115,7 @@ async def get_product(
 ):
     ws = get_workspace_or_404(slug, db)
     _require_ws_member(ws, current_user)
-    return _serialize(db, _product_or_404(db, ws, product_id))
+    return _serialize(db, _product_or_404(db, ws, product_id), detail=True)
 
 
 @router.patch("/{product_id}", response_model=ProductResponse)
@@ -186,3 +191,61 @@ async def unbind_project(
         repo.product_id = None
         db.commit()
     return {"status": "unbound", "product_id": str(product_id), "repository_id": str(repository_id)}
+
+
+# ── Flow 1: onboard (draft a Product Model to reflect back) → confirm ──────────────────────────────
+# NOTE: onboard is a SYNC def on purpose — the LLM call is blocking, so FastAPI runs it in a
+# threadpool and it never blocks the event loop (no run/Celery machinery for this interactive step).
+
+
+@router.post("/{product_id}/onboard", response_model=ProductResponse)
+def onboard_product(
+    slug: str, product_id: str, data: OnboardRequest,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Draft a Product Model from a pasted doc or an existing workspace document. Stored as the draft
+    (``model_draft``) for the user to reflect on and confirm — it does NOT become source of truth yet."""
+    ws = get_workspace_or_404(slug, db)
+    _require_member_admin(ws, current_user)
+    p = _product_or_404(db, ws, product_id)
+
+    source = (data.text or "").strip()
+    if not source and data.document_id:
+        doc = db.query(Document).filter(
+            Document.id == data.document_id, Document.workspace_id == ws.id).first()
+        if not doc:
+            raise HTTPException(404, "Document not found in this workspace")
+        rev = db.query(DocumentRevision).filter(
+            DocumentRevision.id == doc.current_revision_id).first() if doc.current_revision_id else None
+        source = (rev.content_text if rev else "") or ""
+    if not source:
+        raise HTTPException(400, "Provide text or a document to onboard.")
+
+    try:
+        model = product_onboard.draft_model(db, p, source)
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(400, str(e))
+    p.model_draft = model
+    db.commit()
+    db.refresh(p)
+    return _serialize(db, p, detail=True)
+
+
+@router.post("/{product_id}/model/confirm", response_model=ProductResponse)
+async def confirm_model(
+    slug: str, product_id: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Promote the drafted Product Model to the confirmed source of truth (the reflect-and-confirm
+    step). Accountability sits with humans — the agent drafts, a person confirms."""
+    from datetime import datetime, timezone
+    ws = get_workspace_or_404(slug, db)
+    _require_member_admin(ws, current_user)
+    p = _product_or_404(db, ws, product_id)
+    if not p.model_draft:
+        raise HTTPException(400, "Nothing to confirm — onboard a doc first.")
+    p.model = p.model_draft
+    p.model_confirmed_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(p)
+    return _serialize(db, p, detail=True)
