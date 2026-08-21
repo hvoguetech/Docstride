@@ -2,8 +2,8 @@
 Product-centric workflow). A Product is workspace-scoped, keyed by its own id (not a repo); projects
 and specs bind to it. Additive + idempotent.
 
-Revision ID: 0131
-Revises: 0130
+Revision ID: 0132
+Revises: 0131
 """
 
 from alembic import op
@@ -11,8 +11,8 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 
-revision = "0131"
-down_revision = "0130"
+revision = "0132"
+down_revision = "0131"
 branch_labels = None
 depends_on = None
 
