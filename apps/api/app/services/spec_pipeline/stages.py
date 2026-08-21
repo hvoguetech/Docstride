@@ -321,7 +321,11 @@ class AskFirstStage(SpecStage):
     def run(self, db, ctx: SpecContext) -> StageResult:
         from app.core.config import settings
         from app.services.spec_writer import _skeleton, _sufficiency_check
-        if ctx.params.get("mode") == "refine" or not ctx.stage_config.get("enabled", True) \
+        # Honor skip_ask_first (parity with the legacy path, spec_writer.py:569): a promoted chat is
+        # the source material — always draft a full spec, never gate it into a blank skeleton. Without
+        # this, /spec-from-chat on a thin conversation produced a stub instead of a drafted spec.
+        if ctx.params.get("mode") == "refine" or ctx.params.get("skip_ask_first") \
+                or not ctx.stage_config.get("enabled", True) \
                 or not getattr(settings, "SPEC_ASK_FIRST_ENABLED", True):
             return StageResult(status="skip")
         try:
