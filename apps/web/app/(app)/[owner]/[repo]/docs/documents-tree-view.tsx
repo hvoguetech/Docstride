@@ -24,7 +24,7 @@ import {
 import {
   ChevronRight, ChevronDown, Folder, FolderOpen, FileText, File, Image, FileCode,
   FolderPlus, FilePlus, Upload, MoreHorizontal, Edit, Trash2, Loader2, Rocket, X,
-  Eye, Download, Share2, Highlighter,
+  Eye, Download, Share2, Highlighter, RefreshCw,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -33,7 +33,8 @@ const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000';
 // --- Types ---
 
 interface FileItem { id: string; name: string; mimeType: string; folderId: string | null; }
-interface DocumentItem { id: string; title: string; folderId: string | null; }
+interface DocumentItem { id: string; title: string; folderId: string | null;
+  parseStatus?: string | null; parseError?: string | null; }
 interface FolderNode {
   id: string; name: string; path: string; parentId: string | null;
   documentCount: number; children: FolderNode[];
@@ -80,6 +81,7 @@ interface DocumentsTreeViewProps {
   onRenameDoc?: (id: string, current: string) => void;
   onDeleteDoc?: (id: string, name: string) => void;
   onMoveDoc?: (id: string, destFolderId: string | null) => void;
+  onReparseDoc?: (id: string, title: string) => void;   // re-run async parse on a failed upload (#650)
 }
 
 type MoveTarget = { kind: 'document' | 'file' | 'folder' | 'folder-merge'; id: string; name: string; folderId: string | null };
@@ -116,6 +118,7 @@ interface TreeActions {
   onRenameDoc?: (id: string, current: string) => void;
   onDeleteDoc?: (id: string, name: string) => void;
   onMoveDoc?: (id: string, destFolderId: string | null) => void;
+  onReparseDoc?: (id: string, title: string) => void;
   busy: string | null;
   openFolder: (id: string) => void;
   newDoc: (folderId: string) => void;
@@ -385,6 +388,15 @@ function DocRow({ doc, owner, repo, level, activeDocId }: {
           {doc.title}
         </Link>
       )}
+      {/* Async-ingest state for uploaded docs (#650): in-flight / failed badge so a just-uploaded doc
+          reads as processing, not empty. */}
+      {doc.parseStatus === 'parsing' && (
+        <Badge variant="secondary" className="h-5 px-1.5 text-[10px] font-normal shrink-0">Parsing…</Badge>
+      )}
+      {doc.parseStatus === 'failed' && (
+        <Badge variant="destructive" className="h-5 px-1.5 text-[10px] font-normal shrink-0"
+          title={doc.parseError || 'Parsing failed'}>Failed</Badge>
+      )}
       {/* Standalone Share hides when the readOnly "…" menu is present (Share lives inside it). */}
       {a.onShareDoc && !(a.readOnly && (a.onRenameDoc || a.onDeleteDoc || a.onMoveDoc)) && (
         <Button
@@ -396,7 +408,8 @@ function DocRow({ doc, owner, repo, level, activeDocId }: {
           <Share2 className="h-3.5 w-3.5" />
         </Button>
       )}
-      {a.readOnly && (a.onRenameDoc || a.onDeleteDoc || a.onMoveDoc || a.onShareDoc) && (
+      {a.readOnly && (a.onRenameDoc || a.onDeleteDoc || a.onMoveDoc || a.onShareDoc
+                      || (doc.parseStatus === 'failed' && a.onReparseDoc)) && (
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button variant="ghost" size="sm" className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0">
@@ -404,6 +417,11 @@ function DocRow({ doc, owner, repo, level, activeDocId }: {
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
+          {doc.parseStatus === 'failed' && a.onReparseDoc && (
+            <DropdownMenuItem onClick={() => a.onReparseDoc!(doc.id, doc.title)}>
+              <RefreshCw className="h-4 w-4 mr-2" /> Re-parse
+            </DropdownMenuItem>
+          )}
           {a.onRenameDoc && (
             <DropdownMenuItem onClick={() => a.onRenameDoc!(doc.id, doc.title)}>
               <Edit className="h-4 w-4 mr-2" /> Rename
@@ -636,7 +654,7 @@ export function DocumentsTreeView({
   folders, documents, files, owner, repo, activeFolderId, activeDocId,
   linkBase, readOnly = false, fileDownloadBase, onSelectDoc, onShareDoc, onShareFolder,
   onNewSubfolder, onRenameFolder, onDeleteFolder, onMoveFolder, onMergeFolder,
-  onRenameDoc, onDeleteDoc, onMoveDoc,
+  onRenameDoc, onDeleteDoc, onMoveDoc, onReparseDoc,
 }: DocumentsTreeViewProps) {
   const docsBase = linkBase ?? `/${owner}/${repo}/docs`;
   const dlBase = fileDownloadBase ?? `/repos/${owner}/${repo}/folders/files`;
@@ -738,7 +756,7 @@ export function DocumentsTreeView({
     owner, repo, busy,
     linkBase: docsBase, readOnly, onSelectDoc, onShareDoc, onShareFolder,
     onNewSubfolder, onRenameFolder, onDeleteFolder, onMoveFolder, onMergeFolder,
-    onRenameDoc, onDeleteDoc, onMoveDoc,
+    onRenameDoc, onDeleteDoc, onMoveDoc, onReparseDoc,
     selectMode, selectedDocs, toggleDoc,
     openFolder: (id) => router.push(`/${owner}/${repo}/docs?folder=${id}`),
     newDoc: (folderId) => router.push(folderId ? `/${owner}/${repo}/docs?folder=${folderId}&new=document` : `/${owner}/${repo}/docs?new=document`),

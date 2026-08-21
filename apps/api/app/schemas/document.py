@@ -186,6 +186,9 @@ class DocumentResponse(BaseModel):
     is_template: bool = False
     # What project context the writer grounded the last generation on (atlas #401): {specs, code, issues}.
     grounding: Optional[dict] = None
+    # Async ingestion state for an uploaded doc (atlas #650): parsing|ready|failed (None if authored).
+    parse_status: Optional[str] = None
+    parse_error: Optional[str] = None
     # Custom metadata values (DMS governance): { field_key: value }.
     properties: Optional[dict] = None
     # Records management (DMS governance)

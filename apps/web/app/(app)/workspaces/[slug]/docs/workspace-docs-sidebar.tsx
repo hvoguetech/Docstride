@@ -21,7 +21,8 @@ import { Input } from '@/components/ui/input';
 import { FileText, File, Loader2, Search, X } from 'lucide-react';
 
 interface WsFolder { id: string; name: string; parent_id: string | null; path?: string | null }
-interface WsDoc { id: string; title: string; folder_id: string | null }
+interface WsDoc { id: string; title: string; folder_id: string | null;
+  parse_status?: string | null; parse_error?: string | null }
 interface WsFile { id: string; name: string; folderId: string | null; mimeType: string }
 interface FolderNode {
   id: string; name: string; path: string; parentId: string | null;
@@ -53,14 +54,20 @@ export function WorkspaceDocsSidebar({ slug, activeDocId, onSelectDoc, canManage
   const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null);
   const [query, setQuery] = useState('');
   const { data: docsResp, isLoading: ld } = useApiQuery<{ documents: WsDoc[] }>(
-    ['ws-docs', slug], `/workspaces/${slug}/documents`);
+    ['ws-docs', slug], `/workspaces/${slug}/documents`,
+    // Poll while any upload is still parsing (#650) so the "Parsing…" badge clears itself, then stop.
+    { refetchInterval: (q: any) =>
+        (q?.state?.data?.documents?.some((d: WsDoc) => d.parse_status === 'parsing') ? 4000 : false) });
   const { data: folders, isLoading: lf } = useApiQuery<WsFolder[]>(
     ['ws-folders', slug], `/workspaces/${slug}/folders`);
   const { data: wsFiles } = useApiQuery<WsFile[]>(
     ['ws-files', slug], `/workspaces/${slug}/files`);
 
   const documents = useMemo(
-    () => (docsResp?.documents ?? []).map((d) => ({ id: d.id, title: d.title, folderId: d.folder_id ?? null })),
+    () => (docsResp?.documents ?? []).map((d) => ({
+      id: d.id, title: d.title, folderId: d.folder_id ?? null,
+      parseStatus: d.parse_status ?? null, parseError: d.parse_error ?? null,
+    })),
     [docsResp],
   );
   const tree = useMemo(() => buildTree(folders ?? [], docsResp?.documents ?? []), [folders, docsResp]);
@@ -127,6 +134,12 @@ export function WorkspaceDocsSidebar({ slug, activeDocId, onSelectDoc, canManage
       .then(() => { toast.success('Document moved'); invalidate(); })
       .catch((e: unknown) => toast.error((e as Error)?.message || 'Failed to move document'));
   } : undefined;
+  // Re-parse a failed upload (#650) — available to any member (the endpoint gates on workspace access).
+  const onReparseDoc = (id: string, title: string) => {
+    apiFetch(`/workspaces/${slug}/documents/${id}/reparse`, { method: 'POST' })
+      .then(() => { toast.success(`Re-parsing “${title}”…`); invalidate(); })
+      .catch((e: unknown) => toast.error((e as Error)?.message || 'Re-parse failed'));
+  };
   const onDeleteDoc = canManage ? (id: string, name: string) => {
     if (!window.confirm(`Delete document "${name}"? This cannot be undone.`)) return;
     apiFetch(`/workspaces/${slug}/documents/${id}`, { method: 'DELETE' })
@@ -218,6 +231,7 @@ export function WorkspaceDocsSidebar({ slug, activeDocId, onSelectDoc, canManage
           onRenameDoc={onRenameDoc}
           onMoveDoc={onMoveDoc}
           onDeleteDoc={onDeleteDoc}
+          onReparseDoc={onReparseDoc}
         />
       )}
       <WorkspaceShareDialog slug={slug} target={shareTarget} onClose={() => setShareTarget(null)} />

@@ -34,6 +34,19 @@ def test_from_upload_creates_parsing_doc_and_enqueues(client, db, owner, monkeyp
     assert doc.source_file["blob_key"] == put["key"] and doc.source_file["name"] == "notes.md"
     assert doc.source_file["size"] == len(b"# Notes\n\nbody")
     assert enq["id"] == body["id"]                       # async parse enqueued, not run inline
+    # Chat uploads land in a dedicated "Uploads" folder, not the library root (#650).
+    from app.models.document import Folder
+    assert doc.folder_id is not None
+    assert db.query(Folder).filter(Folder.id == doc.folder_id).first().name == "Uploads"
+
+
+def test_list_exposes_parse_status(client, db, owner, monkeypatch):
+    ws = _ws(db, owner)
+    monkeypatch.setattr(ws_api, "_enqueue_parse", lambda doc_id: None)
+    monkeypatch.setattr(ws_api.blob_store, "put_bytes", lambda k, d, ct=None: k)
+    _upload(client, ws, "n.md", b"# n")
+    docs = client.get(f"/api/v1/workspaces/{ws.slug}/documents").json()["documents"]
+    assert any(d.get("parse_status") == "parsing" for d in docs)   # library can badge in-flight docs
 
 
 def test_from_upload_rejects_oversize(client, db, owner, monkeypatch):

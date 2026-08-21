@@ -584,6 +584,26 @@ def _title_from_filename(name: str) -> str:
     return (base or "Uploaded document")[:255]
 
 
+def _ensure_uploads_folder(db: Session, workspace, current_user) -> str:
+    """Resolve-or-create the workspace's root-level "Uploads" folder (atlas #650) so chat uploads don't
+    clutter the library root. Idempotent — returns the folder id."""
+    existing = (db.query(Folder)
+                .filter(Folder.workspace_id == workspace.id, Folder.parent_id.is_(None),
+                        Folder.name == "Uploads").first())
+    if existing:
+        return str(existing.id)
+    from ..rbac import fga
+    new_id = uuid.uuid4()
+    folder = Folder(id=new_id, workspace_id=workspace.id, repository_id=None, parent_id=None,
+                    name="Uploads", path=_ws_folder_path(db, workspace.id, None, "Uploads", new_id))
+    db.add(folder); db.flush()
+    try:
+        fga.set_folder_workspace(folder.id, workspace.slug, parent_id=None)
+    except Exception:
+        pass
+    return str(new_id)
+
+
 def _enqueue_parse(document_id) -> None:
     """Enqueue the async parse (atlas #649). Best-effort — a broker hiccup leaves the doc in `parsing`;
     a re-parse recovers it."""
@@ -625,11 +645,16 @@ async def ingest_upload_as_document(
             detail=f"File too large — the limit is {settings.DOC_UPLOAD_MAX_BYTES // (1024 * 1024)} MB.",
         )
 
+    # Chat uploads land in a dedicated "Uploads" folder (atlas #650) so they don't clutter the library
+    # root; an explicit folder_id (rare from the composer) is honoured.
+    workspace = get_workspace_or_404(slug, db, current_user)
+    target_folder = folder_id or _ensure_uploads_folder(db, workspace, current_user)
+
     # Create the Document in a `parsing` state (placeholder revision — nobody sees it until the parse
     # publishes the markdown), then store the original blob and enqueue the async parse.
     data = DocumentCreate(
         title=_title_from_filename(name),
-        folder_id=folder_id or None,
+        folder_id=target_folder,
         content_text="",
         content_json={"type": "doc", "format": "markdown", "source": "", "parsing": True},
         content_html="",

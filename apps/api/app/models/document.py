@@ -315,6 +315,17 @@ class Document(Base):
     # {blob_key, name, mime, size, status: parsing|ready|failed, parser, parsed_at, error}. Markdown is
     # the working copy (content_text); this is the source of truth. NULL for authored (non-uploaded) docs.
     source_file = Column(JSONB, nullable=True)
+
+    @property
+    def parse_status(self):
+        """Async-parse state for an uploaded doc (atlas #650): parsing|ready|failed, or None if authored
+        (not from an upload). Surfaced on DocumentResponse so the library can badge in-flight/failed docs."""
+        sf = self.source_file or {}
+        return sf.get("status") or None
+
+    @property
+    def parse_error(self):
+        return (self.source_file or {}).get("error") or None
     # ── Scan target (atlas #501): a GitHub repo the spec-writer VM clones + reads for GROUNDING,
     # independent of the owning project (repository_id). Lets a workspace-level (project-less) spec
     # attach a repo to scan without turning it into a project. NULL = nothing to scan (unless the doc
