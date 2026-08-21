@@ -169,6 +169,73 @@ def _reference_context(db, ref_ids, *, per_doc: int = 4000, max_docs: int = 6) -
     )
 
 
+def _graph_grounding(db, repository, spec_docs: list[tuple], *, max_specs: int = 4) -> tuple[str, int]:
+    """Graph-aware grounding (atlas #647) — the knowledge graph's complement to RAG. RAG retrieves
+    *similar prose*; the graph knows *meaning and consequence*. Two fail-open halves:
+
+      (a) Established terminology — the workspace's AUTHORED, canonical glossary definitions
+          (``term_definitions``). Telling the writer to reuse exact terms (not coin synonyms) is what
+          keeps a growing PRD corpus vocabulary-coherent — the thing embeddings can't enforce.
+      (b) Collision map — for the specs RAG already surfaced, the graph blast radius (``/impact``): which
+          are LOAD-BEARING (many downstream dependents) so the draft extends/references them rather than
+          silently contradicting or duplicating. This is the signal RAG structurally cannot produce.
+
+    Returns ``(block, term_count)``; ``('', 0)`` when neither half has anything (or no workspace)."""
+    ws_id = getattr(repository, "workspace_id", None)
+    if repository is None or not ws_id:
+        return "", 0
+    parts: list[str] = []
+    term_count = 0
+
+    # (a) Canonical terminology for this workspace (Postgres; no graph-svc needed).
+    try:
+        from ..models.term_definition import TermDefinition
+        terms = (db.query(TermDefinition)
+                 .filter(TermDefinition.workspace_id == ws_id)
+                 .order_by(TermDefinition.label.asc()).limit(40).all())
+        if terms:
+            lines = "\n".join(f"- **{t.label}** — {(t.definition or '').strip()[:160]}" for t in terms)
+            parts.append(
+                "Established terminology in this workspace — use these terms with these exact meanings; "
+                "do NOT coin synonyms for a concept already named here:\n" + lines)
+            term_count = len(terms)
+    except Exception:  # pragma: no cover
+        logger.debug("graph grounding: terms failed", exc_info=True)
+
+    # (b) Collision map — blast radius of the RAG-retrieved specs (graph-svc; per-call fail-open).
+    try:
+        from ..core.config import settings
+        from . import semantica_ingest
+        if settings.GRAPH_SVC_URL and spec_docs:
+            ns = f"ws_{ws_id}"
+            rows: list[str] = []
+            for did, title in spec_docs[:max_specs]:
+                try:
+                    r = semantica_ingest.graph_get(
+                        "/impact", {"namespace": ns, "node_id": f"{ns}:{did}", "max_depth": 4})
+                except Exception:
+                    continue
+                total = int(r.get("impacted_total") or 0)
+                if total <= 0:
+                    continue
+                by_type = r.get("by_type") or {}
+                top = ", ".join(f"{n} {t.lower()}" for t, n in
+                                sorted(by_type.items(), key=lambda kv: -kv[1])[:3])
+                rows.append(f"- **{title}** — {total} downstream item(s) depend on it"
+                            f"{(' (' + top + ')') if top else ''}.")
+            if rows:
+                parts.append(
+                    "Where this spec may overlap existing work — these related specs are load-bearing "
+                    "(things already depend on them). Extend or reference them; do NOT silently "
+                    "contradict or duplicate them:\n" + "\n".join(rows))
+    except Exception:  # pragma: no cover
+        logger.debug("graph grounding: impact failed", exc_info=True)
+
+    if not parts:
+        return "", 0
+    return "\n\n".join(parts), term_count
+
+
 def _retrieved_context(db, repository, query: str, *, doc_budget: int = 3000, code_limit: int = 6,
                        issue_limit: int = 5) -> tuple[str, dict]:
     """Auto-assemble a BOUNDED slice of the project's context relevant to the prompt — the single
@@ -183,6 +250,7 @@ def _retrieved_context(db, repository, query: str, *, doc_budget: int = 3000, co
         return "", {}
     parts: list[str] = []
     grounding = {"specs": 0, "code": 0, "issues": 0}
+    spec_docs: list[tuple] = []   # (document_id, title) of the retrieved specs — fed to graph grounding
 
     # 1. Similar specs & decisions (repo + workspace-scoped docs, ranked + budgeted).
     try:
@@ -198,6 +266,12 @@ def _retrieved_context(db, repository, query: str, *, doc_budget: int = 3000, co
                 for it in docs[:8])
             parts.append("Related specs & decisions in this project:\n" + block)
             grounding["specs"] = len(docs)
+            seen_ids: set = set()
+            for it in docs:
+                did = it["source_document_id"]
+                if did not in seen_ids:
+                    seen_ids.add(did)
+                    spec_docs.append((did, it.get("document_title") or "Untitled"))
     except Exception:  # pragma: no cover - retrieval is best-effort
         logger.debug("context retrieval: docs failed", exc_info=True)
 
@@ -236,6 +310,18 @@ def _retrieved_context(db, repository, query: str, *, doc_budget: int = 3000, co
                 grounding["issues"] = len(issues)
     except Exception:  # pragma: no cover
         logger.debug("context retrieval: issues failed", exc_info=True)
+
+    # 4. Graph-aware grounding (atlas #647): canonical workspace terminology + a collision map for the
+    #    retrieved specs (blast radius from the knowledge graph). Fail-open — enriches when the graph /
+    #    a glossary exist, never required.
+    try:
+        gblock, gterms = _graph_grounding(db, repository, spec_docs)
+        if gblock:
+            parts.append(gblock)
+        if gterms:
+            grounding["terms"] = gterms
+    except Exception:  # pragma: no cover
+        logger.debug("context retrieval: graph grounding failed", exc_info=True)
 
     if not parts:
         return "", {}

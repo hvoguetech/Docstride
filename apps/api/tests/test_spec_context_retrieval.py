@@ -37,6 +37,58 @@ def test_retrieved_context_repo_less_is_empty(db):
     assert spec_writer._retrieved_context(db, None, "anything") == ("", {})
 
 
+def _mk_ws(db, owner, repo):
+    from app.models.workspace import Workspace
+    ws = Workspace(name="SW", slug=f"sw-{owner.id.hex[:8]}", owner_id=owner.id)
+    db.add(ws); db.flush()
+    repo.workspace_id = ws.id; db.flush()
+    return ws
+
+
+def test_graph_grounding_adds_terms_and_collision(db, owner, repo, monkeypatch):
+    """Graph grounding (atlas #647): canonical glossary terms + a blast-radius collision map for the
+    RAG-retrieved specs both reach the writer prompt."""
+    from app.services import spec_writer, context_assembly, semantica_ingest
+    from app.core.config import settings
+    from app.models.term_definition import TermDefinition
+
+    ws = _mk_ws(db, owner, repo)
+    db.add(TermDefinition(workspace_id=ws.id, term_id=f"ws_{ws.id}:term:oms", label="OMS",
+                          definition="Order Management System — owns fulfilment.", status="verified"))
+    db.flush()
+    monkeypatch.setattr(context_assembly, "assemble",
+                        lambda *a, **k: {"items": [{"document_title": "Fulfilment Spec", "heading": "",
+                                                    "content": "Orders flow through the OMS.",
+                                                    "source_document_id": "d1"}]})
+    monkeypatch.setattr(settings, "GRAPH_SVC_URL", "https://graph-svc.example")
+    seen = {}
+    monkeypatch.setattr(semantica_ingest, "graph_get",
+                        lambda path, params: (seen.update(path=path, params=params) or
+                                              {"impacted_total": 12, "by_type": {"AC": 7, "Section": 5}}))
+
+    block, counts = spec_writer._retrieved_context(db, repo, "order fulfilment")
+    assert "Established terminology" in block and "OMS" in block          # canonical vocabulary
+    assert "load-bearing" in block and "Fulfilment Spec" in block         # collision map
+    assert "12 downstream item(s)" in block
+    assert counts["terms"] == 1
+    assert seen["path"] == "/impact" and seen["params"]["node_id"] == f"ws_{ws.id}:d1"
+
+
+def test_graph_grounding_fail_open_without_graph(db, owner, repo, monkeypatch):
+    """No GRAPH_SVC_URL + no glossary → no collision map, no terms count; drafting still gets RAG."""
+    from app.services import spec_writer, context_assembly
+    from app.core.config import settings
+
+    _mk_ws(db, owner, repo)
+    monkeypatch.setattr(context_assembly, "assemble",
+                        lambda *a, **k: {"items": [{"document_title": "S", "content": "x",
+                                                    "source_document_id": "d1"}]})
+    monkeypatch.setattr(settings, "GRAPH_SVC_URL", None)
+    block, counts = spec_writer._retrieved_context(db, repo, "q")
+    assert "load-bearing" not in block          # no collision map without the graph
+    assert "terms" not in counts                 # no glossary → no terms key
+
+
 def test_writer_contract_prefers_asking_over_guessing():
     """The locked writer contract tells it to ask, not invent, when a required section lacks info."""
     from app.services.spec_writer import _compose_system
