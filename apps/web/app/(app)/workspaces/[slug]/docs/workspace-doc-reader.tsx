@@ -9,9 +9,8 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import { apiFetch } from '@/lib/use-api';
+import { renderMarkdown } from '@/lib/render-markdown';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Loader2, Lock, PenLine } from 'lucide-react';
@@ -71,7 +70,9 @@ export function WorkspaceDocReader({ slug, docId }: { slug: string; docId: strin
 
   // Repo-less specs stay on the minimal reader + "Attach to a project" (repo-keyed actions can't run
   // without a project). Spec-writer / workspace drafts store MARKDOWN in content_text (content_html is empty), so render
-  // the markdown with prose styling; fall back to stored HTML for docs that only have that.
+  // it through the SHARED renderMarkdown (not ReactMarkdown) so specs render identically to the Builder
+  // Spec tab + repo editor — incl. the FR/AC reflow (each requirement on its own line) and cross-links.
+  // Fall back to stored HTML for docs that only have that.
   const md = doc.current_revision?.content_text?.trim();
   const html = doc.current_revision?.content_html?.trim();
   const readiness = doc.readiness ? (READINESS_LABEL[doc.readiness] ?? doc.readiness) : null;
@@ -88,9 +89,8 @@ export function WorkspaceDocReader({ slug, docId }: { slug: string; docId: strin
         </Button>
       </div>
       {md ? (
-        <article className="prose prose-sm max-w-none dark:prose-invert">
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>{md}</ReactMarkdown>
-        </article>
+        <article className="prose prose-sm max-w-none dark:prose-invert"
+          dangerouslySetInnerHTML={{ __html: renderMarkdown(md) }} />
       ) : html ? (
         <article className="prose prose-sm max-w-none dark:prose-invert" dangerouslySetInnerHTML={{ __html: html }} />
       ) : (
