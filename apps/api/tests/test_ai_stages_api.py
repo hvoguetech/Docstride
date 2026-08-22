@@ -65,7 +65,7 @@ def test_admin_unknown_provider_404(client, db, owner, support_ws):
 def test_admin_list_providers_returns_all(client, db, owner, support_ws):
     _make_super(db, owner)
     rows = client.get(_admin_base(support_ws)).json()
-    assert {r["provider"] for r in rows} == {"anthropic", "openai", "onyx"}
+    assert {r["provider"] for r in rows} == {"anthropic", "openai", "google", "openrouter", "onyx"}
     assert all("stage_count" in r and "kinds" in r and "stages" in r for r in rows)
 
 
@@ -132,6 +132,51 @@ def test_owner_clear_override_falls_back(client, db, owner, support_ws):
 def test_owner_route_requires_owner(client, support_ws, make_user):
     client.set_user(make_user(user_type="human"))
     assert client.get(_owner_base(support_ws)).status_code == 403
+
+
+# ── per-stage provider switch (multi-provider) ──────────────────────────────────────
+
+def test_gateway_providers_are_key_slots(client, support_ws):
+    """google/openrouter have no default stages — they surface as 'llm' key slots owners point to."""
+    eff = {p["provider"]: p for p in client.get(_owner_base(support_ws)).json()}
+    for p in ("google", "openrouter"):
+        assert eff[p]["stage_count"] == 0 and "llm" in eff[p]["kinds"]
+        assert eff[p]["available"] is False and eff[p]["source"] == "none"
+
+
+def test_owner_switch_stage_provider_and_model(client, db, owner, support_ws):
+    # Owner keys the OpenRouter slot, then points chat_intent at it with a (vendor/model) id.
+    assert client.put(f"{_owner_base(support_ws)}/openrouter", json={"api_key": "sk-or"}).status_code == 200
+    resp = client.put(f"{_owner_base(support_ws)}/stage/chat_intent",
+                      json={"provider": "openrouter", "model": "anthropic/claude-3.5-sonnet"})
+    assert resp.status_code == 200, resp.text
+    # The stage still lists under its home (anthropic) card, flagged on_other_provider, with the
+    # server-normalized routable id, and now resolves to the owner's OpenRouter key.
+    eff = {p["provider"]: p for p in client.get(_owner_base(support_ws)).json()}
+    ci = {s["stage"]: s for s in eff["anthropic"]["stages"]}["chat_intent"]
+    assert ci["provider"] == "openrouter" and ci["on_other_provider"] is True
+    assert ci["model"] == "openrouter/anthropic/claude-3.5-sonnet"
+
+
+def test_owner_non_anthropic_requires_model(client, support_ws):
+    resp = client.put(f"{_owner_base(support_ws)}/stage/chat_intent", json={"provider": "google"})
+    assert resp.status_code == 422
+
+
+def test_owner_cannot_switch_non_llm_stage(client, support_ws):
+    # dedup is an embedding stage — provider switching is LLM-only.
+    resp = client.put(f"{_owner_base(support_ws)}/stage/dedup", json={"provider": "openrouter", "model": "x"})
+    assert resp.status_code == 422
+
+
+def test_owner_reset_stage_restores_default_provider(client, db, owner, support_ws):
+    client.put(f"{_owner_base(support_ws)}/openrouter", json={"api_key": "sk-or"})
+    client.put(f"{_owner_base(support_ws)}/stage/chat_intent",
+               json={"provider": "openrouter", "model": "openai/gpt-4o"})
+    assert client.delete(f"{_owner_base(support_ws)}/stage/chat_intent").status_code == 204
+    eff = {p["provider"]: p for p in client.get(_owner_base(support_ws)).json()}
+    ci = {s["stage"]: s for s in eff["anthropic"]["stages"]}["chat_intent"]
+    assert ci["on_other_provider"] is False and ci["provider"] == "anthropic"
 
 
 # ── admin: list workspaces ────────────────────────────────────────────────────────

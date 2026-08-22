@@ -70,13 +70,17 @@ class StageBrief(BaseModel):
     label: str
     kind: str
     model: Optional[str] = None
+    provider: Optional[str] = None    # EFFECTIVE provider (per-stage override → default)
+    on_other_provider: bool = False   # true when this stage is pointed at a non-default provider
     overridden: bool = False          # true when an admin pinned a per-stage model
     disabled: bool = False            # true when this stage is hard-disabled (stage-specific)
 
 
 class StageModelUpdate(BaseModel):
-    """Admin per-stage override: pin a model and/or hard-disable just this stage.
-    The key still comes from the provider slot — no key here."""
+    """Per-stage override: switch the PROVIDER and/or pin a MODEL, and/or hard-disable just this
+    stage (admin only for disable). The key still comes from the target provider's slot — no key
+    here. A non-Anthropic provider requires a (LiteLLM-routable) model."""
+    provider: Optional[str] = None
     model: Optional[str] = None
     disabled: Optional[bool] = None
 

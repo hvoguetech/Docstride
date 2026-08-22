@@ -87,13 +87,17 @@ def resolve_stage(db: Session, workspace_id, stage: str) -> StageResolution:
         return StageResolution(stage=stage, available=False, source="none",
                                reason="no workspace context")
 
-    provider = st.default_provider
-    # KEY is per-PROVIDER (the slot); MODEL can be pinned per-STAGE (the escape hatch that the
-    # per-stage editor writes). A per-stage row need not carry a key — the key still comes from
-    # the provider slot, so overriding a model never requires re-entering a key.
+    # PROVIDER can be switched per-STAGE (the per-stage picker writes ``provider`` on the override
+    # row); the KEY still comes from that provider's slot, and the MODEL can be pinned per-stage.
+    # So the effective provider is the per-stage override's provider (owner beats admin) and only
+    # falls back to the stage's registry default — this is what lets an owner point, say,
+    # spec_writer at OpenRouter while chat_intent stays on Anthropic.
     admin_stage = _row(db, AIStageConfig, workspace_id, stage)
-    admin_slot = _row(db, AIStageConfig, workspace_id, provider)
     owner_stage = _row(db, AIStageOverride, workspace_id, stage)
+    provider = ((owner_stage.provider if owner_stage else None)
+                or (admin_stage.provider if admin_stage else None)
+                or st.default_provider)
+    admin_slot = _row(db, AIStageConfig, workspace_id, provider)
     owner_slot = _row(db, AIStageOverride, workspace_id, provider)
 
     # 1. Hard-disable (stage-specific or provider-wide) — a cost cap the owner cannot bypass.
@@ -149,6 +153,10 @@ def _platform_env(stage) -> tuple[Optional[str], Optional[str]]:
         return settings.ANTHROPIC_API_KEY, (stage.default_model or settings.SPEC_EXTRACTION_MODEL)
     if p == "openai":
         return settings.OPENAI_API_KEY, (stage.default_model or settings.DEDUP_EMBEDDING_MODEL)
+    if p == "google":
+        return getattr(settings, "GOOGLE_API_KEY", None) or getattr(settings, "GEMINI_API_KEY", None), None
+    if p == "openrouter":
+        return getattr(settings, "OPENROUTER_API_KEY", None), None
     if p == "onyx":
         return getattr(settings, "ONYX_API_KEY", None), None
     return None, None

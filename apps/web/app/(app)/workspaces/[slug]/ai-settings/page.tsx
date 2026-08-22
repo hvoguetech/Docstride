@@ -18,6 +18,7 @@ import { LlmBudgetCard } from './llm-budget-card';
 
 interface StageBrief {
   stage: string; label: string; kind: string; model: string | null;
+  provider?: string | null; on_other_provider?: boolean;
   overridden: boolean; disabled: boolean;
 }
 interface EffProvider {
@@ -36,30 +37,49 @@ const SOURCE_BADGE: Record<string, { label: string; cls: string }> = {
 interface Draft { api_key: string }
 const EMPTY: Draft = { api_key: '' };
 
-// Suggested model ids for the per-stage picker (free-text still allowed — datalist is just hints).
-const KNOWN_MODELS = ['claude-opus-5', 'claude-sonnet-5', 'claude-haiku-4-5', 'claude-opus-4-8', 'claude-fable-5'];
+// Providers that can back an LLM stage (the per-stage picker choices) + suggested model ids per
+// provider (free-text still allowed — the datalist is only hints). Google/OpenRouter ids are
+// normalized server-side (gemini-1.5-pro → gemini/gemini-1.5-pro), so bare ids are fine to type.
+const LLM_PROVIDERS = ['anthropic', 'openai', 'google', 'openrouter'] as const;
+const PROVIDER_LABEL: Record<string, string> = {
+  anthropic: 'Anthropic', openai: 'OpenAI', google: 'Google', openrouter: 'OpenRouter',
+};
+const MODELS_BY_PROVIDER: Record<string, string[]> = {
+  anthropic: ['claude-opus-5', 'claude-sonnet-5', 'claude-haiku-4-5', 'claude-opus-4-8', 'claude-fable-5'],
+  openai: ['gpt-4o', 'gpt-4o-mini', 'o3-mini', 'o3'],
+  google: ['gemini-1.5-pro', 'gemini-1.5-flash', 'gemini-2.0-flash'],
+  openrouter: ['openrouter/anthropic/claude-3.5-sonnet', 'openrouter/google/gemini-flash-1.5',
+               'openrouter/openai/gpt-4o', 'openrouter/meta-llama/llama-3.1-70b-instruct'],
+};
 
-// One stage row with an inline per-stage MODEL editor (atlas). Owners can pin a model for a single
-// LLM stage (e.g. a cheaper model for the chat intent router) — the key still comes from the provider
-// slot, so this never needs a key. Non-LLM stages (embeddings/KB) stay read-only.
+// One stage row with an inline per-stage PROVIDER + MODEL editor (atlas). Owners can point a single
+// LLM stage at a different provider (e.g. chat_intent on a cheap Gemini while spec_writer stays on
+// Claude) and/or pin its model. The key always comes from the target provider's slot, so this never
+// needs a key here. Non-LLM stages (embeddings/KB) stay read-only.
 function StageModelRow({ slug, s }: { slug: string; s: StageBrief }) {
   const qc = useQueryClient();
+  const homeProvider = s.provider || 'anthropic';
   const [editing, setEditing] = useState(false);
+  const [prov, setProv] = useState(homeProvider);
   const [val, setVal] = useState(s.model || '');
   const invalidate = () => qc.invalidateQueries({ queryKey: ['ws-ai-providers', slug] });
-  const setModel = useMutation({
-    mutationFn: (model: string) => apiFetch(`/workspaces/${slug}/ai-stages/stage/${s.stage}`,
-      { method: 'PUT', body: JSON.stringify({ model }) }),
-    onSuccess: () => { toast.success('Model set'); setEditing(false); invalidate(); },
-    onError: (e: any) => toast.error(e.message || 'Failed to set model'),
+  const save = useMutation({
+    mutationFn: (body: { provider: string; model: string }) =>
+      apiFetch(`/workspaces/${slug}/ai-stages/stage/${s.stage}`, { method: 'PUT', body: JSON.stringify(body) }),
+    onSuccess: () => { toast.success('Stage updated'); setEditing(false); invalidate(); },
+    onError: (e: any) => toast.error(e.message || 'Failed to update stage'),
   });
-  const clearModel = useMutation({
+  const reset = useMutation({
     mutationFn: () => apiFetch(`/workspaces/${slug}/ai-stages/stage/${s.stage}`, { method: 'DELETE' }),
-    onSuccess: () => { toast.success('Reset to provider default'); setEditing(false); invalidate(); },
+    onSuccess: () => { toast.success('Reset to default'); setEditing(false); invalidate(); },
     onError: (e: any) => toast.error(e.message || 'Failed to reset'),
   });
-  const busy = setModel.isPending || clearModel.isPending;
+  const busy = save.isPending || reset.isPending;
   const editable = s.kind === 'llm' && !s.disabled;
+  // A non-Anthropic provider requires a model id (the server enforces this too).
+  const canSave = prov === 'anthropic' || !!val.trim();
+  const startEdit = () => { setProv(homeProvider); setVal(s.model || ''); setEditing(true); };
+  const submit = () => { if (canSave) save.mutate({ provider: prov, model: val.trim() }); };
 
   return (
     <li className="flex flex-wrap items-center gap-1.5">
@@ -72,25 +92,38 @@ function StageModelRow({ slug, s }: { slug: string; s: StageBrief }) {
         </>
       ) : editing ? (
         <>
-          <input list={`models-${s.stage}`} value={val} autoFocus placeholder="model id (blank = default)"
+          <select value={prov} onChange={(e) => setProv(e.target.value)}
+            className="h-6 rounded border bg-background px-1 text-[11px]">
+            {LLM_PROVIDERS.map((p) => <option key={p} value={p}>{PROVIDER_LABEL[p]}</option>)}
+          </select>
+          <input list={`models-${s.stage}-${prov}`} value={val} autoFocus
+            placeholder={prov === 'anthropic' ? 'model id (blank = default)' : 'model id (required)'}
             onChange={(e) => setVal(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') setModel.mutate(val.trim()); if (e.key === 'Escape') setEditing(false); }}
-            className="h-6 w-52 rounded border bg-background px-1.5 text-[11px]" />
-          <datalist id={`models-${s.stage}`}>{KNOWN_MODELS.map((m) => <option key={m} value={m} />)}</datalist>
-          <button className="text-[10px] text-primary hover:underline" disabled={busy} onClick={() => setModel.mutate(val.trim())}>Save</button>
+            onKeyDown={(e) => { if (e.key === 'Enter') submit(); if (e.key === 'Escape') setEditing(false); }}
+            className="h-6 w-56 rounded border bg-background px-1.5 text-[11px]" />
+          <datalist id={`models-${s.stage}-${prov}`}>
+            {(MODELS_BY_PROVIDER[prov] || []).map((m) => <option key={m} value={m} />)}
+          </datalist>
+          <button className="text-[10px] text-primary hover:underline disabled:opacity-40"
+            disabled={busy || !canSave} onClick={submit}>Save</button>
           <button className="text-[10px] text-muted-foreground hover:underline" onClick={() => setEditing(false)}>Cancel</button>
         </>
       ) : (
         <>
           <button className={`text-[10px] ${editable ? 'hover:underline' : 'cursor-default'}`}
-            disabled={!editable} onClick={() => { setVal(s.model || ''); setEditing(true); }}
-            title={editable ? "Change this stage's model" : undefined}>
+            disabled={!editable} onClick={startEdit}
+            title={editable ? "Change this stage's provider / model" : undefined}>
             {s.model || 'default model'}
           </button>
+          {s.on_other_provider && (
+            <Badge variant="outline" className="border-purple-400 text-[9px] text-purple-600">
+              via {PROVIDER_LABEL[homeProvider] || homeProvider}
+            </Badge>
+          )}
           {s.overridden && <Badge variant="outline" className="border-blue-400 text-[9px] text-blue-600">custom</Badge>}
-          {s.overridden && editable && (
+          {(s.overridden || s.on_other_provider) && editable && (
             <button className="text-[10px] text-muted-foreground hover:underline" disabled={busy}
-              onClick={() => clearModel.mutate()} title="Reset to provider default">reset</button>
+              onClick={() => reset.mutate()} title="Reset to provider default">reset</button>
           )}
         </>
       )}
@@ -151,10 +184,12 @@ export default function WorkspaceAISettingsPage() {
       <div>
         <h1 className="flex items-center gap-2 text-2xl font-bold"><Sparkles className="h-6 w-6" /> AI Models</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          For <strong>this workspace only</strong>. Bring your own API key per provider to override the platform
-          default set by the admin — every AI stage on that provider uses it. Precedence: admin&nbsp;disable → your
-          override → admin key. You can&apos;t enable a provider the admin disabled. Platform-wide defaults live in the
-          admin &ldquo;Platform&nbsp;AI&rdquo; console.
+          For <strong>this workspace only</strong>. Bring your own API key per provider
+          (Anthropic, OpenAI, Google, OpenRouter) to override the platform default set by the admin. Then, per
+          stage, you can pick which provider &amp; model it runs on — e.g. keep the spec writer on Claude while the
+          chat intent router uses a cheaper Gemini; the key comes from that provider&apos;s slot. Precedence:
+          admin&nbsp;disable → your override → admin key. You can&apos;t enable a provider the admin disabled.
+          Platform-wide defaults live in the admin &ldquo;Platform&nbsp;AI&rdquo; console.
         </p>
       </div>
 
@@ -182,11 +217,17 @@ export default function WorkspaceAISettingsPage() {
                   </div>
                   <details className="mt-1 text-xs text-muted-foreground">
                     <summary className="cursor-pointer select-none hover:text-foreground">
-                      {p.stage_count} stage{p.stage_count === 1 ? '' : 's'}
+                      {p.stage_count === 0
+                        ? 'key slot · point any LLM stage here'
+                        : `${p.stage_count} stage${p.stage_count === 1 ? '' : 's'}`}
                       {!p.available && p.reason ? ` · ${p.reason}` : ''}
                     </summary>
                     <ul className="mt-1 space-y-1 pl-4">
-                      {(p.stages ?? []).map((s) => (
+                      {p.stage_count === 0 ? (
+                        <li className="text-muted-foreground/80">
+                          Set a key here, then open another provider&apos;s stage and switch it to {p.label}.
+                        </li>
+                      ) : (p.stages ?? []).map((s) => (
                         <StageModelRow key={s.stage} slug={slug} s={s} />
                       ))}
                     </ul>

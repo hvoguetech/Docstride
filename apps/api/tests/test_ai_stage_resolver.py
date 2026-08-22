@@ -120,6 +120,28 @@ def test_effective_model_helper(db, support_ws):
     assert R.effective_model(db, support_ws.id, STAGE) == "claude-haiku"
 
 
+def test_per_stage_provider_switch_uses_target_slot_key(db, support_ws):
+    # Owner keys the OpenRouter slot and points spec_scoring at it (model-only per-stage row).
+    db.add(AIStageOverride(workspace_id=support_ws.id, stage="openrouter", provider="openrouter",
+                           api_key_enc=encrypt_secret("or-key")))
+    db.add(AIStageOverride(workspace_id=support_ws.id, stage=STAGE, provider="openrouter",
+                           model="openrouter/anthropic/claude-3.5-sonnet"))
+    db.flush()
+    res = R.resolve_stage(db, support_ws.id, STAGE)
+    assert res.available is True and res.source == "owner"
+    assert res.provider == "openrouter" and res.api_key == "or-key"
+    assert res.model == "openrouter/anthropic/claude-3.5-sonnet"
+
+
+def test_per_stage_switch_blocked_by_target_provider_disable(db, support_ws):
+    # Admin-disabling the TARGET provider slot blocks a stage moved onto it (no sidestep).
+    db.add(AIStageConfig(workspace_id=support_ws.id, stage="openrouter", provider="openrouter", disabled=True))
+    db.add(AIStageOverride(workspace_id=support_ws.id, stage=STAGE, provider="openrouter", model="openrouter/x"))
+    db.flush()
+    res = R.resolve_stage(db, support_ws.id, STAGE)
+    assert res.available is False and res.source == "disabled"
+
+
 def test_superadmin_flag_defaults_false(db, make_user):
     u = make_user()
     db.flush()

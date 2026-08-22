@@ -91,16 +91,74 @@ def embedding_stages() -> tuple[str, ...]:
 
 @dataclass(frozen=True)
 class AIProvider:
-    key: str            # anthropic | openai | onyx  (matches AIStage.default_provider)
+    key: str            # anthropic | openai | google | openrouter | onyx
     label: str
 
 
 AI_PROVIDERS: Dict[str, AIProvider] = {
-    "anthropic": AIProvider("anthropic", "Anthropic (Claude)"),
-    "openai":    AIProvider("openai",    "OpenAI"),
-    "onyx":      AIProvider("onyx",      "Onyx (KnowledgeHub)"),
+    "anthropic":  AIProvider("anthropic",  "Anthropic (Claude)"),
+    "openai":     AIProvider("openai",     "OpenAI"),
+    "google":     AIProvider("google",     "Google (Gemini)"),
+    "openrouter": AIProvider("openrouter", "OpenRouter"),
+    "onyx":       AIProvider("onyx",       "Onyx (KnowledgeHub)"),
 }
 PROVIDER_KEYS = tuple(AI_PROVIDERS.keys())
+
+# Providers that can back an LLM (generation) stage — the choices offered by the per-stage
+# provider picker. No stage *defaults* to google/openrouter, but an owner can point one at them
+# (the key comes from that provider's slot). Embedding/KB providers are excluded.
+LLM_PROVIDER_KEYS = ("anthropic", "openai", "google", "openrouter")
+
+# LiteLLM model-id prefixes per provider. A per-stage model for a non-Anthropic provider is stored
+# and dispatched as a LiteLLM-routable id (``gemini/…``, ``openrouter/…``); OpenAI ids stay bare
+# (``gpt-4o``) since LiteLLM routes those natively. Anthropic uses its own SDK, no prefix.
+_LITELLM_PREFIX = {"google": "gemini/", "openrouter": "openrouter/"}
+# The prefixes a provider's OWN ids already carry, so we never double-prefix. This is per-provider
+# on purpose: OpenRouter ids are ``vendor/model`` (e.g. ``anthropic/claude-3.5-sonnet``), which must
+# still get the ``openrouter/`` prefix — a global "anthropic/ means anthropic" list would wrongly
+# skip it. Only ``openrouter/`` marks an already-qualified OpenRouter id.
+_OWN_PREFIXES = {
+    "google": ("gemini/", "google/", "vertex_ai/"),
+    "openrouter": ("openrouter/",),
+}
+
+
+def normalize_model_id(provider: str, model: str | None) -> str | None:
+    """Return ``model`` as a LiteLLM-routable id for ``provider``.
+
+    Prepends the provider prefix for google/openrouter when the id doesn't already carry the
+    provider's own prefix, so ``gemini-1.5-pro`` → ``gemini/gemini-1.5-pro`` and
+    ``anthropic/claude-3.5-sonnet`` (an OpenRouter id) → ``openrouter/anthropic/claude-3.5-sonnet``.
+    A stage's model alone is then enough for :mod:`llm` to pick the right backend. Anthropic/OpenAI
+    ids pass through. Empty/whitespace → None."""
+    if not model or not model.strip():
+        return None
+    m = model.strip()
+    p = (provider or "").lower()
+    prefix = _LITELLM_PREFIX.get(p)
+    if prefix and not m.startswith(_OWN_PREFIXES.get(p, ())):
+        return prefix + m
+    return m
+
+
+def provider_from_model_id(model: str | None) -> str | None:
+    """Infer the provider from a (possibly prefixed) model id, or None when ambiguous.
+
+    Lets :mod:`llm` route on the resolved model alone (which carries the prefix) without every
+    caller threading a provider through. Bare ``claude-…`` → anthropic; bare ``gpt-…``/``o[0-9]`` →
+    openai; recognized prefixes → their provider."""
+    if not model:
+        return None
+    m = model.strip().lower()
+    if m.startswith(("openrouter/",)):
+        return "openrouter"
+    if m.startswith(("gemini/", "google/", "vertex_ai/")):
+        return "google"
+    if m.startswith(("anthropic/", "claude-")):
+        return "anthropic"
+    if m.startswith(("openai/", "gpt-", "o1", "o3", "o4", "chatgpt")):
+        return "openai"
+    return None
 
 
 def is_provider(key: str) -> bool:
@@ -131,6 +189,10 @@ def kinds_for_provider(provider: str) -> tuple[str, ...]:
         kind = AI_STAGES[k].kind
         if kind not in seen:
             seen.append(kind)
+    # google/openrouter have no *default* stages but can back any LLM stage the owner points at
+    # them — surface an "llm" kind so the card reads as a usable key slot, not an empty one.
+    if not seen and provider in LLM_PROVIDER_KEYS:
+        return ("llm",)
     return tuple(seen)
 
 

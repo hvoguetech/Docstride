@@ -31,9 +31,89 @@ def is_enabled() -> bool:
     return bool(settings.SPEC_EXTRACTION_ENABLED and settings.ANTHROPIC_API_KEY)
 
 
+def _route_provider(provider: Optional[str], model: Optional[str]) -> str:
+    """The backend to dispatch to: explicit ``provider`` wins, else inferred from the model id,
+    else Anthropic (the historical default). Non-Anthropic providers route through LiteLLM."""
+    from . import ai_stages
+    p = (provider or "").lower() or ai_stages.provider_from_model_id(model) or "anthropic"
+    return p
+
+
+def _litellm_kwargs(mdl: str, *, api_key: Optional[str], stage: Optional[str],
+                    workspace_slug: Optional[str]) -> Optional[dict]:
+    """Base ``litellm.completion`` kwargs for a non-Anthropic call, or None when no key is available.
+
+    A RESOLVED key (a workspace BYO or admin key) is used DIRECTLY: the LiteLLM spend proxy holds only
+    platform *virtual* keys, so it can't dispatch a workspace's own Google/OpenRouter/OpenAI key. Only
+    when there's no explicit key do we route through the proxy (the platform-key path, which meters
+    spend). This is what makes BYO keys work whether or not the proxy is enabled."""
+    from . import llm_proxy
+    if api_key:
+        return {"model": mdl, "api_key": api_key}
+    if llm_proxy.enabled():
+        return {"model": llm_proxy.proxy_model(mdl), "api_base": settings.LLM_PROXY_URL,
+                "api_key": llm_proxy.current_key(),
+                "extra_body": {"metadata": llm_proxy.metadata(stage or "chat",
+                                                              workspace_slug or llm_proxy.current_ws())}}
+    return None
+
+
+def _complete_litellm(system: str, user: str, *, provider: str, model: Optional[str],
+                      api_key: Optional[str], stage: Optional[str], workspace_slug: Optional[str]) -> Optional[str]:
+    """Single-shot completion for a non-Anthropic provider via LiteLLM — raw text, or None on failure."""
+    from . import ai_stages
+    mdl = ai_stages.normalize_model_id(provider, model)
+    base = _litellm_kwargs(mdl, api_key=api_key, stage=stage, workspace_slug=workspace_slug) if mdl else None
+    if base is None:
+        logger.info("call_llm(litellm) skipped: no model/key for provider=%s", provider)
+        return None
+    try:
+        import litellm
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        resp = litellm.completion(**base, messages=messages, temperature=0)
+        return resp["choices"][0]["message"]["content"]
+    except Exception:
+        logger.exception("call_llm(litellm) failed for provider=%s", provider)
+        return None
+
+
+def _stream_litellm(
+    system: str, user: str, *, provider: str, model: Optional[str], api_key: Optional[str],
+    on_delta: Optional[Callable[[str, str], None]], stage: Optional[str], workspace_slug: Optional[str],
+) -> Optional[str]:
+    """Streaming completion for a non-Anthropic provider via LiteLLM (google/openai/openrouter).
+
+    Mirrors :func:`stream_llm`'s contract — emits ``on_delta("text", …)`` fragments and returns the
+    full answer, or None on failure. No thinking deltas (Anthropic-only feature)."""
+    from . import ai_stages
+    mdl = ai_stages.normalize_model_id(provider, model)
+    base = _litellm_kwargs(mdl, api_key=api_key, stage=stage, workspace_slug=workspace_slug) if mdl else None
+    if base is None:
+        logger.info("stream_llm(litellm) skipped: no model/key for provider=%s", provider)
+        return None
+    try:
+        import litellm
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        parts: list[str] = []
+        for chunk in litellm.completion(**base, messages=messages, stream=True):
+            try:
+                piece = chunk["choices"][0]["delta"].get("content")
+            except (KeyError, IndexError, AttributeError, TypeError):
+                piece = None
+            if piece:
+                parts.append(piece)
+                if on_delta:
+                    on_delta("text", piece)
+        return "".join(parts)
+    except Exception:
+        logger.exception("stream_llm(litellm) failed for provider=%s", provider)
+        return None
+
+
 def call_llm(
     system: str, user: str, *, model: Optional[str] = None, api_key: Optional[str] = None,
     stage: Optional[str] = None, workspace_slug: Optional[str] = None,
+    provider: Optional[str] = None,
 ) -> Optional[str]:
     """Single-shot completion. Returns the model's text, or None when disabled/failed.
 
@@ -41,10 +121,22 @@ def call_llm(
     falls back to the platform env key. The master switch (SPEC_EXTRACTION_ENABLED) still
     applies. Kept synchronous so callers can run it inside ``asyncio.to_thread``.
 
-    When the LiteLLM proxy is enabled (atlas #490) the call routes through it (which holds the
+    ``provider`` selects the backend (else inferred from the model id, else Anthropic). Anthropic
+    uses the native SDK below; google/openai/openrouter route through LiteLLM (:func:`_complete_litellm`),
+    calling the resolved key directly so a workspace's BYO key works regardless of the proxy.
+
+    When the LiteLLM proxy is enabled (atlas #490) the Anthropic path routes through it (which holds the
     provider key + meters spend) instead of straight to Anthropic; ``stage``/``workspace_slug``
     tag the spend row. On any proxy error it falls back to the direct provider call.
     """
+    prov = _route_provider(provider, model)
+    if prov != "anthropic":
+        if not settings.SPEC_EXTRACTION_ENABLED:
+            logger.info("LLM call skipped: extraction disabled")
+            return None
+        return _complete_litellm(system, user, provider=prov, model=model, api_key=api_key,
+                                 stage=stage, workspace_slug=workspace_slug)
+
     key = api_key or settings.ANTHROPIC_API_KEY
     if not (settings.SPEC_EXTRACTION_ENABLED and key):
         logger.info("LLM call skipped: no Anthropic key (workspace or env) or extraction disabled")
@@ -94,14 +186,22 @@ def call_llm_document(
     system: str, user: str, *, document: bytes, media_type: str = "application/pdf",
     model: Optional[str] = None, api_key: Optional[str] = None,
     stage: Optional[str] = None, workspace_slug: Optional[str] = None,
-    max_tokens: Optional[int] = None,
+    max_tokens: Optional[int] = None, provider: Optional[str] = None,
 ) -> Optional[str]:
     """Single-shot completion over an attached DOCUMENT (atlas #652) — the same client/proxy/fallback
     path as :func:`call_llm`, but the user turn carries an Anthropic document block (base64 PDF) plus the
     instruction text. Used by the AI document parser (Claude reads the PDF directly — layout + OCR).
     Returns the model's text, or None when disabled. Raises on a hard provider error (the caller decides
-    whether to fall back to Docling)."""
+    whether to fall back to Docling).
+
+    Document blocks are Anthropic-specific, so a non-Anthropic provider returns None here — the caller
+    then falls back to its non-LLM parser (Docling). Point the ``spec_extraction`` stage at Anthropic
+    to use direct PDF reading."""
     import base64
+
+    if _route_provider(provider, model) != "anthropic":
+        logger.info("AI document parse skipped: provider is not Anthropic (falling back to Docling)")
+        return None
 
     key = api_key or settings.ANTHROPIC_API_KEY
     if not (settings.SPEC_EXTRACTION_ENABLED and key):
@@ -154,6 +254,7 @@ def stream_llm(
     thinking: bool = True,
     stage: Optional[str] = None,
     workspace_slug: Optional[str] = None,
+    provider: Optional[str] = None,
 ) -> Optional[str]:
     """Streaming completion that surfaces the model's reasoning + answer incrementally.
 
@@ -168,7 +269,19 @@ def stream_llm(
     Opus 4.7/4.8, Sonnet 5, and Fable 5 and returns a 400. If a (very old) model rejects the
     thinking config, we retry once without it so it still streams an answer; any other failure
     returns ``None`` like ``call_llm``.
+
+    ``provider`` selects the backend (else inferred from the model id, else Anthropic). Anthropic
+    streams via the native SDK below (with thinking); google/openai/openrouter stream through
+    LiteLLM (text deltas only — thinking is an Anthropic feature).
     """
+    prov = _route_provider(provider, model)
+    if prov != "anthropic":
+        if not settings.SPEC_EXTRACTION_ENABLED:
+            logger.info("stream_llm skipped: extraction disabled")
+            return None
+        return _stream_litellm(system, user, provider=prov, model=model, api_key=api_key,
+                               on_delta=on_delta, stage=stage, workspace_slug=workspace_slug)
+
     key = api_key or settings.ANTHROPIC_API_KEY
     if not (settings.SPEC_EXTRACTION_ENABLED and key):
         logger.info("stream_llm skipped: no Anthropic key (workspace or env) or extraction disabled")

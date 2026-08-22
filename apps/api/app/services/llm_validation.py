@@ -34,6 +34,18 @@ def validate_provider_key(provider: str, api_key: str) -> None:
         elif provider == "openai":
             import openai  # lazy
             openai.OpenAI(api_key=key).models.list()
+        elif provider == "openrouter":
+            # OpenRouter is OpenAI-compatible — probe the same metadata endpoint via a base_url.
+            import openai  # lazy
+            openai.OpenAI(api_key=key, base_url="https://openrouter.ai/api/v1").models.list()
+        elif provider == "google":
+            # Gemini (AI Studio) — a keyed GET to the models endpoint authenticates without spend.
+            # urllib keeps this dependency-free; a 4xx (bad/rotated key) raises HTTPError below.
+            import urllib.request, urllib.parse, urllib.error  # lazy
+            url = ("https://generativelanguage.googleapis.com/v1beta/models"
+                   f"?pageSize=1&key={urllib.parse.quote(key)}")
+            with urllib.request.urlopen(url, timeout=10) as resp:
+                resp.read(1)
         elif provider == "onyx":
             # Onyx keys aren't provider-probeable here; accept non-empty (validated on use).
             return

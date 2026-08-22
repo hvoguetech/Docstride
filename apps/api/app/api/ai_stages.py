@@ -83,6 +83,34 @@ def _validate_or_422(provider: str, key: str) -> None:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
 
 
+def _apply_provider_model(row, st, data: StageModelUpdate) -> None:
+    """Mutate a per-stage override/config ``row`` from ``data``: optionally switch the PROVIDER and
+    set a (LiteLLM-normalized) MODEL. Enforces that a non-Anthropic provider carries a routable
+    model — the invariant :mod:`llm` relies on to route on the model id alone (no key stored here;
+    it comes from the target provider's slot). Raises 422 on an invalid combination."""
+    target = None
+    if data.provider is not None:
+        target = (data.provider.strip().lower() or None)
+        if target is not None:
+            if st.kind != "llm":
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                    detail="Only LLM stages can switch provider.")
+            if target not in ai_stages.LLM_PROVIDER_KEYS:
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                    detail=f"{target!r} can't back an LLM stage.")
+            row.provider = target
+    eff = row.provider or st.default_provider
+    if data.model is not None:
+        row.model = ai_stages.normalize_model_id(eff, data.model.strip() or None)
+    elif target is not None:
+        # provider changed without a new model → reset it, so a stale cross-provider id can't leak.
+        row.model = None
+    if eff != "anthropic" and not row.model:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail=f"Select a model id for {eff} (e.g. gemini-1.5-pro, gpt-4o, "
+                                   "or an openrouter/… id).")
+
+
 def _rows(db: Session, ws_id) -> tuple[dict, dict]:
     admin = {r.stage: r for r in db.query(AIStageConfig).filter(AIStageConfig.workspace_id == ws_id).all()}
     owner = {r.stage: r for r in db.query(AIStageOverride).filter(AIStageOverride.workspace_id == ws_id).all()}
@@ -98,10 +126,15 @@ def _provider_meta(db: Session, ws_id, provider: str) -> dict:
         st = ai_stages.get_stage(k)
         a_stage, a_slot = admin.get(k), admin.get(provider)
         o_stage, o_slot = owner.get(k), owner.get(provider)
+        # Effective provider: a per-stage override can point the stage at another provider's slot.
+        eff_provider = ((o_stage.provider if o_stage else None)
+                        or (a_stage.provider if a_stage else None)
+                        or st.default_provider)
         model = next((r.model for r in (o_stage, o_slot, a_stage, a_slot) if r and r.model),
                      st.default_model or None)
         briefs.append(StageBrief(
             stage=k, label=st.label, kind=st.kind, model=model,
+            provider=eff_provider, on_other_provider=(eff_provider != st.default_provider),
             overridden=bool((a_stage and a_stage.model) or (o_stage and o_stage.model)),
             disabled=bool(a_stage and a_stage.disabled),
         ))
@@ -196,8 +229,9 @@ async def admin_set_stage_model(workspace_id: str, stage: str, data: StageModelU
         cfg = AIStageConfig(workspace_id=ws.id, stage=stage, provider=st.default_provider,
                             created_by_id=current_user.id)
         db.add(cfg)
-    if data.model is not None:
-        cfg.model = data.model.strip() or None
+    # disable-only updates skip the provider/model invariant (a hard-disable never needs a model).
+    if data.provider is not None or data.model is not None:
+        _apply_provider_model(cfg, st, data)
     if data.disabled is not None:
         cfg.disabled = data.disabled
     db.commit()
@@ -229,21 +263,34 @@ async def admin_clear_stage_model(workspace_id: str, stage: str, db: Session = D
 # ── owner (workspace owner, self) ────────────────────────────────────────────────
 
 def _effective_provider(db: Session, ws_id, provider: str) -> EffectiveProviderStatus:
-    """Resolve a representative stage of the provider — every stage on the provider
-    shares its slot key, so the source/availability is uniform for the slot."""
-    stages = ai_stages.stages_for_provider(provider)
-    rep = stages[0] if stages else provider
-    res = resolve_stage(db, ws_id, rep)
+    """Resolve the source/availability of a provider SLOT — every stage on the provider shares its
+    slot key, so it's uniform for the slot."""
     override = (db.query(AIStageOverride)
                 .filter(AIStageOverride.workspace_id == ws_id, AIStageOverride.stage == provider).first())
     admin = (db.query(AIStageConfig)
              .filter(AIStageConfig.workspace_id == ws_id, AIStageConfig.stage == provider).first())
+    stages = ai_stages.stages_for_provider(provider)
+    if stages:
+        # A stage-backed provider resolves through the normal 3-tier precedence.
+        res = resolve_stage(db, ws_id, stages[0])
+        available, source, reason = res.available, res.source, res.reason
+    else:
+        # A pure key slot (google/openrouter today) has no default stage to resolve — availability
+        # is simply "a key is present and the admin hasn't disabled it". Owners point stages here.
+        if admin is not None and admin.disabled:
+            available, source, reason = False, "disabled", "disabled by platform admin"
+        elif override is not None and override.api_key_enc:
+            available, source, reason = True, "owner", None
+        elif admin is not None and admin.api_key_enc:
+            available, source, reason = True, "admin", None
+        else:
+            available, source, reason = False, "none", "no key configured"
     return EffectiveProviderStatus(
         **_provider_meta(db, ws_id, provider),
-        available=res.available, source=res.source,
+        available=available, source=source,
         has_owner_override=bool(override and override.api_key_enc),
         admin_disabled=bool(admin and admin.disabled),
-        reason=res.reason,
+        reason=reason,
     )
 
 
@@ -297,25 +344,28 @@ async def owner_clear_override(slug: str, provider: str, db: Session = Depends(g
 @owner_router.put("/stage/{stage}", response_model=EffectiveProviderStatus)
 async def owner_set_stage_model(slug: str, stage: str, data: StageModelUpdate,
                                 db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    """Pin the MODEL for a single stage (workspace owner). No key needed — the key still comes from
-    the provider slot, so per-stage model switching never requires re-entering a key. The owner can't
-    touch a stage/provider the platform admin has hard-disabled."""
+    """Switch the PROVIDER and/or pin the MODEL for a single stage (workspace owner). No key needed —
+    the key comes from the target provider's slot, so switching never requires re-entering a key. The
+    owner can't touch a stage, or move it onto a provider, the platform admin has hard-disabled."""
     ws = _ws_owner_or_403(db, slug, current_user)
     st = _stage_or_404(stage)
+    ov = (db.query(AIStageOverride)
+          .filter(AIStageOverride.workspace_id == ws.id, AIStageOverride.stage == stage).first())
+    # The disable check must cover the EFFECTIVE provider the stage will run on (a switch target
+    # beats the existing/registry default), so you can't sidestep an admin disable by moving slots.
+    eff = ((data.provider.strip().lower() if data.provider else None)
+           or (ov.provider if ov else None) or st.default_provider)
     admin_stage = (db.query(AIStageConfig)
                    .filter(AIStageConfig.workspace_id == ws.id, AIStageConfig.stage == stage).first())
     admin_slot = (db.query(AIStageConfig)
-                  .filter(AIStageConfig.workspace_id == ws.id, AIStageConfig.stage == st.default_provider).first())
+                  .filter(AIStageConfig.workspace_id == ws.id, AIStageConfig.stage == eff).first())
     if (admin_stage is not None and admin_stage.disabled) or (admin_slot is not None and admin_slot.disabled):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT,
-                            detail="This stage is disabled by the platform admin.")
-    ov = (db.query(AIStageOverride)
-          .filter(AIStageOverride.workspace_id == ws.id, AIStageOverride.stage == stage).first())
+                            detail="This stage (or the target provider) is disabled by the platform admin.")
     if ov is None:
         ov = AIStageOverride(workspace_id=ws.id, stage=stage, provider=st.default_provider)
         db.add(ov)
-    if data.model is not None:
-        ov.model = data.model.strip() or None
+    _apply_provider_model(ov, st, data)
     db.commit()
     return _effective_provider(db, ws.id, st.default_provider)
 

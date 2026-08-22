@@ -34,8 +34,8 @@ class AIStageConfig(Base):
         nullable=False, index=True,
     )
     stage = Column(String(64), nullable=False)      # one of ai_stages.STAGE_KEYS
-    provider = Column(String(32), nullable=True)    # anthropic | openai | onyx
-    model = Column(String(100), nullable=True)      # single pinned model
+    provider = Column(String(32), nullable=True)    # ai_stages.PROVIDER_KEYS (anthropic|openai|google|openrouter|onyx)
+    model = Column(String(100), nullable=True)      # single pinned model, incl. prefixed openrouter/… & gemini/… ids
     api_key_enc = Column(Text, nullable=True)       # Fernet-encrypted
     # Hard cap: when true the stage is OFF for this workspace even if the owner has a key.
     disabled = Column(Boolean, nullable=False, server_default="false", default=False)
