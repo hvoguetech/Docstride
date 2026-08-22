@@ -12,11 +12,12 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Textarea } from '@/components/ui/textarea';
-import { Boxes, ArrowLeft, Loader2, Sparkles, CheckCircle2 } from 'lucide-react';
+import { Boxes, ArrowLeft, Loader2, Sparkles, CheckCircle2, FolderOpen, FileText } from 'lucide-react';
 import { ModelView, type PModel } from '../product-model-view';
 
 interface Product {
   id: string; name: string; slug: string; description?: string | null;
+  folder_id?: string | null;
   model?: PModel | null; model_draft?: PModel | null; model_confirmed_at?: string | null;
 }
 
@@ -76,6 +77,9 @@ export default function ProductDetailPage() {
 
       {actionError && <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">{actionError}</div>}
 
+      {/* Documents — the product's folder + scaffolded knowledge base (atlas #662/#663) */}
+      {product.folder_id && <ProductDocsCard slug={slug} folderId={product.folder_id} />}
+
       {/* Onboard — teach the product from a doc */}
       <Card>
         <CardHeader>
@@ -132,5 +136,51 @@ export default function ProductDetailPage() {
         </CardContent>
       </Card>
     </div>
+  );
+}
+
+// The product's Documents folder (atlas #662) + its scaffolded knowledge base (#663). Lists the
+// folder's immediate contents; a document opens deep-linked in the Documents explorer.
+function ProductDocsCard({ slug, folderId }: { slug: string; folderId: string }) {
+  const { data, loading } = useApi<{
+    folders: { id: string; name: string }[];
+    documents: { id: string; title: string }[];
+  }>(`/workspaces/${slug}/folders/${folderId}/contents`);
+  const folders = data?.folders ?? [];
+  const docs = data?.documents ?? [];
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex items-center justify-between">
+          <CardTitle className="flex items-center gap-2 text-base"><FolderOpen className="h-4 w-4" /> Documents</CardTitle>
+          <Button variant="outline" size="sm" asChild>
+            <Link href={`/workspaces/${slug}/docs`}>Open in Documents</Link>
+          </Button>
+        </div>
+        <CardDescription>This product&apos;s folder — where onboarding uploads land and its knowledge base lives.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        {loading ? (
+          <div className="flex justify-center py-6"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>
+        ) : (folders.length || docs.length) ? (
+          <div className="divide-y">
+            {folders.map((f) => (
+              <Link key={f.id} href={`/workspaces/${slug}/docs`}
+                className="flex items-center gap-2 py-2 text-sm transition-colors hover:text-primary">
+                <FolderOpen className="h-4 w-4 shrink-0 text-muted-foreground" /> {f.name}
+              </Link>
+            ))}
+            {docs.map((d) => (
+              <Link key={d.id} href={`/workspaces/${slug}/docs?doc=${d.id}`}
+                className="flex items-center gap-2 py-2 text-sm transition-colors hover:text-primary">
+                <FileText className="h-4 w-4 shrink-0 text-muted-foreground" /> {d.title}
+              </Link>
+            ))}
+          </div>
+        ) : (
+          <p className="py-4 text-sm text-muted-foreground">This product&apos;s folder is empty.</p>
+        )}
+      </CardContent>
+    </Card>
   );
 }

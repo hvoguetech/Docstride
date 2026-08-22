@@ -75,6 +75,27 @@ def test_from_upload_lands_in_product_folder(client, db, owner, monkeypatch):
     assert str(doc.product_id) == pr["id"]
 
 
+def test_create_product_scaffolds_docs_skeleton(client, db, owner):
+    ws = _ws(db, owner)
+    pr = client.post(f"/api/v1/workspaces/{ws.slug}/products", json={"name": "Zeta"}).json()
+    root_id = pr["folder_id"]
+    # the /docs subtree is created under the product root
+    docs = db.query(Folder).filter(Folder.workspace_id == ws.id, Folder.parent_id == root_id,
+                                   Folder.name == "docs").first()
+    assert docs is not None
+    product_sub = db.query(Folder).filter(Folder.parent_id == docs.id, Folder.name == "product").first()
+    assert product_sub is not None
+    # empty homes for code apps + skills exist too
+    names = {f.name for f in db.query(Folder).filter(Folder.parent_id == root_id).all()}
+    assert {"docs", ".claude", "backend", "frontend", "mobile"} <= names
+    # seed docs are created and homed on the product
+    titles = {d.title for d in db.query(Document).filter(Document.product_id == pr["id"]).all()}
+    assert {"CLAUDE.md", "AGENTS.md", "README.md", "overview.md", "standards.md"} <= titles
+    overview = db.query(Document).filter(Document.folder_id == product_sub.id,
+                                         Document.title == "overview.md").first()
+    assert overview is not None and overview.current_revision_id is not None
+
+
 def test_rename_product_renames_its_folder(client, db, owner):
     ws = _ws(db, owner)
     pr = client.post(f"/api/v1/workspaces/{ws.slug}/products", json={"name": "Alpha"}).json()

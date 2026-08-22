@@ -163,6 +163,12 @@ async def create_product(
     db.add(product)
     db.flush()   # need product.id before creating its Documents folder
     _ensure_product_folder(db, ws, product)   # a folder named after the product (atlas #662)
+    # Seed the standard folder + docs skeleton under that folder (atlas #663) — best-effort.
+    if product.folder_id:
+        root = db.query(Folder).filter(Folder.id == product.folder_id).first()
+        if root is not None:
+            from ..services.product_scaffold import scaffold_product
+            scaffold_product(db, ws, product, root, current_user)
     db.commit()
     db.refresh(product)
     return _serialize(db, product, detail=True)

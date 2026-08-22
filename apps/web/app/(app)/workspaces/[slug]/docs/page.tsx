@@ -16,7 +16,9 @@ import { WorkspaceSpecsOverview } from './workspace-specs-overview';
 
 export default function WorkspaceDocsIndexPage() {
   const { slug } = useParams<{ slug: string }>();
-  const initial = useSearchParams().get('view') === 'specs' ? 'specs' : 'docs';
+  const sp = useSearchParams();
+  const initial = sp.get('view') === 'specs' ? 'specs' : 'docs';
+  const initialDoc = sp.get('doc');   // deep-link a document pre-selected (e.g. from a product)
   const [view, setView] = useState(initial);
 
   return (
@@ -30,7 +32,7 @@ export default function WorkspaceDocsIndexPage() {
         </TabsTrigger>
       </TabsList>
       <TabsContent value="docs" className="min-h-0 flex-1">
-        <WorkspaceDocsExplorer slug={slug} />
+        <WorkspaceDocsExplorer slug={slug} initialDocId={initialDoc} />
       </TabsContent>
       <TabsContent value="specs" className="min-h-0 flex-1 overflow-y-auto p-3">
         <WorkspaceSpecsOverview slug={slug} />
