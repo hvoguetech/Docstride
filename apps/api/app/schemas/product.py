@@ -15,6 +15,7 @@ class ProductUpdate(BaseModel):
     name: Optional[str] = None
     description: Optional[str] = None
     slug: Optional[str] = None
+    business_profile: Optional[dict] = None   # per-product override of the workspace profile (#656)
 
 
 class ProductResponse(BaseModel):
@@ -29,6 +30,10 @@ class ProductResponse(BaseModel):
     model: Optional[dict[str, Any]] = None
     model_draft: Optional[dict[str, Any]] = None
     model_confirmed_at: Optional[str] = None
+    # Business profile: this product's own override (business_profile) + the EFFECTIVE one it grounds on
+    # (own override → workspace default). {website, summary}. (#656)
+    business_profile: Optional[dict] = None
+    effective_business_profile: Optional[dict] = None
 
 
 class OnboardRequest(BaseModel):

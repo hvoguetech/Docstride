@@ -48,7 +48,7 @@ def test_onboard_concatenates_docs_and_text(client, db, owner, monkeypatch):
     from app.services import product_onboard
     seen = {}
     monkeypatch.setattr(product_onboard, "draft_model",
-                        lambda _db, _product, source: (seen.update(source=source) or {"identity": {"name": "Acme"}}))
+                        lambda _db, _product, source, business_context=None: (seen.update(source=source) or {"identity": {"name": "Acme"}}))
     r = client.post(f"/api/v1/workspaces/{ws.slug}/products/{p.id}/onboard",
                     json={"text": "pasted note", "document_ids": [str(d1.id), str(d2.id)]})
     assert r.status_code == 200, r.text

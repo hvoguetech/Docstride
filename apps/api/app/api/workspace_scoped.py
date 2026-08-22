@@ -730,6 +730,57 @@ async def reparse_document(
     return {"id": str(doc.id), "status": "parsing", "parser": parser}
 
 
+# ── Business profile (atlas #656): company context that grounds product onboarding ──────────────
+
+class _BusinessProfileBody(BaseModel):
+    website: Optional[str] = None
+    summary: str = ""
+
+
+class _ResearchBody(BaseModel):
+    website: str
+
+
+@router.post("/business-profile/research")
+async def research_business_profile(
+    slug: str, body: _ResearchBody,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Fetch the given company website + AI-summarise the business (a DRAFT the human edits + saves via
+    PUT). Owner/admin only. The fetch is SSRF-guarded (public http(s) hosts only)."""
+    workspace, _is_member, is_manager = _ws_access(slug, db, current_user)
+    if not is_manager:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the workspace owner or an admin can research the business profile")
+    from ..services import business_profile as bp
+    try:
+        summary = bp.research(db, workspace.id, body.website)
+    except bp.BusinessProfileError as e:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
+    return {"website": (body.website or "").strip(), "summary": summary}
+
+
+@router.put("/business-profile")
+async def set_business_profile(
+    slug: str, body: _BusinessProfileBody,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Save the workspace's business profile (owner/admin). {website, summary} — grounds every product's
+    onboarding; a product may override it."""
+    workspace, _is_member, is_manager = _ws_access(slug, db, current_user)
+    if not is_manager:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the workspace owner or an admin can set the business profile")
+    workspace.business_profile = {
+        "website": (body.website or "").strip() or None,
+        "summary": (body.summary or "").strip(),
+    }
+    db.commit()
+    return workspace.business_profile
+
+
 # ── Workspace Dashboard ──────────────────────────────────────
 
 

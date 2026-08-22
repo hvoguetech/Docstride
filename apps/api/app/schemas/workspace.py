@@ -36,6 +36,7 @@ class WorkspaceResponse(BaseModel):
     description: Optional[str] = None
     owner_id: uuid.UUID
     doc_parser: Optional[str] = None   # workspace default parser (atlas #652); None ⇒ 'docling'
+    business_profile: Optional[dict] = None   # {website, summary} — grounds product onboarding (#656)
     created_at: datetime
     updated_at: datetime
 

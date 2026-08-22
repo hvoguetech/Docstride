@@ -57,6 +57,14 @@ def _unique_slug(db: Session, workspace_id, base: str, exclude_id=None) -> str:
         candidate = f"{base}-{n}"
 
 
+def _effective_business_profile(db: Session, p: Product) -> Optional[dict]:
+    """The product's own business_profile override, else its workspace's default (#656)."""
+    if p.business_profile:
+        return p.business_profile
+    ws = db.query(Workspace).filter(Workspace.id == p.workspace_id).first()
+    return ws.business_profile if ws else None
+
+
 def _serialize(db: Session, p: Product, *, detail: bool = False) -> ProductResponse:
     project_count = db.query(func.count(Repository.id)).filter(Repository.product_id == p.id).scalar() or 0
     spec_count = db.query(func.count(Document.id)).filter(Document.product_id == p.id).scalar() or 0
@@ -68,6 +76,8 @@ def _serialize(db: Session, p: Product, *, detail: bool = False) -> ProductRespo
         model=(p.model if detail else None),
         model_draft=(p.model_draft if detail else None),
         model_confirmed_at=(str(p.model_confirmed_at) if (detail and p.model_confirmed_at) else None),
+        business_profile=(p.business_profile if detail else None),
+        effective_business_profile=(_effective_business_profile(db, p) if detail else None),
     )
 
 
@@ -135,9 +145,11 @@ async def update_product(
         p.slug = _unique_slug(db, ws.id, data.slug, exclude_id=p.id)
     if data.description is not None:
         p.description = data.description
+    if data.business_profile is not None:
+        p.business_profile = data.business_profile or None   # {} / empty ⇒ clear the override (#656)
     db.commit()
     db.refresh(p)
-    return _serialize(db, p)
+    return _serialize(db, p, detail=True)
 
 
 @router.delete("/{product_id}")
@@ -228,8 +240,13 @@ def onboard_product(
     if not source:
         raise HTTPException(400, "Provide text or a document to onboard.")
 
+    # Ground the draft in the BUSINESS (atlas #656): prepend the effective business profile so the model
+    # (and its thesis) understand the company the product serves.
+    bp = _effective_business_profile(db, p)
+    biz = (bp or {}).get("summary") if isinstance(bp, dict) else None
+
     try:
-        model = product_onboard.draft_model(db, p, source)
+        model = product_onboard.draft_model(db, p, source, business_context=(biz or None))
     except (ValueError, RuntimeError) as e:
         raise HTTPException(400, str(e))
     p.model_draft = model

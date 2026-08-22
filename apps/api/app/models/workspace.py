@@ -1,7 +1,7 @@
 """Workspace model for multi-repo organization."""
 
 from sqlalchemy import Column, String, DateTime, Text, ForeignKey, Boolean, Numeric
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
 import uuid
@@ -61,6 +61,11 @@ class Workspace(Base):
     # the default) or 'ai' (LLM/Claude document parse — handles scanned/complex PDFs + OCR, costs a
     # per-doc LLM call). A per-doc Re-parse can override this. NULL ⇒ DOC_PARSER_DEFAULT.
     doc_parser = Column(String(16), nullable=True)  # one of DOC_PARSERS
+
+    # Workspace business/company context (atlas #656): {website, summary} — the default that grounds
+    # every product's onboarding (a product can override it). Human-owned: the summary is agent-drafted
+    # from the website but a person edits + saves it. NULL ⇒ not set.
+    business_profile = Column(JSONB, nullable=True)
 
     # Bring-your-own object storage (artifacts/files). When fully set, the workspace's repos
     # upload/download artifacts to THIS bucket instead of the central one. Secret is encrypted

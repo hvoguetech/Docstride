@@ -11,6 +11,7 @@ export interface KV {
 }
 export interface PModel {
   identity?: string;
+  thesis?: string;
   personas?: KV[]; features?: KV[]; glossary?: KV[]; decisions?: KV[];
   assumptions?: string[]; open_questions?: string[];
 }
@@ -35,6 +36,7 @@ export function ModelView({ m }: { m: PModel }) {
   return (
     <div className="space-y-4">
       {m.identity && <Section title="Identity & purpose"><p className="text-sm">{m.identity}</p></Section>}
+      {m.thesis && <Section title="Thesis"><p className="text-sm">{m.thesis}</p></Section>}
       {!!m.personas?.length && <Section title="Personas">{pair(m.personas)}</Section>}
       {!!m.features?.length && <Section title="Features">{pair(m.features)}</Section>}
       {!!m.glossary?.length && <Section title="Glossary">{pair(m.glossary, 'term', 'definition')}</Section>}

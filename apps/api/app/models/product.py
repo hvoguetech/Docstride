@@ -36,6 +36,9 @@ class Product(Base):
     model = Column(JSONB, nullable=True)
     model_draft = Column(JSONB, nullable=True)
     model_confirmed_at = Column(DateTime(timezone=True), nullable=True)
+    # Per-product OVERRIDE of the workspace business profile (atlas #656): {website, summary}.
+    # NULL ⇒ inherit the workspace default (resolved by the API).
+    business_profile = Column(JSONB, nullable=True)
     created_by = Column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

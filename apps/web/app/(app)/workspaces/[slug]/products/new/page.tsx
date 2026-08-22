@@ -18,7 +18,7 @@ import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { ModelView, type PModel } from '../product-model-view';
 import {
-  Boxes, ArrowLeft, ArrowRight, Loader2, Sparkles, CheckCircle2, Upload, FileText, GitBranch, AlertTriangle,
+  Boxes, ArrowLeft, ArrowRight, Loader2, Sparkles, CheckCircle2, Upload, FileText, GitBranch, AlertTriangle, Building2,
 } from 'lucide-react';
 
 interface Repo { id: string; name: string; workspace_id?: string | null; owner?: { username?: string } | null }
@@ -47,9 +47,15 @@ export default function NewProductWizard() {
 
   const [draft, setDraft] = useState<PModel | null>(null);
 
+  // Business context (atlas #656): inherited workspace summary + an optional per-product override.
+  const [bizWs, setBizWs] = useState('');
+  const [overrideBiz, setOverrideBiz] = useState(false);
+  const [bizOverride, setBizOverride] = useState('');
+
   useEffect(() => {
     if (!slug) return;
-    apiFetch<{ id: string }>(`/workspaces/${slug}`).then((w) => setWsId(w?.id ?? null)).catch(() => {});
+    apiFetch<{ id: string; business_profile?: { summary?: string } | null }>(`/workspaces/${slug}`)
+      .then((w) => { setWsId(w?.id ?? null); setBizWs(w?.business_profile?.summary || ''); }).catch(() => {});
     apiFetch<{ repositories: Repo[] }>(`/repos?limit=200`).then((r) => setRepos(r?.repositories ?? [])).catch(() => {});
   }, [slug]);
 
@@ -106,6 +112,13 @@ export default function NewProductWizard() {
     }
     setBusy(true);
     try {
+      // Per-product business override (#656): save it before drafting so onboard grounds on it.
+      if (overrideBiz && bizOverride.trim() && bizOverride.trim() !== bizWs.trim()) {
+        try {
+          await apiFetch(`/workspaces/${slug}/products/${productId}`,
+            { method: 'PATCH', body: JSON.stringify({ business_profile: { summary: bizOverride.trim() } }) });
+        } catch { /* non-fatal — onboarding falls back to the workspace default */ }
+      }
       for (const rid of selRepos) {
         try {
           await apiFetch(`/workspaces/${slug}/products/${productId}/projects`,
@@ -184,7 +197,23 @@ export default function NewProductWizard() {
             <CardDescription>Upload existing docs (PDF/Word/Markdown), connect a repo, or paste text. We&apos;ll
               read them to draft the Product Model.</CardDescription></CardHeader>
           <CardContent className="space-y-5">
-            <div className="space-y-2">
+            <div className="space-y-1.5">
+              <p className="flex items-center gap-1.5 text-sm font-medium"><Building2 className="h-4 w-4" /> Business context</p>
+              {bizWs
+                ? <p className="whitespace-pre-wrap rounded-md border bg-muted/40 p-2 text-xs text-muted-foreground">{bizWs}</p>
+                : <p className="text-xs text-muted-foreground">No workspace business profile set — add one on the Products page to ground every product.</p>}
+              <label className="flex items-center gap-2 text-xs">
+                <Checkbox checked={overrideBiz}
+                  onCheckedChange={(v) => { setOverrideBiz(!!v); if (v && !bizOverride) setBizOverride(bizWs); }} />
+                Override the business context for this product
+              </label>
+              {overrideBiz && (
+                <Textarea value={bizOverride} onChange={(e) => setBizOverride(e.target.value)} rows={4}
+                  placeholder="Business context specific to this product…" />
+              )}
+            </div>
+
+            <div className="space-y-2 border-t pt-4">
               <div className="flex items-center gap-2">
                 <input ref={fileRef} type="file" multiple className="hidden"
                   onChange={(e) => uploadFiles(e.target.files)} />

@@ -4,16 +4,17 @@
 // Phase 0: list + create the Product entity. The validated Product Model (features, personas,
 // glossary, decisions, …) and the two intake flows (onboard / enhance) build on top of this.
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
+import { toast } from 'sonner';
 import { apiFetch, useApi } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
-import { Boxes, ArrowLeft, Loader2, Plus, FolderOpen, FileText } from 'lucide-react';
+import { Boxes, ArrowLeft, Loader2, Plus, FolderOpen, FileText, Building2, Sparkles } from 'lucide-react';
 
 interface Product {
   id: string; name: string; slug: string; description?: string | null;
@@ -29,6 +30,41 @@ export default function ProductsPage() {
   const [description, setDescription] = useState('');
   const [creating, setCreating] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  // Workspace business profile (atlas #656) — owner/admin only; grounds product onboarding.
+  const [isManager, setIsManager] = useState(false);
+  const [bpWebsite, setBpWebsite] = useState('');
+  const [bpSummary, setBpSummary] = useState('');
+  const [researching, setResearching] = useState(false);
+  const [savingBp, setSavingBp] = useState(false);
+  useEffect(() => {
+    if (!slug) return;
+    apiFetch(`/workspaces/${slug}/doc-grants`).then(() => setIsManager(true)).catch(() => setIsManager(false));
+    apiFetch<{ business_profile?: { website?: string; summary?: string } | null }>(`/workspaces/${slug}`)
+      .then((w) => { const bp = w?.business_profile; if (bp) { setBpWebsite(bp.website || ''); setBpSummary(bp.summary || ''); } })
+      .catch(() => {});
+  }, [slug]);
+
+  async function researchBusiness() {
+    if (!bpWebsite.trim()) { toast.error('Enter the company website first.'); return; }
+    setResearching(true);
+    try {
+      const r = await apiFetch<{ summary: string }>(`/workspaces/${slug}/business-profile/research`,
+        { method: 'POST', body: JSON.stringify({ website: bpWebsite.trim() }) });
+      setBpSummary(r.summary || '');
+      toast.success('Drafted a business summary — review & edit, then Save.');
+    } catch (e: any) { toast.error(e?.message || 'Could not research that website'); }
+    finally { setResearching(false); }
+  }
+  async function saveBusiness() {
+    setSavingBp(true);
+    try {
+      await apiFetch(`/workspaces/${slug}/business-profile`,
+        { method: 'PUT', body: JSON.stringify({ website: bpWebsite.trim() || null, summary: bpSummary.trim() }) });
+      toast.success('Business profile saved — it now grounds product onboarding.');
+    } catch (e: any) { toast.error(e?.message || 'Could not save the business profile'); }
+    finally { setSavingBp(false); }
+  }
 
   async function create() {
     const n = name.trim();
@@ -65,6 +101,32 @@ export default function ProductsPage() {
           </Button>
         </div>
       </div>
+
+      {isManager && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base"><Building2 className="h-4 w-4" /> Business profile</CardTitle>
+            <CardDescription>Who is the company and what does it do? This grounds every product&apos;s onboarding
+              (a product can override it). Paste the website and let AI draft a summary, then edit &amp; save.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <Input placeholder="Company website (e.g. acme.com)" value={bpWebsite}
+                onChange={(e) => setBpWebsite(e.target.value)} className="sm:flex-1" />
+              <Button variant="outline" onClick={researchBusiness} disabled={researching || !bpWebsite.trim()} className="gap-1.5">
+                {researching ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />} Research
+              </Button>
+            </div>
+            <Textarea placeholder="A short summary of the business — what it does, its customers, market, model."
+              value={bpSummary} onChange={(e) => setBpSummary(e.target.value)} rows={5} />
+            <div className="flex justify-end">
+              <Button onClick={saveBusiness} disabled={savingBp || !bpSummary.trim()}>
+                {savingBp ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Save'}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader>
