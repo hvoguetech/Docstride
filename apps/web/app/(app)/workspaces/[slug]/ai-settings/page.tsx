@@ -36,6 +36,69 @@ const SOURCE_BADGE: Record<string, { label: string; cls: string }> = {
 interface Draft { api_key: string }
 const EMPTY: Draft = { api_key: '' };
 
+// Suggested model ids for the per-stage picker (free-text still allowed — datalist is just hints).
+const KNOWN_MODELS = ['claude-opus-5', 'claude-sonnet-5', 'claude-haiku-4-5', 'claude-opus-4-8', 'claude-fable-5'];
+
+// One stage row with an inline per-stage MODEL editor (atlas). Owners can pin a model for a single
+// LLM stage (e.g. a cheaper model for the chat intent router) — the key still comes from the provider
+// slot, so this never needs a key. Non-LLM stages (embeddings/KB) stay read-only.
+function StageModelRow({ slug, s }: { slug: string; s: StageBrief }) {
+  const qc = useQueryClient();
+  const [editing, setEditing] = useState(false);
+  const [val, setVal] = useState(s.model || '');
+  const invalidate = () => qc.invalidateQueries({ queryKey: ['ws-ai-providers', slug] });
+  const setModel = useMutation({
+    mutationFn: (model: string) => apiFetch(`/workspaces/${slug}/ai-stages/stage/${s.stage}`,
+      { method: 'PUT', body: JSON.stringify({ model }) }),
+    onSuccess: () => { toast.success('Model set'); setEditing(false); invalidate(); },
+    onError: (e: any) => toast.error(e.message || 'Failed to set model'),
+  });
+  const clearModel = useMutation({
+    mutationFn: () => apiFetch(`/workspaces/${slug}/ai-stages/stage/${s.stage}`, { method: 'DELETE' }),
+    onSuccess: () => { toast.success('Reset to provider default'); setEditing(false); invalidate(); },
+    onError: (e: any) => toast.error(e.message || 'Failed to reset'),
+  });
+  const busy = setModel.isPending || clearModel.isPending;
+  const editable = s.kind === 'llm' && !s.disabled;
+
+  return (
+    <li className="flex flex-wrap items-center gap-1.5">
+      <span className="text-foreground/80">{s.label}</span>
+      <Badge variant="secondary" className="text-[9px]">{s.kind}</Badge>
+      {s.disabled ? (
+        <>
+          <span className="text-[10px]">{s.model || 'default model'}</span>
+          <Badge variant="outline" className="gap-0.5 border-red-400 text-[9px] text-red-600"><Ban className="h-2.5 w-2.5" />off</Badge>
+        </>
+      ) : editing ? (
+        <>
+          <input list={`models-${s.stage}`} value={val} autoFocus placeholder="model id (blank = default)"
+            onChange={(e) => setVal(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') setModel.mutate(val.trim()); if (e.key === 'Escape') setEditing(false); }}
+            className="h-6 w-52 rounded border bg-background px-1.5 text-[11px]" />
+          <datalist id={`models-${s.stage}`}>{KNOWN_MODELS.map((m) => <option key={m} value={m} />)}</datalist>
+          <button className="text-[10px] text-primary hover:underline" disabled={busy} onClick={() => setModel.mutate(val.trim())}>Save</button>
+          <button className="text-[10px] text-muted-foreground hover:underline" onClick={() => setEditing(false)}>Cancel</button>
+        </>
+      ) : (
+        <>
+          <button className={`text-[10px] ${editable ? 'hover:underline' : 'cursor-default'}`}
+            disabled={!editable} onClick={() => { setVal(s.model || ''); setEditing(true); }}
+            title={editable ? "Change this stage's model" : undefined}>
+            {s.model || 'default model'}
+          </button>
+          {s.overridden && <Badge variant="outline" className="border-blue-400 text-[9px] text-blue-600">custom</Badge>}
+          {s.overridden && editable && (
+            <button className="text-[10px] text-muted-foreground hover:underline" disabled={busy}
+              onClick={() => clearModel.mutate()} title="Reset to provider default">reset</button>
+          )}
+        </>
+      )}
+      {busy && <Loader2 className="h-3 w-3 animate-spin" />}
+    </li>
+  );
+}
+
 export default function WorkspaceAISettingsPage() {
   const { slug } = useParams<{ slug: string }>();
   const qc = useQueryClient();
@@ -124,13 +187,7 @@ export default function WorkspaceAISettingsPage() {
                     </summary>
                     <ul className="mt-1 space-y-1 pl-4">
                       {(p.stages ?? []).map((s) => (
-                        <li key={s.stage} className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-foreground/80">{s.label}</span>
-                          <Badge variant="secondary" className="text-[9px]">{s.kind}</Badge>
-                          <span className="text-[10px]">{s.model || 'default model'}</span>
-                          {s.overridden && <Badge variant="outline" className="border-blue-400 text-[9px] text-blue-600">custom</Badge>}
-                          {s.disabled && <Badge variant="outline" className="gap-0.5 border-red-400 text-[9px] text-red-600"><Ban className="h-2.5 w-2.5" />off</Badge>}
-                        </li>
+                        <StageModelRow key={s.stage} slug={slug} s={s} />
                       ))}
                     </ul>
                   </details>

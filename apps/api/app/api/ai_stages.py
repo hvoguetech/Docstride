@@ -292,3 +292,45 @@ async def owner_clear_override(slug: str, provider: str, db: Session = Depends(g
     if ov is not None:
         db.delete(ov); db.commit()
     return
+
+
+@owner_router.put("/stage/{stage}", response_model=EffectiveProviderStatus)
+async def owner_set_stage_model(slug: str, stage: str, data: StageModelUpdate,
+                                db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Pin the MODEL for a single stage (workspace owner). No key needed — the key still comes from
+    the provider slot, so per-stage model switching never requires re-entering a key. The owner can't
+    touch a stage/provider the platform admin has hard-disabled."""
+    ws = _ws_owner_or_403(db, slug, current_user)
+    st = _stage_or_404(stage)
+    admin_stage = (db.query(AIStageConfig)
+                   .filter(AIStageConfig.workspace_id == ws.id, AIStageConfig.stage == stage).first())
+    admin_slot = (db.query(AIStageConfig)
+                  .filter(AIStageConfig.workspace_id == ws.id, AIStageConfig.stage == st.default_provider).first())
+    if (admin_stage is not None and admin_stage.disabled) or (admin_slot is not None and admin_slot.disabled):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="This stage is disabled by the platform admin.")
+    ov = (db.query(AIStageOverride)
+          .filter(AIStageOverride.workspace_id == ws.id, AIStageOverride.stage == stage).first())
+    if ov is None:
+        ov = AIStageOverride(workspace_id=ws.id, stage=stage, provider=st.default_provider)
+        db.add(ov)
+    if data.model is not None:
+        ov.model = data.model.strip() or None
+    db.commit()
+    return _effective_provider(db, ws.id, st.default_provider)
+
+
+@owner_router.delete("/stage/{stage}", status_code=status.HTTP_204_NO_CONTENT)
+async def owner_clear_stage_model(slug: str, stage: str, db: Session = Depends(get_db),
+                                  current_user: User = Depends(get_current_user)):
+    """Reset a stage's model back to the provider default (owner). Keeps any key the row carries."""
+    ws = _ws_owner_or_403(db, slug, current_user)
+    _stage_or_404(stage)
+    ov = (db.query(AIStageOverride)
+          .filter(AIStageOverride.workspace_id == ws.id, AIStageOverride.stage == stage).first())
+    if ov is not None:
+        if ov.api_key_enc:
+            ov.model = None; db.commit()
+        else:
+            db.delete(ov); db.commit()
+    return
