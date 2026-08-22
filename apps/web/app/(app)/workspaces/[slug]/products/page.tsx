@@ -60,13 +60,16 @@ export default function ProductsPage() {
               Each internal application, with its own understanding. Specs and projects hang off a product.
             </p>
           </div>
+          <Button asChild className="ml-auto gap-1.5">
+            <Link href={`/workspaces/${slug}/products/new`}><Plus className="h-4 w-4" /> New product</Link>
+          </Button>
         </div>
       </div>
 
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base"><Plus className="h-4 w-4" /> New product</CardTitle>
-          <CardDescription>Name the app and (optionally) what it does. You can onboard docs into it next.</CardDescription>
+          <CardTitle className="flex items-center gap-2 text-base"><Plus className="h-4 w-4" /> Quick create</CardTitle>
+          <CardDescription>Just a name to get started — or use <strong>New product</strong> above for the guided flow (upload docs, connect a repo, draft the Product Model).</CardDescription>
         </CardHeader>
         <CardContent className="space-y-2">
           <div className="flex flex-col gap-2 sm:flex-row">

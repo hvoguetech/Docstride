@@ -619,6 +619,7 @@ async def ingest_upload_as_document(
     slug: str,
     file: UploadFile = File(...),
     folder_id: Optional[str] = Form(None),
+    product_id: Optional[str] = Form(None),   # home the upload onto a Product (atlas #654)
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -662,6 +663,14 @@ async def ingest_upload_as_document(
     )
     resp = await create_workspace_document(slug, data, db, current_user)
     doc = db.query(Document).filter(Document.id == resp.id).first()
+
+    # Home the upload onto a Product when one is given (atlas #654) — validated in-workspace.
+    if product_id:
+        from ..models.product import Product
+        prod = db.query(Product).filter(
+            Product.id == product_id, Product.workspace_id == workspace.id).first()
+        if prod is not None:
+            doc.product_id = prod.id
 
     key = make_key(f"uploads/ws/{doc.workspace_id}", f"{doc.id}/{name}")
     blob_store.put_bytes(key, contents, file.content_type or "application/octet-stream")

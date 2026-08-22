@@ -34,3 +34,4 @@ class ProductResponse(BaseModel):
 class OnboardRequest(BaseModel):
     text: Optional[str] = None          # pasted product doc
     document_id: Optional[str] = None   # or an existing workspace doc to onboard from
+    document_ids: list[str] = []        # or SEVERAL uploaded/parsed docs (wizard) — concatenated (#654)

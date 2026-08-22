@@ -209,15 +209,22 @@ def onboard_product(
     _require_member_admin(ws, current_user)
     p = _product_or_404(db, ws, product_id)
 
-    source = (data.text or "").strip()
-    if not source and data.document_id:
-        doc = db.query(Document).filter(
-            Document.id == data.document_id, Document.workspace_id == ws.id).first()
+    # Assemble the source from pasted text + any referenced docs (one or several, #654). Each doc
+    # contributes its current-revision markdown (uploaded files were parsed by the doc pipeline).
+    parts: list[str] = []
+    if (data.text or "").strip():
+        parts.append(data.text.strip())
+    doc_ids = list(dict.fromkeys([*(data.document_ids or []), *([data.document_id] if data.document_id else [])]))
+    for did in doc_ids:
+        doc = db.query(Document).filter(Document.id == did, Document.workspace_id == ws.id).first()
         if not doc:
-            raise HTTPException(404, "Document not found in this workspace")
+            raise HTTPException(404, f"Document {did} not found in this workspace")
         rev = db.query(DocumentRevision).filter(
             DocumentRevision.id == doc.current_revision_id).first() if doc.current_revision_id else None
-        source = (rev.content_text if rev else "") or ""
+        txt = (rev.content_text if rev else "") or ""
+        if txt.strip():
+            parts.append(f"# {doc.title}\n\n{txt}" if doc.title else txt)
+    source = "\n\n---\n\n".join(parts).strip()
     if not source:
         raise HTTPException(400, "Provide text or a document to onboard.")
 

@@ -1,0 +1,57 @@
+"""Product onboarding reuses the doc pipeline (atlas #654): from-upload can home a doc onto a product,
+and onboard concatenates several docs + pasted text into the model-draft input."""
+
+from app.api import workspace_scoped as ws_api
+from app.models.workspace import Workspace
+from app.models.product import Product
+from app.models.document import Document, DocumentRevision
+
+
+def _ws(db, owner):
+    ws = Workspace(name="P WS", slug=f"p-{owner.id.hex[:8]}", owner_id=owner.id)
+    db.add(ws); db.flush()
+    return ws
+
+
+def _product(db, ws, owner):
+    p = Product(workspace_id=ws.id, name="Acme", slug="acme", created_by=owner.id)
+    db.add(p); db.flush()
+    return p
+
+
+def _doc(db, ws, owner, title, text):
+    d = Document(workspace_id=ws.id, title=title, author_id=owner.id)
+    db.add(d); db.flush()
+    r = DocumentRevision(document_id=d.id, revision_number=1, editor_id=owner.id, title=title,
+                         content_json={"type": "doc"}, content_html="", content_text=text)
+    db.add(r); db.flush()
+    d.current_revision_id = r.id; db.flush()
+    return d
+
+
+def test_from_upload_homes_onto_product(client, db, owner, monkeypatch):
+    ws = _ws(db, owner); p = _product(db, ws, owner)
+    monkeypatch.setattr(ws_api, "_enqueue_parse", lambda doc_id, parser=None: None)
+    monkeypatch.setattr(ws_api.blob_store, "put_bytes", lambda k, d, ct=None: k)
+    r = client.post(f"/api/v1/workspaces/{ws.slug}/documents/from-upload",
+                    files={"file": ("spec.md", b"# x", "text/markdown")},
+                    data={"product_id": str(p.id)})
+    assert r.status_code == 201, r.text
+    doc = db.query(Document).filter(Document.id == r.json()["id"]).first()
+    assert str(doc.product_id) == str(p.id)          # upload homed onto the product
+
+
+def test_onboard_concatenates_docs_and_text(client, db, owner, monkeypatch):
+    ws = _ws(db, owner); p = _product(db, ws, owner)
+    d1 = _doc(db, ws, owner, "README", "readme body")
+    d2 = _doc(db, ws, owner, "PRD", "prd body")
+    from app.services import product_onboard
+    seen = {}
+    monkeypatch.setattr(product_onboard, "draft_model",
+                        lambda _db, _product, source: (seen.update(source=source) or {"identity": {"name": "Acme"}}))
+    r = client.post(f"/api/v1/workspaces/{ws.slug}/products/{p.id}/onboard",
+                    json={"text": "pasted note", "document_ids": [str(d1.id), str(d2.id)]})
+    assert r.status_code == 200, r.text
+    src = seen["source"]
+    assert "pasted note" in src and "readme body" in src and "prd body" in src   # all sources fed
+    assert "# README" in src and "# PRD" in src                                   # titled per doc
