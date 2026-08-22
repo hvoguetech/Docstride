@@ -155,7 +155,8 @@ async def admin_list_workspaces(db: Session = Depends(get_db),
     """All workspaces, for the cross-workspace config grid (superadmin only)."""
     _require_superadmin(current_user)
     rows = db.query(Workspace).order_by(Workspace.name).all()
-    return [{"id": str(w.id), "name": w.name, "slug": w.slug} for w in rows]
+    return [{"id": str(w.id), "name": w.name, "slug": w.slug,
+             "business_profile": w.business_profile} for w in rows]
 
 
 @admin_router.get("/workspaces/{workspace_id}/providers", response_model=list[AdminProviderStatus])

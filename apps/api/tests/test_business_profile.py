@@ -49,6 +49,22 @@ def test_research_endpoint_non_manager_403(client, db, owner, make_user, monkeyp
     assert r.status_code == 403
 
 
+def test_superadmin_sets_profile_for_any_workspace(client, db, owner, make_user, monkeypatch):
+    """A platform superadmin can set/research a business profile for a workspace they don't belong to (#658)."""
+    ws = _ws(db, owner)                       # owned by `owner`
+    su = make_user(); su.is_superadmin = True; db.flush()
+    client.set_user(su)                       # not a member of ws
+    r = client.put(f"/api/v1/workspaces/{ws.slug}/business-profile",
+                   json={"website": "acme.com", "summary": "Set by the superadmin."})
+    assert r.status_code == 200, r.text
+    db.expire_all()
+    assert db.query(Workspace).filter(Workspace.id == ws.id).first().business_profile["summary"] == "Set by the superadmin."
+    import app.services.business_profile as bp
+    monkeypatch.setattr(bp, "research", lambda _db, ws_id, website: "Researched by superadmin.")
+    rr = client.post(f"/api/v1/workspaces/{ws.slug}/business-profile/research", json={"website": "acme.com"})
+    assert rr.status_code == 200 and rr.json()["summary"] == "Researched by superadmin."
+
+
 def test_put_business_profile_saves(client, db, owner):
     ws = _ws(db, owner)
     r = client.put(f"/api/v1/workspaces/{ws.slug}/business-profile",

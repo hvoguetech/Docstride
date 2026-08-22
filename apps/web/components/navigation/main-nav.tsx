@@ -202,6 +202,11 @@ export function MainNav() {
         href: '/admin/ai-config',
         icon: SlidersHorizontal,
         description: 'Platform-admin AI config across all workspaces (superadmin)',
+      }, {
+        title: 'Business profiles',
+        href: '/admin/business-profiles',
+        icon: Building2,
+        description: 'Pre-populate any workspace’s business profile (superadmin)',
       }]
     : navigation;
 
@@ -542,7 +547,8 @@ export function AppNav() {
   const moreItems: NavItem[] = [
     ...navigation.filter((i) => ['/reviews'].includes(i.href)),
     ...(user?.isSuperadmin
-      ? [{ title: 'Platform AI', href: '/admin/ai-config', icon: SlidersHorizontal } as NavItem]
+      ? [{ title: 'Platform AI', href: '/admin/ai-config', icon: SlidersHorizontal } as NavItem,
+         { title: 'Business profiles', href: '/admin/business-profiles', icon: Building2 } as NavItem]
       : []),
   ];
   const settingsGroups: SettingsGroup[] = [

@@ -756,9 +756,9 @@ def research_business_profile(
     """Fetch the given company website + AI-summarise the business (a DRAFT the human edits + saves via
     PUT). Owner/admin only. The fetch is SSRF-guarded (public http(s) hosts only)."""
     workspace, _is_member, is_manager = _ws_access(slug, db, current_user)
-    if not is_manager:
+    if not (is_manager or getattr(current_user, "is_superadmin", False)):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
-                            detail="Only the workspace owner or an admin can research the business profile")
+                            detail="Only the workspace owner, an admin, or a platform superadmin can research the business profile")
     from ..services import business_profile as bp
     try:
         summary = bp.research(db, workspace.id, body.website)
@@ -776,9 +776,9 @@ async def set_business_profile(
     """Save the workspace's business profile (owner/admin). {website, summary} — grounds every product's
     onboarding; a product may override it."""
     workspace, _is_member, is_manager = _ws_access(slug, db, current_user)
-    if not is_manager:
+    if not (is_manager or getattr(current_user, "is_superadmin", False)):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
-                            detail="Only the workspace owner or an admin can set the business profile")
+                            detail="Only the workspace owner, an admin, or a platform superadmin can set the business profile")
     workspace.business_profile = {
         "website": (body.website or "").strip() or None,
         "summary": (body.summary or "").strip(),
@@ -797,9 +797,9 @@ def seed_glossary_from_business(
     and upsert them as **suggested** term definitions (a human verifies each in the Glossary). Owner/admin;
     sync (blocking LLM in threadpool). Uses the passed summary (current edit) or the saved profile's."""
     workspace, _is_member, is_manager = _ws_access(slug, db, current_user)
-    if not is_manager:
+    if not (is_manager or getattr(current_user, "is_superadmin", False)):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
-                            detail="Only the workspace owner or an admin can seed the glossary")
+                            detail="Only the workspace owner, an admin, or a platform superadmin can seed the glossary")
     summary = ((body.summary or "").strip()
                or ((workspace.business_profile or {}).get("summary") or "").strip())
     if not summary:
