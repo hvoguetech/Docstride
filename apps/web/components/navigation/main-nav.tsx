@@ -10,7 +10,6 @@ import { cn } from '@/lib/utils';
 import { ProjectSwitcher } from '@/components/navigation/project-switcher';
 import { SettingsOverlay, type SettingsGroup } from '@/components/navigation/settings-overlay';
 import {
-  FolderOpen,
   GitBranch,
   Kanban,
   LayoutGrid,
@@ -31,7 +30,6 @@ import {
   Users,
   LifeBuoy,
   Boxes,
-  PlusCircle,
   Sparkles,
   Inbox,
   StickyNote,
@@ -64,10 +62,10 @@ const navigation: NavItem[] = [
     description: 'Chat → spec, plan, and preview in one workspace'
   },
   {
-    title: 'Projects',
-    href: '/projects',
-    icon: FolderOpen,
-    description: 'Browse, create, and manage every project and its team'
+    title: 'Products',
+    href: '/products',
+    icon: Boxes,
+    description: 'Your products — specs, projects & docs hang off each one'
   },
   {
     title: 'Documents',
@@ -271,11 +269,6 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
       title: 'Products',
       href: `/workspaces/${slug}/products`,
       icon: Boxes,
-    },
-    {
-      title: 'New product',
-      href: `/workspaces/${slug}/products/new`,
-      icon: PlusCircle,
     },
     {
       title: 'Team',
@@ -542,8 +535,12 @@ export function AppNav() {
   // Primary rail = the few day-to-day surfaces. Everything else (workspace admin + occasional tools)
   // lives in the gear-triggered SettingsOverlay, grouped Personal · Workspace · More — so the rail
   // stays uncluttered. "Workspace" itself is the switcher, so it's dropped from the flat list.
-  const primaryHrefs = ['/builder', '/projects', '/documents', '/inbox'];
-  const primary = navigation.filter((i) => primaryHrefs.includes(i.href));
+  const primaryHrefs = ['/builder', '/products', '/documents', '/inbox'];
+  // Products is workspace-scoped — point it straight at the active workspace's products (keeps the
+  // rail highlight + skips the /products resolver hop). Falls back to the resolver route pre-load.
+  const primary = navigation
+    .filter((i) => primaryHrefs.includes(i.href))
+    .map((i) => (i.href === '/products' && effectiveWs ? { ...i, href: `/workspaces/${effectiveWs}/products` } : i));
   // Workspace "Settings" is dropped from the overlay — it re-exports the same screen as Personal ›
   // Preferences (/settings), so it's a redundant entry point here.
   const wsAdmin = effectiveWs
