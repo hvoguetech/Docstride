@@ -45,6 +45,7 @@ AI_STAGES: Dict[str, AIStage] = {
         _stage("spec_structure",   "Spec structure check", "llm",       "anthropic", "SPEC_EXTRACTION_MODEL"),
         _stage("spec_agent",       "Spec agent / advisor", "llm",       "anthropic", "SPEC_EXTRACTION_MODEL"),
         _stage("spec_writer",      "Spec writer",          "llm",       "anthropic", "SPEC_EXTRACTION_MODEL"),
+        _stage("doc_parse",        "Document parser (AI)", "llm",       "anthropic", "SPEC_EXTRACTION_MODEL"),
         _stage("spec_planner",     "Spec planner",         "llm",       "anthropic", "SPEC_EXTRACTION_MODEL"),
         _stage("reflect",          "Reflection memory",    "llm",       "anthropic", "SPEC_EXTRACTION_MODEL"),
         _stage("builder",          "Agent/recipe builder", "llm",       "anthropic", "SPEC_EXTRACTION_MODEL"),

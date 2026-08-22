@@ -58,7 +58,12 @@ def parse_pdf_to_markdown(db: Session, workspace_id, content: bytes, filename: s
     from ..models.workspace import Workspace
 
     ws = db.query(Workspace).filter(Workspace.id == workspace_id).first()
-    creds = ai_stage_resolver.effective_creds(db, workspace_id, "spec_writer")  # sets proxy billing context
+    # First-class 'doc_parse' AI stage (#652) — its own model in AI Settings; inherits the workspace's
+    # Anthropic key from the provider slot. Fall back to spec_writer's creds if doc_parse is unresolvable
+    # (both share the Anthropic key), so nothing breaks for workspaces that never touch the new stage.
+    creds = ai_stage_resolver.effective_creds(db, workspace_id, "doc_parse")
+    if not creds.available or not creds.api_key:
+        creds = ai_stage_resolver.effective_creds(db, workspace_id, "spec_writer")
     if not creds.available or not creds.api_key:
         raise DocParseError("AI parser isn't configured for this workspace (no LLM key).")
     try:
