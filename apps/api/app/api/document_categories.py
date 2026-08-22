@@ -2,8 +2,8 @@
 
 Categories are the human-facing editorial classification of documents (Architecture,
 Product Spec, Design Doc, …). Reads are open to anyone with access; creating/editing/
-deleting categories is **human-only and workspace-owner-only**, matching the accountability
-model. Platform built-ins (workspace_id IS NULL) are read-only — they anchor the stable
+deleting categories is **human-only and workspace owner-or-admin only** (atlas #655), matching the
+accountability model. Platform built-ins (workspace_id IS NULL) are read-only — they anchor the stable
 context_type mappings and cannot be renamed or deleted.
 """
 
@@ -22,6 +22,7 @@ from ..models.workspace import Workspace
 from ..models.repository import Repository
 from ..models.document_category import DocumentCategory
 from ..models.document import ContextType
+from ..rbac.enforcer import get_user_roles
 from ..services import document_categories as svc
 from ..schemas.document_category import (
     DocumentCategoryResponse, DocumentCategoryCreate, DocumentCategoryUpdate,
@@ -58,12 +59,18 @@ def _ws_or_404(slug: str, db: Session) -> Workspace:
     return ws
 
 
-def _require_ws_owner(ws: Workspace, current_user: User) -> None:
-    if ws.owner_id != current_user.id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only the workspace owner can manage document categories",
-        )
+def _require_ws_manager(ws: Workspace, current_user: User) -> None:
+    """Manage document categories = the workspace OWNER or an ADMIN-role member (mirrors _ws_access
+    is_manager elsewhere). Owner-only was too strict — a workspace admin manages every other workspace
+    surface, so it should manage document types too (atlas #655)."""
+    if ws.owner_id == current_user.id:
+        return
+    if "admin" in (get_user_roles(current_user.username, ws.slug) or []):
+        return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Only the workspace owner or an admin can manage document categories",
+    )
 
 
 # ── repository scope (read-only: the categories this project can use) ──────────
@@ -101,10 +108,10 @@ async def create_ws_category(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Add a category to this workspace — human + workspace-owner only."""
+    """Add a category to this workspace — human + workspace owner-or-admin only."""
     _require_human(current_user)
     ws = _ws_or_404(slug, db)
-    _require_ws_owner(ws, current_user)
+    _require_ws_manager(ws, current_user)
 
     cat_slug = svc.slugify(body.slug or body.name)
     # Unique within (workspace, slug); also reject collisions with a built-in slug to avoid
@@ -159,10 +166,10 @@ async def update_ws_category(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Edit a workspace category — human + workspace-owner only. Built-ins are not editable."""
+    """Edit a workspace category — human + workspace owner-or-admin only. Built-ins are not editable."""
     _require_human(current_user)
     ws = _ws_or_404(slug, db)
-    _require_ws_owner(ws, current_user)
+    _require_ws_manager(ws, current_user)
     cat = _ws_category_or_404(db, ws, category_id)
 
     data = body.model_dump(exclude_unset=True)
@@ -184,11 +191,11 @@ async def delete_ws_category(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Delete a workspace category — human + workspace-owner only. Documents keep existing
+    """Delete a workspace category — human + workspace owner-or-admin only. Documents keep existing
     (category_id is set NULL by the FK)."""
     _require_human(current_user)
     ws = _ws_or_404(slug, db)
-    _require_ws_owner(ws, current_user)
+    _require_ws_manager(ws, current_user)
     cat = _ws_category_or_404(db, ws, category_id)
     db.delete(cat)
     db.commit()

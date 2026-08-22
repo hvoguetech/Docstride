@@ -157,3 +157,30 @@ def test_cannot_edit_builtin_via_workspace(client, db, ws_repo):
         json={"name": "Hacked"},
     )
     assert resp.status_code == 404  # built-ins aren't workspace rows → not editable
+
+
+def test_workspace_admin_can_manage_categories(client, ws_repo, make_user, monkeypatch):
+    """A workspace ADMIN (not the owner) can create categories now (atlas #655)."""
+    import app.api.document_categories as dc
+    admin = make_user()
+    monkeypatch.setattr(dc, "get_user_roles",
+                        lambda username, slug: ["admin"] if username == admin.username else [])
+    client.set_user(admin)
+    resp = client.post(
+        f"/api/v1/workspaces/{ws_repo.slug}/document-categories",
+        json={"name": "Runbook", "default_context_type": "durable_knowledge"},
+    )
+    assert resp.status_code == 201, resp.text
+
+
+def test_non_admin_non_owner_cannot_manage_categories(client, ws_repo, make_user, monkeypatch):
+    """A member without the admin role (and not the owner) is still blocked."""
+    import app.api.document_categories as dc
+    other = make_user()
+    monkeypatch.setattr(dc, "get_user_roles", lambda username, slug: [])
+    client.set_user(other)
+    resp = client.post(
+        f"/api/v1/workspaces/{ws_repo.slug}/document-categories",
+        json={"name": "Nope", "default_context_type": "durable_knowledge"},
+    )
+    assert resp.status_code == 403
