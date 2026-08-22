@@ -26,6 +26,8 @@ class ProductResponse(BaseModel):
     project_count: int = 0        # bound repositories
     spec_count: int = 0           # documents homed on this product
     created_at: Optional[str] = None
+    # The workspace Documents folder named after the product — where onboarding/product uploads land (#662).
+    folder_id: Optional[str] = None
     # Product Model (detail view only): confirmed source of truth + the draft awaiting confirm.
     model: Optional[dict[str, Any]] = None
     model_draft: Optional[dict[str, Any]] = None

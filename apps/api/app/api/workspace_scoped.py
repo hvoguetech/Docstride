@@ -646,10 +646,21 @@ async def ingest_upload_as_document(
             detail=f"File too large — the limit is {settings.DOC_UPLOAD_MAX_BYTES // (1024 * 1024)} MB.",
         )
 
-    # Chat uploads land in a dedicated "Uploads" folder (atlas #650) so they don't clutter the library
-    # root; an explicit folder_id (rare from the composer) is honoured.
     workspace = get_workspace_or_404(slug, db, current_user)
-    target_folder = folder_id or _ensure_uploads_folder(db, workspace, current_user)
+
+    # Destination folder: an explicit folder_id wins; else — when this upload is homed on a product —
+    # the product's own Documents folder (atlas #662, named after the product); else the shared
+    # "Uploads" folder (#650) so chat uploads don't clutter the library root.
+    prod = None
+    if product_id:
+        from ..models.product import Product
+        prod = db.query(Product).filter(
+            Product.id == product_id, Product.workspace_id == workspace.id).first()
+    product_folder = None
+    if prod is not None:
+        from .products import _ensure_product_folder
+        product_folder = _ensure_product_folder(db, workspace, prod)
+    target_folder = folder_id or product_folder or _ensure_uploads_folder(db, workspace, current_user)
 
     # Create the Document in a `parsing` state (placeholder revision — nobody sees it until the parse
     # publishes the markdown), then store the original blob and enqueue the async parse.
@@ -664,13 +675,9 @@ async def ingest_upload_as_document(
     resp = await create_workspace_document(slug, data, db, current_user)
     doc = db.query(Document).filter(Document.id == resp.id).first()
 
-    # Home the upload onto a Product when one is given (atlas #654) — validated in-workspace.
-    if product_id:
-        from ..models.product import Product
-        prod = db.query(Product).filter(
-            Product.id == product_id, Product.workspace_id == workspace.id).first()
-        if prod is not None:
-            doc.product_id = prod.id
+    # Home the upload onto the Product when one was given (atlas #654) — resolved above.
+    if prod is not None:
+        doc.product_id = prod.id
 
     key = make_key(f"uploads/ws/{doc.workspace_id}", f"{doc.id}/{name}")
     blob_store.put_bytes(key, contents, file.content_type or "application/octet-stream")

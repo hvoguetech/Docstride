@@ -6,7 +6,9 @@ CRUD + bind/unbind a project. Reads: any workspace member. Mutations: owner/admi
 (the entity); the validated Product Model + the two intake flows build on top.
 """
 
+import logging
 import re
+import uuid
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -20,13 +22,57 @@ from ..models.user import User
 from ..models.workspace import Workspace
 from ..models.product import Product
 from ..models.repository import Repository
-from ..models.document import Document, DocumentRevision
+from ..models.document import Document, DocumentRevision, Folder
 from ..rbac.enforcer import get_user_roles
 from ..schemas.product import ProductCreate, ProductUpdate, ProductResponse, OnboardRequest
 from ..services import product_onboard
 from .members import get_workspace_or_404, _require_member_admin
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+
+
+def _assert_name_unique(db: Session, workspace_id, name: str, *, exclude_id=None) -> None:
+    """Product names are unique within a workspace, case-insensitively (atlas #662). 409 on clash."""
+    q = db.query(Product.id).filter(
+        Product.workspace_id == workspace_id, func.lower(Product.name) == name.lower())
+    if exclude_id is not None:
+        q = q.filter(Product.id != exclude_id)
+    if q.first() is not None:
+        raise HTTPException(409, f"A product named '{name}' already exists in this workspace")
+
+
+def _ensure_product_folder(db: Session, ws: Workspace, product: Product) -> Optional[str]:
+    """Resolve-or-create a workspace-root Documents folder named after the product (atlas #662) and
+    link it on ``product.folder_id``. Documents shared during onboarding (and later product uploads)
+    land here. Idempotent; best-effort (a folder hiccup must not fail product creation). Returns the id."""
+    from ..api.folders import folder_ltree_label
+    from ..rbac import fga
+    try:
+        if product.folder_id:
+            existing = db.query(Folder).filter(Folder.id == product.folder_id).first()
+            if existing is not None:
+                return str(existing.id)
+        name = (product.name or "Product").strip()
+        # Reuse a same-named root folder if one exists (product names are unique, so this is the
+        # product's own folder on a retry / pre-existing folder), else create it.
+        folder = (db.query(Folder)
+                  .filter(Folder.workspace_id == ws.id, Folder.parent_id.is_(None),
+                          func.lower(Folder.name) == name.lower()).first())
+        if folder is None:
+            new_id = uuid.uuid4()
+            folder = Folder(id=new_id, workspace_id=ws.id, repository_id=None, parent_id=None,
+                            name=name, path=folder_ltree_label(name, new_id))
+            db.add(folder); db.flush()
+            try:
+                fga.set_folder_workspace(folder.id, ws.slug, parent_id=None)
+            except Exception:
+                logger.warning("FGA folder registration failed for product folder %s", folder.id, exc_info=True)
+        product.folder_id = folder.id
+        return str(folder.id)
+    except Exception:
+        logger.warning("could not ensure product folder for %s", product.id, exc_info=True)
+        return None
 
 
 def _require_ws_member(ws: Workspace, current_user: User) -> None:
@@ -72,6 +118,7 @@ def _serialize(db: Session, p: Product, *, detail: bool = False) -> ProductRespo
         id=str(p.id), name=p.name, slug=p.slug, description=p.description,
         project_count=int(project_count), spec_count=int(spec_count),
         created_at=str(p.created_at) if p.created_at else None,
+        folder_id=str(p.folder_id) if p.folder_id else None,   # product Documents folder (#662)
         # The Model is only carried on the detail/onboard/confirm views (kept out of the list).
         model=(p.model if detail else None),
         model_draft=(p.model_draft if detail else None),
@@ -108,14 +155,17 @@ async def create_product(
     name = (data.name or "").strip()
     if not name:
         raise HTTPException(400, "Product name is required")
+    _assert_name_unique(db, ws.id, name)
     product = Product(
         workspace_id=ws.id, name=name, description=data.description,
         slug=_unique_slug(db, ws.id, data.slug or name), created_by=current_user.id,
     )
     db.add(product)
+    db.flush()   # need product.id before creating its Documents folder
+    _ensure_product_folder(db, ws, product)   # a folder named after the product (atlas #662)
     db.commit()
     db.refresh(product)
-    return _serialize(db, product)
+    return _serialize(db, product, detail=True)
 
 
 @router.get("/{product_id}", response_model=ProductResponse)
@@ -140,7 +190,19 @@ async def update_product(
         name = data.name.strip()
         if not name:
             raise HTTPException(400, "Product name cannot be empty")
+        if name.lower() != (p.name or "").lower():
+            _assert_name_unique(db, ws.id, name, exclude_id=p.id)   # #662
         p.name = name
+        # Keep the product's Documents folder in sync with the rename (best-effort; skip on clash).
+        f = db.query(Folder).filter(Folder.id == p.folder_id).first() if p.folder_id else None
+        if f is not None and f.name != name:
+            clash = (db.query(Folder.id)
+                     .filter(Folder.workspace_id == ws.id, Folder.parent_id.is_(None),
+                             func.lower(Folder.name) == name.lower(), Folder.id != f.id).first())
+            if clash is None:
+                f.name = name
+        elif f is None:
+            _ensure_product_folder(db, ws, p)   # backfill a folder for pre-#662 products
     if data.slug is not None:
         p.slug = _unique_slug(db, ws.id, data.slug, exclude_id=p.id)
     if data.description is not None:

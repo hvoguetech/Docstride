@@ -4,7 +4,7 @@ and onboard concatenates several docs + pasted text into the model-draft input."
 from app.api import workspace_scoped as ws_api
 from app.models.workspace import Workspace
 from app.models.product import Product
-from app.models.document import Document, DocumentRevision
+from app.models.document import Document, DocumentRevision, Folder
 
 
 def _ws(db, owner):
@@ -39,6 +39,49 @@ def test_from_upload_homes_onto_product(client, db, owner, monkeypatch):
     assert r.status_code == 201, r.text
     doc = db.query(Document).filter(Document.id == r.json()["id"]).first()
     assert str(doc.product_id) == str(p.id)          # upload homed onto the product
+
+
+# ── product folder + name uniqueness (atlas #662) ───────────────────────────────
+
+def test_create_product_creates_named_folder(client, db, owner):
+    ws = _ws(db, owner)
+    r = client.post(f"/api/v1/workspaces/{ws.slug}/products", json={"name": "Orders Platform"})
+    assert r.status_code == 201, r.text
+    fid = r.json()["folder_id"]
+    assert fid                                              # response carries the folder id
+    f = db.query(Folder).filter(Folder.id == fid).first()
+    assert f is not None and f.name == "Orders Platform"   # a workspace-root folder named after the product
+    assert f.workspace_id == ws.id and f.parent_id is None
+
+
+def test_product_name_unique_in_workspace(client, db, owner):
+    ws = _ws(db, owner)
+    assert client.post(f"/api/v1/workspaces/{ws.slug}/products", json={"name": "Orders"}).status_code == 201
+    r = client.post(f"/api/v1/workspaces/{ws.slug}/products", json={"name": "orders"})   # case-insensitive
+    assert r.status_code == 409, r.text
+
+
+def test_from_upload_lands_in_product_folder(client, db, owner, monkeypatch):
+    ws = _ws(db, owner)
+    monkeypatch.setattr(ws_api, "_enqueue_parse", lambda doc_id, parser=None: None)
+    monkeypatch.setattr(ws_api.blob_store, "put_bytes", lambda k, d, ct=None: k)
+    pr = client.post(f"/api/v1/workspaces/{ws.slug}/products", json={"name": "Widgets"}).json()
+    r = client.post(f"/api/v1/workspaces/{ws.slug}/documents/from-upload",
+                    files={"file": ("spec.md", b"# x", "text/markdown")},
+                    data={"product_id": pr["id"]})
+    assert r.status_code == 201, r.text
+    doc = db.query(Document).filter(Document.id == r.json()["id"]).first()
+    assert str(doc.folder_id) == str(pr["folder_id"])      # landed in the product's folder, not "Uploads"
+    assert str(doc.product_id) == pr["id"]
+
+
+def test_rename_product_renames_its_folder(client, db, owner):
+    ws = _ws(db, owner)
+    pr = client.post(f"/api/v1/workspaces/{ws.slug}/products", json={"name": "Alpha"}).json()
+    up = client.patch(f"/api/v1/workspaces/{ws.slug}/products/{pr['id']}", json={"name": "Beta"})
+    assert up.status_code == 200, up.text
+    f = db.query(Folder).filter(Folder.id == pr["folder_id"]).first()
+    assert f is not None and f.name == "Beta"              # folder tracks the rename
 
 
 def test_onboard_concatenates_docs_and_text(client, db, owner, monkeypatch):

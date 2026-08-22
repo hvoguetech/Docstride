@@ -39,6 +39,10 @@ class Product(Base):
     # Per-product OVERRIDE of the workspace business profile (atlas #656): {website, summary}.
     # NULL ⇒ inherit the workspace default (resolved by the API).
     business_profile = Column(JSONB, nullable=True)
+    # A workspace Documents folder named after the product (atlas #662) — created on product create;
+    # documents shared during onboarding (and later product uploads) land here. SET NULL if removed.
+    folder_id = Column(
+        UUID(as_uuid=True), ForeignKey("folders.id", ondelete="SET NULL"), nullable=True, index=True)
     created_by = Column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
