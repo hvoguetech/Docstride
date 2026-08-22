@@ -56,7 +56,8 @@ const MODELS_BY_PROVIDER: Record<string, string[]> = {
 // LLM stage at a different provider (e.g. chat_intent on a cheap Gemini while spec_writer stays on
 // Claude) and/or pin its model. The key always comes from the target provider's slot, so this never
 // needs a key here. Non-LLM stages (embeddings/KB) stay read-only.
-function StageModelRow({ slug, s }: { slug: string; s: StageBrief }) {
+function StageModelRow({ slug, s, providerAvailable = true }:
+  { slug: string; s: StageBrief; providerAvailable?: boolean }) {
   const qc = useQueryClient();
   const homeProvider = s.provider || 'anthropic';
   const [editing, setEditing] = useState(false);
@@ -125,6 +126,9 @@ function StageModelRow({ slug, s }: { slug: string; s: StageBrief }) {
             <button className="text-[10px] text-muted-foreground hover:underline" disabled={busy}
               onClick={() => reset.mutate()} title="Reset to provider default">reset</button>
           )}
+          {editable && !providerAvailable && (
+            <span className="text-[10px] text-amber-600">· set a key for {PROVIDER_LABEL[homeProvider] || homeProvider}</span>
+          )}
         </>
       )}
       {busy && <Loader2 className="h-3 w-3 animate-spin" />}
@@ -167,6 +171,13 @@ export default function WorkspaceAISettingsPage() {
     return b;
   }
 
+  // Keys live per PROVIDER; stages only reference one. Section 1 lists provider key slots; section 2
+  // lists every stage (flattened — each appears once, under its default provider) with a provider/model
+  // picker, and warns when the chosen provider has no key yet.
+  const providers = data ?? [];
+  const providerByKey: Record<string, EffProvider> = Object.fromEntries(providers.map((p) => [p.provider, p]));
+  const allStages = providers.flatMap((p) => p.stages ?? []);
+
   if (isError) {
     const msg = (error as Error)?.message || '';
     const forbidden = /403|owner only/i.test(msg);
@@ -184,11 +195,10 @@ export default function WorkspaceAISettingsPage() {
       <div>
         <h1 className="flex items-center gap-2 text-2xl font-bold"><Sparkles className="h-6 w-6" /> AI Models</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          For <strong>this workspace only</strong>. Bring your own API key per provider
-          (Anthropic, OpenAI, Google, OpenRouter) to override the platform default set by the admin. Then, per
-          stage, you can pick which provider &amp; model it runs on — e.g. keep the spec writer on Claude while the
-          chat intent router uses a cheaper Gemini; the key comes from that provider&apos;s slot. Precedence:
-          admin&nbsp;disable → your override → admin key. You can&apos;t enable a provider the admin disabled.
+          For <strong>this workspace only</strong>. Set <strong>one API key per model provider</strong>
+          (Anthropic, OpenAI, Google, OpenRouter) below, then route each stage to a provider &amp; model. Keys belong
+          to the provider — never to a stage — so every stage you point at a provider reuses its single key.
+          Precedence: admin&nbsp;disable → your key → admin key. You can&apos;t enable a provider the admin disabled.
           Platform-wide defaults live in the admin &ldquo;Platform&nbsp;AI&rdquo; console.
         </p>
       </div>
@@ -199,8 +209,13 @@ export default function WorkspaceAISettingsPage() {
         <div className="flex justify-center py-12 text-muted-foreground"><Loader2 className="mr-2 h-5 w-5 animate-spin" /> Loading…</div>
       )}
 
+      {/* Section 1 — one API key per model provider (the ONLY place keys are set). */}
       <div className="space-y-2">
-        {(data ?? []).map((p) => {
+        <div>
+          <h2 className="text-sm font-semibold">Provider API keys</h2>
+          <p className="text-xs text-muted-foreground">One key per model provider. Every stage routed to a provider reuses its key.</p>
+        </div>
+        {providers.map((p) => {
           const b = SOURCE_BADGE[p.source] ?? SOURCE_BADGE.none;
           return (
             <Card key={p.provider} className={p.admin_disabled ? 'border-red-200 dark:border-red-900' : undefined}>
@@ -208,30 +223,17 @@ export default function WorkspaceAISettingsPage() {
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <span className="font-medium">{p.label}</span>
-                    {p.kinds.map((k) => <Badge key={k} variant="secondary" className="text-[10px]">{k}</Badge>)}
                     <Badge variant="outline" className={`gap-1 text-[10px] ${b.cls}`}>
                       {p.source === 'disabled' && <Ban className="h-3 w-3" />}
                       {p.source === 'owner' && <KeyRound className="h-3 w-3" />}
                       {b.label}
                     </Badge>
                   </div>
-                  <details className="mt-1 text-xs text-muted-foreground">
-                    <summary className="cursor-pointer select-none hover:text-foreground">
-                      {p.stage_count === 0
-                        ? 'key slot · point any LLM stage here'
-                        : `${p.stage_count} stage${p.stage_count === 1 ? '' : 's'}`}
-                      {!p.available && p.reason ? ` · ${p.reason}` : ''}
-                    </summary>
-                    <ul className="mt-1 space-y-1 pl-4">
-                      {p.stage_count === 0 ? (
-                        <li className="text-muted-foreground/80">
-                          Set a key here, then open another provider&apos;s stage and switch it to {p.label}.
-                        </li>
-                      ) : (p.stages ?? []).map((s) => (
-                        <StageModelRow key={s.stage} slug={slug} s={s} />
-                      ))}
-                    </ul>
-                  </details>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    {p.admin_disabled ? 'Disabled by the platform admin.'
+                      : p.available ? 'Key configured — used by every stage routed here.'
+                      : 'No key set yet.'}
+                  </p>
                 </div>
                 <Button size="sm" variant="outline" disabled={p.admin_disabled} onClick={() => openEdit(p)}
                         title={p.admin_disabled ? 'Disabled by the platform admin' : undefined}>
@@ -242,6 +244,28 @@ export default function WorkspaceAISettingsPage() {
           );
         })}
       </div>
+
+      {/* Section 2 — route each stage to a provider + model. No keys here. */}
+      {allStages.length > 0 && (
+        <div className="space-y-2">
+          <div>
+            <h2 className="text-sm font-semibold">Stage model routing</h2>
+            <p className="text-xs text-muted-foreground">
+              Pick the provider &amp; model each stage runs on. The key comes from the provider above — not from the stage.
+            </p>
+          </div>
+          <Card>
+            <CardContent className="py-3">
+              <ul className="space-y-1.5 text-xs">
+                {allStages.map((s) => (
+                  <StageModelRow key={s.stage} slug={slug} s={s}
+                    providerAvailable={!!providerByKey[s.provider || 'anthropic']?.available} />
+                ))}
+              </ul>
+            </CardContent>
+          </Card>
+        </div>
+      )}
 
       <Dialog open={!!editing} onOpenChange={(o) => !o && setEditing(null)}>
         <DialogContent>
