@@ -90,6 +90,45 @@ def test_onboard_passes_business_context(client, db, owner, monkeypatch):
     assert seen["biz"] == "Acme sells widgets."      # effective business summary reached the drafter
 
 
+def test_seed_glossary_creates_suggested_terms(client, db, owner, monkeypatch):
+    ws = _ws(db, owner)
+    ws.business_profile = {"website": "acme.com", "summary": "Acme runs an OMS for SMB retailers."}; db.flush()
+    import app.services.business_profile as bp
+    monkeypatch.setattr(bp, "extract_glossary_terms",
+                        lambda _db, ws_id, summary: [{"term": "OMS", "definition": "Order Management System."},
+                                                     {"term": "SMB retailers", "definition": "Small/medium retailers."}])
+    r = client.post(f"/api/v1/workspaces/{ws.slug}/business-profile/seed-glossary", json={})
+    assert r.status_code == 200, r.text
+    assert r.json()["created"] == 2
+    from app.models.term_definition import TermDefinition
+    rows = db.query(TermDefinition).filter(TermDefinition.workspace_id == ws.id).all()
+    assert {"OMS", "SMB retailers"} <= {x.label for x in rows}
+    assert all(x.status == "suggested" for x in rows)   # AI-derived → suggested, human verifies
+
+
+def test_seed_glossary_needs_a_summary(client, db, owner):
+    ws = _ws(db, owner)
+    assert client.post(f"/api/v1/workspaces/{ws.slug}/business-profile/seed-glossary", json={}).status_code == 400
+
+
+def test_seed_glossary_never_clobbers_verified(client, db, owner, monkeypatch):
+    ws = _ws(db, owner)
+    from app.models.term_definition import TermDefinition
+    from app.services import semantica_ingest
+    tid = semantica_ingest.term_id_for(str(ws.id), "OMS")
+    db.add(TermDefinition(workspace_id=ws.id, term_id=tid, label="OMS",
+                          definition="Human def.", status="verified", authored_by=owner.id)); db.flush()
+    import app.services.business_profile as bp
+    monkeypatch.setattr(bp, "extract_glossary_terms",
+                        lambda _db, ws_id, summary: [{"term": "OMS", "definition": "AI def (must not clobber)."}])
+    r = client.post(f"/api/v1/workspaces/{ws.slug}/business-profile/seed-glossary",
+                    json={"summary": "Acme uses an OMS."})
+    assert r.status_code == 200
+    db.expire_all()
+    d = db.query(TermDefinition).filter(TermDefinition.workspace_id == ws.id, TermDefinition.term_id == tid).first()
+    assert d.definition == "Human def." and d.status == "verified"
+
+
 def test_draft_model_includes_thesis_and_business(db, owner, monkeypatch):
     from app.services import product_onboard, ai_stage_resolver
     ws = _ws(db, owner)

@@ -741,8 +741,14 @@ class _ResearchBody(BaseModel):
     website: str
 
 
+class _SeedGlossaryBody(BaseModel):
+    summary: Optional[str] = None   # the current (edited) summary; falls back to the saved profile
+
+
+# SYNC def on purpose (like product onboard): the blocking website-fetch + LLM run in FastAPI's threadpool
+# so they never block the event loop.
 @router.post("/business-profile/research")
-async def research_business_profile(
+def research_business_profile(
     slug: str, body: _ResearchBody,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -779,6 +785,46 @@ async def set_business_profile(
     }
     db.commit()
     return workspace.business_profile
+
+
+@router.post("/business-profile/seed-glossary")
+def seed_glossary_from_business(
+    slug: str, body: _SeedGlossaryBody,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Seed the workspace glossary from the CONFIRMED business summary (atlas #657) — extract key terms
+    and upsert them as **suggested** term definitions (a human verifies each in the Glossary). Owner/admin;
+    sync (blocking LLM in threadpool). Uses the passed summary (current edit) or the saved profile's."""
+    workspace, _is_member, is_manager = _ws_access(slug, db, current_user)
+    if not is_manager:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Only the workspace owner or an admin can seed the glossary")
+    summary = ((body.summary or "").strip()
+               or ((workspace.business_profile or {}).get("summary") or "").strip())
+    if not summary:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="No business summary to seed from — research and save one first.")
+    from ..services import business_profile as bp, semantica_ingest
+    from ..models.term_definition import TermDefinition
+    try:
+        terms = bp.extract_glossary_terms(db, workspace.id, summary)
+    except bp.BusinessProfileError as e:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
+    created, updated, out = 0, 0, []
+    for t in terms:
+        tid = semantica_ingest.term_id_for(str(workspace.id), t["term"])
+        d = (db.query(TermDefinition)
+             .filter(TermDefinition.workspace_id == workspace.id, TermDefinition.term_id == tid).first())
+        if d is None:
+            db.add(TermDefinition(workspace_id=workspace.id, term_id=tid, label=t["term"][:200],
+                                  definition=t["definition"], status="suggested", authored_by=current_user.id))
+            created += 1
+        elif d.status != "verified":   # never clobber a human-verified definition
+            d.definition = t["definition"]; d.authored_by = current_user.id; updated += 1
+        out.append({"term": t["term"], "term_id": tid})
+    db.commit()
+    return {"created": created, "updated": updated, "terms": out}
 
 
 # ── Workspace Dashboard ──────────────────────────────────────

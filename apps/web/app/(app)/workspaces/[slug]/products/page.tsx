@@ -65,6 +65,18 @@ export default function ProductsPage() {
     } catch (e: any) { toast.error(e?.message || 'Could not save the business profile'); }
     finally { setSavingBp(false); }
   }
+  const [seeding, setSeeding] = useState(false);
+  async function seedGlossary() {
+    setSeeding(true);
+    try {
+      const r = await apiFetch<{ created: number; updated: number }>(`/workspaces/${slug}/business-profile/seed-glossary`,
+        { method: 'POST', body: JSON.stringify({ summary: bpSummary.trim() }) });
+      const n = (r.created || 0) + (r.updated || 0);
+      toast.success(n ? `Added ${n} term${n === 1 ? '' : 's'} to the glossary (suggested — verify in Governance › Glossary).`
+                      : 'No new terms found in the summary.');
+    } catch (e: any) { toast.error(e?.message || 'Could not seed the glossary'); }
+    finally { setSeeding(false); }
+  }
 
   async function create() {
     const n = name.trim();
@@ -119,7 +131,11 @@ export default function ProductsPage() {
             </div>
             <Textarea placeholder="A short summary of the business — what it does, its customers, market, model."
               value={bpSummary} onChange={(e) => setBpSummary(e.target.value)} rows={5} />
-            <div className="flex justify-end">
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={seedGlossary} disabled={seeding || !bpSummary.trim()} className="gap-1.5"
+                title="Extract key terms from this summary into the workspace glossary (as suggestions to verify)">
+                {seeding ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />} Add key terms to glossary
+              </Button>
               <Button onClick={saveBusiness} disabled={savingBp || !bpSummary.trim()}>
                 {savingBp ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Save'}
               </Button>

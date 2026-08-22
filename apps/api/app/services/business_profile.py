@@ -94,3 +94,45 @@ def research(db: Session, workspace_id, website: str) -> str:
     if not out:
         raise BusinessProfileError("The summariser returned nothing.")
     return out
+
+
+_GLOSSARY_SYSTEM = (
+    "From a company business summary, extract the KEY DOMAIN TERMS a product team should share a "
+    "definition for — company/product names, customer segments, market/industry terms, and any distinctive "
+    "jargon. For each, write a one-sentence definition grounded in the summary. Return STRICT JSON: "
+    '{"terms":[{"term":"","definition":""}]}. 5–15 terms; skip generic words; no prose, no code fences.'
+)
+
+
+def extract_glossary_terms(db: Session, workspace_id, summary: str) -> list[dict]:
+    """LLM-extract [{term, definition}] from a confirmed business summary (atlas #657). Best-effort:
+    returns [] on a parse hiccup; raises BusinessProfileError only when no LLM is configured."""
+    import json
+    import re
+
+    from . import ai_stage_resolver, llm
+
+    text = (summary or "").strip()
+    if not text:
+        return []
+    creds = ai_stage_resolver.effective_creds(db, workspace_id, "business_research")
+    if not creds.available or not creds.api_key:
+        creds = ai_stage_resolver.effective_creds(db, workspace_id, "spec_writer")
+    if not creds.available or not creds.api_key:
+        raise BusinessProfileError("No LLM key is configured for this workspace.")
+    out = llm.call_llm(_GLOSSARY_SYSTEM, text[:8000], model=creds.model, api_key=creds.api_key,
+                       stage="business_research") or ""
+    m = re.search(r"\{.*\}", out, re.S)
+    if not m:
+        return []
+    try:
+        data = json.loads(m.group(0))
+    except Exception:
+        return []
+    terms: list[dict] = []
+    for t in (data.get("terms") or []):
+        term = str(t.get("term") or "").strip()
+        dfn = str(t.get("definition") or "").strip()
+        if term and dfn:
+            terms.append({"term": term[:200], "definition": dfn})
+    return terms[:20]
