@@ -31,6 +31,7 @@ import {
   Users,
   LifeBuoy,
   Boxes,
+  PlusCircle,
   Sparkles,
   Inbox,
   StickyNote,
@@ -270,6 +271,11 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
       title: 'Products',
       href: `/workspaces/${slug}/products`,
       icon: Boxes,
+    },
+    {
+      title: 'New product',
+      href: `/workspaces/${slug}/products/new`,
+      icon: PlusCircle,
     },
     {
       title: 'Team',
