@@ -2,8 +2,9 @@
 
 Workspace-scoped CRUD over per-document-type structure templates. Reads are open to anyone with
 access (agents included — they can discover the effective structure); create/update/delete are
-**human + workspace-owner only** (a configuration surface, exactly like agents/skills/document-
-categories). This API manages the WORKSPACE layer; the effective structure for a type resolves
+**human-only** and governed by the roles/permissions matrix (resource ``document_templates`` —
+owner bypasses; admin manages by default, others read-only, tunable per workspace). This API
+manages the WORKSPACE layer; the effective structure for a type resolves
 through the ``document_template`` registry (repo → workspace → platform → code default). Platform
 code defaults are read-only — deleting a workspace override reverts to them.
 """
@@ -43,10 +44,17 @@ def _ws_or_404(slug: str, db: Session) -> Workspace:
     return ws
 
 
-def _require_owner(ws: Workspace, u: User) -> None:
-    if ws.owner_id != u.id:
+def _require_template_perm(ws: Workspace, u: User, action: str) -> None:
+    """Manage-templates gate, governed by the roles/permissions matrix (resource
+    ``document_templates``). The workspace owner always passes; other members need the matrix grant
+    (admin manages by default, user/customer read-only — tunable per workspace). Replaces the former
+    owner-only gate so template management can be delegated by role (atlas)."""
+    if ws.owner_id == u.id:
+        return
+    from ..rbac.enforcer import check_permission
+    if not check_permission(u.username, ws.slug, "document_templates", action):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
-                            detail="Only the workspace owner can manage document templates")
+                            detail="You don't have permission to manage document templates")
 
 
 def _category_name(slug: str) -> str:
@@ -122,7 +130,7 @@ async def create_document_type(slug: str, body: CreateDocumentTypeRequest,
     its structure template. Human + workspace-owner only (Path A: no separate category step)."""
     _require_human(current_user)
     ws = _ws_or_404(slug, db)
-    _require_owner(ws, current_user)
+    _require_template_perm(ws, current_user, "create")
     if not body.name.strip():
         raise HTTPException(status_code=422, detail="name is required")
     try:
@@ -179,7 +187,7 @@ async def upsert_template(slug: str, category_slug: str, body: DocumentTemplateU
     are parsed from the markdown body server-side."""
     _require_human(current_user)
     ws = _ws_or_404(slug, db)
-    _require_owner(ws, current_user)
+    _require_template_perm(ws, current_user, "update")
     if not category_slug.strip():
         raise HTTPException(status_code=422, detail="category_slug is required")
     sections = registry.parse_template_md(body.body_md)
@@ -206,7 +214,7 @@ async def delete_template(slug: str, category_slug: str, db: Session = Depends(g
     + owner only."""
     _require_human(current_user)
     ws = _ws_or_404(slug, db)
-    _require_owner(ws, current_user)
+    _require_template_perm(ws, current_user, "delete")
     ov = _ws_override(db, ws, category_slug)
     if ov is None:
         raise HTTPException(status_code=404, detail="No workspace template for this type")

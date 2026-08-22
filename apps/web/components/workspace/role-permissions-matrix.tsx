@@ -27,6 +27,11 @@ const ACTION_LABEL: Record<string, string> = {
   delete: 'D',
 };
 
+// Friendly row labels for multi-word resources (others fall back to the key with underscores → spaces).
+const RESOURCE_LABEL: Record<string, string> = {
+  document_templates: 'Document templates',
+};
+
 type PermState = Record<string, Record<string, Set<string>>>;
 
 function toPermState(roles: RolesResponse['roles']): PermState {
@@ -153,7 +158,7 @@ export function RolePermissionsMatrix({ slug }: { slug: string }) {
                 <tbody>
                   {data.resources.map((res) => (
                     <tr key={res} className="border-b last:border-0">
-                      <td className="py-2 pr-4 font-medium capitalize text-muted-foreground">{res}</td>
+                      <td className="py-2 pr-4 font-medium capitalize text-muted-foreground">{RESOURCE_LABEL[res] ?? res.replace(/_/g, ' ')}</td>
                       {data.roles.map((r) => (
                         <td key={r.role} className="py-2 px-3">
                           <div className="flex gap-1">

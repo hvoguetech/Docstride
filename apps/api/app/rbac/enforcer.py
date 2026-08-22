@@ -144,8 +144,11 @@ CONTENT_OBJECTS = [
 # owner. owner/agent are structural and remain global ("*"), not editable.
 EDITABLE_ROLES = ["admin", "user", "customer"]
 
-# Rows / columns of the editable permission matrix.
-MATRIX_RESOURCES = CONTENT_OBJECTS + ["workspace", "members"]
+# Rows / columns of the editable permission matrix. document_templates is a workspace-level
+# CONFIG surface (it shapes every spec's structure), so it lives with workspace/members — NOT in
+# CONTENT_OBJECTS — to keep its per-role default (admin-manages / others-read) distinct from the
+# blanket content CRUD. See document_templates API enforcement + default_role_permissions.
+MATRIX_RESOURCES = CONTENT_OBJECTS + ["document_templates", "workspace", "members"]
 MATRIX_ACTIONS = ["read", "create", "update", "delete"]
 
 # Non-matrix grants always attached to every editable role (document sign-off /
@@ -165,14 +168,17 @@ ROLE_INVARIANTS = {
 def default_role_permissions():
     """The seed matrix (resource -> actions) for each editable role."""
     admin = {r: ["read", "create", "update", "delete"] for r in CONTENT_OBJECTS}
+    admin["document_templates"] = ["read", "create", "update", "delete"]
     admin["workspace"] = ["read", "update"]
     admin["members"] = ["read", "create", "update", "delete"]
 
     user = {r: ["read", "create", "update", "delete"] for r in CONTENT_OBJECTS}
+    user["document_templates"] = ["read"]
     user["workspace"] = ["read"]
     user["members"] = ["read"]
 
     customer = {r: ["read", "create", "update"] for r in CONTENT_OBJECTS}
+    customer["document_templates"] = ["read"]
     customer["workspace"] = ["read"]
     customer["members"] = ["read"]
 
@@ -195,7 +201,7 @@ def _setup_default_policies(e):
             e.add_policy("agent", "*", obj, act)
     e.add_policy("agent", "*", "comments", "read")
     e.add_policy("agent", "*", "comments", "create")
-    for obj in ["groups", "releases", "milestones", "labels", "workspace"]:
+    for obj in ["groups", "releases", "milestones", "labels", "workspace", "document_templates"]:
         e.add_policy("agent", "*", obj, "read")
 
     e.save_policy()

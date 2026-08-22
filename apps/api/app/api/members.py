@@ -475,7 +475,7 @@ async def get_member_permissions(
     resources = [
         "issues", "documents", "sections", "groups", "releases",
         "milestones", "labels", "projects", "automations", "gates",
-        "folders", "comments", "workspace", "members",
+        "folders", "comments", "document_templates", "workspace", "members",
     ]
     actions = ["read", "create", "update", "delete", "review", "comment"]
 
