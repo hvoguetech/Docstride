@@ -50,6 +50,7 @@ AI_STAGES: Dict[str, AIStage] = {
         _stage("builder",          "Agent/recipe builder", "llm",       "anthropic", "SPEC_EXTRACTION_MODEL"),
         _stage("triage",           "Support triage",       "llm",       "openai",    "DEDUP_ADJUDICATION_MODEL"),
         _stage("assistant",        "Assistant",            "llm",       "anthropic", "SPEC_EXTRACTION_MODEL"),
+        _stage("chat_intent",      "Chat intent router",   "llm",       "anthropic", "SPEC_EXTRACTION_MODEL"),
         _stage("known_issue_agent","Known-issue agent",    "llm",       "openai",    "DEDUP_ADJUDICATION_MODEL"),
         _stage("tech_stack",       "Tech-stack inference", "llm",       "anthropic", "SPEC_EXTRACTION_MODEL"),
         _stage("coding_agent",     "Coding agent",         "llm",       "anthropic", "SPEC_EXTRACTION_MODEL"),

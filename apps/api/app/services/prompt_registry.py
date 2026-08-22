@@ -64,6 +64,19 @@ DEFAULTS: dict[str, dict] = {
         ),
         "user_preamble": "",
     },
+    "chat.intent_router": {
+        # Editable INSTRUCTION for the Builder-chat intent classifier. The intent MENU (the keys the
+        # dispatcher acts on) and the JSON output contract are appended in code (intent_router.classify)
+        # and are NOT editable here — an override tunes only how the router decides between actions.
+        "system_text": (
+            "You are the intent router for a product-spec chat assistant. Read the user's latest "
+            "message in context and pick the ONE action that best serves them. Prefer a concrete "
+            "action (create a spec, edit the attached spec, search, make a file) when the user clearly "
+            "asks for it; choose plain chat for questions, discussion, or brainstorming; choose "
+            "clarify ONLY when genuinely torn between actions."
+        ),
+        "user_preamble": "",
+    },
     "spec.writer": {
         # Editable RUBRIC (voice/quality) only. The structural contract — the stable
         # ID conventions (FR-N/AC-N…), the `**AC-1** (verifies FR-1): …` format, the

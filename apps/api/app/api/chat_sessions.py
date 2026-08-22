@@ -44,6 +44,9 @@ class AssistantIn(BaseModel):
     # Attached reference docs (e.g. uploaded files ingested as workspace docs) — the assistant grounds
     # on their text so it actually READS what the user attached (atlas #623 follow-up).
     reference_document_ids: Optional[list[str]] = None
+    # Deterministic second pass: when the user picks a clarify MCQ option, the client re-calls with
+    # the chosen intent so we skip classification and dispatch directly (atlas: chat intent router).
+    force_intent: Optional[str] = None
 
 
 class PromoteIn(BaseModel):
@@ -415,7 +418,9 @@ _CREATE_FILE_TOOL = {
             "Create a downloadable file for the user. Call this whenever the user asks to generate, "
             "write, export, save, or download a document or file (e.g. 'make a markdown file about…', "
             "'export this as .md', 'give me a downloadable doc'). Put the COMPLETE file body in "
-            "`content` — never summarize or truncate it."
+            "`content` — never summarize or truncate it. Do NOT call this to turn the conversation "
+            "into a SPEC (e.g. 'convert this to a spec', 'make this a spec', 'lets spec this') — that "
+            "is a separate action (the /spec command), NOT a downloadable file."
         ),
         "parameters": {
             "type": "object",
@@ -535,6 +540,126 @@ def _try_spec_edit(db: Session, s: ChatSession, current_user: User, ref_ids: lis
         return None
 
 
+# ── Chat intent front door (atlas: one classify → dispatch) ───────────────────────────────────────
+# Instead of brittle keyword/command matching + a create_file tool that grabbed "make this a spec",
+# classify the message ONCE into a small, state-dependent menu, then dispatch. Ambiguous → an MCQ
+# the user picks (second pass re-routes deterministically via ``force_intent``). Fail-open: no creds
+# or any error → fall through to a plain reply.
+_CHAT_INTENTS_UNBOUND = {
+    "spec_create": "turn THIS conversation into a spec / product specification (convert, draft a spec)",
+    "search": "search across ALL specs in the workspace for something",
+    "file": "produce a downloadable file/document to save or export (e.g. a .md file)",
+    "chat": "ask a question, discuss, or brainstorm — no spec/file action",
+    "clarify": "genuinely ambiguous between the above",
+}
+_CHAT_INTENTS_BOUND = {
+    "spec_edit": "change or refine the spec THIS chat is attached to (add/fix/extend requirements, sections, scope)",
+    "search": "search across ALL specs in the workspace for something",
+    "file": "produce a downloadable file/document to save or export (e.g. a .md file)",
+    "chat": "ask a question, discuss, or brainstorm — no spec/file action",
+    "clarify": "genuinely ambiguous between the above",
+}
+# The clarify MCQ chips (label shown; intent sent back as force_intent for the deterministic 2nd pass).
+_CLARIFY_OPTS = {
+    "spec_create": {"label": "Turn this into a spec", "intent": "spec_create"},
+    "spec_edit": {"label": "Edit the attached spec", "intent": "spec_edit"},
+    "search": {"label": "Search all specs", "intent": "search"},
+    "chat": {"label": "Just answer / discuss", "intent": "chat"},
+}
+
+
+def _router_creds(db: Session, s: ChatSession):
+    """Creds for the chat intent router — its OWN ``chat_intent`` stage (customizable in AI Models),
+    falling back to ``spec_writer`` so classification works before an admin configures chat_intent
+    (customizable, no out-of-box regression)."""
+    from ..services import ai_stage_resolver
+    repo = (db.query(Repository).filter(Repository.id == s.repository_id).first()
+            if s.repository_id else None)
+
+    def _resolve(stage: str):
+        if repo is not None:
+            return ai_stage_resolver.effective_creds_for_repository(db, repo, stage)
+        if s.workspace_id:
+            return ai_stage_resolver.effective_creds(db, s.workspace_id, stage)
+        return None
+
+    creds = _resolve("chat_intent")
+    if creds is None or not creds.api_key:
+        creds = _resolve("spec_writer")
+    return creds
+
+
+def _action_message(s: ChatSession, action: str, query: Optional[str] = None) -> dict:
+    """A non-persisted signal turn the client acts on (promote / open_search) — the action carries
+    its own UI, so we don't clutter the transcript with an extra stored line."""
+    meta = {"action": action}
+    if query:
+        meta["query"] = query
+    return {"id": f"route-{action}", "role": "system", "content": "", "created_at": None, "meta": meta}
+
+
+def _clarify_message(db: Session, s: ChatSession, bound: bool) -> dict:
+    """Persist an assistant turn offering MCQ chips; the client sends the chosen intent as
+    ``force_intent`` for a deterministic second pass."""
+    keys = (["spec_edit", "search", "chat"] if bound else ["spec_create", "search", "chat"])
+    msg = SessionMessage(
+        session_id=s.id, document_id=s.document_id, author_id=None, role="assistant",
+        content="I can take that a few ways — which did you mean?",
+        meta={"clarify": {"options": [_CLARIFY_OPTS[k] for k in keys]}})
+    db.add(msg)
+    from sqlalchemy import func as _func
+    s.updated_at = _func.now()
+    db.commit()
+    db.refresh(msg)
+    payload = _msg_dict(msg, None)
+    try:
+        run_stream.publish(_topic(s.id), {"type": "session_message", "message": payload}, repo_id=s.repository_id)
+    except Exception:  # pragma: no cover
+        pass
+    return payload
+
+
+def _route_chat(db: Session, s: ChatSession, current_user: User, ref_ids: list, body) -> Optional[dict]:
+    """Classify the latest message → dispatch. Returns a final payload for spec_edit/spec_create/
+    search/clarify, or None meaning 'fall through to the plain create_file/chat reply'."""
+    from ..services import intent_router
+    bound = bool(s.document_id)
+    force = (body.force_intent if body else None)
+    intent = force if force in {"spec_create", "spec_edit", "search", "file", "chat"} else None
+
+    if intent is None:
+        last = (db.query(SessionMessage)
+                .filter(SessionMessage.session_id == s.id, SessionMessage.role == "user")
+                .order_by(SessionMessage.created_at.desc()).first())
+        prompt = (last.content or "").strip() if last else ""
+        creds = _router_creds(db, s)
+        if not prompt or creds is None or not creds.api_key:
+            # Can't classify without creds — preserve prior behavior (bound → try edit; else reply).
+            return _try_spec_edit(db, s, current_user, ref_ids) if bound else None
+        # Editable classifier instruction (Prompts UI / Agents tab); the menu + JSON contract are code.
+        from ..services import prompt_registry
+        try:
+            router_system = prompt_registry.resolve_for_workspace(db, "chat.intent_router", s.workspace).system
+        except Exception:
+            router_system = None
+        menu = _CHAT_INTENTS_BOUND if bound else _CHAT_INTENTS_UNBOUND
+        cls = intent_router.classify(
+            prompt, model=creds.model, api_key=creds.api_key, intents=menu,
+            context=("this chat is attached to a spec" if bound else "this chat has no spec yet"),
+            fallback="chat", system=router_system)
+        intent = cls["intent"] if float(cls.get("confidence", 0)) >= 0.6 else "clarify"
+
+    if intent == "spec_edit":
+        return _try_spec_edit(db, s, current_user, ref_ids)          # None → plain reply
+    if intent == "spec_create":
+        return _action_message(s, "promote") if not bound else _try_spec_edit(db, s, current_user, ref_ids)
+    if intent == "search":
+        return _action_message(s, "open_search")
+    if intent == "clarify":
+        return _clarify_message(db, s, bound)
+    return None   # file / chat → the existing create_file + reply path
+
+
 @router.post("/chat-sessions/{session_id}/assistant", status_code=status.HTTP_201_CREATED)
 async def assistant_reply(
     session_id: str,
@@ -550,13 +675,12 @@ async def assistant_reply(
     s = _session_or_404(session_id, db, current_user)
     ref_ids = (body.reference_document_ids if body else None) or []
 
-    # Attached to a spec? A message that wants to CHANGE it edits the spec (staged as a draft to
-    # review) instead of only replying — the whole point of an "attached" chat (atlas). Fail-open: a
-    # non-edit intent / no key / any error returns None and we fall through to the conversational reply.
-    if s.document_id:
-        edited = _try_spec_edit(db, s, current_user, ref_ids)
-        if edited is not None:
-            return edited
+    # Intent front door (atlas): one classify → dispatch. Catches spec_create ("turn this into a
+    # spec" → draft, not a stray .md), spec_edit (change the attached spec), search, and ambiguity
+    # (→ MCQ). file/chat fall through to the create_file + reply path below. Fail-open by design.
+    routed = _route_chat(db, s, current_user, ref_ids, body)
+    if routed is not None:
+        return routed
 
     history = (
         db.query(SessionMessage)
@@ -758,14 +882,16 @@ async def promote_to_spec(
         if spec_draft:
             spec_draft = spec_draft[:_BUDGET]
             brief = (
-                "The assistant has already drafted the specification below in this conversation. "
-                "Reproduce it FAITHFULLY as the spec: preserve its sections, headings, order, and "
-                "wording. Only clean up formatting and fill obvious gaps — do NOT reorganize, "
-                "summarize, or rewrite it."
+                "Below is a draft the assistant produced in this conversation, followed by the FULL "
+                "conversation. Use the draft as the primary structure and wording for the part it "
+                "covers, but the conversation is the source of truth for the WHOLE intent — "
+                "INCORPORATE everything discussed (every feature, topic, and area), not only what the "
+                "draft covers, and do NOT drop earlier topics. Preserve the draft's wording where it "
+                "applies and expand the spec to cover the rest of the conversation."
             )
             prompt = (f"{brief}\n\n"
-                      f"=== SPECIFICATION DRAFT (reproduce this) ===\n{spec_draft}\n\n"
-                      f"=== FULL CONVERSATION (supporting context only) ===\n"
+                      f"=== ASSISTANT DRAFT (primary structure for the part it covers) ===\n{spec_draft}\n\n"
+                      f"=== FULL CONVERSATION (the spec must cover ALL of this) ===\n"
                       f'"""\n{transcript}\n"""')
         else:
             brief = instruction or (

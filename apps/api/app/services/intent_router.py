@@ -46,13 +46,14 @@ def _last_user(messages: list) -> str:
 
 
 def classify(prompt: str, *, model, api_key, intents: Optional[dict] = None,
-             context: str = "", fallback: Optional[str] = None) -> dict:
+             context: str = "", fallback: Optional[str] = None, system: Optional[str] = None) -> dict:
     """Generic single-label intent classifier shared across surfaces (atlas #495).
 
     ``intents`` = ``{name: description}`` (defaults to the spec-assistant menu); returns
     ``{intent, confidence}`` with ``intent`` always one of ``intents``. ``fallback`` (default: the
     first key) is returned when the model is unavailable / non-committal — classification never
-    raises into the turn."""
+    raises into the turn. ``system`` overrides the classifier's editable INSTRUCTION (e.g. from the
+    prompt registry); the intent listing + JSON output contract are always appended in code."""
     from .llm import call_llm
     menu = intents or _SPEC_INTENTS
     keys = list(menu.keys())
@@ -60,7 +61,8 @@ def classify(prompt: str, *, model, api_key, intents: Optional[dict] = None,
     if not prompt or not api_key:
         return {"intent": fb, "confidence": 0.0}
     listing = "\n".join(f"- {k}: {v}" for k, v in menu.items())
-    system = ("You classify a user's message into EXACTLY ONE intent. Output ONLY compact JSON "
+    instruction = (system or "You classify a user's message into EXACTLY ONE intent.").rstrip()
+    system = (instruction + ' Output ONLY compact JSON '
               '{"intent": "<one of the listed keys>", "confidence": <0..1>}.\nIntents:\n' + listing)
     try:
         raw = call_llm(system, f"Context: {context}\n\nMessage: {prompt}", model=model, api_key=api_key) or ""

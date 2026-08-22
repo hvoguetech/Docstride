@@ -38,6 +38,14 @@ AGENT_RUNTIMES = ("spec_agent", "spec_planner", "agent_task", "langgraph")
 # prompt_registry key (or None where a node supplies its own prompt); ``tool_policy`` is a
 # starter ros MCP allow-list per role (a subset that keeps writes MCP-only + gate-respecting).
 BUILTIN_AGENTS: dict[str, dict] = {
+    "chat_intent_router": {
+        "display_name": "Chat intent router",
+        "description": "Classifies each Builder-chat message (create/edit a spec, search, make a file, "
+                       "or just chat) so the right action runs. Edit its prompt to tune how it routes.",
+        "node_type": "custom",
+        "prompt_key": "chat.intent_router",
+        "tool_policy": [],
+    },
     "spec_writer": {
         "display_name": "Spec Writer",
         "description": "Drafts spec sections + acceptance criteria (draft / not_met) from a brief and repo context.",

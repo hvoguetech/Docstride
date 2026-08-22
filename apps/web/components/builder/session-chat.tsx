@@ -248,6 +248,28 @@ export function SessionChat({
     } finally { setConverting(false); }
   };
 
+  // The chat intent router (server-side) may return an ACTION signal instead of a chat turn: run the
+  // spec draft (promote) or open the spec search — the action carries its own UI, so we don't append
+  // the signal turn. Otherwise it's a normal reply (which may be a staged spec edit, or a clarify MCQ).
+  const processAssistant = async (a: Msg) => {
+    const action = (a?.meta as any)?.action as string | undefined;
+    if (action === 'promote') { await runSpecCommand(''); return; }
+    if (action === 'open_search') { setSearch({ q: ((a?.meta as any)?.query as string) || '' }); return; }
+    setMessages((cur) => [...cur, a]);
+    if (a?.meta?.spec_updated) onSpecEdited?.();
+  };
+
+  // A clarify MCQ chip → deterministic second pass: re-ask the assistant with the chosen intent.
+  const runClarify = async (intent: string) => {
+    if (sending || converting || thinking) return;
+    setThinking(true);
+    try {
+      const a = await apiFetch<Msg>(`/chat-sessions/${sessionId}/assistant`,
+        { method: 'POST', body: JSON.stringify({ force_intent: intent }) });
+      await processAssistant(a);
+    } catch { /* best-effort */ } finally { setThinking(false); }
+  };
+
   const send = async () => {
     const content = draft.trim();
     if (!content || sending || converting) return;
@@ -274,9 +296,7 @@ export function SessionChat({
       try {
         const a = await apiFetch<Msg>(`/chat-sessions/${sessionId}/assistant`,
           { method: 'POST', body: JSON.stringify({ reference_document_ids: refIds }) });
-        setMessages((cur) => [...cur, a]);
-        // The assistant edited the attached spec (staged a draft) → refresh the Spec tab so the change shows.
-        if (a?.meta?.spec_updated) onSpecEdited?.();
+        await processAssistant(a);
       } catch { /* assistant is best-effort */ } finally { setThinking(false); }
     } catch {
       toast.error('Message failed to send.');
@@ -428,6 +448,18 @@ export function SessionChat({
                       </button>
                     </div>
                   )
+                ) : null}
+                {/* Clarify MCQ (intent router): pick what you meant → deterministic second pass. */}
+                {(m.meta as any)?.clarify?.options?.length ? (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {((m.meta as any).clarify.options as { label: string; intent: string }[]).map((opt) => (
+                      <button key={opt.intent} type="button" disabled={thinking}
+                        onClick={() => runClarify(opt.intent)}
+                        className="rounded-full border bg-background px-2.5 py-1 text-xs font-medium shadow-sm hover:bg-accent disabled:opacity-50">
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
                 ) : null}
                 {/* Per-response CTAs (ChatGPT-style): copy, or fork the conversation from here into a
                     new chat. Subtle — revealed on hover over the message. */}
