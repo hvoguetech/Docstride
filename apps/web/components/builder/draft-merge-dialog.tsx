@@ -17,6 +17,7 @@ import {
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { Textarea } from '@/components/ui/textarea';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Loader2, GitMerge, Trash2, Plus, Minus, PencilLine } from 'lucide-react';
 
@@ -80,6 +81,9 @@ export function DraftMergeDialog({
   const [sections, setSections] = useState<Section[] | null>(null);
   const [accepted, setAccepted] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState<'' | 'merge' | 'discard'>('');
+  // Human rationale for this merge — the "why" — saved as the new revision's summary (Version history)
+  // instead of the auto "Merged N section(s)". Optional; blank keeps the auto summary.
+  const [rationale, setRationale] = useState('');
 
   useEffect(() => {
     let cancelled = false;
@@ -107,7 +111,7 @@ export function DraftMergeDialog({
     setBusy('merge');
     try {
       await apiFetch(`/workspaces/${workspaceSlug}/documents/${docId}/publish-sections`,
-        { method: 'POST', body: JSON.stringify({ accepted: [...accepted] }) });
+        { method: 'POST', body: JSON.stringify({ accepted: [...accepted], summary: rationale.trim() || undefined }) });
       const n = accepted.size;
       toast.success(n === changed.length ? 'Merged the draft' : `Merged ${n} of ${changed.length} changes`);
       onMerged?.();
@@ -166,6 +170,21 @@ export function DraftMergeDialog({
             })}
           </div>
         </ScrollArea>
+
+        {!loading && changed.length > 0 && (
+          <div className="space-y-1">
+            <label className="text-xs font-medium text-muted-foreground">Why this change? (optional)</label>
+            <Textarea
+              value={rationale}
+              onChange={(e) => setRationale(e.target.value)}
+              maxLength={500}
+              rows={2}
+              placeholder="e.g. Deferred billing to Q4, cut scope for the pilot — saved as this version's summary."
+              className="resize-none text-sm"
+              disabled={!!busy}
+            />
+          </div>
+        )}
 
         <DialogFooter className="items-center gap-2 sm:justify-between">
           <Button variant="ghost" size="sm" className="gap-1.5 text-destructive hover:text-destructive"

@@ -1178,14 +1178,26 @@ async def workspace_document(
 # ── Draft version workflow for repo-less workspace specs (chat edits → draft → publish) ──
 
 
+class PublishRequest(BaseModel):
+    # Optional human rationale for THIS published version — the "why" (e.g. "Deferred billing to Q4,
+    # cut scope for the pilot"). Stored as the published revision's summary, REPLACING the auto/AI-worded
+    # one so Version history shows the author's intent, not just a diff description. Blank/omitted → keep
+    # the draft's existing summary (atlas — prompt-for-rationale-on-publish). Capped to summary's 500.
+    summary: Optional[str] = Field(None, max_length=500)
+
+
 @router.post("/documents/{doc_id}/publish", response_model=DocumentRevisionResponse)
 async def publish_workspace_draft(
     slug: str, doc_id: str,
+    body: Optional[PublishRequest] = None,
     db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
 ):
     """Publish the working draft of a workspace (repo-less) spec: promote the staged draft revision to
     the live/current version. THIS is when the KB/agents/readiness catch up (reindex + re-extract).
-    400 when there's no open draft. The repo-less twin of the repo ``/publish`` (no owner/repo route)."""
+    400 when there's no open draft. The repo-less twin of the repo ``/publish`` (no owner/repo route).
+
+    An optional ``summary`` in the body records the human's rationale for this version and becomes the
+    published revision's summary (the "why", shown in Version history)."""
     _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user, need_edit=True)
     if getattr(document, "is_locked", False):
         raise HTTPException(status_code=423,
@@ -1200,6 +1212,9 @@ async def publish_workspace_draft(
         db.commit()
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Draft revision not found.")
 
+    rationale = ((body.summary if body else None) or "").strip()
+    if rationale:  # the human's "why" becomes this version's summary, replacing the AI-worded one
+        draft.summary = rationale[:500]
     document.current_revision_id = draft.id
     document.draft_revision_id = None
     try:  # the draft is now live — rebuild retrieval chunks (best-effort)
@@ -1244,6 +1259,9 @@ class PublishSectionsRequest(BaseModel):
     # Section keys (from GET .../draft/section-diff) the human accepts; everything else keeps the live
     # version. Empty list → merge nothing (live unchanged), which still consumes the draft.
     accepted: list[str] = []
+    # Optional human rationale for this merge → the new revision's summary (the "why", in Version
+    # history). Blank/omitted → the auto "Merged N section(s)" summary (atlas).
+    summary: Optional[str] = Field(None, max_length=500)
 
 
 def _rev_text(db: Session, rev_id) -> str:
@@ -1296,12 +1314,14 @@ async def workspace_publish_sections(
 
     max_rev = (db.query(func.max(DocumentRevision.revision_number))
                .filter(DocumentRevision.document_id == document.id).scalar() or 0)
+    _rationale = (body.summary or "").strip()
     new_rev = DocumentRevision(
         document_id=document.id, revision_number=max_rev + 1, editor_id=current_user.id,
         title=document.title,
         content_json={"type": "doc", "format": "markdown", "source": merged},
         content_html="", content_text=merged,
-        summary=f"Merged {len(set(body.accepted or []))} section(s) from the draft",
+        summary=(_rationale[:500] if _rationale
+                 else f"Merged {len(set(body.accepted or []))} section(s) from the draft"),
     )
     db.add(new_rev)
     db.flush()

@@ -18,6 +18,7 @@ import { ComposerPlusMenu } from './composer-plus-menu';
 import { ComposerActionsHeader } from './composer-actions-header';
 import { AskDialog } from './ask-dialog';
 import { DraftMergeDialog } from './draft-merge-dialog';
+import { PublishRationaleDialog } from './publish-rationale-dialog';
 import { WorkspaceSearchDialog } from './workspace-search-dialog';
 
 interface Msg {
@@ -112,6 +113,9 @@ export function SessionChat({
   const [flashId, setFlashId] = useState<string | null>(null);
   // The staged draft targeted by "Review & merge" (section-level pick-and-choose). null = closed.
   const [mergeDraft, setMergeDraft] = useState<{ docId: string; draftRevId: string } | null>(null);
+  // The staged draft targeted by "Publish all" — opens the rationale prompt before publishing so the
+  // published version records WHY (its summary), not just the AI-worded diff. null = closed.
+  const [publishFor, setPublishFor] = useState<{ docId: string; draftRevId: string } | null>(null);
   // The file currently downloading (a message's meta.file.id), so its card shows a spinner.
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   // Workspace-wide spec search dialog: null = closed; { q } = open, seeded with a `/search` query (or
@@ -160,10 +164,13 @@ export function SessionChat({
 
   // Publish / discard a chat-staged spec draft, then refresh the Spec tab (atlas). Publish promotes the
   // draft to the live spec; discard drops it, leaving the live version untouched.
-  const publishEdit = async (docId: string, draftRevId: string) => {
+  const publishEdit = async (docId: string, draftRevId: string, summary?: string) => {
     setDraftActing(true);
     try {
-      await apiFetch(`/workspaces/${slug}/documents/${docId}/publish`, { method: 'POST', body: '{}' });
+      // A non-empty rationale becomes the published version's summary (the "why"); blank keeps the
+      // draft's existing (AI) summary — the backend treats an absent `summary` as "keep it".
+      await apiFetch(`/workspaces/${slug}/documents/${docId}/publish`,
+        { method: 'POST', body: JSON.stringify(summary ? { summary } : {}) });
       setResolvedDrafts((p) => ({ ...p, [draftRevId]: 'published' }));
       toast.success('Published — the draft is now the live spec.');
       onSpecEdited?.();
@@ -189,6 +196,46 @@ export function SessionChat({
     } catch { setMessages([]); } finally { setLoading(false); }
   }, [sessionId]);
   useEffect(() => { load(); }, [load]);
+  // Reconcile chat-staged draft CTAs with each document's REAL draft state, so Publish/Discard sticks
+  // across a refresh instead of reappearing (resolvedDrafts is in-memory only). A staged draft is
+  // resolved once the doc no longer points at it as the open draft: promoted to current → "published",
+  // else (dropped, or superseded by a re-stage that deleted it) → "discarded". Also self-heals when
+  // the draft was published/discarded from the Spec tab. Pending drafts stay unset → CTA still shows.
+  useEffect(() => {
+    const docIds = Array.from(new Set(
+      messages
+        .filter((m) => m.meta?.spec_updated && m.meta?.document_id && m.meta?.draft_revision_id)
+        .map((m) => m.meta!.document_id as string)
+    ));
+    if (!slug || docIds.length === 0) return;
+    let cancelled = false;
+    (async () => {
+      const fetched = await Promise.all(docIds.map((id) =>
+        apiFetch<{ draft_revision_id?: string | null; current_revision_id?: string | null }>(
+          `/workspaces/${slug}/documents/${id}`)
+          .then((d) => [id, d] as const)
+          .catch(() => null)
+      ));
+      if (cancelled) return;
+      const byId: Record<string, { draft: string | null; current: string | null }> = {};
+      for (const entry of fetched) {
+        if (!entry) continue;
+        byId[entry[0]] = { draft: entry[1].draft_revision_id ?? null, current: entry[1].current_revision_id ?? null };
+      }
+      const derived: Record<string, 'published' | 'discarded'> = {};
+      for (const m of messages) {
+        const did = m.meta?.document_id as string | undefined;
+        const rid = m.meta?.draft_revision_id as string | undefined;
+        if (!m.meta?.spec_updated || !did || !rid) continue;
+        const doc = byId[did];
+        if (!doc || doc.draft === rid) continue; // no doc yet, or still the open draft → keep the CTA
+        derived[rid] = doc.current === rid ? 'published' : 'discarded';
+      }
+      // Optimistic in-session resolutions win; server-derived fills the rest (incl. after a refresh).
+      if (Object.keys(derived).length) setResolvedDrafts((prev) => ({ ...derived, ...prev }));
+    })();
+    return () => { cancelled = true; };
+  }, [messages, slug]);
   useEffect(() => { scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight }); }, [messages, thinking]);
   // Deep-link anchor: once the target turn is loaded, scroll to it + flash a highlight (overriding the
   // scroll-to-bottom above, since this effect runs after it), then clear the anchor so it fires once.
@@ -435,7 +482,7 @@ export function SessionChat({
                         <GitMerge className="h-3.5 w-3.5" /> Review &amp; merge
                       </Button>
                       <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={draftActing}
-                        onClick={() => publishEdit(m.meta!.document_id, m.meta!.draft_revision_id)}>
+                        onClick={() => setPublishFor({ docId: m.meta!.document_id, draftRevId: m.meta!.draft_revision_id })}>
                         Publish all
                       </Button>
                       <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={draftActing}
@@ -587,6 +634,19 @@ export function SessionChat({
           onMerged={() => {
             setResolvedDrafts((p) => ({ ...p, [mergeDraft.draftRevId]: 'published' }));
             onSpecEdited?.();
+          }}
+        />
+      )}
+      {publishFor && (
+        <PublishRationaleDialog
+          slug={slug}
+          docId={publishFor.docId}
+          draftRevId={publishFor.draftRevId}
+          busy={draftActing}
+          onClose={() => setPublishFor(null)}
+          onConfirm={async (summary) => {
+            await publishEdit(publishFor.docId, publishFor.draftRevId, summary);
+            setPublishFor(null);
           }}
         />
       )}

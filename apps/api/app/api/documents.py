@@ -2348,17 +2348,26 @@ async def create_revision(
 # ── Draft version workflow (atlas — stage a next version in chat, then publish/discard) ──
 
 
+class PublishDraftRequest(BaseModel):
+    # Optional human rationale for THIS published version — the "why" — stored as the published
+    # revision's summary (shown in Version history). Blank/omitted → keep the draft's existing summary.
+    # Mirrors the workspace-scoped publish (atlas — prompt-for-rationale-on-publish).
+    summary: Optional[str] = Field(None, max_length=500)
+
+
 @router.post("/{doc_id}/publish", response_model=DocumentRevisionResponse)
 async def publish_draft(
     owner: str,
     repo: str,
     doc_id: str,
+    body: Optional[PublishDraftRequest] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """Publish the working draft: promote the draft revision to the live/current version. THIS is when
     the KB/agents/readiness catch up (reindex + re-extract / score / structure / embed). 400 if there's
-    no open draft."""
+    no open draft. An optional ``summary`` in the body records the human's rationale and becomes the
+    published revision's summary (the "why", in Version history)."""
     repository = _repo_only_or_404(owner, repo, db)
     document = db.query(Document).filter(
         Document.id == doc_id, Document.repository_id == repository.id).first()
@@ -2378,6 +2387,9 @@ async def publish_draft(
         db.commit()
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Draft revision not found.")
 
+    rationale = ((body.summary if body else None) or "").strip()
+    if rationale:  # the human's "why" becomes this version's summary, replacing the AI-worded one
+        draft.summary = rationale[:500]
     document.current_revision_id = draft.id
     document.draft_revision_id = None
     chunking.reindex_document(db, document)  # the draft is now live — rebuild retrieval chunks
