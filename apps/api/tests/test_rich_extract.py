@@ -1,14 +1,32 @@
 """Rich KG (beta, atlas) — the additive Semantica-backed typed entity/relation extraction endpoint,
 mocked at the semantica_ingest seam (no external service in tests). Opt-in: 503 when unconfigured."""
 
+import uuid as _uuid
+
 from app.api import graph as graph_api
+from app.api.folders import folder_ltree_label
 from app.models.workspace import Workspace
+from app.models.document import Folder, Document, DocumentRevision
 
 
 def _ws(db, owner):
     ws = Workspace(name="R WS", slug=f"r-{owner.id.hex[:8]}", owner_id=owner.id)
     db.add(ws); db.flush()
     return ws
+
+
+def _folder_with_doc(db, ws, owner, body_text):
+    fid = _uuid.uuid4()
+    f = Folder(id=fid, workspace_id=ws.id, parent_id=None, name="docs",
+               path=folder_ltree_label("docs", fid))
+    db.add(f); db.flush()
+    d = Document(workspace_id=ws.id, title="spec", author_id=owner.id, folder_id=f.id)
+    db.add(d); db.flush()
+    r = DocumentRevision(document_id=d.id, revision_number=1, editor_id=owner.id, title="spec",
+                         content_json={"type": "doc"}, content_html="", content_text=body_text)
+    db.add(r); db.flush()
+    d.current_revision_id = r.id; db.flush()
+    return f
 
 
 def test_rich_extract_503_when_unconfigured(client, db, owner, monkeypatch):
@@ -55,3 +73,29 @@ def test_rich_extract_sends_default_ontology(client, db, owner, monkeypatch):
                      json={"text": "x", "entity_types": ["Widget"], "relation_types": ["uses"]})
     assert r2.status_code == 200
     assert seen.get("entity_types") == ["Widget"] and seen.get("relation_types") == ["uses"]
+
+
+def test_rich_scan_persists_and_get_returns_it(client, db, owner, monkeypatch):
+    ws = _ws(db, owner)
+    f = _folder_with_doc(db, ws, owner, "An order has states Created and Paid.")
+    monkeypatch.setattr(graph_api.settings, "SEMANTICA_SVC_URL", "http://semantica", raising=False)
+    monkeypatch.setattr(graph_api.semantica_ingest, "semantica_svc_extract",
+        lambda text, **k: {"entities": [{"text": "Order", "label": "Product"},
+                                        {"text": "Created", "label": "State"}],
+                           "relations": [{"subject": {"text": "Order"}, "predicate": "has_state",
+                                          "object": {"text": "Created"}}]})
+    r = client.post(f"/api/v1/workspaces/{ws.slug}/graph/rich-scan", json={"folder_id": str(f.id)})
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["saved"] is True and d["doc_count"] == 1
+    assert any(rel["relation"] == "has_state" for rel in d["relations"])
+    # persisted → GET returns it (no recompute, no SEMANTICA_SVC_URL needed)
+    g = client.get(f"/api/v1/workspaces/{ws.slug}/graph/rich-scan?folder_id={f.id}").json()
+    assert g["saved"] is True and len(g["relations"]) == 1 and g["ran_at"]
+
+
+def test_rich_scan_get_unsaved(client, db, owner):
+    ws = _ws(db, owner)
+    f = _folder_with_doc(db, ws, owner, "x")
+    g = client.get(f"/api/v1/workspaces/{ws.slug}/graph/rich-scan?folder_id={f.id}").json()
+    assert g["saved"] is False and g["relations"] == []

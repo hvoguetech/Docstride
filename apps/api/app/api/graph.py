@@ -853,6 +853,57 @@ def _rich_flat(v) -> str:
     return str(v).strip() if v is not None else ""
 
 
+def _rich_aggregate(texts: list[str], ent_types, rel_types) -> tuple[list, list]:
+    """Call the Semantica KG service for each text and aggregate/dedup into (entities, relations).
+    Entities dedup by (text, label); relations by (source, predicate, target). Raises on service error."""
+    ents: dict = {}
+    rels: list = []
+    seen_rel: set = set()
+    for txt in texts:
+        res = semantica_ingest.semantica_svc_extract(
+            txt, entity_types=ent_types or None, relation_types=rel_types or None)
+        for e in res.get("entities", []) or []:
+            t = _rich_flat(e)
+            lab = ((e.get("label") or e.get("type")) if isinstance(e, dict) else "") or ""
+            if not t:
+                continue
+            ents.setdefault((t.lower(), lab.lower()), {
+                "text": t, "label": lab or "UNKNOWN",
+                "confidence": e.get("confidence") if isinstance(e, dict) else None})
+        for r in res.get("relations", []) or []:
+            if not isinstance(r, dict):
+                continue
+            s = _rich_flat(r.get("source") or r.get("subject"))
+            o = _rich_flat(r.get("target") or r.get("object"))
+            p = (r.get("relation") or r.get("type") or r.get("predicate") or "").strip()
+            if not (s and o and p):
+                continue
+            k = (s.lower(), p.lower(), o.lower())
+            if k in seen_rel:
+                continue
+            seen_rel.add(k)
+            rels.append({"source": s, "relation": p, "target": o, "confidence": r.get("confidence")})
+    return list(ents.values()), rels
+
+
+def _folder_subtree_texts(db: Session, workspace, folder, *, cap: int = 6000, max_docs: int = 40) -> list[str]:
+    """Current-revision markdown of every active document in ``folder`` and its descendants (LTREE subtree),
+    truncated to ``cap`` chars, capped at ``max_docs`` — the source texts for a folder-level rich scan."""
+    from ..models.document import Folder, Document, DocumentRevision, ContextStatus
+    fids = [folder.id]
+    if folder.path:
+        rows = db.execute(text(
+            "select id from folders where workspace_id = :ws and path <@ CAST(:p AS ltree)"),
+            {"ws": str(workspace.id), "p": str(folder.path)}).fetchall()
+        fids = [r[0] for r in rows] or fids
+    q = (db.query(Document.title, DocumentRevision.content_text)
+         .join(DocumentRevision, Document.current_revision_id == DocumentRevision.id)
+         .filter(Document.workspace_id == workspace.id, Document.folder_id.in_(fids),
+                 Document.context_status == ContextStatus.active)
+         .limit(max_docs).all())
+    return [(c or "")[:cap] for _title, c in q if (c or "").strip()]
+
+
 @ws_router.post("/rich-extract")
 async def ws_rich_extract(
     slug: str, body: RichExtractBody,
@@ -885,39 +936,93 @@ async def ws_rich_extract(
     # (or pass [] to go unguided). None → defaults; [] → no schema.
     ent_types = _DEFAULT_ENTITY_TYPES if body.entity_types is None else body.entity_types
     rel_types = _DEFAULT_RELATION_TYPES if body.relation_types is None else body.relation_types
+    try:
+        entities, relations = _rich_aggregate(sources, ent_types, rel_types)
+    except Exception as exc:
+        logger.warning("rich-extract failed for ws=%s: %s", workspace.id, exc)
+        raise HTTPException(status_code=502, detail=f"Semantica KG service error: {exc}")
+    return {"entities": entities, "relations": relations, "docs_scanned": len(sources)}
 
-    ents: dict = {}
-    rels: list = []
-    seen_rel: set = set()
-    for txt in sources:
-        try:
-            res = semantica_ingest.semantica_svc_extract(
-                txt, entity_types=ent_types or None, relation_types=rel_types or None)
-        except Exception as exc:
-            logger.warning("rich-extract failed for ws=%s: %s", workspace.id, exc)
-            raise HTTPException(status_code=502, detail=f"Semantica KG service error: {exc}")
-        for e in res.get("entities", []) or []:
-            t = _rich_flat(e)
-            lab = ((e.get("label") or e.get("type")) if isinstance(e, dict) else "") or ""
-            if not t:
-                continue
-            k = (t.lower(), lab.lower())
-            ents.setdefault(k, {"text": t, "label": lab or "UNKNOWN",
-                                "confidence": e.get("confidence") if isinstance(e, dict) else None})
-        for r in res.get("relations", []) or []:
-            if not isinstance(r, dict):
-                continue
-            s = _rich_flat(r.get("source") or r.get("subject"))
-            o = _rich_flat(r.get("target") or r.get("object"))
-            p = (r.get("relation") or r.get("type") or r.get("predicate") or "").strip()
-            if not (s and o and p):
-                continue
-            k = (s.lower(), p.lower(), o.lower())
-            if k in seen_rel:
-                continue
-            seen_rel.add(k)
-            rels.append({"source": s, "relation": p, "target": o, "confidence": r.get("confidence")})
-    return {"entities": list(ents.values()), "relations": rels, "docs_scanned": len(sources)}
+
+# ── Folder-level rich KG (atlas #669) — scan a folder's document subtree, PERSIST the graph so it stays
+# shown until an explicit re-scan (one row per workspace+folder). Powers the visual graph view.
+class RichScanBody(BaseModel):
+    folder_id: str
+    entity_types: Optional[list[str]] = None
+    relation_types: Optional[list[str]] = None
+
+
+def _rich_scan_payload(row, folder) -> dict:
+    r = (row.result if row else None) or {"entities": [], "relations": []}
+    return {
+        "folder_id": str(folder.id), "folder_name": folder.name,
+        "entities": r.get("entities", []), "relations": r.get("relations", []),
+        "doc_count": row.doc_count if row else 0,
+        "ran_at": row.ran_at.isoformat() if (row and row.ran_at) else None,
+        "saved": row is not None,
+    }
+
+
+def _ws_folder(db, workspace, folder_id):
+    from ..models.document import Folder
+    folder = db.query(Folder).filter(Folder.id == folder_id, Folder.workspace_id == workspace.id).first()
+    if not folder:
+        raise HTTPException(status_code=404, detail="Folder not found in this workspace")
+    return folder
+
+
+@ws_router.post("/rich-scan")
+async def ws_rich_scan(
+    slug: str, body: RichScanBody,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Scan a folder's document subtree into a rich KG (typed entities + relations) and SAVE it (atlas #669)
+    — one stored scan per (workspace, folder), upserted on re-scan. 503 when SEMANTICA_SVC_URL is unset."""
+    import datetime as _dt
+    from ..models.rich_kg_scan import RichKgScan
+    workspace = _workspace(slug, db, current_user)
+    if not settings.SEMANTICA_SVC_URL:
+        raise HTTPException(status_code=503, detail="Semantica KG service not configured (SEMANTICA_SVC_URL unset)")
+    folder = _ws_folder(db, workspace, body.folder_id)
+    texts = _folder_subtree_texts(db, workspace, folder)
+    ent_types = _DEFAULT_ENTITY_TYPES if body.entity_types is None else body.entity_types
+    rel_types = _DEFAULT_RELATION_TYPES if body.relation_types is None else body.relation_types
+    try:
+        entities, relations = _rich_aggregate(texts, ent_types, rel_types)
+    except Exception as exc:
+        logger.warning("rich-scan failed for ws=%s folder=%s: %s", workspace.id, folder.id, exc)
+        raise HTTPException(status_code=502, detail=f"Semantica KG service error: {exc}")
+
+    row = (db.query(RichKgScan)
+           .filter(RichKgScan.workspace_id == workspace.id, RichKgScan.folder_id == folder.id).first())
+    if row is None:
+        row = RichKgScan(workspace_id=workspace.id, folder_id=folder.id)
+        db.add(row)
+    row.result = {"entities": entities, "relations": relations}
+    row.entity_count = len(entities)
+    row.relation_count = len(relations)
+    row.doc_count = len(texts)
+    row.ran_by = current_user.id
+    row.ran_at = _dt.datetime.now(_dt.timezone.utc)
+    db.commit(); db.refresh(row)
+    return _rich_scan_payload(row, folder)
+
+
+@ws_router.get("/rich-scan")
+async def ws_rich_scan_get(
+    slug: str, folder_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The last saved rich-KG scan for a folder (atlas #669) — instant, no recompute. ``saved: false`` when
+    the folder hasn't been scanned yet."""
+    from ..models.rich_kg_scan import RichKgScan
+    workspace = _workspace(slug, db, current_user)
+    folder = _ws_folder(db, workspace, folder_id)
+    row = (db.query(RichKgScan)
+           .filter(RichKgScan.workspace_id == workspace.id, RichKgScan.folder_id == folder.id).first())
+    return _rich_scan_payload(row, folder)
 
 
 # ── Workspace-scoped glossary quality (atlas #629 workspace-first) — twins of the repo endpoints, so the

@@ -36,6 +36,7 @@ from .term_definition import TermDefinition, TERM_DEFINITION_STATUSES
 from .term_blocklist import TermBlocklist
 from .decision import Decision, DecisionApproval, DECISION_SOURCES, DECISION_STATUSES, APPROVAL_STATUSES
 from .graph_scan import GraphScan, GRAPH_SCAN_KINDS
+from .rich_kg_scan import RichKgScan
 from .graph_quality_config import (
     GraphQualityConfig,
     GraphQualityConfigAudit,
@@ -215,6 +216,7 @@ __all__ = [
     "Decision",
     "DecisionApproval",
     "GraphScan",
+    "RichKgScan",
     "GraphQualityConfig",
     "GraphQualityConfigAudit",
     "GRAPH_QUALITY_DEFAULTS",
