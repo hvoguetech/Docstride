@@ -17,7 +17,7 @@ Reuse over duplication: document creation/import goes through the existing docum
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -469,6 +469,11 @@ def generate_document_preview(
     if not html:
         raise HTTPException(status_code=502,
                             detail="Couldn't generate a preview — the spec may be empty or no AI key is configured.")
+    # Keep one preview PER version (switchable in the pane) + the latest as the default/back-compat slot.
+    key = str(rev) if rev is not None else "0"
+    by_rev = dict(getattr(document, "preview_html_by_rev", None) or {})
+    by_rev[key] = html
+    document.preview_html_by_rev = by_rev
     document.preview_html = html
     document.preview_revision_number = rev
     db.commit()
@@ -478,16 +483,30 @@ def generate_document_preview(
 @router.get("/documents/{document_id}/preview")
 def get_document_preview(
     document_id: str,
+    revision_number: int | None = Query(None, description="which version's preview to return; None → latest"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """The last-generated HTML prototype for this spec (empty until /preview is run)."""
+    """A stored HTML prototype for this spec + the list of versions that have one. ``revision_number``
+    picks a version; None → the latest generated. Empty until /preview is run."""
     document = db.query(Document).filter(Document.id == document_id).first()
     if document is None:
         raise HTTPException(status_code=404, detail="Document not found")
     _authorize_doc(db, document, current_user)
-    return {"html": getattr(document, "preview_html", None),
-            "revision_number": getattr(document, "preview_revision_number", None)}
+    by_rev = getattr(document, "preview_html_by_rev", None) or {}
+    versions = sorted(int(k) for k in by_rev.keys() if str(k).isdigit())
+    latest = getattr(document, "preview_revision_number", None)
+    sel = revision_number if revision_number is not None else latest
+    html = None
+    sel_rev = None
+    if sel is not None and str(sel) in by_rev:
+        html, sel_rev = by_rev[str(sel)], sel
+    elif latest is not None and str(latest) in by_rev:
+        html, sel_rev = by_rev[str(latest)], latest
+    else:  # back-compat: a preview generated before per-version storage
+        html, sel_rev = getattr(document, "preview_html", None), latest
+    return {"html": html, "revision_number": sel_rev,
+            "versions": versions, "latest_revision_number": latest}
 
 
 class IntentRequest(BaseModel):

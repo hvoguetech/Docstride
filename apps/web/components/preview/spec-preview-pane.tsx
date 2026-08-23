@@ -5,6 +5,7 @@
 // {id}/preview` (the /preview chat command); this just fetches + displays it. refreshSignal re-fetches
 // after a fresh generation. Empty until /preview has been run for the spec.
 
+import { useEffect, useState } from 'react';
 import { useApiQuery } from '@/lib/api-query';
 import { Loader2, Monitor } from 'lucide-react';
 
@@ -39,9 +40,15 @@ ${safe}
 }
 
 export function SpecPreviewPane({ docId, refreshSignal }: { docId: string; refreshSignal?: number }) {
-  const { data, isLoading } = useApiQuery<{ html: string | null; revision_number: number | null }>(
-    ['spec-preview', docId, refreshSignal ?? 0],
-    `/studio/documents/${docId}/preview`,
+  // Which version's prototype to show; null = the latest generated. A new /preview resets to latest.
+  const [sel, setSel] = useState<number | null>(null);
+  useEffect(() => { setSel(null); }, [refreshSignal, docId]);
+
+  const { data, isLoading } = useApiQuery<{
+    html: string | null; revision_number: number | null; versions: number[]; latest_revision_number: number | null;
+  }>(
+    ['spec-preview', docId, refreshSignal ?? 0, sel ?? 'latest'],
+    `/studio/documents/${docId}/preview${sel != null ? `?revision_number=${sel}` : ''}`,
   );
 
   if (isLoading) {
@@ -58,11 +65,22 @@ export function SpecPreviewPane({ docId, refreshSignal }: { docId: string; refre
   }
   return (
     <div className="flex h-full flex-col">
-      {typeof data.revision_number === 'number' && (
+      {/* Header: switch between prototypes generated for different spec versions. */}
+      {(data.versions?.length ?? 0) > 1 ? (
+        <div className="shrink-0 flex items-center gap-2 border-b px-3 py-1.5 text-[11px] text-muted-foreground">
+          <span>Prototype of spec</span>
+          <select value={data.revision_number ?? ''} onChange={(e) => setSel(Number(e.target.value))}
+            className="h-6 rounded border bg-background px-1 text-[11px]">
+            {data.versions.map((v) => (
+              <option key={v} value={v}>v{v}{v === data.latest_revision_number ? ' (latest)' : ''}</option>
+            ))}
+          </select>
+        </div>
+      ) : typeof data.revision_number === 'number' ? (
         <div className="shrink-0 border-b px-3 py-1.5 text-[11px] text-muted-foreground">
           Prototype of spec v{data.revision_number} · generated from the spec
         </div>
-      )}
+      ) : null}
       {/* Sandboxed with NO allow-same-origin → the LLM-generated React code runs in an opaque origin,
           isolated from the app (can't touch our cookies/storage), while still loading React/Babel. */}
       <iframe

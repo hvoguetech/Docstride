@@ -347,8 +347,10 @@ class Document(Base):
     scan_repos = Column(JSONB, nullable=True)
     # HTML prototype rendered in the Builder Preview pane (atlas — /preview): a self-contained page an
     # agent generates from the spec, + which revision it was built from. Regenerated on each /preview.
-    preview_html = Column(Text, nullable=True)
-    preview_revision_number = Column(Integer, nullable=True)
+    preview_html = Column(Text, nullable=True)              # latest-generated (default + back-compat)
+    preview_revision_number = Column(Integer, nullable=True)  # which version the latest preview is of
+    # Per-version prototypes: {revision_number(str) → html}, so /preview vN accumulates + is switchable.
+    preview_html_by_rev = Column(JSONB, nullable=True)
     # Custom metadata field VALUES (DMS governance) — { field_key: value } keyed by the workspace's
     # DocumentFieldDefinition keys. Free-form JSONB so adding a field never needs a migration; the
     # definitions (label/type/options/required) live in document_field_definitions.
