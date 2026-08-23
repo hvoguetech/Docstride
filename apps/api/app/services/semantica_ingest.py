@@ -302,6 +302,11 @@ def rkg_neighbors(namespace: str, node_id: str, limit: int = 200) -> dict:
     return graph_get("/rkg/neighbors", {"namespace": namespace, "node_id": node_id, "limit": limit})
 
 
+def rkg_search(namespace: str, q: str, limit: int = 20) -> dict:
+    """Search entities in the workspace rich graph by label (graph-svc /rkg/search, atlas #672)."""
+    return graph_get("/rkg/search", {"namespace": namespace, "q": q, "limit": limit})
+
+
 def extract_doc_texts(db: Session, workspace_id: str) -> List[dict]:
     """Each workspace doc's current-revision markdown → [{id: <namespaced doc id>, text}] for content
     extraction (#621). Node id matches the structural graph so terms link to the right doc node."""

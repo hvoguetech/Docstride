@@ -133,3 +133,15 @@ def test_rich_neighbors(client, db, owner, monkeypatch):
     assert r.status_code == 200, r.text
     d = r.json()
     assert len(d["entities"]) == 2 and d["relations"][0]["relation"] == "integrates_with"
+
+
+def test_rich_search(client, db, owner, monkeypatch):
+    ws = _ws(db, owner)
+    monkeypatch.setattr(graph_api.settings, "GRAPH_SVC_URL", "http://graph", raising=False)
+    monkeypatch.setattr(graph_api.semantica_ingest, "rkg_search",
+        lambda ns, q, limit: {"results": [{"id": "oms", "label": "OMS", "type": "Product", "degree": 3}]})
+    r = client.get(f"/api/v1/workspaces/{ws.slug}/graph/rich-search?q=om")
+    assert r.status_code == 200, r.text
+    assert r.json()["results"][0]["label"] == "OMS"
+    # blank query short-circuits to empty (no graph-svc call)
+    assert client.get(f"/api/v1/workspaces/{ws.slug}/graph/rich-search?q=").json()["results"] == []

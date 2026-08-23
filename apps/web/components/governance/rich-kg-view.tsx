@@ -14,7 +14,7 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Loader2, Sparkles, ArrowRight, Network, List as ListIcon, RefreshCw, Share2 } from 'lucide-react';
+import { Loader2, Sparkles, ArrowRight, Network, List as ListIcon, RefreshCw, Share2, Search } from 'lucide-react';
 
 interface RichEntity { text: string; label: string; confidence?: number | null }
 interface RichRelation { source: string; relation: string; target: string; confidence?: number | null }
@@ -23,6 +23,15 @@ interface Scan { folder_id: string; folder_name?: string; entities: RichEntity[]
 export const DEFAULT_ENTITY_TYPES = 'Product, Feature, Component, Service, System, Actor, Persona, State, Event, Decision, Metric, Integration';
 export const DEFAULT_RELATION_TYPES = 'has_state, transitions_to, triggered_by, depends_on, integrates_with, owned_by, part_of, triggers, produces, consumes, related_to';
 const parseTypes = (s: string) => s.split(',').map((x) => x.trim()).filter(Boolean);
+
+type Graph = { entities: RichEntity[]; relations: RichRelation[] };
+function mergeGraph(a: Graph, b: Graph): Graph {
+  const em = new Map<string, RichEntity>();
+  for (const e of [...a.entities, ...b.entities]) if (e.text) em.set(`${e.text.toLowerCase()}|${(e.label || '').toLowerCase()}`, e);
+  const rm = new Map<string, RichRelation>();
+  for (const x of [...a.relations, ...b.relations]) if (x.source && x.target) rm.set(`${x.source.toLowerCase()}|${x.relation.toLowerCase()}|${x.target.toLowerCase()}`, x);
+  return { entities: [...em.values()], relations: [...rm.values()] };
+}
 
 const TYPE_FILL: Record<string, string> = {
   PERSON: '#0284c7', ACTOR: '#0284c7', PERSONA: '#0284c7',
@@ -309,6 +318,77 @@ export function RichKgView({ wsSlug, folderId, folderName }: { wsSlug: string; f
       ) : (
         <p className="py-4 text-center text-xs text-muted-foreground">Not scanned yet — hit <strong>Scan folder</strong> to build the graph.</p>
       )}
+    </div>
+  );
+}
+
+interface SearchHit { id: string; label: string; type: string; degree: number }
+
+export function RichKgExplorer({ wsSlug }: { wsSlug: string }) {
+  const base = `/workspaces/${wsSlug}/graph`;
+  const [q, setQ] = useState('');
+  const [results, setResults] = useState<SearchHit[] | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [seed, setSeed] = useState<string | null>(null);
+  const [graph, setGraph] = useState<Graph>({ entities: [], relations: [] });
+
+  const search = async () => {
+    if (!q.trim()) return;
+    setSearching(true);
+    try {
+      const r = await apiFetch<{ results: SearchHit[] }>(`${base}/rich-search?q=${encodeURIComponent(q.trim())}`);
+      setResults(r.results || []);
+    } catch { setResults([]); }
+    finally { setSearching(false); }
+  };
+  const fetchNeighbors = async (label: string): Promise<Graph> => {
+    const r = await apiFetch<Graph>(`${base}/rich-neighbors?node=${encodeURIComponent(label)}`);
+    return { entities: r.entities || [], relations: r.relations || [] };
+  };
+  const openNode = async (label: string) => { try { setSeed(label); setGraph(await fetchNeighbors(label)); } catch { /* ignore */ } };
+  const expand = async (label: string) => { try { const g = await fetchNeighbors(label); setGraph((p) => mergeGraph(p, g)); } catch { /* ignore */ } };
+
+  return (
+    <div className="space-y-3">
+      <p className="text-[11px] text-muted-foreground">
+        Search any entity across <strong>all</strong> scanned folders, then click nodes to walk its connections.
+      </p>
+      <div className="flex gap-2">
+        <div className="relative flex-1">
+          <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+          <Input value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') search(); }}
+            placeholder="Search the graph — e.g. OMS, Billing, a persona…" className="h-9 pl-7 text-sm" />
+        </div>
+        <Button size="sm" onClick={search} disabled={searching || !q.trim()} className="gap-1.5">
+          {searching ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />} Search
+        </Button>
+      </div>
+
+      {results !== null && (
+        results.length === 0 ? (
+          <p className="text-xs text-muted-foreground">No matches — scan some folders first, or try another term.</p>
+        ) : (
+          <div className="flex flex-wrap gap-1.5">
+            {results.map((r) => (
+              <button key={r.id} type="button" onClick={() => openNode(r.label)}
+                className={`flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs hover:border-primary ${seed === r.label ? 'border-primary bg-primary/5' : ''}`}>
+                <span className="font-medium">{r.label}</span>
+                <span className="rounded px-1 py-0.5 text-[9px] font-medium uppercase text-white" style={{ backgroundColor: fillFor(r.type) }}>{r.type}</span>
+                <span className="text-muted-foreground">· {r.degree}</span>
+              </button>
+            ))}
+          </div>
+        )
+      )}
+
+      {seed && (graph.entities.length ? (
+        <>
+          <GraphView entities={graph.entities} relations={graph.relations} onNodeClick={expand} />
+          <p className="text-[11px] text-muted-foreground">Showing connections around <strong>{seed}</strong> — click any node to expand further.</p>
+        </>
+      ) : (
+        <p className="text-xs text-muted-foreground">No connections found for “{seed}”.</p>
+      ))}
     </div>
   );
 }

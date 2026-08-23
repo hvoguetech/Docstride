@@ -1070,6 +1070,25 @@ async def ws_rich_neighbors(
         raise HTTPException(status_code=502, detail=f"graph-svc error: {exc}")
 
 
+@ws_router.get("/rich-search")
+async def ws_rich_search(
+    slug: str, q: str = "", limit: int = Query(20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Search entities across this workspace's rich graph (atlas #672) — the cross-folder explorer entry
+    point. Returns {results:[{id,label,type,degree}]}. 503 when graph-svc is unset."""
+    workspace = _workspace(slug, db, current_user)
+    if not settings.GRAPH_SVC_URL:
+        raise HTTPException(status_code=503, detail="graph substrate not configured (GRAPH_SVC_URL unset)")
+    if not q.strip():
+        return {"results": []}
+    try:
+        return semantica_ingest.rkg_search(_rkg_ns(workspace), q.strip(), limit)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"graph-svc error: {exc}")
+
+
 # ── Workspace-scoped glossary quality (atlas #629 workspace-first) — twins of the repo endpoints, so the
 # glossary panel + governance address the workspace directly (repo is a later override). Merge/resolution
 # proposals are workspace-scoped (repository_id null) and approved in the workspace Governance surface.

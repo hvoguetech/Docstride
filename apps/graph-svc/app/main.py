@@ -174,6 +174,14 @@ def rkg_neighbors(namespace: str, node_id: str, limit: int = 200) -> Dict[str, A
     return graph_store.rkg_neighbors(namespace, node_id, limit)
 
 
+@app.get("/rkg/search", dependencies=[Depends(require_token)])
+def rkg_search(namespace: str, q: str = "", limit: int = 20) -> Dict[str, Any]:
+    """Find entities in the workspace rich graph by label (atlas #672) — cross-folder explorer entry."""
+    if not namespace.strip():
+        raise HTTPException(status_code=422, detail="namespace required")
+    return {"results": graph_store.rkg_search(namespace, q, limit)}
+
+
 @app.get("/impact", dependencies=[Depends(require_token)])
 def impact(namespace: str, node_id: str, max_depth: int = 6) -> Dict[str, Any]:
     return graph_store.impact(namespace, node_id, max_depth)

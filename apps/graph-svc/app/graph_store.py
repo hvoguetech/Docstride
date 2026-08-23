@@ -252,6 +252,18 @@ def rkg_neighbors(namespace: str, node_id: str, limit: int = 200) -> Dict[str, A
     return {"entities": list(nodes.values()), "relations": rels}
 
 
+def rkg_search(namespace: str, q: str, limit: int = 20) -> List[dict]:
+    """Find entities in the workspace rich graph by label substring (case-insensitive), most-connected
+    first (atlas #672) — the entry point for the cross-folder graph explorer."""
+    g = _graph(namespace)
+    res = g.query(
+        "MATCH (n:Entity) WHERE toLower(n.label) CONTAINS $q "
+        "OPTIONAL MATCH (n)-[r:REL]-() WITH n, count(r) AS deg "
+        "RETURN n.id, n.label, n.ntype, deg ORDER BY deg DESC, n.label LIMIT $lim",
+        {"q": (q or "").lower(), "lim": int(limit)})
+    return [{"id": r[0], "label": r[1], "type": r[2], "degree": r[3]} for r in (res.result_set or [])]
+
+
 def delete_term(namespace: str, term_id: str) -> Dict[str, int]:
     """Remove a glossary Term node (atlas #664 human-only removal) — DETACH DELETE drops the node and its
     MENTIONS edges. Idempotent: deleting a missing node is a no-op. The DURABLE record is the persisted
