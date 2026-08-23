@@ -633,6 +633,99 @@ def _try_spec_edit(db: Session, s: ChatSession, current_user: User, ref_ids: lis
         return None
 
 
+def _try_enhance(db: Session, s: ChatSession, current_user: User, ref_ids: list) -> Optional[dict]:
+    """Product-scoped ENHANCE (atlas — Flow 2 increment 2): a "change feature X" request against a
+    product's spec runs the governed loop instead of a bare edit — capture a :class:`ChangeEvent`
+    (the signal + audit trail), analyze its impact, draft a proposed revision via the shared refine
+    engine (``change_loop.propose``), and STAGE it as the doc's draft so the human reviews impact and
+    Publish/Discards (agent-drafts / human-confirms). Target spec = the bound doc, else the product's
+    most-recently-updated spec. Returns a message payload, or None to fall through to a plain reply."""
+    from ..models.document import Document, DocumentRevision
+    from ..models.change_event import ChangeEvent
+    from ..services import spec_refine, impact_analysis, change_loop
+    from sqlalchemy import func as _func
+    try:
+        last = (db.query(SessionMessage)
+                .filter(SessionMessage.session_id == s.id, SessionMessage.role == "user")
+                .order_by(SessionMessage.created_at.desc()).first())
+        prompt = (last.content or "").strip() if last else ""
+        if not prompt:
+            return None
+        # Resolve which spec this change targets: the bound doc, else the product's most-recent spec.
+        target = (db.query(Document).filter(Document.id == s.document_id).first()
+                  if s.document_id else None)
+        if target is None and getattr(s, "product_id", None):
+            target = (db.query(Document)
+                      .filter(Document.product_id == s.product_id,
+                              Document.workspace_id == s.workspace_id,
+                              Document.current_revision_id.isnot(None))
+                      .order_by(Document.updated_at.desc()).first())
+        if target is None:
+            return None  # no spec to change yet → fall through (the grounded reply can guide)
+
+        # Capture the change as a governed ChangeEvent + analyze impact (both best-effort).
+        n = db.query(ChangeEvent).filter(ChangeEvent.document_id == target.id).count()
+        ce = ChangeEvent(workspace_id=s.workspace_id, document_id=target.id, ref=f"CHG-{n + 1}",
+                         title=prompt[:500], source="chat", source_material=prompt,
+                         status="impact_required", created_by=current_user.id)
+        db.add(ce)
+        db.flush()
+        try:
+            impact_analysis.analyze(db, ce)
+        except Exception:  # pragma: no cover - impact is best-effort
+            logger.debug("enhance: impact analysis failed", exc_info=True)
+        # Draft a proposed revision from the change (shared refine engine; commits ce.proposal).
+        proposal = {}
+        try:
+            proposal = change_loop.propose(db, ce) or {}
+        except Exception:  # pragma: no cover
+            logger.debug("enhance: propose failed", exc_info=True)
+        revised = (proposal.get("revised_body") or "").strip()
+        ce_meta = {"id": str(ce.id), "ref": ce.ref, "document_id": str(target.id)}
+
+        if not revised:
+            # Captured + analyzed, but no draftable revision (e.g. creds off) — surface the governed
+            # capture so the signal isn't lost; the user can edit the spec directly.
+            content = (f"Captured **{ce.ref}** against **{target.title}** and analyzed its impact, but "
+                       "I couldn't auto-draft a revision — open the spec to make the change.")
+            meta = {"change_event": ce_meta}
+        else:
+            summary = (proposal.get("summary") or f"Proposed revision for {ce.ref}").strip()[:200]
+            draft = spec_refine.stage_draft_revision(
+                db, target, revised, editor_id=current_user.id, summary=summary)
+            cur = db.query(DocumentRevision).filter(
+                DocumentRevision.id == target.current_revision_id).first()
+            live_num = cur.revision_number if cur else None
+            content = (f"Captured **{ce.ref}** and staged a proposed revision of **{target.title}**"
+                       + (f" (v{draft.revision_number})" if draft.revision_number else "")
+                       + " — review the impact + Publish or Discard below."
+                       + (f"\n\n{summary}" if summary else ""))
+            meta = {"spec_updated": True, "draft": True, "document_id": str(target.id),
+                    "draft_revision_id": str(draft.id), "draft_number": draft.revision_number,
+                    "live_number": live_num, "change_event": ce_meta}
+            impact = _edit_impact(db, target, revised)  # #2 preview: dropped/added ids + sections
+            if impact:
+                meta["impact"] = impact
+
+        msg = SessionMessage(session_id=s.id, document_id=s.document_id, author_id=None,
+                             role="assistant", content=content, meta=meta)
+        db.add(msg)
+        s.updated_at = _func.now()
+        db.commit()
+        db.refresh(msg)
+        payload = _msg_dict(msg, None)
+        try:
+            run_stream.publish(_topic(s.id), {"type": "session_message", "message": payload},
+                               repo_id=s.repository_id)
+        except Exception:  # pragma: no cover
+            pass
+        return payload
+    except Exception:  # never break the chat — fall back to a plain reply
+        logger.debug("chat enhance failed; falling back to conversational reply", exc_info=True)
+        db.rollback()
+        return None
+
+
 # ── Chat intent front door (atlas: one classify → dispatch) ───────────────────────────────────────
 # Instead of brittle keyword/command matching + a create_file tool that grabbed "make this a spec",
 # classify the message ONCE into a small, state-dependent menu, then dispatch. Ambiguous → an MCQ
@@ -652,10 +745,21 @@ _CHAT_INTENTS_BOUND = {
     "chat": "ask a question, discuss, or brainstorm — no spec/file action",
     "clarify": "genuinely ambiguous between the above",
 }
+# Product-scoped chat (atlas — Flow 2 / enhance): a "change feature X" goes through the governed
+# enhance loop (ChangeEvent → impact → proposed revision) rather than a bare edit.
+_CHAT_INTENTS_PRODUCT = {
+    "enhance": "change/add/modify a feature, requirement, or scope of THIS product (edits its spec)",
+    "spec_create": "turn THIS conversation into a NEW spec for the product",
+    "search": "search across ALL specs in the workspace for something",
+    "file": "produce a downloadable file/document to save or export (e.g. a .md file)",
+    "chat": "ask a question, discuss, or brainstorm about the product — no change",
+    "clarify": "genuinely ambiguous between the above",
+}
 # The clarify MCQ chips (label shown; intent sent back as force_intent for the deterministic 2nd pass).
 _CLARIFY_OPTS = {
     "spec_create": {"label": "Turn this into a spec", "intent": "spec_create"},
     "spec_edit": {"label": "Edit the attached spec", "intent": "spec_edit"},
+    "enhance": {"label": "Change the product's spec", "intent": "enhance"},
     "search": {"label": "Search all specs", "intent": "search"},
     "chat": {"label": "Just answer / discuss", "intent": "chat"},
 }
@@ -694,7 +798,10 @@ def _action_message(s: ChatSession, action: str, query: Optional[str] = None) ->
 def _clarify_message(db: Session, s: ChatSession, bound: bool) -> dict:
     """Persist an assistant turn offering MCQ chips; the client sends the chosen intent as
     ``force_intent`` for a deterministic second pass."""
-    keys = (["spec_edit", "search", "chat"] if bound else ["spec_create", "search", "chat"])
+    if getattr(s, "product_id", None):
+        keys = ["enhance", "search", "chat"]
+    else:
+        keys = (["spec_edit", "search", "chat"] if bound else ["spec_create", "search", "chat"])
     msg = SessionMessage(
         session_id=s.id, document_id=s.document_id, author_id=None, role="assistant",
         content="I can take that a few ways — which did you mean?",
@@ -717,8 +824,9 @@ def _route_chat(db: Session, s: ChatSession, current_user: User, ref_ids: list, 
     search/clarify, or None meaning 'fall through to the plain create_file/chat reply'."""
     from ..services import intent_router
     bound = bool(s.document_id)
+    product = bool(getattr(s, "product_id", None))
     force = (body.force_intent if body else None)
-    intent = force if force in {"spec_create", "spec_edit", "search", "file", "chat"} else None
+    intent = force if force in {"spec_create", "spec_edit", "enhance", "search", "file", "chat"} else None
 
     if intent is None:
         last = (db.query(SessionMessage)
@@ -735,13 +843,19 @@ def _route_chat(db: Session, s: ChatSession, current_user: User, ref_ids: list, 
             router_system = prompt_registry.resolve_for_workspace(db, "chat.intent_router", s.workspace).system
         except Exception:
             router_system = None
-        menu = _CHAT_INTENTS_BOUND if bound else _CHAT_INTENTS_UNBOUND
+        menu = _CHAT_INTENTS_PRODUCT if product else (_CHAT_INTENTS_BOUND if bound else _CHAT_INTENTS_UNBOUND)
         cls = intent_router.classify(
             prompt, model=creds.model, api_key=creds.api_key, intents=menu,
-            context=("this chat is attached to a spec" if bound else "this chat has no spec yet"),
+            context=("this chat is about a product" if product
+                     else "this chat is attached to a spec" if bound else "this chat has no spec yet"),
             fallback="chat", system=router_system)
         intent = cls["intent"] if float(cls.get("confidence", 0)) >= 0.6 else "clarify"
 
+    if intent == "enhance":
+        # Governed change loop; if the target spec can't be resolved, fall back to a bare edit (bound)
+        # or a plain reply.
+        return _try_enhance(db, s, current_user, ref_ids) or (
+            _try_spec_edit(db, s, current_user, ref_ids) if bound else None)
     if intent == "spec_edit":
         return _try_spec_edit(db, s, current_user, ref_ids)          # None → plain reply
     if intent == "spec_create":

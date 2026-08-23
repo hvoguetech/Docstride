@@ -530,6 +530,16 @@ export function SessionChat({
                     </div>
                   ) : (
                     <>
+                      {/* Governed capture (enhance flow): this change was recorded as a ChangeEvent
+                          with impact analysis before the revision was staged (atlas — Flow 2). */}
+                      {(m.meta as any)?.change_event?.ref ? (
+                        <div className="mt-2 text-[11px] text-muted-foreground">
+                          <span className="inline-flex items-center gap-1 rounded border border-primary/30 bg-primary/5 px-1.5 py-0.5 font-medium text-primary">
+                            Captured as {(m.meta as any).change_event.ref}
+                          </span>
+                          <span className="ml-1.5">governed change — impact analyzed</span>
+                        </div>
+                      ) : null}
                       {/* Impact preview: what this edit changes vs the live spec (dropped/added
                           requirement ids + sections changed) — confirm the blast radius before publish. */}
                       {(m.meta as any)?.impact ? (
