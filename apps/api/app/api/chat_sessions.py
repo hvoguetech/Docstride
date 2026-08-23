@@ -33,6 +33,7 @@ class ChatSessionCreate(BaseModel):
     title: Optional[str] = None
     repository_id: Optional[str] = None  # optional project grounding
     product_id: Optional[str] = None     # optional Product scope → replies ground on its Product Model
+    document_id: Optional[str] = None    # optional: bind the chat to an existing spec (modify-a-feature)
 
 
 class ChatMessageIn(BaseModel):
@@ -153,10 +154,20 @@ async def create_chat_session(
         if not product:
             raise HTTPException(status_code=404, detail="Product not found in this workspace")
         product_id = product.id
+    document_id = None
+    if data.document_id:
+        from ..models.document import Document
+        doc = db.query(Document).filter(
+            Document.id == data.document_id, Document.workspace_id == workspace.id
+        ).first()
+        if not doc:
+            raise HTTPException(status_code=404, detail="Document not found in this workspace")
+        document_id = doc.id
     s = ChatSession(
         workspace_id=workspace.id,
         repository_id=repository_id,
         product_id=product_id,
+        document_id=document_id,
         title=(data.title or None),
         created_by_id=current_user.id,
     )
@@ -1072,14 +1083,25 @@ async def promote_to_spec(
         # File a repo-less (workspace-level) spec into the workspace's 'Drafts' folder so it's organized
         # from creation instead of landing at the Documents root. Repo-bound specs live under their
         # project, so they're left folder-less here. Best-effort.
+        # A product-scoped chat (the add-a-feature journey) homes its new spec ON the product + in the
+        # product's Documents folder, so every feature spec generated in the Builder is a first-class
+        # part of the product (enhance target + product-first grounding). Else a repo-less spec goes to
+        # the workspace 'Drafts' folder.
+        product = None
+        if getattr(s, "product_id", None):
+            from ..models.product import Product
+            product = db.query(Product).filter(Product.id == s.product_id).first()
         folder_id = None
-        if s.repository_id is None and s.workspace_id is not None:
+        if product is not None and product.folder_id:
+            folder_id = product.folder_id
+        elif s.repository_id is None and s.workspace_id is not None:
             from ..services import spec_folders
             _drafts = spec_folders.ensure_drafts_folder(db, s.workspace_id)
             folder_id = _drafts.id if _drafts else None
         doc = Document(
             repository_id=s.repository_id,
             workspace_id=s.workspace_id,
+            product_id=(product.id if product is not None else None),
             folder_id=folder_id,
             title=title,
             author_id=current_user.id,

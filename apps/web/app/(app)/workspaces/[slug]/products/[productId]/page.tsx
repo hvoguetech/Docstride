@@ -35,15 +35,17 @@ export default function ProductDetailPage() {
   const [starting, setStarting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  // Start a Builder chat scoped to THIS product — replies ground on its Product Model (Flow 2). Create
-  // the (product-bound) session, then open it in the Builder via the ?chat= deep-link.
-  async function discussInBuilder() {
+  // The add/modify-a-feature journey: EVERY feature spec is generated in the same Builder — we just
+  // open a product-scoped chat there. A product-scoped chat grounds on the Product Model; a /spec in
+  // it auto-homes the new spec ON this product; binding an existing spec (document_id) routes a change
+  // request through the governed enhance loop. Create the session, then open it via the ?chat= deep-link.
+  async function startProductChat(title: string, extra?: { document_id?: string }) {
     if (starting || !product) return;
     setStarting(true); setActionError(null);
     try {
       const s = await apiFetch<{ id: string }>(`/workspaces/${slug}/chat-sessions`, {
         method: 'POST',
-        body: JSON.stringify({ product_id: productId, title: `Chat · ${product.name}` }),
+        body: JSON.stringify({ product_id: productId, title, ...(extra || {}) }),
       });
       router.push(`/builder?ws=${slug}&chat=${s.id}`);
     } catch (e: any) {
@@ -51,6 +53,10 @@ export default function ProductDetailPage() {
       setStarting(false);
     }
   }
+  const discussInBuilder = () => startProductChat(`Chat · ${product!.name}`);
+  const addFeature = () => startProductChat(`New feature · ${product!.name}`);
+  const modifyFeature = (docId: string, docTitle: string) =>
+    startProductChat(`Modify · ${docTitle || 'feature'}`, { document_id: docId });
 
   async function onboard() {
     if (!text.trim() || onboarding) return;
@@ -92,17 +98,22 @@ export default function ProductDetailPage() {
             <h1 className="text-2xl font-bold">{product.name}</h1>
             {product.description && <p className="text-sm text-muted-foreground">{product.description}</p>}
           </div>
-          <Button onClick={discussInBuilder} disabled={starting} size="sm" className="ml-auto gap-1.5">
-            {starting ? <Loader2 className="h-4 w-4 animate-spin" /> : <MessageSquare className="h-4 w-4" />}
-            Discuss in Builder
-          </Button>
+          <div className="ml-auto flex items-center gap-2">
+            <Button onClick={addFeature} disabled={starting} size="sm" className="gap-1.5">
+              {starting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+              Add a feature
+            </Button>
+            <Button onClick={discussInBuilder} disabled={starting} size="sm" variant="outline" className="gap-1.5">
+              <MessageSquare className="h-4 w-4" /> Discuss
+            </Button>
+          </div>
         </div>
       </div>
 
       {actionError && <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">{actionError}</div>}
 
       {/* Documents — the product's folder + scaffolded knowledge base (atlas #662/#663) */}
-      {product.folder_id && <ProductDocsCard slug={slug} folderId={product.folder_id} productId={productId} />}
+      {product.folder_id && <ProductDocsCard slug={slug} folderId={product.folder_id} productId={productId} onModify={modifyFeature} />}
 
       {/* Onboard — teach the product from a doc */}
       <Card>
@@ -165,7 +176,7 @@ export default function ProductDetailPage() {
 
 // The product's Documents folder (atlas #662) + its scaffolded knowledge base (#663). Lists the
 // folder's immediate contents; a document opens deep-linked in the Documents explorer.
-function ProductDocsCard({ slug, folderId, productId }: { slug: string; folderId: string; productId: string }) {
+function ProductDocsCard({ slug, folderId, productId, onModify }: { slug: string; folderId: string; productId: string; onModify?: (docId: string, title: string) => void }) {
   const { data, loading, refetch } = useApi<{
     folders: { id: string; name: string }[];
     documents: { id: string; title: string }[];
@@ -244,10 +255,19 @@ function ProductDocsCard({ slug, folderId, productId }: { slug: string; folderId
               </Link>
             ))}
             {docs.map((d) => (
-              <Link key={d.id} href={`/workspaces/${slug}/docs?doc=${d.id}`}
-                className="flex items-center gap-2 py-2 text-sm transition-colors hover:text-primary">
-                <FileText className="h-4 w-4 shrink-0 text-muted-foreground" /> {d.title}
-              </Link>
+              <div key={d.id} className="group flex items-center gap-2 py-2 text-sm">
+                <Link href={`/workspaces/${slug}/docs?doc=${d.id}`}
+                  className="flex min-w-0 flex-1 items-center gap-2 transition-colors hover:text-primary">
+                  <FileText className="h-4 w-4 shrink-0 text-muted-foreground" /> <span className="truncate">{d.title}</span>
+                </Link>
+                {onModify && (
+                  <button type="button" onClick={() => onModify(d.id, d.title)}
+                    title="Modify this feature in the Builder (enhance)"
+                    className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-primary opacity-0 transition hover:bg-primary/10 focus:opacity-100 group-hover:opacity-100">
+                    <MessageSquare className="h-3 w-3" /> Modify
+                  </button>
+                )}
+              </div>
             ))}
           </div>
         ) : (
