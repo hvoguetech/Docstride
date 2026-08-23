@@ -24,7 +24,7 @@ import {
 import {
   ChevronRight, ChevronDown, Folder, FolderOpen, FileText, File, Image, FileCode,
   FolderPlus, FilePlus, Upload, MoreHorizontal, Edit, Trash2, Loader2, Rocket, X,
-  Eye, Download, Share2, Highlighter, RefreshCw, Sparkles,
+  Eye, Download, Share2, Highlighter, RefreshCw, Sparkles, Network,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -61,6 +61,9 @@ interface DocumentsTreeViewProps {
   // pass neither, so their tree is unchanged.
   onShareDoc?: (id: string, title: string) => void;
   onShareFolder?: (id: string, name: string) => void;
+  // Build a rich knowledge graph from this folder's docs (atlas #670) — workspace docs pass it to open
+  // the RichKgDialog; repo docs don't, so no menu item there.
+  onFolderGraph?: (id: string, name: string) => void;
   // External folder management (atlas #437 follow-up): when provided, a "…" context menu on each
   // folder row works even in readOnly nav mode, calling these back — so a scope with its OWN folder
   // endpoints (the workspace Documents view) restores rename/new-subfolder/delete without the tree
@@ -110,6 +113,7 @@ interface TreeActions {
   onSelectDoc?: (id: string) => void;
   onShareDoc?: (id: string, title: string) => void;
   onShareFolder?: (id: string, name: string) => void;
+  onFolderGraph?: (id: string, name: string) => void;
   onNewSubfolder?: (parentId: string) => void;
   onRenameFolder?: (id: string, current: string) => void;
   onDeleteFolder?: (id: string, name: string) => void;
@@ -277,6 +281,11 @@ function FolderNodeComponent({
                 <Share2 className="h-4 w-4 mr-2" /> Share
               </DropdownMenuItem>
             )}
+            {a.onFolderGraph && (
+              <DropdownMenuItem onClick={() => a.onFolderGraph!(folder.id, folder.name)}>
+                <Network className="h-4 w-4 mr-2" /> Knowledge graph
+              </DropdownMenuItem>
+            )}
             {a.onDeleteFolder && (
               <>
                 <DropdownMenuSeparator />
@@ -322,6 +331,11 @@ function FolderNodeComponent({
             <DropdownMenuItem onClick={() => a.shareFolder(folder.id, folder.name)}>
               <Share2 className="h-4 w-4 mr-2" /> Share
             </DropdownMenuItem>
+            {a.onFolderGraph && (
+              <DropdownMenuItem onClick={() => a.onFolderGraph!(folder.id, folder.name)}>
+                <Network className="h-4 w-4 mr-2" /> Knowledge graph
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem className="text-red-600" onClick={() => a.deleteFolder(folder.id, folder.name)}>
               <Trash2 className="h-4 w-4 mr-2" /> Delete
             </DropdownMenuItem>
@@ -658,7 +672,7 @@ export function FileViewerDialog({ file, owner, repo, fileDownloadBase, onClose 
 
 export function DocumentsTreeView({
   folders, documents, files, owner, repo, activeFolderId, activeDocId,
-  linkBase, readOnly = false, fileDownloadBase, onSelectDoc, onShareDoc, onShareFolder,
+  linkBase, readOnly = false, fileDownloadBase, onSelectDoc, onShareDoc, onShareFolder, onFolderGraph,
   onNewSubfolder, onRenameFolder, onDeleteFolder, onMoveFolder, onMergeFolder,
   onRenameDoc, onDeleteDoc, onMoveDoc, onReparseDoc,
 }: DocumentsTreeViewProps) {
@@ -760,7 +774,7 @@ export function DocumentsTreeView({
 
   const actions: TreeActions = {
     owner, repo, busy,
-    linkBase: docsBase, readOnly, onSelectDoc, onShareDoc, onShareFolder,
+    linkBase: docsBase, readOnly, onSelectDoc, onShareDoc, onShareFolder, onFolderGraph,
     onNewSubfolder, onRenameFolder, onDeleteFolder, onMoveFolder, onMergeFolder,
     onRenameDoc, onDeleteDoc, onMoveDoc, onReparseDoc,
     selectMode, selectedDocs, toggleDoc,

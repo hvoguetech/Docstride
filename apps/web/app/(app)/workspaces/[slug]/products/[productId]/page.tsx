@@ -13,8 +13,9 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Textarea } from '@/components/ui/textarea';
-import { Boxes, ArrowLeft, Loader2, Sparkles, CheckCircle2, FolderOpen, FileText, MessageSquare, Plus } from 'lucide-react';
+import { Boxes, ArrowLeft, Loader2, Sparkles, CheckCircle2, FolderOpen, FileText, MessageSquare, Plus, Network } from 'lucide-react';
 import { ModelView, type PModel } from '../product-model-view';
+import { RichKgDialog } from '@/components/governance/rich-kg-view';
 
 interface Product {
   id: string; name: string; slug: string; description?: string | null;
@@ -223,6 +224,7 @@ function ProductDocsCard({ slug, folderId, productId, onModify }: { slug: string
   const [candidates, setCandidates] = useState<{ id: string; title: string; product_id?: string | null }[] | null>(null);
   const [sel, setSel] = useState('');
   const [attaching, setAttaching] = useState(false);
+  const [graphOpen, setGraphOpen] = useState(false);   // Rich KG dialog for this product's folder (#670)
 
   async function openPicker() {
     setSel(''); setCandidates(null);
@@ -254,6 +256,9 @@ function ProductDocsCard({ slug, folderId, productId, onModify }: { slug: string
           <div className="flex items-center gap-2">
             <Button variant="outline" size="sm" onClick={openPicker} className="gap-1">
               <Plus className="h-3.5 w-3.5" /> Attach spec
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => setGraphOpen(true)} className="gap-1">
+              <Network className="h-3.5 w-3.5" /> Knowledge graph
             </Button>
             <Button variant="outline" size="sm" asChild>
               <Link href={`/workspaces/${slug}/docs`}>Open in Documents</Link>
@@ -308,6 +313,7 @@ function ProductDocsCard({ slug, folderId, productId, onModify }: { slug: string
           <p className="py-4 text-sm text-muted-foreground">This product&apos;s folder is empty.</p>
         )}
       </CardContent>
+      <RichKgDialog wsSlug={slug} folderId={folderId} folderName="this product" open={graphOpen} onOpenChange={setGraphOpen} />
     </Card>
   );
 }

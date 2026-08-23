@@ -17,6 +17,7 @@ import { toast } from 'sonner';
 import { useApiQuery } from '@/lib/api-query';
 import { DocumentsTreeView } from '@/app/(app)/[owner]/[repo]/docs/documents-tree-view';
 import { WorkspaceShareDialog, type ShareTarget } from '@/app/(app)/documents/share-dialog';
+import { RichKgDialog } from '@/components/governance/rich-kg-view';
 import { Input } from '@/components/ui/input';
 import { FileText, File, Loader2, Search, X } from 'lucide-react';
 
@@ -52,6 +53,7 @@ export function WorkspaceDocsSidebar({ slug, activeDocId, onSelectDoc, canManage
 }) {
   const qc = useQueryClient();
   const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null);
+  const [graphTarget, setGraphTarget] = useState<{ id: string; name: string } | null>(null);   // #670
   const [query, setQuery] = useState('');
   const { data: docsResp, isLoading: ld } = useApiQuery<{ documents: WsDoc[] }>(
     ['ws-docs', slug], `/workspaces/${slug}/documents`,
@@ -225,6 +227,7 @@ export function WorkspaceDocsSidebar({ slug, activeDocId, onSelectDoc, canManage
           onSelectDoc={onSelectDoc}
           onShareDoc={canManage ? (id, title) => setShareTarget({ kind: 'document', id, title }) : undefined}
           onShareFolder={canManage ? (id, name) => setShareTarget({ kind: 'folder', id, title: name }) : undefined}
+          onFolderGraph={(id, name) => setGraphTarget({ id, name })}
           onNewSubfolder={onNewSubfolder}
           onRenameFolder={onRenameFolder}
           onDeleteFolder={onDeleteFolder}
@@ -237,6 +240,8 @@ export function WorkspaceDocsSidebar({ slug, activeDocId, onSelectDoc, canManage
         />
       )}
       <WorkspaceShareDialog slug={slug} target={shareTarget} onClose={() => setShareTarget(null)} />
+      <RichKgDialog wsSlug={slug} folderId={graphTarget?.id ?? null} folderName={graphTarget?.name}
+        open={graphTarget !== null} onOpenChange={(o) => { if (!o) setGraphTarget(null); }} />
     </>
   );
 }
