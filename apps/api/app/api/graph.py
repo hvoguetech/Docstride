@@ -14,6 +14,8 @@ call it via their API key. The graph is a DERIVED read-model over Postgres — n
 """
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -26,6 +28,8 @@ from ..middleware.auth import get_current_user_or_api_key
 from ..models.repository import Repository
 from ..models.user import User
 from ..services import semantica_ingest
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -680,6 +684,128 @@ async def ws_term_delete(
     db.delete(d)
     db.commit()
     return {"status": "removed", "term_id": term_id}
+
+
+# ── Glossary term browse + durable removal (atlas #664, part of #629) ──
+# The glossary is enriched from many sources (doc extraction, business-profile seeding, authored defs).
+# These endpoints let a human SEE every term and REMOVE one for good: delete its definition + graph node
+# AND blocklist it so re-ingesting its source docs won't bring it back. Human-only removal.
+class TermRemoveBody(BaseModel):
+    term_id: str
+    label: str = ""
+    reason: str = ""
+
+
+@ws_router.get("/terms/all")
+async def ws_terms_all(
+    slug: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Every glossary term — extracted (graph) ∪ authored (definitions), minus removed ones (atlas #664).
+    ``status`` is verified|suggested for authored terms, else 'extracted'. Powers the Browse-all-terms list."""
+    workspace = _workspace(slug, db, current_user)
+    from ..models.term_definition import TermDefinition
+    from ..models.term_blocklist import TermBlocklist
+    defs = {d.term_id: d for d in db.query(TermDefinition)
+            .filter(TermDefinition.workspace_id == workspace.id).all()}
+    blocked = {b.term_id for b in db.query(TermBlocklist)
+               .filter(TermBlocklist.workspace_id == workspace.id).all()}
+    extracted: dict = {}
+    if settings.GRAPH_SVC_URL:
+        try:
+            r = semantica_ingest.graph_get("/terms", {"namespace": _ns_ws(workspace), "limit": 2000})
+            for t in r.get("terms", []):
+                extracted[t["term_id"]] = t
+        except Exception as exc:  # graph down → still show authored terms
+            logger.warning("graph /terms failed for ws=%s: %s", workspace.id, exc)
+    out, seen = [], set()
+    for tid, t in extracted.items():
+        if tid in blocked:
+            continue
+        d = defs.get(tid)
+        out.append({"term_id": tid, "label": t.get("label", ""), "doc_count": t.get("doc_count", 0),
+                    "status": d.status if d else "extracted", "has_definition": d is not None})
+        seen.add(tid)
+    for tid, d in defs.items():                   # authored terms not (yet) in the graph
+        if tid in seen or tid in blocked:
+            continue
+        out.append({"term_id": tid, "label": d.label, "doc_count": 0,
+                    "status": d.status, "has_definition": True})
+    out.sort(key=lambda x: (-x["doc_count"], x["label"].lower()))
+    return {"terms": out, "count": len(out)}
+
+
+@ws_router.post("/terms/remove")
+async def ws_term_remove(
+    slug: str, body: TermRemoveBody,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Remove a term from the glossary for good (atlas #664) — human-only. Deletes any authored/suggested
+    definition, deletes the live graph node, and blocklists the term so re-ingesting its source docs won't
+    re-extract it. Idempotent."""
+    _require_human(current_user)
+    workspace = _workspace(slug, db, current_user)
+    if not body.term_id.strip():
+        raise HTTPException(status_code=422, detail="term_id required")
+    from ..models.term_definition import TermDefinition
+    from ..models.term_blocklist import TermBlocklist
+    label = (body.label or "").strip()
+    d = (db.query(TermDefinition)
+         .filter(TermDefinition.workspace_id == workspace.id, TermDefinition.term_id == body.term_id).first())
+    if d is not None:
+        label = label or d.label
+        db.delete(d)
+    label = (label or body.term_id)[:200]
+    if settings.GRAPH_SVC_URL:                    # instant purge from the live graph (best-effort)
+        try:
+            semantica_ingest.graph_delete_term(_ns_ws(workspace), body.term_id)
+        except Exception as exc:
+            logger.warning("graph term delete failed for ws=%s term=%s: %s", workspace.id, body.term_id, exc)
+    exists = (db.query(TermBlocklist)
+              .filter(TermBlocklist.workspace_id == workspace.id, TermBlocklist.term_id == body.term_id).first())
+    if exists is None:                            # durable record (idempotent)
+        db.add(TermBlocklist(workspace_id=workspace.id, term_id=body.term_id, label=label,
+                             reason=(body.reason.strip() or None), blocked_by=current_user.id))
+    db.commit()
+    return {"status": "removed", "term_id": body.term_id}
+
+
+@ws_router.get("/blocklist")
+async def ws_blocklist(
+    slug: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Terms a human has REMOVED from this workspace's glossary (atlas #664) — the removed-terms list."""
+    workspace = _workspace(slug, db, current_user)
+    from ..models.term_blocklist import TermBlocklist
+    rows = (db.query(TermBlocklist).filter(TermBlocklist.workspace_id == workspace.id)
+            .order_by(TermBlocklist.created_at.desc()).all())
+    return {"blocked": [{"term_id": r.term_id, "label": r.label, "reason": r.reason,
+                         "created_at": r.created_at.isoformat() if r.created_at else None}
+                        for r in rows], "count": len(rows)}
+
+
+@ws_router.delete("/blocklist/{term_id}")
+async def ws_unblock(
+    slug: str, term_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Un-block a removed term (atlas #664) — human-only. It becomes eligible to be re-extracted from docs
+    again; this does NOT re-add it immediately."""
+    _require_human(current_user)
+    workspace = _workspace(slug, db, current_user)
+    from ..models.term_blocklist import TermBlocklist
+    r = (db.query(TermBlocklist)
+         .filter(TermBlocklist.workspace_id == workspace.id, TermBlocklist.term_id == term_id).first())
+    if r is None:
+        raise HTTPException(status_code=404, detail="term is not on the blocklist")
+    db.delete(r)
+    db.commit()
+    return {"status": "unblocked", "term_id": term_id}
 
 
 # ── Workspace-scoped glossary quality (atlas #629 workspace-first) — twins of the repo endpoints, so the

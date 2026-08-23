@@ -165,11 +165,16 @@ def _apply_aliases(terms: List[dict], mentions: List[dict], aliases: List[dict])
 
 
 def merge_terms(namespace: str, terms: List[dict], mentions: List[dict],
-                aliases: List[dict] = None) -> None:
+                aliases: List[dict] = None, blocklist: List[str] = None) -> None:
     """Additively MERGE Term nodes + (doc)-[:MENTIONS]->(term) edges (does not clear the graph). Confirmed
     ``aliases`` ([{from, to, label}], atlas #637) fold absorbed terms into their canonical BEFORE writing,
-    so approved merges hold across every reconcile."""
+    so approved merges hold across every reconcile. ``blocklist`` (term ids a human REMOVED, atlas #664) are
+    dropped BEFORE writing, so a removed term never reappears when its source docs are re-extracted."""
     terms, mentions = _apply_aliases(terms, mentions, aliases)
+    blocked = set(blocklist or [])
+    if blocked:
+        terms = [t for t in terms if t["id"] not in blocked]
+        mentions = [m for m in mentions if m["term_id"] not in blocked]
     g = _graph(namespace)
     _ensure_index(g)
     if terms:
@@ -197,6 +202,17 @@ def apply_merge(namespace: str, from_id: str, into_id: str, canonical_label: str
                 {"from": from_id})
     deleted = d.result_set[0][0] if d.result_set and d.result_set[0][0] else 0
     return {"repointed": repointed, "deleted": deleted}
+
+
+def delete_term(namespace: str, term_id: str) -> Dict[str, int]:
+    """Remove a glossary Term node (atlas #664 human-only removal) — DETACH DELETE drops the node and its
+    MENTIONS edges. Idempotent: deleting a missing node is a no-op. The DURABLE record is the persisted
+    workspace blocklist (re-applied on every extraction); this is the instant path at removal time."""
+    g = _graph(namespace)
+    d = g.query("MATCH (n:Entity {id:$id}) WITH n, count(n) AS c DETACH DELETE n RETURN sum(c)",
+                {"id": term_id})
+    deleted = d.result_set[0][0] if d.result_set and d.result_set[0][0] else 0
+    return {"deleted": deleted}
 
 
 # ── queries ───────────────────────────────────────────────────────────────────────────────────────

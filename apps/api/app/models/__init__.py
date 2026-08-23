@@ -33,6 +33,7 @@ from .proposal import Proposal, PROPOSAL_KINDS, PROPOSAL_STATUSES
 from .term_alias import TermAlias
 from .term_resolution import TermResolution
 from .term_definition import TermDefinition, TERM_DEFINITION_STATUSES
+from .term_blocklist import TermBlocklist
 from .decision import Decision, DecisionApproval, DECISION_SOURCES, DECISION_STATUSES, APPROVAL_STATUSES
 from .graph_scan import GraphScan, GRAPH_SCAN_KINDS
 from .graph_quality_config import (
@@ -209,6 +210,7 @@ __all__ = [
     "TermAlias",
     "TermResolution",
     "TermDefinition",
+    "TermBlocklist",
     "TERM_DEFINITION_STATUSES",
     "Decision",
     "DecisionApproval",

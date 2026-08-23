@@ -21,7 +21,7 @@ import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/com
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
-import { Loader2, GitMerge, AlertTriangle, Combine, ArrowRight, Trash2, CheckCircle2, BookOpen, Link2, Pencil } from 'lucide-react';
+import { Loader2, GitMerge, AlertTriangle, Combine, ArrowRight, Trash2, CheckCircle2, BookOpen, Link2, Pencil, ListTree, Ban, Search, RotateCcw } from 'lucide-react';
 
 interface RepoOpt { id: string; name: string; owner?: { username: string } | null }
 interface TermRef { id: string; label: string; docs: number }
@@ -33,10 +33,13 @@ interface Alias { alias_term_id: string; canonical_term_id: string; alias_label:
 interface Resolution { term_id: string; label: string; canonical_definition: string;
   reason?: string | null; created_at?: string | null }
 interface TermDef { term_id: string; label: string; definition: string; status: string }
+interface AllTerm { term_id: string; label: string; doc_count: number; status: string; has_definition: boolean }
+interface Blocked { term_id: string; label: string; reason?: string | null; created_at?: string | null }
 
 const STATUS_CLS: Record<string, string> = {
   verified: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200',
   suggested: 'bg-muted text-muted-foreground',
+  extracted: 'bg-sky-100 text-sky-800 dark:bg-sky-950/50 dark:text-sky-200',
 };
 
 // Static class map (never interpolate Tailwind fragments — standalone build purges dynamic classes).
@@ -238,6 +241,49 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
     } catch (e: any) { toast.error(e?.message || 'Backlinks failed'); }
   };
 
+  // All glossary terms (extracted ∪ authored) + durable removal + the removed-terms list (atlas #664).
+  const [allTerms, setAllTerms] = useState<AllTerm[] | null>(null);
+  const [termQuery, setTermQuery] = useState('');
+  const loadAllTerms = useCallback(async () => {
+    if (!wsBase) { setAllTerms(null); return; }
+    try { const r = await apiFetch<{ terms: AllTerm[] }>(`${wsBase}/terms/all`); setAllTerms(r.terms || []); }
+    catch { setAllTerms([]); }
+  }, [wsBase]);
+  useEffect(() => { loadAllTerms(); }, [loadAllTerms]);
+
+  const [blocked, setBlocked] = useState<Blocked[] | null>(null);
+  const loadBlocked = useCallback(async () => {
+    if (!wsBase) { setBlocked(null); return; }
+    try { const r = await apiFetch<{ blocked: Blocked[] }>(`${wsBase}/blocklist`); setBlocked(r.blocked || []); }
+    catch { setBlocked([]); }
+  }, [wsBase]);
+  useEffect(() => { loadBlocked(); }, [loadBlocked]);
+
+  const [removing, setRemoving] = useState<string | null>(null);
+  const removeTerm = async (t: AllTerm) => {
+    if (!wsBase) return;
+    if (!window.confirm(`Remove "${t.label}" from the glossary? It's deleted everywhere and won't be re-extracted from documents. You can un-block it later.`)) return;
+    setRemoving(t.term_id);
+    try {
+      await apiFetch(`${wsBase}/terms/remove`, {
+        method: 'POST', body: JSON.stringify({ term_id: t.term_id, label: t.label }),
+      });
+      toast.success(`Removed "${t.label}" from the glossary.`);
+      loadAllTerms(); loadBlocked(); loadDefs();
+    } catch (e: any) { toast.error(e?.message || 'Remove failed'); }
+    finally { setRemoving(null); }
+  };
+  const unblock = async (b: Blocked) => {
+    if (!wsBase) return;
+    try {
+      await apiFetch(`${wsBase}/blocklist/${encodeURIComponent(b.term_id)}`, { method: 'DELETE' });
+      toast.success(`"${b.label}" un-blocked — it can be re-extracted from documents again.`);
+      loadBlocked(); loadAllTerms();
+    } catch (e: any) { toast.error(e?.message || 'Un-block failed'); }
+  };
+  const filteredTerms = (allTerms ?? []).filter(
+    (t) => !termQuery.trim() || t.label.toLowerCase().includes(termQuery.trim().toLowerCase()));
+
   return (
     <Card>
       <CardHeader>
@@ -298,6 +344,44 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
                           : <>Referenced in: {backlinks.map((b) => b.title).join(', ')}</>}
                       </div>
                     )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
+
+        {/* All terms — browse the whole glossary (extracted ∪ authored) + remove for good (atlas #664). */}
+        {wsBase && (
+          <section className="space-y-2">
+            <div className="flex items-center justify-between">
+              <h4 className="flex items-center gap-1.5 text-sm font-medium"><ListTree className="h-4 w-4" /> All terms</h4>
+              <span className="text-[11px] text-muted-foreground">{allTerms?.length ?? 0} term{(allTerms?.length ?? 0) === 1 ? '' : 's'}</span>
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              Every term in the glossary — pulled from documents, seeded, or authored. <strong>Remove</strong> deletes
+              a term everywhere and blocklists it, so re-ingesting its source docs won&apos;t bring it back.
+            </p>
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input value={termQuery} onChange={(e) => setTermQuery(e.target.value)}
+                placeholder="Filter terms…" className="h-8 pl-7 text-sm" />
+            </div>
+            {allTerms === null ? (
+              <p className="text-xs text-muted-foreground">Loading…</p>
+            ) : filteredTerms.length === 0 ? (
+              <p className="text-xs text-muted-foreground">{termQuery ? 'No terms match.' : 'No terms in the glossary yet.'}</p>
+            ) : (
+              <ul className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
+                {filteredTerms.map((t) => (
+                  <li key={t.term_id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
+                    <span className="font-medium">{t.label}</span>
+                    <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium uppercase ${STATUS_CLS[t.status] || STATUS_CLS.extracted}`}>{t.status}</span>
+                    {t.doc_count > 0 && <span className="text-[11px] text-muted-foreground">{t.doc_count} doc{t.doc_count === 1 ? '' : 's'}</span>}
+                    <Button size="sm" variant="ghost" className="ml-auto text-red-600 hover:text-red-700"
+                      disabled={removing === t.term_id} title="Remove from glossary" onClick={() => removeTerm(t)}>
+                      {removing === t.term_id ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Trash2 className="mr-1 h-4 w-4" />} Remove
+                    </Button>
                   </li>
                 ))}
               </ul>
@@ -440,6 +524,28 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
                       </div>
                       <Button size="sm" variant="ghost" className="text-red-600 hover:text-red-700" onClick={() => unresolve(r.term_id)}>
                         <Trash2 className="mr-1 h-4 w-4" /> Un-resolve
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            {/* Removed terms (blocklist) — un-block to let a term be re-extracted again (atlas #664). */}
+            <section className="space-y-2">
+              <h4 className="flex items-center gap-1.5 text-sm font-medium"><Ban className="h-4 w-4" /> Removed terms</h4>
+              {blocked === null ? (
+                <p className="text-xs text-muted-foreground">Loading…</p>
+              ) : blocked.length === 0 ? (
+                <p className="text-xs text-muted-foreground">No terms removed. Removing a term here keeps it out of the glossary even after re-ingesting docs.</p>
+              ) : (
+                <ul className="space-y-1.5">
+                  {blocked.map((b) => (
+                    <li key={b.term_id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
+                      <span className="text-muted-foreground line-through">{b.label}</span>
+                      {b.reason && <span className="text-[11px] text-muted-foreground">— {b.reason}</span>}
+                      <Button size="sm" variant="ghost" className="ml-auto" title="Un-block (allows re-extraction)" onClick={() => unblock(b)}>
+                        <RotateCcw className="mr-1 h-4 w-4" /> Un-block
                       </Button>
                     </li>
                   ))}

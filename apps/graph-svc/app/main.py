@@ -75,6 +75,7 @@ class ExtractBody(BaseModel):
     namespace: str
     documents: List[dict] = []   # [{id, text}]
     aliases: List[dict] = []     # [{from, to, label}] confirmed merges re-applied each extraction (#637)
+    blocklist: List[str] = []    # term ids a human REMOVED — dropped each extraction so they don't reappear (#664)
 
 
 @app.post("/extract-terms", dependencies=[Depends(require_token)])
@@ -85,11 +86,41 @@ async def extract_terms(body: ExtractBody) -> Dict[str, Any]:
         raise HTTPException(status_code=503, detail="LLM not configured (OPENAI_API_KEY unset)")
     term_nodes, mentions, shared = await extract.extract_terms_async(body.namespace, body.documents)
     try:
-        graph_store.merge_terms(body.namespace, term_nodes, mentions, aliases=body.aliases)
+        graph_store.merge_terms(body.namespace, term_nodes, mentions,
+                                aliases=body.aliases, blocklist=body.blocklist)
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"graph store error: {exc}")
     return {"namespace": body.namespace, "documents": len(body.documents),
             "terms": len(term_nodes), "mentions": len(mentions), "shared_terms": shared}
+
+
+@app.get("/terms", dependencies=[Depends(require_token)])
+def terms(namespace: str, min_docs: int = 1, limit: int = 2000) -> Dict[str, Any]:
+    """The glossary — every Term node (id, label, doc_count), most-mentioned first (atlas #664 browse)."""
+    if not namespace.strip():
+        raise HTTPException(status_code=422, detail="namespace required")
+    rows = graph_store.list_terms(namespace, min_docs=min_docs, limit=limit)
+    return {"namespace": namespace,
+            "terms": [{"term_id": r[0], "label": r[1], "doc_count": r[2]} for r in rows],
+            "count": len(rows)}
+
+
+class RemoveTermBody(BaseModel):
+    namespace: str
+    term_id: str
+
+
+@app.post("/term/remove", dependencies=[Depends(require_token)])
+def remove_term(body: RemoveTermBody) -> Dict[str, Any]:
+    """Delete a glossary Term node from the live graph (atlas #664 human-only removal). The durable record
+    is the workspace blocklist Atlas keeps + re-applies each extraction; this is the instant purge."""
+    if not body.namespace.strip() or not body.term_id:
+        raise HTTPException(status_code=422, detail="namespace and term_id required")
+    try:
+        counts = graph_store.delete_term(body.namespace, body.term_id)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"graph store error: {exc}")
+    return {"namespace": body.namespace, **counts}
 
 
 class MergeBody(BaseModel):

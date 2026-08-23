@@ -187,6 +187,36 @@ def workspace_aliases(db: Session, workspace_id: str) -> List[dict]:
     return [{"from": r[0], "to": r[1], "label": r[2]} for r in rows]
 
 
+def workspace_blocklist(db: Session, workspace_id: str) -> List[str]:
+    """Term ids a human REMOVED for a workspace (atlas #664) → sent with every term ingest so a removed
+    term is dropped BEFORE the graph MERGE and never reappears when its source docs are re-extracted.
+    [] on any read error (e.g. a fresh dev DB before the 0138 migration) so ingest degrades gracefully."""
+    try:
+        rows = db.execute(text(
+            "select term_id from term_blocklist where workspace_id = :ws"),
+            {"ws": str(workspace_id)}).fetchall()
+    except Exception as exc:  # never let blocklist lookup break ingest
+        logger.warning("term_blocklist lookup failed for ws=%s: %s", workspace_id, exc)
+        return []
+    return [r[0] for r in rows]
+
+
+def graph_delete_term(namespace: str, term_id: str) -> dict:
+    """Delete one glossary Term node from the LIVE tenant graph (atlas #664) — the instant purge at removal
+    time. graph-svc only (POST /term/remove); returns skipped when GRAPH_SVC_URL is unset. The DURABLE
+    record is the persisted workspace blocklist (re-applied on every reindex)."""
+    import httpx
+
+    if not settings.GRAPH_SVC_URL:
+        return {"status": "skipped", "reason": "GRAPH_SVC_URL unset"}
+    base, headers, _, _ = _target()
+    with httpx.Client(timeout=30.0) as client:
+        r = client.post(base + "/term/remove", headers=headers,
+                        json={"namespace": namespace, "term_id": term_id})
+        r.raise_for_status()
+        return r.json()
+
+
 def workspace_resolution_ids(db: Session, workspace_id: str) -> List[str]:
     """Term ids a human has RESOLVED for a workspace (atlas #641) — conflict detection skips these so a
     resolved conflict stops re-surfacing (and it holds across the 6h reconcile). [] on any read error
@@ -242,7 +272,7 @@ def extract_doc_texts(db: Session, workspace_id: str) -> List[dict]:
 
 
 def push_terms(namespace: str, documents: List[dict], batch_size: int = 12,
-               aliases: "List[dict] | None" = None) -> dict:
+               aliases: "List[dict] | None" = None, blocklist: "List[str] | None" = None) -> dict:
     """Send doc texts to Semantica's term-extraction endpoint (LLM/NER → Term nodes + MENTIONS edges).
     Batched: LLM extraction is one call per doc server-side, so we chunk to keep each HTTP request well
     under timeout. The endpoint MERGEs into the tenant FalkorDB graph, so batches accumulate. ``aliases``
@@ -258,6 +288,8 @@ def push_terms(namespace: str, documents: List[dict], batch_size: int = 12,
             body = {"namespace": namespace, "documents": batch}
             if aliases:
                 body["aliases"] = aliases
+            if blocklist:
+                body["blocklist"] = blocklist
             r = client.post(url, headers=headers, json=body)
             r.raise_for_status()
             j = r.json()
@@ -416,7 +448,8 @@ def reindex_entity(db: Session, workspace_id: str, kind: str, entity_id: str, wi
         return {**meta, "status": "error", "error": str(exc)}
     if with_terms and kind == "doc" and delta.get("doc_texts"):
         try:
-            out["terms"] = push_terms(ns, delta["doc_texts"], aliases=workspace_aliases(db, workspace_id))
+            out["terms"] = push_terms(ns, delta["doc_texts"], aliases=workspace_aliases(db, workspace_id),
+                                      blocklist=workspace_blocklist(db, workspace_id))
         except Exception as exc:
             logger.warning("semantica entity term extraction failed for ws=%s doc=%s: %s",
                            workspace_id, entity_id, exc)
@@ -442,7 +475,9 @@ def reindex_workspace(db: Session, workspace_id: str, with_terms: bool = True) -
         try:
             docs = extract_doc_texts(db, workspace_id)
             aliases = workspace_aliases(db, workspace_id)
-            out["terms"] = push_terms(ns, docs, aliases=aliases) if docs else {"documents": 0, "terms": 0}
+            blocklist = workspace_blocklist(db, workspace_id)
+            out["terms"] = (push_terms(ns, docs, aliases=aliases, blocklist=blocklist)
+                            if docs else {"documents": 0, "terms": 0})
         except Exception as exc:
             logger.warning("semantica term extraction failed for ws=%s: %s", workspace_id, exc)
             out["terms_error"] = str(exc)
