@@ -282,6 +282,26 @@ def semantica_svc_extract(text_in: str, *, method: str = "llm",
         return r.json()
 
 
+def rkg_replace(namespace: str, folder: str, nodes: List[dict], edges: List[dict]) -> dict:
+    """Persist a folder's rich KG into the per-workspace rich graph in graph-svc (atlas #671). Best-effort;
+    skipped when GRAPH_SVC_URL is unset. Shared nodes + folder-tagged edges (re-scan replaces the folder)."""
+    import httpx
+
+    if not settings.GRAPH_SVC_URL:
+        return {"status": "skipped", "reason": "GRAPH_SVC_URL unset"}
+    base, headers, _, _ = _target()
+    with httpx.Client(timeout=60.0) as client:
+        r = client.post(base + "/rkg/replace", headers=headers,
+                        json={"namespace": namespace, "folder": folder, "nodes": nodes, "edges": edges})
+        r.raise_for_status()
+        return r.json()
+
+
+def rkg_neighbors(namespace: str, node_id: str, limit: int = 200) -> dict:
+    """1-hop neighborhood of a node in the workspace rich graph (graph-svc /rkg/neighbors, atlas #671)."""
+    return graph_get("/rkg/neighbors", {"namespace": namespace, "node_id": node_id, "limit": limit})
+
+
 def extract_doc_texts(db: Session, workspace_id: str) -> List[dict]:
     """Each workspace doc's current-revision markdown → [{id: <namespaced doc id>, text}] for content
     extraction (#621). Node id matches the structural graph so terms link to the right doc node."""

@@ -99,3 +99,37 @@ def test_rich_scan_get_unsaved(client, db, owner):
     f = _folder_with_doc(db, ws, owner, "x")
     g = client.get(f"/api/v1/workspaces/{ws.slug}/graph/rich-scan?folder_id={f.id}").json()
     assert g["saved"] is False and g["relations"] == []
+
+
+def test_rich_scan_pushes_to_graph(client, db, owner, monkeypatch):
+    ws = _ws(db, owner)
+    f = _folder_with_doc(db, ws, owner, "OMS integrates with Inventory.")
+    monkeypatch.setattr(graph_api.settings, "SEMANTICA_SVC_URL", "http://semantica", raising=False)
+    monkeypatch.setattr(graph_api.settings, "GRAPH_SVC_URL", "http://graph", raising=False)
+    monkeypatch.setattr(graph_api.semantica_ingest, "semantica_svc_extract",
+        lambda text, **k: {"entities": [{"text": "OMS", "label": "Product"}, {"text": "Inventory", "label": "Service"}],
+                           "relations": [{"subject": {"text": "OMS"}, "predicate": "integrates_with",
+                                          "object": {"text": "Inventory"}}]})
+    cap = {}
+    monkeypatch.setattr(graph_api.semantica_ingest, "rkg_replace",
+        lambda ns, folder, nodes, edges: (cap.update(ns=ns, folder=folder, nodes=nodes, edges=edges)
+                                          or {"nodes": len(nodes), "edges": len(edges)}))
+    r = client.post(f"/api/v1/workspaces/{ws.slug}/graph/rich-scan", json={"folder_id": str(f.id)})
+    assert r.status_code == 200, r.text
+    assert cap["ns"] == f"rkg_ws_{ws.id}" and cap["folder"] == str(f.id)
+    assert any(n["id"] == "oms" for n in cap["nodes"])                                   # ids are slugged
+    assert any(e["source"] == "oms" and e["type"] == "integrates_with" and e["target"] == "inventory"
+               for e in cap["edges"])
+
+
+def test_rich_neighbors(client, db, owner, monkeypatch):
+    ws = _ws(db, owner)
+    monkeypatch.setattr(graph_api.settings, "GRAPH_SVC_URL", "http://graph", raising=False)
+    monkeypatch.setattr(graph_api.semantica_ingest, "rkg_neighbors",
+        lambda ns, node_id, limit: {"entities": [{"text": "OMS", "label": "Product"},
+                                                 {"text": "Inventory", "label": "Service"}],
+                                    "relations": [{"source": "OMS", "relation": "integrates_with", "target": "Inventory"}]})
+    r = client.get(f"/api/v1/workspaces/{ws.slug}/graph/rich-neighbors?node=OMS")
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert len(d["entities"]) == 2 and d["relations"][0]["relation"] == "integrates_with"

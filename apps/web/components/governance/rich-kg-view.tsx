@@ -80,7 +80,7 @@ function computeLayout(nodes: GNode[], links: { source: string; target: string }
   return pos.map((p) => ({ x: pad + (p.x - minX) * s, y: pad + (p.y - minY) * s }));
 }
 
-function GraphView({ entities, relations }: { entities: RichEntity[]; relations: RichRelation[] }) {
+function GraphView({ entities, relations, onNodeClick }: { entities: RichEntity[]; relations: RichRelation[]; onNodeClick?: (label: string) => void }) {
   const W = 860, H = 560;
   const { nodes, links, pos } = useMemo(() => {
     const byId = new Map<string, GNode>();
@@ -127,9 +127,9 @@ function GraphView({ entities, relations }: { entities: RichEntity[]; relations:
         {nodes.map((nd, i) => {
           const p = pos[i];
           return (
-            <g key={nd.id}>
+            <g key={nd.id} onClick={() => onNodeClick?.(nd.label)} className={onNodeClick ? 'cursor-pointer' : ''}>
               <circle cx={p.x} cy={p.y} r={6} fill={fillFor(nd.type)} stroke="#fff" strokeWidth={1.5}>
-                <title>{nd.label} ({nd.type})</title>
+                <title>{nd.label} ({nd.type}){onNodeClick ? ' — click to expand' : ''}</title>
               </circle>
               <text x={p.x + 9} y={p.y + 3} fontSize={10} className="fill-foreground">{nd.label}</text>
             </g>
@@ -150,6 +150,9 @@ export function RichKgView({ wsSlug, folderId, folderName }: { wsSlug: string; f
   const [showSchema, setShowSchema] = useState(false);
   const [entTypes, setEntTypes] = useState(DEFAULT_ENTITY_TYPES);
   const [relTypes, setRelTypes] = useState(DEFAULT_RELATION_TYPES);
+  // Nodes/edges pulled in by clicking a node (workspace-wide neighbors, may span other folders) (#671).
+  const [extra, setExtra] = useState<{ entities: RichEntity[]; relations: RichRelation[] }>({ entities: [], relations: [] });
+  useEffect(() => { setExtra({ entities: [], relations: [] }); }, [folderId]);
 
   const loadSaved = useCallback(async () => {
     if (!folderId) { setScan(null); return; }
@@ -162,6 +165,29 @@ export function RichKgView({ wsSlug, folderId, folderName }: { wsSlug: string; f
   }, [base, folderId]);
   useEffect(() => { loadSaved(); }, [loadSaved]);
 
+  const expandNode = async (label: string) => {
+    try {
+      const r = await apiFetch<{ entities: RichEntity[]; relations: RichRelation[] }>(
+        `${base}/rich-neighbors?node=${encodeURIComponent(label)}`);
+      setExtra((prev) => {
+        const em = new Map<string, RichEntity>();
+        for (const e of [...prev.entities, ...(r.entities || [])]) if (e.text) em.set(`${e.text.toLowerCase()}|${(e.label || '').toLowerCase()}`, e);
+        const rm = new Map<string, RichRelation>();
+        for (const x of [...prev.relations, ...(r.relations || [])]) if (x.source && x.target) rm.set(`${x.source.toLowerCase()}|${x.relation.toLowerCase()}|${x.target.toLowerCase()}`, x);
+        return { entities: [...em.values()], relations: [...rm.values()] };
+      });
+    } catch { /* graph-svc off or node absent — ignore */ }
+  };
+
+  // Displayed graph = the saved scan ∪ any expanded neighbors (deduped).
+  const merged = useMemo(() => {
+    const em = new Map<string, RichEntity>();
+    for (const e of [...(scan?.entities || []), ...extra.entities]) if (e.text) em.set(`${e.text.toLowerCase()}|${(e.label || '').toLowerCase()}`, e);
+    const rm = new Map<string, RichRelation>();
+    for (const x of [...(scan?.relations || []), ...extra.relations]) if (x.source && x.target) rm.set(`${x.source.toLowerCase()}|${x.relation.toLowerCase()}|${x.target.toLowerCase()}`, x);
+    return { entities: [...em.values()], relations: [...rm.values()] };
+  }, [scan, extra]);
+
   const runScan = async () => {
     if (!folderId) return;
     setBusy(true);
@@ -170,7 +196,7 @@ export function RichKgView({ wsSlug, folderId, folderName }: { wsSlug: string; f
         method: 'POST',
         body: JSON.stringify({ folder_id: folderId, entity_types: parseTypes(entTypes), relation_types: parseTypes(relTypes) }),
       });
-      setScan(r); setUnavailable(false);
+      setScan(r); setExtra({ entities: [], relations: [] }); setUnavailable(false);
       toast.success(`Scanned ${r.doc_count} doc${r.doc_count === 1 ? '' : 's'} — ${r.entities.length} entities, ${r.relations.length} relations.`);
     } catch (e: any) {
       const msg = String(e?.message || '');
@@ -179,10 +205,10 @@ export function RichKgView({ wsSlug, folderId, folderName }: { wsSlug: string; f
     } finally { setBusy(false); }
   };
 
-  const byType = (scan?.entities ?? []).reduce<Record<string, RichEntity[]>>((acc, e) => {
+  const byType = merged.entities.reduce<Record<string, RichEntity[]>>((acc, e) => {
     const k = (e.label || 'UNKNOWN').toUpperCase(); (acc[k] ||= []).push(e); return acc;
   }, {});
-  const hasResult = !!scan && (scan.entities.length > 0 || scan.relations.length > 0);
+  const hasResult = !!scan && (merged.entities.length > 0 || merged.relations.length > 0);
 
   return (
     <div className="space-y-3">
@@ -228,7 +254,7 @@ export function RichKgView({ wsSlug, folderId, folderName }: { wsSlug: string; f
       ) : hasResult ? (
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-            <span>{scan!.entities.length} entities · {scan!.relations.length} relations</span>
+            <span>{merged.entities.length} entities · {merged.relations.length} relations{extra.entities.length ? ' (expanded)' : ''}</span>
             <div className="ml-auto inline-flex overflow-hidden rounded-md border">
               <button type="button" onClick={() => setView('graph')}
                 className={`flex items-center gap-1 px-2 py-1 text-xs ${view === 'graph' ? 'bg-muted text-foreground' : 'text-muted-foreground'}`}>
@@ -242,14 +268,17 @@ export function RichKgView({ wsSlug, folderId, folderName }: { wsSlug: string; f
           </div>
 
           {view === 'graph' ? (
-            <GraphView entities={scan!.entities} relations={scan!.relations} />
+            <>
+              <GraphView entities={merged.entities} relations={merged.relations} onNodeClick={expandNode} />
+              <p className="text-[11px] text-muted-foreground">Tip: click a node to pull in its connections (across folders).</p>
+            </>
           ) : (
             <div className="space-y-4">
               <section className="space-y-1.5">
                 <h4 className="text-sm font-medium">Relations</h4>
-                {scan!.relations.length === 0 ? <p className="text-xs text-muted-foreground">None.</p> : (
+                {merged.relations.length === 0 ? <p className="text-xs text-muted-foreground">None.</p> : (
                   <ul className="space-y-1">
-                    {scan!.relations.map((r, i) => (
+                    {merged.relations.map((r, i) => (
                       <li key={i} className="flex flex-wrap items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-sm">
                         <span className="font-medium">{r.source}</span>
                         <ArrowRight className="h-3.5 w-3.5 text-muted-foreground" />

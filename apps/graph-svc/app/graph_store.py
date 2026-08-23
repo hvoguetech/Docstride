@@ -204,6 +204,54 @@ def apply_merge(namespace: str, from_id: str, into_id: str, canonical_label: str
     return {"repointed": repointed, "deleted": deleted}
 
 
+# ── Rich KG (atlas #671) — the Semantica-extracted typed entity/relation graph, persisted per workspace
+# in its OWN namespace (rkg_ws_<id>, separate from the native structural/term graph). Entity nodes are
+# SHARED by id so relations connect ACROSS folders; edges carry the source folder so re-scanning a folder
+# replaces only its contribution.
+def rkg_replace(namespace: str, folder: str, nodes: List[dict], edges: List[dict]) -> Dict[str, int]:
+    """Replace one folder's contribution to the workspace rich graph, then prune orphaned nodes."""
+    g = _graph(namespace)
+    _ensure_index(g)
+    g.query("MATCH ()-[r:REL {folder:$f}]->() DELETE r", {"f": str(folder)})
+    n_rows = [{"id": str(n["id"]), "label": str(n.get("label", ""))[:200],
+               "ntype": str(n.get("type") or "Entity")[:60]} for n in nodes if n.get("id")]
+    if n_rows:
+        g.query("UNWIND $rows AS r MERGE (n:Entity {id:r.id}) SET n.label=r.label, n.ntype=r.ntype",
+                {"rows": n_rows})
+    e_rows = [{"s": str(e["source"]), "t": str(e["target"]), "r": str(e.get("type") or "REL")[:80]}
+              for e in edges if e.get("source") and e.get("target") and e.get("source") != e.get("target")]
+    if e_rows:
+        g.query("UNWIND $rows AS r MATCH (a:Entity {id:r.s}), (b:Entity {id:r.t}) "
+                "MERGE (a)-[:REL {rtype:r.r, folder:$f}]->(b)", {"rows": e_rows, "f": str(folder)})
+    g.query("MATCH (n:Entity) WHERE NOT (n)-[:REL]-() DELETE n")   # prune orphans
+    nres = g.query("MATCH (n:Entity) RETURN count(n)")
+    eres = g.query("MATCH ()-[r:REL]->() RETURN count(r)")
+    return {"nodes": nres.result_set[0][0] if nres.result_set else 0,
+            "edges": eres.result_set[0][0] if eres.result_set else 0}
+
+
+def rkg_neighbors(namespace: str, node_id: str, limit: int = 200) -> Dict[str, Any]:
+    """1-hop neighborhood of a node in the workspace rich graph — nodes + directed typed edges (both
+    directions), for node-expand + queries. Returns the web GraphView shape ({nodes, relations})."""
+    g = _graph(namespace)
+    center = g.query("MATCH (a:Entity {id:$id}) RETURN a.label, a.ntype", {"id": node_id})
+    out = g.query("MATCH (a:Entity {id:$id})-[r:REL]->(b:Entity) "
+                  "RETURN DISTINCT b.id, b.label, b.ntype, r.rtype LIMIT $lim", {"id": node_id, "lim": int(limit)})
+    inc = g.query("MATCH (a:Entity {id:$id})<-[r:REL]-(b:Entity) "
+                  "RETURN DISTINCT b.id, b.label, b.ntype, r.rtype LIMIT $lim", {"id": node_id, "lim": int(limit)})
+    nodes: Dict[str, dict] = {}
+    if center.result_set:
+        nodes[node_id] = {"text": center.result_set[0][0], "label": center.result_set[0][1]}
+    rels: List[dict] = []
+    for bid, blab, bnt, rt in (out.result_set or []):
+        nodes[bid] = {"text": blab, "label": bnt}
+        rels.append({"source": nodes[node_id]["text"] if node_id in nodes else node_id, "relation": rt, "target": blab})
+    for bid, blab, bnt, rt in (inc.result_set or []):
+        nodes[bid] = {"text": blab, "label": bnt}
+        rels.append({"source": blab, "relation": rt, "target": nodes[node_id]["text"] if node_id in nodes else node_id})
+    return {"entities": list(nodes.values()), "relations": rels}
+
+
 def delete_term(namespace: str, term_id: str) -> Dict[str, int]:
     """Remove a glossary Term node (atlas #664 human-only removal) — DETACH DELETE drops the node and its
     MENTIONS edges. Idempotent: deleting a missing node is a no-op. The DURABLE record is the persisted

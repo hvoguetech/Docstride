@@ -971,6 +971,30 @@ def _ws_folder(db, workspace, folder_id):
     return folder
 
 
+def _rkg_ns(workspace) -> str:
+    # Rich KG lives in its OWN per-workspace namespace, separate from the native ws_<id> graph (#671).
+    return f"rkg_ws_{workspace.id}"
+
+
+def _rkg_id(s: str) -> str:
+    return (s or "").strip().lower()
+
+
+def _push_rich_to_graph(workspace, folder, entities: list, relations: list) -> None:
+    """Best-effort: persist the folder's rich KG into graph-svc so it's queryable/expandable (#671).
+    Never fails the scan."""
+    if not settings.GRAPH_SVC_URL:
+        return
+    try:
+        nodes = [{"id": _rkg_id(e["text"]), "label": e["text"], "type": e.get("label") or "Entity"}
+                 for e in entities if e.get("text")]
+        edges = [{"source": _rkg_id(r["source"]), "target": _rkg_id(r["target"]), "type": r["relation"]}
+                 for r in relations if r.get("source") and r.get("target")]
+        semantica_ingest.rkg_replace(_rkg_ns(workspace), str(folder.id), nodes, edges)
+    except Exception as exc:
+        logger.warning("rkg push failed for ws=%s folder=%s: %s", workspace.id, folder.id, exc)
+
+
 @ws_router.post("/rich-scan")
 async def ws_rich_scan(
     slug: str, body: RichScanBody,
@@ -1006,6 +1030,7 @@ async def ws_rich_scan(
     row.ran_by = current_user.id
     row.ran_at = _dt.datetime.now(_dt.timezone.utc)
     db.commit(); db.refresh(row)
+    _push_rich_to_graph(workspace, folder, entities, relations)   # queryable graph (#671), best-effort
     return _rich_scan_payload(row, folder)
 
 
@@ -1023,6 +1048,26 @@ async def ws_rich_scan_get(
     row = (db.query(RichKgScan)
            .filter(RichKgScan.workspace_id == workspace.id, RichKgScan.folder_id == folder.id).first())
     return _rich_scan_payload(row, folder)
+
+
+@ws_router.get("/rich-neighbors")
+async def ws_rich_neighbors(
+    slug: str, node: str, limit: int = Query(200, ge=1, le=500),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """1-hop neighborhood of a node in this workspace's rich graph (atlas #671) — powers node-expand +
+    cross-folder queries. Returns {entities, relations} (the graph shape). 503 when graph-svc is unset."""
+    workspace = _workspace(slug, db, current_user)
+    if not settings.GRAPH_SVC_URL:
+        raise HTTPException(status_code=503, detail="graph substrate not configured (GRAPH_SVC_URL unset)")
+    nid = _rkg_id(node)
+    if not nid:
+        raise HTTPException(status_code=422, detail="node required")
+    try:
+        return semantica_ingest.rkg_neighbors(_rkg_ns(workspace), nid, limit)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"graph-svc error: {exc}")
 
 
 # ── Workspace-scoped glossary quality (atlas #629 workspace-first) — twins of the repo endpoints, so the

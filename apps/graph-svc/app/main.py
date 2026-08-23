@@ -146,6 +146,34 @@ def merge(body: MergeBody) -> Dict[str, Any]:
     return {"namespace": body.namespace, **counts}
 
 
+# ── Rich KG (atlas #671) — persist the Semantica-extracted graph per workspace + neighborhood queries ──
+class RkgReplaceBody(BaseModel):
+    namespace: str
+    folder: str
+    nodes: List[dict] = []
+    edges: List[dict] = []
+
+
+@app.post("/rkg/replace", dependencies=[Depends(require_token)])
+def rkg_replace(body: RkgReplaceBody) -> Dict[str, Any]:
+    """Replace a folder's contribution to the workspace rich graph (shared nodes, folder-tagged edges)."""
+    if not body.namespace.strip() or not body.folder:
+        raise HTTPException(status_code=422, detail="namespace and folder required")
+    try:
+        counts = graph_store.rkg_replace(body.namespace, body.folder, body.nodes, body.edges)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"graph store error: {exc}")
+    return {"namespace": body.namespace, **counts}
+
+
+@app.get("/rkg/neighbors", dependencies=[Depends(require_token)])
+def rkg_neighbors(namespace: str, node_id: str, limit: int = 200) -> Dict[str, Any]:
+    """1-hop neighborhood of a node in the workspace rich graph (node-expand + queries)."""
+    if not namespace.strip() or not node_id:
+        raise HTTPException(status_code=422, detail="namespace and node_id required")
+    return graph_store.rkg_neighbors(namespace, node_id, limit)
+
+
 @app.get("/impact", dependencies=[Depends(require_token)])
 def impact(namespace: str, node_id: str, max_depth: int = 6) -> Dict[str, Any]:
     return graph_store.impact(namespace, node_id, max_depth)
