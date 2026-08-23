@@ -431,6 +431,7 @@ export default function BuilderPage() {
           const linkOwner = params?.get('owner');
           const linkRepo = params?.get('repo');
           const linkDoc = params?.get('doc');
+          const linkWs = params?.get('ws');      // /builder?ws=<slug>&doc=<id> → a WORKSPACE (repo-less) doc
           const linkChat = params?.get('chat');  // /builder?chat=<id> → open that chat ("Copy session link")
           const linkMsg = params?.get('msg');    // …&msg=<id> → scroll to + highlight that turn (Ask deep-link)
           const shareToken = params?.get('s');   // share-link token (atlas #272) → claim viewer on open
@@ -457,6 +458,15 @@ export default function BuilderPage() {
             if (cancelled) return;
             setActiveRepo(`${linkOwner}/${linkRepo}`);
             setActiveDoc({ owner: linkOwner, repo: linkRepo, docId: linkDoc });
+            setActiveTab('spec');
+          } else if (linkWs && linkDoc) {
+            // "Open in Builder" from a WORKSPACE (repo-less) doc: /builder?ws=&doc= (atlas #446). Bind
+            // it as a workspace-level spec so the Spec tab renders it and the studio treats it as the
+            // active spec — the repo-less twin of the owner/repo/doc branch above. Without this the doc
+            // param was dropped, so the doc never showed up as the spec.
+            if (cancelled) return;
+            setActiveRepo('');
+            setActiveDoc({ slug: linkWs, docId: linkDoc });
             setActiveTab('spec');
           } else {
             const first = list.find((r) => r.owner?.username);

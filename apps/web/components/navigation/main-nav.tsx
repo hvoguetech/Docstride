@@ -542,9 +542,10 @@ export function AppNav() {
     .filter((i) => primaryHrefs.includes(i.href))
     .map((i) => (i.href === '/products' && effectiveWs ? { ...i, href: `/workspaces/${effectiveWs}/products` } : i));
   // Workspace "Settings" is dropped from the overlay — it re-exports the same screen as Personal ›
-  // Preferences (/settings), so it's a redundant entry point here.
+  // Preferences (/settings), so it's a redundant entry point here. "Products" is dropped too: it's a
+  // primary-rail surface (above), so showing it again in the gear overlay is redundant.
   const wsAdmin = effectiveWs
-    ? getWorkspaceNavigation(effectiveWs).filter((i) => !i.href.endsWith('/settings'))
+    ? getWorkspaceNavigation(effectiveWs).filter((i) => !i.href.endsWith('/settings') && !i.href.endsWith('/products'))
     : [];
   // Fleet and Migrate are hidden from the overlay (occasional tools, de-cluttered out).
   const moreItems: NavItem[] = [
