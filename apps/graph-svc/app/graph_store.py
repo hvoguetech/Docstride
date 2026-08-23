@@ -252,6 +252,35 @@ def rkg_neighbors(namespace: str, node_id: str, limit: int = 200) -> Dict[str, A
     return {"entities": list(nodes.values()), "relations": rels}
 
 
+def rkg_list_entities(namespace: str, limit: int = 1500) -> List[tuple]:
+    """(id, label, degree) for every rich-graph entity, most-connected first — feeds rich dedup
+    (atlas #674). Same shape as list_terms so the dedup candidate/adjudication pipeline is reused."""
+    g = _graph(namespace)
+    res = g.query("MATCH (n:Entity) OPTIONAL MATCH (n)-[r:REL]-() WITH n, count(r) AS deg "
+                  "RETURN n.id, n.label, deg ORDER BY deg DESC LIMIT $lim", {"lim": int(limit)})
+    return [(r[0], r[1], r[2]) for r in (res.result_set or [])]
+
+
+def rkg_merge(namespace: str, from_id: str, into_id: str, canonical_label: str = "") -> Dict[str, Any]:
+    """Fold rich-graph Entity ``from_id`` into ``into_id`` (atlas #674) — repoint its REL edges (both
+    directions, preserving rtype + folder) onto the canonical node, set the canonical label, delete the
+    absorbed node. Idempotent once ``from_id`` is gone."""
+    g = _graph(namespace)
+    _ensure_index(g)
+    g.query("MERGE (c:Entity {id:$id}) SET c.label=$label",
+            {"id": into_id, "label": (canonical_label or "")[:200]})
+    g.query("MATCH (a:Entity {id:$from})-[r:REL]->(x:Entity) WHERE x.id <> $into "
+            "MATCH (c:Entity {id:$into}) MERGE (c)-[:REL {rtype:r.rtype, folder:r.folder}]->(x)",
+            {"from": from_id, "into": into_id})
+    g.query("MATCH (x:Entity)-[r:REL]->(a:Entity {id:$from}) WHERE x.id <> $into "
+            "MATCH (c:Entity {id:$into}) MERGE (x)-[:REL {rtype:r.rtype, folder:r.folder}]->(c)",
+            {"from": from_id, "into": into_id})
+    d = g.query("MATCH (n:Entity {id:$from}) WITH n, count(n) AS c DETACH DELETE n RETURN sum(c)",
+                {"from": from_id})
+    return {"from_id": from_id, "into_id": into_id,
+            "deleted": d.result_set[0][0] if d.result_set and d.result_set[0][0] else 0}
+
+
 def rkg_search(namespace: str, q: str, limit: int = 20) -> List[dict]:
     """Find entities in the workspace rich graph by label substring (case-insensitive), most-connected
     first (atlas #672) — the entry point for the cross-folder graph explorer."""

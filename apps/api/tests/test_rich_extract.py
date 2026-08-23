@@ -145,3 +145,38 @@ def test_rich_search(client, db, owner, monkeypatch):
     assert r.json()["results"][0]["label"] == "OMS"
     # blank query short-circuits to empty (no graph-svc call)
     assert client.get(f"/api/v1/workspaces/{ws.slug}/graph/rich-search?q=").json()["results"] == []
+
+
+def test_rich_dedup(client, db, owner, monkeypatch):
+    ws = _ws(db, owner)
+    monkeypatch.setattr(graph_api.settings, "GRAPH_SVC_URL", "http://graph", raising=False)
+    cap = {}
+    monkeypatch.setattr(graph_api.semantica_ingest, "rkg_dedup",
+        lambda ns, params: (cap.update(ns=ns, params=params) or {"suggestions": [
+            {"a": {"id": "oms", "label": "OMS"},
+             "b": {"id": "order-management-system", "label": "Order Management System"},
+             "canonical": "Order Management System", "confidence": 0.95, "band": "high"}], "count": 1}))
+    r = client.get(f"/api/v1/workspaces/{ws.slug}/graph/rich-dedup")
+    assert r.status_code == 200, r.text
+    assert cap["ns"] == f"rkg_ws_{ws.id}" and "confidence_floor" in cap["params"]   # #638 policy applied
+    assert r.json()["suggestions"][0]["canonical"] == "Order Management System"
+
+
+def test_rich_merge_human_only(client, db, owner, agent_user, monkeypatch):
+    ws = _ws(db, owner)
+    monkeypatch.setattr(graph_api.settings, "GRAPH_SVC_URL", "http://graph", raising=False)
+    client.set_user(agent_user)
+    r = client.post(f"/api/v1/workspaces/{ws.slug}/graph/rich-merge", json={"from_id": "a", "into_id": "b"})
+    assert r.status_code == 403
+
+
+def test_rich_merge(client, db, owner, monkeypatch):
+    ws = _ws(db, owner)
+    monkeypatch.setattr(graph_api.settings, "GRAPH_SVC_URL", "http://graph", raising=False)
+    cap = {}
+    monkeypatch.setattr(graph_api.semantica_ingest, "rkg_merge",
+        lambda ns, f, i, c: (cap.update(f=f, i=i, c=c) or {"from_id": f, "into_id": i, "deleted": 1}))
+    r = client.post(f"/api/v1/workspaces/{ws.slug}/graph/rich-merge",
+                    json={"from_id": "oms", "into_id": "order-management-system", "canonical": "Order Management System"})
+    assert r.status_code == 200, r.text
+    assert cap["f"] == "oms" and cap["i"] == "order-management-system" and cap["c"] == "Order Management System"

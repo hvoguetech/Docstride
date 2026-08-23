@@ -182,6 +182,42 @@ def rkg_search(namespace: str, q: str = "", limit: int = 20) -> Dict[str, Any]:
     return {"results": graph_store.rkg_search(namespace, q, limit)}
 
 
+@app.get("/rkg/dedup", dependencies=[Depends(require_token)])
+async def rkg_dedup(namespace: str, limit: int = 50, confidence_floor: float = 0.8,
+                    jaccard: float = 0.6, acronym: bool = True, containment: bool = True,
+                    band_high: float = 0.85) -> Dict[str, Any]:
+    """Duplicate-entity suggestions over the rich graph (atlas #674) — mirrors /dedup/suggest for the
+    Semantica-extracted entities. Detection only; a human confirms via /rkg/merge."""
+    if not namespace.strip():
+        raise HTTPException(status_code=422, detail="namespace required")
+    if not config.OPENAI_API_KEY:
+        raise HTTPException(status_code=503, detail="LLM not configured (OPENAI_API_KEY unset)")
+    sugg = await dedup.rkg_suggest(namespace, limit=limit, confidence_floor=confidence_floor,
+                                   jaccard=jaccard, acronym=acronym, containment=containment, band_high=band_high)
+    return {"namespace": namespace, "suggestions": sugg, "count": len(sugg)}
+
+
+class RkgMergeBody(BaseModel):
+    namespace: str
+    from_id: str
+    into_id: str
+    canonical_label: str = ""
+
+
+@app.post("/rkg/merge", dependencies=[Depends(require_token)])
+def rkg_merge(body: RkgMergeBody) -> Dict[str, Any]:
+    """Fold one rich-graph entity into another (atlas #674) — human-confirmed dedup merge."""
+    if not body.namespace.strip() or not body.from_id or not body.into_id:
+        raise HTTPException(status_code=422, detail="namespace, from_id, into_id required")
+    if body.from_id == body.into_id:
+        raise HTTPException(status_code=422, detail="from_id and into_id must differ")
+    try:
+        counts = graph_store.rkg_merge(body.namespace, body.from_id, body.into_id, body.canonical_label)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"graph store error: {exc}")
+    return {"namespace": body.namespace, **counts}
+
+
 @app.get("/impact", dependencies=[Depends(require_token)])
 def impact(namespace: str, node_id: str, max_depth: int = 6) -> Dict[str, Any]:
     return graph_store.impact(namespace, node_id, max_depth)

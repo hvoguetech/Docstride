@@ -1089,6 +1089,51 @@ async def ws_rich_search(
         raise HTTPException(status_code=502, detail=f"graph-svc error: {exc}")
 
 
+class RichMergeBody(BaseModel):
+    from_id: str
+    into_id: str
+    canonical: str = ""
+
+
+@ws_router.get("/rich-dedup")
+async def ws_rich_dedup(
+    slug: str, limit: int = Query(50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Duplicate-entity suggestions over this workspace's rich graph (atlas #674) — the Semantica-side
+    twin of the native /dedup, honouring the same #638 confidence/recall policy. Detection only."""
+    workspace = _workspace(slug, db, current_user)
+    if not settings.GRAPH_SVC_URL:
+        raise HTTPException(status_code=503, detail="graph substrate not configured (GRAPH_SVC_URL unset)")
+    policy = _resolve_policy(db, workspace=workspace)
+    params = {"limit": limit, **_dedup_query(policy)}
+    try:
+        return semantica_ingest.rkg_dedup(_rkg_ns(workspace), params)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"graph-svc error: {exc}")
+
+
+@ws_router.post("/rich-merge")
+async def ws_rich_merge(
+    slug: str, body: RichMergeBody,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Merge two rich-graph entities (atlas #674) — human-only (folding a vouched-for node reassigns
+    accountability). Applies directly in the rich graph."""
+    _require_human(current_user)
+    workspace = _workspace(slug, db, current_user)
+    if not settings.GRAPH_SVC_URL:
+        raise HTTPException(status_code=503, detail="graph substrate not configured (GRAPH_SVC_URL unset)")
+    if not body.from_id or not body.into_id or body.from_id == body.into_id:
+        raise HTTPException(status_code=422, detail="from_id/into_id must be distinct and non-empty")
+    try:
+        return semantica_ingest.rkg_merge(_rkg_ns(workspace), body.from_id, body.into_id, body.canonical)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"graph-svc error: {exc}")
+
+
 # ── Workspace-scoped glossary quality (atlas #629 workspace-first) — twins of the repo endpoints, so the
 # glossary panel + governance address the workspace directly (repo is a later override). Merge/resolution
 # proposals are workspace-scoped (repository_id null) and approved in the workspace Governance surface.

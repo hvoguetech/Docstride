@@ -393,6 +393,74 @@ export function RichKgExplorer({ wsSlug }: { wsSlug: string }) {
   );
 }
 
+interface DupePair { a: { id: string; label: string }; b: { id: string; label: string }; canonical: string; confidence: number; band?: string }
+const BAND_CLS: Record<string, string> = {
+  high: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200',
+  'needs-review': 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-200',
+  low: 'bg-muted text-muted-foreground',
+};
+
+export function RichKgDedup({ wsSlug }: { wsSlug: string }) {
+  const base = `/workspaces/${wsSlug}/graph`;
+  const [dupes, setDupes] = useState<DupePair[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [merging, setMerging] = useState<string | null>(null);
+
+  const scan = async () => {
+    setBusy(true);
+    try { const r = await apiFetch<{ suggestions: DupePair[] }>(`${base}/rich-dedup`); setDupes(r.suggestions || []); }
+    catch (e: any) { toast.error(e?.message || 'Scan failed'); setDupes([]); }
+    finally { setBusy(false); }
+  };
+  const merge = async (p: DupePair) => {
+    const key = `${p.a.id}|${p.b.id}`;
+    const canonIsA = p.a.label.trim().toLowerCase() === p.canonical.trim().toLowerCase();
+    const into = canonIsA ? p.a : p.b;
+    const from = canonIsA ? p.b : p.a;
+    setMerging(key);
+    try {
+      await apiFetch(`${base}/rich-merge`, { method: 'POST', body: JSON.stringify({ from_id: from.id, into_id: into.id, canonical: p.canonical }) });
+      toast.success(`Merged “${from.label}” into “${p.canonical}”.`);
+      setDupes((d) => (d || []).filter((x) => `${x.a.id}|${x.b.id}` !== key));
+    } catch (e: any) { toast.error(e?.message || 'Merge failed'); }
+    finally { setMerging(null); }
+  };
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-[11px] text-muted-foreground">Near-duplicate entities in the rich graph (e.g. OMS ↔ Order Management System). A human confirms each merge.</p>
+        <Button size="sm" variant="outline" onClick={scan} disabled={busy} className="shrink-0 gap-1.5">
+          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />} {dupes === null ? 'Scan' : 'Re-scan'}
+        </Button>
+      </div>
+      {dupes === null ? (
+        <p className="text-xs text-muted-foreground">Scan to find duplicate entities (AI-assisted).</p>
+      ) : dupes.length === 0 ? (
+        <p className="text-xs text-muted-foreground">No duplicate entities found.</p>
+      ) : (
+        <ul className="space-y-1.5">
+          {dupes.map((p) => {
+            const key = `${p.a.id}|${p.b.id}`;
+            return (
+              <li key={key} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
+                <span className="font-medium">{p.a.label}</span>
+                <ArrowRight className="h-3.5 w-3.5 text-muted-foreground" />
+                <span className="font-medium">{p.canonical}</span>
+                <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium uppercase ${BAND_CLS[p.band || 'low'] || BAND_CLS.low}`}
+                  title={`AI confidence ${Math.round(p.confidence * 100)}%`}>{(p.band || 'low').replace('-', ' ')}</span>
+                <Button size="sm" variant="outline" className="ml-auto" disabled={merging === key} onClick={() => merge(p)}>
+                  {merging === key && <Loader2 className="mr-1 h-4 w-4 animate-spin" />} Merge
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 export function RichKgDialog({ wsSlug, folderId, folderName, open, onOpenChange }: {
   wsSlug: string; folderId: string | null; folderName?: string; open: boolean; onOpenChange: (o: boolean) => void;
 }) {

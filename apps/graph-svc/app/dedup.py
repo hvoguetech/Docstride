@@ -164,3 +164,32 @@ async def suggest(namespace: str, min_docs: int = 2, limit: int = 50, confidence
         })
     out.sort(key=lambda s: (-s["confidence"], -s["shared_docs"]))
     return out[:limit]
+
+
+async def rkg_suggest(namespace: str, limit: int = 50, confidence_floor: float = _MIN_CONFIDENCE,
+                      jaccard: float = 0.6, acronym: bool = True, containment: bool = True,
+                      band_high: float = 0.85) -> List[dict]:
+    """Duplicate-entity suggestions over the RICH graph (atlas #674) — same lexical-blocking + LLM
+    adjudication as `suggest`, but sourced from rich Entity nodes (no doc-mention evidence). Returns
+    [{a, b, canonical, confidence, band}], best first."""
+    terms = graph_store.rkg_list_entities(namespace, limit=1500)
+    if len(terms) < 2:
+        return []
+    pairs = candidate_pairs(terms, jaccard=jaccard, acronym=acronym, containment=containment)
+    if not pairs:
+        return []
+    labels = {tid: label for tid, label, _ in terms}
+    verdicts = await _adjudicate([(labels[a], labels[b]) for a, b in pairs])
+    out: List[dict] = []
+    for idx, (a, b) in enumerate(pairs):
+        v = verdicts.get(idx)
+        if not v or not v.get("same") or float(v.get("confidence") or 0) < confidence_floor:
+            continue
+        la, lb = labels[a], labels[b]
+        canonical = (v.get("canonical") or (la if len(la) >= len(lb) else lb)).strip()
+        conf = round(float(v["confidence"]), 2)
+        out.append({"a": {"id": a, "label": la}, "b": {"id": b, "label": lb},
+                    "canonical": canonical, "confidence": conf,
+                    "band": band(conf, floor=confidence_floor, high=band_high)})
+    out.sort(key=lambda s: -s["confidence"])
+    return out[:limit]

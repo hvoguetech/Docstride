@@ -9,8 +9,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiFetch } from '@/lib/use-api';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card';
-import { Share2, Compass } from 'lucide-react';
-import { RichKgView, RichKgExplorer } from '@/components/governance/rich-kg-view';
+import { Share2, Compass, GitMerge } from 'lucide-react';
+import { RichKgView, RichKgExplorer, RichKgDedup } from '@/components/governance/rich-kg-view';
 
 interface WsFolder { id: string; name: string; parent_id?: string | null }
 
@@ -54,6 +54,13 @@ export function RichKgPanel({ wsSlug }: { wsSlug?: string }) {
           <div className="space-y-2 border-t pt-3">
             <h4 className="flex items-center gap-1.5 text-sm font-medium"><Compass className="h-4 w-4" /> Explore across folders</h4>
             <RichKgExplorer wsSlug={wsSlug} />
+          </div>
+        )}
+
+        {wsSlug && (
+          <div className="space-y-2 border-t pt-3">
+            <h4 className="flex items-center gap-1.5 text-sm font-medium"><GitMerge className="h-4 w-4" /> Duplicate entities</h4>
+            <RichKgDedup wsSlug={wsSlug} />
           </div>
         )}
       </CardContent>

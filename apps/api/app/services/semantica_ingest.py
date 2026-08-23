@@ -307,6 +307,17 @@ def rkg_search(namespace: str, q: str, limit: int = 20) -> dict:
     return graph_get("/rkg/search", {"namespace": namespace, "q": q, "limit": limit})
 
 
+def rkg_dedup(namespace: str, params: dict) -> dict:
+    """Duplicate-entity suggestions over the rich graph (graph-svc /rkg/dedup, atlas #674)."""
+    return graph_get("/rkg/dedup", {"namespace": namespace, **params})
+
+
+def rkg_merge(namespace: str, from_id: str, into_id: str, canonical_label: str = "") -> dict:
+    """Fold one rich-graph entity into another (graph-svc /rkg/merge, atlas #674)."""
+    return graph_post("/rkg/merge", {"namespace": namespace, "from_id": from_id,
+                                     "into_id": into_id, "canonical_label": canonical_label})
+
+
 def extract_doc_texts(db: Session, workspace_id: str) -> List[dict]:
     """Each workspace doc's current-revision markdown → [{id: <namespaced doc id>, text}] for content
     extraction (#621). Node id matches the structural graph so terms link to the right doc node."""
