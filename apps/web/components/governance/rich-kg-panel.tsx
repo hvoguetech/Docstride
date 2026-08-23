@@ -33,6 +33,12 @@ const TYPE_CLS: Record<string, string> = {
 function typeCls(t: string) { return TYPE_CLS[(t || '').toUpperCase()] || 'bg-muted text-muted-foreground'; }
 function pct(c?: number | null) { return typeof c === 'number' ? `${Math.round(c * 100)}%` : ''; }
 
+// Default product/PRD ontology — naming the types makes the LLM enumerate each category exhaustively
+// (e.g. every state of an order). Editable below; kept in sync with the API default.
+const DEFAULT_ENTITY_TYPES = 'Product, Feature, Component, Service, System, Actor, Persona, State, Event, Decision, Metric, Integration';
+const DEFAULT_RELATION_TYPES = 'has_state, transitions_to, triggered_by, depends_on, integrates_with, owned_by, part_of, triggers, produces, consumes, related_to';
+const parseTypes = (s: string) => s.split(',').map((x) => x.trim()).filter(Boolean);
+
 export function RichKgPanel({ wsSlug }: { wsSlug?: string }) {
   const base = wsSlug ? `/workspaces/${wsSlug}/graph` : null;
   const [text, setText] = useState('');
@@ -40,12 +46,17 @@ export function RichKgPanel({ wsSlug }: { wsSlug?: string }) {
   const [busy, setBusy] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
   const [result, setResult] = useState<RichResult | null>(null);
+  const [showSchema, setShowSchema] = useState(false);
+  const [entTypes, setEntTypes] = useState(DEFAULT_ENTITY_TYPES);
+  const [relTypes, setRelTypes] = useState(DEFAULT_RELATION_TYPES);
 
   const run = async () => {
     if (!base) return;
     setBusy(true); setResult(null);
     try {
-      const body = text.trim() ? { text: text.trim() } : { limit };
+      const body: Record<string, unknown> = text.trim() ? { text: text.trim() } : { limit };
+      body.entity_types = parseTypes(entTypes);
+      body.relation_types = parseTypes(relTypes);
       const r = await apiFetch<RichResult>(`${base}/rich-extract`, { method: 'POST', body: JSON.stringify(body) });
       setResult(r); setUnavailable(false);
     } catch (e: any) {
@@ -85,11 +96,35 @@ export function RichKgPanel({ wsSlug }: { wsSlug?: string }) {
                 className="h-8 w-16 text-sm" />
             </label>
           )}
+          <button type="button" onClick={() => setShowSchema((s) => !s)}
+            className="text-xs text-muted-foreground hover:text-foreground">
+            {showSchema ? 'Hide types' : 'Types to extract'}
+          </button>
           <Button size="sm" onClick={run} disabled={busy || !base} className="ml-auto gap-1.5">
             {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
             {text.trim() ? 'Extract from text' : 'Scan documents'}
           </Button>
         </div>
+
+        {showSchema && (
+          <div className="space-y-2 rounded-md border bg-muted/30 p-2">
+            <p className="text-[11px] text-muted-foreground">
+              Naming the types you care about makes extraction <strong>enumerate each category</strong> (e.g. every
+              state of an order) instead of only the obvious relations. Comma-separated.
+            </p>
+            <label className="block text-[11px] font-medium text-muted-foreground">Entity types
+              <Input value={entTypes} onChange={(e) => setEntTypes(e.target.value)} className="mt-1 h-8 text-xs" />
+            </label>
+            <label className="block text-[11px] font-medium text-muted-foreground">Relation types
+              <Input value={relTypes} onChange={(e) => setRelTypes(e.target.value)} className="mt-1 h-8 text-xs" />
+            </label>
+            <div className="flex justify-end">
+              <button type="button"
+                onClick={() => { setEntTypes(DEFAULT_ENTITY_TYPES); setRelTypes(DEFAULT_RELATION_TYPES); }}
+                className="text-[11px] text-muted-foreground hover:text-foreground">Reset to defaults</button>
+            </div>
+          </div>
+        )}
 
         {unavailable && (
           <p className="rounded-md bg-muted/50 p-2 text-xs text-muted-foreground">

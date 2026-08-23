@@ -257,19 +257,27 @@ def graph_post(path: str, payload: dict) -> dict:
         return r.json()
 
 
-def semantica_svc_extract(text_in: str, *, method: str = "llm", timeout: float = 90.0) -> dict:
+def semantica_svc_extract(text_in: str, *, method: str = "llm",
+                          entity_types: "List[str] | None" = None,
+                          relation_types: "List[str] | None" = None,
+                          timeout: float = 120.0) -> dict:
     """Call the Semantica KG service (slim cloud build) to extract TYPED entities + relations from text
-    (atlas rich-KG, additive alongside graph-svc). POST /api/enrich/extract, X-API-Key auth. Returns
-    {entities, relations}; raises if SEMANTICA_SVC_URL is unset (caller gates on it)."""
+    (atlas rich-KG, additive alongside graph-svc). POST /api/enrich/extract, X-API-Key auth. Passing
+    ``entity_types``/``relation_types`` (a schema) makes the LLM enumerate those categories exhaustively —
+    a big recall win. Returns {entities, relations}; raises if SEMANTICA_SVC_URL is unset (caller gates)."""
     import httpx
 
     if not settings.SEMANTICA_SVC_URL:
         raise RuntimeError("SEMANTICA_SVC_URL unset")
     base = settings.SEMANTICA_SVC_URL.rstrip("/")
     headers = {"X-API-Key": settings.SEMANTICA_SVC_TOKEN or ""}
+    payload = {"text": text_in, "method": method}
+    if entity_types:
+        payload["entity_types"] = entity_types
+    if relation_types:
+        payload["relation_types"] = relation_types
     with httpx.Client(timeout=timeout) as client:
-        r = client.post(base + "/api/enrich/extract", headers=headers,
-                        json={"text": text_in, "method": method})
+        r = client.post(base + "/api/enrich/extract", headers=headers, json=payload)
         r.raise_for_status()
         return r.json()
 

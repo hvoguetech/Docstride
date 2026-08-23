@@ -15,6 +15,7 @@ call it via their API key. The graph is a DERIVED read-model over Postgres — n
 from __future__ import annotations
 
 import logging
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
@@ -830,10 +831,20 @@ async def ws_unblock(
 # ── Rich KG (beta) via the Semantica service — ADDITIVE alongside the native glossary (atlas) ──
 # Typed entity + relation extraction (the term↔term relations the native graph lacks). Opt-in: 503 when
 # SEMANTICA_SVC_URL is unset. Read-only + on-demand (does NOT persist or touch the graph-svc glossary).
+# Default product/PRD ontology (atlas) — naming the types makes the LLM enumerate each category
+# exhaustively (e.g. every state of an order) instead of only the salient relations. Overridable per call.
+_DEFAULT_ENTITY_TYPES = ["Product", "Feature", "Component", "Service", "System", "Actor", "Persona",
+                         "State", "Event", "Decision", "Metric", "Integration"]
+_DEFAULT_RELATION_TYPES = ["has_state", "transitions_to", "triggered_by", "depends_on", "integrates_with",
+                           "owned_by", "part_of", "triggers", "produces", "consumes", "related_to"]
+
+
 class RichExtractBody(BaseModel):
     text: str = ""
     document_ids: list[str] = []
     limit: int = 5
+    entity_types: Optional[list[str]] = None      # None → the default product ontology; [] → unguided
+    relation_types: Optional[list[str]] = None
 
 
 def _rich_flat(v) -> str:
@@ -870,12 +881,18 @@ async def ws_rich_extract(
     if not sources:
         return {"entities": [], "relations": [], "docs_scanned": 0}
 
+    # Schema guidance: default to the product ontology for exhaustive recall; a caller may override
+    # (or pass [] to go unguided). None → defaults; [] → no schema.
+    ent_types = _DEFAULT_ENTITY_TYPES if body.entity_types is None else body.entity_types
+    rel_types = _DEFAULT_RELATION_TYPES if body.relation_types is None else body.relation_types
+
     ents: dict = {}
     rels: list = []
     seen_rel: set = set()
     for txt in sources:
         try:
-            res = semantica_ingest.semantica_svc_extract(txt)
+            res = semantica_ingest.semantica_svc_extract(
+                txt, entity_types=ent_types or None, relation_types=rel_types or None)
         except Exception as exc:
             logger.warning("rich-extract failed for ws=%s: %s", workspace.id, exc)
             raise HTTPException(status_code=502, detail=f"Semantica KG service error: {exc}")
