@@ -596,12 +596,17 @@ async def ws_terms(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """The workspace glossary's AUTHORED definitions (atlas #642) — most-recent first."""
+    """The workspace glossary's AUTHORED definitions (atlas #642) — most-recent first. Suppressed terms
+    (atlas #664/#665, incl. soft-hidden whose definition is kept) are omitted."""
     workspace = _workspace(slug, db, current_user)
     from ..models.term_definition import TermDefinition
+    from ..models.term_blocklist import TermBlocklist
+    blocked = {b.term_id for b in db.query(TermBlocklist.term_id)
+               .filter(TermBlocklist.workspace_id == workspace.id).all()}
     rows = (db.query(TermDefinition).filter(TermDefinition.workspace_id == workspace.id)
             .order_by(TermDefinition.updated_at.desc()).all())
-    return {"terms": [_term_row(d) for d in rows], "count": len(rows)}
+    return {"terms": [_term_row(d) for d in rows if d.term_id not in blocked],
+            "count": sum(1 for d in rows if d.term_id not in blocked)}
 
 
 @ws_router.get("/terms/lookup")
@@ -614,7 +619,12 @@ async def ws_term_lookup(
     hover. Case-insensitive on the label. ``found: false`` when the term has no authored definition yet."""
     workspace = _workspace(slug, db, current_user)
     from ..models.term_definition import TermDefinition
+    from ..models.term_blocklist import TermBlocklist
     tid = semantica_ingest.term_id_for(str(workspace.id), label)
+    # A suppressed term (atlas #664/#665) resolves as not-found — its [[chip]] must not show a hidden def.
+    if (db.query(TermBlocklist.id)
+            .filter(TermBlocklist.workspace_id == workspace.id, TermBlocklist.term_id == tid).first()):
+        return {"found": False, "term_id": tid, "label": label}
     d = (db.query(TermDefinition)
          .filter(TermDefinition.workspace_id == workspace.id, TermDefinition.term_id == tid).first())
     if d is None:
@@ -694,6 +704,7 @@ class TermRemoveBody(BaseModel):
     term_id: str
     label: str = ""
     reason: str = ""
+    mode: str = "hard"   # 'soft' = hide but keep the definition; 'hard' = purge the definition too (#665)
 
 
 @ws_router.get("/terms/all")
@@ -742,13 +753,15 @@ async def ws_term_remove(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Remove a term from the glossary for good (atlas #664) — human-only. Deletes any authored/suggested
-    definition, deletes the live graph node, and blocklists the term so re-ingesting its source docs won't
-    re-extract it. Idempotent."""
+    """Suppress a term from the glossary (atlas #664/#665) — human-only. ``mode='soft'`` HIDES the term but
+    KEEPS its authored definition (restore brings it back); ``mode='hard'`` also DELETES the definition
+    (purge). Both delete the live graph node and blocklist the term so re-ingesting its source docs won't
+    re-extract it. Idempotent; re-removing as 'hard' upgrades a prior soft-hide (and deletes the def)."""
     _require_human(current_user)
     workspace = _workspace(slug, db, current_user)
     if not body.term_id.strip():
         raise HTTPException(status_code=422, detail="term_id required")
+    mode = body.mode if body.mode in ("soft", "hard") else "hard"
     from ..models.term_definition import TermDefinition
     from ..models.term_blocklist import TermBlocklist
     label = (body.label or "").strip()
@@ -756,9 +769,10 @@ async def ws_term_remove(
          .filter(TermDefinition.workspace_id == workspace.id, TermDefinition.term_id == body.term_id).first())
     if d is not None:
         label = label or d.label
-        db.delete(d)
+        if mode == "hard":            # purge deletes the authored definition; soft keeps it (just hidden)
+            db.delete(d)
     label = (label or body.term_id)[:200]
-    if settings.GRAPH_SVC_URL:                    # instant purge from the live graph (best-effort)
+    if settings.GRAPH_SVC_URL:                    # instant removal from the live graph (best-effort)
         try:
             semantica_ingest.graph_delete_term(_ns_ws(workspace), body.term_id)
         except Exception as exc:
@@ -767,9 +781,13 @@ async def ws_term_remove(
               .filter(TermBlocklist.workspace_id == workspace.id, TermBlocklist.term_id == body.term_id).first())
     if exists is None:                            # durable record (idempotent)
         db.add(TermBlocklist(workspace_id=workspace.id, term_id=body.term_id, label=label,
-                             reason=(body.reason.strip() or None), blocked_by=current_user.id))
+                             mode=mode, reason=(body.reason.strip() or None), blocked_by=current_user.id))
+    else:
+        exists.mode = mode                        # allow upgrading soft → hard (def already deleted above)
+        if body.reason.strip():
+            exists.reason = body.reason.strip()
     db.commit()
-    return {"status": "removed", "term_id": body.term_id}
+    return {"status": "removed", "term_id": body.term_id, "mode": mode}
 
 
 @ws_router.get("/blocklist")
@@ -783,7 +801,8 @@ async def ws_blocklist(
     from ..models.term_blocklist import TermBlocklist
     rows = (db.query(TermBlocklist).filter(TermBlocklist.workspace_id == workspace.id)
             .order_by(TermBlocklist.created_at.desc()).all())
-    return {"blocked": [{"term_id": r.term_id, "label": r.label, "reason": r.reason,
+    return {"blocked": [{"term_id": r.term_id, "label": r.label, "mode": r.mode or "hard",
+                         "reason": r.reason,
                          "created_at": r.created_at.isoformat() if r.created_at else None}
                         for r in rows], "count": len(rows)}
 

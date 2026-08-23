@@ -31,9 +31,46 @@ def test_remove_deletes_definition_and_blocklists(client, db, owner, monkeypatch
                                            TermDefinition.term_id == tid).first() is None
     b = db.query(TermBlocklist).filter(TermBlocklist.workspace_id == ws.id,
                                        TermBlocklist.term_id == tid).first()
-    assert b is not None and b.label == "OMS"
+    assert b is not None and b.label == "OMS" and b.mode == "hard"   # default is a hard purge
     # durable: workspace_blocklist feeds every /extract-terms so it won't reappear
     assert tid in semantica_ingest.workspace_blocklist(db, str(ws.id))
+
+
+def test_soft_remove_hides_but_keeps_definition(client, db, owner, monkeypatch):
+    ws = _ws(db, owner)
+    tid = semantica_ingest.term_id_for(str(ws.id), "OMS")
+    db.add(TermDefinition(workspace_id=ws.id, term_id=tid, label="OMS", definition="Order Mgmt System",
+                          status="verified", authored_by=owner.id)); db.flush()
+    monkeypatch.setattr(graph_api.settings, "GRAPH_SVC_URL", "http://graph", raising=False)
+    monkeypatch.setattr(graph_api.semantica_ingest, "graph_delete_term", lambda ns, term_id: {"deleted": 1})
+    r = client.post(f"/api/v1/workspaces/{ws.slug}/graph/terms/remove",
+                    json={"term_id": tid, "label": "OMS", "mode": "soft"})
+    assert r.status_code == 200 and r.json()["mode"] == "soft", r.text
+    # definition is KEPT (soft = hide, not purge) but the term is blocklisted as soft
+    assert db.query(TermDefinition).filter(TermDefinition.workspace_id == ws.id,
+                                           TermDefinition.term_id == tid).first() is not None
+    b = db.query(TermBlocklist).filter(TermBlocklist.workspace_id == ws.id,
+                                       TermBlocklist.term_id == tid).first()
+    assert b is not None and b.mode == "soft"
+    # hidden from the Definitions list (GET /terms) and from [[term]] resolution
+    assert all(t["term_id"] != tid for t in client.get(f"/api/v1/workspaces/{ws.slug}/graph/terms").json()["terms"])
+    assert client.get(f"/api/v1/workspaces/{ws.slug}/graph/terms/lookup?label=OMS").json()["found"] is False
+
+
+def test_soft_then_hard_upgrades_and_purges_definition(client, db, owner, monkeypatch):
+    ws = _ws(db, owner)
+    tid = semantica_ingest.term_id_for(str(ws.id), "OMS")
+    db.add(TermDefinition(workspace_id=ws.id, term_id=tid, label="OMS", definition="d",
+                          status="suggested", authored_by=owner.id)); db.flush()
+    monkeypatch.setattr(graph_api.settings, "GRAPH_SVC_URL", "http://graph", raising=False)
+    monkeypatch.setattr(graph_api.semantica_ingest, "graph_delete_term", lambda ns, term_id: {"deleted": 1})
+    base = f"/api/v1/workspaces/{ws.slug}/graph/terms/remove"
+    assert client.post(base, json={"term_id": tid, "label": "OMS", "mode": "soft"}).status_code == 200
+    assert db.query(TermDefinition).filter(TermDefinition.term_id == tid).first() is not None  # kept
+    assert client.post(base, json={"term_id": tid, "label": "OMS", "mode": "hard"}).status_code == 200
+    assert db.query(TermDefinition).filter(TermDefinition.term_id == tid).first() is None       # now purged
+    b = db.query(TermBlocklist).filter(TermBlocklist.workspace_id == ws.id, TermBlocklist.term_id == tid).first()
+    assert b is not None and b.mode == "hard"           # one row, upgraded to hard
 
 
 def test_remove_is_idempotent(client, db, owner, monkeypatch):

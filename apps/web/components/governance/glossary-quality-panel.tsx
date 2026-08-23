@@ -21,7 +21,7 @@ import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/com
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
-import { Loader2, GitMerge, AlertTriangle, Combine, ArrowRight, Trash2, CheckCircle2, BookOpen, Link2, Pencil, ListTree, Ban, Search, RotateCcw } from 'lucide-react';
+import { Loader2, GitMerge, AlertTriangle, Combine, ArrowRight, Trash2, CheckCircle2, BookOpen, Link2, Pencil, ListTree, Ban, Search, RotateCcw, EyeOff } from 'lucide-react';
 
 interface RepoOpt { id: string; name: string; owner?: { username: string } | null }
 interface TermRef { id: string; label: string; docs: number }
@@ -34,7 +34,7 @@ interface Resolution { term_id: string; label: string; canonical_definition: str
   reason?: string | null; created_at?: string | null }
 interface TermDef { term_id: string; label: string; definition: string; status: string }
 interface AllTerm { term_id: string; label: string; doc_count: number; status: string; has_definition: boolean }
-interface Blocked { term_id: string; label: string; reason?: string | null; created_at?: string | null }
+interface Blocked { term_id: string; label: string; mode?: string; reason?: string | null; created_at?: string | null }
 
 const STATUS_CLS: Record<string, string> = {
   verified: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200',
@@ -260,15 +260,18 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
   useEffect(() => { loadBlocked(); }, [loadBlocked]);
 
   const [removing, setRemoving] = useState<string | null>(null);
-  const removeTerm = async (t: AllTerm) => {
+  const removeTerm = async (t: AllTerm, mode: 'soft' | 'hard') => {
     if (!wsBase) return;
-    if (!window.confirm(`Remove "${t.label}" from the glossary? It's deleted everywhere and won't be re-extracted from documents. You can un-block it later.`)) return;
+    if (mode === 'hard' && !window.confirm(
+      `Delete "${t.label}" permanently? Its definition is deleted and it won't be re-extracted from documents. You can un-block it later, but the definition won't come back.`)) return;
     setRemoving(t.term_id);
     try {
       await apiFetch(`${wsBase}/terms/remove`, {
-        method: 'POST', body: JSON.stringify({ term_id: t.term_id, label: t.label }),
+        method: 'POST', body: JSON.stringify({ term_id: t.term_id, label: t.label, mode }),
       });
-      toast.success(`Removed "${t.label}" from the glossary.`);
+      toast.success(mode === 'soft'
+        ? `Hid "${t.label}" — its definition is kept; Restore to bring it back.`
+        : `Deleted "${t.label}" from the glossary.`);
       loadAllTerms(); loadBlocked(); loadDefs();
     } catch (e: any) { toast.error(e?.message || 'Remove failed'); }
     finally { setRemoving(null); }
@@ -277,8 +280,10 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
     if (!wsBase) return;
     try {
       await apiFetch(`${wsBase}/blocklist/${encodeURIComponent(b.term_id)}`, { method: 'DELETE' });
-      toast.success(`"${b.label}" un-blocked — it can be re-extracted from documents again.`);
-      loadBlocked(); loadAllTerms();
+      toast.success(b.mode === 'soft'
+        ? `Restored "${b.label}" — its definition is back in the glossary.`
+        : `Un-blocked "${b.label}" — it can be re-extracted from documents again.`);
+      loadBlocked(); loadAllTerms(); loadDefs();
     } catch (e: any) { toast.error(e?.message || 'Un-block failed'); }
   };
   const filteredTerms = (allTerms ?? []).filter(
@@ -359,8 +364,9 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
               <span className="text-[11px] text-muted-foreground">{allTerms?.length ?? 0} term{(allTerms?.length ?? 0) === 1 ? '' : 's'}</span>
             </div>
             <p className="text-[11px] text-muted-foreground">
-              Every term in the glossary — pulled from documents, seeded, or authored. <strong>Remove</strong> deletes
-              a term everywhere and blocklists it, so re-ingesting its source docs won&apos;t bring it back.
+              Every term in the glossary — pulled from documents, seeded, or authored. <strong>Hide</strong> keeps its
+              definition but removes it (Restore later); <strong>Delete</strong> purges it. Both keep it out even after
+              re-ingesting the source docs.
             </p>
             <div className="relative">
               <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
@@ -378,10 +384,20 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
                     <span className="font-medium">{t.label}</span>
                     <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium uppercase ${STATUS_CLS[t.status] || STATUS_CLS.extracted}`}>{t.status}</span>
                     {t.doc_count > 0 && <span className="text-[11px] text-muted-foreground">{t.doc_count} doc{t.doc_count === 1 ? '' : 's'}</span>}
-                    <Button size="sm" variant="ghost" className="ml-auto text-red-600 hover:text-red-700"
-                      disabled={removing === t.term_id} title="Remove from glossary" onClick={() => removeTerm(t)}>
-                      {removing === t.term_id ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Trash2 className="mr-1 h-4 w-4" />} Remove
-                    </Button>
+                    <div className="ml-auto flex items-center gap-1">
+                      {removing === t.term_id && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />}
+                      <Button size="sm" variant="ghost" disabled={removing === t.term_id}
+                        title="Hide from the glossary but keep the definition (restore later)"
+                        onClick={() => removeTerm(t, 'soft')}>
+                        <EyeOff className="mr-1 h-4 w-4" /> Hide
+                      </Button>
+                      <Button size="sm" variant="ghost" className="text-red-600 hover:text-red-700"
+                        disabled={removing === t.term_id}
+                        title="Delete permanently (removes the definition too)"
+                        onClick={() => removeTerm(t, 'hard')}>
+                        <Trash2 className="mr-1 h-4 w-4" /> Delete
+                      </Button>
+                    </div>
                   </li>
                 ))}
               </ul>
@@ -531,24 +547,32 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
               )}
             </section>
 
-            {/* Removed terms (blocklist) — un-block to let a term be re-extracted again (atlas #664). */}
+            {/* Removed terms (blocklist) — hidden (soft, definition kept) or deleted (hard); restore/un-block (atlas #664/#665). */}
             <section className="space-y-2">
               <h4 className="flex items-center gap-1.5 text-sm font-medium"><Ban className="h-4 w-4" /> Removed terms</h4>
               {blocked === null ? (
                 <p className="text-xs text-muted-foreground">Loading…</p>
               ) : blocked.length === 0 ? (
-                <p className="text-xs text-muted-foreground">No terms removed. Removing a term here keeps it out of the glossary even after re-ingesting docs.</p>
+                <p className="text-xs text-muted-foreground">No terms removed. Hidden or deleted terms stay out of the glossary even after re-ingesting docs.</p>
               ) : (
                 <ul className="space-y-1.5">
-                  {blocked.map((b) => (
-                    <li key={b.term_id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
-                      <span className="text-muted-foreground line-through">{b.label}</span>
-                      {b.reason && <span className="text-[11px] text-muted-foreground">— {b.reason}</span>}
-                      <Button size="sm" variant="ghost" className="ml-auto" title="Un-block (allows re-extraction)" onClick={() => unblock(b)}>
-                        <RotateCcw className="mr-1 h-4 w-4" /> Un-block
-                      </Button>
-                    </li>
-                  ))}
+                  {blocked.map((b) => {
+                    const soft = (b.mode || 'hard') === 'soft';
+                    return (
+                      <li key={b.term_id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
+                        <span className="text-muted-foreground line-through">{b.label}</span>
+                        <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium uppercase text-muted-foreground">
+                          {soft ? 'hidden' : 'deleted'}
+                        </span>
+                        {b.reason && <span className="text-[11px] text-muted-foreground">— {b.reason}</span>}
+                        <Button size="sm" variant="ghost" className="ml-auto"
+                          title={soft ? 'Restore (brings the definition back)' : 'Un-block (allows re-extraction; definition is gone)'}
+                          onClick={() => unblock(b)}>
+                          <RotateCcw className="mr-1 h-4 w-4" /> {soft ? 'Restore' : 'Un-block'}
+                        </Button>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </section>
