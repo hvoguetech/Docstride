@@ -59,7 +59,8 @@ def _litellm_kwargs(mdl: str, *, api_key: Optional[str], stage: Optional[str],
 
 
 def _complete_litellm(system: str, user: str, *, provider: str, model: Optional[str],
-                      api_key: Optional[str], stage: Optional[str], workspace_slug: Optional[str]) -> Optional[str]:
+                      api_key: Optional[str], stage: Optional[str], workspace_slug: Optional[str],
+                      max_tokens: Optional[int] = None) -> Optional[str]:
     """Single-shot completion for a non-Anthropic provider via LiteLLM — raw text, or None on failure."""
     from . import ai_stages
     mdl = ai_stages.normalize_model_id(provider, model)
@@ -70,7 +71,7 @@ def _complete_litellm(system: str, user: str, *, provider: str, model: Optional[
     try:
         import litellm
         messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
-        resp = litellm.completion(**base, messages=messages, temperature=0)
+        resp = litellm.completion(**base, messages=messages, temperature=0, max_tokens=max_tokens or _MAX_TOKENS)
         return resp["choices"][0]["message"]["content"]
     except Exception:
         logger.exception("call_llm(litellm) failed for provider=%s", provider)
@@ -113,7 +114,7 @@ def _stream_litellm(
 def call_llm(
     system: str, user: str, *, model: Optional[str] = None, api_key: Optional[str] = None,
     stage: Optional[str] = None, workspace_slug: Optional[str] = None,
-    provider: Optional[str] = None,
+    provider: Optional[str] = None, max_tokens: Optional[int] = None,
 ) -> Optional[str]:
     """Single-shot completion. Returns the model's text, or None when disabled/failed.
 
@@ -135,7 +136,7 @@ def call_llm(
             logger.info("LLM call skipped: extraction disabled")
             return None
         return _complete_litellm(system, user, provider=prov, model=model, api_key=api_key,
-                                 stage=stage, workspace_slug=workspace_slug)
+                                 stage=stage, workspace_slug=workspace_slug, max_tokens=max_tokens)
 
     key = api_key or settings.ANTHROPIC_API_KEY
     if not (settings.SPEC_EXTRACTION_ENABLED and key):
@@ -159,7 +160,7 @@ def call_llm(
             client = anthropic.Anthropic(api_key=key)
             extra = None
         resp = client.messages.create(
-            model=mdl, max_tokens=_MAX_TOKENS, system=system,
+            model=mdl, max_tokens=(max_tokens or _MAX_TOKENS), system=system,
             messages=[{"role": "user", "content": user}], extra_headers=extra,
         )
         parts = [block.text for block in resp.content if getattr(block, "type", None) == "text"]

@@ -34,7 +34,10 @@ _PREVIEW_SYSTEM = (
     "already provided — just use useState etc. directly).\n"
     "- Style with Tailwind utility classNames (the harness loads Tailwind) and/or inline styles. Do NOT "
     "fetch from the network or reference external assets; use inline SVG / emoji / data-URIs for imagery.\n"
-    "- Make it polished and modern, and cover the spec's key screens and flows with in-memory state."
+    "- Make it polished and modern, and cover the spec's key screens and flows with in-memory state.\n"
+    "- Keep it FOCUSED and COMPLETE: prototype the few most important screens/flows rather than every "
+    "detail, and always finish the file — output must be valid, fully-closed JSX (never cut off "
+    "mid-component). Prefer a smaller working prototype over a large truncated one."
 )
 
 
@@ -78,5 +81,5 @@ def generate_html(db: Session, document: Document, *, revision_number: Optional[
               f'"""\n{content[:60000]}\n"""\n\nProduce the HTML prototype now.')
     html = llm.call_llm(_PREVIEW_SYSTEM, prompt, model=creds.model, api_key=creds.api_key,
                         stage="spec_writer", workspace_slug=ws_slug,
-                        provider=getattr(creds, "provider", None))
+                        provider=getattr(creds, "provider", None), max_tokens=16384)
     return (_strip_fences(html) or None), rev_num
