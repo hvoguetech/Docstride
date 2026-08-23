@@ -123,6 +123,9 @@ export function SessionChat({
   const [search, setSearch] = useState<{ q: string } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  // Guards async /spec run polling from calling setState after unmount.
+  const mountedRef = useRef(true);
+  useEffect(() => () => { mountedRef.current = false; }, []);
 
   // Per-message CTAs (ChatGPT-style). Copy the response; Fork = branch the conversation up to this
   // message into a NEW, unattached chat so you can explore a different direction (atlas).
@@ -250,6 +253,39 @@ export function SessionChat({
     return () => clearTimeout(t);
   }, [focusMessageId, loading, messages, onFocusHandled]);
 
+  // Watch a /spec draft run to completion. The draft runs on the WORKER and /promote returns as soon
+  // as it's DISPATCHED — so a worker failure (bad creds, LLM timeout, reaped run) used to leave a blank
+  // spec with no feedback ("/spec sometimes doesn't work"). Poll GET /runs/{id} and turn the echoed
+  // status line into a visible success or a retryable error (atlas). Best-effort; ~3 min ceiling.
+  const watchSpecRun = async (runId: string, echoId: string, retry: { instruction: string; stage: boolean }) => {
+    for (let i = 0; i < 90 && mountedRef.current; i++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      if (!mountedRef.current) return;
+      let run: { status?: string; outcome?: string } | null = null;
+      try { run = await apiFetch<{ status?: string; outcome?: string }>(`/runs/${runId}`); }
+      catch { continue; } // transient read error → keep polling
+      const st = (run?.status || '').toLowerCase();
+      if (st === 'failed' || st === 'error' || st === 'cancelled') {
+        setMessages((cur) => cur.map((m) => (m.id === echoId
+          ? { ...m, content: `Drafting failed${run?.outcome ? `: ${run.outcome}` : ''}. Your chat is intact — Retry to draft again.`,
+              meta: { ...(m.meta || {}), spec_failed: true, spec_retry: retry } }
+          : m)));
+        toast.error('Spec drafting failed — Retry is available in the chat.');
+        return;
+      }
+      if (st === 'completed' || st === 'succeeded' || st === 'success') {
+        setMessages((cur) => cur.map((m) => (m.id === echoId
+          ? { ...m, content: retry.stage
+              ? 'Saved as a spec draft — open the Spec tab and “Review & merge” to pick which sections go live.'
+              : 'Spec drafted — use “View spec” above to open it in the Spec tab.' }
+          : m)));
+        onSpecEdited?.();  // refresh the Spec tab so the freshly-drafted content shows
+        return;
+      }
+      // running / waiting → keep polling
+    }
+  };
+
   // Turn this conversation into a spec, drafted from the transcript + the extra prompt (the `/spec`
   // command). The spec drafts in the BACKGROUND — we stay in the chat and surface an "open spec"
   // banner rather than navigating away (which would drop the conversation).
@@ -273,7 +309,7 @@ export function SessionChat({
     const refIds = attachments.map((a) => a.documentId).filter((x): x is string => !!x);
     const skillSlugs = selSkills.map((s) => s.slug);
     try {
-      const r = await apiFetch<{ document_id: string }>(`/chat-sessions/${sessionId}/promote`, {
+      const r = await apiFetch<{ document_id: string; run_id?: string }>(`/chat-sessions/${sessionId}/promote`, {
         method: 'POST',
         body: JSON.stringify({ instruction: instruction || null, draft: true, stage, title: sessionTitle || null,
                                reference_document_ids: refIds, skill_slugs: skillSlugs }),
@@ -281,13 +317,16 @@ export function SessionChat({
       setDraftedDocId(r.document_id);
       setAttachments([]);
       setSelSkills([]);
+      // In-progress: the draft runs on the worker. We watch the run below and finalize this line to a
+      // success or a retryable error, so a silent worker failure no longer looks like a blank spec.
       setMessages((cur) => cur.map((m) => (m.id === echoId
         ? { ...m, content: stage
-            ? 'Saved as a spec draft — open the Spec tab and “Review & merge” to pick which sections go live.'
-            : 'Spec created from this chat — drafting in the Spec tab. Use “View spec” above to open it.' }
+            ? 'Saving this chat as a spec draft — drafting…'
+            : 'Creating a spec from this chat — drafting in the Spec tab…' }
         : m)));
-      toast.success(stage ? 'Saved as a spec draft' : 'Spec created from this chat — drafting…');
+      toast.success(stage ? 'Saving as a spec draft…' : 'Drafting the spec…');
       onPromoted?.(r.document_id);  // let the host refresh its lists (it does NOT navigate)
+      if (r.run_id) void watchSpecRun(r.run_id, echoId, { instruction, stage });
     } catch {
       toast.error(stage ? 'Could not save the chat as a draft.' : 'Could not turn this chat into a spec.');
       setMessages((cur) => cur.filter((m) => m.id !== echoId && m.id !== `${echoId}-cmd`));  // roll back the echo
@@ -496,6 +535,16 @@ export function SessionChat({
                     </div>
                   )
                 ) : null}
+                {/* /spec draft run failed on the worker — offer a one-click retry (re-runs /spec, which
+                    recovers the blank doc). The error text is already in the message content. */}
+                {(m.meta as any)?.spec_failed ? (
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <Button size="sm" variant="outline" className="h-7 gap-1 px-2 text-xs" disabled={converting}
+                      onClick={() => runSpecCommand((m.meta as any)?.spec_retry?.instruction || '', !!(m.meta as any)?.spec_retry?.stage)}>
+                      <Sparkles className="h-3.5 w-3.5" /> Retry
+                    </Button>
+                  </div>
+                ) : null}
                 {/* Clarify MCQ (intent router): pick what you meant → deterministic second pass. */}
                 {(m.meta as any)?.clarify?.options?.length ? (
                   <div className="mt-2 flex flex-wrap gap-1.5">
@@ -504,6 +553,20 @@ export function SessionChat({
                         onClick={() => runClarify(opt.intent)}
                         className="rounded-full border bg-background px-2.5 py-1 text-xs font-medium shadow-sm hover:bg-accent disabled:opacity-50">
                         {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+                {/* Grounding citations: the sources the answer was actually grounded on (bound spec +
+                    attached docs), so the user can trust/trace it. Click a chip to open that doc. */}
+                {m.role === 'assistant' && (m.meta as any)?.grounding?.docs?.length ? (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
+                    <span className="opacity-70">Grounded on</span>
+                    {((m.meta as any).grounding.docs as { id: string; title: string }[]).map((d) => (
+                      <button key={d.id} type="button" onClick={() => onOpenSpec?.(d.id)}
+                        title={`Open “${d.title}”`}
+                        className="inline-flex items-center gap-1 rounded border bg-background px-1.5 py-0.5 hover:bg-accent">
+                        <FileText className="h-3 w-3 shrink-0" /> <span className="max-w-[160px] truncate">{d.title}</span>
                       </button>
                     ))}
                   </div>

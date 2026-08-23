@@ -691,24 +691,42 @@ async def assistant_reply(
     )
     transcript = "\n".join(f"{m.role}: {m.content}" for m in history if (m.content or "").strip())
 
-    # Ground on any attached reference docs (workspace-siblings only), so the agent reads the upload.
+    # Ground the reply on (a) the spec this chat is attached to and (b) any attached reference docs —
+    # and RECORD which sources were injected so the answer can cite them (grounding chips). Honest by
+    # construction: only sources actually placed in the prompt are recorded.
+    from ..models.document import Document, DocumentRevision
     context = ""
+    grounding_docs: list[dict] = []
+
+    def _doc_text(doc, limit: int) -> str:
+        if doc is None or not getattr(doc, "current_revision_id", None):
+            return ""
+        rev = db.query(DocumentRevision).filter(
+            DocumentRevision.id == doc.current_revision_id).first()
+        return ((rev.content_text if rev else "") or "").strip()[:limit]
+
+    # (a) The bound spec — a spec-attached chat should answer FROM the spec, not ignore it.
+    if s.document_id:
+        spec = db.query(Document).filter(Document.id == s.document_id).first()
+        spec_text = _doc_text(spec, 8000)
+        if spec_text:
+            context += (f"The spec this chat is attached to — answer FROM it when relevant:\n\n"
+                        f"# {spec.title}\n{spec_text}\n\n")
+            grounding_docs.append({"id": str(spec.id), "title": spec.title or "Spec"})
+
+    # (b) Attached reference docs (workspace-siblings only), so the agent reads the upload.
     if ref_ids and s.workspace_id:
-        from ..models.document import Document, DocumentRevision
         blocks: list[str] = []
         for rid in ref_ids[:10]:
             doc = db.query(Document).filter(
                 Document.id == rid, Document.workspace_id == s.workspace_id).first()
-            if doc is None or not doc.current_revision_id:
-                continue
-            rev = db.query(DocumentRevision).filter(
-                DocumentRevision.id == doc.current_revision_id).first()
-            text = ((rev.content_text if rev else "") or "").strip()[:6000]
+            text = _doc_text(doc, 6000)
             if text:
                 blocks.append(f"# {doc.title}\n{text}")
+                grounding_docs.append({"id": str(doc.id), "title": doc.title or "Document"})
         if blocks:
-            context = ("The user attached these reference documents — use them as context:\n\n"
-                       + "\n\n---\n\n".join(blocks) + "\n\n")
+            context += ("The user attached these reference documents — use them as context:\n\n"
+                        + "\n\n---\n\n".join(blocks) + "\n\n")
 
     prompt = context + transcript + "\nassistant:"
     import json as _json
@@ -748,8 +766,19 @@ async def assistant_reply(
 
     role = "assistant" if reply else "system"
     content = reply or "The assistant is unavailable right now — your message is saved."
+    # Cite the grounding actually used (dedup by id, preserve order) so the answer shows its sources.
+    meta = dict(file_meta or {})
+    if reply and grounding_docs:
+        seen: set[str] = set()
+        uniq: list[dict] = []
+        for d in grounding_docs:
+            if d["id"] in seen:
+                continue
+            seen.add(d["id"])
+            uniq.append(d)
+        meta["grounding"] = {"docs": uniq}
     msg = SessionMessage(session_id=s.id, document_id=s.document_id, author_id=None,
-                         role=role, content=content, meta=file_meta)
+                         role=role, content=content, meta=(meta or None))
     db.add(msg)
     from sqlalchemy import func as _func
     s.updated_at = _func.now()
