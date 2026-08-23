@@ -27,6 +27,7 @@ interface MentionItem {
 }
 interface ThreadComment {
   id: string;
+  parent_id: string | null;   // nesting (Reddit-style); null = top-level in this thread
   body: string;
   author_username: string | null;
   author_avatar_url: string | null;
@@ -62,6 +63,8 @@ function InboxItem({ item, onOpen, onMarkRead, onRefresh }: {
   const [loading, setLoading] = useState(false);
   const [reply, setReply] = useState('');
   const [sending, setSending] = useState(false);
+  // Which comment the open reply box targets: a comment id, 'ROOT' (reply to the thread), or null (closed).
+  const [replyTo, setReplyTo] = useState<string | null>(null);
 
   async function loadThread() {
     setLoading(true);
@@ -78,18 +81,60 @@ function InboxItem({ item, onOpen, onMarkRead, onRefresh }: {
       if (!item.is_read) onMarkRead(item.id);   // opening the conversation = seen
     }
   }
+  function openReply(target: string) { setReplyTo(target); setReply(''); }
   async function send() {
     const body = reply.trim();
-    if (!body || sending) return;
+    if (!body || !replyTo || sending) return;
     setSending(true);
     try {
-      await apiFetch(`/me/mentions/${item.id}/reply`, { method: 'POST', body: JSON.stringify({ body }) });
-      setReply('');
+      const parent_id = replyTo === 'ROOT' ? undefined : replyTo;  // nest under the targeted comment
+      await apiFetch(`/me/mentions/${item.id}/reply`, { method: 'POST', body: JSON.stringify({ body, parent_id }) });
+      setReply(''); setReplyTo(null);
       await loadThread();
       onRefresh();   // reply marks the mention read → refresh the unread count
     } catch (e: any) { toast.error(e?.message || 'Could not send the reply'); }
     finally { setSending(false); }
   }
+
+  // Nested (Reddit-style) tree from parent_id. A comment whose parent isn't in this thread is a root.
+  const all = thread ?? [];
+  const ids = new Set(all.map((c) => c.id));
+  const parentOf = (c: ThreadComment) => (c.parent_id && ids.has(c.parent_id) ? c.parent_id : null);
+  const childrenOf = (pid: string | null) => all.filter((c) => parentOf(c) === pid);
+
+  const ReplyBox = ({ target }: { target: string }) => (
+    <div className="mt-2 flex items-end gap-2">
+      <Textarea value={reply} onChange={(e) => setReply(e.target.value)} autoFocus rows={2}
+        placeholder="Reply…"
+        onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send(); } }}
+        className="min-h-[38px] flex-1 resize-none text-sm" />
+      <Button size="sm" onClick={send} disabled={!reply.trim() || sending} className="gap-1">
+        {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />} Reply
+      </Button>
+      <Button size="sm" variant="ghost" onClick={() => setReplyTo(null)} disabled={sending}>Cancel</Button>
+    </div>
+  );
+
+  const renderNode = (c: ThreadComment, depth: number): React.ReactElement => (
+    <div key={c.id} className={cn('mt-3', depth > 0 && 'border-l pl-3')}>
+      <div className="flex items-start gap-2">
+        <Avatar className="h-6 w-6 shrink-0">
+          {c.author_avatar_url && <AvatarImage src={c.author_avatar_url} alt={c.author_username ?? ''} />}
+          <Initials name={c.author_username} />
+        </Avatar>
+        <div className="min-w-0 flex-1">
+          <p className="text-xs text-muted-foreground">
+            <span className="font-medium text-foreground">{c.is_me ? 'You' : `@${c.author_username ?? 'someone'}`}</span>
+            {c.created_at ? ` · ${formatDateTime(new Date(c.created_at))}` : ''}
+          </p>
+          <p className="whitespace-pre-wrap text-sm">{c.body}</p>
+          <button onClick={() => openReply(c.id)} className="mt-0.5 text-xs text-primary hover:underline">Reply</button>
+        </div>
+      </div>
+      {replyTo === c.id && <ReplyBox target={c.id} />}
+      {childrenOf(c.id).map((ch) => renderNode(ch, depth + 1))}
+    </div>
+  );
 
   return (
     <div className={cn('rounded-lg border', item.is_read ? 'bg-background' : 'bg-primary/5 border-primary/20')}>
@@ -128,35 +173,18 @@ function InboxItem({ item, onOpen, onMarkRead, onRefresh }: {
           {loading ? (
             <div className="flex justify-center py-3"><Loader2 className="h-4 w-4 animate-spin text-muted-foreground" /></div>
           ) : (
-            <div className="space-y-3">
-              {(thread ?? []).map((c) => (
-                <div key={c.id} className="flex items-start gap-2">
-                  <Avatar className="h-6 w-6 shrink-0">
-                    {c.author_avatar_url && <AvatarImage src={c.author_avatar_url} alt={c.author_username ?? ''} />}
-                    <Initials name={c.author_username} />
-                  </Avatar>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-xs text-muted-foreground">
-                      <span className="font-medium text-foreground">{c.is_me ? 'You' : `@${c.author_username ?? 'someone'}`}</span>
-                      {c.created_at ? ` · ${formatDateTime(new Date(c.created_at))}` : ''}
-                    </p>
-                    <p className="whitespace-pre-wrap text-sm">{c.body}</p>
-                  </div>
-                </div>
-              ))}
-              {thread !== null && thread.length === 0 && (
-                <p className="text-sm text-muted-foreground">No replies yet.</p>
+            <div>
+              {childrenOf(null).length > 0
+                ? childrenOf(null).map((c) => renderNode(c, 0))
+                : <p className="text-sm text-muted-foreground">No comments in this thread.</p>}
+              {/* Reply to the thread (root). Per-comment "Reply" links nest under a specific comment. */}
+              {replyTo === 'ROOT' ? (
+                <div className="mt-3"><ReplyBox target="ROOT" /></div>
+              ) : (
+                <button onClick={() => openReply('ROOT')} className="mt-3 text-xs text-primary hover:underline">
+                  Reply to thread
+                </button>
               )}
-              {/* Reply inline — a threaded reply on a doc comment, or a new comment on the issue. */}
-              <div className="flex items-end gap-2 pt-1">
-                <Textarea value={reply} onChange={(e) => setReply(e.target.value)}
-                  placeholder="Reply…" rows={2}
-                  onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send(); } }}
-                  className="min-h-[40px] flex-1 resize-none text-sm" />
-                <Button size="sm" onClick={send} disabled={!reply.trim() || sending} className="gap-1">
-                  {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />} Reply
-                </Button>
-              </div>
             </div>
           )}
         </div>

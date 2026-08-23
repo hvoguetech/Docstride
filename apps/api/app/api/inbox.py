@@ -6,6 +6,8 @@ and exposes read-state management. Strictly self-scoped: a user only ever sees t
 own mentions.
 """
 
+from typing import Optional
+
 from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
@@ -105,8 +107,10 @@ def _mine_or_404(db: Session, user: User, mention_id: str):
 
 def _ser_comment(c, user_id) -> dict:
     author = getattr(c, "author", None)
+    parent = getattr(c, "parent_comment_id", None)   # doc comments nest; issue comments have none
     return {
         "id": str(c.id),
+        "parent_id": str(parent) if parent else None,
         "body": c.body,
         "author_username": author.username if author else None,
         "author_avatar_url": getattr(author, "avatar_url", None) if author else None,
@@ -167,6 +171,8 @@ async def mention_thread(
 
 class ReplyRequest(BaseModel):
     body: str = ""
+    # The specific comment being replied to (Reddit-style nesting). None → reply at the thread root.
+    parent_id: Optional[str] = None
 
 
 @router.post("/{mention_id}/reply")
@@ -189,8 +195,17 @@ async def mention_reply(
         if c is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Comment not found")
         root, _thread = _doc_comment_thread(db, c)
+        # Reddit-style: reply under the SPECIFIC comment when given (validated same-document), else the
+        # thread root.
+        parent_id = (body.parent_id or "").strip() or None
+        parent = root.id
+        if parent_id:
+            tgt = db.query(DocumentComment).filter(
+                DocumentComment.id == parent_id, DocumentComment.document_id == c.document_id).first()
+            if tgt is not None:
+                parent = tgt.id
         reply = DocumentComment(document_id=c.document_id, author_id=current_user.id,
-                                body=text, parent_comment_id=root.id)
+                                body=text, parent_comment_id=parent)
         db.add(reply)
         db.commit()
         db.refresh(reply)
