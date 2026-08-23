@@ -41,9 +41,10 @@ const SPEC_CMD = /^\/spec(?:\s+([\s\S]*))?$/i;
 // from the chat: this searches ACROSS all specs, it doesn't route the turn into the session thread.
 const SEARCH_CMD = /^\/search(?:\s+([\s\S]*))?$/i;
 
-// `/preview` or `/preview v3` — prototype the active spec (a version, else current) into HTML shown
-// in the Preview pane. Group 1 = the optional revision number.
-const PREVIEW_CMD = /^\/preview(?:\s+v?(\d+))?\s*$/i;
+// `/preview [vN] [freeform steer]` — prototype the active spec (a version, else current) into HTML
+// shown in the Preview pane. Group 1 = the args (an optional `vN` + an optional guidance prompt, e.g.
+// "/preview v3 make it dark"). Parsed in runPreviewCommand.
+const PREVIEW_CMD = /^\/preview(?:\s+([\s\S]*))?$/i;
 
 // Slash commands offered by the composer autosuggest (shown while typing "/…" before any argument).
 const SLASH_COMMANDS: { cmd: string; desc: string }[] = [
@@ -401,21 +402,27 @@ export function SessionChat({
 
   // `/preview [vN]`: send the active spec (a version, else current) to the prototyper agent, which
   // returns a self-contained HTML page rendered in the Preview pane. Echoes progress into the chat.
-  const runPreviewCommand = async (revision?: number) => {
+  const runPreviewCommand = async (revision?: number, instruction?: string) => {
     if (converting) return;
     const docId = activeSpecId;
     if (!docId) { toast.error('Open or generate a spec first, then run /preview.'); setDraft(''); return; }
     setConverting(true);
     setDraft('');
     const echoId = `local-preview-${Date.now()}`;
+    const cmdEcho = `/preview${revision ? ` v${revision}` : ''}${instruction ? ` ${instruction}` : ''}`;
     setMessages((cur) => [
       ...cur,
-      { id: `${echoId}-cmd`, role: 'user', content: revision ? `/preview v${revision}` : '/preview' } as Msg,
-      { id: echoId, role: 'system', content: 'Building an HTML prototype from the spec — this can take a bit…' } as Msg,
+      { id: `${echoId}-cmd`, role: 'user', content: cmdEcho } as Msg,
+      { id: echoId, role: 'system', content: 'Building an interactive prototype from the spec — this can take a bit…' } as Msg,
     ]);
     try {
-      await apiFetch(`/studio/documents/${docId}/preview`,
-        { method: 'POST', body: JSON.stringify(revision ? { revision_number: revision } : {}) });
+      await apiFetch(`/studio/documents/${docId}/preview`, {
+        method: 'POST',
+        body: JSON.stringify({
+          ...(revision ? { revision_number: revision } : {}),
+          ...(instruction ? { instruction } : {}),
+        }),
+      });
       setMessages((cur) => cur.map((m) => (m.id === echoId
         ? { ...m, content: 'Prototype ready — see the Preview tab.' } : m)));
       toast.success('Preview generated');
@@ -439,10 +446,17 @@ export function SessionChat({
     const m = content.match(SPEC_CMD);
     if (m) { await runSpecCommand((m[1] ?? '').trim()); return; }
 
-    // `/preview [vN]` — send the spec (a version, else current) to the prototyper agent → HTML in the
-    // Preview pane. Not a chat turn.
+    // `/preview [vN] [steer]` — send the spec (a version, else current) + optional guidance to the
+    // prototyper agent → HTML in the Preview pane. Not a chat turn.
     const p = content.match(PREVIEW_CMD);
-    if (p) { await runPreviewCommand(p[1] ? parseInt(p[1], 10) : undefined); return; }
+    if (p) {
+      const args = (p[1] ?? '').trim();
+      const vm = args.match(/^v(\d+)\b\s*([\s\S]*)$/i);   // leading vN → version; rest = steer
+      const revision = vm ? parseInt(vm[1], 10) : undefined;
+      const instruction = (vm ? vm[2] : args).trim();
+      await runPreviewCommand(revision, instruction || undefined);
+      return;
+    }
 
     setSending(true);
     setDraft('');

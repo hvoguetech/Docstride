@@ -62,9 +62,11 @@ def _strip_fences(text: Optional[str]) -> str:
     return t
 
 
-def generate_html(db: Session, document: Document, *, revision_number: Optional[int] = None) -> tuple[Optional[str], Optional[int]]:
-    """Generate a self-contained HTML prototype for the spec's chosen revision. Returns (html, rev).
-    html is None when there's no content or no configured LLM key for the spec's scope."""
+def generate_html(db: Session, document: Document, *, revision_number: Optional[int] = None,
+                  instruction: Optional[str] = None) -> tuple[Optional[str], Optional[int]]:
+    """Generate a self-contained HTML prototype for the spec's chosen revision. ``instruction`` is an
+    optional freeform steer from `/preview <prompt>` (e.g. "design inspired by Google Cloud"). Returns
+    (html, rev). html is None when there's no content or no configured LLM key for the spec's scope."""
     content, rev_num = _resolve_content(db, document, revision_number)
     if not content:
         return None, rev_num
@@ -77,8 +79,10 @@ def generate_html(db: Session, document: Document, *, revision_number: Optional[
         return None, rev_num
     ws = getattr(document, "workspace", None)
     ws_slug = ws.slug if ws is not None else None
+    steer = (instruction or "").strip()
+    steer_block = f"\n\nAdditional guidance for this prototype (follow it): {steer[:2000]}" if steer else ""
     prompt = (f'Product specification titled "{document.title}":\n\n'
-              f'"""\n{content[:60000]}\n"""\n\nProduce the HTML prototype now.')
+              f'"""\n{content[:60000]}\n"""{steer_block}\n\nProduce the prototype now.')
     html = llm.call_llm(_PREVIEW_SYSTEM, prompt, model=creds.model, api_key=creds.api_key,
                         stage="spec_writer", workspace_slug=ws_slug,
                         provider=getattr(creds, "provider", None), max_tokens=16384)

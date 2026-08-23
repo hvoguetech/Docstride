@@ -448,6 +448,7 @@ def set_document_scan_repos(
 
 class PreviewRequest(BaseModel):
     revision_number: int | None = None   # which spec version to prototype; None → current/live
+    instruction: str | None = None       # freeform steer from `/preview <prompt>`
 
 
 @router.post("/documents/{document_id}/preview")
@@ -465,7 +466,8 @@ def generate_document_preview(
         raise HTTPException(status_code=404, detail="Document not found")
     _authorize_doc(db, document, current_user)
     from ..services import spec_preview
-    html, rev = spec_preview.generate_html(db, document, revision_number=body.revision_number)
+    html, rev = spec_preview.generate_html(db, document, revision_number=body.revision_number,
+                                           instruction=body.instruction)
     if not html:
         raise HTTPException(status_code=502,
                             detail="Couldn't generate a preview — the spec may be empty or no AI key is configured.")
