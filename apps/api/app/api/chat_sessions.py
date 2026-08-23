@@ -466,6 +466,46 @@ _ASSISTANT_SYSTEM = (
 )
 
 
+_REQ_ID_RE = __import__("re").compile(r"\b((?:FR|NFR|AC|G|NG)-\d+)\b")
+
+
+def _id_sort_key(x: str):
+    """Sort requirement ids naturally: FR-2 before FR-10 (prefix, then numeric)."""
+    try:
+        p, n = x.split("-", 1)
+        return (p, int(n))
+    except Exception:
+        return (x, 0)
+
+
+def _edit_impact(db: Session, document, draft_body: str) -> Optional[dict]:
+    """Compact impact summary of a staged chat edit vs the LIVE spec, so the human sees the blast
+    radius before publishing (atlas — impact preview). In-process: a requirement-id delta (which
+    FR/NFR/AC/G/NG ids the edit drops or adds — the high-signal, risky bit) plus a section-change
+    count via ``section_merge.diff_sections``. No graph-svc dependency. Returns None for a first draft
+    (no live text) or a no-op edit."""
+    from ..models.document import DocumentRevision
+    from ..services import section_merge
+    live_rev = (db.query(DocumentRevision)
+                .filter(DocumentRevision.id == document.current_revision_id).first()
+                if document.current_revision_id else None)
+    live = ((live_rev.content_text if live_rev else "") or "").strip()
+    if not live:
+        return None  # first draft — nothing to compare against
+    draft = (draft_body or "").strip()
+    live_ids, draft_ids = set(_REQ_ID_RE.findall(live)), set(_REQ_ID_RE.findall(draft))
+    removed = sorted(live_ids - draft_ids, key=_id_sort_key)
+    added = sorted(draft_ids - live_ids, key=_id_sort_key)
+    try:
+        changed = [x for x in section_merge.diff_sections(live, draft) if x.get("status") != "unchanged"]
+    except Exception:  # diffing is best-effort — never block staging
+        changed = []
+    counts = {k: sum(1 for x in changed if x.get("status") == k) for k in ("added", "modified", "removed")}
+    if not removed and not added and not changed:
+        return None
+    return {"removed_ids": removed[:20], "added_ids": added[:20], "sections": counts}
+
+
 def _try_spec_edit(db: Session, s: ChatSession, current_user: User, ref_ids: list) -> Optional[dict]:
     """When this chat is attached to a spec, a message that intends to CHANGE the spec should actually
     edit it — stage the change as a draft to review — instead of only replying (atlas). Classify the
@@ -520,6 +560,9 @@ def _try_spec_edit(db: Session, s: ChatSession, current_user: User, ref_ids: lis
         meta = {"spec_updated": True, "draft": True, "document_id": str(document.id),
                 "draft_revision_id": str(draft.id), "draft_number": draft.revision_number,
                 "live_number": live_num}
+        impact = _edit_impact(db, document, revised)  # blast radius, shown before Publish/Discard
+        if impact:
+            meta["impact"] = impact
         msg = SessionMessage(session_id=s.id, document_id=s.document_id, author_id=None,
                              role="assistant", content=content, meta=meta)
         db.add(msg)

@@ -46,6 +46,20 @@ function fmtBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+// One-line "impact of this edit" summary for a chat-staged draft (atlas — impact preview): which
+// requirement ids it drops/adds and how many sections change, so the blast radius is visible before
+// Publish/Discard. `im` is the message meta's `impact` object from the backend.
+function impactLine(im: { removed_ids?: string[]; added_ids?: string[]; sections?: { added?: number; modified?: number; removed?: number } } | null | undefined): string {
+  if (!im) return '';
+  const parts: string[] = [];
+  if (im.removed_ids?.length) parts.push(`removes ${im.removed_ids.join(', ')}`);
+  if (im.added_ids?.length) parts.push(`adds ${im.added_ids.join(', ')}`);
+  const s = im.sections || {};
+  const secs = (s.added || 0) + (s.modified || 0) + (s.removed || 0);
+  if (secs) parts.push(`${secs} section${secs === 1 ? '' : 's'} changed`);
+  return parts.join(' · ') || 'minor edits';
+}
+
 export function SessionChat({
   slug, sessionId, sessionTitle, boundDocId, onPromoted, onSpecEdited, onForked, onOpenSpec, onImportRepo,
   onNewSpec, onNewBlankSpec, specs, onSelectSpec, activeSpecId, onOpenScanPicker, onGenerateApp,
@@ -515,24 +529,33 @@ export function SessionChat({
                         ? '✓ Published — now the live spec.' : 'Draft discarded — live spec unchanged.'}
                     </div>
                   ) : (
-                    <div className="mt-2 flex flex-wrap items-center gap-2">
-                      <Button size="sm" className="h-7 gap-1 px-2 text-xs" disabled={draftActing}
-                        onClick={() => setMergeDraft({ docId: m.meta!.document_id, draftRevId: m.meta!.draft_revision_id })}>
-                        <GitMerge className="h-3.5 w-3.5" /> Review &amp; merge
-                      </Button>
-                      <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={draftActing}
-                        onClick={() => setPublishFor({ docId: m.meta!.document_id, draftRevId: m.meta!.draft_revision_id })}>
-                        Publish all
-                      </Button>
-                      <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={draftActing}
-                        onClick={() => discardEdit(m.meta!.document_id, m.meta!.draft_revision_id)}>
-                        Discard
-                      </Button>
-                      <button type="button" className="text-xs text-primary hover:underline"
-                        onClick={() => onOpenSpec?.(m.meta!.document_id)}>
-                        Review in Spec tab
-                      </button>
-                    </div>
+                    <>
+                      {/* Impact preview: what this edit changes vs the live spec (dropped/added
+                          requirement ids + sections changed) — confirm the blast radius before publish. */}
+                      {(m.meta as any)?.impact ? (
+                        <div className="mt-2 rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-[11px] text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+                          <span className="font-medium">Impact of this edit:</span> {impactLine((m.meta as any).impact)}
+                        </div>
+                      ) : null}
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <Button size="sm" className="h-7 gap-1 px-2 text-xs" disabled={draftActing}
+                          onClick={() => setMergeDraft({ docId: m.meta!.document_id, draftRevId: m.meta!.draft_revision_id })}>
+                          <GitMerge className="h-3.5 w-3.5" /> Review &amp; merge
+                        </Button>
+                        <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={draftActing}
+                          onClick={() => setPublishFor({ docId: m.meta!.document_id, draftRevId: m.meta!.draft_revision_id })}>
+                          Publish all
+                        </Button>
+                        <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={draftActing}
+                          onClick={() => discardEdit(m.meta!.document_id, m.meta!.draft_revision_id)}>
+                          Discard
+                        </Button>
+                        <button type="button" className="text-xs text-primary hover:underline"
+                          onClick={() => onOpenSpec?.(m.meta!.document_id)}>
+                          Review in Spec tab
+                        </button>
+                      </div>
+                    </>
                   )
                 ) : null}
                 {/* /spec draft run failed on the worker — offer a one-click retry (re-runs /spec, which
