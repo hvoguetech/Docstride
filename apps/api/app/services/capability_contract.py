@@ -100,10 +100,21 @@ def _validate_plan(out: dict) -> dict:
     return result
 
 
+def _validate_preview(out: dict) -> dict:
+    """preview (/preview) → a single self-contained HTML document prototyping the spec (rendered in a
+    sandboxed iframe in the Builder Preview pane)."""
+    html = out.get("html")
+    if not isinstance(html, str) or not html.strip():
+        raise ContractError("preview: 'html' is required and must be a non-empty string "
+                            "(a self-contained HTML document / React single-file prototype)")
+    return {"html": html}
+
+
 _VALIDATORS = {
     "refine": _validate_refine,
     "review": _validate_review,
     "plan": _validate_plan,
+    "preview": _validate_preview,
 }
 
 # Human-readable schema served to external authors (kept in sync with the validators above).
@@ -134,6 +145,14 @@ _CONTRACTS: dict[str, dict] = {
         "optional": {
             "clarifying_questions": "array of strings/objects — questions for the human to answer",
         },
+    },
+    "preview": {
+        "description": "Prototype a spec as a runnable UI. Return a SINGLE self-contained artifact — a "
+                       "complete HTML document, or a single-file React component (globals React/ReactDOM, "
+                       "no imports) — with all CSS/JS inline and NO external/network resources. Rendered "
+                       "in a sandboxed iframe in the Builder Preview pane.",
+        "required": {"html": "string — the self-contained HTML document or React single-file prototype"},
+        "optional": {},
     },
 }
 

@@ -25,7 +25,7 @@ INVOCATION_STATUSES = ("pending", "claimed", "done", "failed")
 # endpoint (drop-in override); plan is honored at BOTH the sync endpoint (propose_spec_plan) and the
 # streamed planner run (SpecPlannerEngine), so the external agent's proposal streams through the run
 # timeline exactly like the in-app planner.
-OVERRIDABLE_CAPABILITIES = ("refine", "review", "plan")
+OVERRIDABLE_CAPABILITIES = ("refine", "review", "plan", "preview")
 
 
 class Command(Base):

@@ -25,7 +25,7 @@ interface Command { id: string; slug: string; title: string; agent_username?: st
 interface Binding { id: string; capability: string; command_slug: string; repository_id?: string | null; enabled: boolean; }
 
 // The command a capability maps to, in composer terms.
-const CAP_LABEL: Record<string, string> = { refine: '/refine', review: '/aireview', plan: '/plan' };
+const CAP_LABEL: Record<string, string> = { refine: '/refine', review: '/aireview', plan: '/plan', preview: '/preview' };
 
 export function CommandOverridesPanel({ slug }: { slug: string }) {
   const base = `/workspaces/${slug}/commands`;

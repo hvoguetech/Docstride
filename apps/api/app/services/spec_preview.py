@@ -72,6 +72,26 @@ def generate_html(db: Session, document: Document, *, revision_number: Optional[
         return None, rev_num
     repo = (db.query(Repository).filter(Repository.id == document.repository_id).first()
             if document.repository_id else None)
+
+    # External override (Commands tab): if the workspace/repo binds the `preview` capability to a
+    # command, dispatch to it and use its {html}. Best-effort — on dispatch/contract failure we fall
+    # back to the built-in LLM so a preview never hard-fails on a misbehaving external generator.
+    from ..services import capability_override, capability_contract, command_dispatch
+    override = capability_override.resolve(db, repo, "preview") if repo is not None else None
+    if override is not None:
+        try:
+            out = command_dispatch.dispatch_sync(db, override, {
+                "capability": "preview",
+                "contract_version": capability_contract.CONTRACT_VERSION,
+                "document_id": str(document.id), "title": document.title,
+                "revision_number": rev_num, "current_spec": content,
+                "instruction": (instruction or ""),
+            })
+            html = _strip_fences(capability_contract.validate("preview", out).get("html")) or None
+            if html:
+                return html, rev_num
+        except Exception:
+            logger.warning("preview capability override failed; falling back to built-in", exc_info=True)
     creds = (ai_stage_resolver.effective_creds_for_repository(db, repo, "spec_writer")
              if repo is not None
              else ai_stage_resolver.effective_creds(db, document.workspace_id, "spec_writer"))
