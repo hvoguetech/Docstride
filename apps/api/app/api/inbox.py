@@ -86,3 +86,135 @@ async def inbox_mark_read(
     if m is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mention not found")
     return {"id": str(m.id), "is_read": m.is_read}
+
+
+# ── Threaded conversation + inline reply (atlas: a proper threaded inbox) ─────────────────────────
+# A comment mention expands to its CONVERSATION in place — the whole comment thread (doc comments are
+# threaded via parent_comment_id; issue comments are a flat per-issue list) — and you can reply from
+# the inbox. All the doc/issue + workspace/repo routing is resolved server-side so the client stays
+# thin. Scoped to the current user's own mentions.
+
+def _mine_or_404(db: Session, user: User, mention_id: str):
+    from ..models.mention import Mention
+    m = (db.query(Mention)
+         .filter(Mention.id == mention_id, Mention.mentioned_user_id == user.id).first())
+    if m is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mention not found")
+    return m
+
+
+def _ser_comment(c, user_id) -> dict:
+    author = getattr(c, "author", None)
+    return {
+        "id": str(c.id),
+        "body": c.body,
+        "author_username": author.username if author else None,
+        "author_avatar_url": getattr(author, "avatar_url", None) if author else None,
+        "created_at": str(c.created_at) if c.created_at else None,
+        "is_me": str(c.author_id) == str(user_id),
+    }
+
+
+def _doc_comment_thread(db: Session, comment):
+    """The whole doc-comment thread ``comment`` belongs to: its root (walk parent_comment_id) + every
+    comment sharing that root, oldest-first. Returns (root_comment, [comments])."""
+    from ..models.document import DocumentComment
+    all_c = (db.query(DocumentComment)
+             .filter(DocumentComment.document_id == comment.document_id)
+             .order_by(DocumentComment.created_at).all())
+    by_id = {str(x.id): x for x in all_c}
+
+    def root_of(x):
+        seen = set()
+        while x.parent_comment_id and str(x.parent_comment_id) in by_id and str(x.id) not in seen:
+            seen.add(str(x.id))
+            x = by_id[str(x.parent_comment_id)]
+        return x
+
+    root = root_of(comment)
+    thread = [x for x in all_c if root_of(x).id == root.id]
+    return root, thread
+
+
+@router.get("/{mention_id}/thread")
+async def mention_thread(
+    mention_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """The comment conversation a mention belongs to, for inline threading in the inbox. Empty for
+    non-comment mentions (issue/spec body, doc share, chat ask) — those just deep-link."""
+    m = _mine_or_404(db, current_user, mention_id)
+    if m.source_type == "doc_comment":
+        from ..models.document import DocumentComment
+        c = db.query(DocumentComment).filter(DocumentComment.id == m.source_id).first()
+        if c is None:
+            return {"kind": None, "comments": [], "can_reply": False}
+        _root, thread = _doc_comment_thread(db, c)
+        return {"kind": "doc_comment", "can_reply": True,
+                "comments": [_ser_comment(x, current_user.id) for x in thread]}
+    if m.source_type == "issue_comment":
+        from ..models.issue import Comment
+        c = db.query(Comment).filter(Comment.id == m.source_id).first()
+        if c is None:
+            return {"kind": None, "comments": [], "can_reply": False}
+        thread = (db.query(Comment).filter(Comment.issue_id == c.issue_id)
+                  .order_by(Comment.created_at).all())
+        return {"kind": "issue_comment", "can_reply": True,
+                "comments": [_ser_comment(x, current_user.id) for x in thread]}
+    return {"kind": None, "comments": [], "can_reply": False}
+
+
+class ReplyRequest(BaseModel):
+    body: str = ""
+
+
+@router.post("/{mention_id}/reply")
+async def mention_reply(
+    mention_id: str,
+    body: ReplyRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Reply to the mention's comment thread from the inbox — a threaded reply on a doc comment, or a
+    new comment on the issue. Marks the mention read."""
+    m = _mine_or_404(db, current_user, mention_id)
+    text = (body.body or "").strip()
+    if not text:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Reply cannot be empty")
+
+    if m.source_type == "doc_comment":
+        from ..models.document import DocumentComment
+        c = db.query(DocumentComment).filter(DocumentComment.id == m.source_id).first()
+        if c is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Comment not found")
+        root, _thread = _doc_comment_thread(db, c)
+        reply = DocumentComment(document_id=c.document_id, author_id=current_user.id,
+                                body=text, parent_comment_id=root.id)
+        db.add(reply)
+        db.commit()
+        db.refresh(reply)
+        try:  # notify anyone @mentioned in the reply (best-effort, workspace-scoped)
+            from ..models.document import Document
+            doc = db.query(Document).filter(Document.id == c.document_id).first()
+            if doc is not None and getattr(doc, "workspace_id", None):
+                mentions.sync_workspace_mentions_safe(
+                    db, source_type="doc_comment", source_id=reply.id, text=text,
+                    author_id=current_user.id, workspace_id=doc.workspace_id)
+        except Exception:  # pragma: no cover
+            pass
+    elif m.source_type == "issue_comment":
+        from ..models.issue import Comment
+        c = db.query(Comment).filter(Comment.id == m.source_id).first()
+        if c is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Comment not found")
+        reply = Comment(issue_id=c.issue_id, author_id=current_user.id, body=text)
+        db.add(reply)
+        db.commit()
+        db.refresh(reply)
+    else:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="This mention isn't a comment you can reply to")
+
+    mentions.mark_read(db, current_user.id, str(m.id))  # replying implies you've seen it
+    return _ser_comment(reply, current_user.id)
