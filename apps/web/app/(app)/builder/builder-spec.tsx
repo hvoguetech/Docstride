@@ -7,6 +7,7 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
+import { toast } from 'sonner';
 import { apiFetch } from '@/lib/use-api';
 import { FileText, Loader2, ExternalLink, ShieldCheck, AlertTriangle, Boxes, MessageSquare, GitBranch, History, GitMerge } from 'lucide-react';
 import { LineCommentsView } from '@/app/(app)/[owner]/[repo]/docs/[docId]/line-comments-view';
@@ -29,6 +30,8 @@ interface Doc {
   // without a repo revision route (repo-bound specs still fetch it via /repos/…/revisions/{id}).
   draft_revision?: { content_text?: string; revision_number?: number } | null;
   revisions?: RevInfo[];
+  // The Product this spec is attached to (atlas — product-centric). null = not on a product.
+  product_id?: string | null;
   // What project context the writer grounded the last generation on (atlas #401).
   grounding?: { specs?: number; code?: number; issues?: number } | null;
 }
@@ -68,6 +71,39 @@ export function BuilderSpec({ owner, repo, slug, docId, refreshTick, annotate: a
   // re-fetches the doc after a merge so the banner + body reflect the new live version.
   const [mergeOpen, setMergeOpen] = useState(false);
   const [localTick, setLocalTick] = useState(0);
+  // Attach this (workspace) spec to a Product right from the Builder — sets documents.product_id so it
+  // becomes an enhance target + product-first grounding source (atlas). Products list for the picker.
+  const [products, setProducts] = useState<{ id: string; name: string }[]>([]);
+  const [productBusy, setProductBusy] = useState(false);
+  useEffect(() => {
+    if (!wsMode || !slug) { setProducts([]); return; }
+    let cancelled = false;
+    apiFetch<{ id: string; name: string }[]>(`/workspaces/${slug}/products`)
+      .then((r) => { if (!cancelled) setProducts(Array.isArray(r) ? r : []); })
+      .catch(() => { if (!cancelled) setProducts([]); });
+    return () => { cancelled = true; };
+  }, [wsMode, slug]);
+  const attachToProduct = async (pid: string) => {
+    if (!slug || !docId || !pid || productBusy) return;
+    setProductBusy(true);
+    try {
+      await apiFetch(`/workspaces/${slug}/products/${pid}/documents`,
+        { method: 'POST', body: JSON.stringify({ document_id: docId }) });
+      setDoc((d) => (d ? { ...d, product_id: pid } : d));   // optimistic
+      toast.success(`Attached to ${products.find((p) => p.id === pid)?.name || 'product'}`);
+    } catch (e: any) { toast.error(e?.message || 'Could not attach to the product'); }
+    finally { setProductBusy(false); }
+  };
+  const detachFromProduct = async () => {
+    if (!slug || !docId || !doc?.product_id || productBusy) return;
+    setProductBusy(true);
+    try {
+      await apiFetch(`/workspaces/${slug}/products/${doc.product_id}/documents/${docId}`, { method: 'DELETE' });
+      setDoc((d) => (d ? { ...d, product_id: null } : d));  // optimistic
+      toast.success('Detached from the product');
+    } catch (e: any) { toast.error(e?.message || 'Could not detach'); }
+    finally { setProductBusy(false); }
+  };
 
   useEffect(() => {
     if (!docId) { setDoc(null); return; }
@@ -191,6 +227,25 @@ export function BuilderSpec({ owner, repo, slug, docId, refreshTick, annotate: a
           >
             <History className="h-3.5 w-3.5" /> History
           </button>
+        )}
+        {/* Attach this workspace spec to a Product without leaving the Builder (atlas — product-centric).
+            Shows the attached product (with detach) or a picker to attach one. */}
+        {wsMode && (
+          doc.product_id ? (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary" title="Attached product">
+              <Boxes className="h-3 w-3" /> {products.find((p) => p.id === doc.product_id)?.name || 'Product'}
+              <button type="button" onClick={detachFromProduct} disabled={productBusy}
+                className="ml-0.5 rounded px-0.5 leading-none hover:bg-primary/20" title="Detach from product">✕</button>
+            </span>
+          ) : products.length > 0 ? (
+            <select value="" disabled={productBusy}
+              onChange={(e) => { if (e.target.value) attachToProduct(e.target.value); }}
+              className="h-6 shrink-0 rounded-md border bg-background px-1.5 text-[11px] text-muted-foreground"
+              title="Attach this spec to a product">
+              <option value="">＋ Attach to product…</option>
+              {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          ) : null
         )}
         <Link href={wsMode ? `/workspaces/${slug}/docs/${doc.id}` : `/${owner}/${repo}/docs/${doc.id}`}
           className="shrink-0 text-xs text-primary hover:underline">
