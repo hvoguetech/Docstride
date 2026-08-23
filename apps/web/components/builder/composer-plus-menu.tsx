@@ -22,7 +22,7 @@ import { toast } from 'sonner';
 
 type Skill = { slug: string; name: string; description?: string };
 type Conn = { id?: string; connector_key?: string; piece_name?: string };
-type Doc = { id: string; title: string };
+type Doc = { id: string; title: string; product_id?: string | null };
 
 const CONNECTORS = [{ key: 'jira', label: 'Jira' }, { key: 'linear', label: 'Linear' }];
 const CONN_HINT: Record<string, string> = { jira: 'PROJ-123', linear: 'ENG-42' };
@@ -30,9 +30,12 @@ const CONN_HINT: Record<string, string> = { jira: 'PROJ-123', linear: 'ENG-42' }
 export function ComposerPlusMenu({
   workspaceSlug, onInsert, onImportRepo, disabled,
   header, onAttachDoc, onOpenDocsPicker, docsEnabled = true, onUploaded,
-  selectedSkillSlugs, onToggleSkill, onSearchSpecs,
+  selectedSkillSlugs, onToggleSkill, onSearchSpecs, productId,
 }: {
   workspaceSlug: string;
+  // When the chat is scoped to a Product, its docs are grouped first in the "Docs in workspace" list
+  // (product-first grounding, atlas — Flow 2). null/undefined → a flat workspace doc list.
+  productId?: string | null;
   onInsert: (text: string) => void;
   onImportRepo?: () => void;
   disabled?: boolean;
@@ -238,12 +241,29 @@ export function ComposerPlusMenu({
             <DropdownMenuSub>
               <DropdownMenuSubTrigger className="gap-2"><FileText className="h-4 w-4" /> Docs in workspace</DropdownMenuSubTrigger>
               <DropdownMenuSubContent className="max-h-72 w-64 overflow-y-auto">
-                {docs.length ? docs.map((d) => (
-                  <DropdownMenuItem key={d.id} className="gap-2"
-                    onClick={() => attach({ id: d.id, title: d.title })}>
-                    <span className="truncate">{d.title || 'Untitled'}</span>
-                  </DropdownMenuItem>
-                )) : <DropdownMenuItem disabled>No documents in this workspace</DropdownMenuItem>}
+                {docs.length ? (() => {
+                  // Product-first: in a product-scoped chat, this product's docs lead the list.
+                  const prod = productId ? docs.filter((d) => d.product_id === productId) : [];
+                  const rest = productId ? docs.filter((d) => d.product_id !== productId) : docs;
+                  const row = (d: Doc) => (
+                    <DropdownMenuItem key={d.id} className="gap-2"
+                      onClick={() => attach({ id: d.id, title: d.title })}>
+                      <span className="truncate">{d.title || 'Untitled'}</span>
+                    </DropdownMenuItem>
+                  );
+                  return (
+                    <>
+                      {prod.length > 0 && (
+                        <>
+                          <DropdownMenuItem disabled className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground opacity-100">This product</DropdownMenuItem>
+                          {prod.map(row)}
+                          {rest.length > 0 && <DropdownMenuSeparator />}
+                        </>
+                      )}
+                      {rest.map(row)}
+                    </>
+                  );
+                })() : <DropdownMenuItem disabled>No documents in this workspace</DropdownMenuItem>}
               </DropdownMenuSubContent>
             </DropdownMenuSub>
           )}

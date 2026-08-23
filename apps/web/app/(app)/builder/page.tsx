@@ -198,7 +198,7 @@ export default function BuilderPage() {
 
   // Chat sessions (atlas #527) — pre-spec conversations that live in the Builder. Only the
   // NOT-yet-promoted ones (no document_id) are "chats"; promoted ones appear as specs above.
-  const [sessions, setSessions] = useState<{ id: string; title: string | null; folder?: string | null; document_id?: string | null; updated_at?: string | null; last_message?: string | null }[]>([]);
+  const [sessions, setSessions] = useState<{ id: string; title: string | null; folder?: string | null; document_id?: string | null; product_id?: string | null; updated_at?: string | null; last_message?: string | null }[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   // A one-shot message anchor from a deep-link (/builder?chat=…&msg=…, e.g. an "Ask" inbox item):
   // SessionChat scrolls to + highlights this turn once, then clears it.
@@ -215,14 +215,14 @@ export default function BuilderPage() {
 
   const loadSessions = useCallback((slug: string) => {
     if (!slug) { setSessions([]); return; }
-    apiFetch<{ sessions: { id: string; title: string | null; folder?: string | null; document_id: string | null; updated_at?: string | null; last_message?: string | null }[] }>(
+    apiFetch<{ sessions: { id: string; title: string | null; folder?: string | null; document_id: string | null; product_id?: string | null; updated_at?: string | null; last_message?: string | null }[] }>(
       `/workspaces/${slug}/chat-sessions`)
       // Show ALL chats — including ones already turned into a spec (document_id set). They're real
       // conversations that persist; filtering promoted ones out made them vanish on refresh (atlas #630).
       // Keep document_id: a promoted chat's spec must stay reachable so selecting it shows the spec
       // in the right-pane Spec tab (dropping it here left every chat's Spec tab blank, atlas #630).
       .then((r) => setSessions((r?.sessions ?? [])
-        .map((s) => ({ id: s.id, title: s.title, folder: s.folder, document_id: s.document_id, updated_at: s.updated_at, last_message: s.last_message }))))
+        .map((s) => ({ id: s.id, title: s.title, folder: s.folder, document_id: s.document_id, product_id: s.product_id ?? null, updated_at: s.updated_at, last_message: s.last_message }))))
       .catch(() => setSessions([]));
   }, []);
 
@@ -710,6 +710,7 @@ export default function BuilderPage() {
               focusMessageId={focusMsgId}
               onFocusHandled={() => setFocusMsgId(null)}
               boundDocId={sessions.find((s) => s.id === activeSessionId)?.document_id || null}
+              productId={sessions.find((s) => s.id === activeSessionId)?.product_id || null}
               onPromoted={handleSpecDrafted}
               onSpecEdited={() => { setSpecRefreshTick((t) => t + 1); loadSpecs(); }}
               onForked={(newId) => { setActiveDoc(null); setActiveRepo(''); setActiveSessionId(newId); loadSessions(workspaceSlug); }}

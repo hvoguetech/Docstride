@@ -61,13 +61,15 @@ function impactLine(im: { removed_ids?: string[]; added_ids?: string[]; sections
 }
 
 export function SessionChat({
-  slug, sessionId, sessionTitle, boundDocId, onPromoted, onSpecEdited, onForked, onOpenSpec, onImportRepo,
+  slug, sessionId, sessionTitle, boundDocId, productId, onPromoted, onSpecEdited, onForked, onOpenSpec, onImportRepo,
   onNewSpec, onNewBlankSpec, specs, onSelectSpec, activeSpecId, onOpenScanPicker, onGenerateApp,
   focusMessageId, onFocusHandled,
 }: {
   slug: string;
   sessionId: string;
   sessionTitle?: string | null;
+  // The Product this chat is scoped to (if any) — groups its docs first in the "+" docs picker.
+  productId?: string | null;
   // A turn to scroll to + briefly highlight once (e.g. an "Ask" inbox deep-link, /builder?chat=…&msg=…).
   focusMessageId?: string | null;
   onFocusHandled?: () => void;
@@ -669,7 +671,7 @@ export function SessionChat({
           </div>
         )}
         <div className="flex items-end gap-2">
-          <ComposerPlusMenu workspaceSlug={slug} onInsert={insertIntoDraft}
+          <ComposerPlusMenu workspaceSlug={slug} onInsert={insertIntoDraft} productId={productId}
                             onUploaded={(fs) => setAttachments((p) => [...p, ...fs])}
                             selectedSkillSlugs={selSkills.map((s) => s.slug)}
                             onToggleSkill={(s) => setSelSkills((p) => p.some((x) => x.slug === s.slug) ? p.filter((x) => x.slug !== s.slug) : [...p, s])}

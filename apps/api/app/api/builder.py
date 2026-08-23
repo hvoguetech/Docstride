@@ -394,29 +394,57 @@ async def builder_specs(
 @router.get("/documents")
 async def builder_documents(
     limit: int = Query(500, ge=1, le=2000),
+    workspace: Optional[str] = Query(None, description="workspace slug → also include its repo-less docs"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Every document the user can access, across projects — the reference-doc (@ / +) picker in the
-    Builder composer. You can reference any doc you can see, not just the active project's, so each
-    row carries its project (owner/repo) for disambiguation. Plain read data (ungated)."""
-    visible_ids = listable_repo_ids_for_user(db, current_user)
-    if not visible_ids:
-        return {"documents": []}
+    """Every document the user can access — the reference-doc (@ / +) picker. Includes repo-bound docs
+    (across visible projects) and, for ``workspace``, that workspace's repo-less (workspace-level /
+    product) docs — otherwise a workspace/product doc couldn't be @-referenced as grounding (same
+    repo-join exclusion that hid repo-less specs from the switcher, atlas). Each row carries its
+    project (owner/repo — null for a repo-less doc) + product_id for product-first grouping. Ungated
+    read data."""
+    documents: list[dict] = []
 
-    rows = (
-        db.query(Document.id, Document.title, Repository.name, User.username)
-        .join(Repository, Repository.id == Document.repository_id)
-        .join(User, User.id == Repository.owner_id)
-        .filter(
-            Document.repository_id.in_(visible_ids),
-            Document.context_status == ContextStatus.active,
+    visible_ids = listable_repo_ids_for_user(db, current_user)
+    if visible_ids:
+        rows = (
+            db.query(Document.id, Document.title, Document.product_id, Repository.name, User.username)
+            .join(Repository, Repository.id == Document.repository_id)
+            .join(User, User.id == Repository.owner_id)
+            .filter(
+                Document.repository_id.in_(visible_ids),
+                Document.context_status == ContextStatus.active,
+            )
+            .order_by(Document.updated_at.desc())
+            .limit(limit)
+            .all()
         )
-        .order_by(Document.updated_at.desc())
-        .limit(limit)
-        .all()
-    )
-    return {"documents": [
-        {"id": str(i), "title": t or "Untitled", "owner": o, "repo": rn}
-        for i, t, rn, o in rows
-    ]}
+        documents.extend(
+            {"id": str(i), "title": t or "Untitled", "owner": o, "repo": rn,
+             "product_id": str(pid) if pid else None}
+            for i, t, pid, rn, o in rows
+        )
+
+    if workspace:
+        ws = db.query(Workspace).filter(Workspace.slug == workspace).first()
+        if ws is not None and (ws.owner_id == current_user.id
+                               or bool(workspace_roles(db, current_user, ws))):
+            wrows = (
+                db.query(Document.id, Document.title, Document.product_id)
+                .filter(
+                    Document.workspace_id == ws.id,
+                    Document.repository_id.is_(None),
+                    Document.context_status == ContextStatus.active,
+                )
+                .order_by(Document.updated_at.desc())
+                .limit(limit)
+                .all()
+            )
+            documents.extend(
+                {"id": str(i), "title": t or "Untitled", "owner": None, "repo": None,
+                 "product_id": str(pid) if pid else None}
+                for i, t, pid in wrows
+            )
+
+    return {"documents": documents[:limit]}

@@ -156,6 +156,7 @@ class DocumentResponse(BaseModel):
     id: uuid.UUID
     repository_id: Optional[uuid.UUID] = None
     workspace_id: Optional[uuid.UUID] = None
+    product_id: Optional[uuid.UUID] = None   # the Product this doc belongs to (product-centric grouping)
     folder_id: Optional[uuid.UUID] = None
     title: str
     author_id: uuid.UUID
