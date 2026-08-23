@@ -17,7 +17,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy.orm import Session, joinedload
 
-from ..core.access import listable_repo_ids_for_user
+from ..core.access import listable_repo_ids_for_user, workspace_roles
+from ..models.workspace import Workspace
 from ..core.config import settings
 from ..core.crypto import decrypt_secret, encrypt_secret
 from ..core.database import get_db
@@ -315,44 +316,79 @@ def promote(body: PromoteRequest, db: Session = Depends(get_db),
 @router.get("/specs")
 async def builder_specs(
     limit: int = Query(300, ge=1, le=1000),
+    workspace: Optional[str] = Query(None, description="workspace slug → also include its repo-less specs"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Every spec the user can see, across projects — powers the Builder's category-grouped spec
-    switcher (which replaces the project dropdown). Each row carries its project (owner/repo) and
-    category {slug, name} so the client can group by category and, on select, bind both the active
-    doc and its project. Not gated by BUILDER_ATTACH_REPO_ENABLED — this is plain read data."""
+    """Every spec the user can see — powers the Builder's category-grouped spec switcher (which
+    replaces the project dropdown). Each row carries its project (owner/repo — null for a repo-less
+    workspace spec) and category {slug, name} so the client can group by category and, on select, bind
+    the active doc (+ its project when repo-bound). Not gated by BUILDER_ATTACH_REPO_ENABLED — plain
+    read data.
+
+    Includes BOTH repo-bound specs (across every visible project) AND, for ``workspace``, that
+    workspace's repo-less (workspace-level / product-centric) specs — which are first-class but were
+    invisible here because the query inner-joined Repository, so a /spec from a workspace chat created
+    a spec that never appeared in the switcher (atlas)."""
+    specs: list[dict] = []
+
+    def _readiness(d):
+        return d.readiness.value if hasattr(d.readiness, "value") else d.readiness
+
+    # Repo-bound specs across every project the user can see.
     visible_ids = listable_repo_ids_for_user(db, current_user)
-    if not visible_ids:
-        return {"specs": []}
-
-    rows = (
-        db.query(Document, Repository.name, User.username)
-        .join(Repository, Repository.id == Document.repository_id)
-        .join(User, User.id == Repository.owner_id)
-        .options(joinedload(Document.category))
-        .filter(
-            Document.repository_id.in_(visible_ids),
-            Document.context_status == ContextStatus.active,
+    if visible_ids:
+        rows = (
+            db.query(Document, Repository.name, User.username)
+            .join(Repository, Repository.id == Document.repository_id)
+            .join(User, User.id == Repository.owner_id)
+            .options(joinedload(Document.category))
+            .filter(
+                Document.repository_id.in_(visible_ids),
+                Document.context_status == ContextStatus.active,
+            )
+            .order_by(Document.updated_at.desc())
+            .limit(limit)
+            .all()
         )
-        .order_by(Document.updated_at.desc())
-        .limit(limit)
-        .all()
-    )
+        for d, repo_name, owner_username in rows:
+            cat = d.category
+            specs.append({
+                "id": str(d.id), "title": d.title, "readiness": _readiness(d),
+                "owner": owner_username, "repo": repo_name,
+                "category": {"slug": cat.slug, "name": cat.name} if cat else None,
+                "updated_at": d.updated_at.isoformat() if d.updated_at else None,
+            })
 
-    specs = []
-    for d, repo_name, owner_username in rows:
-        cat = d.category
-        specs.append({
-            "id": str(d.id),
-            "title": d.title,
-            "readiness": d.readiness.value if hasattr(d.readiness, "value") else d.readiness,
-            "owner": owner_username,
-            "repo": repo_name,
-            "category": {"slug": cat.slug, "name": cat.name} if cat else None,
-            "updated_at": d.updated_at.isoformat() if d.updated_at else None,
-        })
-    return {"specs": specs}
+    # Repo-less workspace specs for the active workspace (member-gated).
+    if workspace:
+        ws = db.query(Workspace).filter(Workspace.slug == workspace).first()
+        if ws is not None and (ws.owner_id == current_user.id
+                               or bool(workspace_roles(db, current_user, ws))):
+            wrows = (
+                db.query(Document)
+                .options(joinedload(Document.category))
+                .filter(
+                    Document.workspace_id == ws.id,
+                    Document.repository_id.is_(None),
+                    Document.context_status == ContextStatus.active,
+                )
+                .order_by(Document.updated_at.desc())
+                .limit(limit)
+                .all()
+            )
+            for d in wrows:
+                cat = d.category
+                specs.append({
+                    "id": str(d.id), "title": d.title, "readiness": _readiness(d),
+                    "owner": None, "repo": None,
+                    "category": {"slug": cat.slug, "name": cat.name} if cat else None,
+                    "updated_at": d.updated_at.isoformat() if d.updated_at else None,
+                })
+
+    # Merge → newest first → cap.
+    specs.sort(key=lambda x: x.get("updated_at") or "", reverse=True)
+    return {"specs": specs[:limit]}
 
 
 @router.get("/documents")

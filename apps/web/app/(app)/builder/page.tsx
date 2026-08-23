@@ -92,8 +92,8 @@ interface BuilderSpecRow {
   id: string;
   title: string;
   readiness: string; // draft | in_review | agent_ready
-  owner: string;
-  repo: string;
+  owner: string | null;   // null for a repo-less workspace spec
+  repo: string | null;
   category: { slug: string; name: string } | null;
   updated_at: string | null;
 }
@@ -205,10 +205,13 @@ export default function BuilderPage() {
   const [focusMsgId, setFocusMsgId] = useState<string | null>(null);
 
   const loadSpecs = useCallback(() => {
-    apiFetch<{ specs: BuilderSpecRow[] }>('/builder/specs')
+    // Pass the active workspace so the switcher also lists its repo-less (workspace-level) specs —
+    // otherwise a /spec from a workspace chat creates a spec that never appears here (atlas).
+    const qs = workspaceSlug ? `?workspace=${encodeURIComponent(workspaceSlug)}` : '';
+    apiFetch<{ specs: BuilderSpecRow[] }>(`/builder/specs${qs}`)
       .then((r) => setAllSpecs(Array.isArray(r?.specs) ? r.specs : []))
       .catch(() => { /* switcher just shows New spec / All projects */ });
-  }, []);
+  }, [workspaceSlug]);
 
   const loadSessions = useCallback((slug: string) => {
     if (!slug) { setSessions([]); return; }
@@ -350,7 +353,8 @@ export default function BuilderPage() {
     setActiveSessionId(null);
     loadSessions(workspaceSlug);
     setActiveTab('spec');
-    apiFetch<{ specs: BuilderSpecRow[] }>('/builder/specs')
+    const qs = workspaceSlug ? `?workspace=${encodeURIComponent(workspaceSlug)}` : '';
+    apiFetch<{ specs: BuilderSpecRow[] }>(`/builder/specs${qs}`)
       .then((r) => {
         const specs = Array.isArray(r?.specs) ? r.specs : [];
         setAllSpecs(specs);
@@ -565,8 +569,14 @@ export default function BuilderPage() {
   // Pick a spec anywhere → bind both the active doc and its project (and leave session mode).
   const pickSpec = (s: BuilderSpecRow) => {
     setActiveSessionId(null);
-    setActiveDoc({ owner: s.owner, repo: s.repo, docId: s.id });
-    setActiveRepo(`${s.owner}/${s.repo}`);
+    if (s.owner && s.repo) {
+      setActiveDoc({ owner: s.owner, repo: s.repo, docId: s.id });
+      setActiveRepo(`${s.owner}/${s.repo}`);
+    } else {
+      // Repo-less workspace spec — bind it to the workspace, render in the in-builder Spec tab.
+      setActiveRepo('');
+      setActiveDoc({ slug: workspaceSlug, docId: s.id });
+    }
     setActiveTab('spec');  // selecting a spec → show the spec first
   };
 
