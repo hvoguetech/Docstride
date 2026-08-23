@@ -35,9 +35,10 @@ _PREVIEW_SYSTEM = (
     "- Style with Tailwind utility classNames (the harness loads Tailwind) and/or inline styles. Do NOT "
     "fetch from the network or reference external assets; use inline SVG / emoji / data-URIs for imagery.\n"
     "- Make it polished and modern, and cover the spec's key screens and flows with in-memory state.\n"
-    "- Keep it FOCUSED and COMPLETE: prototype the few most important screens/flows rather than every "
-    "detail, and always finish the file — output must be valid, fully-closed JSX (never cut off "
-    "mid-component). Prefer a smaller working prototype over a large truncated one."
+    "- COMPACT + COMPLETE (critical): prototype ONLY the 2–4 most important screens; keep the ENTIRE "
+    "file well under ~350 lines with concise code and modest sample data. Brevity is REQUIRED — you "
+    "MUST finish the file with valid, fully-closed JSX and a defined `App`; NEVER get cut off "
+    "mid-component. A small complete prototype is far better than a large truncated one."
 )
 
 

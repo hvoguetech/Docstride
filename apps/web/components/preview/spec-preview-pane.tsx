@@ -15,7 +15,13 @@ import { Loader2, Monitor } from 'lucide-react';
 // full-HTML preview (starts with <!doctype/<html) is rendered as-is (back-compat).
 function buildSrcDoc(code: string): string {
   if (/^\s*(<!doctype|<html)/i.test(code)) return code;
-  const safe = code.replace(/<\/script>/gi, '<\\/script>');   // don't let a string break the tag
+  const safe = code
+    // The harness provides React globals + mounts <App/>; strip contract violations that would break
+    // the Babel parse (module syntax) or double-mount.
+    .replace(/^\s*import\s[^\n]*;?\s*$/gm, '')          // no module imports in-harness
+    .replace(/^\s*export\s+default\s+/gm, '')           // `export default App` → `App`
+    .replace(/^(\s*)export\s+/gm, '$1')                 // `export const X` → `const X`
+    .replace(/<\/script>/gi, '<\\/script>');            // don't let a string break the tag
   return `<!doctype html><html><head><meta charset="utf-8"/>
 <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
 <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
