@@ -446,6 +446,50 @@ def set_document_scan_repos(
     return {"repos": document.scan_repos, "project_repo": _project_repo_of(db, document)}
 
 
+class PreviewRequest(BaseModel):
+    revision_number: int | None = None   # which spec version to prototype; None → current/live
+
+
+@router.post("/documents/{document_id}/preview")
+def generate_document_preview(
+    document_id: str,
+    body: PreviewRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Generate a self-contained HTML prototype of the spec (a specific revision, else current) via the
+    LLM and store it on the doc — rendered in the Builder Preview pane (atlas — /preview). Sync def so
+    the blocking LLM call runs off the event loop (like onboard/refine)."""
+    document = db.query(Document).filter(Document.id == document_id).first()
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    _authorize_doc(db, document, current_user)
+    from ..services import spec_preview
+    html, rev = spec_preview.generate_html(db, document, revision_number=body.revision_number)
+    if not html:
+        raise HTTPException(status_code=502,
+                            detail="Couldn't generate a preview — the spec may be empty or no AI key is configured.")
+    document.preview_html = html
+    document.preview_revision_number = rev
+    db.commit()
+    return {"html": html, "revision_number": rev}
+
+
+@router.get("/documents/{document_id}/preview")
+def get_document_preview(
+    document_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The last-generated HTML prototype for this spec (empty until /preview is run)."""
+    document = db.query(Document).filter(Document.id == document_id).first()
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    _authorize_doc(db, document, current_user)
+    return {"html": getattr(document, "preview_html", None),
+            "revision_number": getattr(document, "preview_revision_number", None)}
+
+
 class IntentRequest(BaseModel):
     owner: str
     repo: str

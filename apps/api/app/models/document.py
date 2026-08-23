@@ -345,6 +345,10 @@ class Document(Base):
     # A LIST of repos to scan (atlas #502): [{owner, repo, github_url, branch}]. Supersedes the single
     # scan_github_* above (kept as legacy). A project-bound spec grounds on the project repo PLUS these.
     scan_repos = Column(JSONB, nullable=True)
+    # HTML prototype rendered in the Builder Preview pane (atlas — /preview): a self-contained page an
+    # agent generates from the spec, + which revision it was built from. Regenerated on each /preview.
+    preview_html = Column(Text, nullable=True)
+    preview_revision_number = Column(Integer, nullable=True)
     # Custom metadata field VALUES (DMS governance) — { field_key: value } keyed by the workspace's
     # DocumentFieldDefinition keys. Free-form JSONB so adding a field never needs a migration; the
     # definitions (label/type/options/required) live in document_field_definitions.

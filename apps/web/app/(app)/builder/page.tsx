@@ -30,6 +30,7 @@ import { SpecQuestionsPanel } from '../[owner]/[repo]/docs/[docId]/spec-question
 import { ImportRepoDialog } from '@/components/builder/import-repo-dialog';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { GenerateAppPane } from '@/components/preview/generate-app-pane';
+import { SpecPreviewPane } from '@/components/preview/spec-preview-pane';
 import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import {
@@ -191,6 +192,7 @@ export default function BuilderPage() {
   const [allSpecs, setAllSpecs] = useState<BuilderSpecRow[]>([]);
   // Bumped when a chat slash-command (/refine) edits the active spec → refetch the Spec tab.
   const [specRefreshTick, setSpecRefreshTick] = useState(0);
+  const [previewTick, setPreviewTick] = useState(0);   // bump → SpecPreviewPane refetches after /preview
   // Line-comment "Annotate" mode for the Spec tab — lifted here so the SpecActions toolbar hosts the
   // toggle while BuilderSpec renders the view (BuilderSpec still auto-opens it when the doc has comments).
   const [specAnnotate, setSpecAnnotate] = useState(false);
@@ -743,6 +745,7 @@ export default function BuilderPage() {
               onOpenSpec={(docId) => { setActiveRepo(''); setActiveDoc({ slug: workspaceSlug, docId }); setActiveTab('spec'); }}
               onImportRepo={() => setImportOpen(true)}
               onGenerateApp={() => { setGenPrompt(''); setGenOpen(true); }}
+              onPreview={() => { setActiveTab('preview'); setPreviewTick((t) => t + 1); }}
               onNewSpec={(cat) => { setActiveSessionId(null); setActiveDoc(null); setActiveRepo(''); setPresetCategory(cat.slug); }}
               onNewBlankSpec={() => { setActiveSessionId(null); setActiveDoc(null); setActiveRepo(''); setPresetCategory(''); }}
               specs={allSpecs}
@@ -921,13 +924,16 @@ export default function BuilderPage() {
                 )}
               </TabsContent>
 
-              <TabsContent value="preview" className="mt-0">
-                <EmptyState
-                  icon={Monitor}
-                  title="Live preview"
-                  blurb="A live preview of the built app runs here (the preview environment)."
-                  links={repoBase ? [{ href: `${repoBase}/preview`, label: 'Open preview', icon: Monitor }] : []}
-                />
+              <TabsContent value="preview" className="mt-0 h-full">
+                {activeDocId ? (
+                  <SpecPreviewPane docId={activeDocId} refreshSignal={previewTick} />
+                ) : (
+                  <EmptyState
+                    icon={Monitor}
+                    title="Preview"
+                    blurb="Open a spec, then run /preview in the chat to render an HTML prototype of it here."
+                  />
+                )}
               </TabsContent>
 
               <TabsContent value="details" className="mt-0">

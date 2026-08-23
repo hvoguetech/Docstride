@@ -41,6 +41,10 @@ const SPEC_CMD = /^\/spec(?:\s+([\s\S]*))?$/i;
 // from the chat: this searches ACROSS all specs, it doesn't route the turn into the session thread.
 const SEARCH_CMD = /^\/search(?:\s+([\s\S]*))?$/i;
 
+// `/preview` or `/preview v3` — prototype the active spec (a version, else current) into HTML shown
+// in the Preview pane. Group 1 = the optional revision number.
+const PREVIEW_CMD = /^\/preview(?:\s+v?(\d+))?\s*$/i;
+
 function fmtBytes(n: number): string {
   if (!Number.isFinite(n) || n < 1024) return `${Math.max(0, n | 0)} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
@@ -63,7 +67,7 @@ function impactLine(im: { removed_ids?: string[]; added_ids?: string[]; sections
 
 export function SessionChat({
   slug, sessionId, sessionTitle, boundDocId, productId, refreshSignal, onPromoted, onSpecEdited, onForked, onOpenSpec, onImportRepo,
-  onNewSpec, onNewBlankSpec, specs, onSelectSpec, activeSpecId, onOpenScanPicker, onGenerateApp,
+  onNewSpec, onNewBlankSpec, specs, onSelectSpec, activeSpecId, onOpenScanPicker, onGenerateApp, onPreview,
   focusMessageId, onFocusHandled,
 }: {
   slug: string;
@@ -99,6 +103,8 @@ export function SessionChat({
   activeSpecId?: string | null;
   onOpenScanPicker?: () => void;
   onGenerateApp?: () => void;
+  // `/preview` generated an HTML prototype for this spec → host opens the Preview tab + reloads it.
+  onPreview?: (docId: string) => void;
 }) {
   const [messages, setMessages] = useState<Msg[]>([]);
   const [loading, setLoading] = useState(true);
@@ -384,6 +390,34 @@ export function SessionChat({
     } finally { setThinking(false); }
   };
 
+  // `/preview [vN]`: send the active spec (a version, else current) to the prototyper agent, which
+  // returns a self-contained HTML page rendered in the Preview pane. Echoes progress into the chat.
+  const runPreviewCommand = async (revision?: number) => {
+    if (converting) return;
+    const docId = activeSpecId;
+    if (!docId) { toast.error('Open or generate a spec first, then run /preview.'); setDraft(''); return; }
+    setConverting(true);
+    setDraft('');
+    const echoId = `local-preview-${Date.now()}`;
+    setMessages((cur) => [
+      ...cur,
+      { id: `${echoId}-cmd`, role: 'user', content: revision ? `/preview v${revision}` : '/preview' } as Msg,
+      { id: echoId, role: 'system', content: 'Building an HTML prototype from the spec — this can take a bit…' } as Msg,
+    ]);
+    try {
+      await apiFetch(`/studio/documents/${docId}/preview`,
+        { method: 'POST', body: JSON.stringify(revision ? { revision_number: revision } : {}) });
+      setMessages((cur) => cur.map((m) => (m.id === echoId
+        ? { ...m, content: 'Prototype ready — see the Preview tab.' } : m)));
+      toast.success('Preview generated');
+      onPreview?.(docId);
+    } catch (e: any) {
+      setMessages((cur) => cur.map((m) => (m.id === echoId
+        ? { ...m, content: `Couldn't generate the preview${e?.message ? `: ${e.message}` : ''}.` } : m)));
+      toast.error('Could not generate the preview');
+    } finally { setConverting(false); }
+  };
+
   const send = async () => {
     const content = draft.trim();
     if (!content || sending || converting) return;
@@ -395,6 +429,11 @@ export function SessionChat({
     // `/spec [extra prompt]` is a command, not a chat turn — it drafts the spec.
     const m = content.match(SPEC_CMD);
     if (m) { await runSpecCommand((m[1] ?? '').trim()); return; }
+
+    // `/preview [vN]` — send the spec (a version, else current) to the prototyper agent → HTML in the
+    // Preview pane. Not a chat turn.
+    const p = content.match(PREVIEW_CMD);
+    if (p) { await runPreviewCommand(p[1] ? parseInt(p[1], 10) : undefined); return; }
 
     setSending(true);
     setDraft('');
@@ -714,7 +753,7 @@ export function SessionChat({
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }}
-            placeholder="Message…   ·   /spec to turn this chat into a spec   ·   /search to search all specs   ·   (Enter to send, Shift+Enter for newline)"
+            placeholder="Message…   ·   /spec to turn this chat into a spec   ·   /preview to prototype it   ·   /search to search all specs   ·   (Enter to send, Shift+Enter for newline)"
             className="min-h-[44px] max-h-40 flex-1 resize-none"
           />
           <Button className="h-11 gap-1" disabled={sending || converting || !draft.trim()} onClick={send}>

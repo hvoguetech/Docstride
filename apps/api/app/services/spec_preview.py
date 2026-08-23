@@ -1,0 +1,76 @@
+"""Spec → HTML prototype (atlas — the /preview command).
+
+Given a spec (a specific revision, else the current/live one), ask the LLM to produce a single
+self-contained HTML page that visually renders a clickable prototype of the described product — no
+external resources. Rendered read-only in the Builder Preview pane (a sandboxed iframe). In-process
+(a blocking LLM call, like onboard/refine); the endpoint is a sync ``def`` so FastAPI runs it off the
+event loop.
+"""
+
+from __future__ import annotations
+
+import logging
+import re as _re
+from typing import Optional
+
+from sqlalchemy.orm import Session
+
+from ..models.document import Document, DocumentRevision
+from ..models.repository import Repository
+from ..services import ai_stage_resolver, llm
+
+logger = logging.getLogger(__name__)
+
+_PREVIEW_SYSTEM = (
+    "You are a senior product prototyper. Given a product specification, produce a SINGLE, "
+    "self-contained HTML document that visually renders an interactive, clickable prototype/mockup of "
+    "the product the spec describes — realistic screens, navigation, and representative sample data. "
+    "Rules: output ONLY the HTML (a complete <!doctype html> document); inline ALL CSS in a <style> tag "
+    "and any JS in <script> tags — NO external resources, CDNs, remote fonts, or network calls; make it "
+    "look polished and modern; cover the spec's key screens and flows. No explanations, no markdown "
+    "fences — just the HTML."
+)
+
+
+def _resolve_content(db: Session, document: Document, revision_number: Optional[int]) -> tuple[str, Optional[int]]:
+    """The content_text of the requested revision (else the current/live one) + its number."""
+    rev = None
+    if revision_number is not None:
+        rev = (db.query(DocumentRevision)
+               .filter(DocumentRevision.document_id == document.id,
+                       DocumentRevision.revision_number == revision_number).first())
+    if rev is None and document.current_revision_id:
+        rev = db.query(DocumentRevision).filter(DocumentRevision.id == document.current_revision_id).first()
+    text = ((rev.content_text if rev else "") or "").strip()
+    return text, (rev.revision_number if rev else None)
+
+
+def _strip_fences(text: Optional[str]) -> str:
+    t = (text or "").strip()
+    if t.startswith("```"):
+        t = _re.sub(r"^```[a-zA-Z]*\n?", "", t)
+        t = _re.sub(r"\n?```$", "", t).strip()
+    return t
+
+
+def generate_html(db: Session, document: Document, *, revision_number: Optional[int] = None) -> tuple[Optional[str], Optional[int]]:
+    """Generate a self-contained HTML prototype for the spec's chosen revision. Returns (html, rev).
+    html is None when there's no content or no configured LLM key for the spec's scope."""
+    content, rev_num = _resolve_content(db, document, revision_number)
+    if not content:
+        return None, rev_num
+    repo = (db.query(Repository).filter(Repository.id == document.repository_id).first()
+            if document.repository_id else None)
+    creds = (ai_stage_resolver.effective_creds_for_repository(db, repo, "spec_writer")
+             if repo is not None
+             else ai_stage_resolver.effective_creds(db, document.workspace_id, "spec_writer"))
+    if creds is None or not creds.api_key:
+        return None, rev_num
+    ws = getattr(document, "workspace", None)
+    ws_slug = ws.slug if ws is not None else None
+    prompt = (f'Product specification titled "{document.title}":\n\n'
+              f'"""\n{content[:60000]}\n"""\n\nProduce the HTML prototype now.')
+    html = llm.call_llm(_PREVIEW_SYSTEM, prompt, model=creds.model, api_key=creds.api_key,
+                        stage="spec_writer", workspace_slug=ws_slug,
+                        provider=getattr(creds, "provider", None))
+    return (_strip_fences(html) or None), rev_num
