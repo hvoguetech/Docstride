@@ -742,9 +742,13 @@ export function SessionChat({
           ))
         )}
         {thinking && (
+          // Assistant-is-responding loader: left-aligned (where the reply lands), animation only — a
+          // three-dot typing indicator, no text.
           <div className="flex justify-start">
-            <div className="flex items-center gap-1.5 rounded-2xl bg-muted px-3 py-2 text-sm text-muted-foreground">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" /> thinking…
+            <div className="flex items-center gap-1 rounded-2xl bg-muted px-3 py-3" aria-label="Assistant is responding" role="status">
+              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-muted-foreground/60 [animation-delay:-0.3s]" />
+              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-muted-foreground/60 [animation-delay:-0.15s]" />
+              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-muted-foreground/60" />
             </div>
           </div>
         )}
