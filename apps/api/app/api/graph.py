@@ -827,6 +827,82 @@ async def ws_unblock(
     return {"status": "unblocked", "term_id": term_id}
 
 
+# ── Rich KG (beta) via the Semantica service — ADDITIVE alongside the native glossary (atlas) ──
+# Typed entity + relation extraction (the term↔term relations the native graph lacks). Opt-in: 503 when
+# SEMANTICA_SVC_URL is unset. Read-only + on-demand (does NOT persist or touch the graph-svc glossary).
+class RichExtractBody(BaseModel):
+    text: str = ""
+    document_ids: list[str] = []
+    limit: int = 5
+
+
+def _rich_flat(v) -> str:
+    if isinstance(v, dict):
+        return (v.get("text") or v.get("name") or v.get("entity") or v.get("value") or "").strip()
+    return str(v).strip() if v is not None else ""
+
+
+@ws_router.post("/rich-extract")
+async def ws_rich_extract(
+    slug: str, body: RichExtractBody,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Rich KG (beta): typed entities + relations from the Semantica KG service, ADDITIVE alongside the
+    native glossary. Extracts from ``text`` if given, else from up to ``limit`` of this workspace's docs.
+    On-demand + read-only (nothing persisted). 503 when SEMANTICA_SVC_URL is unset."""
+    workspace = _workspace(slug, db, current_user)
+    if not settings.SEMANTICA_SVC_URL:
+        raise HTTPException(status_code=503, detail="Semantica KG service not configured (SEMANTICA_SVC_URL unset)")
+
+    sources: list[str] = []
+    if body.text.strip():
+        sources.append(body.text.strip()[:8000])
+    else:
+        docs = semantica_ingest.extract_doc_texts(db, str(workspace.id))
+        if body.document_ids:
+            wanted = set(body.document_ids)
+            docs = [d for d in docs if d["id"] in wanted or str(d["id"]).split(":")[-1] in wanted]
+        for d in docs[: max(1, min(body.limit, 20))]:
+            t = (d.get("text") or "").strip()
+            if t:
+                sources.append(t[:6000])
+    if not sources:
+        return {"entities": [], "relations": [], "docs_scanned": 0}
+
+    ents: dict = {}
+    rels: list = []
+    seen_rel: set = set()
+    for txt in sources:
+        try:
+            res = semantica_ingest.semantica_svc_extract(txt)
+        except Exception as exc:
+            logger.warning("rich-extract failed for ws=%s: %s", workspace.id, exc)
+            raise HTTPException(status_code=502, detail=f"Semantica KG service error: {exc}")
+        for e in res.get("entities", []) or []:
+            t = _rich_flat(e)
+            lab = ((e.get("label") or e.get("type")) if isinstance(e, dict) else "") or ""
+            if not t:
+                continue
+            k = (t.lower(), lab.lower())
+            ents.setdefault(k, {"text": t, "label": lab or "UNKNOWN",
+                                "confidence": e.get("confidence") if isinstance(e, dict) else None})
+        for r in res.get("relations", []) or []:
+            if not isinstance(r, dict):
+                continue
+            s = _rich_flat(r.get("source") or r.get("subject"))
+            o = _rich_flat(r.get("target") or r.get("object"))
+            p = (r.get("relation") or r.get("type") or r.get("predicate") or "").strip()
+            if not (s and o and p):
+                continue
+            k = (s.lower(), p.lower(), o.lower())
+            if k in seen_rel:
+                continue
+            seen_rel.add(k)
+            rels.append({"source": s, "relation": p, "target": o, "confidence": r.get("confidence")})
+    return {"entities": list(ents.values()), "relations": rels, "docs_scanned": len(sources)}
+
+
 # ── Workspace-scoped glossary quality (atlas #629 workspace-first) — twins of the repo endpoints, so the
 # glossary panel + governance address the workspace directly (repo is a later override). Merge/resolution
 # proposals are workspace-scoped (repository_id null) and approved in the workspace Governance surface.

@@ -257,6 +257,23 @@ def graph_post(path: str, payload: dict) -> dict:
         return r.json()
 
 
+def semantica_svc_extract(text_in: str, *, method: str = "llm", timeout: float = 90.0) -> dict:
+    """Call the Semantica KG service (slim cloud build) to extract TYPED entities + relations from text
+    (atlas rich-KG, additive alongside graph-svc). POST /api/enrich/extract, X-API-Key auth. Returns
+    {entities, relations}; raises if SEMANTICA_SVC_URL is unset (caller gates on it)."""
+    import httpx
+
+    if not settings.SEMANTICA_SVC_URL:
+        raise RuntimeError("SEMANTICA_SVC_URL unset")
+    base = settings.SEMANTICA_SVC_URL.rstrip("/")
+    headers = {"X-API-Key": settings.SEMANTICA_SVC_TOKEN or ""}
+    with httpx.Client(timeout=timeout) as client:
+        r = client.post(base + "/api/enrich/extract", headers=headers,
+                        json={"text": text_in, "method": method})
+        r.raise_for_status()
+        return r.json()
+
+
 def extract_doc_texts(db: Session, workspace_id: str) -> List[dict]:
     """Each workspace doc's current-revision markdown → [{id: <namespaced doc id>, text}] for content
     extraction (#621). Node id matches the structural graph so terms link to the right doc node."""

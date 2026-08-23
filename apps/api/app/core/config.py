@@ -175,6 +175,11 @@ class Settings(BaseSettings):
     GRAPH_SVC_TOKEN: Optional[str] = None
     SEMANTICA_URL: Optional[str] = None
     SEMANTICA_API_KEY: Optional[str] = None
+    # Semantica KG service (slim cloud build) — the richer glossary/KG layer (typed entity/relation
+    # extraction, ontology, provenance) that runs ALONGSIDE the native graph-svc glossary. Additive +
+    # opt-in: the rich-KG endpoints 503 when SEMANTICA_SVC_URL is unset. Token sent as X-API-Key.
+    SEMANTICA_SVC_URL: Optional[str] = None
+    SEMANTICA_SVC_TOKEN: Optional[str] = None
     # Document parsing (atlas #648): the Docling parse-svc. When set, doc_import routes PDF/Word here for
     # high-fidelity markdown; it FALLS BACK to the in-process pypdf/python-docx parser on any failure, so
     # this is a fidelity upgrade, never a hard dependency. PARSE_SVC_TOKEN is sent as X-Internal-Token.
