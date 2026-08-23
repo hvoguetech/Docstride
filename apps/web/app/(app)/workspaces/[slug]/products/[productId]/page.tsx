@@ -5,14 +5,15 @@
 // source of truth. Agent drafts; a human confirms.
 
 import { useState } from 'react';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
+import { toast } from 'sonner';
 import { apiFetch, useApi } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Textarea } from '@/components/ui/textarea';
-import { Boxes, ArrowLeft, Loader2, Sparkles, CheckCircle2, FolderOpen, FileText } from 'lucide-react';
+import { Boxes, ArrowLeft, Loader2, Sparkles, CheckCircle2, FolderOpen, FileText, MessageSquare } from 'lucide-react';
 import { ModelView, type PModel } from '../product-model-view';
 
 interface Product {
@@ -23,6 +24,7 @@ interface Product {
 
 export default function ProductDetailPage() {
   const params = useParams();
+  const router = useRouter();
   const slug = params.slug as string;
   const productId = params.productId as string;
   const { data: product, loading, error, refetch } = useApi<Product>(`/workspaces/${slug}/products/${productId}`);
@@ -30,7 +32,25 @@ export default function ProductDetailPage() {
   const [text, setText] = useState('');
   const [onboarding, setOnboarding] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [starting, setStarting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  // Start a Builder chat scoped to THIS product — replies ground on its Product Model (Flow 2). Create
+  // the (product-bound) session, then open it in the Builder via the ?chat= deep-link.
+  async function discussInBuilder() {
+    if (starting || !product) return;
+    setStarting(true); setActionError(null);
+    try {
+      const s = await apiFetch<{ id: string }>(`/workspaces/${slug}/chat-sessions`, {
+        method: 'POST',
+        body: JSON.stringify({ product_id: productId, title: `Chat · ${product.name}` }),
+      });
+      router.push(`/builder?ws=${slug}&chat=${s.id}`);
+    } catch (e: any) {
+      toast.error(e?.message || 'Could not start a chat');
+      setStarting(false);
+    }
+  }
 
   async function onboard() {
     if (!text.trim() || onboarding) return;
@@ -72,6 +92,10 @@ export default function ProductDetailPage() {
             <h1 className="text-2xl font-bold">{product.name}</h1>
             {product.description && <p className="text-sm text-muted-foreground">{product.description}</p>}
           </div>
+          <Button onClick={discussInBuilder} disabled={starting} size="sm" className="ml-auto gap-1.5">
+            {starting ? <Loader2 className="h-4 w-4 animate-spin" /> : <MessageSquare className="h-4 w-4" />}
+            Discuss in Builder
+          </Button>
         </div>
       </div>
 

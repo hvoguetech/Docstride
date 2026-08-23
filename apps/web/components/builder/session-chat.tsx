@@ -12,7 +12,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch, getToken, API_URL } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
-import { Loader2, Send, Sparkles, ArrowUpRight, FileText, X, Puzzle, Copy, GitFork, AtSign, Download, GitMerge, Search, Quote } from 'lucide-react';
+import { Loader2, Send, Sparkles, ArrowUpRight, FileText, X, Puzzle, Copy, GitFork, AtSign, Download, GitMerge, Search, Quote, Boxes } from 'lucide-react';
 import { toast } from 'sonner';
 import { ComposerPlusMenu } from './composer-plus-menu';
 import { ComposerActionsHeader } from './composer-actions-header';
@@ -585,12 +585,20 @@ export function SessionChat({
                 {m.role === 'assistant' && (m.meta as any)?.grounding?.docs?.length ? (
                   <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
                     <span className="opacity-70">Grounded on</span>
-                    {((m.meta as any).grounding.docs as { id: string; title: string }[]).map((d) => (
-                      <button key={d.id} type="button" onClick={() => onOpenSpec?.(d.id)}
-                        title={`Open “${d.title}”`}
-                        className="inline-flex items-center gap-1 rounded border bg-background px-1.5 py-0.5 hover:bg-accent">
-                        <FileText className="h-3 w-3 shrink-0" /> <span className="max-w-[160px] truncate">{d.title}</span>
-                      </button>
+                    {((m.meta as any).grounding.docs as { id: string; title: string; kind?: string }[]).map((d) => (
+                      d.kind === 'product' ? (
+                        // A Product Model isn't a doc → show it as a (non-navigating) chip.
+                        <span key={d.id} title={d.title}
+                          className="inline-flex items-center gap-1 rounded border bg-background px-1.5 py-0.5">
+                          <Boxes className="h-3 w-3 shrink-0" /> <span className="max-w-[180px] truncate">{d.title}</span>
+                        </span>
+                      ) : (
+                        <button key={d.id} type="button" onClick={() => onOpenSpec?.(d.id)}
+                          title={`Open “${d.title}”`}
+                          className="inline-flex items-center gap-1 rounded border bg-background px-1.5 py-0.5 hover:bg-accent">
+                          <FileText className="h-3 w-3 shrink-0" /> <span className="max-w-[160px] truncate">{d.title}</span>
+                        </button>
+                      )
                     ))}
                   </div>
                 ) : null}

@@ -32,6 +32,7 @@ router = APIRouter()
 class ChatSessionCreate(BaseModel):
     title: Optional[str] = None
     repository_id: Optional[str] = None  # optional project grounding
+    product_id: Optional[str] = None     # optional Product scope → replies ground on its Product Model
 
 
 class ChatMessageIn(BaseModel):
@@ -88,6 +89,7 @@ def _session_dict(s: ChatSession, last: Optional[SessionMessage] = None, count: 
         "workspace_id": str(s.workspace_id) if s.workspace_id else None,
         "repository_id": str(s.repository_id) if s.repository_id else None,
         "document_id": str(s.document_id) if s.document_id else None,
+        "product_id": str(s.product_id) if getattr(s, "product_id", None) else None,
         "title": s.title,
         "folder": s.folder,
         "created_by_id": str(s.created_by_id) if s.created_by_id else None,
@@ -142,9 +144,19 @@ async def create_chat_session(
         if not repo:
             raise HTTPException(status_code=404, detail="Project not found in this workspace")
         repository_id = repo.id
+    product_id = None
+    if data.product_id:
+        from ..models.product import Product
+        product = db.query(Product).filter(
+            Product.id == data.product_id, Product.workspace_id == workspace.id
+        ).first()
+        if not product:
+            raise HTTPException(status_code=404, detail="Product not found in this workspace")
+        product_id = product.id
     s = ChatSession(
         workspace_id=workspace.id,
         repository_id=repository_id,
+        product_id=product_id,
         title=(data.title or None),
         created_by_id=current_user.id,
     )
@@ -506,6 +518,44 @@ def _edit_impact(db: Session, document, draft_body: str) -> Optional[dict]:
     return {"removed_ids": removed[:20], "added_ids": added[:20], "sections": counts}
 
 
+def _product_model_grounding(product) -> Optional[tuple]:
+    """Render a product's confirmed Product Model (else its draft) as a compact grounding block +
+    a citation source, so a product-scoped chat answers FROM the model (atlas — Flow 2 / enhance).
+    Returns (context_text, source_dict) or None when the product has no model yet."""
+    model = getattr(product, "model", None) or getattr(product, "model_draft", None)
+    if not isinstance(model, dict) or not model:
+        return None
+    import json as _json
+    parts = [f"# Product: {product.name}"]
+    thesis = (model.get("thesis") or "").strip() if isinstance(model.get("thesis"), str) else model.get("thesis")
+    if thesis:
+        parts.append(f"Thesis: {thesis}")
+    ident = model.get("identity")
+    if ident:
+        parts.append("Identity: " + (ident if isinstance(ident, str) else _json.dumps(ident)))
+    for key, label in (("personas", "Personas"), ("features", "Features"), ("glossary", "Glossary"),
+                       ("decisions", "Decisions"), ("assumptions", "Assumptions"),
+                       ("open_questions", "Open questions")):
+        items = model.get(key) or []
+        if not isinstance(items, list) or not items:
+            continue
+        lines = []
+        for it in items[:30]:
+            if isinstance(it, dict):
+                name = (it.get("name") or it.get("term") or it.get("title") or "").strip()
+                desc = (it.get("description") or it.get("definition") or it.get("text")
+                        or it.get("rationale") or "").strip()
+                lines.append(f"- {name}: {desc}".rstrip(": ").strip())
+            else:
+                lines.append(f"- {it}")
+        parts.append(f"{label}:\n" + "\n".join(lines))
+    text = "\n\n".join(p for p in parts if p).strip()[:8000]
+    if not text:
+        return None
+    source = {"id": str(product.id), "title": f"{product.name} — Product Model", "kind": "product"}
+    return text, source
+
+
 def _try_spec_edit(db: Session, s: ChatSession, current_user: User, ref_ids: list) -> Optional[dict]:
     """When this chat is attached to a spec, a message that intends to CHANGE the spec should actually
     edit it — stage the change as a draft to review — instead of only replying (atlas). Classify the
@@ -747,6 +797,18 @@ async def assistant_reply(
         rev = db.query(DocumentRevision).filter(
             DocumentRevision.id == doc.current_revision_id).first()
         return ((rev.content_text if rev else "") or "").strip()[:limit]
+
+    # (a0) The product this chat is scoped to — ground the answer on its Product Model, the source of
+    # truth for the product (Flow 2 / enhance). Injected first so it frames everything below.
+    if getattr(s, "product_id", None):
+        from ..models.product import Product
+        product = db.query(Product).filter(Product.id == s.product_id).first()
+        pg = _product_model_grounding(product) if product else None
+        if pg:
+            context += ("This chat is about a product — ground your answer in its Product Model (the "
+                        "source of truth); if the model doesn't cover the question, say so:\n\n"
+                        f"{pg[0]}\n\n")
+            grounding_docs.append(pg[1])
 
     # (a) The bound spec — a spec-attached chat should answer FROM the spec, not ignore it.
     if s.document_id:
