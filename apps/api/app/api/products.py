@@ -273,6 +273,53 @@ async def unbind_project(
     return {"status": "unbound", "product_id": str(product_id), "repository_id": str(repository_id)}
 
 
+class BindDocumentRequest(BaseModel):
+    document_id: str
+
+
+@router.post("/{product_id}/documents")
+async def bind_document(
+    slug: str, product_id: str, data: BindDocumentRequest,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Attach an existing workspace spec/document to this product (sets ``documents.product_id``) and
+    re-home it into the product's Documents folder — so a pre-existing spec (e.g. one made via /spec)
+    becomes part of the product: an enhance target + a product-first grounding source. Member/admin-
+    gated. A doc belongs to ≤1 product, so this reassigns if it was on another."""
+    ws = get_workspace_or_404(slug, db)
+    _require_member_admin(ws, current_user)
+    p = _product_or_404(db, ws, product_id)
+    doc = db.query(Document).filter(
+        Document.id == data.document_id, Document.workspace_id == ws.id).first()
+    if not doc:
+        raise HTTPException(404, "Document not found in this workspace")
+    doc.product_id = p.id
+    fid = _ensure_product_folder(db, ws, p)  # re-home into the product's folder (best-effort)
+    if fid:
+        doc.folder_id = uuid.UUID(fid)
+    db.commit()
+    return {"status": "bound", "product_id": str(p.id), "document_id": str(doc.id)}
+
+
+@router.delete("/{product_id}/documents/{document_id}")
+async def unbind_document(
+    slug: str, product_id: str, document_id: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Detach a spec/document from this product (``product_id`` → NULL). Leaves the doc + its folder
+    in place; only the product link is removed. Member/admin-gated."""
+    ws = get_workspace_or_404(slug, db)
+    _require_member_admin(ws, current_user)
+    _product_or_404(db, ws, product_id)
+    doc = db.query(Document).filter(
+        Document.id == document_id, Document.workspace_id == ws.id,
+        Document.product_id == product_id).first()
+    if doc:
+        doc.product_id = None
+        db.commit()
+    return {"status": "unbound", "product_id": str(product_id), "document_id": str(document_id)}
+
+
 # ── Flow 1: onboard (draft a Product Model to reflect back) → confirm ──────────────────────────────
 # NOTE: onboard is a SYNC def on purpose — the LLM call is blocking, so FastAPI runs it in a
 # threadpool and it never blocks the event loop (no run/Celery machinery for this interactive step).

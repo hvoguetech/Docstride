@@ -13,7 +13,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Textarea } from '@/components/ui/textarea';
-import { Boxes, ArrowLeft, Loader2, Sparkles, CheckCircle2, FolderOpen, FileText, MessageSquare } from 'lucide-react';
+import { Boxes, ArrowLeft, Loader2, Sparkles, CheckCircle2, FolderOpen, FileText, MessageSquare, Plus } from 'lucide-react';
 import { ModelView, type PModel } from '../product-model-view';
 
 interface Product {
@@ -102,7 +102,7 @@ export default function ProductDetailPage() {
       {actionError && <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">{actionError}</div>}
 
       {/* Documents — the product's folder + scaffolded knowledge base (atlas #662/#663) */}
-      {product.folder_id && <ProductDocsCard slug={slug} folderId={product.folder_id} />}
+      {product.folder_id && <ProductDocsCard slug={slug} folderId={product.folder_id} productId={productId} />}
 
       {/* Onboard — teach the product from a doc */}
       <Card>
@@ -165,23 +165,72 @@ export default function ProductDetailPage() {
 
 // The product's Documents folder (atlas #662) + its scaffolded knowledge base (#663). Lists the
 // folder's immediate contents; a document opens deep-linked in the Documents explorer.
-function ProductDocsCard({ slug, folderId }: { slug: string; folderId: string }) {
-  const { data, loading } = useApi<{
+function ProductDocsCard({ slug, folderId, productId }: { slug: string; folderId: string; productId: string }) {
+  const { data, loading, refetch } = useApi<{
     folders: { id: string; name: string }[];
     documents: { id: string; title: string }[];
   }>(`/workspaces/${slug}/folders/${folderId}/contents`);
   const folders = data?.folders ?? [];
   const docs = data?.documents ?? [];
+
+  // Attach an EXISTING workspace spec to this product (sets documents.product_id + re-homes it into
+  // the product folder). candidates=null → picker closed; [] → loaded, none available.
+  const [candidates, setCandidates] = useState<{ id: string; title: string; product_id?: string | null }[] | null>(null);
+  const [sel, setSel] = useState('');
+  const [attaching, setAttaching] = useState(false);
+
+  async function openPicker() {
+    setSel(''); setCandidates(null);
+    try {
+      const r = await apiFetch<{ documents: { id: string; title: string; product_id?: string | null }[] }>(
+        `/workspaces/${slug}/documents`);
+      // Offer docs not already on THIS product (already-attached ones show in the list above).
+      setCandidates((r.documents ?? []).filter((d) => (d.product_id ?? null) !== productId));
+    } catch { setCandidates([]); }
+  }
+  async function attach() {
+    if (!sel || attaching) return;
+    setAttaching(true);
+    try {
+      await apiFetch(`/workspaces/${slug}/products/${productId}/documents`, {
+        method: 'POST', body: JSON.stringify({ document_id: sel }),
+      });
+      toast.success('Spec attached to this product');
+      setCandidates(null); setSel(''); refetch();
+    } catch (e: any) { toast.error(e?.message || 'Could not attach the spec'); }
+    finally { setAttaching(false); }
+  }
+
   return (
     <Card>
       <CardHeader>
         <div className="flex items-center justify-between">
           <CardTitle className="flex items-center gap-2 text-base"><FolderOpen className="h-4 w-4" /> Documents</CardTitle>
-          <Button variant="outline" size="sm" asChild>
-            <Link href={`/workspaces/${slug}/docs`}>Open in Documents</Link>
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" onClick={openPicker} className="gap-1">
+              <Plus className="h-3.5 w-3.5" /> Attach spec
+            </Button>
+            <Button variant="outline" size="sm" asChild>
+              <Link href={`/workspaces/${slug}/docs`}>Open in Documents</Link>
+            </Button>
+          </div>
         </div>
         <CardDescription>This product&apos;s folder — where onboarding uploads land and its knowledge base lives.</CardDescription>
+        {candidates !== null && (
+          <div className="mt-2 flex flex-wrap items-center gap-2 rounded-md border bg-muted/40 p-2">
+            <select value={sel} onChange={(e) => setSel(e.target.value)}
+              className="h-8 min-w-0 flex-1 rounded-md border bg-background px-2 text-sm">
+              <option value="">{candidates.length ? 'Select a spec to attach…' : 'No other specs in this workspace'}</option>
+              {candidates.map((d) => (
+                <option key={d.id} value={d.id}>{d.title || 'Untitled'}{d.product_id ? ' (on another product)' : ''}</option>
+              ))}
+            </select>
+            <Button size="sm" onClick={attach} disabled={!sel || attaching} className="gap-1">
+              {attaching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />} Attach
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setCandidates(null)} disabled={attaching}>Cancel</Button>
+          </div>
+        )}
       </CardHeader>
       <CardContent>
         {loading ? (
