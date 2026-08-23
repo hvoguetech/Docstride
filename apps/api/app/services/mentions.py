@@ -364,6 +364,54 @@ def mark_all_read(db: Session, user_id) -> int:
     return n
 
 
+def mark_read_bulk(db: Session, user_id, mention_ids) -> int:
+    """Mark a set of the user's mentions read — powers thread-level 'mark read' (all a thread's
+    mentions at once). Scoped to the user; unknown/foreign ids are ignored."""
+    ids = [str(i) for i in (mention_ids or []) if i]
+    if not ids:
+        return 0
+    now = datetime.now(timezone.utc)
+    n = (
+        db.query(Mention)
+        .filter(Mention.mentioned_user_id == user_id, Mention.id.in_(ids), Mention.is_read.is_(False))
+        .update({Mention.is_read: True, Mention.read_at: now}, synchronize_session=False)
+    )
+    db.commit()
+    return n
+
+
+def inbox_threads(db: Session, user_id, *, unread_only: bool = False, limit: int = 200) -> list[dict]:
+    """Group the user's mentions into THREADS by target entity (issue / doc / chat), mirroring
+    threaded comments. Fetches a recent window, resolves each mention's context (which carries a
+    ``thread_key``), and groups preserving newest-activity-first order. Each thread carries its member
+    mention contexts, an unread count, and the latest activity for the collapsed row."""
+    rows = inbox_items(db, user_id, unread_only=unread_only, limit=limit, offset=0)
+    threads: list[dict] = []
+    by_key: dict[str, dict] = {}
+    for m in rows:
+        ctx = resolve_context(db, m)
+        key = ctx.get("thread_key") or f"mention:{ctx['id']}"
+        t = by_key.get(key)
+        if t is None:
+            t = {
+                "thread_key": key,
+                "title": ctx.get("thread_title") or ctx.get("title"),
+                "link": ctx.get("link"),
+                "source_type": ctx.get("source_type"),
+                "latest_at": ctx.get("created_at"),
+                "unread": 0,
+                "items": [],
+            }
+            by_key[key] = t
+            threads.append(t)  # rows are newest-first → threads land in latest-activity order
+        t["items"].append(ctx)
+        if not ctx.get("is_read"):
+            t["unread"] += 1
+    for t in threads:
+        t["count"] = len(t["items"])
+    return threads
+
+
 def _snippet(text: Optional[str], limit: int = 140) -> Optional[str]:
     """A short, single-line preview of a mention's source text for the inbox / Slack DM — collapses
     whitespace and truncates with an ellipsis. None/empty in → None out."""
@@ -392,6 +440,10 @@ def resolve_context(db: Session, mention: Mention) -> dict:
     title = "(source unavailable)"
     link = None
     preview: Optional[str] = None
+    # A stable per-conversation key so the inbox can THREAD mentions by their target entity (issue /
+    # doc / chat) — mirroring threaded comments. thread_title is the entity's name (no per-mention verb).
+    thread_key = f"mention:{mention.id}"
+    thread_title: Optional[str] = None
 
     def issue_link(issue):
         return f"/{owner_name}/{repo_name}/issues/{issue.number}" if owner_name and repo_name else None
@@ -410,6 +462,8 @@ def resolve_context(db: Session, mention: Mention) -> dict:
         if issue is not None:
             verb = "commented on" if mention.source_type == "issue_comment" else "mentioned you in"
             title = f"#{issue.number} {issue.title}"
+            thread_key = f"issue:{issue.id}"
+            thread_title = title
             link = (issue_link(issue) + ("#comments" if mention.source_type == "issue_comment" else "")) if issue_link(issue) else None
             title = f"{verb} {title}"
             preview = _snippet(c.body) if mention.source_type == "issue_comment" else _snippet(issue.body)
@@ -422,6 +476,8 @@ def resolve_context(db: Session, mention: Mention) -> dict:
         if doc is not None:
             verb = "commented on" if mention.source_type == "doc_comment" else "mentioned you in"
             title = f"{verb} {doc.title}"
+            thread_key = f"doc:{doc_id}"
+            thread_title = doc.title
             link = doc_link(doc_id)
             # Repo-less (workspace) spec: no owner/repo, so deep-link to the workspace doc reader instead.
             if link is None and mention.workspace_id:
@@ -436,6 +492,8 @@ def resolve_context(db: Session, mention: Mention) -> dict:
         doc = db.query(Document).filter(Document.id == mention.source_id).first()
         if doc is not None:
             title = f"shared “{doc.title}” with you"
+            thread_key = f"doc:{doc.id}"
+            thread_title = doc.title
             link = doc_link(mention.source_id)
     elif mention.source_type == "chat_ask":
         # The "Ask" CTA on a chat: someone pulled you into a conversation. source_id is the ask
@@ -450,6 +508,8 @@ def resolve_context(db: Session, mention: Mention) -> dict:
         if session is not None:
             label = session.title or "a chat"
             title = f"asked for your input in “{label}”"
+            thread_key = f"chat:{session.id}"
+            thread_title = label
             # Anchor the deep-link to the ask message so the Builder scrolls to (and highlights) that
             # exact turn — the quoted line lives there — rather than just opening the conversation.
             link = f"/builder?chat={session.id}&msg={msg.id}"
@@ -460,6 +520,8 @@ def resolve_context(db: Session, mention: Mention) -> dict:
         "id": str(mention.id),
         "source_type": mention.source_type,
         "title": title,
+        "thread_key": thread_key,
+        "thread_title": thread_title or title,
         "preview": preview,
         "link": link,
         "is_read": mention.is_read,

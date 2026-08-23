@@ -6,6 +6,7 @@ and exposes read-state management. Strictly self-scoped: a user only ever sees t
 own mentions.
 """
 
+from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
@@ -20,17 +21,20 @@ router = APIRouter()
 @router.get("")
 async def list_inbox(
     unread_only: bool = False,
-    limit: int = 50,
+    limit: int = 200,
     offset: int = 0,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """The current user's mention inbox, newest-first, with an unread count."""
-    limit = max(1, min(limit, 100))
+    """The current user's mention inbox, THREADED by target entity (issue / doc / chat) — mirroring
+    threaded comments — newest activity first, with a global unread count. ``items`` (flat) is kept
+    for back-compat."""
+    limit = max(1, min(limit, 300))
     items = mentions.inbox_items(
         db, current_user.id, unread_only=unread_only, limit=limit, offset=offset
     )
     return {
+        "threads": mentions.inbox_threads(db, current_user.id, unread_only=unread_only, limit=limit),
         "items": [mentions.resolve_context(db, m) for m in items],
         "unread_count": mentions.unread_count(db, current_user.id),
     }
@@ -52,6 +56,22 @@ async def inbox_mark_all_read(
 ):
     """Mark every unread mention for the current user as read."""
     n = mentions.mark_all_read(db, current_user.id)
+    return {"marked_read": n}
+
+
+class BulkReadRequest(BaseModel):
+    ids: list[str] = []
+
+
+@router.post("/read")
+async def inbox_mark_read_bulk(
+    body: BulkReadRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Mark a set of mentions read at once — powers thread-level 'mark read' (all a thread's mentions).
+    Scoped to the current user; foreign/unknown ids are ignored."""
+    n = mentions.mark_read_bulk(db, current_user.id, body.ids)
     return {"marked_read": n}
 
 
