@@ -22,6 +22,7 @@ import { ProposalsSection } from '@/components/governance/proposals-section';
 import { DecisionsSection } from '@/components/governance/decisions-section';
 import { GlossaryQualityPanel } from '@/components/governance/glossary-quality-panel';
 import { GlossaryPolicyCard } from '@/components/governance/glossary-policy-card';
+import { RichKgPanel } from '@/components/governance/rich-kg-panel';
 
 const TABS = new Set(['decide', 'decisions', 'glossary']);
 
@@ -105,6 +106,7 @@ export default function WorkspaceGovernancePage() {
               </Card>
               <GlossaryPolicyCard wsSlug={slug} />
               <GlossaryQualityPanel wsSlug={slug} />
+              <RichKgPanel wsSlug={slug} />
             </>
           )}
         </TabsContent>
