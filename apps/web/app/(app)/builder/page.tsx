@@ -488,6 +488,31 @@ export default function BuilderPage() {
 
   useEffect(() => { loadSpecs(); }, [loadSpecs]);
 
+  // Bind the active chat's spec to the Spec tab whenever the session (once loaded) has a document_id —
+  // for ANY path that opens a session, not just the rail click (pickSession). Deep-links (/builder?chat=…),
+  // shared links, inbox links, and refresh only set activeSessionId, so a promoted chat's Spec tab sat
+  // blank until /spec re-bound it (atlas). Binds ONCE per session (boundSessionRef) so it doesn't fight
+  // deliberate in-session navigation to a different spec (e.g. clicking a grounding-citation chip).
+  const boundSessionRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!activeSessionId) { boundSessionRef.current = null; return; }
+    if (boundSessionRef.current === activeSessionId) return;
+    const sess = sessions.find((s) => s.id === activeSessionId);
+    if (!sess) return;                       // sessions not loaded yet → wait for them
+    boundSessionRef.current = activeSessionId;
+    const docId = sess.document_id || null;
+    if (!docId) return;                      // an unpromoted chat — leave the Spec tab as-is
+    if (activeDoc?.docId === docId) return;  // already showing this spec
+    const row = allSpecs.find((s) => s.id === docId);
+    if (row?.owner && row?.repo) {
+      setActiveRepo(`${row.owner}/${row.repo}`);
+      setActiveDoc({ owner: row.owner, repo: row.repo, docId });
+    } else {
+      setActiveRepo('');
+      setActiveDoc({ slug: workspaceSlug, docId });   // repo-less workspace spec
+    }
+  }, [activeSessionId, sessions, allSpecs, workspaceSlug, activeDoc?.docId]);
+
   // Document types the platform (+ this workspace) supports — power the "+ New" menu. Scoped to the
   // active project when one is bound, else the workspace; empty → the menu falls back to Product Spec.
   useEffect(() => {
