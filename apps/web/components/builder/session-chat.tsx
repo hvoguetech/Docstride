@@ -45,6 +45,13 @@ const SEARCH_CMD = /^\/search(?:\s+([\s\S]*))?$/i;
 // in the Preview pane. Group 1 = the optional revision number.
 const PREVIEW_CMD = /^\/preview(?:\s+v?(\d+))?\s*$/i;
 
+// Slash commands offered by the composer autosuggest (shown while typing "/…" before any argument).
+const SLASH_COMMANDS: { cmd: string; desc: string }[] = [
+  { cmd: '/spec', desc: 'Turn this chat into a spec (drafted from the conversation)' },
+  { cmd: '/preview', desc: 'Render an interactive prototype of the spec in the Preview pane' },
+  { cmd: '/search', desc: 'Search across all specs in this workspace' },
+];
+
 function fmtBytes(n: number): string {
   if (!Number.isFinite(n) || n < 1024) return `${Math.max(0, n | 0)} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
@@ -127,6 +134,8 @@ export function SessionChat({
   const [resolvedDrafts, setResolvedDrafts] = useState<Record<string, 'published' | 'discarded'>>({});
   // Clarify MCQ cards, once answered: message id → chosen intent, so the options lock after a pick.
   const [clarifyDone, setClarifyDone] = useState<Record<string, string>>({});
+  // Highlighted row in the slash-command autosuggest (↑/↓); Tab/Enter accepts it.
+  const [slashIdx, setSlashIdx] = useState(0);
   const [draftActing, setDraftActing] = useState(false);
   const [forking, setForking] = useState(false);
   // Open the "Ask" dialog for this conversation (pull a teammate/team into the chat via the inbox).
@@ -482,6 +491,15 @@ export function SessionChat({
 
   const isSpecCmd = SPEC_CMD.test(draft.trim());
   const isSearchCmd = SEARCH_CMD.test(draft.trim());
+  const isPreviewCmd = PREVIEW_CMD.test(draft.trim());
+  // Slash-command autosuggest: show while typing a command token ("/", "/s", "/spec") — hidden once a
+  // space/argument is added, so it never blocks normal typing. Matched by prefix.
+  const slashMatch = draft.match(/^\/(\w*)$/);
+  const cmdSuggestions = slashMatch
+    ? SLASH_COMMANDS.filter((c) => c.cmd.slice(1).startsWith(slashMatch[1].toLowerCase()))
+    : [];
+  const activeCmdIdx = cmdSuggestions.length ? Math.min(slashIdx, cmdSuggestions.length - 1) : 0;
+  const acceptCmd = (cmd: string) => { setDraft(cmd + ' '); setSlashIdx(0); composerRef.current?.focus(); };
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -729,6 +747,21 @@ export function SessionChat({
             ))}
           </div>
         )}
+        {/* Slash-command autosuggest — appears while typing "/…"; ↑/↓ to move, Tab/Enter to accept. */}
+        {cmdSuggestions.length > 0 && (
+          <div className="mb-1.5 overflow-hidden rounded-md border bg-popover shadow-md">
+            {cmdSuggestions.map((c, i) => (
+              <button key={c.cmd} type="button"
+                onMouseEnter={() => setSlashIdx(i)}
+                onClick={() => acceptCmd(c.cmd)}
+                className={cn('flex w-full items-baseline gap-2 px-3 py-1.5 text-left text-sm',
+                  i === activeCmdIdx ? 'bg-accent' : 'hover:bg-accent/50')}>
+                <code className="shrink-0 font-medium text-primary">{c.cmd}</code>
+                <span className="truncate text-xs text-muted-foreground">{c.desc}</span>
+              </button>
+            ))}
+          </div>
+        )}
         <div className="flex items-end gap-2">
           <ComposerPlusMenu workspaceSlug={slug} onInsert={insertIntoDraft} productId={productId}
                             onUploaded={(fs) => setAttachments((p) => [...p, ...fs])}
@@ -751,8 +784,22 @@ export function SessionChat({
           <Textarea
             ref={composerRef}
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }}
+            onChange={(e) => { setDraft(e.target.value); setSlashIdx(0); }}
+            onKeyDown={(e) => {
+              // Slash-command autosuggest: navigate + accept while typing a partial command. A fully
+              // typed command (e.g. "/spec") lets Enter fall through to send/run.
+              if (cmdSuggestions.length > 0) {
+                if (e.key === 'ArrowDown') { e.preventDefault(); setSlashIdx((i) => Math.min(i + 1, cmdSuggestions.length - 1)); return; }
+                if (e.key === 'ArrowUp') { e.preventDefault(); setSlashIdx((i) => Math.max(i - 1, 0)); return; }
+                if (e.key === 'Tab') { e.preventDefault(); acceptCmd(cmdSuggestions[activeCmdIdx].cmd); return; }
+                if (e.key === 'Escape') { e.preventDefault(); setSlashIdx(0); return; }
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  const exact = SLASH_COMMANDS.some((c) => c.cmd === draft.trim().toLowerCase());
+                  if (!exact) { e.preventDefault(); acceptCmd(cmdSuggestions[activeCmdIdx].cmd); return; }
+                }
+              }
+              if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+            }}
             placeholder="Message…   ·   /spec to turn this chat into a spec   ·   /preview to prototype it   ·   /search to search all specs   ·   (Enter to send, Shift+Enter for newline)"
             className="min-h-[44px] max-h-40 flex-1 resize-none"
           />
@@ -772,6 +819,12 @@ export function SessionChat({
           <p className="mt-1.5 flex items-center gap-1 text-xs text-muted-foreground">
             <Search className="h-3 w-3" />
             Searches across all specs in this workspace{draft.trim().length > '/search'.length ? ' for your query' : ''} — opens the search browser.
+          </p>
+        )}
+        {isPreviewCmd && (
+          <p className="mt-1.5 flex items-center gap-1 text-xs text-muted-foreground">
+            <Sparkles className="h-3 w-3" />
+            Builds an interactive prototype of the spec, shown in the Preview pane.
           </p>
         )}
       </div>
