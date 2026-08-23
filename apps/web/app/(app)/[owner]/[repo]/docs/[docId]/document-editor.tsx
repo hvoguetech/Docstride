@@ -143,7 +143,45 @@ interface DocComment {
   revision_number?: number | null;
   line_start?: number | null;
   line_end?: number | null;
+  parent_comment_id?: string | null;   // threading (atlas #599) → nested render
   created_at: string;
+}
+
+// Recursive nested (threaded) render of a general comment + its replies — mirrors the inbox / line
+// comment threads so comments read as a conversation, not a flat list (atlas).
+function GeneralCommentThread({ comment, depth, childrenOf, onToggleResolve, formatDate }: {
+  comment: DocComment;
+  depth: number;
+  childrenOf: (parentId: string) => DocComment[];
+  onToggleResolve: (id: string) => void;
+  formatDate: (d: string) => string;
+}) {
+  const kids = childrenOf(comment.id);
+  return (
+    <div className={depth > 0 ? 'mt-2 border-l pl-3' : ''}>
+      <div className={`rounded-md p-3 text-sm ${comment.resolved ? 'bg-muted/30 opacity-60' : 'bg-muted/50'}`}>
+        <div className="flex items-center justify-between mb-1">
+          <div className="flex items-center space-x-2">
+            <Avatar className="h-5 w-5">
+              <AvatarFallback className="text-[8px]">{comment.author_username.charAt(0).toUpperCase()}</AvatarFallback>
+            </Avatar>
+            <span className="font-medium text-xs">{comment.author_username}</span>
+            {comment.section_ref && <Badge variant="outline" className="text-[10px]">{comment.section_ref}</Badge>}
+            <span className="text-[10px] text-muted-foreground">{formatDate(comment.created_at)}</span>
+          </div>
+          <div className="flex items-center space-x-2">
+            <Checkbox checked={comment.resolved} onCheckedChange={() => onToggleResolve(comment.id)} />
+            <span className="text-[10px] text-muted-foreground">{comment.resolved ? 'Resolved' : 'Resolve'}</span>
+          </div>
+        </div>
+        <p className="text-sm whitespace-pre-wrap">{comment.body}</p>
+      </div>
+      {kids.map((k) => (
+        <GeneralCommentThread key={k.id} comment={k} depth={depth + 1}
+          childrenOf={childrenOf} onToggleResolve={onToggleResolve} formatDate={formatDate} />
+      ))}
+    </div>
+  );
 }
 
 interface DocumentData {
@@ -2025,45 +2063,17 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth, readOnl
                     <CardTitle className="text-sm font-semibold">General Comments</CardTitle>
                   </CardHeader>
                   <CardContent className="space-y-2">
-                    {docComments
-                      .filter((c) => !c.review_id)
-                      .map((comment) => (
-                        <div
-                          key={comment.id}
-                          className={`rounded-md p-3 text-sm ${
-                            comment.resolved ? 'bg-muted/30 opacity-60' : 'bg-muted/50'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between mb-1">
-                            <div className="flex items-center space-x-2">
-                              <Avatar className="h-5 w-5">
-                                <AvatarFallback className="text-[8px]">
-                                  {comment.author_username.charAt(0).toUpperCase()}
-                                </AvatarFallback>
-                              </Avatar>
-                              <span className="font-medium text-xs">{comment.author_username}</span>
-                              {comment.section_ref && (
-                                <Badge variant="outline" className="text-[10px]">
-                                  {comment.section_ref}
-                                </Badge>
-                              )}
-                              <span className="text-[10px] text-muted-foreground">
-                                {formatDate(comment.created_at)}
-                              </span>
-                            </div>
-                            <div className="flex items-center space-x-2">
-                              <Checkbox
-                                checked={comment.resolved}
-                                onCheckedChange={() => handleToggleResolve(comment.id)}
-                              />
-                              <span className="text-[10px] text-muted-foreground">
-                                {comment.resolved ? 'Resolved' : 'Resolve'}
-                              </span>
-                            </div>
-                          </div>
-                          <p className="text-sm">{comment.body}</p>
-                        </div>
-                      ))}
+                    {(() => {
+                      // Nest by parent_comment_id (a reply whose parent isn't in the set is a root).
+                      const general = docComments.filter((c) => !c.review_id);
+                      const ids = new Set(general.map((c) => c.id));
+                      const childrenOf = (pid: string | null) => general.filter(
+                        (c) => ((c.parent_comment_id && ids.has(c.parent_comment_id)) ? c.parent_comment_id : null) === pid);
+                      return childrenOf(null).map((c) => (
+                        <GeneralCommentThread key={c.id} comment={c} depth={0}
+                          childrenOf={childrenOf} onToggleResolve={handleToggleResolve} formatDate={formatDate} />
+                      ));
+                    })()}
                   </CardContent>
                 </Card>
               )}

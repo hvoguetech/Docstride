@@ -144,7 +144,8 @@ function ReactionBar({
 // nested replies, and a reply composer. Used for both line-anchored and outdated threads.
 function CommentCard({
   c,
-  replies,
+  childrenOf,
+  depth = 0,
   meta,
   snapshot,
   readOnly,
@@ -156,7 +157,8 @@ function CommentCard({
   onToggleResolve,
 }: {
   c: LineComment;
-  replies: LineComment[];
+  childrenOf: (id: string) => LineComment[];   // recursive nesting (Reddit-style, atlas #599)
+  depth?: number;
   meta: ReactNode;         // descriptor spans shown after the author name
   snapshot?: string | null; // verbatim outdated snapshot to show above the body, if any
   readOnly: boolean;
@@ -170,6 +172,7 @@ function CommentCard({
   const [replyOpen, setReplyOpen] = useState(false);
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
+  const replies = childrenOf(c.id);
 
   const submit = async () => {
     if (!draft.trim() || busy) return;
@@ -202,18 +205,24 @@ function CommentCard({
       <MarkdownText content={c.body} className="text-sm" />
       <ReactionBar reactions={c.reactions} onReact={(e) => onReact(c.id, e)} readOnly={readOnly} />
 
-      {/* Nested replies */}
+      {/* Nested replies — recurse so replies-to-replies nest (Reddit-style, arbitrary depth). */}
       {replies.length > 0 && (
         <div className="mt-2 space-y-2 border-l-2 border-muted pl-2">
           {replies.map((r) => (
-            <div key={r.id} className="rounded border bg-muted/20 p-2">
-              <div className="mb-0.5 flex items-center gap-2 text-[11px] text-muted-foreground">
-                <span className="font-medium text-foreground">{r.author_username}</span>
-                {r.created_at && <span title={when(r.created_at).abs}>· {when(r.created_at).rel}</span>}
-              </div>
-              <MarkdownText content={r.body} className="text-sm" />
-              <ReactionBar reactions={r.reactions} onReact={(e) => onReact(r.id, e)} readOnly={readOnly} />
-            </div>
+            <CommentCard
+              key={r.id}
+              c={r}
+              childrenOf={childrenOf}
+              depth={depth + 1}
+              meta={null}
+              readOnly={readOnly}
+              owner={owner}
+              repo={repo}
+              slug={slug}
+              onReact={onReact}
+              onReply={onReply}
+              onToggleResolve={onToggleResolve}
+            />
           ))}
         </div>
       )}
@@ -574,7 +583,7 @@ export function LineCommentsView({
                   <CommentCard
                     key={c.id}
                     c={c}
-                    replies={repliesByParent.get(c.id) || []}
+                    childrenOf={(id) => repliesByParent.get(id) || []}
                     readOnly={readOnly}
                     owner={owner}
                     repo={repo}
@@ -615,7 +624,7 @@ export function LineCommentsView({
               <CommentCard
                 key={c.id}
                 c={c}
-                replies={repliesByParent.get(c.id) || []}
+                childrenOf={(id) => repliesByParent.get(id) || []}
                 snapshot={c.anchor_text}
                 readOnly={readOnly}
                 owner={owner}
