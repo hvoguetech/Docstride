@@ -13,7 +13,7 @@ import { apiFetch, getToken, API_URL } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
-import { Loader2, Send, Sparkles, ArrowUpRight, FileText, X, Puzzle, Copy, GitFork, AtSign, Download, GitMerge, Search, Quote, Boxes } from 'lucide-react';
+import { Loader2, Send, Sparkles, ArrowUpRight, FileText, X, Puzzle, Copy, GitFork, AtSign, Download, GitMerge, Search, Quote, Boxes, Monitor } from 'lucide-react';
 import { toast } from 'sonner';
 import { ComposerPlusMenu } from './composer-plus-menu';
 import { ComposerActionsHeader } from './composer-actions-header';
@@ -46,12 +46,18 @@ const SEARCH_CMD = /^\/search(?:\s+([\s\S]*))?$/i;
 // "/preview v3 make it dark"). Parsed in runPreviewCommand.
 const PREVIEW_CMD = /^\/preview(?:\s+([\s\S]*))?$/i;
 
-// Slash commands offered by the composer autosuggest (shown while typing "/…" before any argument).
-const SLASH_COMMANDS: { cmd: string; desc: string }[] = [
-  { cmd: '/spec', desc: 'Turn this chat into a spec (drafted from the conversation)' },
-  { cmd: '/preview', desc: 'Render an interactive prototype of the spec in the Preview pane' },
-  { cmd: '/search', desc: 'Search across all specs in this workspace' },
-];
+// A slash command: its trigger regex + how to run it, plus autosuggest/hint metadata. The single
+// source that drives BOTH the autosuggest menu AND send() dispatch, so they can't drift (the class of
+// bug that let `/preview <prompt>` fall through to the intent router). Built in-component (the `run`
+// callbacks close over the handlers) — see `COMMANDS` below.
+type SlashCommand = {
+  cmd: string;
+  desc: string;   // autosuggest description
+  hint: string;   // one-line hint under the composer while this command is typed
+  icon: React.ComponentType<{ className?: string }>;
+  match: RegExp;  // full-grammar matcher (anchored); group 1 = args
+  run: (m: RegExpMatchArray) => void | Promise<void>;
+};
 
 function fmtBytes(n: number): string {
   if (!Number.isFinite(n) || n < 1024) return `${Math.max(0, n | 0)} B`;
@@ -434,28 +440,35 @@ export function SessionChat({
     } finally { setConverting(false); }
   };
 
+  // The slash-command registry — one entry per command drives autosuggest, the composer hint, the
+  // send-button icon, and send() dispatch. Add a command here and all four stay in sync.
+  const COMMANDS: SlashCommand[] = [
+    { cmd: '/spec', icon: Sparkles,
+      desc: 'Turn this chat into a spec (drafted from the conversation)',
+      hint: 'Turns this conversation into a spec.',
+      match: SPEC_CMD, run: (m) => runSpecCommand((m[1] ?? '').trim()) },
+    { cmd: '/preview', icon: Monitor,
+      desc: 'Render an interactive prototype of the spec in the Preview pane',
+      hint: 'Builds an interactive prototype of the spec, shown in the Preview pane.',
+      match: PREVIEW_CMD, run: (m) => {
+        const args = (m[1] ?? '').trim();
+        const vm = args.match(/^v(\d+)\b\s*([\s\S]*)$/i);   // leading vN → version; rest = steer
+        return runPreviewCommand(vm ? parseInt(vm[1], 10) : undefined, (vm ? vm[2] : args).trim() || undefined);
+      } },
+    { cmd: '/search', icon: Search,
+      desc: 'Search across all specs in this workspace',
+      hint: 'Searches across all specs in this workspace — opens the search browser.',
+      match: SEARCH_CMD, run: (m) => { setSearch({ q: (m[1] ?? '').trim() }); setDraft(''); } },
+  ];
+
   const send = async () => {
     const content = draft.trim();
     if (!content || sending || converting) return;
 
-    // `/search [query]` opens the workspace-wide spec search (across all specs) — not a chat turn.
-    const s = content.match(SEARCH_CMD);
-    if (s) { setSearch({ q: (s[1] ?? '').trim() }); setDraft(''); return; }
-
-    // `/spec [extra prompt]` is a command, not a chat turn — it drafts the spec.
-    const m = content.match(SPEC_CMD);
-    if (m) { await runSpecCommand((m[1] ?? '').trim()); return; }
-
-    // `/preview [vN] [steer]` — send the spec (a version, else current) + optional guidance to the
-    // prototyper agent → HTML in the Preview pane. Not a chat turn.
-    const p = content.match(PREVIEW_CMD);
-    if (p) {
-      const args = (p[1] ?? '').trim();
-      const vm = args.match(/^v(\d+)\b\s*([\s\S]*)$/i);   // leading vN → version; rest = steer
-      const revision = vm ? parseInt(vm[1], 10) : undefined;
-      const instruction = (vm ? vm[2] : args).trim();
-      await runPreviewCommand(revision, instruction || undefined);
-      return;
+    // Slash commands are deterministic (not LLM-classified): dispatch the first whose grammar matches.
+    for (const c of COMMANDS) {
+      const m = content.match(c.match);
+      if (m) { await c.run(m); return; }
     }
 
     setSending(true);
@@ -503,14 +516,13 @@ export function SessionChat({
     setAsking(true);
   };
 
-  const isSpecCmd = SPEC_CMD.test(draft.trim());
-  const isSearchCmd = SEARCH_CMD.test(draft.trim());
-  const isPreviewCmd = PREVIEW_CMD.test(draft.trim());
+  // The command whose full grammar the draft matches (drives the hint + send-button icon).
+  const activeCommand = COMMANDS.find((c) => c.match.test(draft.trim())) || null;
   // Slash-command autosuggest: show while typing a command token ("/", "/s", "/spec") — hidden once a
-  // space/argument is added, so it never blocks normal typing. Matched by prefix.
+  // space/argument is added, so it never blocks normal typing. Matched by prefix against the registry.
   const slashMatch = draft.match(/^\/(\w*)$/);
   const cmdSuggestions = slashMatch
-    ? SLASH_COMMANDS.filter((c) => c.cmd.slice(1).startsWith(slashMatch[1].toLowerCase()))
+    ? COMMANDS.filter((c) => c.cmd.slice(1).startsWith(slashMatch[1].toLowerCase()))
     : [];
   const activeCmdIdx = cmdSuggestions.length ? Math.min(slashIdx, cmdSuggestions.length - 1) : 0;
   const acceptCmd = (cmd: string) => { setDraft(cmd + ' '); setSlashIdx(0); composerRef.current?.focus(); };
@@ -808,7 +820,7 @@ export function SessionChat({
                 if (e.key === 'Tab') { e.preventDefault(); acceptCmd(cmdSuggestions[activeCmdIdx].cmd); return; }
                 if (e.key === 'Escape') { e.preventDefault(); setSlashIdx(0); return; }
                 if (e.key === 'Enter' && !e.shiftKey) {
-                  const exact = SLASH_COMMANDS.some((c) => c.cmd === draft.trim().toLowerCase());
+                  const exact = COMMANDS.some((c) => c.cmd === draft.trim().toLowerCase());
                   if (!exact) { e.preventDefault(); acceptCmd(cmdSuggestions[activeCmdIdx].cmd); return; }
                 }
               }
@@ -819,26 +831,12 @@ export function SessionChat({
           />
           <Button className="h-11 gap-1" disabled={sending || converting || !draft.trim()} onClick={send}>
             {sending || converting ? <Loader2 className="h-4 w-4 animate-spin" />
-              : isSearchCmd ? <Search className="h-4 w-4" />
-              : isSpecCmd ? <Sparkles className="h-4 w-4" /> : <Send className="h-4 w-4" />}
+              : activeCommand ? <activeCommand.icon className="h-4 w-4" /> : <Send className="h-4 w-4" />}
           </Button>
         </div>
-        {isSpecCmd && (
+        {activeCommand && (
           <p className="mt-1.5 flex items-center gap-1 text-xs text-muted-foreground">
-            <Sparkles className="h-3 w-3" />
-            Turns this conversation into a spec{draft.trim().length > '/spec'.length ? ', drafted with your prompt' : ''}.
-          </p>
-        )}
-        {isSearchCmd && (
-          <p className="mt-1.5 flex items-center gap-1 text-xs text-muted-foreground">
-            <Search className="h-3 w-3" />
-            Searches across all specs in this workspace{draft.trim().length > '/search'.length ? ' for your query' : ''} — opens the search browser.
-          </p>
-        )}
-        {isPreviewCmd && (
-          <p className="mt-1.5 flex items-center gap-1 text-xs text-muted-foreground">
-            <Sparkles className="h-3 w-3" />
-            Builds an interactive prototype of the spec, shown in the Preview pane.
+            <activeCommand.icon className="h-3 w-3" /> {activeCommand.hint}
           </p>
         )}
       </div>
