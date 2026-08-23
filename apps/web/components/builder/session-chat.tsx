@@ -10,6 +10,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch, getToken, API_URL } from '@/lib/use-api';
+import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Loader2, Send, Sparkles, ArrowUpRight, FileText, X, Puzzle, Copy, GitFork, AtSign, Download, GitMerge, Search, Quote, Boxes } from 'lucide-react';
@@ -61,7 +62,7 @@ function impactLine(im: { removed_ids?: string[]; added_ids?: string[]; sections
 }
 
 export function SessionChat({
-  slug, sessionId, sessionTitle, boundDocId, productId, onPromoted, onSpecEdited, onForked, onOpenSpec, onImportRepo,
+  slug, sessionId, sessionTitle, boundDocId, productId, refreshSignal, onPromoted, onSpecEdited, onForked, onOpenSpec, onImportRepo,
   onNewSpec, onNewBlankSpec, specs, onSelectSpec, activeSpecId, onOpenScanPicker, onGenerateApp,
   focusMessageId, onFocusHandled,
 }: {
@@ -70,6 +71,9 @@ export function SessionChat({
   sessionTitle?: string | null;
   // The Product this chat is scoped to (if any) — groups its docs first in the "+" docs picker.
   productId?: string | null;
+  // Bumped by the host whenever the spec changed elsewhere (e.g. a merge from the Spec pane) → the
+  // chat re-derives its staged-draft CTA state from the doc, so both surfaces stay in sync.
+  refreshSignal?: number;
   // A turn to scroll to + briefly highlight once (e.g. an "Ask" inbox deep-link, /builder?chat=…&msg=…).
   focusMessageId?: string | null;
   onFocusHandled?: () => void;
@@ -115,6 +119,8 @@ export function SessionChat({
   // Draft edits staged from chat: track which draft revisions were published/discarded so the action
   // card collapses to a status line after you act (keyed by the message's draft_revision_id).
   const [resolvedDrafts, setResolvedDrafts] = useState<Record<string, 'published' | 'discarded'>>({});
+  // Clarify MCQ cards, once answered: message id → chosen intent, so the options lock after a pick.
+  const [clarifyDone, setClarifyDone] = useState<Record<string, string>>({});
   const [draftActing, setDraftActing] = useState(false);
   const [forking, setForking] = useState(false);
   // Open the "Ask" dialog for this conversation (pull a teammate/team into the chat via the inbox).
@@ -254,7 +260,9 @@ export function SessionChat({
       if (Object.keys(derived).length) setResolvedDrafts((prev) => ({ ...derived, ...prev }));
     })();
     return () => { cancelled = true; };
-  }, [messages, slug]);
+    // refreshSignal: re-derive when the spec is resolved elsewhere (Spec-pane merge) so this chat's
+    // Publish/Discard/Review&merge CTA collapses in lockstep.
+  }, [messages, slug, refreshSignal]);
   useEffect(() => { scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight }); }, [messages, thinking]);
   // Deep-link anchor: once the target turn is loaded, scroll to it + flash a highlight (overriding the
   // scroll-to-bottom above, since this effect runs after it), then clear the anchor so it fires once.
@@ -362,14 +370,18 @@ export function SessionChat({
   };
 
   // A clarify MCQ chip → deterministic second pass: re-ask the assistant with the chosen intent.
-  const runClarify = async (intent: string) => {
-    if (sending || converting || thinking) return;
+  // Once picked, that clarify card's options lock (clarifyDone) so you can't pick a second answer.
+  const runClarify = async (msgId: string, intent: string) => {
+    if (sending || converting || thinking || clarifyDone[msgId]) return;
+    setClarifyDone((p) => ({ ...p, [msgId]: intent }));
     setThinking(true);
     try {
       const a = await apiFetch<Msg>(`/chat-sessions/${sessionId}/assistant`,
         { method: 'POST', body: JSON.stringify({ force_intent: intent }) });
       await processAssistant(a);
-    } catch { /* best-effort */ } finally { setThinking(false); }
+    } catch {
+      setClarifyDone((p) => { const n = { ...p }; delete n[msgId]; return n; });  // failed → allow retry
+    } finally { setThinking(false); }
   };
 
   const send = async () => {
@@ -583,13 +595,21 @@ export function SessionChat({
                 {/* Clarify MCQ (intent router): pick what you meant → deterministic second pass. */}
                 {(m.meta as any)?.clarify?.options?.length ? (
                   <div className="mt-2 flex flex-wrap gap-1.5">
-                    {((m.meta as any).clarify.options as { label: string; intent: string }[]).map((opt) => (
-                      <button key={opt.intent} type="button" disabled={thinking}
-                        onClick={() => runClarify(opt.intent)}
-                        className="rounded-full border bg-background px-2.5 py-1 text-xs font-medium shadow-sm hover:bg-accent disabled:opacity-50">
-                        {opt.label}
-                      </button>
-                    ))}
+                    {((m.meta as any).clarify.options as { label: string; intent: string }[]).map((opt) => {
+                      const chosen = clarifyDone[m.id];               // this card answered → lock options
+                      const isChosen = chosen === opt.intent;
+                      return (
+                        <button key={opt.intent} type="button" disabled={thinking || !!chosen}
+                          onClick={() => runClarify(m.id, opt.intent)}
+                          className={cn(
+                            'rounded-full border px-2.5 py-1 text-xs font-medium shadow-sm disabled:opacity-50',
+                            isChosen ? 'border-primary bg-primary/10 text-primary'
+                                     : 'bg-background hover:bg-accent',
+                          )}>
+                          {opt.label}{isChosen ? ' ✓' : ''}
+                        </button>
+                      );
+                    })}
                   </div>
                 ) : null}
                 {/* Grounding citations: the sources the answer was actually grounded on (bound spec +

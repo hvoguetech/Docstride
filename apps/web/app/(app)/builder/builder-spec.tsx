@@ -48,7 +48,7 @@ interface Lint {
   template_slug?: string | null;
 }
 
-export function BuilderSpec({ owner, repo, slug, docId, refreshTick, annotate: annotateProp, onAnnotateChange, onEditInChat }: { owner?: string; repo?: string; slug?: string; docId?: string; refreshTick?: number; annotate?: boolean; onAnnotateChange?: (v: boolean) => void; onEditInChat?: () => void }) {
+export function BuilderSpec({ owner, repo, slug, docId, refreshTick, annotate: annotateProp, onAnnotateChange, onEditInChat, onDraftChanged }: { owner?: string; repo?: string; slug?: string; docId?: string; refreshTick?: number; annotate?: boolean; onAnnotateChange?: (v: boolean) => void; onEditInChat?: () => void; onDraftChanged?: () => void }) {
   // Workspace mode: a repo-less (workspace-level) spec, read via /workspaces/{slug}/documents/{id}.
   // Repo-only extras (structure-lint, line comments, span annotations) have no workspace route, so
   // they're skipped here and the body renders as plain read-only markdown.
@@ -143,23 +143,13 @@ export function BuilderSpec({ owner, repo, slug, docId, refreshTick, annotate: a
     return () => { cancelled = true; };
   }, [owner, repo, wsMode, docId, refreshTick]);
 
-  // If the doc already has line-anchored comments, open the annotate view automatically so existing
-  // annotations are visible without toggling. Reset per doc; the user can still toggle back to read.
-  // Works for both repo-bound and repo-less specs (workspace comments carry the same line anchors).
+  // Annotate defaults OFF — it's a manual toggle (was auto-opening whenever the doc had any
+  // line-anchored comment, which surprised users by showing the gutter view by default, atlas).
+  // Reset it when the active doc changes so switching specs never carries a stale annotate state.
   useEffect(() => {
     setAnnotate(false);
-    if (!docId) return;
-    const commentsUrl = wsMode
-      ? `/workspaces/${slug}/documents/${docId}/comments`
-      : `/repos/${owner}/${repo}/documents/${docId}/comments`;
-    let cancelled = false;
-    apiFetch<Array<{ line_start?: number | null }>>(commentsUrl)
-      .then((cs) => {
-        if (!cancelled && Array.isArray(cs) && cs.some((c) => c.line_start != null)) setAnnotate(true);
-      })
-      .catch(() => { /* best-effort — annotate stays a manual toggle if this fails */ });
-    return () => { cancelled = true; };
-  }, [owner, repo, slug, wsMode, docId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [docId]);
 
   if (!docId) return <div className="text-sm text-muted-foreground">Generate or pick a spec to read it here.</div>;
   if (loading && !doc) return <div className="flex justify-center py-8"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>;
@@ -282,7 +272,7 @@ export function BuilderSpec({ owner, repo, slug, docId, refreshTick, annotate: a
           workspaceSlug={slug}
           docId={docId}
           onClose={() => setMergeOpen(false)}
-          onMerged={() => setLocalTick((t) => t + 1)}
+          onMerged={() => { setLocalTick((t) => t + 1); onDraftChanged?.(); }}   // notify the host so the chat's CTA collapses too
         />
       )}
 

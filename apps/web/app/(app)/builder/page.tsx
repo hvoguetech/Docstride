@@ -736,6 +736,7 @@ export default function BuilderPage() {
               onFocusHandled={() => setFocusMsgId(null)}
               boundDocId={sessions.find((s) => s.id === activeSessionId)?.document_id || null}
               productId={sessions.find((s) => s.id === activeSessionId)?.product_id || null}
+              refreshSignal={specRefreshTick}
               onPromoted={handleSpecDrafted}
               onSpecEdited={() => { setSpecRefreshTick((t) => t + 1); loadSpecs(); }}
               onForked={(newId) => { setActiveDoc(null); setActiveRepo(''); setActiveSessionId(newId); loadSessions(workspaceSlug); }}
@@ -842,7 +843,8 @@ export default function BuilderPage() {
                   <>
                     {/* Contextual action toolbar — Review ▾ (readiness + comments), AI review, History, Annotate, Share. */}
                     {activeDocId && <SpecActions owner={owner} repo={repo} docId={activeDocId} annotate={specAnnotate} onAnnotateChange={setSpecAnnotate} openAiReviewSignal={aiReviewNonce} />}
-                    <BuilderSpec owner={owner} repo={repo} docId={activeDocId || undefined} refreshTick={specRefreshTick} annotate={specAnnotate} onAnnotateChange={setSpecAnnotate} />
+                    <BuilderSpec owner={owner} repo={repo} docId={activeDocId || undefined} refreshTick={specRefreshTick} annotate={specAnnotate} onAnnotateChange={setSpecAnnotate}
+                      onDraftChanged={() => { setSpecRefreshTick((t) => t + 1); loadSpecs(); }} />
                   </>
                 ) : wsActive ? (
                   // Repo-less (workspace-level) spec — specs are repo-independent, so it gets the same
@@ -851,6 +853,7 @@ export default function BuilderPage() {
                   <>
                     <SpecActions slug={wsActive.slug} docId={wsActive.docId} annotate={specAnnotate} onAnnotateChange={setSpecAnnotate} />
                     <BuilderSpec slug={wsActive.slug} docId={wsActive.docId} refreshTick={specRefreshTick} annotate={specAnnotate} onAnnotateChange={setSpecAnnotate}
+                    onDraftChanged={() => { setSpecRefreshTick((t) => t + 1); loadSpecs(); }}
                     onEditInChat={() => {
                       // "Edit this version in chat" from History: focus the chat attached to this spec
                       // (so the next message edits the just-reverted head), and refresh the Spec tab.
