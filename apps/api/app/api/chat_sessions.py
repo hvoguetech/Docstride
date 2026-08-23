@@ -1073,11 +1073,21 @@ async def promote_to_spec(
         title = doc.title
     else:
         category = None
-        if data.category_slug:
+        cat_slug = data.category_slug
+        # Feature journey: a product-scoped chat's spec inherits the product's default feature-spec type
+        # when the request doesn't name one, so it opens with the right template (atlas).
+        if not cat_slug and getattr(s, "product_id", None):
+            from ..models.product import Product
+            _p = db.query(Product).filter(Product.id == s.product_id).first()
+            if _p is not None and getattr(_p, "default_spec_category", None):
+                cat_slug = _p.default_spec_category
+        if cat_slug:
             try:
-                category = document_categories.resolve(db, s.workspace_id, category=data.category_slug)
+                category = document_categories.resolve(db, s.workspace_id, category=cat_slug)
             except ValueError:
-                raise HTTPException(status_code=422, detail="Unknown document type")
+                # A bad EXPLICIT slug is a client error; a stale product DEFAULT just falls back to none.
+                if data.category_slug:
+                    raise HTTPException(status_code=422, detail="Unknown document type")
 
         title = (data.title or s.title or "Untitled spec")[:200]
         # File a repo-less (workspace-level) spec into the workspace's 'Drafts' folder so it's organized

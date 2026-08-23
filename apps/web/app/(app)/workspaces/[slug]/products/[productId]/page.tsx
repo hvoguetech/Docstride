@@ -19,6 +19,7 @@ import { ModelView, type PModel } from '../product-model-view';
 interface Product {
   id: string; name: string; slug: string; description?: string | null;
   folder_id?: string | null;
+  default_spec_category?: string | null;   // type new feature specs default to (add-a-feature journey)
   model?: PModel | null; model_draft?: PModel | null; model_confirmed_at?: string | null;
 }
 
@@ -34,6 +35,22 @@ export default function ProductDetailPage() {
   const [confirming, setConfirming] = useState(false);
   const [starting, setStarting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [savingType, setSavingType] = useState(false);
+  // Workspace document types (spec templates) — power the "default feature-spec type" setting.
+  const { data: docTypes } = useApi<{ slug: string; name: string }[]>(`/workspaces/${slug}/document-categories`);
+
+  // Product setting: the document type/template new feature specs default to. A /spec in a
+  // product-scoped chat inherits this, so every feature spec opens well-structured (atlas).
+  async function setFeatureType(cat: string) {
+    setSavingType(true);
+    try {
+      await apiFetch(`/workspaces/${slug}/products/${productId}`, {
+        method: 'PATCH', body: JSON.stringify({ default_spec_category: cat }),
+      });
+      await refetch();
+    } catch (e: any) { toast.error(e?.message || 'Could not save the default feature-spec type'); }
+    finally { setSavingType(false); }
+  }
 
   // The add/modify-a-feature journey: EVERY feature spec is generated in the same Builder — we just
   // open a product-scoped chat there. A product-scoped chat grounds on the Product Model; a /spec in
@@ -111,6 +128,23 @@ export default function ProductDetailPage() {
       </div>
 
       {actionError && <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">{actionError}</div>}
+
+      {/* Product setting: the spec type/template new features ("Add a feature") default to. */}
+      {docTypes && docTypes.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 px-3 py-2 text-sm">
+          <span className="text-muted-foreground">New features use spec type</span>
+          <select
+            value={product.default_spec_category || ''}
+            disabled={savingType}
+            onChange={(e) => setFeatureType(e.target.value)}
+            className="h-8 rounded-md border bg-background px-2 text-sm"
+          >
+            <option value="">Default (unstructured)</option>
+            {docTypes.map((t) => <option key={t.slug} value={t.slug}>{t.name}</option>)}
+          </select>
+          {savingType && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />}
+        </div>
+      )}
 
       {/* Documents — the product's folder + scaffolded knowledge base (atlas #662/#663) */}
       {product.folder_id && <ProductDocsCard slug={slug} folderId={product.folder_id} productId={productId} onModify={modifyFeature} />}

@@ -119,6 +119,8 @@ def _serialize(db: Session, p: Product, *, detail: bool = False) -> ProductRespo
         project_count=int(project_count), spec_count=int(spec_count),
         created_at=str(p.created_at) if p.created_at else None,
         folder_id=str(p.folder_id) if p.folder_id else None,   # product Documents folder (#662)
+        default_spec_category=getattr(p, "default_spec_category", None),
+
         # The Model is only carried on the detail/onboard/confirm views (kept out of the list).
         model=(p.model if detail else None),
         model_draft=(p.model_draft if detail else None),
@@ -215,6 +217,8 @@ async def update_product(
         p.description = data.description
     if data.business_profile is not None:
         p.business_profile = data.business_profile or None   # {} / empty ⇒ clear the override (#656)
+    if data.default_spec_category is not None:
+        p.default_spec_category = (data.default_spec_category or None)   # '' ⇒ clear the default
     db.commit()
     db.refresh(p)
     return _serialize(db, p, detail=True)

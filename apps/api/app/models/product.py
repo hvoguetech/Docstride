@@ -39,6 +39,9 @@ class Product(Base):
     # Per-product OVERRIDE of the workspace business profile (atlas #656): {website, summary}.
     # NULL ⇒ inherit the workspace default (resolved by the API).
     business_profile = Column(JSONB, nullable=True)
+    # Default document type/category for NEW feature specs (add-a-feature journey) — a product-scoped
+    # /spec inherits this so the spec opens with the right template. NULL = no default (category-less).
+    default_spec_category = Column(String(200), nullable=True)
     # A workspace Documents folder named after the product (atlas #662) — created on product create;
     # documents shared during onboarding (and later product uploads) land here. SET NULL if removed.
     folder_id = Column(
