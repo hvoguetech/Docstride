@@ -443,7 +443,7 @@ def test_graph_config_defaults(client, db, owner, repo):
     r = client.get(_wsurl(ws, "config"))
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["effective"]["dedup_confidence_floor"] == 0.6    # system default
+    assert body["effective"]["dedup_confidence_floor"] == 0.8    # system default (precision-first, #673)
     assert body["effective"]["band_high"] == 0.85
     assert body["workspace_overrides"] == {}                     # nothing set yet
 
@@ -483,11 +483,11 @@ def test_graph_config_band_high_guardrail(client, db, owner, repo):
 
 def test_graph_config_reset_to_default(client, db, owner, repo):
     ws = _ws(db, owner, repo)
-    client.put(_wsurl(ws, "config"), json={"dedup_confidence_floor": 0.8, "reason": "raise"})
+    client.put(_wsurl(ws, "config"), json={"dedup_confidence_floor": 0.7, "reason": "lower the bar"})
     r = client.put(_wsurl(ws, "config"), json={"reset_to_default": True, "reason": "back to defaults"})
     assert r.status_code == 200
     assert r.json()["workspace_overrides"] == {}
-    assert r.json()["effective"]["dedup_confidence_floor"] == 0.6
+    assert r.json()["effective"]["dedup_confidence_floor"] == 0.8
 
 
 def test_graph_config_audit_trail(client, db, owner, repo):

@@ -28,13 +28,15 @@ from ..core.database import Base
 # System defaults — the ultimate fallback (mirror the graph-svc constants they replace). A scope row
 # leaves a knob NULL to inherit; the resolver coalesces NULLs against these.
 GRAPH_QUALITY_DEFAULTS: dict = {
-    "dedup_confidence_floor": 0.6,      # dedup.py _MIN_CONFIDENCE — below it a merge isn't surfaced
-    "dedup_jaccard": 0.5,               # dedup.py candidate recall — token-overlap threshold
+    # Precision-first defaults (atlas #673): floors at 0.8 so only high-confidence suggestions surface —
+    # the 0.6 default flooded the panel with low-confidence false positives. Owners can lower per-workspace.
+    "dedup_confidence_floor": 0.8,      # dedup.py _MIN_CONFIDENCE — below it a merge isn't surfaced
+    "dedup_jaccard": 0.6,               # dedup.py candidate recall — token-overlap threshold (tighter blocking)
     "dedup_acronym_blocking": True,     # dedup.py acronym block (OMS ↔ Order Management System)
     "dedup_containment_blocking": True, # dedup.py containment block (one label inside the other)
     "min_docs": 2,                      # evidence floor — a term must span this many docs to be a candidate
     "band_high": 0.85,                  # scoring.py HIGH — ≥ this confidence bands as "high"
-    "conflict_confidence_floor": 0.6,   # conflict.py _MIN_CONFIDENCE — conflict sensitivity
+    "conflict_confidence_floor": 0.8,   # conflict.py _MIN_CONFIDENCE — conflict sensitivity
 }
 
 # Editable knobs (the keys clients may set / the resolver understands). Kept explicit so the API can

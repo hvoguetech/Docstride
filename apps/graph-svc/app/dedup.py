@@ -22,7 +22,7 @@ from .scoring import band
 
 _STOP = {"the", "a", "an", "of", "and", "for", "to", "in", "on", "with", "by", "or"}
 _MAX_CANDIDATES = 300          # cap LLM work regardless of glossary size
-_MIN_CONFIDENCE = 0.6
+_MIN_CONFIDENCE = 0.8   # precision-first (atlas #673); Atlas passes the resolved policy floor anyway
 _BATCH = 15
 
 
@@ -84,9 +84,11 @@ def candidate_pairs(terms: List[tuple], jaccard: float = 0.5, acronym: bool = Tr
 _ADJ_SYSTEM = (
     "You decide whether two glossary terms name the SAME domain concept — an acronym and its expansion "
     "(OMS = Order Management System), or a true synonym — NOT merely related terms (e.g. 'API' and 'API "
-    "Gateway' are related, NOT the same). Return STRICT JSON: "
-    '{"pairs":[{"i":<index>,"same":true|false,"canonical":"<the clearer/fuller label>","confidence":0.0-1.0}]}. '
-    "Only same=true when the two are genuinely interchangeable. Judge every pair you are given."
+    "Gateway' are related, NOT the same; 'Order' and 'Order Item' are related, NOT the same). Return STRICT "
+    'JSON: {"pairs":[{"i":<index>,"same":true|false,"canonical":"<the clearer/fuller label>","confidence":0.0-1.0}]}. '
+    "PRECISION MATTERS MORE THAN RECALL: only same=true when the two are genuinely INTERCHANGEABLE in every "
+    "context. When in doubt, or if they are merely related / a broader-vs-narrower or part-of pair, return "
+    "same=false. Reserve confidence >0.85 for unmistakable acronym/synonym pairs. Judge every pair."
 )
 
 

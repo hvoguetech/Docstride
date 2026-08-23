@@ -19,7 +19,7 @@ from .scoring import band
 _MAX_TERMS = 120          # cap LLM work regardless of glossary size
 _SNIPPET = 240            # chars of context captured around each occurrence
 _BATCH = 8
-_MIN_CONFIDENCE = 0.6
+_MIN_CONFIDENCE = 0.8   # precision-first (atlas #673); Atlas passes the resolved policy floor anyway
 
 
 def _snippet(text: str, label: str, width: int = _SNIPPET) -> str:
@@ -58,10 +58,11 @@ _ADJ_SYSTEM = (
     "For each glossary TERM you get several excerpts — one per source document — that mention or define it. "
     "Decide whether the documents use the term CONSISTENTLY (same meaning) or DIVERGENTLY (materially "
     "different or contradictory definitions a reader would have to reconcile). Ignore trivial wording "
-    "differences and mere elaboration. Return STRICT JSON: "
-    '{"items":[{"i":<index>,"conflict":true|false,"confidence":0.0-1.0,'
+    "differences, mere elaboration, different levels of detail, or one doc simply not defining it. Return "
+    'STRICT JSON: {"items":[{"i":<index>,"conflict":true|false,"confidence":0.0-1.0,'
     '"summary":"<one line naming the divergence>"}]}. '
-    "conflict=true ONLY for a genuine semantic divergence. Judge every item."
+    "PRECISION MATTERS MORE THAN RECALL: conflict=true ONLY for a genuine, material semantic contradiction. "
+    "When in doubt, return conflict=false. Reserve confidence >0.85 for clear contradictions. Judge every item."
 )
 
 
