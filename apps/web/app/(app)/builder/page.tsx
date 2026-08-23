@@ -160,7 +160,7 @@ export default function BuilderPage() {
   // Repo-bound → {owner, repo, docId}; a repo-less (workspace-level) spec → {slug, docId} (no owner/repo).
   const [activeDoc, setActiveDoc] = useState<{ owner?: string; repo?: string; slug?: string; docId: string } | null>(null);
   // Right-pane tab focus.
-  const [activeTab, setActiveTab] = useState('plan');
+  const [activeTab, setActiveTab] = useState('spec');
   // Secondary ("More") tabs the user has opened — they persist as pills in the canvas header instead of
   // collapsing back into the More menu, and accumulate as you open more. Kept in localStorage so the set
   // survives reloads. Opening = add + focus; the × on a pill closes it.
