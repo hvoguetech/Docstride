@@ -611,9 +611,9 @@ export default function BuilderPage() {
 
 
   return (
-    <div className="builder-scope flex h-[calc(100vh-4rem)] flex-col overflow-hidden bg-background">
+    <div className="builder-scope flex h-[calc(100vh-4rem)] flex-col gap-2 overflow-hidden bg-background p-2">
       {/* ── Top: context bar ────────────────────────────────────────────────── */}
-      <header className="flex h-14 shrink-0 items-center gap-3 border-b bg-gradient-to-r from-[hsl(var(--copper-soft))] via-background to-background px-4">
+      <header className="flex h-14 shrink-0 items-center gap-3 rounded-xl border border-border bg-gradient-to-r from-[hsl(var(--copper-soft))] via-background to-background px-4 shadow-panel">
         <div className="flex items-center gap-2">
           <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-[hsl(var(--copper))] to-[hsl(var(--terracotta))] text-white shadow-sm">
             <Sparkles className="h-4 w-4" />
@@ -704,7 +704,7 @@ export default function BuilderPage() {
       )}
 
       {/* ── Panes ───────────────────────────────────────────────────────────── */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div className="flex min-h-0 flex-1 gap-2 overflow-hidden">
         {/* Left: Chats rail (atlas #527) — all pre-spec chat sessions, first-class + resumable. Keeps
             chat unified with the Builder (no separate /chat tab) while making sessions visible instead
             of buried in the switcher dropdown. Workspace-scoped, so shown only with a workspace. */}
@@ -729,7 +729,7 @@ export default function BuilderPage() {
         {/* Middle: chat (sticky composer) + clarifying questions. When a chat session is active the
             conversation OWNS the middle pane (even after /spec binds a draft doc — the spec shows in
             the right-pane Spec tab, atlas #630); otherwise the spec studio. */}
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-r">
+        <div className="panel flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {activeSessionId ? (
             <SessionChat
               slug={workspaceSlug}
@@ -795,7 +795,7 @@ export default function BuilderPage() {
         </div>
 
         {/* Right: artifact canvas */}
-        <div className="hidden w-[42%] max-w-[720px] shrink-0 flex-col overflow-hidden lg:flex">
+        <div className="panel hidden w-[42%] max-w-[720px] shrink-0 flex-col overflow-hidden lg:flex">
           <Tabs value={activeTab} onValueChange={setActiveTab} className="flex h-full flex-col">
             <div className="flex items-center gap-1 border-b px-2 py-2">
               {VISIBLE_PRIMARY.map((t) => (

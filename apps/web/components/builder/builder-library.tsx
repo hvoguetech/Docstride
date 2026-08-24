@@ -136,7 +136,7 @@ export function BuilderLibrary({
   const rowPad = view.compact ? 'py-1' : 'py-1.5';
 
   return (
-    <aside className="hidden w-64 shrink-0 flex-col overflow-hidden border-r md:flex">
+    <aside className="panel hidden w-64 shrink-0 flex-col overflow-hidden md:flex">
       {/* Toolbar: search · view menu · new chat */}
       <div className="flex items-center gap-1 border-b px-2 py-1.5">
         <div className="relative flex-1">
