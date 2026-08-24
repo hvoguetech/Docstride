@@ -670,3 +670,64 @@ def test_decide_proposal_posts_decision(api):
     assert post.method == "POST"
     assert post.url.path == "/api/v1/proposals/prop-1/decide"
     assert _body(post) == {"decision": "accepted", "reason": "looks right"}
+
+
+# ── inbound guard (hosted streamable-http) ─────────────────────────────────────
+
+import asyncio
+
+
+async def _fake_app(scope, receive, send):
+    await send({"type": "http.response.start", "status": 200, "headers": []})
+    await send({"type": "http.response.body", "body": b"ok"})
+
+
+def _drive(guard, *, headers=None, path="/mcp", scope_type="http"):
+    """Drive one ASGI request through the guard; return the response status (200 = passed through)."""
+    sent: list = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(m):
+        sent.append(m)
+
+    scope = {"type": scope_type, "path": path,
+             "headers": [(k.encode(), v.encode()) for k, v in (headers or {}).items()]}
+    asyncio.run(guard(scope, receive, send))
+    return next((m["status"] for m in sent if m.get("type") == "http.response.start"), None)
+
+
+def test_guard_rejects_missing_credential():
+    assert _drive(server.InboundGuard(_fake_app), headers={}) == 401
+
+
+def test_guard_allows_x_api_key():
+    assert _drive(server.InboundGuard(_fake_app), headers={"x-api-key": "gpc_abc"}) == 200
+
+
+def test_guard_allows_authorization():
+    assert _drive(server.InboundGuard(_fake_app), headers={"authorization": "Bearer xyz"}) == 200
+
+
+def test_guard_passes_non_mcp_path_without_credential():
+    assert _drive(server.InboundGuard(_fake_app), headers={}, path="/health") == 200
+
+
+def test_guard_passes_non_http_scope():
+    assert _drive(server.InboundGuard(_fake_app), scope_type="lifespan", path="") == 200
+
+
+def test_guard_shared_token_gate():
+    g = server.InboundGuard(_fake_app, shared_token="s3cret")
+    assert _drive(g, headers={"x-api-key": "gpc_abc"}) == 401                              # no token
+    assert _drive(g, headers={"x-api-key": "gpc_abc", "x-mcp-token": "s3cret"}) == 200      # token ok
+
+
+def test_guard_rate_limits_per_credential():
+    g = server.InboundGuard(_fake_app, rpm=2)
+    h = {"x-api-key": "gpc_key"}
+    assert _drive(g, headers=h) == 200
+    assert _drive(g, headers=h) == 200
+    assert _drive(g, headers=h) == 429                                    # 3rd within the window
+    assert _drive(g, headers={"x-api-key": "other"}) == 200               # a different key is independent

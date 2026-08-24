@@ -33,7 +33,9 @@ Auth + scope (per-client when hosted over HTTP):
 from __future__ import annotations
 
 import base64
+import json
 import os
+import time
 from typing import Any, Optional
 
 import httpx
@@ -1378,9 +1380,78 @@ def promote_note(note_id: str, target: str = "document", owner: str = "", repo: 
     return _request("POST", f"/repos/{o}/{r}/notes/{note_id}/promote", params={"target": target})
 
 
+class InboundGuard:
+    """ASGI guard in front of the hosted ``/mcp`` endpoint (streamable-http).
+
+    The MCP server itself does no authZ — it forwards each caller's credential to Atlas, which is the
+    real gate. This closes the two gaps that leaves when the endpoint is public:
+      * an unauthenticated **open relay** — reject any ``/mcp`` request that carries no forwardable
+        credential (``X-API-Key`` or ``Authorization``) before it reaches the proxy, so anonymous
+        callers can't drive the transport at all;
+      * optional shared **gateway token** — when ``MCP_INBOUND_TOKEN`` is set, also require a matching
+        ``X-MCP-Token`` header (a coarse "only our clients" gate on top of per-user keys);
+      * **rate-limiting** — a fixed-window per-credential cap (``MCP_RATE_LIMIT_RPM``, default 120/min,
+        0 disables) so a leaked/abused key can't hammer the relay.
+
+    Presence-only (it does NOT validate the key — Atlas 401s a bad one); lifespan/websocket/non-``/mcp``
+    scopes pass straight through. In-memory counters are per-process (best-effort behind >1 worker).
+    """
+
+    def __init__(self, app, *, mount: str = "/mcp", shared_token: Optional[str] = None,
+                 rpm: int = 120, window: int = 60):
+        self.app = app
+        self.mount = mount
+        self.shared_token = shared_token or None
+        self.rpm = max(0, rpm)
+        self.window = window
+        self._hits: dict[str, tuple[float, int]] = {}
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http" or not scope.get("path", "").startswith(self.mount):
+            return await self.app(scope, receive, send)
+        headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+        cred = headers.get("x-api-key") or headers.get("authorization")
+        if not cred:
+            return await self._deny(send, 401, "missing credential — send X-API-Key or Authorization")
+        if self.shared_token and headers.get("x-mcp-token") != self.shared_token:
+            return await self._deny(send, 401, "invalid or missing X-MCP-Token")
+        if self.rpm and self._over_limit(cred):
+            return await self._deny(send, 429, "rate limit exceeded")
+        return await self.app(scope, receive, send)
+
+    def _over_limit(self, key: str) -> bool:
+        now = time.time()
+        if len(self._hits) > 10000:  # opportunistic prune of stale windows
+            self._hits = {k: v for k, v in self._hits.items() if now - v[0] < self.window}
+        start, count = self._hits.get(key, (now, 0))
+        if now - start >= self.window:
+            self._hits[key] = (now, 1)
+            return False
+        count += 1
+        self._hits[key] = (start, count)
+        return count > self.rpm
+
+    async def _deny(self, send, code: int, msg: str) -> None:
+        body = json.dumps({"error": msg}).encode()
+        await send({"type": "http.response.start", "status": code,
+                    "headers": [(b"content-type", b"application/json"),
+                                (b"content-length", str(len(body)).encode())]})
+        await send({"type": "http.response.body", "body": body})
+
+
 def main() -> None:
     # Transport + hosted bind config were resolved at construction (see _fastmcp_kwargs).
-    mcp.run(transport=_TRANSPORT)
+    if _TRANSPORT == "streamable-http":
+        import uvicorn
+        mount = getattr(getattr(mcp, "settings", None), "streamable_http_path", "/mcp") or "/mcp"
+        app = InboundGuard(
+            mcp.streamable_http_app(), mount=mount,
+            shared_token=os.environ.get("MCP_INBOUND_TOKEN") or None,
+            rpm=int(os.environ.get("MCP_RATE_LIMIT_RPM", "120")),
+        )
+        uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", "8000")), log_level="info")
+    else:
+        mcp.run(transport=_TRANSPORT)
 
 
 if __name__ == "__main__":
