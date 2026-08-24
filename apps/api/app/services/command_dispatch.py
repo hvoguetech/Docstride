@@ -19,6 +19,7 @@ from typing import Optional
 import httpx
 from sqlalchemy.orm import Session
 
+from ..core.config import settings
 from ..core.database import SessionLocal
 from ..core.crypto import decrypt_secret
 from ..models.command import Command, CommandInvocation, CommandTrigger
@@ -127,6 +128,44 @@ def sign(secret: Optional[str], body: bytes) -> Optional[str]:
     if not secret:
         return None
     return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+
+
+# ── inbound signed-URL trigger ────────────────────────────────────────────────
+# A command may expose a signed URL an external system POSTs/GETs to fire it. The signature binds the
+# URL to ONE command via that command's own trigger secret, so the receiving endpoint can verify the
+# URL is genuine (issued by us) and was assigned to this exact command — a forged or tampered URL, or
+# one minted for a different command, fails verification. Optional ``exp`` (epoch seconds) time-boxes it.
+
+def trigger_signature(secret: str, command_id: str, exp: Optional[str] = None) -> str:
+    """HMAC-SHA256 hex over ``command_id`` (+ ``\\n{exp}`` when a URL carries an expiry)."""
+    msg = command_id if not exp else f"{command_id}\n{exp}"
+    return hmac.new(secret.encode(), msg.encode(), hashlib.sha256).hexdigest()
+
+
+def verify_trigger(secret: Optional[str], command_id: str, sig: Optional[str],
+                   exp: Optional[str] = None) -> bool:
+    """True iff ``sig`` is a genuine signature for ``command_id`` under ``secret`` and not expired.
+    Constant-time compare; any missing/tampered/expired input is a clean False."""
+    if not secret or not sig:
+        return False
+    if exp:
+        try:
+            if int(exp) < int(datetime.now(timezone.utc).timestamp()):
+                return False  # expired
+        except (TypeError, ValueError):
+            return False
+    expected = trigger_signature(secret, command_id, exp)
+    return hmac.compare_digest(expected, str(sig))
+
+
+def trigger_path(command: Command) -> Optional[str]:
+    """The stable signed inbound-trigger path for a command (relative to the API base), or None when
+    no trigger secret is set. The web layer prepends the API origin to make a pasteable URL."""
+    secret = decrypt_secret(command.trigger_secret_enc)
+    if not secret:
+        return None
+    sig = trigger_signature(secret, str(command.id))
+    return f"{settings.API_V1_STR}/hooks/commands/{command.id}?sig={sig}"
 
 
 def _schedule_push(url: str, secret: Optional[str], envelope: dict) -> None:

@@ -11,16 +11,20 @@ Two routers:
 
 from __future__ import annotations
 
+import secrets as _secrets
+import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from ..core.config import settings
 from ..core.database import get_db
-from ..core.crypto import encrypt_secret
+from ..core.crypto import encrypt_secret, decrypt_secret
 from ..middleware.auth import get_current_user, get_current_user_or_api_key
+from ..middleware.rate_limit import limiter, get_rate_limit_string
 from ..models.user import User
 from ..models.workspace import Workspace
 from ..models.command import (
@@ -32,6 +36,7 @@ from ..services import agent_authz, command_dispatch, capability_contract
 
 commands_ws_router = APIRouter()       # /workspaces/{slug}/commands  (owner-managed)
 agent_transport_router = APIRouter()   # /agent                        (scoped-key crew transport)
+command_hooks_router = APIRouter()     # /hooks/commands               (public, signed-URL trigger)
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -80,6 +85,18 @@ class CommandResponse(BaseModel):
     agent_username: Optional[str]
     enabled: bool
     delivery_mode: str
+    # Inbound signed-URL trigger. ``trigger_url`` is the RELATIVE path (the web prepends the API
+    # origin); None when no trigger is configured. ``has_trigger`` is a convenience flag.
+    trigger_url: Optional[str] = None
+    has_trigger: bool = False
+
+
+def _command_response(cmd: Command, agent_username: Optional[str]) -> "CommandResponse":
+    return CommandResponse(
+        id=str(cmd.id), slug=cmd.slug, title=cmd.title, description=cmd.description,
+        agent_username=agent_username, enabled=cmd.enabled, delivery_mode=cmd.delivery_mode,
+        trigger_url=command_dispatch.trigger_path(cmd), has_trigger=bool(cmd.trigger_secret_enc),
+    )
 
 
 class TriggerCreate(BaseModel):
@@ -160,9 +177,7 @@ async def create_command(slug: str, body: CommandCreate, db: Session = Depends(g
         created_by_id=current_user.id,
     )
     db.add(cmd); db.commit(); db.refresh(cmd)
-    return CommandResponse(id=str(cmd.id), slug=cmd.slug, title=cmd.title, description=cmd.description,
-                           agent_username=(agent.username if agent else None), enabled=cmd.enabled,
-                           delivery_mode=cmd.delivery_mode)
+    return _command_response(cmd, agent.username if agent else None)
 
 
 @commands_ws_router.get("", response_model=list[CommandResponse])
@@ -173,9 +188,7 @@ async def list_commands(slug: str, db: Session = Depends(get_db),
     rows = db.query(Command).filter(Command.workspace_id == ws.id).order_by(Command.slug).all()
     unames = {u.id: u.username for u in db.query(User).filter(
         User.id.in_([c.agent_user_id for c in rows if c.agent_user_id])).all()}
-    return [CommandResponse(id=str(c.id), slug=c.slug, title=c.title, description=c.description,
-                            agent_username=unames.get(c.agent_user_id), enabled=c.enabled,
-                            delivery_mode=c.delivery_mode) for c in rows]
+    return [_command_response(c, unames.get(c.agent_user_id)) for c in rows]
 
 
 @commands_ws_router.post("/{cmd_slug}/invoke", response_model=InvocationResponse,
@@ -193,6 +206,58 @@ async def invoke_command(slug: str, cmd_slug: str, body: InvokeRequest, db: Sess
     inv = command_dispatch.create_invocation(db, cmd, body.payload, invoked_by_id=current_user.id)
     return InvocationResponse(id=str(inv.id), correlation_token=inv.correlation_token,
                               command_slug=cmd.slug, status=inv.status, payload=inv.payload)
+
+
+def _cmd_by_slug_or_404(slug: str, cmd_slug: str, db: Session, user: User) -> tuple[Workspace, Command]:
+    ws = _ws_or_404(slug, db)
+    _require_owner(ws, user)
+    cmd = db.query(Command).filter(Command.workspace_id == ws.id, Command.slug == cmd_slug).first()
+    if cmd is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Command not found")
+    return ws, cmd
+
+
+@commands_ws_router.post("/{cmd_slug}/trigger-url", response_model=CommandResponse,
+                         status_code=status.HTTP_201_CREATED)
+async def mint_trigger_url(slug: str, cmd_slug: str, db: Session = Depends(get_db),
+                           current_user: User = Depends(get_current_user)):
+    """Mint (or ROTATE) the command's inbound signed-URL trigger. Generates a fresh per-command
+    trigger secret and returns the command with its signed ``trigger_url``. Rotating invalidates any
+    previously issued URL for this command (kill-switch). Owner-only."""
+    ws, cmd = _cmd_by_slug_or_404(slug, cmd_slug, db, current_user)
+    cmd.trigger_secret_enc = encrypt_secret(_secrets.token_urlsafe(32))
+    db.commit(); db.refresh(cmd)
+    uname = cmd.agent_user.username if cmd.agent_user else None
+    return _command_response(cmd, uname)
+
+
+@commands_ws_router.delete("/{cmd_slug}/trigger-url", response_model=CommandResponse)
+async def disable_trigger_url(slug: str, cmd_slug: str, db: Session = Depends(get_db),
+                              current_user: User = Depends(get_current_user)):
+    """Disable the inbound trigger (clears the secret → every issued URL stops working). Owner-only."""
+    ws, cmd = _cmd_by_slug_or_404(slug, cmd_slug, db, current_user)
+    cmd.trigger_secret_enc = None
+    db.commit(); db.refresh(cmd)
+    uname = cmd.agent_user.username if cmd.agent_user else None
+    return _command_response(cmd, uname)
+
+
+@commands_ws_router.delete("/{command_ref}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_command(slug: str, command_ref: str, db: Session = Depends(get_db),
+                         current_user: User = Depends(get_current_user)):
+    """Delete a command (by id or slug). Cascades to its invocations/triggers/bindings. Owner-only."""
+    ws = _ws_or_404(slug, db)
+    _require_owner(ws, current_user)
+    q = db.query(Command).filter(Command.workspace_id == ws.id)
+    try:
+        cmd = q.filter(Command.id == uuid.UUID(command_ref)).first()
+    except (ValueError, TypeError):
+        cmd = None
+    if cmd is None:
+        cmd = q.filter(Command.slug == command_ref).first()
+    if cmd is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Command not found")
+    db.delete(cmd); db.commit()
 
 
 # ── event triggers (owner only) ──────────────────────────────────────────────
@@ -402,3 +467,44 @@ async def submit_outcome(body: OutcomeRequest, db: Session = Depends(get_db),
     inv.completed_at = datetime.now(timezone.utc)
     db.commit()
     return OutcomeResponse(invocation_id=str(inv.id), proposal_id=str(prop.id), status="pending")
+
+
+# ── public signed-URL trigger (no session auth: the signature IS the credential) ──
+# GET or POST /hooks/commands/{command_id}?sig=<hmac>[&exp=<epoch>]. The endpoint verifies the sig
+# against the command's own trigger secret, so it can confirm the URL is genuine + assigned to THIS
+# command before firing it. Rate-limited (unauthenticated) and returns a uniform 401 on any signature
+# failure so command ids can't be enumerated.
+
+async def _hook_payload(request: Request) -> dict:
+    """POST → JSON body (dict, else wrapped); GET → query params minus the signature fields."""
+    if request.method == "POST":
+        try:
+            body = await request.json()
+        except Exception:
+            return {}
+        return body if isinstance(body, dict) else {"body": body}
+    return {k: v for k, v in request.query_params.items() if k not in ("sig", "exp")}
+
+
+@command_hooks_router.api_route("/commands/{command_id}", methods=["GET", "POST"],
+                                status_code=status.HTTP_202_ACCEPTED)
+@limiter.limit(get_rate_limit_string(authenticated=False))
+async def trigger_command_via_url(command_id: str, request: Request, sig: str = "",
+                                  exp: Optional[str] = None, db: Session = Depends(get_db)):
+    """Fire a command from a genuine signed URL → enqueue an invocation (delivered exactly like a
+    manual invoke). No session auth; the signature is the bearer credential."""
+    invalid = HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or missing signature")
+    try:
+        cid = uuid.UUID(command_id)
+    except (ValueError, TypeError):
+        raise invalid
+    cmd = db.query(Command).filter(Command.id == cid).first()
+    secret = decrypt_secret(cmd.trigger_secret_enc) if cmd else None
+    # Uniform 401 for {unknown command, no trigger configured, bad/expired signature} — no enumeration.
+    if cmd is None or not secret or not command_dispatch.verify_trigger(secret, command_id, sig, exp):
+        raise invalid
+    if not cmd.enabled:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Command is disabled")
+    payload = await _hook_payload(request)
+    inv = command_dispatch.create_invocation(db, cmd, payload, invoked_by_id=None)
+    return {"invocation_id": str(inv.id), "correlation_token": inv.correlation_token, "status": inv.status}

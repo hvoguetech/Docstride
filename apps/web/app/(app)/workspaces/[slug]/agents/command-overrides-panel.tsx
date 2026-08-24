@@ -9,19 +9,24 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
-import { apiFetch } from '@/lib/use-api';
+import { apiFetch, API_URL } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { toast } from 'sonner';
-import { Loader2, Plus, Trash2, Webhook } from 'lucide-react';
+import { Loader2, Plus, Trash2, Webhook, Link2, Copy, RefreshCw } from 'lucide-react';
 
 interface CapabilitiesResp {
   overridable: string[];
   contract_version: number;
   capabilities: Record<string, { description: string; required: Record<string, string>; optional: Record<string, string> }>;
 }
-interface Command { id: string; slug: string; title: string; agent_username?: string | null; enabled: boolean; delivery_mode: string; }
+interface Command {
+  id: string; slug: string; title: string; agent_username?: string | null; enabled: boolean;
+  delivery_mode: string;
+  // Inbound signed-URL trigger. trigger_url is a RELATIVE path; prepend API_URL for a pasteable URL.
+  trigger_url?: string | null; has_trigger?: boolean;
+}
 interface Binding { id: string; capability: string; command_slug: string; repository_id?: string | null; enabled: boolean; }
 
 // The command a capability maps to, in composer terms.
@@ -86,6 +91,25 @@ export function CommandOverridesPanel({ slug }: { slug: string }) {
     catch (e: any) { toast.error(e?.message || 'Could not delete command'); }
   };
 
+  // Inbound URL trigger: mint/rotate the signed URL, disable it, or copy it.
+  const mintTrigger = async (cmdSlug: string, rotate = false) => {
+    try {
+      await apiFetch(`${base}/${cmdSlug}/trigger-url`, { method: 'POST' });
+      toast.success(rotate ? 'Trigger URL rotated — the old URL no longer works' : 'Trigger URL ready');
+      await load();
+    } catch (e: any) { toast.error(e?.message || 'Could not create trigger URL'); }
+  };
+  const disableTrigger = async (cmdSlug: string) => {
+    try {
+      await apiFetch(`${base}/${cmdSlug}/trigger-url`, { method: 'DELETE' });
+      toast.success('Trigger URL disabled'); await load();
+    } catch (e: any) { toast.error(e?.message || 'Could not disable trigger URL'); }
+  };
+  const copyUrl = async (path: string) => {
+    try { await navigator.clipboard.writeText(`${API_URL}${path}`); toast.success('Copied'); }
+    catch { toast.error('Could not copy'); }
+  };
+
   if (loading) return <div className="flex justify-center py-8"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>;
 
   return (
@@ -148,17 +172,62 @@ export function CommandOverridesPanel({ slug }: { slug: string }) {
         {commands.length === 0 && !showForm && (
           <p className="text-xs text-muted-foreground">None yet. Register a command, then bind a capability to it above.</p>
         )}
-        <div className="space-y-1.5">
+        <div className="space-y-2">
           {commands.map((cmd) => (
-            <div key={cmd.id} className="flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
-              <Webhook className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-              <code className="font-medium">{cmd.slug}</code>
-              <span className="text-xs text-muted-foreground">{cmd.delivery_mode}</span>
-              {cmd.agent_username && <span className="text-xs text-muted-foreground">· agent {cmd.agent_username}</span>}
-              <button type="button" onClick={() => deleteCommand(cmd.id)} title="Delete command"
-                className="ml-auto rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive">
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
+            <div key={cmd.id} className="rounded-md border px-2.5 py-2 text-sm">
+              <div className="flex items-center gap-2">
+                <Webhook className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                <code className="font-medium">{cmd.slug}</code>
+                <span className="text-xs text-muted-foreground">{cmd.delivery_mode}</span>
+                {cmd.agent_username && <span className="text-xs text-muted-foreground">· agent {cmd.agent_username}</span>}
+                <button type="button" onClick={() => deleteCommand(cmd.id)} title="Delete command"
+                  className="ml-auto rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive">
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              {/* Inbound URL trigger — a signed URL an external system calls (GET/POST) to fire this command. */}
+              <div className="mt-2 rounded-md bg-muted/40 p-2">
+                <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                  <Link2 className="h-3 w-3" /> URL trigger
+                </div>
+                {cmd.has_trigger && cmd.trigger_url ? (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        readOnly
+                        value={`${API_URL}${cmd.trigger_url}`}
+                        onFocus={(e) => e.currentTarget.select()}
+                        className="h-7 w-full flex-1 truncate rounded border border-input bg-background px-2 font-mono text-[11px]"
+                      />
+                      <Button size="sm" variant="outline" className="h-7 shrink-0 gap-1 px-2" onClick={() => copyUrl(cmd.trigger_url!)}>
+                        <Copy className="h-3 w-3" /> Copy
+                      </Button>
+                    </div>
+                    <div className="flex items-center gap-3 text-[11px]">
+                      <button type="button" onClick={() => mintTrigger(cmd.slug, true)}
+                        className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground">
+                        <RefreshCw className="h-3 w-3" /> Rotate
+                      </button>
+                      <button type="button" onClick={() => disableTrigger(cmd.slug)}
+                        className="text-muted-foreground hover:text-destructive">Disable</button>
+                    </div>
+                    <p className="text-[11px] text-muted-foreground">
+                      Call this signed URL (GET or POST) to fire the command. The signature proves the URL is
+                      genuine and bound to this command; rotating invalidates the old URL.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-muted-foreground">
+                      No inbound URL. Generate a signed URL to trigger this command from an external system.
+                    </span>
+                    <Button size="sm" variant="outline" className="h-7 shrink-0 gap-1 px-2" onClick={() => mintTrigger(cmd.slug)}>
+                      <Link2 className="h-3 w-3" /> Create trigger URL
+                    </Button>
+                  </div>
+                )}
+              </div>
             </div>
           ))}
         </div>

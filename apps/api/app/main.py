@@ -158,7 +158,7 @@ from .api.document_categories import categories_repo_router, categories_ws_route
 from .api.document_templates import templates_ws_router
 from .api.skills import skills_repo_router, skills_ws_router
 from .api.agents import agents_ws_router, agents_repo_router
-from .api.commands import commands_ws_router, agent_transport_router
+from .api.commands import commands_ws_router, agent_transport_router, command_hooks_router
 from .api.agent_roles import agent_roles_ws_router
 from .api.agent_pipelines import agent_pipelines_ws_router
 from .api.connectors import connectors_ws_router
@@ -252,6 +252,7 @@ app.include_router(agents_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{
 app.include_router(agents_repo_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/agents", tags=["agents"])
 app.include_router(commands_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/commands", tags=["commands"])
 app.include_router(agent_transport_router, prefix=f"{settings.API_V1_STR}/agent", tags=["commands"])
+app.include_router(command_hooks_router, prefix=f"{settings.API_V1_STR}/hooks", tags=["commands"])
 app.include_router(agent_roles_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/agent-roles", tags=["agents"])
 app.include_router(agent_pipelines_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/agent-pipelines", tags=["agents"])
 app.include_router(connectors_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/connectors", tags=["connectors"])

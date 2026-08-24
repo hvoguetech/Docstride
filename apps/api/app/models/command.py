@@ -47,6 +47,11 @@ class Command(Base):
     delivery_mode = Column(String(10), nullable=False, default="pull", server_default="pull")
     endpoint_url = Column(String(1024), nullable=True)
     signing_secret_enc = Column(Text, nullable=True)
+    # Inbound URL trigger (separate concern from the OUTBOUND signing_secret_enc above): when set, an
+    # external system may fire this command via a signed URL /hooks/commands/{id}?sig=<hmac>. The sig is
+    # HMAC-SHA256(trigger_secret, command_id), so the endpoint can verify the URL is genuine + bound to
+    # this exact command; rotating the secret invalidates every URL ever issued for it (kill-switch).
+    trigger_secret_enc = Column(Text, nullable=True)
     created_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
