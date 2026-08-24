@@ -96,7 +96,7 @@ export function DocsOverview({ owner, repo }: { owner: string; repo: string }) {
   const Row = ({ s, badge }: { s: SpecRow; badge?: React.ReactNode }) => {
     const cfg = rcfg(s.readiness);
     return (
-      <Link href={docHref(s.id)} className="flex items-center gap-2 px-3 py-2 hover:bg-muted/50 transition-colors">
+      <Link href={docHref(s.id)} className="flex items-center gap-2 px-3 py-2 transition-colors hover:bg-muted/60">
         <FileText className="h-4 w-4 text-primary shrink-0" />
         {s.is_locked && <Lock className="h-3 w-3 text-amber-500 shrink-0" />}
         <span className="flex-1 text-sm truncate">{s.title}</span>
@@ -130,7 +130,7 @@ export function DocsOverview({ owner, repo }: { owner: string; repo: string }) {
     const on = selectedIds.has(s.id);
     return (
       <button type="button" onClick={() => toggle(s.id)}
-              className={`w-full flex items-center gap-2 px-3 py-2 text-left transition-colors ${on ? 'bg-primary/5' : 'hover:bg-muted/50'}`}>
+              className={`w-full flex items-center gap-2 px-3 py-2 text-left transition-colors ${on ? 'bg-primary/5' : 'hover:bg-muted/60'}`}>
         <span className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${on ? 'bg-primary border-primary text-primary-foreground' : 'border-muted-foreground/40'}`}>
           {on && <Check className="h-3 w-3" />}
         </span>
@@ -184,7 +184,7 @@ export function DocsOverview({ owner, repo }: { owner: string; repo: string }) {
             Only <span className="inline-flex items-center gap-0.5"><Lock className="h-3 w-3 text-emerald-500" />locked</span> (finalized) specs can be added — unlocked specs are shown greyed until you lock them.
           </p>
           <Card>
-            <CardContent className="p-0 divide-y max-h-[60vh] overflow-y-auto">
+            <CardContent className="p-0 divide-y divide-border max-h-[60vh] overflow-y-auto">
               {[...rows].sort((a, b) => Number(b.is_locked) - Number(a.is_locked)).map((s) => <SelectRow key={s.id} s={s} />)}
             </CardContent>
           </Card>
@@ -198,7 +198,7 @@ export function DocsOverview({ owner, repo }: { owner: string; repo: string }) {
             <AlertTriangle className="h-4 w-4 text-amber-500" /> Needs attention
           </h2>
           <Card>
-            <CardContent className="p-0 divide-y">
+            <CardContent className="p-0 divide-y divide-border">
               {attention.length === 0 ? (
                 <p className="text-xs text-muted-foreground p-3">Nothing flagged — specs look in good shape.</p>
               ) : attention.map(({ s, why }) => (
@@ -214,7 +214,7 @@ export function DocsOverview({ owner, repo }: { owner: string; repo: string }) {
             <Clock className="h-4 w-4 text-muted-foreground" /> Recently updated
           </h2>
           <Card>
-            <CardContent className="p-0 divide-y">
+            <CardContent className="p-0 divide-y divide-border">
               {recent.map((s) => <Row key={s.id} s={s} />)}
             </CardContent>
           </Card>

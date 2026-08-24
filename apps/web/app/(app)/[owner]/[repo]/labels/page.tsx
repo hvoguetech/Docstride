@@ -228,16 +228,16 @@ export default function LabelsPage() {
       </div>
 
       {/* Labels list */}
-      <div className="border rounded-lg overflow-hidden">
-        <div className="px-4 py-3 bg-muted/50 border-b text-sm font-medium text-muted-foreground">
+      <div className="rounded-xl border border-border overflow-hidden">
+        <div className="px-4 py-3 bg-muted border-b border-border text-sm font-medium text-muted-foreground">
           {sortedLabels.length} label{sortedLabels.length !== 1 ? 's' : ''}
         </div>
 
-        <div className="divide-y">
+        <div className="divide-y divide-border">
           {sortedLabels.map((label) => (
             <div
               key={label.id}
-              className="flex items-center justify-between px-4 py-3 hover:bg-muted/30 transition-colors"
+              className="flex items-center justify-between px-4 py-3 transition-colors hover:bg-muted/60"
             >
               <div className="flex items-center gap-4 flex-1 min-w-0">
                 {/* Color dot + name badge */}

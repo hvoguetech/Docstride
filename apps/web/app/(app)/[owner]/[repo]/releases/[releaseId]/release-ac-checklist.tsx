@@ -90,13 +90,13 @@ export function ReleaseAcChecklist({
 
         {/* Only the issues that still owe something — a clean release collapses to the Ready badge. */}
         {groups.filter((g) => g.open_count > 0).map((g) => (
-          <div key={g.issue_id} className="rounded-md border border-border/60">
-            <div className="flex items-center gap-2 border-b border-border/60 bg-muted/30 px-3 py-1.5 text-sm">
+          <div key={g.issue_id} className="rounded-md border border-border">
+            <div className="flex items-center gap-2 border-b border-border bg-muted/30 px-3 py-1.5 text-sm">
               {g.issue_number != null && <span className="font-mono text-xs text-muted-foreground">#{g.issue_number}</span>}
               <span className="font-medium truncate">{g.issue_title}</span>
               <span className="ml-auto text-xs text-amber-600 dark:text-amber-400">{g.open_count} open</span>
             </div>
-            <ul className="divide-y divide-border/40">
+            <ul className="divide-y divide-border">
               {g.sections.flatMap((s) =>
                 s.criteria
                   .filter((c) => c.status === 'not_met')

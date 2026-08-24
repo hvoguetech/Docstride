@@ -137,7 +137,7 @@ function PriorityIcon({ priority }: { priority: Priority }) {
     case 'normal':
       return <Minus className="h-4 w-4 text-blue-500" />;
     case 'low':
-      return <ArrowDown className="h-4 w-4 text-gray-400" />;
+      return <ArrowDown className="h-4 w-4 text-muted-foreground" />;
   }
 }
 
@@ -500,7 +500,7 @@ export default function IssuesPage() {
     <Link
       key={issue.id}
       href={`/${owner}/${repo}/issues/${issue.number}`}
-      className="flex items-start gap-3 py-3 pr-4 hover:bg-muted/30 transition-colors cursor-pointer"
+      className="flex items-start gap-3 py-3 pr-4 transition-colors hover:bg-muted/60 cursor-pointer"
       style={{ paddingLeft: 16 + depth * 24 }}
     >
       {/* Expand/collapse toggle for parents; alignment spacer for leaves */}
@@ -739,7 +739,7 @@ export default function IssuesPage() {
               <Skeleton className="h-9 w-28" />
             </div>
             {/* Issue-row skeletons */}
-            <div className="border rounded-lg divide-y overflow-hidden">
+            <div className="rounded-xl border border-border divide-y divide-border overflow-hidden">
               {Array.from({ length: 8 }).map((_, i) => (
                 <Skeleton key={i} className="h-14 w-full rounded-none" />
               ))}
@@ -1005,9 +1005,9 @@ export default function IssuesPage() {
         </div>
 
         {/* Issues list */}
-        <div className="border rounded-lg overflow-hidden">
+        <div className="rounded-xl border border-border overflow-hidden">
           {/* List header */}
-          <div className="flex items-center gap-2 px-4 py-3 bg-muted/50 border-b text-sm text-muted-foreground font-medium">
+          <div className="flex items-center gap-2 px-4 py-3 bg-muted border-b border-border text-sm text-muted-foreground font-medium">
             <span>
               {filteredAndSorted.length} issue{filteredAndSorted.length !== 1 ? 's' : ''}
             </span>
@@ -1033,7 +1033,7 @@ export default function IssuesPage() {
 
           {/* Issue rows */}
           {paginatedRoots.length > 0 ? (
-            <div className="divide-y">
+            <div className="divide-y divide-border">
               {paginatedRoots.map((root) => renderNode(root, 0))}
             </div>
           ) : (

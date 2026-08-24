@@ -131,7 +131,7 @@ export function ImportRepoDialog({
               <Input value={search} onChange={(e) => setSearch(e.target.value)}
                      placeholder="Search your GitHub repositories…" className="pl-8" />
             </div>
-            <div className="max-h-72 divide-y overflow-auto rounded-md border">
+            <div className="max-h-72 divide-y divide-border overflow-auto rounded-md border border-border">
               {filtered.length === 0 ? (
                 <div className="px-2 py-3 text-sm text-muted-foreground">No repositories match.</div>
               ) : filtered.slice(0, 200).map((r) => {

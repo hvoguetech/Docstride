@@ -105,7 +105,7 @@ function getKindBadgeStyle(kind: string) {
     case 'ui':
       return 'bg-pink-100 text-pink-800 border-pink-200 dark:bg-pink-900/30 dark:text-pink-300 dark:border-pink-800';
     default:
-      return 'bg-gray-100 text-gray-800 border-gray-200 dark:bg-gray-800 dark:text-gray-300';
+      return 'bg-muted text-muted-foreground border-border';
   }
 }
 
@@ -692,7 +692,7 @@ export function GroupsTreeView({ groups, owner, repo }: GroupsTreeViewProps) {
       </div>
 
       {/* Tree */}
-      <div className="border rounded-lg divide-y divide-muted/50">
+      <div className="rounded-lg border border-border divide-y divide-border">
         {groups.map((group) => (
           <GroupNode
             key={group.id}

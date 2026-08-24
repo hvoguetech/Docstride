@@ -16,6 +16,7 @@ import Link from 'next/link';
 import { apiFetch } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
+import { StatusPill } from '@/components/ui/status-pill';
 import { PlanPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/plan-panel';
 import {
   Loader2, LayoutGrid, CheckCircle2, AlertTriangle, Hammer, Lock, Sparkles,
@@ -197,9 +198,11 @@ export function BuilderResume({
             <Link href={`/${owner}/${repo}/docs/${docId}`} className="font-medium hover:underline">
               {spec?.title}
             </Link>
-            <span className={cn('rounded px-1.5 py-0.5 text-[11px] font-medium', READINESS_META[readiness]?.cls)}>
-              {READINESS_META[readiness]?.label ?? readiness}
-            </span>
+            <StatusPill
+              status={readiness}
+              tone={readiness === 'agent_ready' ? 'ok' : readiness === 'in_review' ? 'warn' : 'muted'}
+              label={READINESS_META[readiness]?.label ?? readiness}
+            />
             {spec?.is_locked && <Lock className="h-3.5 w-3.5 text-muted-foreground" aria-label="locked" />}
           </div>
 
@@ -270,11 +273,11 @@ export function BuilderResume({
               )}
 
               {/* Story build picker */}
-              <div className="divide-y rounded-lg border">
+              <div className="divide-y divide-border rounded-lg border">
                 {stories.map((s) => {
                   const m = statusMeta(s.status, s.state);
                   return (
-                    <label key={s.number} className="flex cursor-pointer items-center gap-2 px-3 py-2">
+                    <label key={s.number} className="flex cursor-pointer items-center gap-2 px-3 py-2 transition-colors hover:bg-muted/60">
                       <input
                         type="checkbox"
                         className="h-4 w-4"

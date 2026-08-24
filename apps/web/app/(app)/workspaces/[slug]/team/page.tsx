@@ -301,7 +301,7 @@ export default function TeamPage() {
               No members yet. Add someone above to get started.
             </p>
           ) : (
-            <div className="divide-y">
+            <div className="divide-y divide-border">
               {list.map((m) => {
                 const isSelf = currentUser?.username === m.username;
                 const isAgent = m.user_type === 'agent';

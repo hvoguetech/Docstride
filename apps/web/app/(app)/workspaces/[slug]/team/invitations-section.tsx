@@ -9,6 +9,7 @@ import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { StatusPill } from '@/components/ui/status-pill';
 import { Input } from '@/components/ui/input';
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
@@ -118,13 +119,13 @@ export function InvitationsSection({ slug, canManage }: { slug: string; canManag
         ) : pending.length === 0 ? (
           <p className="py-1 text-xs text-muted-foreground">No pending invitations.</p>
         ) : (
-          <div className="divide-y rounded-md border">
+          <div className="divide-y divide-border rounded-md border">
             {pending.map((inv) => (
               <div key={inv.id} className="flex flex-wrap items-center gap-3 px-3 py-2 text-sm">
                 <Mail className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                 <span className="min-w-0 flex-1 truncate">{inv.email}</span>
                 <Badge variant="outline" className="text-xs capitalize">{inv.role}</Badge>
-                <Badge variant="outline" className="text-[10px] capitalize text-muted-foreground">pending</Badge>
+                <StatusPill status="pending" />
                 <button type="button" onClick={() => revoke(inv.id)} title="Revoke invitation"
                   className="text-muted-foreground hover:text-red-600">
                   <Trash2 className="h-3.5 w-3.5" />

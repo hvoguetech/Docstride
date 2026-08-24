@@ -79,7 +79,7 @@ export function BuilderRuns({ owner, repo, docId }: { owner: string; repo: strin
           No runs yet for this spec. Run Plan or start a build — the epic and its stories’ runs stream here.
         </div>
       ) : (
-        <div className="divide-y rounded-lg border">
+        <div className="divide-y divide-border rounded-lg border border-border">
           {runs.map((r) => {
             const issues = (r.beads || [])
               .map((b) => b.issue_number)
@@ -90,7 +90,7 @@ export function BuilderRuns({ owner, repo, docId }: { owner: string; repo: strin
                 <button
                   type="button"
                   onClick={() => setExpanded(open ? null : r.run_id)}
-                  className="flex w-full items-center gap-2 px-2.5 py-2 text-left hover:bg-muted"
+                  className="flex w-full items-center gap-2 px-2.5 py-2 text-left transition-colors hover:bg-muted/60"
                 >
                   {open ? (
                     <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />

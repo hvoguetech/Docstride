@@ -55,7 +55,7 @@ export default function ProductsPage() {
           {loading ? (
             <div className="flex justify-center py-10"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>
           ) : error ? (
-            <p className="py-4 text-sm text-red-600">Couldn&apos;t load products.</p>
+            <p className="py-4 text-sm text-destructive">Couldn&apos;t load products.</p>
           ) : list.length === 0 ? (
             <div className="flex flex-col items-center gap-3 py-10 text-center">
               <p className="text-sm text-muted-foreground">No products yet.</p>
@@ -64,10 +64,10 @@ export default function ProductsPage() {
               </Button>
             </div>
           ) : (
-            <div className="divide-y">
+            <div className="divide-y divide-border">
               {list.map((p) => (
                 <Link key={p.id} href={`/workspaces/${slug}/products/${p.id}`}
-                  className="flex items-center gap-3 py-3 transition-colors hover:bg-muted/50">
+                  className="flex items-center gap-3 py-3 transition-colors hover:bg-muted/60">
                   <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-muted"><Boxes className="h-4 w-4" /></div>
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-medium">{p.name}</div>

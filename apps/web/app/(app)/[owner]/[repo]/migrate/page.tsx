@@ -90,20 +90,20 @@ export default function MigrationsListPage() {
         </CardContent>
       </Card>
 
-      <div className="rounded-lg border">
-        <div className="border-b px-4 py-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+      <div className="rounded-xl border border-border overflow-hidden">
+        <div className="bg-muted px-4 py-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
           Migrations
         </div>
         {list.isLoading && <div className="p-4 text-sm text-muted-foreground">Loading…</div>}
         {!list.isLoading && migrations.length === 0 && (
           <div className="p-4 text-sm text-muted-foreground">No migrations yet.</div>
         )}
-        <ul className="divide-y">
+        <ul className="divide-y divide-border">
           {migrations.map((m: Migration) => (
             <li key={m.id}>
               <Link
                 href={`/${owner}/${repo}/migrate/${m.id}`}
-                className="flex items-center justify-between px-4 py-3 hover:bg-muted/50"
+                className="flex items-center justify-between px-4 py-3 transition-colors hover:bg-muted/60"
               >
                 <div className="min-w-0">
                   <div className="truncate text-sm font-medium">{m.source_repo}</div>

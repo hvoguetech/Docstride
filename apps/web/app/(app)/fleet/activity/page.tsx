@@ -145,7 +145,7 @@ export default function ActivityFeedPage() {
 
       {!loading && !error && items.length > 0 && (
         <Card>
-          <CardContent className="divide-y p-0">
+          <CardContent className="divide-y divide-border p-0">
             {items.map((it, i) => (
               <div key={i} className="flex items-start gap-3 px-4 py-3">
                 <div className="mt-0.5 shrink-0">

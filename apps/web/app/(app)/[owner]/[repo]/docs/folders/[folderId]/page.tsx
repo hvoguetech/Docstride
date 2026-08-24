@@ -452,12 +452,12 @@ export default function FolderPage() {
       {documents.length > 0 && (
         <div>
           <h2 className="text-sm font-medium text-muted-foreground mb-3">Documents</h2>
-          <div className="border rounded-lg divide-y">
+          <div className="border rounded-lg divide-y divide-border">
             {documents.map((doc) => (
               <Link
                 key={doc.id}
                 href={`/${owner}/${repo}/docs/${doc.id}`}
-                className="flex items-center justify-between px-4 py-3 hover:bg-muted/30 transition-colors"
+                className="flex items-center justify-between px-4 py-3 transition-colors hover:bg-muted/60"
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <FileText className="h-5 w-5 text-muted-foreground flex-shrink-0" />
@@ -483,11 +483,11 @@ export default function FolderPage() {
       {files.length > 0 && (
         <div>
           <h2 className="text-sm font-medium text-muted-foreground mb-3">Files</h2>
-          <div className="border rounded-lg divide-y">
+          <div className="border rounded-lg divide-y divide-border">
             {files.map((file) => (
               <div
                 key={file.id}
-                className="flex items-center justify-between px-4 py-3 hover:bg-muted/30 transition-colors"
+                className="flex items-center justify-between px-4 py-3 transition-colors hover:bg-muted/60"
               >
                 <div className="flex items-center gap-3">
                   {file.mimeType.startsWith('image/') || /^(png|jpe?g|gif|svg|webp)$/i.test(file.mimeType) ? (

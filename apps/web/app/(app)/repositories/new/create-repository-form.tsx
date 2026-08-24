@@ -153,7 +153,7 @@ export function CreateRepositoryForm({ user }: CreateRepositoryFormProps) {
                   className="pl-8"
                 />
               </div>
-              <div className="max-h-56 divide-y overflow-auto rounded-md border">
+              <div className="max-h-56 divide-y divide-border overflow-auto rounded-md border border-border">
                 {filtered.length === 0 ? (
                   <div className="px-2 py-3 text-sm text-muted-foreground">No repositories match.</div>
                 ) : filtered.slice(0, 100).map((r) => (
@@ -161,7 +161,7 @@ export function CreateRepositoryForm({ user }: CreateRepositoryFormProps) {
                     key={r.id}
                     type="button"
                     onClick={() => pick(r)}
-                    className="flex w-full items-center gap-2 px-2 py-1.5 text-left text-sm hover:bg-muted"
+                    className="flex w-full items-center gap-2 px-2 py-1.5 text-left text-sm transition-colors hover:bg-muted/60"
                   >
                     <Github className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                     <span className="min-w-0 flex-1 truncate">{r.full_name}</span>

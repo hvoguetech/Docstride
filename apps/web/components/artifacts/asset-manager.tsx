@@ -22,6 +22,7 @@ import { useApiQuery } from '@/lib/api-query';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
+import { StatusPill } from '@/components/ui/status-pill';
 
 export interface Artifact {
   id: string;
@@ -224,7 +225,7 @@ export function AssetManager({
           </div>
           <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
             <span>{formatBytes(a.size_bytes)}</span>
-            {a.upload_state !== 'ready' && <span className="text-amber-600">{a.upload_state}</span>}
+            {a.upload_state !== 'ready' && <StatusPill status={a.upload_state} />}
             {a.checksum && <span className="font-mono" title={a.checksum}>sha256:{a.checksum.slice(0, 10)}</span>}
             <span>{a.download_count} downloads</span>
             {a.uploaded_by && <span>by {a.uploaded_by}</span>}
@@ -295,7 +296,7 @@ export function AssetManager({
       ) : (
         <div className="space-y-2">
           {/* Latest build (default). */}
-          <div className="divide-y rounded-md border">
+          <div className="divide-y divide-border rounded-md border border-border">
             {renderRow(assets[0], true)}
           </div>
           {/* Older builds — full history, collapsed by default. */}
@@ -310,7 +311,7 @@ export function AssetManager({
                 Build history ({assets.length - 1})
               </button>
               {showHistory && (
-                <div className="mt-1 divide-y rounded-md border">
+                <div className="mt-1 divide-y divide-border rounded-md border border-border">
                   {assets.slice(1).map((a) => renderRow(a, false))}
                 </div>
               )}

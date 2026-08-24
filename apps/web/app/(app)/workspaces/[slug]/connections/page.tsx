@@ -165,7 +165,7 @@ export default function ConnectionsPage() {
                 No connections yet. Connect an app below to get started.
               </CardContent></Card>
             ) : (
-              <div className="divide-y rounded-lg border">
+              <div className="divide-y divide-border rounded-lg border border-border">
                 {connections.map((c) => (
                   <div key={c.id} className="flex items-center gap-2 px-3 py-2 text-sm">
                     <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />

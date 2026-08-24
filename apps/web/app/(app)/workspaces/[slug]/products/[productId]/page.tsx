@@ -286,7 +286,7 @@ function ProductDocsCard({ slug, folderId, productId, onModify }: { slug: string
         {loading ? (
           <div className="flex justify-center py-6"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>
         ) : (folders.length || docs.length) ? (
-          <div className="divide-y">
+          <div className="divide-y divide-border">
             {folders.map((f) => (
               <Link key={f.id} href={`/workspaces/${slug}/docs`}
                 className="flex items-center gap-2 py-2 text-sm transition-colors hover:text-primary">

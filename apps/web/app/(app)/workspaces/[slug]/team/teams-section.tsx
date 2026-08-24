@@ -98,7 +98,7 @@ export function TeamsSection({ slug }: { slug: string }) {
             No teams yet. Create one to share with a group of people at once.
           </p>
         ) : (
-          <div className="divide-y">
+          <div className="divide-y divide-border">
             {teams.map((t) => (
               <div key={t.id} className="flex items-center gap-3 py-2.5">
                 <div className="flex-1 min-w-0">

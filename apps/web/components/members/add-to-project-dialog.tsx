@@ -67,7 +67,7 @@ function MemberAutosuggest({
         onChange={(e) => setQ(e.target.value)}
       />
       {matches.length > 0 ? (
-        <div className="max-h-56 divide-y overflow-auto rounded-md border">
+        <div className="max-h-56 divide-y divide-border overflow-auto rounded-md border border-border">
           {matches.map((m) => (
             <button
               type="button"
@@ -269,7 +269,7 @@ export function AddToProjectDialog({
             </div>
           )}
 
-          {error && <p className="text-sm text-red-600">{error}</p>}
+          {error && <p className="text-sm text-destructive">{error}</p>}
 
           <div className="flex justify-end gap-2">
             <Button variant="ghost" size="sm" onClick={onClose} disabled={busy}>
