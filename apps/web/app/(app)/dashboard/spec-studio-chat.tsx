@@ -15,6 +15,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { apiFetch, API_URL, getToken } from '@/lib/use-api';
+import { WorkspaceSearchDialog } from '@/components/builder/workspace-search-dialog';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Textarea } from '@/components/ui/textarea';
@@ -106,8 +107,10 @@ const COMMANDS = [
     usage: 'Usage: /refine <instruction> (whole-spec proposed changes to review)  ·  /refine <section> - <change> (just that section)  ·  e.g. /refine add rate-limiting NFRs   |   /refine Goals - add scalability' },
   { cmd: '/invite', args: '@member | link', hint: 'share this spec — a member, or a link anyone signed-in can open',
     usage: 'Usage: /invite @username (share with a member)  ·  /invite link (a link anyone signed in can open to watch)' },
-  { cmd: '/plan', args: '', hint: 'break this spec into an epic + user stories (opens the Plan tab)',
-    usage: 'Usage: /plan — decompose the active spec into an epic + INVEST stories to review in the Plan tab' },
+  { cmd: '/preview', args: '[vN] [steer]', hint: 'render an interactive prototype of the spec in the Preview pane',
+    usage: 'Usage: /preview (prototype the current spec)  ·  /preview v3 (a version)  ·  /preview make it dark (steer)' },
+  { cmd: '/search', args: '[query]', hint: 'search across all specs in this workspace',
+    usage: 'Usage: /search <query> — search across every spec in this workspace' },
   { cmd: '/aireview', args: '', hint: 'AI review of this spec — multi-lens findings (opens in the Spec tab)',
     usage: 'Usage: /aireview — run an AI review of the active spec (requirements / security / architecture / acceptance lenses)' },
   { cmd: '/review', args: '', hint: 'submit this spec for review (draft → in review)',
@@ -158,6 +161,7 @@ export function SpecStudioChat({
   onSpecEdited,
   onOpenPlan,
   onOpenAiReview,
+  onPreview,
   presetCategory,
   presetPrompt,
   branch,
@@ -197,6 +201,7 @@ export function SpecStudioChat({
   // the Plan tab (the planner lives there).
   onOpenPlan?: () => void;
   onOpenAiReview?: () => void;
+  onPreview?: () => void;
   // The document type to draft the NEXT new spec as — the Builder's "+ New" menu sets this when the
   // user picks a doc type. Seeds the composer's category (which they can still change).
   presetCategory?: string;
@@ -248,6 +253,7 @@ export function SpecStudioChat({
   const pickedSpec = activeDocId || '';
 
   const [prompt, setPrompt] = useState('');
+  const [search, setSearch] = useState<{ q: string } | null>(null);   // /search → workspace spec search
   // "Kind of spec" = the target project's document category. Drives which structure template the
   // backend spec_writer drafts against (product-spec by default). Fetched per project.
   const [category, setCategory] = useState('product-spec');
@@ -1175,6 +1181,32 @@ export function SpecStudioChat({
       return;
     }
 
+    // /preview [vN] [steer] — prototype the active spec into HTML in the Preview pane (parity with the
+    // conversation composer). Doc-id based, so it works for repo-bound AND workspace-level specs.
+    if (text === '/preview' || text.startsWith('/preview ')) {
+      if (!activeDocId) { setError('Open or generate a spec first, then /preview.'); return; }
+      const rest = text.slice(8).trim();
+      const vm = rest.match(/^v(\d+)\b\s*([\s\S]*)$/i);
+      const revision = vm ? parseInt(vm[1], 10) : undefined;
+      const instruction = (vm ? vm[2] : rest).trim();
+      setError(null); setPrompt('');
+      try {
+        await apiFetch(`/studio/documents/${activeDocId}/preview`, {
+          method: 'POST',
+          body: JSON.stringify({ ...(revision ? { revision_number: revision } : {}), ...(instruction ? { instruction } : {}) }),
+        });
+        onPreview?.();   // switch to + refresh the Preview tab (host-owned)
+      } catch (e: any) { setError(e?.message || 'Could not generate the preview'); }
+      return;
+    }
+
+    // /search [query] — open the workspace-wide spec search (parity with the conversation composer).
+    if (text === '/search' || text.startsWith('/search ')) {
+      if (!workspaceSlug) { setError('Search needs a workspace context.'); return; }
+      setSearch({ q: text.slice(7).trim() }); setPrompt('');
+      return;
+    }
+
     // Slash-commands (chat-native). /ask = read-only Q&A; /refine = section-scoped edit.
     if (text === '/ask' || text.startsWith('/ask ')) {
       const q = text.slice(4).trim();
@@ -1616,6 +1648,13 @@ export function SpecStudioChat({
             : 'Plan — describe the spec to draft'}
         </span>
       </div>
+      {search && workspaceSlug && (
+        <WorkspaceSearchDialog
+          workspaceSlug={workspaceSlug}
+          initialQuery={search.q}
+          onClose={() => setSearch(null)}
+        />
+      )}
     </>
   );
 

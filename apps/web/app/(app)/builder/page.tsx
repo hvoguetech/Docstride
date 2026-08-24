@@ -817,6 +817,7 @@ export default function BuilderPage() {
             onSpecEdited={() => { setSpecRefreshTick((t) => t + 1); loadSpecs(); }}
             onOpenPlan={() => { setActiveTab('plan'); setPlanNonce((n) => n + 1); }}
             onOpenAiReview={() => { setActiveTab('spec'); setAiReviewNonce((n) => n + 1); }}
+            onPreview={() => { setActiveTab('preview'); setPreviewTick((t) => t + 1); }}
             presetCategory={presetCategory}
             presetPrompt={presetPrompt}
           >
