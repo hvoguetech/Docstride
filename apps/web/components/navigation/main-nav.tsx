@@ -422,10 +422,11 @@ export function RepoNav({ owner, repo }: { owner: string; repo: string }) {
   return (
     <nav
       className={cn(
-        'sticky top-16 flex h-[calc(100vh-4rem)] shrink-0 flex-col overflow-hidden border-r bg-background transition-[width] duration-200 ease-out',
+        'sticky top-16 h-[calc(100vh-4rem)] shrink-0 py-2 transition-[width] duration-200 ease-out',
         width,
       )}
     >
+      <div className="panel flex h-full flex-col overflow-hidden">
       {/* Repo header — a project switcher (dropdown) instead of static text */}
       <ProjectSwitcher owner={owner} repo={repo} variant="rail" expanded={!collapsed} />
 
@@ -443,7 +444,7 @@ export function RepoNav({ owner, repo }: { owner: string; repo: string }) {
               title={item.title}
               className={cn(
                 "mx-2 flex items-center gap-2.5 rounded-md px-[0.625rem] py-1.5 text-[13px] font-medium transition-colors hover:bg-muted",
-                isActive ? "bg-muted text-primary" : "text-muted-foreground hover:text-foreground"
+                isActive ? "bg-accent text-primary font-semibold" : "text-muted-foreground hover:text-foreground"
               )}
             >
               <Icon className="h-4 w-4 shrink-0" />
@@ -465,6 +466,7 @@ export function RepoNav({ owner, repo }: { owner: string; repo: string }) {
           {collapsed ? <PanelLeftOpen className="h-4 w-4 shrink-0" /> : <PanelLeftClose className="h-4 w-4 shrink-0" />}
           {!collapsed && <span className="whitespace-nowrap">Collapse</span>}
         </button>
+      </div>
       </div>
     </nav>
   );
@@ -570,7 +572,7 @@ export function AppNav() {
     const showBadge = item.title === 'Inbox' && unread > 0;
     const className = cn(
       'mx-2 flex items-center gap-2.5 rounded-md px-[0.625rem] py-1.5 text-[13px] font-medium transition-colors hover:bg-muted',
-      isActive ? 'bg-muted text-primary' : 'text-muted-foreground hover:text-foreground',
+      isActive ? 'bg-accent text-primary font-semibold' : 'text-muted-foreground hover:text-foreground',
     );
     const inner = (
       <>
@@ -596,10 +598,11 @@ export function AppNav() {
     <>
     <nav
       className={cn(
-        'sticky top-16 flex h-[calc(100vh-4rem)] shrink-0 flex-col overflow-hidden border-r bg-background transition-[width] duration-200 ease-out',
+        'sticky top-16 h-[calc(100vh-4rem)] shrink-0 py-2 transition-[width] duration-200 ease-out',
         width,
       )}
     >
+      <div className="panel flex h-full flex-col overflow-hidden">
       {/* Workspace switcher */}
       <div className="shrink-0 border-b p-2">
         {collapsed ? (
@@ -673,6 +676,7 @@ export function AppNav() {
           {collapsed ? <PanelLeftOpen className="h-4 w-4 shrink-0" /> : <PanelLeftClose className="h-4 w-4 shrink-0" />}
           {!collapsed && <span className="whitespace-nowrap">Collapse</span>}
         </button>
+      </div>
       </div>
     </nav>
     <SettingsOverlay open={settingsOpen} onClose={() => setSettingsOpen(false)} groups={settingsGroups} />

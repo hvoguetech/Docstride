@@ -18,10 +18,11 @@ export default async function AppLayout({
 
   return (
     <div className="min-h-screen bg-background">
-      {/* Top bar — branding + global actions only. The section navigation now lives in the
-          vertical left rail (<AppNav />) below. */}
-      <header className="sticky top-0 z-50 w-full border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
-        <div className="flex h-16 items-center gap-4 px-4">
+      {/* Top bar — a floating panel on the tinted canvas (ROS shell). Kept at a total
+          height of h-16 (pt-2 gutter + 56px panel) so the rails' `top-16` / `h-[calc(100vh-4rem)]`
+          geometry is unchanged. */}
+      <header className="sticky top-0 z-50 h-16 bg-background px-2 pt-2">
+        <div className="panel flex h-full items-center gap-4 px-4">
           {/* Logo */}
           <Link href="/dashboard" className="flex items-center space-x-2">
             <div className="h-8 w-8 rounded bg-primary flex items-center justify-center">
@@ -52,9 +53,10 @@ export default async function AppLayout({
         </div>
       </header>
 
-      {/* Body: vertical section rail (left) + page content. Flex row so the rail's width
-          pushes the content column rather than overlaying it. */}
-      <div className="flex">
+      {/* Body: floating rail + page content on the tinted canvas. Horizontal gutters
+          (pl/pr) + gap create the canvas gutters; no vertical padding so content height
+          math (e.g. the Builder's h-[calc(100vh-4rem)]) is unchanged. */}
+      <div className="flex gap-2 pl-2 pr-2">
         <AppNav />
         <main className="min-w-0 flex-1">{children}</main>
       </div>
