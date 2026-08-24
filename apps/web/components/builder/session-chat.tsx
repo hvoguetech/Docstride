@@ -13,7 +13,7 @@ import { apiFetch, getToken, API_URL } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
-import { Loader2, Send, Sparkles, ArrowUpRight, FileText, X, Puzzle, Copy, GitFork, AtSign, Download, GitMerge, Search, Quote, Boxes, Monitor } from 'lucide-react';
+import { Loader2, Send, Sparkles, ArrowUpRight, FileText, X, Puzzle, Copy, GitFork, AtSign, Download, GitMerge, Search, Quote, Boxes, Monitor, HelpCircle, PenLine, UserPlus } from 'lucide-react';
 import { toast } from 'sonner';
 import { ComposerPlusMenu } from './composer-plus-menu';
 import { ComposerActionsHeader } from './composer-actions-header';
@@ -46,6 +46,12 @@ const SEARCH_CMD = /^\/search(?:\s+([\s\S]*))?$/i;
 // "/preview v3 make it dark"). Parsed in runPreviewCommand.
 const PREVIEW_CMD = /^\/preview(?:\s+([\s\S]*))?$/i;
 
+// Spec-operating commands (shared with the spec-studio composer so both offer the same menu).
+// They need a spec attached to the session (activeSpecId) — greyed/blocked otherwise.
+const ASK_CMD = /^\/ask(?:\s+([\s\S]*))?$/i;         // read-only Q&A over the attached spec
+const REFINE_CMD = /^\/refine(?:\s+([\s\S]*))?$/i;   // stage a reviewable edit to the attached spec
+const INVITE_CMD = /^\/invite(?:\s+([\s\S]*))?$/i;   // invite a member / notify the team
+
 // A slash command: its trigger regex + how to run it, plus autosuggest/hint metadata. The single
 // source that drives BOTH the autosuggest menu AND send() dispatch, so they can't drift (the class of
 // bug that let `/preview <prompt>` fall through to the intent router). Built in-component (the `run`
@@ -56,6 +62,7 @@ type SlashCommand = {
   hint: string;   // one-line hint under the composer while this command is typed
   icon: React.ComponentType<{ className?: string }>;
   match: RegExp;  // full-grammar matcher (anchored); group 1 = args
+  needsSpec?: boolean;  // requires a spec attached to the session — greyed/blocked until one is
   run: (m: RegExpMatchArray) => void | Promise<void>;
 };
 
@@ -447,7 +454,19 @@ export function SessionChat({
       desc: 'Turn this chat into a spec (drafted from the conversation)',
       hint: 'Turns this conversation into a spec.',
       match: SPEC_CMD, run: (m) => runSpecCommand((m[1] ?? '').trim()) },
-    { cmd: '/preview', icon: Monitor,
+    { cmd: '/ask', icon: HelpCircle, needsSpec: true,
+      desc: 'Ask about the spec + its decision trail (read-only)',
+      hint: 'Answers from the attached spec and its decisions.',
+      match: ASK_CMD, run: (m) => { const q = (m[1] ?? '').trim(); if (!q) { setDraft('/ask '); return; } void send(q); } },
+    { cmd: '/refine', icon: PenLine, needsSpec: true,
+      desc: 'Propose changes to the spec (review a diff before merging)',
+      hint: 'Stages a reviewable edit to the attached spec.',
+      match: REFINE_CMD, run: (m) => runSpecCommand((m[1] ?? '').trim(), true) },
+    { cmd: '/invite', icon: UserPlus,
+      desc: 'Invite a member / notify the team about this',
+      hint: 'Opens the invite & notify dialog.',
+      match: INVITE_CMD, run: () => { setAskNote(''); setAsking(true); setDraft(''); } },
+    { cmd: '/preview', icon: Monitor, needsSpec: true,
       desc: 'Render an interactive prototype of the spec in the Preview pane',
       hint: 'Builds an interactive prototype of the spec, shown in the Preview pane.',
       match: PREVIEW_CMD, run: (m) => {
@@ -461,14 +480,21 @@ export function SessionChat({
       match: SEARCH_CMD, run: (m) => { setSearch({ q: (m[1] ?? '').trim() }); setDraft(''); } },
   ];
 
-  const send = async () => {
-    const content = draft.trim();
+  const send = async (override?: string) => {
+    const content = (override ?? draft).trim();
     if (!content || sending || converting) return;
 
     // Slash commands are deterministic (not LLM-classified): dispatch the first whose grammar matches.
-    for (const c of COMMANDS) {
-      const m = content.match(c.match);
-      if (m) { await c.run(m); return; }
+    // Skipped for a programmatic send (override) — that's already a plain message (e.g. /ask's question).
+    if (override === undefined) {
+      for (const c of COMMANDS) {
+        const m = content.match(c.match);
+        if (m) {
+          if (c.needsSpec && !activeSpecId) { toast.error(`Attach or generate a spec first, then use ${c.cmd}.`); return; }
+          await c.run(m);
+          return;
+        }
+      }
     }
 
     setSending(true);
@@ -525,7 +551,11 @@ export function SessionChat({
     ? COMMANDS.filter((c) => c.cmd.slice(1).startsWith(slashMatch[1].toLowerCase()))
     : [];
   const activeCmdIdx = cmdSuggestions.length ? Math.min(slashIdx, cmdSuggestions.length - 1) : 0;
-  const acceptCmd = (cmd: string) => { setDraft(cmd + ' '); setSlashIdx(0); composerRef.current?.focus(); };
+  const acceptCmd = (cmd: string) => {
+    const c = COMMANDS.find((x) => x.cmd === cmd);
+    if (c?.needsSpec && !activeSpecId) { toast.message(`Attach or generate a spec first, then use ${cmd}.`); return; }
+    setDraft(cmd + ' '); setSlashIdx(0); composerRef.current?.focus();
+  };
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -780,16 +810,23 @@ export function SessionChat({
         {/* Slash-command autosuggest — appears while typing "/…"; ↑/↓ to move, Tab/Enter to accept. */}
         {cmdSuggestions.length > 0 && (
           <div className="mb-1.5 overflow-hidden rounded-md border bg-popover shadow-md">
-            {cmdSuggestions.map((c, i) => (
-              <button key={c.cmd} type="button"
-                onMouseEnter={() => setSlashIdx(i)}
-                onClick={() => acceptCmd(c.cmd)}
-                className={cn('flex w-full items-baseline gap-2 px-3 py-1.5 text-left text-sm',
-                  i === activeCmdIdx ? 'bg-accent' : 'hover:bg-accent/50')}>
-                <code className="shrink-0 font-medium text-primary">{c.cmd}</code>
-                <span className="truncate text-xs text-muted-foreground">{c.desc}</span>
-              </button>
-            ))}
+            {cmdSuggestions.map((c, i) => {
+              const locked = !!c.needsSpec && !activeSpecId;
+              return (
+                <button key={c.cmd} type="button"
+                  disabled={locked}
+                  onMouseEnter={() => setSlashIdx(i)}
+                  onClick={() => acceptCmd(c.cmd)}
+                  className={cn('flex w-full items-baseline gap-2 px-3 py-1.5 text-left text-sm',
+                    locked && 'opacity-50',
+                    i === activeCmdIdx ? 'bg-accent' : 'hover:bg-accent/50')}>
+                  <code className="shrink-0 font-medium text-primary">{c.cmd}</code>
+                  <span className="truncate text-xs text-muted-foreground">
+                    {c.desc}{locked ? ' · needs a spec' : ''}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         )}
         <div className="flex items-end gap-2">
@@ -833,7 +870,7 @@ export function SessionChat({
             placeholder="Message…   ·   /spec to turn this chat into a spec   ·   /preview to prototype it   ·   /search to search all specs   ·   (Enter to send, Shift+Enter for newline)"
             className="min-h-[44px] max-h-40 flex-1 resize-none"
           />
-          <Button className="h-11 gap-1" disabled={sending || converting || !draft.trim()} onClick={send}>
+          <Button className="h-11 gap-1" disabled={sending || converting || !draft.trim()} onClick={() => send()}>
             {sending || converting ? <Loader2 className="h-4 w-4 animate-spin" />
               : activeCommand ? <activeCommand.icon className="h-4 w-4" /> : <Send className="h-4 w-4" />}
           </Button>
