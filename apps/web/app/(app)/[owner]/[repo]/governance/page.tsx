@@ -57,7 +57,7 @@ export default function GovernancePage() {
   // Repo with no workspace — minimal repo-scoped fallback (proposals + decisions; no directions).
   return (
     <div className="space-y-6">
-      <h1 className="flex items-center gap-2 text-2xl font-bold">
+      <h1 className="flex items-center gap-2 t-h1">
         <ShieldCheck className="h-6 w-6" /> Governance
       </h1>
       <div className="space-y-8">

@@ -40,7 +40,7 @@ export default function CustomFieldsPage() {
         <Link href={`/workspaces/${slug}/support`}>
           <Button variant="ghost" size="sm" className="-ml-2 gap-1.5"><ArrowLeft className="h-4 w-4" /> Back</Button>
         </Link>
-        <h1 className="mt-2 flex items-center gap-2 text-2xl font-bold"><Sliders className="h-6 w-6" /> Custom fields</h1>
+        <h1 className="mt-2 flex items-center gap-2 t-h1"><Sliders className="h-6 w-6" /> Custom fields</h1>
         <p className="mt-1 text-sm text-muted-foreground">
           Per-customer ticket attributes. Stored as typed JSONB and validated against this catalog —
           tickets can then be filtered by these fields.

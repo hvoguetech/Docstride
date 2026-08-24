@@ -124,7 +124,7 @@ export default function AdminAIConfigPage() {
   return (
     <div className="container space-y-6 py-8">
       <div>
-        <h1 className="flex items-center gap-2 text-2xl font-bold"><Sliders className="h-6 w-6" /> Platform AI</h1>
+        <h1 className="flex items-center gap-2 t-h1"><Sliders className="h-6 w-6" /> Platform AI</h1>
         <p className="mt-1 text-sm text-muted-foreground">
           Platform-admin control across <strong>all workspaces</strong>. Set the API key each workspace uses per
           provider (every AI stage on that provider inherits it), or hard-disable a provider (a cost cap owners

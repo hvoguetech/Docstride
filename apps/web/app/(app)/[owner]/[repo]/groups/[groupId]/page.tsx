@@ -251,7 +251,7 @@ export default function GroupDetailPage() {
                 className="w-5 h-5 rounded-full ring-2 ring-offset-2 ring-offset-background flex-shrink-0"
                 style={{ backgroundColor: group.color, ['--tw-ring-color' as any]: group.color }}
               />
-              <h1 className="text-2xl font-bold">{group.name}</h1>
+              <h1 className="t-h1">{group.name}</h1>
               {group.kind && (
                 <span
                   className={`inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-semibold uppercase tracking-wide ${getKindBadgeStyle(

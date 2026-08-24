@@ -466,7 +466,7 @@ export default function AutomationsPage() {
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold flex items-center gap-2">
+          <h1 className="t-h1 flex items-center gap-2">
             <Zap className="h-6 w-6 text-amber-500" />
             Automations
           </h1>
@@ -864,7 +864,7 @@ export default function AutomationsPage() {
       <div className="space-y-4 mt-10">
         <div className="flex items-center justify-between">
           <div>
-            <h2 className="text-xl font-bold flex items-center gap-2">
+            <h2 className="t-h2 flex items-center gap-2">
               <Shield className="h-5 w-5 text-primary" />
               Transition Gates
             </h2>

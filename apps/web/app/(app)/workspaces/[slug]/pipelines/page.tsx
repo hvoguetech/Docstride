@@ -87,7 +87,7 @@ export default function PipelinesPage() {
     <div className="container mx-auto max-w-5xl px-4 py-8 space-y-6">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h1 className="flex items-center gap-2 text-2xl font-bold"><GitBranch className="h-6 w-6 text-primary" /> Pipelines</h1>
+          <h1 className="flex items-center gap-2 t-h1"><GitBranch className="h-6 w-6 text-primary" /> Pipelines</h1>
           <p className="mt-1 text-sm text-muted-foreground">
             Compose your agents into an ordered/branching flow. Each node is an agent (with its
             role and capabilities); edges define the order. v1 authors and saves the pipeline.

@@ -121,7 +121,7 @@ export default function SupportPortalPage() {
     <div className="mx-auto max-w-3xl space-y-6 p-6">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h1 className="flex items-center gap-2 text-2xl font-bold"><LifeBuoy className="h-6 w-6" /> My support tickets</h1>
+          <h1 className="flex items-center gap-2 t-h1"><LifeBuoy className="h-6 w-6" /> My support tickets</h1>
           <p className="mt-1 text-sm text-muted-foreground">
             Issues you've reported and their status. Submit a ticket here, or via Slack, Teams, or email.
           </p>

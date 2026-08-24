@@ -1809,7 +1809,7 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth, readOnl
                 placeholder="Document title..."
               />
             ) : (
-              <h1 className="text-3xl font-bold">{title}</h1>
+              <h1 className="t-display">{title}</h1>
             )}
           </div>
 

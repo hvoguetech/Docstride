@@ -717,7 +717,7 @@ export default function IssuesPage() {
         {/* Header row */}
         <div className="flex items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
-            <h1 className="text-2xl font-bold">Issues</h1>
+            <h1 className="t-h1">Issues</h1>
             <ProjectSwitcher owner={owner} repo={repo} />
           </div>
           <Button asChild>

@@ -12,7 +12,7 @@ export default function PreviewPage() {
   return (
     <div className="container mx-auto px-4 py-6 space-y-4">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight">Live preview</h1>
+        <h1 className="t-h1">Live preview</h1>
         <p className="text-muted-foreground">
           Build {owner}/{repo} interactively — watch it run, iterate, then promote to a PR.
         </p>

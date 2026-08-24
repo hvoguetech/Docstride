@@ -757,7 +757,7 @@ export function KanbanBoard({ project, user, owner, repo }: KanbanBoardProps) {
           <div className="flex items-center justify-between">
             <div className="space-y-1">
               <div className="flex items-center space-x-3">
-                <h1 className="text-2xl font-bold">{project.title}</h1>
+                <h1 className="t-h1">{project.title}</h1>
                 <Badge variant={project.state === 'open' ? 'default' : 'secondary'}>
                   {project.state}
                 </Badge>

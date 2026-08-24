@@ -12,7 +12,7 @@ export default function BuilderPage() {
   return (
     <div className="container mx-auto px-4 py-6 space-y-4">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight">Builder</h1>
+        <h1 className="t-h1">Builder</h1>
         <p className="text-muted-foreground">
           Attach {owner}/{repo}’s existing GitHub repo — scan it, preview it live, and enhance it.
         </p>

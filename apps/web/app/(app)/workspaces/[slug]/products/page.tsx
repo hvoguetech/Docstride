@@ -33,7 +33,7 @@ export default function ProductsPage() {
         <div className="flex items-center gap-3">
           <Boxes className="h-7 w-7 text-primary" />
           <div>
-            <h1 className="text-2xl font-bold">Products</h1>
+            <h1 className="t-h1">Products</h1>
             <p className="text-sm text-muted-foreground">
               Each internal application, with its own understanding. Specs and projects hang off a product.
             </p>

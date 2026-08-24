@@ -86,7 +86,7 @@ export default function AdminBusinessProfilesPage() {
   return (
     <div className="container max-w-2xl space-y-6 py-8">
       <div>
-        <h1 className="flex items-center gap-2 text-2xl font-bold"><Building2 className="h-6 w-6" /> Business profiles</h1>
+        <h1 className="flex items-center gap-2 t-h1"><Building2 className="h-6 w-6" /> Business profiles</h1>
         <p className="mt-1 text-sm text-muted-foreground">
           Pre-populate any workspace&apos;s business context so its members see it when they join. Grounds product onboarding.
         </p>

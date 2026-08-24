@@ -80,7 +80,7 @@ export function WorkspaceDocReader({ slug, docId }: { slug: string; docId: strin
   return (
     <div className="max-w-3xl">
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        <h1 className="text-2xl font-semibold tracking-tight">{doc.title || 'Untitled spec'}</h1>
+        <h1 className="t-h1">{doc.title || 'Untitled spec'}</h1>
         {readiness && <Badge variant="secondary">{readiness}</Badge>}
         {doc.is_locked && <Badge variant="outline" className="gap-1"><Lock className="h-3 w-3" /> Locked</Badge>}
         {/* Open this spec in the Builder to refine it via chat (atlas #446). */}

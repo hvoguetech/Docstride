@@ -202,7 +202,7 @@ export default function LabelsPage() {
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold flex items-center space-x-2">
+          <h1 className="t-h1 flex items-center space-x-2">
             <Tag className="h-6 w-6" />
             <span>Labels</span>
           </h1>

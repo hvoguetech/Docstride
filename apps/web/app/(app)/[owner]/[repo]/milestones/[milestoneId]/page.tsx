@@ -270,7 +270,7 @@ export default function MilestoneDetailPage() {
           <div className="space-y-3">
             <div className="flex items-center space-x-3 flex-wrap gap-y-2">
               <Target className="h-6 w-6 text-muted-foreground" />
-              <h1 className="text-2xl font-bold">{milestone.title}</h1>
+              <h1 className="t-h1">{milestone.title}</h1>
               <Badge
                 className={
                   milestone.state === 'open'

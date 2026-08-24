@@ -120,7 +120,7 @@ export default function AgentsPage() {
 
   return (
     <div className="container mx-auto max-w-5xl px-4 py-8">
-      <h1 className="flex items-center gap-2 text-2xl font-bold">
+      <h1 className="flex items-center gap-2 t-h1">
         <Bot className="h-6 w-6 text-primary" /> Agents
       </h1>
       <p className="mt-1 text-sm text-muted-foreground">

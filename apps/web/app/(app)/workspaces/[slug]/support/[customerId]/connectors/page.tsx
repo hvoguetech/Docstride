@@ -38,7 +38,7 @@ export default function ConnectorsPage() {
         <Link href={`/workspaces/${slug}/support`}>
           <Button variant="ghost" size="sm" className="-ml-2 gap-1.5"><ArrowLeft className="h-4 w-4" /> Back</Button>
         </Link>
-        <h1 className="mt-2 text-2xl font-bold">Connectors</h1>
+        <h1 className="mt-2 t-h1">Connectors</h1>
         <p className="mt-1 text-sm text-muted-foreground">
           Paste the webhook URL into the provider, store the secret, then enable.
         </p>

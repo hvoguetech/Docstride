@@ -113,7 +113,7 @@ export default function ProductDetailPage() {
         <div className="flex items-center gap-3">
           <Boxes className="h-7 w-7 text-primary" />
           <div>
-            <h1 className="text-2xl font-bold">{product.name}</h1>
+            <h1 className="t-h1">{product.name}</h1>
             {product.description && <p className="text-sm text-muted-foreground">{product.description}</p>}
           </div>
           <div className="ml-auto flex items-center gap-2">

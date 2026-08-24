@@ -20,7 +20,7 @@ export default async function NewRepositoryPage() {
 
       {/* Header */}
       <div>
-        <h1 className="text-3xl font-bold tracking-tight">Create a New Project</h1>
+        <h1 className="t-display">Create a New Project</h1>
         <p className="text-muted-foreground">
           A project holds all your specs, issues, releases, and agent work.
         </p>

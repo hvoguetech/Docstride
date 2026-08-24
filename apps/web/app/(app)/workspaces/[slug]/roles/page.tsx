@@ -13,7 +13,7 @@ export default function WorkspaceRolesPage() {
   return (
     <div className="container mx-auto px-4 py-6 space-y-4">
       <div>
-        <h1 className="text-2xl font-bold">Roles &amp; permissions</h1>
+        <h1 className="t-h1">Roles &amp; permissions</h1>
         <p className="text-muted-foreground text-sm">
           What each role can do in this workspace. Assign a role to a member or agent key on the{' '}
           <span className="font-medium">Team</span> tab; tune what those roles are allowed to do here.

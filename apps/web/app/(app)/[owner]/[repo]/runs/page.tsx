@@ -124,7 +124,7 @@ export default function RunsListPage() {
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="flex items-center gap-2 text-2xl font-bold">
+          <h1 className="flex items-center gap-2 t-h1">
             <Activity className="h-6 w-6" />
             Runs
           </h1>

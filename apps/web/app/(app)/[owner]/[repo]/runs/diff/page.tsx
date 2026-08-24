@@ -235,7 +235,7 @@ export default function RunDiffPage() {
       </Link>
 
       <div>
-        <h1 className="flex items-center gap-2 text-2xl font-bold">
+        <h1 className="flex items-center gap-2 t-h1">
           <GitCompare className="h-6 w-6" />
           Run Diff
         </h1>

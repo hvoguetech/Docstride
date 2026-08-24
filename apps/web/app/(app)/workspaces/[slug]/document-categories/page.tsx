@@ -145,7 +145,7 @@ export default function DocumentCategoriesPage() {
     <div className="container mx-auto px-4 py-6 space-y-6">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold flex items-center gap-2">
+          <h1 className="t-h1 flex items-center gap-2">
             <Tags className="h-6 w-6" />
             Document Categories
           </h1>

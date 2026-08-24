@@ -490,7 +490,7 @@ export default function SettingsPage() {
   return (
     <div className="container mx-auto px-4 py-8 space-y-8">
       <div>
-        <h1 className="text-2xl font-bold flex items-center gap-2">
+        <h1 className="t-h1 flex items-center gap-2">
           <Settings className="h-6 w-6" />
           Settings
         </h1>

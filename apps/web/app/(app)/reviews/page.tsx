@@ -184,7 +184,7 @@ export default function ReviewsPage() {
     <div className="container mx-auto px-4 py-6 space-y-6">
       {/* Header */}
       <div>
-        <h1 className="text-2xl font-bold flex items-center space-x-2">
+        <h1 className="t-h1 flex items-center space-x-2">
           <MessageSquare className="h-6 w-6" />
           <span>Reviews</span>
         </h1>

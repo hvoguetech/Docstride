@@ -189,7 +189,7 @@ export default function NewProductWizard() {
       <Button variant="ghost" size="sm" asChild className="mb-1 -ml-2">
         <Link href={`/workspaces/${slug}/products`}><ArrowLeft className="mr-1 h-4 w-4" /> All products</Link>
       </Button>
-      <h1 className="flex items-center gap-2 text-2xl font-bold"><Boxes className="h-6 w-6" /> New product</h1>
+      <h1 className="flex items-center gap-2 t-h1"><Boxes className="h-6 w-6" /> New product</h1>
     </div>
   );
 

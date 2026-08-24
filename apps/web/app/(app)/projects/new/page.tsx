@@ -111,7 +111,7 @@ export default function NewProjectPage() {
 
       {/* Header */}
       <div>
-        <h1 className="text-3xl font-bold tracking-tight">Create a New Board</h1>
+        <h1 className="t-display">Create a New Board</h1>
         <p className="text-muted-foreground">
           Boards help you organize a repository's work on a customizable Kanban.
         </p>

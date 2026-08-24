@@ -83,7 +83,7 @@ export default function ToolAnalyticsPage() {
           >
             <ArrowLeft className="h-3 w-3" /> Fleet
           </Link>
-          <h1 className="flex items-center gap-2 text-xl font-semibold">
+          <h1 className="flex items-center gap-2 t-h2">
             <Wrench className="h-5 w-5" /> Tool analytics
           </h1>
           <p className="text-sm text-muted-foreground">

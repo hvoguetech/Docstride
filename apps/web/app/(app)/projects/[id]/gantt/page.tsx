@@ -107,7 +107,7 @@ export default function GanttViewPage() {
         {/* Header */}
         <div className="flex items-center justify-between">
           <div>
-            <h1 className="text-2xl font-bold flex items-center gap-2">
+            <h1 className="t-h1 flex items-center gap-2">
               <BarChart3 className="h-6 w-6" />
               Gantt Chart — Q1 2024 Planning
             </h1>

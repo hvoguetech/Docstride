@@ -230,7 +230,7 @@ export default function InboxPage() {
       <div className="mb-6 flex items-center justify-between">
         <div className="flex items-center gap-2">
           <InboxIcon className="h-6 w-6 text-muted-foreground" />
-          <h1 className="text-2xl font-bold">Inbox</h1>
+          <h1 className="t-h1">Inbox</h1>
           {unread > 0 && (
             <span className="ml-1 rounded-full bg-primary px-2 py-0.5 text-xs font-semibold text-primary-foreground">
               {unread} unread

@@ -231,7 +231,7 @@ export default function PromptsPage() {
   return (
     <div className="container mx-auto px-4 py-6 space-y-4 max-w-3xl">
       <div>
-        <h1 className="text-2xl font-bold flex items-center gap-2"><Sparkles className="h-5 w-5" /> Prompts</h1>
+        <h1 className="t-h1 flex items-center gap-2"><Sparkles className="h-5 w-5" /> Prompts</h1>
         <p className="text-sm text-muted-foreground mt-1">
           Customize the LLM prompts behind this project&apos;s spec quality checks. Overrides are
           versioned and resolve <strong>project → workspace → platform → default</strong>; revert to fall

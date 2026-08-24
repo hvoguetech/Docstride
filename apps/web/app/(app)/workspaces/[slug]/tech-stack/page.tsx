@@ -160,7 +160,7 @@ export default function TechStackPage() {
     <div className="container mx-auto px-4 py-6 space-y-6">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold flex items-center gap-2">
+          <h1 className="t-h1 flex items-center gap-2">
             <Boxes className="h-6 w-6" /> Tech Stack
           </h1>
           <p className="text-sm text-muted-foreground mt-1 max-w-2xl">

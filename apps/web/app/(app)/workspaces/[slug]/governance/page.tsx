@@ -58,7 +58,7 @@ export default function WorkspaceGovernancePage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="flex items-center gap-2 text-2xl font-bold">
+        <h1 className="flex items-center gap-2 t-h1">
           <ShieldCheck className="h-6 w-6" /> Governance
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">

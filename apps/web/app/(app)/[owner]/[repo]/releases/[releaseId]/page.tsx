@@ -676,7 +676,7 @@ export default function ReleaseDetailPage() {
           <div className="space-y-3">
             <div className="flex items-center space-x-3 flex-wrap gap-y-2">
               <Package className="h-6 w-6 text-muted-foreground" />
-              <h1 className="text-2xl font-bold">{release.name}</h1>
+              <h1 className="t-h1">{release.name}</h1>
               <div
                 className={`flex items-center space-x-1.5 px-2.5 py-1 rounded-full text-xs font-medium ${getStateColor(
                   release.state

@@ -300,7 +300,7 @@ export default function DocumentTemplatesPage() {
     <div className="container mx-auto px-4 py-6 space-y-6">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold flex items-center gap-2">
+          <h1 className="t-h1 flex items-center gap-2">
             <FileStack className="h-6 w-6" />
             Document Types
           </h1>

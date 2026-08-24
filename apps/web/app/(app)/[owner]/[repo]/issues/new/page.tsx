@@ -31,7 +31,7 @@ export default async function NewIssuePage({ params }: NewIssuePageProps) {
       <div className="container mx-auto px-4 py-6 space-y-6">
         {/* Header */}
         <div>
-          <h1 className="text-2xl font-bold">New Issue</h1>
+          <h1 className="t-h1">New Issue</h1>
           <p className="text-muted-foreground mt-1">
             Create a new issue to track bugs, feature requests, or other tasks.
           </p>

@@ -835,7 +835,7 @@ export default function IssuePage() {
           ) : (
             <div className="flex items-start justify-between gap-4">
               <div className="flex items-baseline gap-2 flex-wrap">
-                <h1 className="text-2xl font-bold leading-tight">{title}</h1>
+                <h1 className="t-h1">{title}</h1>
                 <span className="text-2xl text-muted-foreground font-light">#{issueNumber}</span>
               </div>
               <Button

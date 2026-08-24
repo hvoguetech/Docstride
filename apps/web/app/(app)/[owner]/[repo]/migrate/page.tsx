@@ -47,7 +47,7 @@ export default function MigrationsListPage() {
   return (
     <div className="container mx-auto px-4 py-4">
       <div className="mb-4">
-        <h1 className="flex items-center gap-2 text-2xl font-semibold">
+        <h1 className="flex items-center gap-2 t-h1">
           <Rocket className="h-6 w-6" /> Migrate
         </h1>
         <p className="text-sm text-muted-foreground">

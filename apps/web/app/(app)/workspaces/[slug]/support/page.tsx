@@ -64,7 +64,7 @@ export default function WorkspaceSupportPage() {
   return (
     <div className="mx-auto max-w-4xl space-y-6 p-6">
       <div>
-        <h1 className="flex items-center gap-2 text-2xl font-bold">
+        <h1 className="flex items-center gap-2 t-h1">
           <LifeBuoy className="h-6 w-6" /> Support — Customers
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">

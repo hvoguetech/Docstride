@@ -401,7 +401,7 @@ export default function FleetPage() {
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="flex items-center gap-2 text-2xl font-bold">
+          <h1 className="flex items-center gap-2 t-h1">
             <Activity className="h-6 w-6" />
             Fleet
             {connected && <LiveIndicator />}

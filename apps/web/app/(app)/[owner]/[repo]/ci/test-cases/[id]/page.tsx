@@ -56,7 +56,7 @@ export default function TestCaseHistoryPage() {
             Back to CI
           </Button>
         </Link>
-        <h1 className="mt-2 text-2xl font-bold">Test-case failure history</h1>
+        <h1 className="mt-2 t-h1">Test-case failure history</h1>
         <p className="mt-1 text-sm text-muted-foreground">
           Every run this test appeared in, newest first.
         </p>

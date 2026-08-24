@@ -189,7 +189,7 @@ export default function NoteDetailPage() {
             {/* Header */}
             <div className="flex items-start justify-between gap-4">
               <div className="min-w-0">
-                <h1 className="text-2xl font-bold break-words">
+                <h1 className="t-h1 break-words">
                   {note.title || <span className="text-muted-foreground italic">Untitled note</span>}
                 </h1>
                 <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">

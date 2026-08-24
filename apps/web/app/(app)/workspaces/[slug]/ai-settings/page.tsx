@@ -193,7 +193,7 @@ export default function WorkspaceAISettingsPage() {
   return (
     <div className="mx-auto max-w-3xl space-y-6 p-6">
       <div>
-        <h1 className="flex items-center gap-2 text-2xl font-bold"><Sparkles className="h-6 w-6" /> AI Models</h1>
+        <h1 className="flex items-center gap-2 t-h1"><Sparkles className="h-6 w-6" /> AI Models</h1>
         <p className="mt-1 text-sm text-muted-foreground">
           For <strong>this workspace only</strong>. Set <strong>one API key per model provider</strong>
           (Anthropic, OpenAI, Google, OpenRouter) below, then route each stage to a provider &amp; model. Keys belong

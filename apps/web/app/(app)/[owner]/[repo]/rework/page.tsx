@@ -37,7 +37,7 @@ export default function ReworkHotspotsPage() {
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="flex items-center gap-2 text-2xl font-bold">
+          <h1 className="flex items-center gap-2 t-h1">
             <Repeat className="h-6 w-6" />
             Rework Hotspots
           </h1>

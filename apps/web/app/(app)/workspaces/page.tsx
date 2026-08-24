@@ -52,7 +52,7 @@ export default function WorkspacesIndexPage() {
     <div className="container mx-auto px-4 py-8 space-y-6">
       <div className="flex items-center gap-3">
         <Building2 className="h-7 w-7 text-primary" />
-        <h1 className="text-3xl font-bold">Workspaces</h1>
+        <h1 className="t-display">Workspaces</h1>
       </div>
 
       {error && (

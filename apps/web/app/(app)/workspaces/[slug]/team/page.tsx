@@ -197,7 +197,7 @@ export default function TeamPage() {
         <div className="flex items-center gap-3">
           <Users className="h-7 w-7 text-primary" />
           <div>
-            <h1 className="text-2xl font-bold">Team</h1>
+            <h1 className="t-h1">Team</h1>
             <p className="text-sm text-muted-foreground">
               Manage who can access <span className="font-medium">{slug}</span> and what they can do.
             </p>

@@ -181,7 +181,7 @@ function NewFolderPage({ owner, repo }: { owner: string; repo: string }) {
       />
 
       <div className="max-w-lg mx-auto py-12">
-        <h1 className="text-2xl font-bold mb-6">Create New Folder</h1>
+        <h1 className="t-h1 mb-6">Create New Folder</h1>
         <div className="space-y-4">
           <div className="space-y-1">
             <label className="text-sm font-medium">Folder name</label>
@@ -350,7 +350,7 @@ export default function FolderPage() {
     return (
       <div className="py-12 text-center">
         <Folder className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
-        <h2 className="text-xl font-semibold mb-2">Folder not found</h2>
+        <h2 className="t-h2 mb-2">Folder not found</h2>
         {contentsError && (
           <p className="text-sm text-muted-foreground mb-4">{contentsError.message}</p>
         )}
@@ -399,7 +399,7 @@ export default function FolderPage() {
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
           <FolderOpen className="h-6 w-6 text-muted-foreground" />
-          <h1 className="text-2xl font-bold">{folder.name}</h1>
+          <h1 className="t-h1">{folder.name}</h1>
           <Badge variant="secondary">
             {documents.length} doc{documents.length !== 1 ? 's' : ''}
             {files.length > 0 && `, ${files.length} file${files.length !== 1 ? 's' : ''}`}

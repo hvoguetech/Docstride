@@ -139,7 +139,7 @@ export default function ConnectionsPage() {
   return (
     <div className="container mx-auto max-w-5xl px-4 py-8 space-y-6">
       <div>
-        <h1 className="flex items-center gap-2 text-2xl font-bold"><Plug className="h-6 w-6 text-primary" /> Connections</h1>
+        <h1 className="flex items-center gap-2 t-h1"><Plug className="h-6 w-6 text-primary" /> Connections</h1>
         <p className="mt-1 text-sm text-muted-foreground">
           Connect external apps so your agents and pipelines can act on them. Connections are scoped to this workspace.
         </p>
