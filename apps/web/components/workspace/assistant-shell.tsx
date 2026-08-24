@@ -95,8 +95,12 @@ export function AssistantShell({
   }
 
   return (
-    <main className="flex h-[calc(100vh-4rem)] min-w-0 flex-1 overflow-hidden">
-      <div className="min-w-0 flex-1 overflow-y-auto">
+    // ROS P3: content + assistant are separate floating panels on the tinted canvas; the
+    // resize handle lives in the gutter between them. py-2 gives the top/bottom canvas gutter
+    // (matches the rails); repo tabs already scroll inside the content column, so behavior is
+    // unchanged — this is styling only.
+    <main className="flex h-[calc(100vh-4rem)] min-w-0 flex-1 overflow-hidden py-2">
+      <div className="panel min-w-0 flex-1 overflow-y-auto">
         <div className="container mx-auto px-4 py-6">{children}</div>
       </div>
 
@@ -104,12 +108,14 @@ export function AssistantShell({
         <>
           <div
             onMouseDown={startDrag}
-            className="hidden w-1 shrink-0 cursor-col-resize bg-border transition-colors hover:bg-primary/40 lg:block"
+            className="group hidden w-2 shrink-0 cursor-col-resize items-center justify-center lg:flex"
             title="Drag to resize"
-          />
+          >
+            <div className="h-10 w-1 rounded-full bg-border transition-colors group-hover:bg-primary/50" />
+          </div>
           <aside
             style={{ width }}
-            className="hidden shrink-0 flex-col overflow-hidden border-l bg-background lg:flex"
+            className="panel hidden shrink-0 flex-col overflow-hidden lg:flex"
           >
             <AssistantPane owner={owner} repo={repo} pathname={pathname} onClose={() => setOpen(false)} />
           </aside>
@@ -118,7 +124,7 @@ export function AssistantShell({
         <button
           onClick={() => setOpen(true)}
           title="Show assistant"
-          className="hidden w-9 shrink-0 flex-col items-center gap-2 border-l bg-muted/20 py-3 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground lg:flex"
+          className="panel ml-2 hidden w-10 shrink-0 flex-col items-center gap-2 py-3 text-muted-foreground transition-colors hover:text-foreground lg:flex"
         >
           <Sparkles className="h-4 w-4" />
           <span className="text-xs [writing-mode:vertical-rl]">Assistant</span>
