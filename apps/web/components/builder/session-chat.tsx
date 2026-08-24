@@ -150,6 +150,9 @@ export function SessionChat({
   const [clarifyDone, setClarifyDone] = useState<Record<string, string>>({});
   // Highlighted row in the slash-command autosuggest (↑/↓); Tab/Enter accepts it.
   const [slashIdx, setSlashIdx] = useState(0);
+  // Workspace-defined custom commands (atlas #677) surfaced in the slash-menu; fetched per slug.
+  const [customCommands, setCustomCommands] = useState<
+    { slug: string; title: string; description: string | null; action_type: string }[]>([]);
   const [draftActing, setDraftActing] = useState(false);
   const [forking, setForking] = useState(false);
   // Open the "Ask" dialog for this conversation (pull a teammate/team into the chat via the inbox).
@@ -447,6 +450,47 @@ export function SessionChat({
     } finally { setConverting(false); }
   };
 
+  // Load the workspace's runnable custom commands for the slash-menu (member-readable; empty on 403).
+  useEffect(() => {
+    let alive = true;
+    apiFetch<{ slug: string; title: string; description: string | null; action_type: string }[]>(
+      `/workspaces/${slug}/commands/available`)
+      .then((rows) => { if (alive) setCustomCommands(rows ?? []); })
+      .catch(() => { /* non-member / none → no custom commands in the menu */ });
+    return () => { alive = false; };
+  }, [slug]);
+
+  // Run a custom command: echo it + a status line, POST /run, then show the result inline (prompt &
+  // webhook return text; queue enqueues for a crew).
+  const runCustomCommand = async (
+    c: { slug: string; title: string; action_type: string }, argText: string,
+  ) => {
+    if (converting || sending) return;
+    setDraft('');
+    const echoId = `local-cmd-${Date.now()}`;
+    setMessages((cur) => [
+      ...cur,
+      { id: `${echoId}-cmd`, role: 'user', content: `/${c.slug}${argText ? ` ${argText}` : ''}` } as Msg,
+      { id: echoId, role: 'system', content: `Running /${c.slug}…` } as Msg,
+    ]);
+    try {
+      const r = await apiFetch<{ slug: string; result: string | null; status: string }>(
+        `/workspaces/${slug}/commands/${c.slug}/run`,
+        { method: 'POST', body: JSON.stringify({ payload: { input: argText } }) });
+      const isQueued = r.status === 'queued';
+      setMessages((cur) => cur.map((m) => (m.id === echoId
+        ? { ...m, role: isQueued ? 'system' : 'assistant',
+            content: isQueued ? `Queued /${c.slug} for your crew.` : (r.result || `/${c.slug} ran.`) }
+        : m)));
+    } catch (e: any) {
+      setMessages((cur) => cur.map((m) => (m.id === echoId
+        ? { ...m, content: `Couldn't run /${c.slug}${e?.message ? `: ${e.message}` : ''}.` } : m)));
+      toast.error(`Could not run /${c.slug}`);
+    }
+  };
+
+  const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
   // The slash-command registry — one entry per command drives autosuggest, the composer hint, the
   // send-button icon, and send() dispatch. Add a command here and all four stay in sync.
   const COMMANDS: SlashCommand[] = [
@@ -480,6 +524,22 @@ export function SessionChat({
       match: SEARCH_CMD, run: (m) => { setSearch({ q: (m[1] ?? '').trim() }); setDraft(''); } },
   ];
 
+  // Workspace custom commands → slash entries, appended after the built-ins (a built-in wins a slug
+  // collision; the API also reserves the built-in slugs so this is belt-and-suspenders).
+  const builtinCmds = new Set(COMMANDS.map((c) => c.cmd));
+  const allCommands: SlashCommand[] = [
+    ...COMMANDS,
+    ...customCommands
+      .filter((c) => !builtinCmds.has(`/${c.slug}`))
+      .map((c): SlashCommand => ({
+        cmd: `/${c.slug}`, icon: Puzzle,
+        desc: c.description || c.title || `Run /${c.slug}`,
+        hint: c.description || `Runs the "${c.title}" command.`,
+        match: new RegExp(`^/${escapeRe(c.slug)}(?:\\s+([\\s\\S]*))?$`, 'i'),
+        run: (m) => runCustomCommand(c, (m[1] ?? '').trim()),
+      })),
+  ];
+
   const send = async (override?: string) => {
     const content = (override ?? draft).trim();
     if (!content || sending || converting) return;
@@ -487,7 +547,7 @@ export function SessionChat({
     // Slash commands are deterministic (not LLM-classified): dispatch the first whose grammar matches.
     // Skipped for a programmatic send (override) — that's already a plain message (e.g. /ask's question).
     if (override === undefined) {
-      for (const c of COMMANDS) {
+      for (const c of allCommands) {
         const m = content.match(c.match);
         if (m) {
           if (c.needsSpec && !activeSpecId) { toast.error(`Attach or generate a spec first, then use ${c.cmd}.`); return; }
@@ -543,16 +603,16 @@ export function SessionChat({
   };
 
   // The command whose full grammar the draft matches (drives the hint + send-button icon).
-  const activeCommand = COMMANDS.find((c) => c.match.test(draft.trim())) || null;
+  const activeCommand = allCommands.find((c) => c.match.test(draft.trim())) || null;
   // Slash-command autosuggest: show while typing a command token ("/", "/s", "/spec") — hidden once a
   // space/argument is added, so it never blocks normal typing. Matched by prefix against the registry.
-  const slashMatch = draft.match(/^\/(\w*)$/);
+  const slashMatch = draft.match(/^\/([\w-]*)$/);
   const cmdSuggestions = slashMatch
-    ? COMMANDS.filter((c) => c.cmd.slice(1).startsWith(slashMatch[1].toLowerCase()))
+    ? allCommands.filter((c) => c.cmd.slice(1).startsWith(slashMatch[1].toLowerCase()))
     : [];
   const activeCmdIdx = cmdSuggestions.length ? Math.min(slashIdx, cmdSuggestions.length - 1) : 0;
   const acceptCmd = (cmd: string) => {
-    const c = COMMANDS.find((x) => x.cmd === cmd);
+    const c = allCommands.find((x) => x.cmd === cmd);
     if (c?.needsSpec && !activeSpecId) { toast.message(`Attach or generate a spec first, then use ${cmd}.`); return; }
     setDraft(cmd + ' '); setSlashIdx(0); composerRef.current?.focus();
   };

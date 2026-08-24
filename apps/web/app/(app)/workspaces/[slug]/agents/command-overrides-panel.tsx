@@ -12,6 +12,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { apiFetch, API_URL } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import { toast } from 'sonner';
 import { Loader2, Plus, Trash2, Webhook, Link2, Copy, RefreshCw } from 'lucide-react';
@@ -22,11 +23,15 @@ interface CapabilitiesResp {
   capabilities: Record<string, { description: string; required: Record<string, string>; optional: Record<string, string> }>;
 }
 interface Command {
-  id: string; slug: string; title: string; agent_username?: string | null; enabled: boolean;
-  delivery_mode: string;
+  id: string; slug: string; title: string; description?: string | null;
+  agent_username?: string | null; enabled: boolean;
+  delivery_mode: string; action_type: string; show_in_builder?: boolean;
   // Inbound signed-URL trigger. trigger_url is a RELATIVE path; prepend API_URL for a pasteable URL.
   trigger_url?: string | null; has_trigger?: boolean;
 }
+
+type ActionType = 'webhook' | 'prompt' | 'queue';
+const ACTION_LABEL: Record<ActionType, string> = { webhook: 'Webhook', prompt: 'AI prompt', queue: 'Crew queue' };
 interface Binding { id: string; capability: string; command_slug: string; repository_id?: string | null; enabled: boolean; }
 
 // The command a capability maps to, in composer terms.
@@ -52,7 +57,8 @@ export function CommandOverridesPanel({ slug }: { slug: string }) {
   }, [base]);
   useEffect(() => { load(); }, [load]);
 
-  const pushCommands = commands.filter((c) => c.delivery_mode === 'push' && c.enabled);
+  // Only webhook commands can back a synchronous built-in capability (a prompt/queue command can't).
+  const pushCommands = commands.filter((c) => c.action_type === 'webhook' && c.enabled);
   const bindingFor = (cap: string) => bindings.find((b) => b.capability === cap && !b.repository_id) || null;
 
   const setBinding = async (cap: string, commandSlug: string) => {
@@ -67,23 +73,37 @@ export function CommandOverridesPanel({ slug }: { slug: string }) {
     } catch (e: any) { toast.error(e?.message || 'Could not update binding'); }
   };
 
-  // Register a command (push webhook to a minted agent's endpoint).
+  // Create a custom command — an action of one of three kinds (webhook / AI prompt / crew queue).
   const [showForm, setShowForm] = useState(false);
-  const empty = { slug: '', title: '', endpoint_url: '', signing_secret: '' };
+  const empty = { slug: '', title: '', description: '', action_type: 'prompt' as ActionType,
+                  endpoint_url: '', signing_secret: '', prompt_template: '', agent_username: '',
+                  show_in_builder: true };
   const [form, setForm] = useState(empty);
   const [creating, setCreating] = useState(false);
   const createCommand = async () => {
-    if (!form.slug.trim() || !form.endpoint_url.trim()) {
-      toast.error('Slug and endpoint URL are required'); return;
+    if (!form.slug.trim()) { toast.error('A slug is required'); return; }
+    if (form.action_type === 'webhook' && !form.endpoint_url.trim()) {
+      toast.error('A webhook command needs an endpoint URL'); return;
+    }
+    if (form.action_type === 'prompt' && !form.prompt_template.trim()) {
+      toast.error('A prompt command needs a prompt template'); return;
+    }
+    if (form.action_type === 'queue' && !form.agent_username.trim()) {
+      toast.error('A crew-queue command needs a minted agent username'); return;
     }
     setCreating(true);
     try {
       await apiFetch(base, { method: 'POST', body: JSON.stringify({
-        slug: form.slug.trim(), title: form.title.trim() || form.slug.trim(), delivery_mode: 'push',
-        endpoint_url: form.endpoint_url.trim(), signing_secret: form.signing_secret.trim() || null,
+        slug: form.slug.trim(), title: form.title.trim() || form.slug.trim(),
+        description: form.description.trim() || null, action_type: form.action_type,
+        show_in_builder: form.show_in_builder,
+        endpoint_url: form.action_type === 'webhook' ? form.endpoint_url.trim() : null,
+        signing_secret: form.action_type === 'webhook' ? (form.signing_secret.trim() || null) : null,
+        prompt_template: form.action_type === 'prompt' ? form.prompt_template.trim() : null,
+        agent_username: form.action_type === 'queue' ? form.agent_username.trim() : null,
       }) });
-      toast.success('Command registered'); setForm(empty); setShowForm(false); await load();
-    } catch (e: any) { toast.error(e?.message || 'Could not register command'); } finally { setCreating(false); }
+      toast.success('Command created'); setForm(empty); setShowForm(false); await load();
+    } catch (e: any) { toast.error(e?.message || 'Could not create command'); } finally { setCreating(false); }
   };
 
   const deleteCommand = async (id: string) => {
@@ -115,11 +135,12 @@ export function CommandOverridesPanel({ slug }: { slug: string }) {
   return (
     <div className="space-y-6">
       <p className="text-sm text-muted-foreground">
-        Route a built-in command to an <span className="font-medium text-foreground">external agent</span> (crewai,
-        LangGraph, any HTTP service). Bind a capability to a push command; when the command runs, we POST an
-        HMAC-signed request to the agent&apos;s endpoint and use its response — <span className="font-medium text-foreground">only
-        if it matches the capability&apos;s output contract</span> (otherwise the command fails, so a spec is never
-        corrupted). No binding = the built-in in-app agent runs.
+        Define <span className="font-medium text-foreground">custom commands</span> your team runs from the Builder
+        slash-menu (or a signed URL). A command&apos;s action is an <span className="font-medium text-foreground">AI
+        prompt</span>, a <span className="font-medium text-foreground">webhook</span> to an external agent, or a{' '}
+        <span className="font-medium text-foreground">crew queue</span>. You can also bind a built-in capability
+        (/refine, /aireview, /plan, /preview) to a webhook command below — its response must match the
+        capability&apos;s output contract or the command fails, so a spec is never corrupted.
       </p>
 
       {/* Capabilities + their binding + contract */}
@@ -164,13 +185,13 @@ export function CommandOverridesPanel({ slug }: { slug: string }) {
       {/* Registered commands */}
       <div>
         <div className="mb-2 flex items-center justify-between">
-          <h3 className="text-sm font-semibold">External commands</h3>
+          <h3 className="text-sm font-semibold">Custom commands</h3>
           <Button size="sm" variant="outline" className="gap-1.5" onClick={() => setShowForm((v) => !v)}>
-            <Plus className="h-3.5 w-3.5" /> Register command
+            <Plus className="h-3.5 w-3.5" /> New command
           </Button>
         </div>
         {commands.length === 0 && !showForm && (
-          <p className="text-xs text-muted-foreground">None yet. Register a command, then bind a capability to it above.</p>
+          <p className="text-xs text-muted-foreground">None yet. Create a command — it appears in the Builder slash-menu.</p>
         )}
         <div className="space-y-2">
           {commands.map((cmd) => (
@@ -178,7 +199,11 @@ export function CommandOverridesPanel({ slug }: { slug: string }) {
               <div className="flex items-center gap-2">
                 <Webhook className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                 <code className="font-medium">{cmd.slug}</code>
-                <span className="text-xs text-muted-foreground">{cmd.delivery_mode}</span>
+                <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">
+                  {ACTION_LABEL[cmd.action_type as ActionType] ?? cmd.action_type}
+                </span>
+                {!cmd.enabled && <span className="text-[10px] text-amber-600">disabled</span>}
+                {cmd.show_in_builder === false && <span className="text-[10px] text-muted-foreground">hidden</span>}
                 {cmd.agent_username && <span className="text-xs text-muted-foreground">· agent {cmd.agent_username}</span>}
                 <button type="button" onClick={() => deleteCommand(cmd.id)} title="Delete command"
                   className="ml-auto rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive">
@@ -235,15 +260,48 @@ export function CommandOverridesPanel({ slug }: { slug: string }) {
         {showForm && (
           <div className="mt-3 space-y-2 rounded-lg border p-3">
             <div className="grid grid-cols-2 gap-2">
-              <div><Label className="text-xs">Slug</Label><Input value={form.slug} onChange={(e) => setForm({ ...form, slug: e.target.value })} placeholder="my-refiner" /></div>
-              <div><Label className="text-xs">Title</Label><Input value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="My refiner" /></div>
+              <div><Label className="text-xs">Slug</Label><Input value={form.slug} onChange={(e) => setForm({ ...form, slug: e.target.value })} placeholder="summarize" /></div>
+              <div><Label className="text-xs">Title</Label><Input value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="Summarize spec" /></div>
             </div>
-            <div><Label className="text-xs">Endpoint URL</Label><Input value={form.endpoint_url} onChange={(e) => setForm({ ...form, endpoint_url: e.target.value })} placeholder="https://your-crew.example.com/run" /></div>
-            <div><Label className="text-xs">Signing secret (optional)</Label><Input type="password" value={form.signing_secret} onChange={(e) => setForm({ ...form, signing_secret: e.target.value })} placeholder="verifies our X-Signature HMAC" /></div>
+            <div><Label className="text-xs">Description (shown in the slash-menu)</Label><Input value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} placeholder="What this command does" /></div>
+            <div>
+              <Label className="text-xs">Action</Label>
+              <div className="mt-1 flex gap-1.5">
+                {(['prompt', 'webhook', 'queue'] as ActionType[]).map((a) => (
+                  <button key={a} type="button" onClick={() => setForm({ ...form, action_type: a })}
+                    className={`flex-1 rounded-md border px-2 py-1.5 text-xs ${form.action_type === a
+                      ? 'border-primary bg-primary/5 font-medium text-foreground'
+                      : 'text-muted-foreground hover:bg-muted'}`}>
+                    {ACTION_LABEL[a]}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {form.action_type === 'prompt' && (
+              <div>
+                <Label className="text-xs">Prompt template</Label>
+                <Textarea value={form.prompt_template} onChange={(e) => setForm({ ...form, prompt_template: e.target.value })} rows={4}
+                  placeholder="You are a product analyst. Summarize the spec the user provides." />
+                <p className="mt-1 text-[11px] text-muted-foreground">Runs through this workspace&apos;s configured model; the text after the slash command is the input.</p>
+              </div>
+            )}
+            {form.action_type === 'webhook' && (
+              <>
+                <div><Label className="text-xs">Endpoint URL</Label><Input value={form.endpoint_url} onChange={(e) => setForm({ ...form, endpoint_url: e.target.value })} placeholder="https://your-crew.example.com/run" /></div>
+                <div><Label className="text-xs">Signing secret (optional)</Label><Input type="password" value={form.signing_secret} onChange={(e) => setForm({ ...form, signing_secret: e.target.value })} placeholder="verifies our X-Signature HMAC" /></div>
+              </>
+            )}
+            {form.action_type === 'queue' && (
+              <div><Label className="text-xs">Agent username</Label><Input value={form.agent_username} onChange={(e) => setForm({ ...form, agent_username: e.target.value })} placeholder="a minted scoped agent (Agents tab)" /></div>
+            )}
+            <label className="flex items-center gap-2 text-xs text-muted-foreground">
+              <input type="checkbox" checked={form.show_in_builder} onChange={(e) => setForm({ ...form, show_in_builder: e.target.checked })} />
+              Show in the Builder slash-menu
+            </label>
             <div className="flex justify-end gap-2">
               <Button size="sm" variant="ghost" onClick={() => { setShowForm(false); setForm(empty); }} disabled={creating}>Cancel</Button>
               <Button size="sm" onClick={createCommand} disabled={creating} className="gap-1.5">
-                {creating && <Loader2 className="h-3.5 w-3.5 animate-spin" />} Register
+                {creating && <Loader2 className="h-3.5 w-3.5 animate-spin" />} Create
               </Button>
             </div>
           </div>
