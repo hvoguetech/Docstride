@@ -1,12 +1,11 @@
 'use client';
 
 /**
- * BuilderLibrary (atlas #604) — the Builder's left rail of CHATS, driven by a Notion-style "view" menu
- * (Group by folder · Sort · Compact). The rail is your conversations; specs and documents are NOT
- * listed here — they're reachable on demand from the composer's "+" (New spec / Specs switcher / Docs
- * in workspace) and the @-mention picker, so the rail stays focused on the threads you're working in.
+ * BuilderLibrary (atlas #604/#675) — the Builder's left rail of CHATS + DOCUMENTS, driven by a
+ * Notion-style "view" menu: Filter (All · Chats · Documents), Group by (Type · Folder · Product · None),
+ * Sort, Compact. Documents carry the PRODUCT they belong to, so you can group the rail by product.
  *
- * Chats are passed in by the Builder (it already loads them). View state persists per-workspace.
+ * Chats + specs are passed in by the Builder (it already loads them). View state persists per-workspace.
  */
 
 import { useEffect, useMemo, useState } from 'react';
@@ -20,31 +19,33 @@ import {
 import {
   SlidersHorizontal, Search, Plus, MessageSquare, FileText, ScrollText,
   ArrowUpDown, Rows, Check, MoreHorizontal, Pencil, Trash2, Folder as FolderIcon, Link2, Sparkles,
+  ListFilter, Boxes,
 } from 'lucide-react';
 import { WorkspaceSearchDialog } from './workspace-search-dialog';
 
-type SpecRow = { id: string; title: string; readiness?: string; category?: { name: string } | null; updated_at?: string | null };
+type ProductRef = { id: string; name: string };
+type SpecRow = { id: string; title: string; readiness?: string; category?: { name: string } | null; product?: ProductRef | null; updated_at?: string | null };
 type Session = { id: string; title: string | null; folder?: string | null; updated_at?: string | null; last_message?: string | null };
 
-type Kind = 'chat' | 'spec' | 'doc';
-// `kind` drives DISPLAY (icon + Type group + Filter); `source` drives the OPEN path — a workspace-level
-// spec displays as a spec (kind='spec') but opens in place like a doc (source='doc'), since it isn't in
-// the project-bound /builder/specs list that onSelectSpec/pickSpec needs owner/repo for.
-type Item = { source: Kind; kind: Kind; id: string; title: string; updated_at?: string | null; group: string; active: boolean; folder?: string | null };
+type Kind = 'chat' | 'doc';
+type Item = { kind: Kind; id: string; title: string; updated_at?: string | null; active: boolean; folder?: string | null; product?: ProductRef | null };
 
 type Filter = 'all' | Kind;
-type GroupBy = 'type' | 'category' | 'none';
+type GroupBy = 'type' | 'folder' | 'product' | 'none';
 type Sort = 'updated' | 'name';
 interface View { filter: Filter; groupBy: GroupBy; sort: Sort; compact: boolean }
 const DEFAULT_VIEW: View = { filter: 'all', groupBy: 'type', sort: 'updated', compact: false };
+const GROUP_BYS: GroupBy[] = ['type', 'folder', 'product', 'none'];
 
-const GROUP_LABEL: Record<GroupBy, string> = { type: 'Folder', category: 'Folder', none: 'None' };
+const GROUP_LABEL: Record<GroupBy, string> = { type: 'Type', folder: 'Folder', product: 'Product', none: 'None' };
+const FILTER_LABEL: Record<Filter, string> = { all: 'All', chat: 'Chats', doc: 'Documents' };
 const SORT_LABEL: Record<Sort, string> = { updated: 'Last updated', name: 'Name' };
-const KIND_ICON: Record<Kind, typeof FileText> = { chat: MessageSquare, spec: ScrollText, doc: FileText };
+const KIND_ICON: Record<Kind, typeof FileText> = { chat: MessageSquare, doc: FileText };
+const NO_PRODUCT = 'No product';
 
 export function BuilderLibrary({
-  workspaceSlug, sessions, activeSessionId,
-  onSelectChat, onNewChat,
+  workspaceSlug, specs, sessions, activeSpecId, activeSessionId,
+  onSelectSpec, onSelectChat, onNewChat,
   onRenameChat, onDeleteChat, onPromoteChat, onSetChatFolder, refreshTick,
 }: {
   workspaceSlug: string;
@@ -72,8 +73,12 @@ export function BuilderLibrary({
     if (typeof window === 'undefined' || !workspaceSlug) return;
     try {
       const raw = localStorage.getItem(`builder.library.view.${workspaceSlug}`);
-      if (raw) setView({ ...DEFAULT_VIEW, ...JSON.parse(raw) });
-      else setView(DEFAULT_VIEW);
+      if (raw) {
+        const v: View = { ...DEFAULT_VIEW, ...JSON.parse(raw) };
+        if (!GROUP_BYS.includes(v.groupBy)) v.groupBy = 'type';        // migrate old 'category' value
+        if (!['all', 'chat', 'doc'].includes(v.filter)) v.filter = 'all';
+        setView(v);
+      } else setView(DEFAULT_VIEW);
     } catch { /* ignore */ }
   }, [workspaceSlug]);
   const setV = (patch: Partial<View>) => setView((v) => {
@@ -83,31 +88,41 @@ export function BuilderLibrary({
   });
 
   const items = useMemo<Item[]>(() => {
-    // A chat's group IS its folder (a flat named bucket) — ungrouped chats fall under "Chats".
-    let all: Item[] = sessions.map((s) => ({
-      source: 'chat', kind: 'chat', id: s.id, title: s.title || 'New chat', updated_at: s.updated_at,
-      group: s.folder || 'Chats', active: activeSessionId === s.id, folder: s.folder ?? null,
+    const chats: Item[] = sessions.map((s) => ({
+      kind: 'chat', id: s.id, title: s.title || 'New chat', updated_at: s.updated_at,
+      active: activeSessionId === s.id, folder: s.folder ?? null, product: null,
     }));
+    const docs: Item[] = (specs || []).map((s) => ({
+      kind: 'doc', id: s.id, title: s.title || 'Untitled', updated_at: s.updated_at,
+      active: activeSpecId === s.id, folder: s.category?.name ?? null, product: s.product ?? null,
+    }));
+    let all = [...chats, ...docs];
+    if (view.filter !== 'all') all = all.filter((i) => i.kind === view.filter);
     const q = query.trim().toLowerCase();
-    if (q) all = all.filter((i) => i.title.toLowerCase().includes(q));
+    if (q) all = all.filter((i) => i.title.toLowerCase().includes(q) || (i.product?.name || '').toLowerCase().includes(q));
     all.sort((a, b) => view.sort === 'name'
       ? a.title.localeCompare(b.title)
       : (new Date(b.updated_at || 0).getTime() - new Date(a.updated_at || 0).getTime()));
     return all;
-  }, [sessions, view.sort, query, activeSessionId]);
+  }, [sessions, specs, view.sort, view.filter, query, activeSessionId, activeSpecId]);
 
-  // Group for rendering — chats by their folder (or a single flat list when grouping is off).
+  const groupName = (i: Item): string => {
+    if (view.groupBy === 'product') return i.product?.name || NO_PRODUCT;
+    if (view.groupBy === 'folder') return i.folder || (i.kind === 'chat' ? 'Chats' : 'Documents');
+    if (view.groupBy === 'type') return i.kind === 'chat' ? 'Chats' : 'Documents';
+    return '';
+  };
   const groups = useMemo<{ name: string; items: Item[] }[]>(() => {
     if (view.groupBy === 'none') return [{ name: '', items }];
-    const by = (i: Item) => i.group;
     const out: { name: string; items: Item[] }[] = [];
     for (const i of items) {
-      const name = by(i);
+      const name = groupName(i);
       let g = out.find((x) => x.name === name);
       if (!g) { g = { name, items: [] }; out.push(g); }
       g.items.push(i);
     }
     return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items, view.groupBy]);
 
   // Existing folder names across chats — the "Folder" submenu offers them for one-click filing.
@@ -116,7 +131,7 @@ export function BuilderLibrary({
     [sessions],
   );
 
-  const select = (i: Item) => onSelectChat(i.id);
+  const select = (i: Item) => { if (i.kind === 'chat') onSelectChat(i.id); else onSelectSpec(i.id); };
 
   const rowPad = view.compact ? 'py-1' : 'py-1.5';
 
@@ -129,7 +144,7 @@ export function BuilderLibrary({
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search chats"
+            placeholder="Search chats & docs"
             className="w-full rounded-md border bg-transparent py-1 pl-7 pr-2 text-xs outline-none focus:ring-1 focus:ring-ring"
           />
         </div>
@@ -141,11 +156,23 @@ export function BuilderLibrary({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-56">
             <DropdownMenuSub>
+              <DropdownMenuSubTrigger className="gap-2"><ListFilter className="h-4 w-4" /> Filter
+                <span className="ml-auto text-xs text-muted-foreground">{FILTER_LABEL[view.filter]}</span>
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent>
+                {(['all', 'chat', 'doc'] as Filter[]).map((f) => (
+                  <DropdownMenuItem key={f} onClick={() => setV({ filter: f })} className="gap-2">
+                    {FILTER_LABEL[f]}{view.filter === f && <Check className="ml-auto h-3.5 w-3.5" />}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            <DropdownMenuSub>
               <DropdownMenuSubTrigger className="gap-2"><Rows className="h-4 w-4" /> Group by
                 <span className="ml-auto text-xs text-muted-foreground">{GROUP_LABEL[view.groupBy]}</span>
               </DropdownMenuSubTrigger>
               <DropdownMenuSubContent>
-                {(['type', 'none'] as GroupBy[]).map((g) => (
+                {GROUP_BYS.map((g) => (
                   <DropdownMenuItem key={g} onClick={() => setV({ groupBy: g })} className="gap-2">
                     {GROUP_LABEL[g]}{view.groupBy === g && <Check className="ml-auto h-3.5 w-3.5" />}
                   </DropdownMenuItem>
@@ -206,7 +233,13 @@ export function BuilderLibrary({
                       i.active ? 'bg-[hsl(var(--copper-soft))] text-[hsl(var(--copper))]' : 'hover:bg-accent'}`}
                     onClick={() => select(i)}>
                     <Icon className={`h-3.5 w-3.5 shrink-0 ${i.active ? 'text-[hsl(var(--copper))]' : 'text-muted-foreground'}`} />
-                    <span className="truncate">{i.title}</span>
+                    <span className="min-w-0 flex-1 truncate">{i.title}</span>
+                    {i.kind === 'doc' && i.product && view.groupBy !== 'product' && (
+                      <span className="ml-auto inline-flex shrink-0 items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                        title={`Product: ${i.product.name}`}>
+                        <Boxes className="h-3 w-3" /><span className="max-w-[84px] truncate">{i.product.name}</span>
+                      </span>
+                    )}
                     {i.kind === 'chat' && (onRenameChat || onDeleteChat || onPromoteChat || onSetChatFolder) && (
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild onClick={(e) => e.stopPropagation()}>

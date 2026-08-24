@@ -342,7 +342,7 @@ async def builder_specs(
             db.query(Document, Repository.name, User.username)
             .join(Repository, Repository.id == Document.repository_id)
             .join(User, User.id == Repository.owner_id)
-            .options(joinedload(Document.category))
+            .options(joinedload(Document.category), joinedload(Document.product))
             .filter(
                 Document.repository_id.in_(visible_ids),
                 Document.context_status == ContextStatus.active,
@@ -357,6 +357,7 @@ async def builder_specs(
                 "id": str(d.id), "title": d.title, "readiness": _readiness(d),
                 "owner": owner_username, "repo": repo_name,
                 "category": {"slug": cat.slug, "name": cat.name} if cat else None,
+                "product": {"id": str(d.product.id), "name": d.product.name} if d.product else None,
                 "updated_at": d.updated_at.isoformat() if d.updated_at else None,
             })
 
@@ -367,7 +368,7 @@ async def builder_specs(
                                or bool(workspace_roles(db, current_user, ws))):
             wrows = (
                 db.query(Document)
-                .options(joinedload(Document.category))
+                .options(joinedload(Document.category), joinedload(Document.product))
                 .filter(
                     Document.workspace_id == ws.id,
                     Document.repository_id.is_(None),
@@ -383,6 +384,7 @@ async def builder_specs(
                     "id": str(d.id), "title": d.title, "readiness": _readiness(d),
                     "owner": None, "repo": None,
                     "category": {"slug": cat.slug, "name": cat.name} if cat else None,
+                    "product": {"id": str(d.product.id), "name": d.product.name} if d.product else None,
                     "updated_at": d.updated_at.isoformat() if d.updated_at else None,
                 })
 

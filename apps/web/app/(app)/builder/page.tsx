@@ -96,6 +96,7 @@ interface BuilderSpecRow {
   owner: string | null;   // null for a repo-less workspace spec
   repo: string | null;
   category: { slug: string; name: string } | null;
+  product: { id: string; name: string } | null;   // the Product this doc belongs to (atlas #675)
   updated_at: string | null;
 }
 
