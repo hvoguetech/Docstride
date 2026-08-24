@@ -102,7 +102,11 @@ function InboxItem({ item, onOpen, onMarkRead, onRefresh }: {
   const parentOf = (c: ThreadComment) => (c.parent_id && ids.has(c.parent_id) ? c.parent_id : null);
   const childrenOf = (pid: string | null) => all.filter((c) => parentOf(c) === pid);
 
-  const ReplyBox = ({ target }: { target: string }) => (
+  // MUST be a plain function that returns JSX and is CALLED ({renderReplyBox()}), never a
+  // component used as <ReplyBox/>: a component defined inside render gets a new identity every
+  // render, so React remounts the <Textarea> on each keystroke — the caret jumps to 0 and text
+  // types backwards. Inlining the elements keeps the same textarea instance mounted.
+  const renderReplyBox = () => (
     <div className="mt-2 flex items-end gap-2">
       <Textarea value={reply} onChange={(e) => setReply(e.target.value)} autoFocus rows={2}
         placeholder="Reply…"
@@ -131,7 +135,7 @@ function InboxItem({ item, onOpen, onMarkRead, onRefresh }: {
           <button onClick={() => openReply(c.id)} className="mt-0.5 text-xs text-primary hover:underline">Reply</button>
         </div>
       </div>
-      {replyTo === c.id && <ReplyBox target={c.id} />}
+      {replyTo === c.id && renderReplyBox()}
       {childrenOf(c.id).map((ch) => renderNode(ch, depth + 1))}
     </div>
   );
@@ -179,7 +183,7 @@ function InboxItem({ item, onOpen, onMarkRead, onRefresh }: {
                 : <p className="text-sm text-muted-foreground">No comments in this thread.</p>}
               {/* Reply to the thread (root). Per-comment "Reply" links nest under a specific comment. */}
               {replyTo === 'ROOT' ? (
-                <div className="mt-3"><ReplyBox target="ROOT" /></div>
+                <div className="mt-3">{renderReplyBox()}</div>
               ) : (
                 <button onClick={() => openReply('ROOT')} className="mt-3 text-xs text-primary hover:underline">
                   Reply to thread
