@@ -116,6 +116,58 @@ def dispatch_sync(db: Session, command: Command, payload: Optional[dict], *,
     return outcome
 
 
+def run_command(db: Session, command: Command, payload: Optional[dict], *, actor_id=None) -> dict:
+    """Execute a command's action synchronously and return a result dict — the member-facing path
+    (Builder slash-menu / standalone run). Raises ``DispatchError`` on any failure.
+
+    - webhook → POST the signed envelope, await the response (``dispatch_sync``).
+    - prompt  → run ``prompt_template`` through the workspace's configured LLM → ``{"result": text}``.
+    - queue   → enqueue an invocation for a crew to PULL → ``{"status": "queued", ...}``.
+    """
+    action = command.action_type or ("webhook" if command.delivery_mode == "push" else "queue")
+    if action == "webhook":
+        return dispatch_sync(db, command, payload)
+    if action == "queue":
+        inv = create_invocation(db, command, payload, invoked_by_id=actor_id)
+        return {"status": "queued", "invocation_id": str(inv.id),
+                "correlation_token": inv.correlation_token}
+    if action == "prompt":
+        return _run_prompt(db, command, payload, actor_id=actor_id)
+    raise DispatchError(f"command '{command.slug}' has an unknown action_type '{action}'")
+
+
+def _run_prompt(db: Session, command: Command, payload: Optional[dict], *, actor_id=None) -> dict:
+    """action_type='prompt' — run the command's template through the workspace's configured LLM.
+    The template is the system prompt; the user message is payload['input'] (the text a Builder user
+    typed after the slash command) or the JSON payload. Records the outcome on an invocation."""
+    from ..models.workspace import Workspace          # local imports avoid an import-time cycle
+    from . import ai_stage_resolver
+    from .llm import call_llm
+
+    if not (command.prompt_template or "").strip():
+        raise DispatchError(f"command '{command.slug}' has no prompt template configured")
+    creds = ai_stage_resolver.effective_creds(db, command.workspace_id, "spec_writer")
+    if not creds.api_key:
+        raise DispatchError("the workspace's AI stage is not configured — set a model + key to run "
+                            "prompt commands")
+    payload = payload or {}
+    user_msg = payload.get("input")
+    if not isinstance(user_msg, str) or not user_msg.strip():
+        user_msg = json.dumps(payload) if payload else "(no input)"
+    ws = db.query(Workspace).filter(Workspace.id == command.workspace_id).first()
+    inv = create_invocation(db, command, payload, invoked_by_id=actor_id, schedule_push=False)
+    text = call_llm(command.prompt_template, user_msg, model=creds.model, api_key=creds.api_key,
+                    stage="spec_writer", workspace_slug=(ws.slug if ws else None))
+    if not text or not text.strip():
+        _fail_invocation(db, inv, "the model returned no text")
+        raise DispatchError("the model returned no text")
+    inv.status = "done"
+    inv.outcome = {"result": text}
+    inv.completed_at = datetime.now(timezone.utc)
+    db.commit()
+    return {"result": text, "invocation_id": str(inv.id)}
+
+
 def _envelope(command: Command, inv: CommandInvocation) -> dict:
     return {
         "kind": "invoke", "command": command.slug, "correlation_token": inv.correlation_token,

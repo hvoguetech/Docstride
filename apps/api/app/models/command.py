@@ -27,6 +27,14 @@ INVOCATION_STATUSES = ("pending", "claimed", "done", "failed")
 # timeline exactly like the in-app planner.
 OVERRIDABLE_CAPABILITIES = ("refine", "review", "plan", "preview")
 
+# What a custom command's action IS (the discriminator behind command_dispatch.run_command):
+#   webhook — POST a signed envelope to endpoint_url and use the response (the existing push path)
+#   prompt  — run prompt_template through the workspace's configured LLM and return the text
+#   queue   — enqueue for a customer crew to PULL (the existing pull path)
+# Backfilled from the legacy delivery_mode on migrate (push→webhook, pull→queue); delivery_mode is
+# kept in sync so the transport-level push/pull code keeps working.
+ACTION_TYPES = ("webhook", "prompt", "queue")
+
 
 class Command(Base):
     __tablename__ = "commands"
@@ -45,6 +53,12 @@ class Command(Base):
     # Delivery: 'pull' (crew polls GET /agent/work) or 'push' (we POST a signed envelope to
     # endpoint_url on invoke). signing_secret_enc lets the crew verify the push is from us.
     delivery_mode = Column(String(10), nullable=False, default="pull", server_default="pull")
+    # action_type (ACTION_TYPES) is the first-class discriminator; delivery_mode is derived from it
+    # for back-compat. prompt_template holds the AI prompt for action_type='prompt'. show_in_builder
+    # controls whether the command appears in the Builder chat slash-menu.
+    action_type = Column(String(20), nullable=False, default="queue", server_default="queue")
+    prompt_template = Column(Text, nullable=True)
+    show_in_builder = Column(Boolean, nullable=False, default=True, server_default="true")
     endpoint_url = Column(String(1024), nullable=True)
     signing_secret_enc = Column(Text, nullable=True)
     # Inbound URL trigger (separate concern from the OUTBOUND signing_secret_enc above): when set, an

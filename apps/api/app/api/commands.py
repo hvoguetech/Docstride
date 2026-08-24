@@ -20,6 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from ..core.access import workspace_roles
 from ..core.config import settings
 from ..core.database import get_db
 from ..core.crypto import encrypt_secret, decrypt_secret
@@ -29,6 +30,7 @@ from ..models.user import User
 from ..models.workspace import Workspace
 from ..models.command import (
     Command, CommandInvocation, CommandTrigger, CommandBinding, OVERRIDABLE_CAPABILITIES,
+    ACTION_TYPES,
 )
 from ..models.repository import Repository
 from ..models.proposal import Proposal, PROPOSAL_KINDS
@@ -37,6 +39,12 @@ from ..services import agent_authz, command_dispatch, capability_contract
 commands_ws_router = APIRouter()       # /workspaces/{slug}/commands  (owner-managed)
 agent_transport_router = APIRouter()   # /agent                        (scoped-key crew transport)
 command_hooks_router = APIRouter()     # /hooks/commands               (public, signed-URL trigger)
+
+# Built-in Builder composer slash commands — a custom command may not take these slugs (it would
+# shadow/duplicate the built-in in the slash-menu). Keep in sync with the web composer registries.
+RESERVED_COMMAND_SLUGS = frozenset({
+    "spec", "ask", "refine", "invite", "preview", "search", "plan", "aireview", "review", "finalize",
+})
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -54,6 +62,15 @@ def _require_owner(ws: Workspace, user: User) -> None:
                             detail="Only the workspace owner can manage commands")
 
 
+def _require_member(ws: Workspace, user: User, db: Session) -> None:
+    """Owner OR any user with a role in the workspace. Managing commands is owner-only, but running
+    one + listing the runnable ones (the Builder slash-menu) is open to members."""
+    if ws.owner_id == user.id or bool(workspace_roles(db, user, ws)):
+        return
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                        detail="You must be a member of this workspace")
+
+
 def _bound_agent_or_404(db: Session, username: str, ws: Workspace) -> User:
     agent = db.query(User).filter(User.username == username, User.user_type == "agent").first()
     if agent is None or str(agent.agent_workspace_id) != str(ws.id) or not agent.agent_definition_key:
@@ -68,13 +85,34 @@ class CommandCreate(BaseModel):
     slug: str
     title: str
     description: Optional[str] = None
-    # A minted scoped agent (Agents → Mint key). Required for PULL (the crew authenticates with the
-    # key); optional for PUSH (a signed webhook needs no agent identity).
+    # ``action_type`` (webhook|prompt|queue) is the first-class discriminator. When omitted it's
+    # derived from delivery_mode for back-compat (push→webhook, else queue).
+    action_type: Optional[str] = None
+    # webhook: POST a signed envelope to endpoint_url (signing_secret verifies it, stored encrypted).
+    endpoint_url: Optional[str] = None
+    signing_secret: Optional[str] = None
+    # prompt: run this template through the workspace's configured LLM.
+    prompt_template: Optional[str] = None
+    # queue: a minted scoped agent (Agents → Mint key) whose crew PULLs the work.
     agent_username: Optional[str] = None
     input_schema: Optional[dict] = None
-    delivery_mode: str = "pull"    # 'pull' (crew polls) or 'push' (signed webhook on invoke)
-    endpoint_url: Optional[str] = None      # required for push
-    signing_secret: Optional[str] = None    # push HMAC secret (stored encrypted)
+    show_in_builder: bool = True             # appear in the Builder chat slash-menu
+    delivery_mode: Optional[str] = None      # legacy alias; action_type is preferred
+
+
+class CommandUpdate(BaseModel):
+    """All-optional partial update (owner-only). action_type may be switched; the resulting command
+    is re-validated for the fields its action requires."""
+    title: Optional[str] = None
+    description: Optional[str] = None
+    enabled: Optional[bool] = None
+    action_type: Optional[str] = None
+    endpoint_url: Optional[str] = None
+    signing_secret: Optional[str] = None
+    prompt_template: Optional[str] = None
+    agent_username: Optional[str] = None
+    input_schema: Optional[dict] = None
+    show_in_builder: Optional[bool] = None
 
 
 class CommandResponse(BaseModel):
@@ -85,6 +123,9 @@ class CommandResponse(BaseModel):
     agent_username: Optional[str]
     enabled: bool
     delivery_mode: str
+    action_type: str
+    prompt_template: Optional[str] = None
+    show_in_builder: bool = True
     # Inbound signed-URL trigger. ``trigger_url`` is the RELATIVE path (the web prepends the API
     # origin); None when no trigger is configured. ``has_trigger`` is a convenience flag.
     trigger_url: Optional[str] = None
@@ -95,8 +136,26 @@ def _command_response(cmd: Command, agent_username: Optional[str]) -> "CommandRe
     return CommandResponse(
         id=str(cmd.id), slug=cmd.slug, title=cmd.title, description=cmd.description,
         agent_username=agent_username, enabled=cmd.enabled, delivery_mode=cmd.delivery_mode,
+        action_type=cmd.action_type, prompt_template=cmd.prompt_template,
+        show_in_builder=bool(cmd.show_in_builder),
         trigger_url=command_dispatch.trigger_path(cmd), has_trigger=bool(cmd.trigger_secret_enc),
     )
+
+
+class AvailableCommand(BaseModel):
+    """A runnable command for the Builder slash-menu (member-readable; no secrets/templates)."""
+    slug: str
+    title: str
+    description: Optional[str]
+    action_type: str
+
+
+class RunResponse(BaseModel):
+    slug: str
+    result: Optional[str] = None            # prompt / webhook text result (if any)
+    status: str                             # 'done' | 'queued'
+    invocation_id: Optional[str] = None
+    outcome: Optional[dict] = None          # full structured outcome (webhook contract / raw)
 
 
 class TriggerCreate(BaseModel):
@@ -147,37 +206,95 @@ class OutcomeRequest(BaseModel):
 
 # ── workspace-scoped registration + invoke (owner only) ──────────────────────
 
+def _resolve_action(db: Session, ws: Workspace, *, action, delivery_mode, endpoint_url,
+                    prompt_template, agent_username):
+    """Resolve + validate the action discriminator for create/update. Returns
+    (action, delivery_mode, agent_or_None). action defaults from the legacy delivery_mode."""
+    action = (action or "").strip().lower()
+    if not action:
+        action = "webhook" if (delivery_mode or "").lower() == "push" else "queue"
+    if action not in ACTION_TYPES:
+        raise HTTPException(status_code=422, detail=f"action_type must be one of {list(ACTION_TYPES)}")
+    agent = None
+    if action == "webhook":
+        if not endpoint_url:
+            raise HTTPException(status_code=422, detail="endpoint_url is required for a webhook command")
+        delivery = "push"
+    elif action == "prompt":
+        if not (prompt_template or "").strip():
+            raise HTTPException(status_code=422, detail="prompt_template is required for a prompt command")
+        delivery = "pull"
+    else:  # queue
+        agent = _bound_agent_or_404(db, agent_username, ws) if agent_username else None
+        if agent is None:
+            raise HTTPException(status_code=422, detail="agent_username is required for a queue command "
+                                "(the crew authenticates with its scoped key)")
+        delivery = "pull"
+    return action, delivery, agent
+
+
 @commands_ws_router.post("", response_model=CommandResponse, status_code=status.HTTP_201_CREATED)
 async def create_command(slug: str, body: CommandCreate, db: Session = Depends(get_db),
                          current_user: User = Depends(get_current_user)):
-    """Register a command bound to a minted scoped agent (human + owner only)."""
+    """Register a custom command (human + owner only). The action is a webhook, an AI prompt, or a
+    crew queue (action_type; legacy delivery_mode still accepted)."""
     ws = _ws_or_404(slug, db)
     _require_owner(ws, current_user)
     cmd_slug = (body.slug or "").strip().lower()
     if not cmd_slug:
         raise HTTPException(status_code=422, detail="slug is required")
+    if cmd_slug in RESERVED_COMMAND_SLUGS:
+        raise HTTPException(status_code=422,
+                            detail=f"'{cmd_slug}' is a built-in command; choose another slug")
     if db.query(Command).filter(Command.workspace_id == ws.id, Command.slug == cmd_slug).first():
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A command with this slug already exists")
-    mode = (body.delivery_mode or "pull").lower()
-    if mode not in ("pull", "push"):
-        raise HTTPException(status_code=422, detail="delivery_mode must be 'pull' or 'push'")
-    if mode == "push" and not body.endpoint_url:
-        raise HTTPException(status_code=422, detail="endpoint_url is required for push delivery")
-    # Push = a signed webhook to your endpoint → no minted agent needed. Pull = the crew polls with a
-    # scoped key → it must name one. So the agent is optional for push, required for pull.
-    agent = _bound_agent_or_404(db, body.agent_username, ws) if body.agent_username else None
-    if agent is None and mode == "pull":
-        raise HTTPException(status_code=422,
-                            detail="agent_username is required for pull delivery (the crew authenticates with its scoped key)")
+    action, delivery, agent = _resolve_action(
+        db, ws, action=body.action_type, delivery_mode=body.delivery_mode,
+        endpoint_url=body.endpoint_url, prompt_template=body.prompt_template,
+        agent_username=body.agent_username)
     cmd = Command(
-        workspace_id=ws.id, slug=cmd_slug, title=body.title or cmd_slug,
-        description=body.description, agent_user_id=(agent.id if agent else None), input_schema=body.input_schema,
-        delivery_mode=mode, endpoint_url=body.endpoint_url if mode == "push" else None,
-        signing_secret_enc=encrypt_secret(body.signing_secret) if (mode == "push" and body.signing_secret) else None,
+        workspace_id=ws.id, slug=cmd_slug, title=body.title or cmd_slug, description=body.description,
+        action_type=action, delivery_mode=delivery, input_schema=body.input_schema,
+        show_in_builder=body.show_in_builder,
+        agent_user_id=(agent.id if agent else None),
+        endpoint_url=body.endpoint_url if action == "webhook" else None,
+        signing_secret_enc=encrypt_secret(body.signing_secret) if (action == "webhook" and body.signing_secret) else None,
+        prompt_template=body.prompt_template if action == "prompt" else None,
         created_by_id=current_user.id,
     )
     db.add(cmd); db.commit(); db.refresh(cmd)
     return _command_response(cmd, agent.username if agent else None)
+
+
+@commands_ws_router.patch("/{cmd_slug}", response_model=CommandResponse)
+async def update_command(slug: str, cmd_slug: str, body: CommandUpdate, db: Session = Depends(get_db),
+                         current_user: User = Depends(get_current_user)):
+    """Partial update of a command (owner-only). Re-validates the action's required fields."""
+    ws, cmd = _cmd_by_slug_or_404(slug, cmd_slug, db, current_user)
+    # Effective fields = incoming value, else the command's current value.
+    eff = lambda new, cur: cur if new is None else new
+    cur_agent_username = cmd.agent_user.username if cmd.agent_user else None
+    action, delivery, agent = _resolve_action(
+        db, ws,
+        action=eff(body.action_type, cmd.action_type),
+        delivery_mode=None,
+        endpoint_url=eff(body.endpoint_url, cmd.endpoint_url),
+        prompt_template=eff(body.prompt_template, cmd.prompt_template),
+        agent_username=eff(body.agent_username, cur_agent_username))
+    if body.title is not None: cmd.title = body.title
+    if body.description is not None: cmd.description = body.description
+    if body.enabled is not None: cmd.enabled = body.enabled
+    if body.input_schema is not None: cmd.input_schema = body.input_schema
+    if body.show_in_builder is not None: cmd.show_in_builder = body.show_in_builder
+    cmd.action_type = action
+    cmd.delivery_mode = delivery
+    cmd.agent_user_id = agent.id if (action == "queue" and agent) else None
+    cmd.endpoint_url = eff(body.endpoint_url, cmd.endpoint_url) if action == "webhook" else None
+    if action == "webhook" and body.signing_secret is not None:
+        cmd.signing_secret_enc = encrypt_secret(body.signing_secret)
+    cmd.prompt_template = eff(body.prompt_template, cmd.prompt_template) if action == "prompt" else None
+    db.commit(); db.refresh(cmd)
+    return _command_response(cmd, cmd.agent_user.username if cmd.agent_user else None)
 
 
 @commands_ws_router.get("", response_model=list[CommandResponse])
@@ -189,6 +306,49 @@ async def list_commands(slug: str, db: Session = Depends(get_db),
     unames = {u.id: u.username for u in db.query(User).filter(
         User.id.in_([c.agent_user_id for c in rows if c.agent_user_id])).all()}
     return [_command_response(c, unames.get(c.agent_user_id)) for c in rows]
+
+
+@commands_ws_router.get("/available", response_model=list[AvailableCommand])
+async def list_available_commands(slug: str, db: Session = Depends(get_db),
+                                  current_user: User = Depends(get_current_user)):
+    """The enabled, builder-visible commands a MEMBER may run — powers the Builder slash-menu.
+    No secrets/templates exposed. Members (not just owners) can read this."""
+    ws = _ws_or_404(slug, db)
+    _require_member(ws, current_user, db)
+    rows = (db.query(Command)
+            .filter(Command.workspace_id == ws.id, Command.enabled.is_(True),
+                    Command.show_in_builder.is_(True))
+            .order_by(Command.slug).all())
+    return [AvailableCommand(slug=c.slug, title=c.title, description=c.description,
+                             action_type=c.action_type) for c in rows]
+
+
+@commands_ws_router.post("/{cmd_slug}/run", response_model=RunResponse)
+async def run_command_endpoint(slug: str, cmd_slug: str, body: InvokeRequest,
+                               db: Session = Depends(get_db),
+                               current_user: User = Depends(get_current_user)):
+    """Run a command and return its result (member-accessible — the Builder invokes this). webhook +
+    prompt run synchronously and return text; queue enqueues for a crew. Distinct from the owner-only
+    /invoke (pure enqueue)."""
+    ws = _ws_or_404(slug, db)
+    _require_member(ws, current_user, db)
+    cmd = db.query(Command).filter(Command.workspace_id == ws.id, Command.slug == cmd_slug).first()
+    if cmd is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Command not found")
+    if not cmd.enabled:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Command is disabled")
+    try:
+        out = command_dispatch.run_command(db, cmd, body.payload, actor_id=current_user.id)
+    except command_dispatch.DispatchError as e:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e))
+    queued = out.get("status") == "queued"
+    result = out.get("result")
+    if result is None and not queued and isinstance(out, dict):
+        # a webhook contract with no dedicated 'result' — surface a compact text view
+        result = out.get("content") or out.get("html")
+    return RunResponse(slug=cmd.slug, result=result, status="queued" if queued else "done",
+                       invocation_id=out.get("invocation_id"),
+                       outcome=out if not queued else None)
 
 
 @commands_ws_router.post("/{cmd_slug}/invoke", response_model=InvocationResponse,
