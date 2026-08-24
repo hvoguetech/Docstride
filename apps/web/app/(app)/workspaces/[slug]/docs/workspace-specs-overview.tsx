@@ -10,6 +10,7 @@
 import Link from 'next/link';
 import { useApiQuery } from '@/lib/api-query';
 import { Badge } from '@/components/ui/badge';
+import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/table';
 import { Loader2, Lock, FileText } from 'lucide-react';
 
 interface SpecRow {
@@ -100,49 +101,47 @@ export function WorkspaceSpecsOverview({ slug }: { slug: string }) {
   }
 
   return (
-    <div className="overflow-hidden rounded-lg border">
-      <table className="w-full text-sm">
-        <thead className="bg-muted/50 text-xs text-muted-foreground">
-          <tr>
-            <th className="px-3 py-2 text-left font-medium">Spec</th>
-            <th className="px-3 py-2 text-left font-medium">Project</th>
-            <th className="px-3 py-2 text-left font-medium">Readiness</th>
-            <th className="px-3 py-2 text-left font-medium">AC coverage</th>
-            <th className="px-3 py-2 text-left font-medium">Enforced</th>
-            <th className="px-3 py-2 text-left font-medium">Quality</th>
-            <th className="px-3 py-2 text-left font-medium">Updated</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((s) => {
-            const cfg = readinessCfg(s.readiness);
-            return (
-              <tr key={s.id} className="border-t hover:bg-muted/30">
-                <td className="px-3 py-2">
-                  <Link href={docHref(s)} className="flex items-center gap-1.5 hover:underline">
-                    {s.is_locked && <Lock className="h-3 w-3 shrink-0 text-amber-500" />}
-                    <span className="truncate">{s.title}</span>
-                  </Link>
-                </td>
-                <td className="px-3 py-2 text-xs text-muted-foreground">
-                  {s.owner && s.repo ? `${s.owner}/${s.repo}` : <span className="text-muted-foreground/60">unassigned</span>}
-                </td>
-                <td className="px-3 py-2">
-                  <Badge variant="outline" className="text-[10px]" style={{ borderColor: cfg.color, color: cfg.color }}>
-                    {cfg.label}
-                  </Badge>
-                </td>
-                <td className="px-3 py-2"><ACBar met={s.ac_met} total={s.ac_total} /></td>
-                <td className="px-3 py-2"><EnforcedBadge pct={s.pct_enforced} /></td>
-                <td className="px-3 py-2"><QualityBadge score={s.quality_aggregate} /></td>
-                <td className="px-3 py-2 text-xs text-muted-foreground">
-                  {s.updated_at ? new Date(s.updated_at).toLocaleDateString() : '—'}
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead>Spec</TableHead>
+          <TableHead>Project</TableHead>
+          <TableHead>Readiness</TableHead>
+          <TableHead>AC coverage</TableHead>
+          <TableHead>Enforced</TableHead>
+          <TableHead>Quality</TableHead>
+          <TableHead>Updated</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {rows.map((s) => {
+          const cfg = readinessCfg(s.readiness);
+          return (
+            <TableRow key={s.id}>
+              <TableCell>
+                <Link href={docHref(s)} className="flex items-center gap-1.5 hover:underline">
+                  {s.is_locked && <Lock className="h-3 w-3 shrink-0 text-amber-500" />}
+                  <span className="truncate">{s.title}</span>
+                </Link>
+              </TableCell>
+              <TableCell className="text-xs text-muted-foreground">
+                {s.owner && s.repo ? `${s.owner}/${s.repo}` : <span className="text-muted-foreground/60">unassigned</span>}
+              </TableCell>
+              <TableCell>
+                <Badge variant="outline" className="text-[10px]" style={{ borderColor: cfg.color, color: cfg.color }}>
+                  {cfg.label}
+                </Badge>
+              </TableCell>
+              <TableCell><ACBar met={s.ac_met} total={s.ac_total} /></TableCell>
+              <TableCell><EnforcedBadge pct={s.pct_enforced} /></TableCell>
+              <TableCell><QualityBadge score={s.quality_aggregate} /></TableCell>
+              <TableCell className="text-xs text-muted-foreground">
+                {s.updated_at ? new Date(s.updated_at).toLocaleDateString() : '—'}
+              </TableCell>
+            </TableRow>
+          );
+        })}
+      </TableBody>
+    </Table>
   );
 }

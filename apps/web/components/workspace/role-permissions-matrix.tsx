@@ -146,7 +146,7 @@ export function RolePermissionsMatrix({ slug }: { slug: string }) {
             <div className="overflow-x-auto">
               <table className="w-full text-sm border-collapse">
                 <thead>
-                  <tr className="border-b">
+                  <tr className="border-b bg-muted text-[11px] uppercase tracking-wide text-muted-foreground">
                     <th className="text-left font-medium py-2 pr-4">Resource</th>
                     {data.roles.map((r) => (
                       <th key={r.role} className="text-left font-medium py-2 px-3 capitalize">

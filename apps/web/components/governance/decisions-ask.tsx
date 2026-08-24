@@ -83,7 +83,7 @@ export function DecisionsAsk({ owner, repo }: { owner: string; repo: string }) {
                       <div className="max-h-64 overflow-auto rounded border">
                         <table className="w-full text-[11px]">
                           <thead>
-                            <tr className="border-b bg-muted/50">
+                            <tr className="border-b bg-muted text-[10px] uppercase tracking-wide text-muted-foreground">
                               {res.columns.map((c) => <th key={c} className="px-2 py-1 text-left font-medium">{c}</th>)}
                             </tr>
                           </thead>
