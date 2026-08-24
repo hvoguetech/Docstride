@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { apiFetch } from '@/lib/use-api';
 import { Card, CardContent } from '@/components/ui/card';
+import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/table';
 import { Button } from '@/components/ui/button';
 import { Loader2, AlertTriangle, Wrench, ArrowLeft } from 'lucide-react';
 
@@ -160,48 +161,44 @@ export default function ToolAnalyticsPage() {
       )}
 
       {!loading && !error && tools.length > 0 && (
-        <Card>
-          <CardContent className="p-0">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
-                  <th className="px-4 py-2 font-medium">Tool</th>
-                  <th className="px-4 py-2 text-right font-medium">Calls</th>
-                  <th className="px-4 py-2 text-right font-medium">Errors</th>
-                  <th className="px-4 py-2 text-right font-medium">Error rate</th>
-                  <th className="px-4 py-2 text-right font-medium">Avg time</th>
-                  <th className="px-4 py-2 text-right font-medium">Tokens</th>
-                </tr>
-              </thead>
-              <tbody>
-                {tools.map((t) => (
-                  <tr key={t.tool_name} className="border-b last:border-0">
-                    <td className="px-4 py-2">
-                      <div className="font-mono text-xs">{t.tool_name}</div>
-                      <div className="mt-1 h-1.5 w-full overflow-hidden rounded bg-muted">
-                        <div
-                          className="h-full rounded bg-primary/60"
-                          style={{ width: `${(t.calls / maxCalls) * 100}%` }}
-                        />
-                      </div>
-                    </td>
-                    <td className="px-4 py-2 text-right tabular-nums">{num(t.calls)}</td>
-                    <td className="px-4 py-2 text-right tabular-nums">{num(t.errors)}</td>
-                    <td
-                      className={`px-4 py-2 text-right tabular-nums ${
-                        t.error_rate > 0.1 ? 'text-red-600 dark:text-red-400' : ''
-                      }`}
-                    >
-                      {pct(t.error_rate)}
-                    </td>
-                    <td className="px-4 py-2 text-right tabular-nums">{ms(t.avg_duration_ms)}</td>
-                    <td className="px-4 py-2 text-right tabular-nums">{num(t.tokens)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </CardContent>
-        </Card>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Tool</TableHead>
+              <TableHead className="text-right">Calls</TableHead>
+              <TableHead className="text-right">Errors</TableHead>
+              <TableHead className="text-right">Error rate</TableHead>
+              <TableHead className="text-right">Avg time</TableHead>
+              <TableHead className="text-right">Tokens</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {tools.map((t) => (
+              <TableRow key={t.tool_name}>
+                <TableCell>
+                  <div className="font-mono text-xs">{t.tool_name}</div>
+                  <div className="mt-1 h-1.5 w-full overflow-hidden rounded bg-muted">
+                    <div
+                      className="h-full rounded bg-primary/60"
+                      style={{ width: `${(t.calls / maxCalls) * 100}%` }}
+                    />
+                  </div>
+                </TableCell>
+                <TableCell className="text-right tabular-nums">{num(t.calls)}</TableCell>
+                <TableCell className="text-right tabular-nums">{num(t.errors)}</TableCell>
+                <TableCell
+                  className={`text-right tabular-nums ${
+                    t.error_rate > 0.1 ? 'text-destructive' : ''
+                  }`}
+                >
+                  {pct(t.error_rate)}
+                </TableCell>
+                <TableCell className="text-right tabular-nums">{ms(t.avg_duration_ms)}</TableCell>
+                <TableCell className="text-right tabular-nums">{num(t.tokens)}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
       )}
     </div>
   );

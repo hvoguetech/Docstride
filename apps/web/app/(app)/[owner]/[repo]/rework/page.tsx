@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/use-api';
-import { Card, CardContent } from '@/components/ui/card';
+import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -89,28 +89,25 @@ export default function ReworkHotspotsPage() {
 
       {/* Table */}
       {!isLoading && !isError && hotspots.length > 0 && (
-        <Card>
-          <CardContent className="p-0">
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
-                    <th className="px-4 py-3 font-medium">Issue</th>
-                    <th className="px-4 py-3 font-medium">Attempts</th>
-                    <th className="px-4 py-3 font-medium">Agents</th>
-                    <th className="px-4 py-3 font-medium">Last outcome</th>
-                    <th className="px-4 py-3 font-medium">Blockers</th>
-                    <th className="px-4 py-3 font-medium">Reopens</th>
-                    <th className="px-4 py-3" aria-hidden />
-                  </tr>
-                </thead>
-                <tbody>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Issue</TableHead>
+              <TableHead>Attempts</TableHead>
+              <TableHead>Agents</TableHead>
+              <TableHead>Last outcome</TableHead>
+              <TableHead>Blockers</TableHead>
+              <TableHead>Reopens</TableHead>
+              <TableHead aria-hidden />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
                   {hotspots.map((h) => (
-                    <tr
+                    <TableRow
                       key={h.issue_number}
-                      className="group border-b last:border-b-0 transition-colors hover:bg-accent/40"
+                      className="group hover:bg-muted/60"
                     >
-                      <td className="px-4 py-3">
+                      <TableCell>
                         <Link
                           href={`/${owner}/${repo}/rework/${h.issue_number}`}
                           className="block"
@@ -127,25 +124,25 @@ export default function ReworkHotspotsPage() {
                             </span>
                           </div>
                         </Link>
-                      </td>
-                      <td className="px-4 py-3">
+                      </TableCell>
+                      <TableCell>
                         <Badge
                           variant={h.attempt_count >= 3 ? 'destructive' : 'secondary'}
                           className="text-[11px]"
                         >
                           {h.attempt_count} attempts
                         </Badge>
-                      </td>
-                      <td className="px-4 py-3">
+                      </TableCell>
+                      <TableCell>
                         <span className="inline-flex items-center gap-1 text-muted-foreground">
                           <Users className="h-3.5 w-3.5" />
                           {h.distinct_agents}
                         </span>
-                      </td>
-                      <td className="px-4 py-3">
+                      </TableCell>
+                      <TableCell>
                         <OutcomeBadge value={h.last_outcome} />
-                      </td>
-                      <td className="px-4 py-3">
+                      </TableCell>
+                      <TableCell>
                         <span
                           className={
                             'inline-flex items-center gap-1 ' +
@@ -157,8 +154,8 @@ export default function ReworkHotspotsPage() {
                           <Ban className="h-3.5 w-3.5" />
                           {h.blocker_count}
                         </span>
-                      </td>
-                      <td className="px-4 py-3">
+                      </TableCell>
+                      <TableCell>
                         <span
                           className={
                             'inline-flex items-center gap-1 ' +
@@ -170,8 +167,8 @@ export default function ReworkHotspotsPage() {
                           <RotateCcw className="h-3.5 w-3.5" />
                           {h.reopen_count}
                         </span>
-                      </td>
-                      <td className="px-4 py-3 text-right">
+                      </TableCell>
+                      <TableCell className="text-right">
                         <Link
                           href={`/${owner}/${repo}/rework/${h.issue_number}`}
                           className="inline-flex"
@@ -179,14 +176,11 @@ export default function ReworkHotspotsPage() {
                         >
                           <ChevronRight className="h-4 w-4 text-muted-foreground" />
                         </Link>
-                      </td>
-                    </tr>
+                      </TableCell>
+                    </TableRow>
                   ))}
-                </tbody>
-              </table>
-            </div>
-          </CardContent>
-        </Card>
+          </TableBody>
+        </Table>
       )}
 
       {!isLoading && !isError && hotspots.length > 0 && (
