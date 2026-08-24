@@ -134,7 +134,7 @@ const MORE_TABS = [
 // builder flow (the assurance/agent-run direction is PAUSED, not removed). The tabs + their
 // TabsContent stay defined below so restoring one is just deleting it from this set; the run event
 // timeline is still reachable at /{owner}/{repo}/runs via the repo nav. Empty set → nothing hidden.
-const HIDDEN_TABS = new Set<string>(['runs', 'test']);
+const HIDDEN_TABS = new Set<string>(['runs', 'test', 'plan']);
 const VISIBLE_PRIMARY = PRIMARY_TABS.filter((t) => !HIDDEN_TABS.has(t.v));
 const VISIBLE_MORE = MORE_TABS.filter((t) => !HIDDEN_TABS.has(t.v));
 
@@ -183,7 +183,46 @@ export default function BuilderPage() {
   };
   const closeMoreTab = (v: string) => {
     setOpenedMore((prev) => prev.filter((x) => x !== v));
-    setActiveTab((cur) => (cur === v ? 'plan' : cur));
+    setActiveTab((cur) => (cur === v ? 'spec' : cur));
+  };
+
+  // User-draggable, persisted order for the artifact-canvas tab pills (UI-only, localStorage —
+  // no backend). A pill not present in the saved order falls back to its default position.
+  type PillDef = { v: string; label: string; icon: React.ComponentType<{ className?: string }> };
+  const [tabOrder, setTabOrder] = useState<string[]>([]);
+  const [dragTab, setDragTab] = useState<string | null>(null);
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem('builder:tabOrder');
+      const arr = raw ? JSON.parse(raw) : null;
+      if (Array.isArray(arr)) setTabOrder(arr.filter((v: unknown): v is string => typeof v === 'string'));
+    } catch { /* ignore bad/absent storage */ }
+  }, []);
+  useEffect(() => {
+    try { localStorage.setItem('builder:tabOrder', JSON.stringify(tabOrder)); } catch { /* ignore */ }
+  }, [tabOrder]);
+  // The pills currently shown = always-on primary tabs + any opened "More" tabs, sorted by the saved order.
+  const visiblePills: PillDef[] = [
+    ...VISIBLE_PRIMARY,
+    ...(openedMore.map((v) => VISIBLE_MORE.find((t) => t.v === v)).filter(Boolean) as PillDef[]),
+  ];
+  const orderedPills = [...visiblePills].sort((a, b) => {
+    const ra = tabOrder.indexOf(a.v), rb = tabOrder.indexOf(b.v);
+    const ka = ra === -1 ? 1000 + visiblePills.findIndex((t) => t.v === a.v) : ra;
+    const kb = rb === -1 ? 1000 + visiblePills.findIndex((t) => t.v === b.v) : rb;
+    return ka - kb;
+  });
+  const onDropTab = (toV: string) => {
+    const from = dragTab;
+    setDragTab(null);
+    if (!from || from === toV) return;
+    const cur = orderedPills.map((t) => t.v);
+    const fi = cur.indexOf(from), ti = cur.indexOf(toV);
+    if (fi === -1 || ti === -1) return;
+    const next = [...cur];
+    next.splice(fi, 1);
+    next.splice(ti, 0, from);
+    setTabOrder(next);
   };
   // Bumped when the chat asks to plan (/plan command or the "plan" intent) → the Plan tab auto-runs
   // the planner instead of just opening (atlas #525 follow-up).
@@ -798,19 +837,23 @@ export default function BuilderPage() {
         <div className="panel hidden w-[42%] max-w-[720px] shrink-0 flex-col overflow-hidden lg:flex">
           <Tabs value={activeTab} onValueChange={setActiveTab} className="flex h-full flex-col">
             <div className="flex items-center gap-1 border-b px-2 py-2">
-              {VISIBLE_PRIMARY.map((t) => (
-                <TabPill key={t.v} active={activeTab === t.v} onClick={() => setActiveTab(t.v)} icon={t.icon}>
-                  {t.label}
-                </TabPill>
-              ))}
-              {/* Opened secondary tabs persist as their own pills (and accumulate) instead of collapsing
-                  into the More menu — each closable with its ×. */}
-              {openedMore.map((v) => {
-                const t = VISIBLE_MORE.find((x) => x.v === v);
-                if (!t) return null;
+              {/* Primary + opened "More" tabs in one draggable, persisted order. Each opened "More"
+                  pill is closable with its ×; drag any pill to reorder (saved to localStorage). */}
+              {orderedPills.map((t) => {
+                const isMore = MORE_TABS.some((x) => x.v === t.v);
                 return (
-                  <TabPill key={t.v} active={activeTab === t.v} onClick={() => setActiveTab(t.v)}
-                           onClose={() => closeMoreTab(t.v)} icon={t.icon}>
+                  <TabPill
+                    key={t.v}
+                    active={activeTab === t.v}
+                    onClick={() => setActiveTab(t.v)}
+                    icon={t.icon}
+                    onClose={isMore ? () => closeMoreTab(t.v) : undefined}
+                    draggable
+                    dragging={dragTab === t.v}
+                    onDragStart={() => setDragTab(t.v)}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={() => onDropTab(t.v)}
+                  >
                     {t.label}
                   </TabPill>
                 );
@@ -979,17 +1022,33 @@ function TabPill({
   onClose,
   icon: Icon,
   children,
+  draggable,
+  dragging,
+  onDragStart,
+  onDragOver,
+  onDrop,
 }: {
   active: boolean;
   onClick: () => void;
   onClose?: () => void;
   icon: React.ComponentType<{ className?: string }>;
   children: React.ReactNode;
+  draggable?: boolean;
+  dragging?: boolean;
+  onDragStart?: React.DragEventHandler<HTMLSpanElement>;
+  onDragOver?: React.DragEventHandler<HTMLSpanElement>;
+  onDrop?: React.DragEventHandler<HTMLSpanElement>;
 }) {
   return (
     <span
+      draggable={draggable}
+      onDragStart={onDragStart}
+      onDragOver={onDragOver}
+      onDrop={onDrop}
       className={cn(
         'inline-flex items-center rounded-lg text-xs font-medium transition-colors',
+        draggable && 'cursor-grab active:cursor-grabbing',
+        dragging && 'opacity-50',
         active
           ? 'bg-[hsl(var(--copper))] text-white shadow-sm'
           : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
