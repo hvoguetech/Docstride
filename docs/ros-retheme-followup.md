@@ -47,10 +47,23 @@ translation step, not a copy-paste.
   `card.tsx` (`CardTitle` 2xl→lg). Button/Tabs deliberately left at current sizing
   to avoid app-wide layout shifts.
 
-## Remaining phases (from the team effort scan — XL, ~11–19 eng-days, ~120 files)
+## Phase status — SHIPPED to revora.dev except where noted
 
-Each phase is independently shippable. Sequence cascade-first; the first ~5 days
-buy the majority of the visible ROS look.
+✅ **P2** app shell → floating panels + `.sidenav-item` · ✅ **P3** assistant shell panels ·
+✅ **P5** tables (`components/ui/table.tsx` primitive + all 5 real tables) · ✅ **P6** status
+pills (`components/ui/status-pill.tsx`) + the 20 `divide-y` list surfaces · ✅ **P7b**
+typography (`.t-*` across 61 app-console screens) · ✅ **P4** Builder panes → panels
+(conservative, geometry preserved). The P6/P7 sweeps were done via parallel workflows.
+
+**Intentionally NOT done:** **P7a markdown** — SKIPPED (`lib/render-markdown.ts` markup is
+what `DocAnnotationLayer` anchors spec highlights against; `components/ai/response.tsx` is
+third-party Streamdown — both risky to re-skin for little gain). **WorkspaceNav → segmented**
+— left as indigo underline tabs (11 items; segmented impractical). **Public marketing landing
+(`app/page.tsx`), `hero/hero-player.tsx`, `(auth)/login|register`** — kept their bespoke
+responsive gradient hero type (excluded from the `.t-*` sweep). **P8 polish** (`.kbd`, native-
+`title=` → Tooltip migration) — optional, not done.
+
+Original phase detail (for reference) below.
 
 ### P2 — App shell → floating panels  ·  ~2d  ·  risk med  ·  HIGH IMPACT
 The signature Revora moment. Convert the authenticated shell to rounded panels
