@@ -25,7 +25,7 @@ import { WorkspaceSearchDialog } from './workspace-search-dialog';
 
 type ProductRef = { id: string; name: string };
 type SpecRow = { id: string; title: string; readiness?: string; category?: { name: string } | null; product?: ProductRef | null; updated_at?: string | null };
-type Session = { id: string; title: string | null; folder?: string | null; updated_at?: string | null; last_message?: string | null };
+type Session = { id: string; title: string | null; folder?: string | null; product?: ProductRef | null; updated_at?: string | null; last_message?: string | null };
 
 type Kind = 'chat' | 'doc';
 type Item = { kind: Kind; id: string; title: string; updated_at?: string | null; active: boolean; folder?: string | null; product?: ProductRef | null };
@@ -90,7 +90,7 @@ export function BuilderLibrary({
   const items = useMemo<Item[]>(() => {
     const chats: Item[] = sessions.map((s) => ({
       kind: 'chat', id: s.id, title: s.title || 'New chat', updated_at: s.updated_at,
-      active: activeSessionId === s.id, folder: s.folder ?? null, product: null,
+      active: activeSessionId === s.id, folder: s.folder ?? null, product: s.product ?? null,
     }));
     const docs: Item[] = (specs || []).map((s) => ({
       kind: 'doc', id: s.id, title: s.title || 'Untitled', updated_at: s.updated_at,

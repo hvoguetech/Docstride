@@ -84,13 +84,18 @@ def _topic(session_id) -> str:
     return f"chatsession:{session_id}"
 
 
-def _session_dict(s: ChatSession, last: Optional[SessionMessage] = None, count: Optional[int] = None) -> dict:
+def _session_dict(s: ChatSession, last: Optional[SessionMessage] = None, count: Optional[int] = None,
+                  product_name: Optional[str] = None) -> dict:
+    pid = str(s.product_id) if getattr(s, "product_id", None) else None
     return {
         "id": str(s.id),
         "workspace_id": str(s.workspace_id) if s.workspace_id else None,
         "repository_id": str(s.repository_id) if s.repository_id else None,
         "document_id": str(s.document_id) if s.document_id else None,
-        "product_id": str(s.product_id) if getattr(s, "product_id", None) else None,
+        "product_id": pid,
+        # {id, name} so the Builder rail can group chats by product (name is the group key), not just
+        # the bare id. name is None if the caller didn't resolve it — the rail falls back to "No product".
+        "product": ({"id": pid, "name": product_name} if pid else None),
         "title": s.title,
         "folder": s.folder,
         "created_by_id": str(s.created_by_id) if s.created_by_id else None,
@@ -193,6 +198,10 @@ async def list_chat_sessions(
         .limit(limit)
         .all()
     )
+    # Batch-resolve product names so the rail can group chats by product (atlas #675 follow-up) — one
+    # query for all the sessions' product_ids instead of N.
+    pids = {s.product_id for s in sessions if getattr(s, "product_id", None)}
+    pnames = {p.id: p.name for p in db.query(Product.id, Product.name).filter(Product.id.in_(pids)).all()} if pids else {}
     out = []
     for s in sessions:
         last = (
@@ -202,7 +211,8 @@ async def list_chat_sessions(
             .first()
         )
         count = db.query(SessionMessage).filter(SessionMessage.session_id == s.id).count()
-        out.append(_session_dict(s, last=last, count=count))
+        out.append(_session_dict(s, last=last, count=count,
+                                 product_name=pnames.get(s.product_id) if getattr(s, "product_id", None) else None))
     return {"sessions": out}
 
 
