@@ -161,6 +161,7 @@ class RunOut(BaseModel):
     id: str
     workflow_id: str
     workflow_name: Optional[str]
+    workflow_driver: str
     document_id: str
     document_title: Optional[str]
     current_position: int
@@ -203,6 +204,7 @@ def _run_out(db: Session, run: ApprovalRun) -> RunOut:
     return RunOut(
         id=str(run.id), workflow_id=str(run.workflow_id),
         workflow_name=wf.name if wf else None,
+        workflow_driver=getattr(wf, "driver", "agent") if wf else "agent",
         document_id=str(run.document_id), document_title=doc.title if doc else None,
         current_position=run.current_position,
         current_stage=_stage_out(cur, cmd_slugs, unames) if cur else None,
