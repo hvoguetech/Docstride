@@ -403,3 +403,55 @@ async def confirm_model(
     db.commit()
     db.refresh(p)
     return _serialize(db, p, detail=True)
+
+
+class ModelDraftUpdate(BaseModel):
+    product_model: dict                       # the full edited Product Model
+
+
+class ModelRefineRequest(BaseModel):
+    product_model: Optional[dict] = None      # current (possibly edited) draft; else the stored draft
+    answers: list[dict] = []                  # [{"question": str, "answer": str}] resolving open questions
+
+
+@router.patch("/{product_id}/model/draft", response_model=ProductResponse)
+def update_model_draft(
+    slug: str, product_id: str, data: ModelDraftUpdate,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Save human edits to the DRAFT Product Model (Flow 1 editable draft). Replaces model_draft; it only
+    becomes the source of truth on confirm — agent drafts, a human edits + confirms."""
+    ws = get_workspace_or_404(slug, db)
+    _require_member_admin(ws, current_user)
+    p = _product_or_404(db, ws, product_id)
+    if not isinstance(data.product_model, dict):
+        raise HTTPException(400, "model must be an object")
+    p.model_draft = data.product_model
+    db.commit()
+    db.refresh(p)
+    return _serialize(db, p, detail=True)
+
+
+@router.post("/{product_id}/model/refine", response_model=ProductResponse)
+def refine_model_draft(
+    slug: str, product_id: str, data: ModelRefineRequest,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Re-draft the model incorporating answers to its open questions (Flow 1 resolve loop). Refines the
+    posted (edited) draft when given, else the stored draft. Stays a draft — the human still confirms."""
+    ws = get_workspace_or_404(slug, db)
+    _require_member_admin(ws, current_user)
+    p = _product_or_404(db, ws, product_id)
+    prior = data.product_model if isinstance(data.product_model, dict) else p.model_draft
+    if not isinstance(prior, dict):
+        raise HTTPException(400, "No draft to refine — onboard a doc first.")
+    bp = _effective_business_profile(db, p)
+    biz = (bp or {}).get("summary") if isinstance(bp, dict) else None
+    try:
+        refined = product_onboard.refine_model(db, p, prior, data.answers or [], business_context=(biz or None))
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(400, str(e))
+    p.model_draft = refined
+    db.commit()
+    db.refresh(p)
+    return _serialize(db, p, detail=True)

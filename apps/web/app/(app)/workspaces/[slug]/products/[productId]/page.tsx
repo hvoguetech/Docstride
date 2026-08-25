@@ -15,6 +15,7 @@ import { Badge } from '@/components/ui/badge';
 import { Textarea } from '@/components/ui/textarea';
 import { Boxes, ArrowLeft, Loader2, Sparkles, CheckCircle2, FolderOpen, FileText, MessageSquare, Plus, Network } from 'lucide-react';
 import { ModelView, type PModel } from '../product-model-view';
+import { ModelDraftEditor } from '../product-model-draft-editor';
 import { RichKgDialog } from '@/components/governance/rich-kg-view';
 
 interface Product {
@@ -33,7 +34,6 @@ export default function ProductDetailPage() {
 
   const [text, setText] = useState('');
   const [onboarding, setOnboarding] = useState(false);
-  const [confirming, setConfirming] = useState(false);
   const [starting, setStarting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [savingType, setSavingType] = useState(false);
@@ -89,14 +89,6 @@ export default function ProductDetailPage() {
     finally { setOnboarding(false); }
   }
 
-  async function confirm() {
-    setConfirming(true); setActionError(null);
-    try {
-      await apiFetch(`/workspaces/${slug}/products/${productId}/model/confirm`, { method: 'POST' });
-      await refetch();
-    } catch (e: any) { setActionError(e?.message || 'Could not confirm the model'); }
-    finally { setConfirming(false); }
-  }
 
   if (loading) return <div className="flex justify-center py-20"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>;
   if (error || !product) return <div className="mx-auto max-w-4xl px-4 py-8 text-sm text-destructive">Couldn&apos;t load this product.</div>;
@@ -175,15 +167,10 @@ export default function ProductDetailPage() {
               <CardTitle className="flex items-center gap-2 text-base"><Sparkles className="h-4 w-4 text-primary" /> Here&apos;s what I understand</CardTitle>
               <Badge variant="outline" className="text-[10px]">draft — not yet confirmed</Badge>
             </div>
-            <CardDescription>Review it (the open questions are the gaps I found). Confirm to make it the source of truth.</CardDescription>
+            <CardDescription>Edit anything that&apos;s off, answer the open questions to re-draft a better model, then confirm it as the source of truth.</CardDescription>
           </CardHeader>
-          <CardContent className="space-y-4">
-            <ModelView m={draft} />
-            <div className="flex justify-end gap-2 border-t pt-3">
-              <Button onClick={confirm} disabled={confirming} className="gap-1.5">
-                {confirming ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />} Confirm as source of truth
-              </Button>
-            </div>
+          <CardContent>
+            <ModelDraftEditor slug={slug} productId={productId} draft={draft} onChanged={refetch} />
           </CardContent>
         </Card>
       )}
