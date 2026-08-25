@@ -4,8 +4,10 @@ Ordered stages gated by an LLM/HTTP call (a custom Command). A run walks a docum
 stages: gate PASS advances (final pass → real approval), gate FAIL posts a question to the stage's
 responsible user and blocks.
 
-Revision ID: 0147
-Revises: 0146
+Renumbered 0147→0148 (revises 0147) to sit after a concurrent 0147_document_scaffold_provenance.
+
+Revision ID: 0148
+Revises: 0147
 Create Date: 2026-08-25
 """
 
@@ -14,8 +16,8 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import UUID
 
 
-revision = "0147"
-down_revision = "0146"
+revision = "0148"
+down_revision = "0147"
 branch_labels = None
 depends_on = None
 
