@@ -358,6 +358,7 @@ async def builder_specs(
                 "owner": owner_username, "repo": repo_name,
                 "category": {"slug": cat.slug, "name": cat.name} if cat else None,
                 "product": {"id": str(d.product.id), "name": d.product.name} if d.product else None,
+                "scaffold_generated": d.scaffold_generated,   # product-scaffold doc → hidden in the rail by default
                 "updated_at": d.updated_at.isoformat() if d.updated_at else None,
             })
 
@@ -385,6 +386,7 @@ async def builder_specs(
                     "owner": None, "repo": None,
                     "category": {"slug": cat.slug, "name": cat.name} if cat else None,
                     "product": {"id": str(d.product.id), "name": d.product.name} if d.product else None,
+                    "scaffold_generated": d.scaffold_generated,   # product-scaffold doc → hidden in the rail by default
                     "updated_at": d.updated_at.isoformat() if d.updated_at else None,
                 })
 

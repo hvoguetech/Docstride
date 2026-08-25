@@ -19,22 +19,22 @@ import {
 import {
   SlidersHorizontal, Search, Plus, MessageSquare, FileText, ScrollText,
   ArrowUpDown, Rows, Check, MoreHorizontal, Pencil, Trash2, Folder as FolderIcon, Link2, Sparkles,
-  ListFilter, Boxes,
+  ListFilter, Boxes, Eye,
 } from 'lucide-react';
 import { WorkspaceSearchDialog } from './workspace-search-dialog';
 
 type ProductRef = { id: string; name: string };
-type SpecRow = { id: string; title: string; readiness?: string; category?: { name: string } | null; product?: ProductRef | null; updated_at?: string | null };
+type SpecRow = { id: string; title: string; readiness?: string; category?: { name: string } | null; product?: ProductRef | null; scaffold_generated?: boolean; updated_at?: string | null };
 type Session = { id: string; title: string | null; folder?: string | null; product?: ProductRef | null; updated_at?: string | null; last_message?: string | null };
 
 type Kind = 'chat' | 'doc';
-type Item = { kind: Kind; id: string; title: string; updated_at?: string | null; active: boolean; folder?: string | null; product?: ProductRef | null };
+type Item = { kind: Kind; id: string; title: string; updated_at?: string | null; active: boolean; folder?: string | null; product?: ProductRef | null; hidden?: boolean };
 
 type Filter = 'all' | Kind;
 type GroupBy = 'type' | 'folder' | 'product' | 'none';
 type Sort = 'updated' | 'name';
-interface View { filter: Filter; groupBy: GroupBy; sort: Sort; compact: boolean }
-const DEFAULT_VIEW: View = { filter: 'all', groupBy: 'type', sort: 'updated', compact: false };
+interface View { filter: Filter; groupBy: GroupBy; sort: Sort; compact: boolean; showHidden: boolean }
+const DEFAULT_VIEW: View = { filter: 'all', groupBy: 'type', sort: 'updated', compact: false, showHidden: false };
 const GROUP_BYS: GroupBy[] = ['type', 'folder', 'product', 'none'];
 
 const GROUP_LABEL: Record<GroupBy, string> = { type: 'Type', folder: 'Folder', product: 'Product', none: 'None' };
@@ -95,8 +95,10 @@ export function BuilderLibrary({
     const docs: Item[] = (specs || []).map((s) => ({
       kind: 'doc', id: s.id, title: s.title || 'Untitled', updated_at: s.updated_at,
       active: activeSpecId === s.id, folder: s.category?.name ?? null, product: s.product ?? null,
+      hidden: !!s.scaffold_generated,   // product-scaffold docs (README/CLAUDE/AGENTS/…) — hidden unless "Show hidden"
     }));
     let all = [...chats, ...docs];
+    if (!view.showHidden) all = all.filter((i) => !i.hidden);   // hide scaffold docs by default
     if (view.filter !== 'all') all = all.filter((i) => i.kind === view.filter);
     const q = query.trim().toLowerCase();
     if (q) all = all.filter((i) => i.title.toLowerCase().includes(q) || (i.product?.name || '').toLowerCase().includes(q));
@@ -104,7 +106,7 @@ export function BuilderLibrary({
       ? a.title.localeCompare(b.title)
       : (new Date(b.updated_at || 0).getTime() - new Date(a.updated_at || 0).getTime()));
     return all;
-  }, [sessions, specs, view.sort, view.filter, query, activeSessionId, activeSpecId]);
+  }, [sessions, specs, view.sort, view.filter, view.showHidden, query, activeSessionId, activeSpecId]);
 
   const groupName = (i: Item): string => {
     if (view.groupBy === 'product') return i.product?.name || NO_PRODUCT;
@@ -196,6 +198,12 @@ export function BuilderLibrary({
               <Rows className="h-4 w-4" /> Compact view
               <span className={`ml-auto inline-flex h-4 w-7 items-center rounded-full px-0.5 transition-colors ${view.compact ? 'bg-primary' : 'bg-muted'}`}>
                 <span className={`h-3 w-3 rounded-full bg-white shadow transition-transform ${view.compact ? 'translate-x-3' : ''}`} />
+              </span>
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={(e) => e.preventDefault()} onClick={() => setV({ showHidden: !view.showHidden })} className="gap-2">
+              <Eye className="h-4 w-4" /> Show hidden
+              <span className={`ml-auto inline-flex h-4 w-7 items-center rounded-full px-0.5 transition-colors ${view.showHidden ? 'bg-primary' : 'bg-muted'}`}>
+                <span className={`h-3 w-3 rounded-full bg-white shadow transition-transform ${view.showHidden ? 'translate-x-3' : ''}`} />
               </span>
             </DropdownMenuItem>
           </DropdownMenuContent>

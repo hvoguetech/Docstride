@@ -280,7 +280,10 @@ def scaffold_product(db: Session, ws: Workspace, product: Product, root: Folder,
     """Seed the standard folder + docs skeleton under ``root`` (the product's Documents folder).
     Best-effort — returns {folders, docs} counts, or None if it failed entirely."""
     try:
-        folders: dict[str, Folder] = {"": root}
+        # Everything lives under a single hidden ".product" folder (dot-prefixed → hidden in the
+        # Documents UI unless "show hidden" is on) so the scaffold doesn't clutter the product's docs.
+        base = _ensure_child_folder(db, ws, root, ".product")
+        folders: dict[str, Folder] = {"": base}
         for path in _DIRS:
             parent_path, _, name = path.rpartition("/")
             folders[path] = _ensure_child_folder(db, ws, folders[parent_path], name)
