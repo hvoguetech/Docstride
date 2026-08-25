@@ -30,8 +30,9 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
 } from '@/components/ui/dialog';
-import { Bot, Plus, Pencil, Trash2, Loader2, Power, X, ShieldCheck, Eye, Key, Copy, Check, Webhook } from 'lucide-react';
+import { Bot, Plus, Pencil, Trash2, Loader2, Power, X, ShieldCheck, Eye, Key, Copy, Check, Webhook, GitBranch } from 'lucide-react';
 import { CommandOverridesPanel } from './command-overrides-panel';
+import { ApprovalWorkflowsPanel } from './approval-workflows-panel';
 import { toast } from 'sonner';
 
 interface Agent {
@@ -134,6 +135,7 @@ export default function AgentsPage() {
           <TabsTrigger value="agents" className="gap-1.5"><Bot className="h-3.5 w-3.5" /> Agents</TabsTrigger>
           <TabsTrigger value="roles" className="gap-1.5"><ShieldCheck className="h-3.5 w-3.5" /> Roles</TabsTrigger>
           <TabsTrigger value="commands" className="gap-1.5"><Webhook className="h-3.5 w-3.5" /> Commands</TabsTrigger>
+          <TabsTrigger value="approvals" className="gap-1.5"><GitBranch className="h-3.5 w-3.5" /> Approvals</TabsTrigger>
         </TabsList>
 
         <TabsContent value="agents" className="mt-4">
@@ -148,6 +150,10 @@ export default function AgentsPage() {
 
         <TabsContent value="commands" className="mt-4">
           <CommandOverridesPanel slug={slug} />
+        </TabsContent>
+
+        <TabsContent value="approvals" className="mt-4">
+          <ApprovalWorkflowsPanel slug={slug} />
         </TabsContent>
       </Tabs>
     </div>

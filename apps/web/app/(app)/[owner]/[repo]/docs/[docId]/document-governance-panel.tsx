@@ -16,6 +16,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ShieldAlert, ShieldCheck, CalendarClock, Loader2, Stamp, X, Check, Ban } from 'lucide-react';
 import { MemberCombobox } from '@/app/(app)/documents/member-combobox';
+import { ApprovalRunPanel } from './approval-run-panel';
 import { toast } from 'sonner';
 
 interface Gov { legal_hold: boolean; legal_hold_reason?: string | null; retention_until?: string | null; workspace_slug?: string | null }
@@ -227,6 +228,9 @@ export function DocumentGovernancePanel({ owner, repo, docId }: { owner: string;
             </div>
           )}
         </div>
+
+        {/* Approval workflow runs (atlas #679) — staged LLM gates → advance or ask. */}
+        {wsSlug && <ApprovalRunPanel slug={wsSlug} docId={docId} />}
       </CardContent>
     </Card>
   );
