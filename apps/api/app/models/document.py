@@ -1004,6 +1004,11 @@ class SpecQuestion(Base):
     answered_by_id = Column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True,
     )
+    # Structured attribution for an answer relayed from OUTSIDE Atlas (e.g. a Slack reply reported by
+    # the approvals agent, atlas #680): {"source": "slack", "id": "U123", "label": "Jane – Legal"}.
+    # NULL for in-Atlas answers (answered_by_id holds the user then). Upgrade-safe: a signed direct
+    # write from a Slack app could later populate this without the agent as intermediary.
+    answered_by_external = Column(JSON, nullable=True)
     answered_at = Column(DateTime(timezone=True), nullable=True)
     # When a refine folded this answer into the spec + which revision it produced (atlas #263
     # follow-up). NULL = answered but not yet applied → the panel still offers "Refine spec".

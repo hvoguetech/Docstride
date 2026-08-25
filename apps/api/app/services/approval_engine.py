@@ -210,18 +210,149 @@ def settle(db: Session, run: ApprovalRun, actor_id, *, max_iters: int = 25) -> A
 
 
 def start_run(db: Session, workflow, document: Document, started_by_id) -> ApprovalRun:
-    """Create a run over ``document`` for ``workflow`` and settle it."""
+    """Create a run over ``document`` for ``workflow``. A gate-driven ('gates') workflow settles
+    itself (#679); an agent-driven ('agent') workflow PARKS at the first stage awaiting the external
+    agent (#680) — Atlas never auto-calls anything."""
+    agent_driven = (getattr(workflow, "driver", "agent") or "agent") == "agent"
     run = ApprovalRun(workflow_id=workflow.id, document_id=document.id,
                       workspace_id=workflow.workspace_id, current_position=0,
-                      status="running", started_by_id=started_by_id)
+                      status=("awaiting_agent" if agent_driven else "running"),
+                      started_by_id=started_by_id)
     db.add(run); db.commit(); db.refresh(run)
+    if agent_driven:
+        return run
     return settle(db, run, started_by_id)
 
 
 def retry(db: Session, run: ApprovalRun, actor_id) -> ApprovalRun:
-    """Re-evaluate a blocked run's current stage (e.g. after the responsible person resolved the
-    question) and settle onward."""
-    if run.status in ("approved", "rejected", "cancelled"):
+    """Re-evaluate a blocked GATE-driven run's current stage (e.g. after the responsible person
+    resolved the question) and settle onward. (Agent-driven runs advance via agent_* below.)"""
+    if run.status in ("approved", "rejected", "cancelled", "needs_rework"):
         return run
     run.status = "running"
     return settle(db, run, actor_id)
+
+
+# ── agent-driven transitions (atlas #680) ─────────────────────────────────────
+# The external "approvals agent" polls for awaiting_agent runs, reasons over the stage criteria +
+# document, and drives the run with these. Atlas records + enforces; the agent never crosses the final
+# human-approval line. Every advance/reject carries a rationale (the audit trail that replaces the gate
+# response). Optimistic concurrency: the agent passes the position it thinks it's acting on.
+
+class ApprovalStateError(RuntimeError):
+    """An agent transition is not valid for the run's current state (wrong status / stale position)."""
+
+
+def _current_stage(run: ApprovalRun) -> Optional[ApprovalStage]:
+    stages = _stages(run)
+    return stages[run.current_position] if 0 <= run.current_position < len(stages) else None
+
+
+def _guard_awaiting(run: ApprovalRun, from_position) -> ApprovalStage:
+    if run.status != "awaiting_agent":
+        raise ApprovalStateError(f"run is '{run.status}', not awaiting the agent")
+    if from_position is not None and int(from_position) != run.current_position:
+        raise ApprovalStateError(
+            f"stale position {from_position}; the run is at stage {run.current_position}")
+    stage = _current_stage(run)
+    if stage is None:
+        raise ApprovalStateError("run has no current stage")
+    return stage
+
+
+def agent_advance(db: Session, run: ApprovalRun, actor_id, rationale: str, from_position=None) -> ApprovalRun:
+    """The agent judged the current stage met → advance. On the FINAL stage this parks at
+    'awaiting_final_approval' — it does NOT approve; a human must. Rationale is required."""
+    stage = _guard_awaiting(run, from_position)
+    if not (rationale or "").strip():
+        raise ApprovalStateError("a rationale is required to advance a stage")
+    stages = _stages(run)
+    db.add(ApprovalStageResult(run_id=run.id, stage_id=stage.id, position=stage.position,
+                               action="advance", verdict="pass", response=rationale[:8000]))
+    run.current_position += 1
+    run.status = "awaiting_final_approval" if run.current_position >= len(stages) else "awaiting_agent"
+    db.commit(); db.refresh(run)
+    return run
+
+
+def agent_ask(db: Session, run: ApprovalRun, actor_id, question: str, from_position=None) -> tuple[ApprovalRun, str]:
+    """The agent needs a human decision → post a needs_decision question on the doc and BLOCK. The
+    agent owns delivering it to Slack; Atlas records it + (best-effort) notifies the responsible
+    person's Atlas inbox as a backstop. Returns (run, question_id)."""
+    stage = _guard_awaiting(run, from_position)
+    if not (question or "").strip():
+        raise ApprovalStateError("a question is required")
+    doc = db.query(Document).filter(Document.id == run.document_id).first()
+    qid = _ask_responsible(db, run, stage, doc, question.strip())
+    db.add(ApprovalStageResult(run_id=run.id, stage_id=stage.id, position=stage.position,
+                               action="ask", response=question.strip()[:8000],
+                               question_id=uuid_or_none(qid)))
+    run.status = "blocked"
+    db.commit(); db.refresh(run)
+    return run, qid
+
+
+def agent_answer(db: Session, run: ApprovalRun, question_id, answer: str,
+                 answered_by_label: Optional[str] = None, answered_by_external: Optional[dict] = None,
+                 actor_id=None) -> ApprovalRun:
+    """The agent relays a human's answer (e.g. a Slack reply) back to Atlas + who said it, then the run
+    returns to awaiting_agent so the agent re-decides. Records structured attribution."""
+    if run.status != "blocked":
+        raise ApprovalStateError(f"run is '{run.status}', not blocked on a question")
+    sq = db.query(SpecQuestion).filter(SpecQuestion.id == uuid_or_none(question_id),
+                                       SpecQuestion.document_id == run.document_id).first()
+    if sq is None:
+        raise ApprovalStateError("question not found on this run's document")
+    if not (answer or "").strip():
+        raise ApprovalStateError("an answer is required")
+    sq.answer = answer.strip()
+    sq.status = "answered"
+    sq.answered_at = datetime.now(timezone.utc)
+    ext = dict(answered_by_external) if isinstance(answered_by_external, dict) else {}
+    if answered_by_label and "label" not in ext:
+        ext["label"] = answered_by_label
+    sq.answered_by_external = ext or None
+    run.status = "awaiting_agent"
+    db.commit(); db.refresh(run)
+    return run
+
+
+def agent_reject(db: Session, run: ApprovalRun, actor_id, reason: str, from_position=None) -> ApprovalRun:
+    """The agent (or a human decision it relays) judged the doc can't be approved as-is → send it BACK
+    to the author: Document.readiness='needs_rework' + record the reason. Terminal for this run."""
+    if run.status not in ("awaiting_agent", "blocked"):
+        raise ApprovalStateError(f"run is '{run.status}', cannot be rejected")
+    stage = _current_stage(run)
+    if not (reason or "").strip():
+        raise ApprovalStateError("a reason is required to reject")
+    doc = db.query(Document).filter(Document.id == run.document_id).first()
+    if doc is not None:
+        # Route back to the author. needs_rework is the "resume editing" state; set it as a governance
+        # action (best-effort — never fail the reject on a readiness quirk).
+        try:
+            doc.readiness = "needs_rework"
+        except Exception:  # pragma: no cover
+            pass
+    db.add(ApprovalStageResult(run_id=run.id, stage_id=(stage.id if stage else None),
+                               position=(stage.position if stage else run.current_position),
+                               action="reject", response=reason.strip()[:8000]))
+    run.status = "needs_rework"
+    db.commit(); db.refresh(run)
+    return run
+
+
+def human_approve(db: Session, run: ApprovalRun, approver_id) -> ApprovalRun:
+    """The HUMAN-only final approval — the line the agent can never cross. Only valid once the agent
+    has cleared every stage (awaiting_final_approval). Applies the real signoff + lock."""
+    if run.status != "awaiting_final_approval":
+        raise ApprovalStateError(f"run is '{run.status}', not awaiting final approval")
+    doc = db.query(Document).filter(Document.id == run.document_id).first()
+    if doc is None:
+        raise ApprovalStateError("document not found")
+    # Reattribute the approval to the human doing it (not the run starter) — accountability sits here.
+    run.started_by_id = run.started_by_id or approver_id
+    _apply_final_approval(db, doc, run)
+    doc.locked_by_id = approver_id
+    run.status = "approved"
+    db.commit(); db.refresh(run)
+    return run

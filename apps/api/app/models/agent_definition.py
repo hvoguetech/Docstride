@@ -81,6 +81,22 @@ BUILTIN_AGENTS: dict[str, dict] = {
         "tool_policy": ["get_document", "create_acceptance_criterion"],
         "runtime": "spec_agent",
     },
+    "approvals_agent": {
+        "display_name": "Approvals Agent",
+        "description": "Drives document-approval workflows (atlas #680): polls awaiting-agent runs, "
+                       "reasons over each stage's criteria + the document, and advances / asks / "
+                       "rejects. Owns the Slack round-trip for questions. Cannot do the final "
+                       "approval — that stays human. Mint one shared key for it per workspace.",
+        "node_type": "custom",
+        "prompt_key": None,
+        # Exactly the agent-driven approval tools (ros_tools) — confined by AGENT_TOOL_ENFORCEMENT to
+        # its workspace + these tools. It can read a doc to reason, but not write specs/issues.
+        "tool_policy": [
+            "get_document", "list_approval_runs", "get_approval_run",
+            "advance_approval_run", "ask_approval_question", "answer_approval_question",
+            "reject_approval_run",
+        ],
+    },
 }
 
 

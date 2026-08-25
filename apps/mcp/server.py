@@ -1380,6 +1380,84 @@ def promote_note(note_id: str, target: str = "document", owner: str = "", repo: 
     return _request("POST", f"/repos/{o}/{r}/notes/{note_id}/promote", params={"target": target})
 
 
+# ── tools: agent-driven document approvals (atlas #680) ─────────────────────────
+# The "approvals agent" drives approval workflows: poll awaiting-agent runs, read a run's document +
+# current stage criteria, then advance / ask / answer / reject. Atlas enforces the human-only final
+# approval — these tools cannot approve. ``workspace`` is the workspace slug.
+
+
+@mcp.tool()
+def list_approval_runs(workspace: str, status: str = "awaiting_agent", document_id: str = "") -> Any:
+    """Find approval runs to act on. Poll with the default status='awaiting_agent' to get runs parked
+    for you to decide. Returns each run's id, document, status, current stage (name + CRITERIA to judge
+    against), history, and open questions. Pass status='' for all statuses, or a document_id to filter."""
+    params: dict = {}
+    if status:
+        params["status"] = status
+    if document_id:
+        params["document_id"] = document_id
+    return _request("GET", f"/workspaces/{workspace}/approvals/runs", params=params)
+
+
+@mcp.tool()
+def get_approval_run(workspace: str, run_id: str) -> Any:
+    """Full context for one run: the document (title + content), the current stage and its CRITERIA,
+    the prior stage decisions, and any open questions with answers. Read this, then decide."""
+    return _request("GET", f"/workspaces/{workspace}/approvals/runs/{run_id}")
+
+
+@mcp.tool()
+def advance_approval_run(workspace: str, run_id: str, rationale: str, from_position: int = -1) -> Any:
+    """Advance the run past its current stage — you judged the stage's criteria MET. ``rationale`` is
+    REQUIRED (the audit record of why). Pass ``from_position`` = the run's current_position you're
+    acting on (optimistic concurrency; omit/-1 to skip the check). On the FINAL stage this parks the
+    run at 'awaiting_final_approval' — it does NOT approve; a human must."""
+    body: dict = {"rationale": rationale}
+    if from_position is not None and from_position >= 0:
+        body["from_position"] = from_position
+    return _request("POST", f"/workspaces/{workspace}/approvals/runs/{run_id}/advance", json=body)
+
+
+@mcp.tool()
+def ask_approval_question(workspace: str, run_id: str, question: str, from_position: int = -1) -> Any:
+    """Post a question for a human to decide when the current stage can't be judged autonomously. The
+    run BLOCKS. Atlas records the question + notifies the stage's responsible person in-app; YOU deliver
+    it to Slack and later report the answer via answer_approval_question."""
+    body: dict = {"question": question}
+    if from_position is not None and from_position >= 0:
+        body["from_position"] = from_position
+    return _request("POST", f"/workspaces/{workspace}/approvals/runs/{run_id}/ask", json=body)
+
+
+@mcp.tool()
+def answer_approval_question(workspace: str, run_id: str, question_id: str, answer: str,
+                            answered_by_label: str = "", answered_by_source: str = "",
+                            answered_by_id: str = "") -> Any:
+    """Report a human's answer to a blocked run's question (e.g. a Slack reply) + WHO said it, so Atlas
+    records attribution. The run returns to 'awaiting_agent' for you to re-decide. ``answered_by_label``
+    = display name (e.g. 'Jane – Legal'); ``answered_by_source`` (e.g. 'slack') + ``answered_by_id``
+    (e.g. the Slack user id) pin the identity."""
+    ext: dict = {}
+    if answered_by_source:
+        ext["source"] = answered_by_source
+    if answered_by_id:
+        ext["id"] = answered_by_id
+    if answered_by_label:
+        ext["label"] = answered_by_label
+    return _request("POST", f"/workspaces/{workspace}/approvals/runs/{run_id}/answer",
+                    json={"question_id": question_id, "answer": answer,
+                          "answered_by_label": answered_by_label or None,
+                          "answered_by_external": ext or None})
+
+
+@mcp.tool()
+def reject_approval_run(workspace: str, run_id: str, reason: str) -> Any:
+    """Send the document back to its author — it can't be approved as-is. Sets the document to
+    'needs_rework' and ends the run. ``reason`` is required (recorded + shown to the author)."""
+    return _request("POST", f"/workspaces/{workspace}/approvals/runs/{run_id}/reject",
+                    json={"reason": reason})
+
+
 class InboundGuard:
     """ASGI guard in front of the hosted ``/mcp`` endpoint (streamable-http).
 

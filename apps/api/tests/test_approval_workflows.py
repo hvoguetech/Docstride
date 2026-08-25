@@ -58,8 +58,10 @@ def _as_json(v):
 
 
 def _create_workflow(client, slug, stages):
+    # These tests exercise the legacy GATE-driven mode (Atlas calls a gate command per stage); the
+    # default driver is now 'agent' (#680), so declare 'gates' explicitly.
     r = client.post(f"{_approvals(slug)}/workflows", json={
-        "name": "Approval", "stages": stages})
+        "name": "Approval", "driver": "gates", "stages": stages})
     assert r.status_code == 201, r.text
     return r.json()
 

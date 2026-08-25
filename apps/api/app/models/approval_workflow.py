@@ -21,8 +21,19 @@ from sqlalchemy.orm import relationship
 
 from ..core.database import Base
 
-APPROVAL_RUN_STATUSES = ("running", "blocked", "approved", "rejected", "cancelled")
+# running/approved/rejected = legacy gate-driven (#679); the agent-driven statuses (#680) are:
+#   awaiting_agent          — parked for the external agent to decide (advance / ask / reject)
+#   blocked                 — an open question is awaiting a human answer (agent owns the Slack round-trip)
+#   awaiting_final_approval — the agent cleared every stage; a HUMAN must do the final approval
+#   needs_rework            — rejected/sent back to the author (Document.readiness=needs_rework)
+APPROVAL_RUN_STATUSES = ("running", "awaiting_agent", "blocked", "awaiting_final_approval",
+                         "approved", "rejected", "needs_rework", "cancelled")
 GATE_VERDICTS = ("pass", "fail", "error")
+# What the driving agent did at a stage (agent-driven runs). Reason lives in ApprovalStageResult.response.
+STAGE_ACTIONS = ("advance", "ask", "reject")
+# How a run is driven: 'agent' (external agent via MCP — the default, #680) or 'gates' (Atlas calls a
+# gate command per stage — legacy #679).
+WORKFLOW_DRIVERS = ("agent", "gates")
 
 
 class ApprovalWorkflow(Base):
@@ -34,6 +45,8 @@ class ApprovalWorkflow(Base):
     name = Column(String(200), nullable=False)
     description = Column(Text, nullable=True)
     enabled = Column(Boolean, nullable=False, default=True, server_default="true")
+    # 'agent' (external agent drives via MCP, #680) | 'gates' (Atlas calls a gate per stage, #679).
+    driver = Column(String(16), nullable=False, default="agent", server_default="agent")
     created_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
@@ -54,6 +67,9 @@ class ApprovalStage(Base):
                          nullable=False, index=True)
     position = Column(Integer, nullable=False)          # 0-based order within the workflow
     name = Column(String(200), nullable=False)
+    # Human-authored standard the driving agent must reason against (agent-driven runs) — this is how
+    # the human keeps control of the BAR even though the agent makes the call.
+    criteria = Column(Text, nullable=True)
     # The gate: a custom Command (webhook → external LLM service, or prompt → in-app LLM) that returns
     # the gate contract {verdict, response, question}. SET NULL = the stage can't run until re-bound.
     gate_command_id = Column(UUID(as_uuid=True), ForeignKey("commands.id", ondelete="SET NULL"),
@@ -79,7 +95,7 @@ class ApprovalRun(Base):
     workspace_id = Column(UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE"),
                           nullable=False, index=True)
     current_position = Column(Integer, nullable=False, default=0, server_default="0")
-    status = Column(String(16), nullable=False, default="running", server_default="running", index=True)
+    status = Column(String(32), nullable=False, default="running", server_default="running", index=True)
     started_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
@@ -101,8 +117,9 @@ class ApprovalStageResult(Base):
     stage_id = Column(UUID(as_uuid=True), ForeignKey("approval_stages.id", ondelete="SET NULL"),
                       nullable=True, index=True)
     position = Column(Integer, nullable=False)
-    verdict = Column(String(10), nullable=True)         # pass | fail | error (GATE_VERDICTS)
-    response = Column(Text, nullable=True)              # the gate's human-readable rationale
+    action = Column(String(16), nullable=True)          # advance | ask | reject (agent-driven, STAGE_ACTIONS)
+    verdict = Column(String(10), nullable=True)         # pass | fail | error (gate-driven, GATE_VERDICTS)
+    response = Column(Text, nullable=True)              # the agent's rationale / the gate's response
     # The question posted on FAIL (SpecQuestion) + the CommandInvocation that produced the verdict.
     question_id = Column(UUID(as_uuid=True), ForeignKey("spec_questions.id", ondelete="SET NULL"),
                          nullable=True)

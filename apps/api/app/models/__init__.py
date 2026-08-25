@@ -55,7 +55,7 @@ from .command import (
 )
 from .approval_workflow import (
     ApprovalWorkflow, ApprovalStage, ApprovalRun, ApprovalStageResult,
-    APPROVAL_RUN_STATUSES, GATE_VERDICTS,
+    APPROVAL_RUN_STATUSES, GATE_VERDICTS, STAGE_ACTIONS, WORKFLOW_DRIVERS,
 )
 from .linked_pr import LinkedPullRequest
 from .linked_commit import LinkedCommit

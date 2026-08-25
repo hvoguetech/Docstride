@@ -67,6 +67,13 @@ _RAW: dict[tuple[str, str], str] = {
     ("POST",   "/api/v1/repos/{owner}/{repo}/agent/report-blocker"):                            "report_blocker",
     ("POST",   "/api/v1/repos/{owner}/{repo}/context/directions/promote"):                      "promote_direction",
     ("POST",   "/api/v1/proposals"):                                                            "create_proposal",
+    # ── agent-driven approval workflows (atlas #680) — the approvals agent's surface ───────────
+    ("GET",  "/api/v1/workspaces/{slug}/approvals/runs"):                    "list_approval_runs",
+    ("GET",  "/api/v1/workspaces/{slug}/approvals/runs/{run_id}"):          "get_approval_run",
+    ("POST", "/api/v1/workspaces/{slug}/approvals/runs/{run_id}/advance"):  "advance_approval_run",
+    ("POST", "/api/v1/workspaces/{slug}/approvals/runs/{run_id}/ask"):      "ask_approval_question",
+    ("POST", "/api/v1/workspaces/{slug}/approvals/runs/{run_id}/answer"):   "answer_approval_question",
+    ("POST", "/api/v1/workspaces/{slug}/approvals/runs/{run_id}/reject"):   "reject_approval_run",
 }
 
 TOOL_ROUTES: dict[tuple[str, str], str] = {(m, normalize(p)): t for (m, p), t in _RAW.items()}
