@@ -43,9 +43,10 @@ export function CommandOverridesPanel({ slug }: { slug: string }) {
   const [commands, setCommands] = useState<Command[]>([]);
   const [bindings, setBindings] = useState<Binding[]>([]);
   const [loading, setLoading] = useState(true);
+  const [forbidden, setForbidden] = useState(false);   // 403 → the caller isn't the workspace owner
 
   const load = useCallback(async () => {
-    setLoading(true);
+    setLoading(true); setForbidden(false);
     try {
       const [c, cmds, bs] = await Promise.all([
         apiFetch<CapabilitiesResp>(`${base}/capabilities`),
@@ -53,7 +54,10 @@ export function CommandOverridesPanel({ slug }: { slug: string }) {
         apiFetch<Binding[]>(`${base}/bindings`),
       ]);
       setCaps(c); setCommands(cmds ?? []); setBindings(bs ?? []);
-    } catch { /* owner-only surface; leave empty on 403 */ } finally { setLoading(false); }
+    } catch (e) {
+      // Managing commands is owner-only (API-enforced) → a non-owner gets 403; show a note, not a blank.
+      if ((e as { status?: number })?.status === 403) setForbidden(true);
+    } finally { setLoading(false); }
   }, [base]);
   useEffect(() => { load(); }, [load]);
 
@@ -131,6 +135,17 @@ export function CommandOverridesPanel({ slug }: { slug: string }) {
   };
 
   if (loading) return <div className="flex justify-center py-8"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>;
+
+  // Managing commands is owner-only — show non-owners a clear note instead of a blank panel.
+  if (forbidden) return (
+    <div className="rounded-lg border bg-muted/30 p-6 text-center">
+      <p className="text-sm font-medium text-foreground">Commands are managed by the workspace owner</p>
+      <p className="mx-auto mt-1 max-w-md text-xs text-muted-foreground">
+        Only the workspace owner can register commands or bind a built-in capability to one. You can
+        still run available commands from the Builder&apos;s slash-menu.
+      </p>
+    </div>
+  );
 
   return (
     <div className="space-y-6">
