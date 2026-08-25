@@ -28,7 +28,10 @@ from ..core.database import Base
 # ``chat_ask`` is the "Ask" CTA on a chat conversation: someone pulled you into a chat and
 # wants your input — same programmatic (non-text-parsed) shape as ``doc_share``. ``source_id``
 # is the ask MESSAGE id, so a second Ask to the same person creates a fresh notification.
-MENTION_SOURCE_TYPES = ("issue_comment", "doc_comment", "issue_body", "spec_body", "doc_share", "chat_ask")
+# ``approval_gate`` (atlas #679): a document-approval workflow gate FAILED and you're the responsible
+# person — resolve the posted question on the doc. ``source_id`` is the doc id (deep-link to it).
+MENTION_SOURCE_TYPES = ("issue_comment", "doc_comment", "issue_body", "spec_body", "doc_share",
+                        "chat_ask", "approval_gate")
 
 
 class Mention(Base):

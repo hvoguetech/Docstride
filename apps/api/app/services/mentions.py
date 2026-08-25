@@ -495,6 +495,15 @@ def resolve_context(db: Session, mention: Mention) -> dict:
             thread_key = f"doc:{doc.id}"
             thread_title = doc.title
             link = doc_link(mention.source_id)
+    elif mention.source_type == "approval_gate":
+        # A document-approval gate failed and you're the responsible person. source_id is the doc id;
+        # deep-link straight to it — the open-questions panel there carries the gate's question.
+        doc = db.query(Document).filter(Document.id == mention.source_id).first()
+        if doc is not None:
+            title = f"needs your input to approve “{doc.title}”"
+            thread_key = f"doc:{doc.id}"
+            thread_title = doc.title
+            link = doc_link(mention.source_id)
     elif mention.source_type == "chat_ask":
         # The "Ask" CTA on a chat: someone pulled you into a conversation. source_id is the ask
         # message; resolve its session and deep-link to that chat in the Builder (the same

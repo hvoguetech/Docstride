@@ -110,11 +110,32 @@ def _validate_preview(out: dict) -> dict:
     return {"html": html}
 
 
+def _validate_gate(out: dict) -> dict:
+    """gate (approval-workflow stage, atlas #679) → a pass/fail verdict + a human-readable response,
+    plus the question to ask the responsible person when it fails. ``verdict`` is required; a FAIL
+    must carry (or falls back to) a ``question``."""
+    verdict = out.get("verdict")
+    if isinstance(verdict, str):
+        verdict = verdict.strip().lower()
+    if verdict not in ("pass", "fail"):
+        raise ContractError("gate: 'verdict' is required and must be 'pass' or 'fail'")
+    response = out.get("response") if isinstance(out.get("response"), str) else ""
+    result: dict = {"verdict": verdict, "response": response}
+    q = out.get("question")
+    if isinstance(q, str) and q.strip():
+        result["question"] = q.strip()
+    elif verdict == "fail":
+        # A failing gate MUST ask something — fall back to the response, else a generic prompt.
+        result["question"] = response.strip() or "This approval gate did not pass — please review and resolve."
+    return result
+
+
 _VALIDATORS = {
     "refine": _validate_refine,
     "review": _validate_review,
     "plan": _validate_plan,
     "preview": _validate_preview,
+    "gate": _validate_gate,
 }
 
 # Human-readable schema served to external authors (kept in sync with the validators above).
@@ -153,6 +174,16 @@ _CONTRACTS: dict[str, dict] = {
                        "in a sandboxed iframe in the Builder Preview pane.",
         "required": {"html": "string — the self-contained HTML document or React single-file prototype"},
         "optional": {},
+    },
+    "gate": {
+        "description": "Evaluate a document-approval stage. Inspect the document in the request "
+                       "payload and decide whether it may advance. Return a pass/fail verdict; on fail, "
+                       "include the question to route to the person responsible for resolving it.",
+        "required": {"verdict": "string — 'pass' or 'fail'"},
+        "optional": {
+            "response": "string — why it passed/failed (shown to the human)",
+            "question": "string — what to ask the responsible person (required on fail; defaults to 'response')",
+        },
     },
 }
 

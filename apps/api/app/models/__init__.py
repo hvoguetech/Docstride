@@ -53,6 +53,10 @@ from .command import (
     Command, CommandInvocation, CommandTrigger, CommandBinding,
     INVOCATION_STATUSES, OVERRIDABLE_CAPABILITIES,
 )
+from .approval_workflow import (
+    ApprovalWorkflow, ApprovalStage, ApprovalRun, ApprovalStageResult,
+    APPROVAL_RUN_STATUSES, GATE_VERDICTS,
+)
 from .linked_pr import LinkedPullRequest
 from .linked_commit import LinkedCommit
 from .spec_quality_score import SpecQualityScore, SPEC_QUALITY_ATTRIBUTES
