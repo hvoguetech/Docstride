@@ -389,6 +389,17 @@ async def confirm_model(
         raise HTTPException(400, "Nothing to confirm — onboard a doc first.")
     p.model = p.model_draft
     p.model_confirmed_at = datetime.now(timezone.utc)
+    # Auto-refresh the product scaffold non-destructively (atlas #663 follow-up): confirming the model
+    # is the onboard/enhance milestone, so pick up any new/updated seed templates for UNTOUCHED
+    # generated docs. User-edited generated docs and authored docs are always preserved.
+    if p.folder_id:
+        try:
+            root = db.query(Folder).filter(Folder.id == p.folder_id).first()
+            if root is not None:
+                from ..services.product_scaffold import scaffold_product
+                scaffold_product(db, ws, p, root, current_user)
+        except Exception:
+            logger.warning("scaffold refresh on model confirm failed for %s", p.id, exc_info=True)
     db.commit()
     db.refresh(p)
     return _serialize(db, p, detail=True)

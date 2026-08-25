@@ -20,6 +20,7 @@ import { SpecParticipantsPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/s
 interface Revision { id: string; content_html?: string; content_text?: string }
 interface WorkspaceDoc {
   id: string; title: string; readiness?: string | null; is_locked?: boolean;
+  scaffold_generated?: boolean;   // seeded by the product scaffold (vs human-authored)
   // owner/repo are set for repo-bound docs (null for repo-less specs) — atlas #449.
   repository_id?: string | null; owner?: string | null; repo?: string | null;
   current_revision?: Revision | null;
@@ -83,6 +84,7 @@ export function WorkspaceDocReader({ slug, docId }: { slug: string; docId: strin
         <h1 className="t-h1">{doc.title || 'Untitled spec'}</h1>
         {readiness && <Badge variant="secondary">{readiness}</Badge>}
         {doc.is_locked && <Badge variant="outline" className="gap-1"><Lock className="h-3 w-3" /> Locked</Badge>}
+        {doc.scaffold_generated && <Badge variant="outline" title="Seeded by the product scaffold — safe-regen never overwrites your edits">Generated</Badge>}
         {/* Open this spec in the Builder to refine it via chat (atlas #446). */}
         <Button asChild size="sm" variant="outline" className="ml-auto h-8 gap-1.5">
           <Link href={`/builder?ws=${slug}&doc=${docId}`}><PenLine className="h-3.5 w-3.5" /> Open in Builder</Link>

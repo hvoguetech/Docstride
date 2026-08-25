@@ -7,6 +7,7 @@ code apps (backend/frontend/mobile). Idempotent (resolve-or-create folders; skip
 exists in its folder) and best-effort (a hiccup must never fail product creation).
 """
 
+import hashlib
 import logging
 import uuid
 from typing import Optional
@@ -19,6 +20,15 @@ from ..models.user import User
 from ..models.workspace import Workspace
 
 logger = logging.getLogger(__name__)
+
+# Bump when the seed templates below change — a new version + changed content lets a re-run refresh
+# UNTOUCHED generated docs to the latest template (edited ones are always preserved). Content-hash is
+# the real refresh trigger; the version is recorded for provenance/debugging.
+SCAFFOLD_VERSION = "1"
+
+
+def _hash(text: str) -> str:
+    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
 
 
 # Folders under the product root, PARENTS FIRST (so each parent exists before its child is created).
@@ -206,25 +216,58 @@ def _ensure_child_folder(db: Session, ws: Workspace, parent: Folder, name: str) 
     return folder
 
 
+def _current_text(db: Session, doc: Document) -> str:
+    if not doc.current_revision_id:
+        return ""
+    rev = db.query(DocumentRevision).filter(DocumentRevision.id == doc.current_revision_id).first()
+    return (rev.content_text if rev else "") or ""
+
+
+def _write_revision(db: Session, doc: Document, title: str, text: str, author: User, summary: str) -> None:
+    """Append a new revision with ``text`` and point the doc at it (used for both seed + safe refresh).
+    Uses the same revision shape the parser publishes: markdown in content_text + content_json."""
+    last = (db.query(DocumentRevision.revision_number)
+            .filter(DocumentRevision.document_id == doc.id)
+            .order_by(DocumentRevision.revision_number.desc()).first())
+    n = (last[0] if last else 0) + 1
+    rev = DocumentRevision(document_id=doc.id, revision_number=n, editor_id=author.id, title=title,
+                           content_json={"type": "doc", "format": "markdown", "source": text},
+                           content_html="", content_text=text, summary=summary)
+    db.add(rev); db.flush()
+    doc.current_revision_id = rev.id
+
+
 def _ensure_doc(db: Session, ws: Workspace, product: Product, folder_id, title: str,
-                text: str, author: User) -> None:
-    """Create a seed markdown Document in ``folder_id`` (homed on the product) if one with this title
-    isn't already there. Uses the same revision shape the parser publishes: markdown in content_text +
-    content_json {type:doc, format:markdown, source}."""
+                text: str, author: User, scaffold_key: str) -> None:
+    """Seed a generated markdown Document in ``folder_id`` (homed on the product), OR non-destructively
+    refresh it on a re-run. Provenance: scaffold_key marks it generated, scaffold_hash records the
+    content the scaffold last wrote. Refresh rules (never lose user work):
+      • no doc yet                          → create it (marked generated)
+      • generated + UNTOUCHED + template changed → new revision with the new template (safe refresh)
+      • generated + user-EDITED (hash differs)   → skip silently (preserve their version)
+      • not generated (user-authored, or a pre-provenance doc) → skip (never touch)
+    """
     from ..rbac import fga
-    existing = (db.query(Document.id)
+    h = _hash(text)
+    existing = (db.query(Document)
                 .filter(Document.workspace_id == ws.id, Document.folder_id == folder_id,
                         Document.title == title).first())
     if existing is not None:
+        if not existing.scaffold_key:
+            return  # user-authored (or seeded before provenance existed) — leave it alone
+        if _hash(_current_text(db, existing)) != existing.scaffold_hash:
+            return  # user has edited this generated doc — preserve silently
+        if existing.scaffold_hash != h:   # template content changed → safe refresh
+            _write_revision(db, existing, title, text, author, "Product scaffold (updated)")
+        existing.scaffold_key = scaffold_key
+        existing.scaffold_version = SCAFFOLD_VERSION
+        existing.scaffold_hash = h
         return
     doc = Document(title=title, workspace_id=ws.id, repository_id=None, product_id=product.id,
-                   author_id=author.id, folder_id=folder_id)
+                   author_id=author.id, folder_id=folder_id,
+                   scaffold_key=scaffold_key, scaffold_version=SCAFFOLD_VERSION, scaffold_hash=h)
     db.add(doc); db.flush()
-    rev = DocumentRevision(document_id=doc.id, revision_number=1, editor_id=author.id, title=title,
-                           content_json={"type": "doc", "format": "markdown", "source": text},
-                           content_html="", content_text=text, summary="Product scaffold")
-    db.add(rev); db.flush()
-    doc.current_revision_id = rev.id
+    _write_revision(db, doc, title, text, author, "Product scaffold")
     try:
         fga.set_document_placement(doc.id, author.username, folder_id=folder_id)
         fga.set_document_workspace(doc.id, ws.slug)
@@ -243,7 +286,8 @@ def scaffold_product(db: Session, ws: Workspace, product: Product, root: Folder,
             folders[path] = _ensure_child_folder(db, ws, folders[parent_path], name)
         for filepath, content in _FILES.items():
             dirpath, _, filename = filepath.rpartition("/")
-            _ensure_doc(db, ws, product, folders[dirpath].id, filename, content, author)
+            _ensure_doc(db, ws, product, folders[dirpath].id, filename, content, author,
+                        scaffold_key=filepath)
         return {"folders": len(_DIRS), "docs": len(_FILES)}
     except Exception:
         logger.warning("product scaffold failed for %s", product.id, exc_info=True)
