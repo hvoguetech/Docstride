@@ -40,7 +40,7 @@ import {
 import {
   Sparkles, Plus, LayoutGrid, PenTool, ClipboardCheck, Monitor, Activity, ArrowRight,
   ScrollText, Github, Search, ChevronDown, ExternalLink, Network, FileText, MessageSquare,
-  Loader2, SlidersHorizontal, Pencil, Trash2, Zap, Radar, X, Check,
+  Loader2, SlidersHorizontal, Pencil, Trash2, Zap, Radar, X, Check, History,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { SessionChat } from '@/components/builder/session-chat';
@@ -51,6 +51,7 @@ import { DocumentPropertiesPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]
 import { AcAttributionPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/ac-attribution-panel';
 import { DocumentGovernancePanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/document-governance-panel';
 import { ApprovalStageBadge } from '@/components/approvals/approval-stage-badge';
+import { ApprovalJourney } from '@/components/approvals/approval-journey';
 import { SpecParticipantsPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/spec-participants-panel';
 
 interface Repo {
@@ -126,6 +127,7 @@ const MORE_TABS = [
   { v: 'context', label: 'Context', icon: Network },
   { v: 'decisions', label: 'Decisions', icon: ScrollText },
   { v: 'details', label: 'Governance', icon: SlidersHorizontal },
+  { v: 'history', label: 'History', icon: History },
   { v: 'preview', label: 'Preview', icon: Monitor },
   { v: 'design', label: 'Design', icon: PenTool },
   { v: 'runs', label: 'Runs', icon: Activity },
@@ -996,6 +998,14 @@ export default function BuilderPage() {
                   </div>
                 ) : (
                   <EmptyState icon={SlidersHorizontal} title="Governance" blurb="Pick or draft a spec to manage its properties, AC attribution, and retention / legal hold here." />
+                )}
+              </TabsContent>
+
+              <TabsContent value="history" className="mt-0">
+                {activeDocId && workspaceSlug ? (
+                  <ApprovalJourney slug={workspaceSlug} docId={activeDocId} />
+                ) : (
+                  <EmptyState icon={History} title="History" blurb="Pick or draft a spec to see its approval journey — every stage decision, question, answer, and the final approval, with who did it and when." />
                 )}
               </TabsContent>
 
