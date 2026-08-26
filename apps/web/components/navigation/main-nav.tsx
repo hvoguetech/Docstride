@@ -314,6 +314,12 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
       icon: Compass,
     },
     {
+      // Document-approval runs — the human inbox mirroring the agent's MCP queue (atlas #681).
+      title: 'Approvals',
+      href: `/workspaces/${slug}/approvals`,
+      icon: ShieldCheck,
+    },
+    {
       title: 'Support',
       href: `/workspaces/${slug}/support`,
       icon: LifeBuoy,

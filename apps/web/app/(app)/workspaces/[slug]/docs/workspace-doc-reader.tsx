@@ -14,6 +14,7 @@ import { renderMarkdown } from '@/lib/render-markdown';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Loader2, Lock, PenLine } from 'lucide-react';
+import { ApprovalStageBadge } from '@/components/approvals/approval-stage-badge';
 import { RepoDocSurface } from '@/app/(app)/[owner]/[repo]/docs/[docId]/repo-doc-surface';
 import { SpecParticipantsPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/spec-participants-panel';
 
@@ -85,6 +86,8 @@ export function WorkspaceDocReader({ slug, docId }: { slug: string; docId: strin
         {readiness && <Badge variant="secondary">{readiness}</Badge>}
         {doc.is_locked && <Badge variant="outline" className="gap-1"><Lock className="h-3 w-3" /> Locked</Badge>}
         {doc.scaffold_generated && <Badge variant="outline" title="Seeded by the product scaffold — safe-regen never overwrites your edits">Generated</Badge>}
+        {/* At-a-glance approval-workflow stage (atlas #681) — renders only when a run exists. */}
+        <ApprovalStageBadge slug={slug} docId={docId} />
         {/* Open this spec in the Builder to refine it via chat (atlas #446). */}
         <Button asChild size="sm" variant="outline" className="ml-auto h-8 gap-1.5">
           <Link href={`/builder?ws=${slug}&doc=${docId}`}><PenLine className="h-3.5 w-3.5" /> Open in Builder</Link>

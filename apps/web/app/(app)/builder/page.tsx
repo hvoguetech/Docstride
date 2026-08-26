@@ -50,6 +50,7 @@ import { BuilderImpact } from './builder-impact';
 import { DocumentPropertiesPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/document-properties-panel';
 import { AcAttributionPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/ac-attribution-panel';
 import { DocumentGovernancePanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/document-governance-panel';
+import { ApprovalStageBadge } from '@/components/approvals/approval-stage-badge';
 import { SpecParticipantsPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/spec-participants-panel';
 
 interface Repo {
@@ -693,6 +694,10 @@ export default function BuilderPage() {
             <span className="h-1.5 w-1.5 rounded-full bg-current opacity-70" />
             {status.label}
           </span>
+          {/* At-a-glance approval-workflow stage (atlas #681) — renders only when a run exists. */}
+          {activeDocId && !activeSessionId && workspaceSlug && (
+            <ApprovalStageBadge slug={workspaceSlug} docId={activeDocId} />
+          )}
           {/* The "…" menu (Plan issues / Release from spec) is gone — planning is the /plan command,
               and a release is created from the repo's Releases page. */}
           {activeDocId && repoBase && (
