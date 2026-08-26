@@ -106,7 +106,7 @@ def test_all_pass_approves_and_locks_document(client, support_ws, db, owner, ws_
     assert r.status_code == 201, r.text
     body = r.json()
     assert body["status"] == "approved" and body["current_position"] == 2
-    assert [x["verdict"] for x in body["results"]] == ["pass", "pass"]
+    assert [x["verdict"] for x in body["results"] if x["verdict"]] == ["pass", "pass"]
 
     db.refresh(ws_doc)
     assert ws_doc.signoff_status == "approved" and ws_doc.is_locked is True
@@ -129,7 +129,8 @@ def test_fail_blocks_and_posts_question_to_responsible(client, support_ws, db, o
     assert r.status_code == 201, r.text
     body = r.json()
     assert body["status"] == "blocked" and body["current_position"] == 0
-    assert body["results"][0]["verdict"] == "fail" and body["results"][0]["question_id"]
+    fail = next(r for r in body["results"] if r["verdict"] == "fail")
+    assert fail["question_id"]
 
     # a needs_decision question landed on the doc …
     sq = db.query(SpecQuestion).filter(SpecQuestion.document_id == ws_doc.id).first()
@@ -170,7 +171,7 @@ def test_gate_with_no_command_errors_and_blocks(client, support_ws, db, owner, w
                     json={"document_id": str(ws_doc.id)})
     assert r.status_code == 201, r.text
     assert r.json()["status"] == "blocked"
-    assert r.json()["results"][0]["verdict"] == "error"
+    assert any(x["verdict"] == "error" for x in r.json()["results"])
 
 
 def test_start_run_requires_stages(client, support_ws):

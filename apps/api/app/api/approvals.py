@@ -8,6 +8,7 @@ user); members RUN a workflow over a document and resolve blocked runs. All unde
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -144,6 +145,8 @@ class StageResultOut(BaseModel):
     action: Optional[str]
     verdict: Optional[str]
     response: Optional[str]
+    actor: Optional[str]          # who did this step (username, or external label e.g. a Slack name)
+    stage_name: Optional[str]     # the stage this event belongs to (None for start/approve)
     question_id: Optional[str]
     created_at: Optional[str]
 
@@ -201,6 +204,17 @@ def _run_out(db: Session, run: ApprovalRun) -> RunOut:
                .filter(SpecQuestion.document_id == run.document_id,
                        SpecQuestion.classification == "needs_decision")
                .order_by(SpecQuestion.created_at.desc()).limit(20).all())
+    # Resolve per-result actor (a user by id, else the external label) + the stage name for the timeline.
+    actor_ids = [r.created_by_id for r in run.results if r.created_by_id]
+    actor_names = ({u.id: u.username for u in db.query(User).filter(User.id.in_(actor_ids)).all()}
+                   if actor_ids else {})
+    stage_names = {s.id: s.name for s in stages}
+
+    def _actor(r):
+        # actor_label is set only on 'answer' events = the real (external, e.g. Slack) answerer, which
+        # is the meaningful actor there — prefer it over the relaying caller.
+        return r.actor_label or actor_names.get(r.created_by_id)
+
     return RunOut(
         id=str(run.id), workflow_id=str(run.workflow_id),
         workflow_name=wf.name if wf else None,
@@ -210,10 +224,11 @@ def _run_out(db: Session, run: ApprovalRun) -> RunOut:
         current_stage=_stage_out(cur, cmd_slugs, unames) if cur else None,
         status=run.status,
         results=[StageResultOut(position=r.position, action=r.action, verdict=r.verdict,
-                                response=r.response,
+                                response=r.response, actor=_actor(r),
+                                stage_name=stage_names.get(r.stage_id),
                                 question_id=str(r.question_id) if r.question_id else None,
                                 created_at=r.created_at.isoformat() if r.created_at else None)
-                 for r in sorted(run.results, key=lambda x: x.created_at or x.position)],
+                 for r in sorted(run.results, key=lambda x: (x.created_at or datetime.min))],
         open_questions=[QuestionOut(id=str(q.id), ref=q.ref, question=q.question, answer=q.answer,
                                     status=q.status, answered_by_external=q.answered_by_external)
                         for q in open_qs])

@@ -219,7 +219,12 @@ def start_run(db: Session, workflow, document: Document, started_by_id) -> Appro
                       status=("awaiting_agent" if agent_driven else "running"),
                       started_by_id=started_by_id)
     db.add(run); db.commit(); db.refresh(run)
+    # Timeline entry: the run started (the journey's first event), attributed to who started it.
+    db.add(ApprovalStageResult(run_id=run.id, stage_id=None, position=0, action="start",
+                               response="Approval started", created_by_id=started_by_id))
+    db.commit()
     if agent_driven:
+        db.refresh(run)
         return run
     return settle(db, run, started_by_id)
 
@@ -268,7 +273,8 @@ def agent_advance(db: Session, run: ApprovalRun, actor_id, rationale: str, from_
         raise ApprovalStateError("a rationale is required to advance a stage")
     stages = _stages(run)
     db.add(ApprovalStageResult(run_id=run.id, stage_id=stage.id, position=stage.position,
-                               action="advance", verdict="pass", response=rationale[:8000]))
+                               action="advance", verdict="pass", response=rationale[:8000],
+                               created_by_id=actor_id))
     run.current_position += 1
     run.status = "awaiting_final_approval" if run.current_position >= len(stages) else "awaiting_agent"
     db.commit(); db.refresh(run)
@@ -286,7 +292,7 @@ def agent_ask(db: Session, run: ApprovalRun, actor_id, question: str, from_posit
     qid = _ask_responsible(db, run, stage, doc, question.strip())
     db.add(ApprovalStageResult(run_id=run.id, stage_id=stage.id, position=stage.position,
                                action="ask", response=question.strip()[:8000],
-                               question_id=uuid_or_none(qid)))
+                               question_id=uuid_or_none(qid), created_by_id=actor_id))
     run.status = "blocked"
     db.commit(); db.refresh(run)
     return run, qid
@@ -312,6 +318,14 @@ def agent_answer(db: Session, run: ApprovalRun, question_id, answer: str,
     if answered_by_label and "label" not in ext:
         ext["label"] = answered_by_label
     sq.answered_by_external = ext or None
+    # Timeline entry: the human's answer, attributed to who said it (external label, e.g. Slack). The
+    # agent relayed it, so created_by_id = the agent; actor_label = the real answerer.
+    stage = _current_stage(run)
+    db.add(ApprovalStageResult(
+        run_id=run.id, stage_id=(stage.id if stage else None),
+        position=(stage.position if stage else run.current_position),
+        action="answer", response=answer.strip()[:8000], question_id=uuid_or_none(question_id),
+        created_by_id=actor_id, actor_label=(ext.get("label") or answered_by_label or None)))
     run.status = "awaiting_agent"
     db.commit(); db.refresh(run)
     return run
@@ -335,7 +349,7 @@ def agent_reject(db: Session, run: ApprovalRun, actor_id, reason: str, from_posi
             pass
     db.add(ApprovalStageResult(run_id=run.id, stage_id=(stage.id if stage else None),
                                position=(stage.position if stage else run.current_position),
-                               action="reject", response=reason.strip()[:8000]))
+                               action="reject", response=reason.strip()[:8000], created_by_id=actor_id))
     run.status = "needs_rework"
     db.commit(); db.refresh(run)
     return run
@@ -353,6 +367,9 @@ def human_approve(db: Session, run: ApprovalRun, approver_id) -> ApprovalRun:
     run.started_by_id = run.started_by_id or approver_id
     _apply_final_approval(db, doc, run)
     doc.locked_by_id = approver_id
+    # Timeline entry: the human-only final approval (the audit moment) — attributed + timestamped.
+    db.add(ApprovalStageResult(run_id=run.id, stage_id=None, position=run.current_position,
+                               action="approve", response="Approved & locked", created_by_id=approver_id))
     run.status = "approved"
     db.commit(); db.refresh(run)
     return run

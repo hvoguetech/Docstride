@@ -31,6 +31,9 @@ APPROVAL_RUN_STATUSES = ("running", "awaiting_agent", "blocked", "awaiting_final
 GATE_VERDICTS = ("pass", "fail", "error")
 # What the driving agent did at a stage (agent-driven runs). Reason lives in ApprovalStageResult.response.
 STAGE_ACTIONS = ("advance", "ask", "reject")
+# Every event kind recorded on the run timeline (the journey, atlas #682): the per-stage agent actions
+# above + the run bookends (start / approve) + the relayed human answer.
+TIMELINE_ACTIONS = ("start", "advance", "ask", "answer", "reject", "approve")
 # How a run is driven: 'agent' (external agent via MCP — the default, #680) or 'gates' (Atlas calls a
 # gate command per stage — legacy #679).
 WORKFLOW_DRIVERS = ("agent", "gates")
@@ -117,9 +120,16 @@ class ApprovalStageResult(Base):
     stage_id = Column(UUID(as_uuid=True), ForeignKey("approval_stages.id", ondelete="SET NULL"),
                       nullable=True, index=True)
     position = Column(Integer, nullable=False)
-    action = Column(String(16), nullable=True)          # advance | ask | reject (agent-driven, STAGE_ACTIONS)
+    # The timeline event: start | advance | ask | answer | reject | approve (TIMELINE_ACTIONS). The
+    # subset advance|ask|reject is agent-driven per-stage (STAGE_ACTIONS); start/answer/approve are the
+    # run bookends + the human answer, recorded so the journey is complete + attributed (atlas #682).
+    action = Column(String(16), nullable=True)
     verdict = Column(String(10), nullable=True)         # pass | fail | error (gate-driven, GATE_VERDICTS)
-    response = Column(Text, nullable=True)              # the agent's rationale / the gate's response
+    response = Column(Text, nullable=True)              # the agent's rationale / gate response / the answer
+    # Who did this step: a user (agent or human) via created_by_id, or an external display name via
+    # actor_label (e.g. the Slack person who answered, relayed by the agent). One or the other.
+    created_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    actor_label = Column(String(200), nullable=True)
     # The question posted on FAIL (SpecQuestion) + the CommandInvocation that produced the verdict.
     question_id = Column(UUID(as_uuid=True), ForeignKey("spec_questions.id", ondelete="SET NULL"),
                          nullable=True)

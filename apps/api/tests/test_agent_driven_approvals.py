@@ -52,7 +52,8 @@ def test_agent_workflow_start_parks_awaiting_agent(client, support_ws, ws_doc):
     run = _start(client, support_ws.slug, wf["id"], str(ws_doc.id))
     assert run["status"] == "awaiting_agent" and run["current_position"] == 0
     assert run["current_stage"]["name"] == "Stage 1" and run["current_stage"]["criteria"] == "criteria 1"
-    assert run["results"] == []   # nothing auto-evaluated
+    # the only timeline entry so far is the 'start' event — nothing auto-evaluated
+    assert [r["action"] for r in run["results"]] == ["start"]
 
 
 def test_awaiting_runs_discoverable_by_status(client, support_ws, ws_doc):
@@ -140,6 +141,31 @@ def test_ask_blocks_then_answer_returns_to_agent(client, support_ws, db, ws_doc)
 
 
 # ── reject → doc back to needs_rework ─────────────────────────────────────────
+
+def test_journey_is_complete_and_attributed(client, support_ws, db, owner, ws_doc):
+    """The full journey: start → ask → answer(attributed) → advance → final human approval — each
+    step recorded with an actor + timestamp (atlas #682)."""
+    wf = _wf(client, support_ws.slug, stages=1)
+    run = _start(client, support_ws.slug, wf["id"], str(ws_doc.id))
+    rid = run["id"]
+    asked = client.post(f"{_approvals(support_ws.slug)}/runs/{rid}/ask",
+                        json={"question": "Retention clause needed?"}).json()
+    qid = asked["open_questions"][0]["id"]
+    client.post(f"{_approvals(support_ws.slug)}/runs/{rid}/answer", json={
+        "question_id": qid, "answer": "Yes",
+        "answered_by_external": {"source": "slack", "id": "U9", "label": "Jane – Legal"}})
+    client.post(f"{_approvals(support_ws.slug)}/runs/{rid}/advance",
+                json={"rationale": "clause added", "from_position": 0})
+    final = client.post(f"{_approvals(support_ws.slug)}/runs/{rid}/approve").json()
+
+    actions = [r["action"] for r in final["results"]]
+    assert actions == ["start", "ask", "answer", "advance", "approve"]
+    by_action = {r["action"]: r for r in final["results"]}
+    assert by_action["start"]["actor"] == owner.username        # who started
+    assert by_action["answer"]["actor"] == "Jane – Legal"        # Slack answerer attribution
+    assert by_action["approve"]["actor"] == owner.username       # human final approval
+    assert all(r["created_at"] for r in final["results"])        # every step timestamped
+
 
 def test_reject_sends_document_to_needs_rework(client, support_ws, db, ws_doc):
     wf = _wf(client, support_ws.slug)
