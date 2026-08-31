@@ -1793,33 +1793,29 @@ export function SpecStudioChat({
         )}
         <div className="flex-1 space-y-4 overflow-y-auto p-4">
           {showIntro && (
-            currentTemplate && currentTemplate.sections?.length ? (
-              <div className="mx-auto max-w-md space-y-3 py-4">
-                <div className="flex items-center gap-2.5">
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[hsl(var(--copper))] to-[hsl(var(--terracotta))] text-white shadow">
-                    <Sparkles className="h-5 w-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <h2 className="text-sm font-semibold">New {currentTemplate.name}</h2>
-                    <p className="text-xs text-muted-foreground">Describe your idea below — it'll be drafted with this structure:</p>
-                  </div>
-                </div>
-                <div className="rounded-lg border bg-muted/20 p-3">
-                  <TemplateOutline sections={currentTemplate.sections} />
-                </div>
+            // The design's chat-first Ask empty state: a clean centered welcome. When a spec
+            // template is active, its structure is available in a collapsible preview rather than
+            // dominating the pane.
+            <div className="mx-auto flex h-full max-w-md flex-col items-center justify-center px-6 py-10 text-center">
+              <div className="mb-3.5 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-[hsl(var(--copper))] to-[hsl(var(--terracotta))] text-white shadow-lg shadow-[hsl(var(--copper))]/20">
+                <Sparkles className="h-7 w-7" />
               </div>
-            ) : (
-              <div className="flex h-full flex-col items-center justify-center px-6 text-center">
-                <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-[hsl(var(--copper))] to-[hsl(var(--terracotta))] text-white shadow-lg shadow-[hsl(var(--copper))]/20">
-                  <Sparkles className="h-7 w-7" />
-                </div>
-                <h2 className="text-base font-semibold">Start with a spec</h2>
-                <p className="mt-1 max-w-sm text-sm text-muted-foreground">
-                  Describe an idea to draft a spec, upload one, or resume an existing spec —
-                  then watch the orchestrator take it from there.
-                </p>
-              </div>
-            )
+              <h2 className="text-lg font-semibold tracking-tight">What do you want to work on today?</h2>
+              <p className="mt-1.5 max-w-sm text-sm text-muted-foreground">
+                Describe an idea to draft a spec, upload one, or resume an existing spec —
+                then watch the orchestrator take it from there.
+              </p>
+              {currentTemplate && currentTemplate.sections?.length ? (
+                <details className="mt-5 w-full text-left">
+                  <summary className="cursor-pointer list-none text-xs font-medium text-muted-foreground hover:text-foreground">
+                    New {currentTemplate.name} — preview the structure
+                  </summary>
+                  <div className="mt-2 rounded-lg border bg-muted/20 p-3">
+                    <TemplateOutline sections={currentTemplate.sections} />
+                  </div>
+                </details>
+              ) : null}
+            </div>
           )}
           {sessionNode}
           {refineCard}

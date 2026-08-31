@@ -428,7 +428,7 @@ export function RepoNav({ owner, repo }: { owner: string; repo: string }) {
   return (
     <nav
       className={cn(
-        'sticky top-16 h-[calc(100vh-4rem)] shrink-0 py-2 transition-[width] duration-200 ease-out',
+        'sticky top-0 h-screen shrink-0 py-2 transition-[width] duration-200 ease-out',
         width,
       )}
     >
@@ -604,7 +604,7 @@ export function AppNav() {
     <>
     <nav
       className={cn(
-        'sticky top-16 h-[calc(100vh-4rem)] shrink-0 py-2 transition-[width] duration-200 ease-out',
+        'sticky top-0 h-screen shrink-0 py-2 transition-[width] duration-200 ease-out',
         width,
       )}
     >

@@ -44,8 +44,21 @@ import {
   Copy,
   Database,
   Network,
+  User,
+  Users,
+  ShieldCheck,
+  Bot,
+  Plug,
+  Cpu,
+  Compass,
+  Sun,
+  Moon,
+  Monitor,
 } from 'lucide-react';
 import Link from 'next/link';
+import { useTheme } from 'next-themes';
+import { usePalette, PALETTES } from '@/components/theme/palette-provider';
+import { cn } from '@/lib/utils';
 
 interface Workspace {
   id: string;
@@ -488,14 +501,21 @@ export default function SettingsPage() {
   );
 
   return (
-    <div className="container mx-auto px-4 py-8 space-y-8">
-      <div>
-        <h1 className="t-h1 flex items-center gap-2">
-          <Settings className="h-6 w-6" />
-          Settings
-        </h1>
-        <p className="text-muted-foreground mt-1">Manage your workspace and integrations</p>
+    <div className="flex h-full flex-col bg-card">
+      <div className="shrink-0 border-b border-border px-7 pb-5 pt-7">
+        <div className="text-[20px] font-semibold tracking-tight">Settings</div>
+        <p className="mt-1 text-[13px] text-muted-foreground">
+          Your preferences and everything about {workspace?.name || 'this workspace'}.
+        </p>
       </div>
+      <div className="flex min-h-0 flex-1">
+        <SettingsNav slug={workspace?.slug} />
+        <div className="min-w-0 flex-1 overflow-y-auto bg-background px-8 py-8">
+          <div className="mx-auto max-w-[720px] space-y-5">
+            <PreferencesSection />
+            <div className="pt-3 text-[13px] font-semibold uppercase tracking-wide text-muted-foreground">
+              {workspace?.name || 'Workspace'}
+            </div>
 
       {/* Workspace */}
       <Card>
@@ -1090,6 +1110,145 @@ export default function SettingsPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── Settings left nav (Personal · Workspace) ──────────────────────────────────
+function SettingsNav({ slug }: { slug?: string }) {
+  const ws = (p: string) => (slug ? `/workspaces/${slug}/${p}` : '/settings');
+  const items = [
+    { label: 'General', href: '/settings', Icon: Building2 },
+    { label: 'Team', href: ws('team'), Icon: Users },
+    { label: 'Roles', href: ws('roles'), Icon: ShieldCheck },
+    { label: 'Document types', href: ws('document-templates'), Icon: FileText },
+    { label: 'Agents & skills', href: ws('agents'), Icon: Bot },
+    { label: 'Connections', href: ws('connections'), Icon: Plug },
+    { label: 'AI models', href: ws('ai-settings'), Icon: Cpu },
+    { label: 'Governance', href: ws('governance'), Icon: Compass },
+  ];
+  return (
+    <div className="w-[212px] shrink-0 overflow-y-auto border-r border-border bg-card p-2.5">
+      <div className="ctx-label px-2 pb-1.5 pt-1">Personal</div>
+      <div className="ctx-item active"><User className="h-3.5 w-3.5 shrink-0" /><span className="flex-1">Preferences</span></div>
+      <div className="ctx-label px-2 pb-1.5 pt-4">Workspace</div>
+      {items.map((i) => (
+        <Link key={i.label} href={i.href} className="ctx-item">
+          <i.Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" /><span className="flex-1">{i.label}</span>
+        </Link>
+      ))}
+    </div>
+  );
+}
+
+// ── Personal preferences: Appearance (real: theme + accent) + Defaults ─────────
+function PreferencesSection() {
+  const { theme, setTheme } = useTheme();
+  const { palette, setPalette } = usePalette();
+  const [mounted, setMounted] = useState(false);
+  const [density, setDensity] = useState('comfortable');
+  const [home, setHome] = useState('/builder');
+  const [canvasMode, setCanvasMode] = useState('split');
+  useEffect(() => {
+    setMounted(true);
+    try {
+      setDensity(localStorage.getItem('settings.density') || 'comfortable');
+      setHome(localStorage.getItem('settings.home') || '/builder');
+      setCanvasMode(localStorage.getItem('settings.canvasMode') || 'split');
+    } catch { /* ignore */ }
+  }, []);
+  const remember = (k: string, v: string, set: (v: string) => void) => { set(v); try { localStorage.setItem(k, v); } catch { /* ignore */ } };
+
+  const themes = [
+    { v: 'light', label: 'Light', Icon: Sun },
+    { v: 'dark', label: 'Dark', Icon: Moon },
+    { v: 'system', label: 'System', Icon: Monitor },
+  ] as const;
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <div className="text-[21px] font-semibold tracking-tight">Preferences</div>
+        <div className="mt-0.5 text-[13.5px] text-muted-foreground">Only you see these. They follow you across workspaces.</div>
+      </div>
+
+      {/* Appearance */}
+      <div className="overflow-hidden rounded-[14px] border border-border bg-card">
+        <div className="border-b border-border px-[18px] py-[15px] text-[14px] font-semibold">Appearance</div>
+        <div className="border-b border-border px-[18px] py-4">
+          <div className="mb-2.5 text-[13px] font-medium">Theme</div>
+          <div className="flex gap-2.5">
+            {themes.map((t) => {
+              const active = mounted && theme === t.v;
+              return (
+                <button key={t.v} onClick={() => setTheme(t.v)}
+                  className={cn('flex-1 rounded-[11px] border p-2.5 text-left transition-colors', active ? 'border-primary bg-accent' : 'border-border hover:bg-muted/50')}>
+                  <div className="flex h-[44px] items-center justify-center rounded-[7px] border border-border bg-muted/40 text-muted-foreground"><t.Icon className="h-4 w-4" /></div>
+                  <div className={cn('mt-2 flex items-center gap-1.5 text-[12.5px] font-medium', active && 'text-primary')}>
+                    {active && <Check className="h-3.5 w-3.5" />}{t.label}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <div className="flex items-center gap-3.5 border-b border-border px-[18px] py-[15px]">
+          <div className="flex-1"><div className="text-[13px] font-medium">Accent</div><div className="mt-px text-[12px] text-muted-foreground">Used for primary actions and active state.</div></div>
+          <div className="flex gap-1.5">
+            {PALETTES.map((p) => {
+              const active = mounted && palette === p.id;
+              return (
+                <button key={p.id} title={p.label} onClick={() => setPalette(p.id)}
+                  className={cn('h-6 w-6 rounded-full border border-border/40 ring-offset-2 ring-offset-card transition-shadow', active && 'ring-2 ring-ring')}
+                  style={{ backgroundColor: p.color }} />
+              );
+            })}
+          </div>
+        </div>
+        <div className="flex items-center gap-3.5 px-[18px] py-[15px]">
+          <div className="flex-1"><div className="text-[13px] font-medium">Density</div><div className="mt-px text-[12px] text-muted-foreground">Row height across lists and tables.</div></div>
+          <Segmented value={density} onChange={(v) => remember('settings.density', v, setDensity)}
+            options={[{ v: 'comfortable', label: 'Comfortable' }, { v: 'compact', label: 'Compact' }]} />
+        </div>
+      </div>
+
+      {/* Defaults */}
+      <div className="overflow-hidden rounded-[14px] border border-border bg-card">
+        <div className="border-b border-border px-[18px] py-[15px] text-[14px] font-semibold">Defaults</div>
+        <div className="flex items-center gap-3.5 border-b border-border px-[18px] py-[15px]">
+          <div className="flex-1"><div className="text-[13px] font-medium">Home screen</div><div className="mt-px text-[12px] text-muted-foreground">Where the logo takes you.</div></div>
+          <select value={home} onChange={(e) => remember('settings.home', e.target.value, setHome)}
+            className="h-[34px] min-w-[170px] rounded-[9px] border border-border bg-card px-2.5 text-[13px]">
+            <option value="/builder">Ask</option>
+            <option value="/products">Products</option>
+            <option value="/documents">Documents</option>
+            <option value="/inbox">Inbox</option>
+          </select>
+        </div>
+        <div className="flex items-center gap-3.5 px-[18px] py-[15px]">
+          <div className="flex-1"><div className="text-[13px] font-medium">Open artifacts in</div><div className="mt-px text-[12px] text-muted-foreground">Split canvas keeps the chat visible; overlay is full width.</div></div>
+          <Segmented value={canvasMode} onChange={(v) => remember('settings.canvasMode', v, setCanvasMode)}
+            options={[{ v: 'split', label: 'Split' }, { v: 'overlay', label: 'Overlay' }]} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Segmented({ value, onChange, options }: {
+  value: string; onChange: (v: string) => void; options: { v: string; label: string }[];
+}) {
+  return (
+    <div className="flex gap-0.5 rounded-[9px] border border-border bg-muted/50 p-[3px]">
+      {options.map((o) => (
+        <button key={o.v} onClick={() => onChange(o.v)}
+          className={cn('h-[26px] rounded-[6px] px-3 text-[12px] font-medium transition-colors', value === o.v ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground')}>
+          {o.label}
+        </button>
+      ))}
     </div>
   );
 }

@@ -14,7 +14,7 @@ export default async function RepoLayout({ children, params }: RepoLayoutProps) 
   const { owner, repo } = await params;
 
   return (
-    <div className="flex min-h-[calc(100vh-4rem)] gap-2">
+    <div className="flex min-h-full gap-2">
       {/* Repository Navigation — collapsible left rail */}
       <RepoNav owner={owner} repo={repo} />
 

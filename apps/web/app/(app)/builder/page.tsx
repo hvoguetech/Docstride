@@ -41,6 +41,7 @@ import {
   Sparkles, Plus, LayoutGrid, PenTool, ClipboardCheck, Monitor, Activity, ArrowRight,
   ScrollText, Github, Search, ChevronDown, ExternalLink, Network, FileText, MessageSquare,
   Loader2, SlidersHorizontal, Pencil, Trash2, Zap, Radar, X, Check, History,
+  PanelRightClose, PanelRightOpen,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { SessionChat } from '@/components/builder/session-chat';
@@ -118,26 +119,29 @@ const TONE_CLS: Record<Tone, string> = {
 // Primary tabs (always visible) + the secondary set tucked under a "More" menu. Keep the always-on
 // bar to the two core artifacts (Spec, Plan); Context / Decisions / Governance / Preview / Design
 // live under "More" so the canvas header reads clean instead of a wall of pills.
+// The redesign's canvas exposes four inline tabs — Spec · Readiness · Context · Runs (the
+// design's tabSpec/tabReady/tabCtx/tabRuns). Everything else (Plan, Decisions, Governance,
+// History, Preview, Design, Test) stays available under the "More" menu.
 const PRIMARY_TABS = [
   { v: 'spec', label: 'Spec', icon: FileText },
-  { v: 'plan', label: 'Plan', icon: LayoutGrid },
   { v: 'readiness', label: 'Readiness', icon: Radar },
+  { v: 'context', label: 'Context', icon: Network },
+  { v: 'runs', label: 'Runs', icon: Activity },
 ] as const;
 const MORE_TABS = [
-  { v: 'context', label: 'Context', icon: Network },
+  { v: 'plan', label: 'Plan', icon: LayoutGrid },
   { v: 'decisions', label: 'Decisions', icon: ScrollText },
   { v: 'details', label: 'Governance', icon: SlidersHorizontal },
   { v: 'history', label: 'History', icon: History },
   { v: 'preview', label: 'Preview', icon: Monitor },
   { v: 'design', label: 'Design', icon: PenTool },
-  { v: 'runs', label: 'Runs', icon: Activity },
   { v: 'test', label: 'Test Report', icon: ClipboardCheck },
 ] as const;
-// Tabs hidden from the Builder bar — agent-execution internals that add confusion to the spec/app
-// builder flow (the assurance/agent-run direction is PAUSED, not removed). The tabs + their
-// TabsContent stay defined below so restoring one is just deleting it from this set; the run event
-// timeline is still reachable at /{owner}/{repo}/runs via the repo nav. Empty set → nothing hidden.
-const HIDDEN_TABS = new Set<string>(['runs', 'test', 'plan']);
+// Tabs hidden from the Builder bar. The tabs + their TabsContent stay defined below so restoring
+// one is just deleting it from this set. (Runs is surfaced per the redesign; Plan + Test stay
+// tucked away — Plan is reachable via its own action, the run timeline also lives at
+// /{owner}/{repo}/runs.) Empty set → nothing hidden.
+const HIDDEN_TABS = new Set<string>(['test', 'plan']);
 const VISIBLE_PRIMARY = PRIMARY_TABS.filter((t) => !HIDDEN_TABS.has(t.v));
 const VISIBLE_MORE = MORE_TABS.filter((t) => !HIDDEN_TABS.has(t.v));
 
@@ -166,6 +170,16 @@ export default function BuilderPage() {
   const [activeDoc, setActiveDoc] = useState<{ owner?: string; repo?: string; slug?: string; docId: string } | null>(null);
   // Right-pane tab focus.
   const [activeTab, setActiveTab] = useState('spec');
+  // Canvas presentation (the design's Split vs Overlay, from Settings › Open artifacts in) + a
+  // collapse toggle. Default split+open = the prior always-on behavior, so nothing changes unless
+  // the user picks overlay or collapses the canvas.
+  const [canvasMode, setCanvasMode] = useState<'split' | 'overlay'>('split');
+  // Chat-first (the design's Ask): the canvas stays closed until there's an artifact to show,
+  // then opens automatically (see the activeDocId effect below). Users can still toggle it.
+  const [canvasOpen, setCanvasOpen] = useState(false);
+  useEffect(() => {
+    try { const m = localStorage.getItem('settings.canvasMode'); if (m === 'overlay' || m === 'split') setCanvasMode(m); } catch { /* ignore */ }
+  }, []);
   // Secondary ("More") tabs the user has opened — they persist as pills in the canvas header instead of
   // collapsing back into the More menu, and accumulate as you open more. Kept in localStorage so the set
   // survives reloads. Opening = add + focus; the × on a pill closes it.
@@ -596,6 +610,10 @@ export default function BuilderPage() {
     (activeDoc && activeDoc.owner === owner && activeDoc.repo === repo ? activeDoc.docId : '')
     || (wsActive?.docId ?? '');
 
+  // Canvas follows the artifact: open when a spec/doc is active (chat-first Ask), closed for a
+  // fresh chat. Manual collapse/open is respected between artifact changes.
+  useEffect(() => { setCanvasOpen(!!activeDocId); }, [activeDocId]);
+
   // Scan repos (atlas #502): load the active spec's attached list; keep the locally-built list for a
   // not-yet-created draft (project-less), which rides the workspace-generate call.
   useEffect(() => {
@@ -653,16 +671,14 @@ export default function BuilderPage() {
 
 
   return (
-    <div className="builder-scope flex h-[calc(100vh-4rem)] flex-col gap-2 overflow-hidden bg-background p-2">
+    <div className="builder-scope flex h-screen flex-col gap-2 overflow-hidden bg-background p-2">
       {/* ── Top: context bar ────────────────────────────────────────────────── */}
-      <header className="flex h-14 shrink-0 items-center gap-3 rounded-xl border border-border bg-gradient-to-r from-[hsl(var(--copper-soft))] via-background to-background px-4 shadow-panel">
+      <header className="flex h-14 shrink-0 items-center gap-3 rounded-xl border border-border bg-card px-4 shadow-panel">
         <div className="flex items-center gap-2">
-          <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-[hsl(var(--copper))] to-[hsl(var(--terracotta))] text-white shadow-sm">
+          <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
             <Sparkles className="h-4 w-4" />
           </span>
-          <span className="bg-gradient-to-r from-[hsl(var(--copper))] to-[hsl(var(--terracotta))] bg-clip-text text-base font-semibold text-transparent">
-            Builder
-          </span>
+          <span className="text-base font-semibold tracking-tight">Ask</span>
         </div>
 
         {/* Spec selection lives in the composer's + menu (+ ▸ Specs); the active spec/chat shows in
@@ -750,7 +766,7 @@ export default function BuilderPage() {
       )}
 
       {/* ── Panes ───────────────────────────────────────────────────────────── */}
-      <div className="flex min-h-0 flex-1 gap-2 overflow-hidden">
+      <div className="relative flex min-h-0 flex-1 gap-2 overflow-hidden">
         {/* Left: Chats rail (atlas #527) — all pre-spec chat sessions, first-class + resumable. Keeps
             chat unified with the Builder (no separate /chat tab) while making sessions visible instead
             of buried in the switcher dropdown. Workspace-scoped, so shown only with a workspace. */}
@@ -841,8 +857,25 @@ export default function BuilderPage() {
           )}
         </div>
 
-        {/* Right: artifact canvas */}
-        <div className="panel hidden w-[42%] max-w-[720px] shrink-0 flex-col overflow-hidden lg:flex">
+        {/* Reopen affordance when the canvas is collapsed. */}
+        {!canvasOpen && (
+          <button onClick={() => setCanvasOpen(true)} title="Open canvas"
+            className="absolute right-2 top-2 z-20 hidden items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs font-medium text-muted-foreground shadow-panel transition-colors hover:text-foreground lg:inline-flex">
+            <PanelRightOpen className="h-3.5 w-3.5" /> Canvas
+          </button>
+        )}
+        {/* Dim backdrop behind the overlay canvas (click to collapse). */}
+        {canvasOpen && canvasMode === 'overlay' && (
+          <div onClick={() => setCanvasOpen(false)} className="absolute inset-0 z-20 hidden bg-foreground/20 lg:block" />
+        )}
+        {/* Right: artifact canvas — split column or floating overlay per the Settings preference. */}
+        <div className={cn(
+          'panel hidden flex-col overflow-hidden',
+          canvasOpen ? 'lg:flex' : 'lg:hidden',
+          canvasMode === 'overlay'
+            ? 'absolute inset-y-0 right-0 z-30 w-[560px] max-w-[calc(100%-0.5rem)] shadow-2xl'
+            : 'w-[42%] max-w-[720px] shrink-0',
+        )}>
           <Tabs value={activeTab} onValueChange={setActiveTab} className="flex h-full flex-col">
             <div className="flex items-center gap-1 border-b px-2 py-2">
               {/* Primary + opened "More" tabs in one draggable, persisted order. Each opened "More"
@@ -890,6 +923,11 @@ export default function BuilderPage() {
                 </DropdownMenuContent>
               </DropdownMenu>
               )}
+              {/* Collapse the canvas (reopen via the floating "Canvas" button). */}
+              <button onClick={() => setCanvasOpen(false)} title="Collapse canvas"
+                className={cn('inline-flex items-center rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground', VISIBLE_MORE.length === 0 && 'ml-auto')}>
+                <PanelRightClose className="h-3.5 w-3.5" />
+              </button>
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto p-4">

@@ -1,15 +1,15 @@
 'use client';
 
 /**
- * Deep link to a workspace document (atlas #445) — opens the Documents master-detail with this doc
- * pre-selected. Further tree selections update the right pane in place (no URL change). The doc
- * reader + "attach to a project" flow live in WorkspaceDocReader.
+ * Canonical document view (the design's "isDoc"). Every document open — deep link or a click through
+ * the Documents surface — lands here. The Library context panel is provided by the app shell; this
+ * renders the single DocumentView (breadcrumb + body card + AI-chat/Comments rail).
  */
 
 import { useParams } from 'next/navigation';
-import { WorkspaceDocsExplorer } from '../workspace-docs-explorer';
+import { DocumentView } from '@/components/documents/document-view';
 
 export default function WorkspaceDocPage() {
   const { slug, docId } = useParams<{ slug: string; docId: string }>();
-  return <WorkspaceDocsExplorer slug={slug} initialDocId={docId} />;
+  return <DocumentView slug={slug} docId={docId} />;
 }

@@ -13,10 +13,16 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Textarea } from '@/components/ui/textarea';
-import { Boxes, ArrowLeft, Loader2, Sparkles, CheckCircle2, FolderOpen, FileText, MessageSquare, Plus, Network } from 'lucide-react';
+import { Boxes, ArrowLeft, Loader2, Sparkles, CheckCircle2, FolderOpen, FileText, MessageSquare, Plus, Network, ChevronRight } from 'lucide-react';
 import { ModelView, type PModel } from '../product-model-view';
 import { ModelDraftEditor } from '../product-model-draft-editor';
 import { RichKgDialog } from '@/components/governance/rich-kg-view';
+import { cn } from '@/lib/utils';
+
+function twoLetters(name: string) {
+  const p = name.trim().split(/[\s._-]+/).filter(Boolean);
+  return ((p[0]?.[0] ?? '') + (p[1]?.[0] ?? '')).toUpperCase() || name.slice(0, 2).toUpperCase();
+}
 
 interface Product {
   id: string; name: string; slug: string; description?: string | null;
@@ -97,28 +103,47 @@ export default function ProductDetailPage() {
   const confirmed = product.model;
 
   return (
-    <div className="container mx-auto max-w-4xl space-y-6 px-4 py-8">
-      <div>
-        <Button variant="ghost" size="sm" className="-ml-2 mb-2" asChild>
-          <Link href={`/workspaces/${slug}/products`}><ArrowLeft className="mr-1 h-4 w-4" /> All products</Link>
-        </Button>
-        <div className="flex items-center gap-3">
-          <Boxes className="h-7 w-7 text-primary" />
-          <div>
-            <h1 className="t-h1">{product.name}</h1>
-            {product.description && <p className="text-sm text-muted-foreground">{product.description}</p>}
-          </div>
-          <div className="ml-auto flex items-center gap-2">
-            <Button onClick={addFeature} disabled={starting} size="sm" className="gap-1.5">
-              {starting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
-              Add a feature
-            </Button>
-            <Button onClick={discussInBuilder} disabled={starting} size="sm" variant="outline" className="gap-1.5">
-              <MessageSquare className="h-4 w-4" /> Discuss
-            </Button>
-          </div>
+    <div className="flex h-full flex-col bg-background">
+      {/* Breadcrumb header */}
+      <div className="flex h-14 shrink-0 items-center gap-2 border-b border-border bg-card px-6">
+        <Link href={`/workspaces/${slug}/products`} className="text-[13px] text-muted-foreground hover:text-foreground">Products</Link>
+        <ChevronRight className="h-3.5 w-3.5 text-border" />
+        <span className="text-[13.5px] font-semibold">{product.name}</span>
+        <div className="ml-auto flex items-center gap-2">
+          <Button onClick={discussInBuilder} disabled={starting} size="sm" variant="outline" className="gap-1.5">
+            <Sparkles className="h-3.5 w-3.5 text-primary" /> Ask about this product
+          </Button>
+          <Button onClick={addFeature} disabled={starting} size="sm" className="gap-1.5">
+            {starting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />} New
+          </Button>
         </div>
       </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {/* Hero */}
+        <div className="border-b border-border bg-card px-8 pt-6">
+          <div className="mx-auto max-w-[1180px]">
+            <div className="flex items-start gap-3.5">
+              <span className="flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-[13px] bg-primary text-[16px] font-bold text-primary-foreground">{twoLetters(product.name)}</span>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2.5">
+                  <span className="text-[22px] font-semibold tracking-tight">{product.name}</span>
+                  <span className={cn('health', confirmed ? 'health-ok' : 'health-new')}><span className="dot" />{confirmed ? 'Confirmed' : 'Draft model'}</span>
+                </div>
+                {product.description && <div className="mt-1 max-w-[640px] text-[13.5px] text-muted-foreground">{product.description}</div>}
+              </div>
+            </div>
+            <div className="mt-5 flex gap-6">
+              <button className="border-b-2 border-primary pb-2.5 text-[13.5px] font-semibold text-primary">Overview</button>
+              <Link href={`/workspaces/${slug}/docs`} className="border-b-2 border-transparent pb-2.5 text-[13.5px] font-medium text-muted-foreground hover:text-foreground">Documents</Link>
+              <Link href={`/workspaces/${slug}/settings`} className="border-b-2 border-transparent pb-2.5 text-[13.5px] font-medium text-muted-foreground hover:text-foreground">Settings</Link>
+            </div>
+          </div>
+        </div>
+
+        {/* Overview body */}
+        <div className="px-8 py-6">
+          <div className="mx-auto max-w-[1180px] space-y-5">
 
       {actionError && <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">{actionError}</div>}
 
@@ -192,6 +217,9 @@ export default function ProductDetailPage() {
           )}
         </CardContent>
       </Card>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
@@ -282,7 +310,7 @@ function ProductDocsCard({ slug, folderId, productId, onModify }: { slug: string
             ))}
             {docs.map((d) => (
               <div key={d.id} className="group flex items-center gap-2 py-2 text-sm">
-                <Link href={`/workspaces/${slug}/docs?doc=${d.id}`}
+                <Link href={`/workspaces/${slug}/docs/${d.id}`}
                   className="flex min-w-0 flex-1 items-center gap-2 transition-colors hover:text-primary">
                   <FileText className="h-4 w-4 shrink-0 text-muted-foreground" /> <span className="truncate">{d.title}</span>
                 </Link>

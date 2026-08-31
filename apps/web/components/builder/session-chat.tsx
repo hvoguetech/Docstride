@@ -844,7 +844,8 @@ export function SessionChat({
         )}
       </div>
 
-      <div className="border-t border-border p-3">
+      <div className="p-3">
+        <div className="mx-auto w-full max-w-[820px]">
         {(attachments.length > 0 || selSkills.length > 0) && (
           <div className="mb-2 flex flex-wrap gap-1.5">
             {selSkills.map((s) => (
@@ -889,25 +890,7 @@ export function SessionChat({
             })}
           </div>
         )}
-        <div className="flex items-end gap-2">
-          <ComposerPlusMenu workspaceSlug={slug} onInsert={insertIntoDraft} productId={productId}
-                            onUploaded={(fs) => setAttachments((p) => [...p, ...fs])}
-                            selectedSkillSlugs={selSkills.map((s) => s.slug)}
-                            onToggleSkill={(s) => setSelSkills((p) => p.some((x) => x.slug === s.slug) ? p.filter((x) => x.slug !== s.slug) : [...p, s])}
-                            onImportRepo={onImportRepo} disabled={sending || converting}
-                            onSearchSpecs={() => setSearch({ q: '' })}
-                            header={
-                              <ComposerActionsHeader
-                                workspaceSlug={slug}
-                                onNewSpec={onNewSpec}
-                                onNewBlankSpec={onNewBlankSpec}
-                                specs={specs}
-                                onSelectSpec={onSelectSpec}
-                                activeSpecId={activeSpecId}
-                                onOpenScanPicker={onOpenScanPicker}
-                                onGenerateApp={onGenerateApp}
-                              />
-                            } />
+        <div className="rounded-[24px] border border-border bg-card px-4 pb-2.5 pt-3 shadow-panel">
           <Textarea
             ref={composerRef}
             value={draft}
@@ -928,18 +911,39 @@ export function SessionChat({
               if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
             }}
             placeholder="Message…   ·   /spec to turn this chat into a spec   ·   /preview to prototype it   ·   /search to search all specs   ·   (Enter to send, Shift+Enter for newline)"
-            className="min-h-[44px] max-h-40 flex-1 resize-none"
+            className="mb-1 max-h-40 min-h-[44px] w-full resize-none border-0 bg-transparent px-0 py-0 shadow-none focus-visible:ring-0 focus-visible:ring-offset-0"
           />
-          <Button className="h-11 gap-1" disabled={sending || converting || !draft.trim()} onClick={() => send()}>
-            {sending || converting ? <Loader2 className="h-4 w-4 animate-spin" />
-              : activeCommand ? <activeCommand.icon className="h-4 w-4" /> : <Send className="h-4 w-4" />}
-          </Button>
+          <div className="flex items-center gap-2">
+            <ComposerPlusMenu workspaceSlug={slug} onInsert={insertIntoDraft} productId={productId}
+                              onUploaded={(fs) => setAttachments((p) => [...p, ...fs])}
+                              selectedSkillSlugs={selSkills.map((s) => s.slug)}
+                              onToggleSkill={(s) => setSelSkills((p) => p.some((x) => x.slug === s.slug) ? p.filter((x) => x.slug !== s.slug) : [...p, s])}
+                              onImportRepo={onImportRepo} disabled={sending || converting}
+                              onSearchSpecs={() => setSearch({ q: '' })}
+                              header={
+                                <ComposerActionsHeader
+                                  workspaceSlug={slug}
+                                  onNewSpec={onNewSpec}
+                                  onNewBlankSpec={onNewBlankSpec}
+                                  specs={specs}
+                                  onSelectSpec={onSelectSpec}
+                                  activeSpecId={activeSpecId}
+                                  onOpenScanPicker={onOpenScanPicker}
+                                  onGenerateApp={onGenerateApp}
+                                />
+                              } />
+            <Button className="ml-auto h-9 w-9 rounded-full p-0" disabled={sending || converting || !draft.trim()} onClick={() => send()}>
+              {sending || converting ? <Loader2 className="h-4 w-4 animate-spin" />
+                : activeCommand ? <activeCommand.icon className="h-4 w-4" /> : <Send className="h-4 w-4" />}
+            </Button>
+          </div>
         </div>
         {activeCommand && (
           <p className="mt-1.5 flex items-center gap-1 text-xs text-muted-foreground">
             <activeCommand.icon className="h-3 w-3" /> {activeCommand.hint}
           </p>
         )}
+        </div>
       </div>
       {asking && (
         <AskDialog
