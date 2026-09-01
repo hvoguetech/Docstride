@@ -325,6 +325,17 @@ def shared_mention_docs(namespace: str, id_a: str, id_b: str) -> int:
     return res.result_set[0][0] if res.result_set else 0
 
 
+def shared_mention_doc_ids(namespace: str, id_a: str, id_b: str, limit: int = 50) -> List[tuple]:
+    """The actual (doc_node_id, label) of the docs mentioning BOTH terms — so a reviewer can open the
+    evidence behind a merge, not just see a count (atlas #684)."""
+    g = _graph(namespace)
+    res = g.query("MATCH (d:Entity)-[:REL {rtype:'MENTIONS'}]->(:Entity {id:$a}) "
+                  "WHERE (d)-[:REL {rtype:'MENTIONS'}]->(:Entity {id:$b}) "
+                  "RETURN DISTINCT d.id AS id, d.label AS label LIMIT $lim",
+                  {"a": id_a, "b": id_b, "lim": int(limit)})
+    return [(r[0], r[1]) for r in (res.result_set or [])]
+
+
 _IMPACT_ITEMS_CAP = 500
 
 

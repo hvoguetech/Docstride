@@ -250,6 +250,45 @@ async def dedup_last(
     return _last_scan(db, repository.workspace_id, "dedup")
 
 
+def _resolve_shared_docs(db: Session, namespace: str, a: str, b: str, limit: int = 50) -> list[dict]:
+    """The docs mentioning BOTH dedup terms, resolved to real Atlas documents (atlas #684). Calls
+    graph-svc for the doc NODE ids, strips the ``<namespace>:`` prefix to the document UUID, and joins
+    titles from Postgres. Best-effort: unresolvable/foreign nodes are dropped."""
+    from ..models.document import Document
+    res = _call("/dedup/shared-docs", {"namespace": namespace, "a": a, "b": b, "limit": limit})
+    prefix = f"{namespace}:"
+    ids: list[str] = []
+    for d in (res.get("docs") or []):
+        nid = d.get("id") or ""
+        ids.append(nid[len(prefix):] if nid.startswith(prefix) else nid)
+    if not ids:
+        return []
+    import uuid as _uuid
+    valid = []
+    for i in ids:
+        try:
+            valid.append(_uuid.UUID(i))
+        except (ValueError, TypeError):
+            continue
+    if not valid:
+        return []
+    rows = db.query(Document.id, Document.title).filter(Document.id.in_(valid)).all()
+    return [{"document_id": str(r[0]), "title": r[1]} for r in rows]
+
+
+@router.get("/dedup/shared-docs")
+async def dedup_shared_docs(
+    owner: str, repo: str, a: str, b: str, limit: int = 50,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The documents that mention BOTH terms of a dedup pair — the evidence behind the merge (atlas
+    #684). ``a``/``b`` are the two term node ids from the suggestion."""
+    repository = _repo(owner, repo, db, current_user)
+    _require_graph()
+    return {"docs": _resolve_shared_docs(db, _ns(repository), a, b, limit=limit)}
+
+
 class DedupMergeBody(BaseModel):
     from_id: str
     into_id: str
@@ -1168,6 +1207,18 @@ async def ws_dedup_last(
     """This workspace's stored last dedup scan (no recompute)."""
     workspace = _workspace(slug, db, current_user)
     return _last_scan(db, workspace.id, "dedup")
+
+
+@ws_router.get("/dedup/shared-docs")
+async def ws_dedup_shared_docs(
+    slug: str, a: str, b: str, limit: int = 50,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The documents mentioning BOTH terms of a dedup pair — the merge evidence (atlas #684)."""
+    workspace = _workspace(slug, db, current_user)
+    _require_graph()
+    return {"docs": _resolve_shared_docs(db, _ns_ws(workspace), a, b, limit=limit)}
 
 
 @ws_router.post("/dedup/merge", status_code=201)

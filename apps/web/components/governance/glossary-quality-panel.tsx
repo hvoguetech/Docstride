@@ -91,6 +91,21 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
   const [dupeBusy, setDupeBusy] = useState(false);
   const [proposing, setProposing] = useState<string | null>(null);
   const [proposed, setProposed] = useState<Set<string>>(new Set());
+  // Lazily-fetched "which docs mention both terms" evidence, per pair key (atlas #684).
+  const [sharedDocs, setSharedDocs] = useState<Record<string, { document_id: string; title: string }[]>>({});
+  const [sharedBusy, setSharedBusy] = useState<string | null>(null);
+  const toggleSharedDocs = async (p: DedupPair) => {
+    if (!base) return;
+    const key = `${p.a.id}|${p.b.id}`;
+    if (sharedDocs[key]) { setSharedDocs((m) => { const n = { ...m }; delete n[key]; return n; }); return; }  // collapse
+    setSharedBusy(key);
+    try {
+      const r = await apiFetch<{ docs: { document_id: string; title: string }[] }>(
+        `${base}/dedup/shared-docs?a=${encodeURIComponent(p.a.id)}&b=${encodeURIComponent(p.b.id)}`);
+      setSharedDocs((m) => ({ ...m, [key]: r.docs || [] }));
+    } catch (e: any) { toast.error(e?.message || 'Could not load shared docs'); }
+    finally { setSharedBusy(null); }
+  };
   const scanDupes = async () => {
     if (!base) return;
     setDupeBusy(true);
@@ -434,12 +449,39 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
                         <ArrowRight className="h-3.5 w-3.5 text-muted-foreground" />
                         <span className="font-medium">{p.canonical}</span>
                         <BandChip band={p.band} confidence={p.confidence} />
-                        <span className="text-[11px] text-muted-foreground">{p.shared_docs} shared doc{p.shared_docs === 1 ? '' : 's'}</span>
+                        {p.shared_docs > 0 ? (
+                          <button type="button" onClick={() => toggleSharedDocs(p)}
+                            className="inline-flex items-center gap-1 text-[11px] text-muted-foreground underline decoration-dotted underline-offset-2 hover:text-foreground">
+                            {sharedBusy === key && <Loader2 className="h-3 w-3 animate-spin" />}
+                            {p.shared_docs} shared doc{p.shared_docs === 1 ? '' : 's'}
+                          </button>
+                        ) : (
+                          <span className="text-[11px] text-muted-foreground">0 shared docs</span>
+                        )}
                         <Button size="sm" variant={done ? 'ghost' : 'outline'} className="ml-auto"
                           disabled={done || proposing === key} onClick={() => proposeMerge(p)}>
                           {proposing === key && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
                           {done ? 'Proposed' : 'Propose merge'}
                         </Button>
+                        {/* The docs that mention both terms — the evidence, on click (atlas #684). */}
+                        {sharedDocs[key] && (
+                          <div className="w-full border-t pt-1.5">
+                            {sharedDocs[key].length === 0 ? (
+                              <p className="text-[11px] text-muted-foreground">No linkable documents.</p>
+                            ) : (
+                              <ul className="space-y-0.5">
+                                {sharedDocs[key].map((d) => (
+                                  <li key={d.document_id} className="text-[11px]">
+                                    <a href={`/workspaces/${wsSlug}/docs/${d.document_id}`}
+                                      className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground hover:underline">
+                                      <BookOpen className="h-3 w-3" /> {d.title || 'Untitled'}
+                                    </a>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                        )}
                       </li>
                     );
                   })}
