@@ -24,6 +24,13 @@ It is a thin wrapper: each tool calls an existing FastAPI endpoint over `httpx`.
 | `get_section_locks` | `GET /agent/section-locks` | who holds which section lock |
 | `attach_artifact` | `POST .../{issues\|releases}/.../assets` → PUT → `/complete` | upload a file artifact (build/log/binary/archive) to an issue or release; optional public link |
 | `create_document` | `POST /documents` | create/upload a knowledge or spec document (text/markdown) |
+| `request_document_review` | `POST /documents/{id}/request-review` | route a doc into specific people's review queues (the handoff step) |
+| `list_review_queue` | `GET /reviews` | the calling identity's review queue — docs routed to them, across repos |
+| `list_document_reviewers` | `GET /documents/{id}/reviews` | who a doc is routed to + each reviewer's decision + rollup status |
+| `submit_document_review` | `POST /documents/{id}/reviews` | the calling reviewer records approved / changes_requested |
+
+> Note: this table lists the headline tools; the server currently defines ~78 tools in total
+> (work loop, context, graph substrate, specs/docs, governance, releases, runs). See `server.py`.
 
 ## Setup
 
