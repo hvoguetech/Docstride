@@ -272,6 +272,21 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
   }, [wsBase]);
   useEffect(() => { loadAllTerms(); }, [loadAllTerms]);
 
+  // Which docs a term appears in — lazily fetched per term_id, click to expand (atlas #693).
+  const [termDocs, setTermDocs] = useState<Record<string, { document_id: string; title: string }[]>>({});
+  const [termDocsBusy, setTermDocsBusy] = useState<string | null>(null);
+  const toggleTermDocs = async (t: AllTerm) => {
+    if (!wsBase) return;
+    if (termDocs[t.term_id]) { setTermDocs((m) => { const n = { ...m }; delete n[t.term_id]; return n; }); return; }
+    setTermDocsBusy(t.term_id);
+    try {
+      const r = await apiFetch<{ docs: { document_id: string; title: string }[] }>(
+        `${wsBase}/terms/mention-docs?term_id=${encodeURIComponent(t.term_id)}`);
+      setTermDocs((m) => ({ ...m, [t.term_id]: r.docs || [] }));
+    } catch (e: any) { toast.error(e?.message || 'Could not load documents'); }
+    finally { setTermDocsBusy(null); }
+  };
+
   const [blocked, setBlocked] = useState<Blocked[] | null>(null);
   const loadBlocked = useCallback(async () => {
     if (!wsBase) { setBlocked(null); return; }
@@ -424,7 +439,15 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
                   <li key={t.term_id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
                     <span className="font-medium">{t.label}</span>
                     <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium uppercase ${STATUS_CLS[t.status] || STATUS_CLS.extracted}`}>{t.status}</span>
-                    {t.doc_count > 0 && <span className="text-[11px] text-muted-foreground">{t.doc_count} doc{t.doc_count === 1 ? '' : 's'}</span>}
+                    {t.doc_count > 0 ? (
+                      <button type="button" onClick={() => toggleTermDocs(t)}
+                        className="inline-flex items-center gap-1 text-[11px] text-muted-foreground underline decoration-dotted underline-offset-2 hover:text-foreground">
+                        {termDocsBusy === t.term_id && <Loader2 className="h-3 w-3 animate-spin" />}
+                        {t.doc_count} doc{t.doc_count === 1 ? '' : 's'}
+                      </button>
+                    ) : (
+                      <span className="text-[11px] text-muted-foreground">not in any doc</span>
+                    )}
                     <div className="ml-auto flex items-center gap-1">
                       {removing === t.term_id && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />}
                       <Button size="sm" variant="ghost" disabled={removing === t.term_id}
@@ -439,6 +462,25 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
                         <Trash2 className="mr-1 h-4 w-4" /> Delete
                       </Button>
                     </div>
+                    {/* The documents this term appears in — on click (atlas #693). */}
+                    {termDocs[t.term_id] && (
+                      <div className="w-full border-t pt-1.5">
+                        {termDocs[t.term_id].length === 0 ? (
+                          <p className="text-[11px] text-muted-foreground">No linkable documents.</p>
+                        ) : (
+                          <ul className="space-y-0.5">
+                            {termDocs[t.term_id].map((d) => (
+                              <li key={d.document_id} className="text-[11px]">
+                                <a href={`/workspaces/${wsSlug}/docs/${d.document_id}`}
+                                  className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground hover:underline">
+                                  <BookOpen className="h-3 w-3" /> {d.title || 'Untitled'}
+                                </a>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )}
                   </li>
                 ))}
               </ul>

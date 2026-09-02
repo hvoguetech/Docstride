@@ -336,6 +336,16 @@ def shared_mention_doc_ids(namespace: str, id_a: str, id_b: str, limit: int = 50
     return [(r[0], r[1]) for r in (res.result_set or [])]
 
 
+def term_mention_docs(namespace: str, term_id: str, limit: int = 200) -> List[tuple]:
+    """The (doc_node_id, label) of the docs that mention a single Term — so the glossary can show
+    WHICH documents a term appears in, not just a count (atlas #693)."""
+    g = _graph(namespace)
+    res = g.query("MATCH (d:Entity)-[:REL {rtype:'MENTIONS'}]->(:Entity {id:$t}) "
+                  "RETURN DISTINCT d.id AS id, d.label AS label LIMIT $lim",
+                  {"t": term_id, "lim": int(limit)})
+    return [(r[0], r[1]) for r in (res.result_set or [])]
+
+
 _IMPACT_ITEMS_CAP = 500
 
 

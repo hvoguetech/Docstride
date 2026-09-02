@@ -269,6 +269,14 @@ async def dedup_shared_docs(namespace: str, a: str, b: str, limit: int = 50) -> 
     return {"docs": [{"id": did, "label": lbl} for did, lbl in docs]}
 
 
+@app.get("/term-docs", dependencies=[Depends(require_token)])
+async def term_docs(namespace: str, term_id: str, limit: int = 200) -> Dict[str, Any]:
+    """The docs that mention a single Term — so the glossary shows WHICH documents a term appears in
+    (atlas #693). Returns [{id, label}] doc nodes; Atlas resolves ids → real docs."""
+    docs = graph_store.term_mention_docs(namespace, term_id, limit=limit)
+    return {"docs": [{"id": did, "label": lbl} for did, lbl in docs]}
+
+
 class ConflictBody(BaseModel):
     namespace: str
     documents: List[dict] = []   # [{id, text}] — graph-svc doesn't persist doc text, so Atlas supplies it

@@ -324,6 +324,39 @@ async def dedup_shared_docs(
     return {"docs": _resolve_shared_docs(db, _ns(repository), a, b, limit=limit)}
 
 
+def _resolve_term_docs(db: Session, namespace: str, term_id: str, limit: int = 200) -> list[dict]:
+    """The docs mentioning a single term, resolved to real Atlas documents (atlas #693). Same shape as
+    _resolve_shared_docs: strips the ``<namespace>:`` prefix off doc node ids → document titles."""
+    from ..models.document import Document
+    import uuid as _uuid
+    res = _call("/term-docs", {"namespace": namespace, "term_id": term_id, "limit": limit})
+    prefix = f"{namespace}:"
+    valid = []
+    for d in (res.get("docs") or []):
+        nid = d.get("id") or ""
+        raw = nid[len(prefix):] if nid.startswith(prefix) else nid
+        try:
+            valid.append(_uuid.UUID(raw))
+        except (ValueError, TypeError):
+            continue
+    if not valid:
+        return []
+    rows = db.query(Document.id, Document.title).filter(Document.id.in_(valid)).all()
+    return [{"document_id": str(r[0]), "title": r[1]} for r in rows]
+
+
+@router.get("/terms/mention-docs")
+async def term_mention_docs(
+    owner: str, repo: str, term_id: str, limit: int = 200,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The documents a glossary term appears in — so the All-terms list can show which docs (atlas #693)."""
+    repository = _repo(owner, repo, db, current_user)
+    _require_graph()
+    return {"docs": _resolve_term_docs(db, _ns(repository), term_id, limit=limit)}
+
+
 class DedupMergeBody(BaseModel):
     from_id: str
     into_id: str
@@ -1255,6 +1288,18 @@ async def ws_dedup_shared_docs(
     workspace = _workspace(slug, db, current_user)
     _require_graph()
     return {"docs": _resolve_shared_docs(db, _ns_ws(workspace), a, b, limit=limit)}
+
+
+@ws_router.get("/terms/mention-docs")
+async def ws_term_mention_docs(
+    slug: str, term_id: str, limit: int = 200,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The documents a glossary term appears in (atlas #693) — repo-less-friendly twin."""
+    workspace = _workspace(slug, db, current_user)
+    _require_graph()
+    return {"docs": _resolve_term_docs(db, _ns_ws(workspace), term_id, limit=limit)}
 
 
 @ws_router.post("/dedup/merge", status_code=201)
