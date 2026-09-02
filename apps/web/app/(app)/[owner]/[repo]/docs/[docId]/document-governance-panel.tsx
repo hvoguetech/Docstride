@@ -14,7 +14,7 @@ import { apiFetch } from '@/lib/use-api';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { ShieldAlert, ShieldCheck, CalendarClock, Loader2, Stamp, X, Check, Ban } from 'lucide-react';
+import { ShieldAlert, ShieldCheck, CalendarClock, Loader2, Stamp, X, Check, Ban, BookOpen } from 'lucide-react';
 import { MemberCombobox } from '@/app/(app)/documents/member-combobox';
 import { ApprovalRunPanel } from './approval-run-panel';
 import { toast } from 'sonner';
@@ -54,6 +54,18 @@ export function DocumentGovernancePanel({ owner, repo, docId }: { owner: string;
     } catch { /* sign-off is optional context */ }
   }, [base]);
   useEffect(() => { load(); }, [load]);
+
+  // Check the doc against the authored glossary (atlas #688) — files conflicts as open questions.
+  const checkGlossary = async () => {
+    setBusy('glossary');
+    try {
+      const r = await apiFetch<{ findings: any[]; filed: number }>(`${base}/glossary-check`, { method: 'POST' });
+      const n = r.findings?.length ?? 0;
+      toast.success(n === 0 ? 'No glossary conflicts found.'
+        : `Found ${n} glossary issue${n === 1 ? '' : 's'}${r.filed ? ` — filed ${r.filed} open question${r.filed === 1 ? '' : 's'}` : ''}.`);
+    } catch (e: any) { toast.error(e?.message || 'Glossary check failed'); }
+    finally { setBusy(null); }
+  };
 
   const toggleHold = async () => {
     if (!g) return;
@@ -227,6 +239,17 @@ export function DocumentGovernancePanel({ owner, repo, docId }: { owner: string;
               </Button>
             </div>
           )}
+        </div>
+
+        {/* Glossary check (atlas #688) — flag terms that contradict a definition or coin a known synonym. */}
+        <div className="flex items-center justify-between rounded-lg border p-3">
+          <div>
+            <p className="text-sm font-medium">Glossary check</p>
+            <p className="text-xs text-muted-foreground">Flag terms used against a definition, or coined synonyms of a canonical term.</p>
+          </div>
+          <Button size="sm" variant="outline" className="gap-1.5" onClick={checkGlossary} disabled={busy === 'glossary'}>
+            {busy === 'glossary' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <BookOpen className="h-3.5 w-3.5" />} Check
+          </Button>
         </div>
 
         {/* Approval workflow runs (atlas #679) — staged LLM gates → advance or ask. */}

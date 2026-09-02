@@ -42,6 +42,8 @@ GRAPH_QUALITY_DEFAULTS: dict = {
     "glossary_scope": "verified_else_all",  # verified_only | verified_else_all | all — which definitions ground
     "glossary_binding": "hard",         # soft (prefer these terms) | hard (MUST use them, flag conflicts)
     "glossary_include_aliases": True,   # also inject canonical forms (use 'Order Management System', not 'OMS')
+    "glossary_autocheck": True,         # after generate/refine, flag glossary conflicts as open questions (#688)
+    "glossary_autopropose": False,      # after generate, propose definitions for novel terms (#689) — opt-in
 }
 
 # Allowed values for the string-enum knobs (validated at the API layer).
@@ -93,6 +95,8 @@ class GraphQualityConfig(Base):
     glossary_scope = Column(String(20), nullable=True)
     glossary_binding = Column(String(10), nullable=True)
     glossary_include_aliases = Column(Boolean, nullable=True)
+    glossary_autocheck = Column(Boolean, nullable=True)
+    glossary_autopropose = Column(Boolean, nullable=True)
 
     updated_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
@@ -141,7 +145,8 @@ def _coerce(field: str, value):
     """Numeric knobs come back as Decimal from the DB — normalise to float/int/bool/str for JSON + graph-svc."""
     if value is None:
         return None
-    if field in ("dedup_acronym_blocking", "dedup_containment_blocking", "glossary_include_aliases"):
+    if field in ("dedup_acronym_blocking", "dedup_containment_blocking", "glossary_include_aliases",
+                 "glossary_autocheck", "glossary_autopropose"):
         return bool(value)
     if field == "min_docs":
         return int(value)

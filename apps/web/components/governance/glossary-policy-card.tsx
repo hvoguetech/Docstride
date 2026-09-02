@@ -36,6 +36,8 @@ interface Policy {
   glossary_scope: string;              // verified_only | verified_else_all | all
   glossary_binding: string;            // soft | hard
   glossary_include_aliases: boolean;
+  glossary_autocheck: boolean;         // flag glossary conflicts after generation (#688)
+  glossary_autopropose: boolean;       // propose defs for novel terms after generation (#689)
 }
 interface ConfigResp {
   effective: Policy;
@@ -190,6 +192,22 @@ export function GlossaryPolicyCard({ wsSlug }: { wsSlug: string }) {
               Include canonical forms
               {overridden('glossary_include_aliases') && <span className="ml-1 text-[10px] uppercase text-amber-700 dark:text-amber-300">(override)</span>}
               <span className="block text-[11px] text-muted-foreground">Tell the writer to use the canonical term for a confirmed synonym (e.g. “Order Management System”, not “OMS”).</span>
+            </span>
+          </label>
+          <label className="flex items-start gap-2 text-sm">
+            <Checkbox checked={form.glossary_autocheck} onCheckedChange={(v) => setBool('glossary_autocheck', !!v)} className="mt-0.5" />
+            <span>
+              Flag conflicts after generation
+              {overridden('glossary_autocheck') && <span className="ml-1 text-[10px] uppercase text-amber-700 dark:text-amber-300">(override)</span>}
+              <span className="block text-[11px] text-muted-foreground">After a doc is generated/refined, raise an open question where it contradicts a definition or coins a known synonym.</span>
+            </span>
+          </label>
+          <label className="flex items-start gap-2 text-sm">
+            <Checkbox checked={form.glossary_autopropose} onCheckedChange={(v) => setBool('glossary_autopropose', !!v)} className="mt-0.5" />
+            <span>
+              Propose new terms after generation
+              {overridden('glossary_autopropose') && <span className="ml-1 text-[10px] uppercase text-amber-700 dark:text-amber-300">(override)</span>}
+              <span className="block text-[11px] text-muted-foreground">Detect domain terms a doc introduces that aren’t in the glossary and draft suggested definitions for review.</span>
             </span>
           </label>
         </div>

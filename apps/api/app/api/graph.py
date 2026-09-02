@@ -1427,6 +1427,8 @@ class PolicyUpdateBody(BaseModel):
     glossary_scope: str | None = None
     glossary_binding: str | None = None
     glossary_include_aliases: bool | None = None
+    glossary_autocheck: bool | None = None
+    glossary_autopropose: bool | None = None
     reason: str = ""
     reset_to_default: bool = False    # null every knob → revert this scope to the inherited defaults
 

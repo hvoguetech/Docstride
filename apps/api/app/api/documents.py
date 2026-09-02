@@ -5659,6 +5659,23 @@ def _locate_section(content: str, title: str):
     return None
 
 
+@router.post("/{doc_id}/glossary-check")
+async def glossary_check_document(
+    owner: str, repo: str, doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Check this document against the authored glossary (atlas #688) — flag coined synonyms + terms
+    used in contradiction of their definition, filing each as an open question on the doc. Returns the
+    findings + how many new questions were filed."""
+    from ..services import glossary_check
+    repository, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
+    ws_id = getattr(document, "workspace_id", None) or getattr(repository, "workspace_id", None)
+    findings = glossary_check.check_document(db, document, ws_id)
+    filed = glossary_check.file_findings(db, document, findings)
+    return {"findings": findings, "filed": filed}
+
+
 @router.post("/{doc_id}/sections/refine")
 async def refine_section(
     owner: str, repo: str, doc_id: str,

@@ -1175,6 +1175,25 @@ async def workspace_document(
     return resp
 
 
+@router.post("/documents/{doc_id}/glossary-check")
+async def ws_glossary_check_document(
+    slug: str, doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Check a workspace document against the authored glossary (atlas #688) — repo-less-friendly twin
+    of the repo-scoped endpoint. Files coined-synonym + contradiction findings as open questions."""
+    from ..services import glossary_check
+    workspace, is_member, is_manager = _ws_access(slug, db, current_user)
+    document = db.query(Document).filter(Document.id == doc_id,
+                                         Document.workspace_id == workspace.id).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    findings = glossary_check.check_document(db, document, workspace.id, workspace_slug=slug)
+    filed = glossary_check.file_findings(db, document, findings)
+    return {"findings": findings, "filed": filed}
+
+
 # ── Draft version workflow for repo-less workspace specs (chat edits → draft → publish) ──
 
 
