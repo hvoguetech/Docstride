@@ -1194,6 +1194,23 @@ async def ws_glossary_check_document(
     return {"findings": findings, "filed": filed}
 
 
+@router.post("/documents/{doc_id}/glossary-propose-terms")
+async def ws_glossary_propose_terms(
+    slug: str, doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Propose glossary definitions for novel domain terms this workspace doc introduces (atlas #689)."""
+    from ..services import glossary_authoring
+    workspace, is_member, is_manager = _ws_access(slug, db, current_user)
+    document = db.query(Document).filter(Document.id == doc_id,
+                                         Document.workspace_id == workspace.id).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    proposed = glossary_authoring.propose_terms(db, document, workspace.id, actor_id=current_user.id)
+    return {"proposed": proposed, "count": len(proposed)}
+
+
 # ── Draft version workflow for repo-less workspace specs (chat edits → draft → publish) ──
 
 

@@ -5676,6 +5676,21 @@ async def glossary_check_document(
     return {"findings": findings, "filed": filed}
 
 
+@router.post("/{doc_id}/glossary-propose-terms")
+async def glossary_propose_terms(
+    owner: str, repo: str, doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Propose glossary definitions for domain terms this doc introduces that aren't defined yet (atlas
+    #689) — creates 'suggested' definitions a human verifies in the Glossary. Returns the proposals."""
+    from ..services import glossary_authoring
+    repository, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
+    ws_id = getattr(document, "workspace_id", None) or getattr(repository, "workspace_id", None)
+    proposed = glossary_authoring.propose_terms(db, document, ws_id, actor_id=current_user.id)
+    return {"proposed": proposed, "count": len(proposed)}
+
+
 @router.post("/{doc_id}/sections/refine")
 async def refine_section(
     owner: str, repo: str, doc_id: str,

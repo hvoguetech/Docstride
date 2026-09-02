@@ -686,11 +686,12 @@ class SpecWriterEngine(run_engine.RunEngine):
         # Auto glossary-check the fresh draft (atlas #688) — flag contradictions + coined synonyms as
         # open questions. Gated by the workspace policy; best-effort.
         try:
-            from . import glossary_check
+            from . import glossary_check, glossary_authoring
             _ws_id = getattr(repository, "workspace_id", None) or getattr(document, "workspace_id", None)
             glossary_check.maybe_autocheck(db, document, _ws_id, repository=repository, content=body)
+            glossary_authoring.maybe_autopropose(db, document, _ws_id, repository=repository, content=body)
         except Exception:  # pragma: no cover
-            logger.debug("auto glossary-check after draft skipped", exc_info=True)
+            logger.debug("auto glossary check/propose after draft skipped", exc_info=True)
 
         writer.write(type="message", role="assistant", preview=body[:_PREVIEW_MAX])
         return run_engine.RunOutcome(
