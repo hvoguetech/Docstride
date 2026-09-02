@@ -17,11 +17,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiFetch } from '@/lib/use-api';
 import { toast } from 'sonner';
-import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card';
+import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
-import { Loader2, GitMerge, AlertTriangle, Combine, ArrowRight, Trash2, CheckCircle2, BookOpen, Link2, Pencil, ListTree, Ban, Search, RotateCcw, EyeOff } from 'lucide-react';
+import { Loader2, GitMerge, AlertTriangle, Combine, ArrowRight, Trash2, CheckCircle2, BookOpen, Link2, Pencil, ListTree, Ban, Search, RotateCcw, EyeOff, Plus, Sparkles } from 'lucide-react';
 
 interface RepoOpt { id: string; name: string; owner?: { username: string } | null }
 interface TermRef { id: string; label: string; docs: number }
@@ -70,10 +70,16 @@ function agoLabel(iso: string | null | undefined): string {
 
 type LastRun = { ran_at: string | null; ran_by_username: string | null };
 
+type SubTab = 'terms' | 'cleanup' | 'activity';
+
 export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
   // Workspace-first (atlas #644): every glossary op addresses the workspace directly — no repo selector.
   const wsBase = wsSlug ? `/workspaces/${wsSlug}/graph` : null;
   const base = wsBase;
+  // Sub-navigation so the 7 sections aren't one scrolling wall (atlas #692): Terms (author + browse),
+  // Cleanup (duplicates + conflicts), Activity (applied merges / resolved / removed).
+  const [sub, setSub] = useState<SubTab>('terms');
+  const [showDefForm, setShowDefForm] = useState(false);
 
   // Applied merges — cheap (Postgres), auto-load.
   const [aliases, setAliases] = useState<Alias[] | null>(null);
@@ -304,46 +310,58 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
   const filteredTerms = (allTerms ?? []).filter(
     (t) => !termQuery.trim() || t.label.toLowerCase().includes(termQuery.trim().toLowerCase()));
 
+  if (!wsBase) return null;
+  const cleanupCount = (dupes?.length ?? 0) + (conflicts?.length ?? 0);
+  const activityCount = (aliases?.length ?? 0) + (resolutions?.length ?? 0) + (blocked?.length ?? 0);
+  const countChip = (n: number) => n > 0
+    ? <span className="ml-1 rounded-full bg-muted px-1.5 text-[10px] tabular-nums text-muted-foreground">{n}</span> : null;
+
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2"><Combine className="h-5 w-5" /> Glossary quality</CardTitle>
-        <CardDescription>
-          Find near-duplicate glossary terms (e.g. OMS ↔ Order Management System) and terms defined
-          differently across documents. Detection is AI-assisted — a human approves every merge; nothing
-          is changed automatically.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-5">
-        {wsSlug && (
-          <p className="text-[11px] text-muted-foreground">
-            Proposed merges &amp; conflict resolutions are approved in{' '}
-            <a href={`/workspaces/${wsSlug}/governance`} className="text-primary hover:underline">Governance</a>.
-          </p>
-        )}
-        {/* Definitions — workspace-scoped authoring (atlas #642); available even with no repo tools. */}
-        {wsBase && (
+    <div className="space-y-3">
+      {wsSlug && (
+        <p className="text-[11px] text-muted-foreground">
+          Detection is AI-assisted; a human approves every change in{' '}
+          <a href={`/workspaces/${wsSlug}/governance`} className="text-primary hover:underline">Governance → Proposals</a>.
+        </p>
+      )}
+      <Tabs value={sub} onValueChange={(v) => setSub(v as SubTab)}>
+        <TabsList>
+          <TabsTrigger value="terms" className="gap-1.5"><BookOpen className="h-4 w-4" /> Terms{countChip(allTerms?.length ?? 0)}</TabsTrigger>
+          <TabsTrigger value="cleanup" className="gap-1.5"><Sparkles className="h-4 w-4" /> Cleanup{countChip(cleanupCount)}</TabsTrigger>
+          <TabsTrigger value="activity" className="gap-1.5"><CheckCircle2 className="h-4 w-4" /> Activity{countChip(activityCount)}</TabsTrigger>
+        </TabsList>
+
+        {/* ── TERMS: author definitions + browse/remove the whole glossary ── */}
+        <TabsContent value="terms" className="mt-4 space-y-5">
           <section className="space-y-2">
-            <h4 className="flex items-center gap-1.5 text-sm font-medium"><BookOpen className="h-4 w-4" /> Definitions</h4>
+            <div className="flex items-center justify-between">
+              <h4 className="flex items-center gap-1.5 text-sm font-medium"><BookOpen className="h-4 w-4" /> Definitions</h4>
+              <Button size="sm" variant="outline" className="gap-1" onClick={() => setShowDefForm((v) => !v)}>
+                <Plus className="h-3.5 w-3.5" /> Add definition
+              </Button>
+            </div>
             <p className="text-[11px] text-muted-foreground">
               Write a term&apos;s canonical meaning once; reference it in any PRD with{' '}
               <code className="rounded bg-muted px-1">[[term]]</code> — it renders with the definition on hover.
             </p>
-            <div className="space-y-1.5 rounded-md border p-2">
-              <Input value={defLabel} onChange={(e) => setDefLabel(e.target.value)}
-                placeholder="Term (e.g. OMS)" className="h-8 text-sm" />
-              <Textarea value={defBody} onChange={(e) => setDefBody(e.target.value)} rows={2}
-                className="text-xs" placeholder="Definition…" />
-              <div className="flex justify-end">
-                <Button size="sm" disabled={savingDef || !defLabel.trim() || !defBody.trim()} onClick={saveDef}>
-                  {savingDef && <Loader2 className="mr-1 h-4 w-4 animate-spin" />} Save definition
-                </Button>
+            {showDefForm && (
+              <div className="space-y-1.5 rounded-md border p-2">
+                <Input value={defLabel} onChange={(e) => setDefLabel(e.target.value)}
+                  placeholder="Term (e.g. OMS)" className="h-8 text-sm" />
+                <Textarea value={defBody} onChange={(e) => setDefBody(e.target.value)} rows={2}
+                  className="text-xs" placeholder="Definition…" />
+                <div className="flex justify-end gap-2">
+                  <Button size="sm" variant="ghost" onClick={() => { setShowDefForm(false); setDefLabel(''); setDefBody(''); }}>Cancel</Button>
+                  <Button size="sm" disabled={savingDef || !defLabel.trim() || !defBody.trim()} onClick={saveDef}>
+                    {savingDef && <Loader2 className="mr-1 h-4 w-4 animate-spin" />} Save definition
+                  </Button>
+                </div>
               </div>
-            </div>
+            )}
             {defs === null ? (
               <p className="text-xs text-muted-foreground">Loading…</p>
             ) : defs.length === 0 ? (
-              <p className="text-xs text-muted-foreground">No definitions yet — write one above.</p>
+              <p className="text-xs text-muted-foreground">No definitions yet — add one above.</p>
             ) : (
               <ul className="space-y-1.5">
                 {defs.map((d) => (
@@ -352,7 +370,7 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
                       <span className="font-medium">{d.label}</span>
                       <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium uppercase ${STATUS_CLS[d.status] || STATUS_CLS.suggested}`}>{d.status}</span>
                       <div className="ml-auto flex items-center gap-1">
-                        <Button size="sm" variant="ghost" title="Edit" onClick={() => { setDefLabel(d.label); setDefBody(d.definition); }}><Pencil className="h-4 w-4" /></Button>
+                        <Button size="sm" variant="ghost" title="Edit" onClick={() => { setShowDefForm(true); setDefLabel(d.label); setDefBody(d.definition); }}><Pencil className="h-4 w-4" /></Button>
                         <Button size="sm" variant="ghost" title="Backlinks" onClick={() => toggleBacklinks(d)}><Link2 className="h-4 w-4" /></Button>
                         <Button size="sm" variant="ghost" className="text-red-600 hover:text-red-700" title="Delete" onClick={() => deleteDef(d)}><Trash2 className="h-4 w-4" /></Button>
                       </div>
@@ -380,10 +398,7 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
               </ul>
             )}
           </section>
-        )}
 
-        {/* All terms — browse the whole glossary (extracted ∪ authored) + remove for good (atlas #664). */}
-        {wsBase && (
           <section className="space-y-2">
             <div className="flex items-center justify-between">
               <h4 className="flex items-center gap-1.5 text-sm font-medium"><ListTree className="h-4 w-4" /> All terms</h4>
@@ -404,7 +419,7 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
             ) : filteredTerms.length === 0 ? (
               <p className="text-xs text-muted-foreground">{termQuery ? 'No terms match.' : 'No terms in the glossary yet.'}</p>
             ) : (
-              <ul className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
+              <ul className="max-h-96 space-y-1.5 overflow-y-auto pr-1">
                 {filteredTerms.map((t) => (
                   <li key={t.term_id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
                     <span className="font-medium">{t.label}</span>
@@ -429,10 +444,10 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
               </ul>
             )}
           </section>
-        )}
+        </TabsContent>
 
-        {wsBase && (
-          <>
+        {/* ── CLEANUP: AI-found duplicates + conflicting definitions ── */}
+        <TabsContent value="cleanup" className="mt-4 space-y-5">
             {/* Duplicate terms */}
             <section className="space-y-2">
               <div className="flex items-center justify-between">
@@ -562,7 +577,10 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
                 </ul>
               )}
             </section>
+        </TabsContent>
 
+        {/* ── ACTIVITY: what's been done — applied merges / resolved / removed (records + undo) ── */}
+        <TabsContent value="activity" className="mt-4 space-y-5">
             {/* Applied merges */}
             <section className="space-y-2">
               <h4 className="flex items-center gap-1.5 text-sm font-medium"><Combine className="h-4 w-4" /> Applied merges</h4>
@@ -639,9 +657,8 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
                 </ul>
               )}
             </section>
-          </>
-        )}
-      </CardContent>
-    </Card>
+        </TabsContent>
+      </Tabs>
+    </div>
   );
 }
