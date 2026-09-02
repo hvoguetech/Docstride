@@ -45,17 +45,15 @@ def _mk_ws(db, owner, repo):
     return ws
 
 
-def test_graph_grounding_adds_terms_and_collision(db, owner, repo, monkeypatch):
-    """Graph grounding (atlas #647): canonical glossary terms + a blast-radius collision map for the
-    RAG-retrieved specs both reach the writer prompt."""
+def test_graph_grounding_adds_collision_map(db, owner, repo, monkeypatch):
+    """Graph grounding (atlas #647): the blast-radius collision map for the RAG-retrieved specs reaches
+    the writer prompt via _retrieved_context. (The authored glossary moved to the shared, configurable
+    glossary_grounding helper injected at execute() — see test_glossary_grounding.py — so it's no longer
+    part of _retrieved_context, atlas #687.)"""
     from app.services import spec_writer, context_assembly, semantica_ingest
     from app.core.config import settings
-    from app.models.term_definition import TermDefinition
 
     ws = _mk_ws(db, owner, repo)
-    db.add(TermDefinition(workspace_id=ws.id, term_id=f"ws_{ws.id}:term:oms", label="OMS",
-                          definition="Order Management System — owns fulfilment.", status="verified"))
-    db.flush()
     monkeypatch.setattr(context_assembly, "assemble",
                         lambda *a, **k: {"items": [{"document_title": "Fulfilment Spec", "heading": "",
                                                     "content": "Orders flow through the OMS.",
@@ -67,10 +65,8 @@ def test_graph_grounding_adds_terms_and_collision(db, owner, repo, monkeypatch):
                                               {"impacted_total": 12, "by_type": {"AC": 7, "Section": 5}}))
 
     block, counts = spec_writer._retrieved_context(db, repo, "order fulfilment")
-    assert "Established terminology" in block and "OMS" in block          # canonical vocabulary
     assert "load-bearing" in block and "Fulfilment Spec" in block         # collision map
     assert "12 downstream item(s)" in block
-    assert counts["terms"] == 1
     assert seen["path"] == "/impact" and seen["params"]["node_id"] == f"ws_{ws.id}:d1"
 
 

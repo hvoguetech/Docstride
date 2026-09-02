@@ -5701,6 +5701,13 @@ async def refine_section(
     )
     user = (f"Document: {document.title}\n\nInstruction: {body.instruction}\n\n"
             f"Section to rewrite:\n\"\"\"\n{block}\n\"\"\"")
+    # Authored glossary grounding (atlas #687) — relevant to this section + the instruction. Fail-open.
+    from ..services import glossary_grounding
+    _gloss = glossary_grounding.build_block(
+        db, workspace_id=getattr(document, "workspace_id", None), scope_text=f"{body.instruction}\n\n{block}",
+        repository=repository)
+    if _gloss:
+        user = f"{_gloss}\n\n{user}"
     new_block = (call_llm(system, user, model=creds.model, api_key=creds.api_key) or "").strip()
     if not new_block:
         raise HTTPException(status_code=502, detail="The writer returned no content for that section.")

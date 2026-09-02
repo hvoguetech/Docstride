@@ -1422,6 +1422,11 @@ class PolicyUpdateBody(BaseModel):
     min_docs: int | None = None
     band_high: float | None = None
     conflict_confidence_floor: float | None = None
+    # Glossary-grounded generation knobs (atlas #687).
+    glossary_grounding: str | None = None
+    glossary_scope: str | None = None
+    glossary_binding: str | None = None
+    glossary_include_aliases: bool | None = None
     reason: str = ""
     reset_to_default: bool = False    # null every knob → revert this scope to the inherited defaults
 
@@ -1471,15 +1476,18 @@ async def ws_graph_config_update(
 
     from ..models.graph_quality_config import (
         GraphQualityConfig, GraphQualityConfigAudit, GRAPH_QUALITY_FIELDS, GRAPH_QUALITY_BOUNDS,
-        GRAPH_QUALITY_DEFAULTS, _coerce,
+        GRAPH_QUALITY_ENUMS, GRAPH_QUALITY_DEFAULTS, _coerce,
     )
 
-    # Validate every supplied knob against its bounds before touching the row.
+    # Validate every supplied knob against its bounds (numeric) or allowed values (enum) before touching.
     supplied = {f: getattr(body, f) for f in GRAPH_QUALITY_FIELDS if getattr(body, f) is not None}
     for f, v in supplied.items():
         lo, hi = GRAPH_QUALITY_BOUNDS.get(f, (None, None))
         if lo is not None and not (lo <= v <= hi):
             raise HTTPException(status_code=422, detail=f"{f} must be between {lo} and {hi}")
+        allowed = GRAPH_QUALITY_ENUMS.get(f)
+        if allowed is not None and v not in allowed:
+            raise HTTPException(status_code=422, detail=f"{f} must be one of {list(allowed)}")
 
     row = db.query(GraphQualityConfig).filter(GraphQualityConfig.workspace_id == workspace.id).first()
     if row is None:

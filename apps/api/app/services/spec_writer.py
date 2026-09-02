@@ -22,7 +22,7 @@ import re
 from sqlalchemy.orm import Session
 
 from ..models.agent_trace import AgentRun
-from . import run_engine
+from . import run_engine, glossary_grounding
 
 logger = logging.getLogger(__name__)
 
@@ -191,20 +191,9 @@ def _graph_grounding(db, repository, spec_docs: list[tuple], *, max_specs: int =
     parts: list[str] = []
     term_count = 0
 
-    # (a) Canonical terminology for this workspace (Postgres; no graph-svc needed).
-    try:
-        from ..models.term_definition import TermDefinition
-        terms = (db.query(TermDefinition)
-                 .filter(TermDefinition.workspace_id == ws_id)
-                 .order_by(TermDefinition.label.asc()).limit(40).all())
-        if terms:
-            lines = "\n".join(f"- **{t.label}** — {(t.definition or '').strip()[:160]}" for t in terms)
-            parts.append(
-                "Established terminology in this workspace — use these terms with these exact meanings; "
-                "do NOT coin synonyms for a concept already named here:\n" + lines)
-            term_count = len(terms)
-    except Exception:  # pragma: no cover
-        logger.debug("graph grounding: terms failed", exc_info=True)
+    # (a) Canonical terminology — the authored glossary — now via the shared, workspace-configurable
+    # grounding helper (atlas #687). Injected in execute() directly so it also covers repo-less specs;
+    # the collision map (b) stays here since it needs the RAG-retrieved spec set.
 
     # (b) Collision map — blast radius of the RAG-retrieved specs (graph-svc; per-call fail-open).
     try:
@@ -555,6 +544,14 @@ class SpecWriterEngine(run_engine.RunEngine):
                 writer.write(type="thinking", role="assistant",
                              preview=f"Gathered project context for grounding: {_note}.")
                 document.grounding = grounding  # persisted for the "Grounded on …" chip
+            # Authored glossary — the workspace's canonical terminology (atlas #687). Injected here (not
+            # only via _retrieved_context) so it also grounds REPO-LESS workspace specs. Relevance keys
+            # off the brief + retrieved context; fail-open.
+            _ws_id = getattr(repository, "workspace_id", None) or getattr(document, "workspace_id", None)
+            _gloss = glossary_grounding.build_block(
+                db, workspace_id=_ws_id, scope_text=f"{prompt}\n\n{_ctx}", repository=repository)
+            if _gloss:
+                user = f"{_gloss}\n\n{user}"
 
         # Pre-draft ask-first gate: if the idea is too thin to draft well, surface blocking clarifying
         # questions + a skeleton instead of guessing a full spec. Flag-gated; best-effort.

@@ -245,6 +245,19 @@ def build_project_memory(db: Session, repository, document: Document) -> str:
         if body:
             parts.append(f"## {d.title}\n{body}\n")
 
+    # Authored glossary — the workspace's canonical terminology (atlas #687). Relevance keys off the
+    # doc's current text so the VM chat + SDK draft use the established terms. Fail-open.
+    try:
+        from . import glossary_grounding
+        ws_id = getattr(repository, "workspace_id", None) or getattr(document, "workspace_id", None)
+        _gloss = glossary_grounding.build_block(
+            db, workspace_id=ws_id, scope_text=_current_text(db, document) or document.title,
+            repository=repository)
+        if _gloss:
+            parts.append("## " + _gloss)
+    except Exception:  # pragma: no cover - grounding is best-effort
+        pass
+
     # TODO: tech-stack summary + related reference specs once those helpers exist.
     return "\n".join(parts).strip() + "\n"
 
