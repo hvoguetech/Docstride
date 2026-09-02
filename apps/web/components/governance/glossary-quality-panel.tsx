@@ -27,7 +27,7 @@ interface RepoOpt { id: string; name: string; owner?: { username: string } | nul
 interface TermRef { id: string; label: string; docs: number }
 interface DedupPair { a: TermRef; b: TermRef; canonical: string; confidence: number; band?: string; shared_docs: number }
 interface ConflictItem { term_id: string; label: string; confidence: number; band?: string; summary?: string;
-  definitions: { doc: string; snippet: string }[] }
+  definitions: { doc: string; snippet: string; document_id?: string; doc_title?: string }[] }
 interface Alias { alias_term_id: string; canonical_term_id: string; alias_label: string; canonical_label: string;
   reason?: string | null; created_at?: string | null }
 interface Resolution { term_id: string; label: string; canonical_definition: string;
@@ -360,8 +360,19 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
                     <p className="text-xs text-muted-foreground">{d.definition}</p>
                     {backlinksFor === d.term_id && (
                       <div className="rounded-md bg-muted/40 p-2 text-[11px] text-muted-foreground">
-                        {backlinks.length === 0 ? 'Not referenced by any doc yet.'
-                          : <>Referenced in: {backlinks.map((b) => b.title).join(', ')}</>}
+                        {backlinks.length === 0 ? 'Not referenced by any doc yet.' : (
+                          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                            <span>Referenced in:</span>
+                            {backlinks.map((b, i) => (
+                              <span key={b.id}>
+                                {wsSlug ? (
+                                  <a href={`/workspaces/${wsSlug}/docs/${b.id}`} className="text-muted-foreground hover:text-foreground hover:underline">{b.title || 'Untitled'}</a>
+                                ) : (b.title || 'Untitled')}
+                                {i < backlinks.length - 1 ? ',' : ''}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     )}
                   </li>
@@ -525,7 +536,17 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
                         {open && (
                           <div className="space-y-2 rounded-md bg-muted/40 p-2">
                             <p className="text-[10px] uppercase tracking-wide text-muted-foreground">How each doc defines it</p>
-                            {c.definitions.map((d, i) => <p key={i} className="text-[11px] text-muted-foreground">• {d.snippet}</p>)}
+                            {c.definitions.map((d, i) => (
+                              <div key={i} className="text-[11px]">
+                                {d.document_id && wsSlug && (
+                                  <a href={`/workspaces/${wsSlug}/docs/${d.document_id}`}
+                                    className="inline-flex items-center gap-1 font-medium text-muted-foreground hover:text-foreground hover:underline">
+                                    <BookOpen className="h-3 w-3" /> {d.doc_title || 'Untitled'}
+                                  </a>
+                                )}
+                                <p className="text-muted-foreground">{d.document_id ? '' : '• '}{d.snippet}</p>
+                              </div>
+                            ))}
                             <Textarea value={defText} onChange={(e) => setDefText(e.target.value)} rows={2}
                               className="text-xs" placeholder="Declare the authoritative definition for this term…" />
                             <div className="flex justify-end">

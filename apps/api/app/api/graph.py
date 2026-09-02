@@ -276,6 +276,41 @@ def _resolve_shared_docs(db: Session, namespace: str, a: str, b: str, limit: int
     return [{"document_id": str(r[0]), "title": r[1]} for r in rows]
 
 
+def _doc_titles_for(db: Session, namespace: str, namespaced_ids: list[str]) -> dict:
+    """Resolve namespaced doc node ids (``<ns>:<uuid>``) → {namespaced_id: (document_id, title)} via
+    Postgres, for linking source docs (atlas #685). Best-effort — unresolvable ids are omitted."""
+    import uuid as _uuid
+    from ..models.document import Document
+    prefix = f"{namespace}:"
+    by_uuid: dict = {}
+    for nid in namespaced_ids:
+        raw = nid[len(prefix):] if nid.startswith(prefix) else nid
+        try:
+            by_uuid[_uuid.UUID(raw)] = nid
+        except (ValueError, TypeError):
+            continue
+    if not by_uuid:
+        return {}
+    rows = db.query(Document.id, Document.title).filter(Document.id.in_(list(by_uuid.keys()))).all()
+    return {by_uuid[r[0]]: (str(r[0]), r[1]) for r in rows}
+
+
+def _enrich_conflict_docs(db: Session, namespace: str, result: dict) -> dict:
+    """Stamp each conflict definition's ``doc`` (a namespaced node id) with ``document_id`` + ``doc_title``
+    so the panel can link to the source doc (atlas #685). Mutates + returns ``result``."""
+    if not isinstance(result, dict):
+        return result
+    conflicts = result.get("conflicts") or []
+    ids = {d.get("doc") for c in conflicts for d in (c.get("definitions") or []) if d.get("doc")}
+    titles = _doc_titles_for(db, namespace, list(ids)) if ids else {}
+    for c in conflicts:
+        for d in (c.get("definitions") or []):
+            hit = titles.get(d.get("doc"))
+            if hit:
+                d["document_id"], d["doc_title"] = hit
+    return result
+
+
 @router.get("/dedup/shared-docs")
 async def dedup_shared_docs(
     owner: str, repo: str, a: str, b: str, limit: int = 50,
@@ -389,6 +424,7 @@ async def conflicts(
     result = _call_post("/conflict/suggest",
                         {"namespace": _ns(repository), "documents": docs, "min_docs": md,
                          "limit": limit, "resolved": resolved, **_conflict_body(policy)})
+    result = _enrich_conflict_docs(db, _ns(repository), result)  # link source docs (atlas #685)
     _store_scan(db, repository.workspace_id, "conflicts", result, {"min_docs": md, "limit": limit},
                 current_user.id)
     return result
@@ -1300,6 +1336,7 @@ async def ws_conflicts(
     result = _call_post("/conflict/suggest",
                         {"namespace": _ns_ws(workspace), "documents": docs, "min_docs": md,
                          "limit": limit, "resolved": resolved, **_conflict_body(policy)})
+    result = _enrich_conflict_docs(db, _ns_ws(workspace), result)  # link source docs (atlas #685)
     _store_scan(db, workspace.id, "conflicts", result, {"min_docs": md, "limit": limit},
                 current_user.id)
     return result
