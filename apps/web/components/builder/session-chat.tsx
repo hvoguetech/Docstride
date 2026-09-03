@@ -89,7 +89,7 @@ function impactLine(im: { removed_ids?: string[]; added_ids?: string[]; sections
 export function SessionChat({
   slug, sessionId, sessionTitle, boundDocId, productId, refreshSignal, onPromoted, onSpecEdited, onForked, onOpenSpec, onImportRepo,
   onNewSpec, onNewBlankSpec, specs, onSelectSpec, activeSpecId, onOpenScanPicker, onGenerateApp, onPreview,
-  focusMessageId, onFocusHandled,
+  focusMessageId, onFocusHandled, seedReference,
 }: {
   slug: string;
   sessionId: string;
@@ -126,6 +126,9 @@ export function SessionChat({
   onGenerateApp?: () => void;
   // `/preview` generated an HTML prototype for this spec → host opens the Preview tab + reloads it.
   onPreview?: (docId: string) => void;
+  // "Add to chat" from the document: a selected quote to drop into the composer as a blockquote
+  // reference (bumped `nonce` re-triggers it for the same text).
+  seedReference?: { text: string; nonce: number } | null;
 }) {
   const [messages, setMessages] = useState<Msg[]>([]);
   const [loading, setLoading] = useState(true);
@@ -592,6 +595,18 @@ export function SessionChat({
     setDraft((d) => (d.trim() ? d.replace(/\s*$/, '') + '\n\n' : '') + `> ${quoted}\n\n`);
     setTimeout(() => composerRef.current?.focus(), 0);
   };
+
+  // "Add to chat" from the document: drop the selected text into the composer as a blockquote reference
+  // (same shape as a followup) so the next turn carries it as grounding, then focus to type the ask.
+  const lastSeedNonce = useRef<number | null>(null);
+  useEffect(() => {
+    if (!seedReference || seedReference.nonce === lastSeedNonce.current) return;
+    lastSeedNonce.current = seedReference.nonce;
+    const quoted = seedReference.text.trim().replace(/\n+/g, ' ');
+    if (!quoted) return;
+    setDraft((d) => (d.trim() ? d.replace(/\s*$/, '') + '\n\n' : '') + `> ${quoted}\n\n`);
+    setTimeout(() => composerRef.current?.focus(), 0);
+  }, [seedReference]);
 
   // "Ask" on a double-clicked line behaves like an @mention: open the Ask dialog seeded with the line
   // so the recipient sees the quoted context (the shared mention pipeline notifies them + posts a turn).

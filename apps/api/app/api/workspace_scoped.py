@@ -24,7 +24,9 @@ from ..models.issue import Issue, IssueState, Milestone
 from ..models.document import (
     Document, DocumentRevision, Folder, ContextStatus,
     DocumentReview, DocumentComment, DocumentCommentReaction, DocumentSuggestion,
+    ReviewStatus,
 )
+from ..models.product import Product
 from ..models.file import FileAsset, FileVersion
 from ..models.document_share import DocumentShare, SHARE_ROLES
 from ..services.object_store import blob_store, make_key
@@ -33,6 +35,9 @@ from ..schemas.document import (
     DocumentCreate,
     DocumentResponse,
     DocumentListResponse,
+    DocumentListingResponse,
+    DocumentListingRow,
+    DocumentReviewerRef,
     DocumentDetailResponse,
     DocumentRevisionResponse,
     DocumentRevisionSummaryResponse,
@@ -508,6 +513,127 @@ async def list_workspace_documents(
         documents=[DocumentResponse.model_validate(d) for d in docs],
         total=len(docs),
     )
+
+
+def _derive_doc_status(doc: Document, has_pending_review: bool) -> str:
+    """Single display status for the Documents listing (Ramanaos Redesign).
+
+    Precedence: approved > in_review > indexed > draft. `in_review` covers the human
+    readiness gate, a pending sign-off, and any outstanding reviewer request; `indexed`
+    is an uploaded doc that finished parsing/ingestion."""
+    readiness = (doc.readiness or "").lower()
+    signoff = (doc.signoff_status or "").lower()
+    if readiness == "agent_ready" or signoff == "approved":
+        return "approved"
+    if readiness == "in_review" or signoff == "pending" or has_pending_review:
+        return "in_review"
+    if (doc.parse_status or "").lower() == "ready":
+        return "indexed"
+    return "draft"
+
+
+@router.get("/documents/listing", response_model=DocumentListingResponse)
+async def list_workspace_documents_enriched(
+    slug: str,
+    include_archived: bool = Query(False, description="Include superseded/deprecated documents"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Enriched Documents listing for the browse UI (Ramanaos Redesign) — owner, product,
+    comment count, reviewers and a derived status joined in, in `updated_at DESC` order.
+
+    Visibility mirrors ``list_workspace_documents`` exactly (grant-based under FGA, legacy
+    membership otherwise). Kept as a separate endpoint so the shared ``DocumentResponse``
+    used across the app is untouched."""
+    from ..rbac import fga
+
+    workspace, is_member, is_manager = _ws_access(slug, db, current_user)
+
+    query = db.query(Document).filter(Document.workspace_id == workspace.id)
+    if not include_archived:
+        query = query.filter(Document.context_status == ContextStatus.active)
+    docs = query.order_by(Document.updated_at.desc()).all()
+
+    if fga.enabled():
+        if not is_manager:
+            visible = set(fga.list_objects(fga.user_ref(current_user.username), "viewer", "document"))
+            docs = [d for d in docs if str(d.id) in visible]
+            if not is_member and not docs:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    else:
+        if not is_member:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+        visible_repos = accessible_repo_ids(db, workspace, current_user)
+        if visible_repos is not None:
+            allowed = set(visible_repos)
+            docs = [d for d in docs if d.repository_id is None or d.repository_id in allowed]
+
+    doc_ids = [d.id for d in docs]
+    if not doc_ids:
+        return DocumentListingResponse(documents=[], total=0, waiting_on_me=0)
+
+    # ── Batched enrichment (no N+1) ────────────────────────────────────────
+    # Owners: author_id -> (username, avatar_url)
+    author_ids = {d.author_id for d in docs if d.author_id}
+    owners: dict = {}
+    if author_ids:
+        for u in db.query(User.id, User.username, User.avatar_url).filter(User.id.in_(author_ids)).all():
+            owners[u.id] = (u.username, u.avatar_url)
+
+    # Products: product_id -> name
+    product_ids = {d.product_id for d in docs if d.product_id}
+    product_names: dict = {}
+    if product_ids:
+        for p in db.query(Product.id, Product.name).filter(Product.id.in_(product_ids)).all():
+            product_names[p.id] = p.name
+
+    # Comment counts: document_id -> count
+    comment_counts: dict = dict(
+        db.query(DocumentComment.document_id, func.count(DocumentComment.id))
+        .filter(DocumentComment.document_id.in_(doc_ids))
+        .group_by(DocumentComment.document_id)
+        .all()
+    )
+
+    # Reviewers: document_id -> [(username, status)]
+    reviewers_by_doc: dict = {}
+    pending_by_doc: dict = {}   # document_id -> bool (any pending reviewer)
+    review_rows = (
+        db.query(DocumentReview.document_id, User.username, DocumentReview.status, DocumentReview.reviewer_id)
+        .join(User, User.id == DocumentReview.reviewer_id)
+        .filter(DocumentReview.document_id.in_(doc_ids))
+        .all()
+    )
+    waiting_on_me = 0
+    _waiting_doc_ids: set = set()
+    for did, uname, rstatus, reviewer_id in review_rows:
+        sval = rstatus.value if hasattr(rstatus, "value") else str(rstatus)
+        reviewers_by_doc.setdefault(did, []).append(DocumentReviewerRef(username=uname, status=sval))
+        if sval == ReviewStatus.PENDING.value:
+            pending_by_doc[did] = True
+            if reviewer_id == current_user.id:
+                _waiting_doc_ids.add(did)
+    waiting_on_me = len(_waiting_doc_ids)
+
+    rows = []
+    for d in docs:
+        owner_username, owner_avatar = owners.get(d.author_id, (None, None))
+        rows.append(DocumentListingRow(
+            id=d.id,
+            title=d.title,
+            updated_at=d.updated_at,
+            status=_derive_doc_status(d, pending_by_doc.get(d.id, False)),
+            category_name=getattr(getattr(d, "category", None), "name", None),
+            category_slug=getattr(getattr(d, "category", None), "slug", None),
+            product_id=d.product_id,
+            product_name=product_names.get(d.product_id),
+            owner_username=owner_username,
+            owner_avatar_url=owner_avatar,
+            comment_count=comment_counts.get(d.id, 0),
+            reviewers=reviewers_by_doc.get(d.id, []),
+        ))
+
+    return DocumentListingResponse(documents=rows, total=len(rows), waiting_on_me=waiting_on_me)
 
 
 @router.post("/documents", response_model=DocumentResponse, status_code=status.HTTP_201_CREATED)
@@ -1165,7 +1291,9 @@ async def workspace_document(
     _cur_id = document.current_revision_id
     _draft_id = getattr(document, "draft_revision_id", None)
     resp.revisions = []
-    for r in db.query(DocumentRevision).filter(
+    for r in db.query(DocumentRevision).options(
+        joinedload(DocumentRevision.editor)   # populate editor_username without an N+1 per revision
+    ).filter(
         DocumentRevision.document_id == document.id,
     ).order_by(DocumentRevision.revision_number.desc()).all():
         item = DocumentRevisionSummaryResponse.model_validate(r)
@@ -2564,6 +2692,77 @@ async def list_workspace_reviews(
         }
         for r in reviews
     ]
+
+
+class WsRequestReviewInput(BaseModel):
+    reviewer_usernames: list[str] = Field(default_factory=list)
+    message: Optional[str] = None
+
+
+@router.post("/documents/{doc_id}/request-review")
+async def request_workspace_review(
+    slug: str, doc_id: str, data: WsRequestReviewInput,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Request review on a workspace spec from specific people. Mirrors the repo
+    ``POST /documents/{doc_id}/request-review`` and opens a pending review per reviewer.
+
+    If no reviewers are named, the author (the requester) becomes the sole approver: a pending
+    review is opened for them so the doc still moves into review and they can approve it themselves.
+    """
+    _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user)
+
+    current_revision_number = None
+    if document.current_revision_id:
+        revision = db.query(DocumentRevision).filter(
+            DocumentRevision.id == document.current_revision_id,
+        ).first()
+        if revision:
+            current_revision_number = revision.revision_number
+
+    document.review_status = "pending_review"
+
+    def _open_pending(reviewer_id):
+        # Don't double-open a pending review for the same person.
+        existing = db.query(DocumentReview).filter(
+            DocumentReview.document_id == document.id,
+            DocumentReview.reviewer_id == reviewer_id,
+            DocumentReview.status == "pending",
+        ).first()
+        if existing:
+            return None
+        review = DocumentReview(
+            document_id=document.id, reviewer_id=reviewer_id,
+            requested_by_id=current_user.id, status="pending",
+            revision_number=current_revision_number,
+        )
+        db.add(review)
+        return review
+
+    reviews = []
+    for username in data.reviewer_usernames:
+        user = db.query(User).filter(User.username == username).first()
+        if user:
+            opened = _open_pending(user.id)
+            if opened is not None:
+                reviews.append(opened)
+
+    # No reviewers named → the author is the only approver.
+    if not data.reviewer_usernames:
+        opened = _open_pending(current_user.id)
+        if opened is not None:
+            reviews.append(opened)
+
+    db.commit()
+
+    reviewer_ids = [str(r.reviewer_id) for r in reviews]
+    await event_bus.emit("review_requested", {
+        "document": {"id": str(document.id), "title": document.title},
+        "reviewer_ids": reviewer_ids,
+        "actor": {"id": str(current_user.id), "username": current_user.username},
+    })
+
+    return {"status": "review_requested", "reviewers": len(reviews)}
 
 
 @router.post("/documents/{doc_id}/comments")

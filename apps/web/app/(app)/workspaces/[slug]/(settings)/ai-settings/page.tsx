@@ -12,9 +12,10 @@ import { Label } from '@/components/ui/label';
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
 } from '@/components/ui/dialog';
-import { Sparkles, Loader2, Ban, KeyRound, AlertTriangle } from 'lucide-react';
+import { Loader2, Ban, KeyRound, AlertTriangle } from 'lucide-react';
 import { toast } from 'sonner';
 import { LlmBudgetCard } from './llm-budget-card';
+import { SettingsHeader } from '@/components/settings/settings-header';
 
 interface StageBrief {
   stage: string; label: string; kind: string; model: string | null;
@@ -191,17 +192,17 @@ export default function WorkspaceAISettingsPage() {
   }
 
   return (
-    <div className="mx-auto max-w-3xl space-y-6 p-6">
-      <div>
-        <h1 className="flex items-center gap-2 t-h1"><Sparkles className="h-6 w-6" /> AI Models</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
+    <div className="space-y-6">
+      <SettingsHeader
+        title="AI Models"
+        description={<>
           For <strong>this workspace only</strong>. Set <strong>one API key per model provider</strong>
           (Anthropic, OpenAI, Google, OpenRouter) below, then route each stage to a provider &amp; model. Keys belong
           to the provider — never to a stage — so every stage you point at a provider reuses its single key.
           Precedence: admin&nbsp;disable → your key → admin key. You can&apos;t enable a provider the admin disabled.
           Platform-wide defaults live in the admin &ldquo;Platform&nbsp;AI&rdquo; console.
-        </p>
-      </div>
+        </>}
+      />
 
       <LlmBudgetCard slug={slug} />
 

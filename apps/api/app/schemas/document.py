@@ -62,6 +62,9 @@ class DocumentRevisionResponse(BaseModel):
     document_id: uuid.UUID
     revision_number: int
     editor_id: uuid.UUID
+    # Denormalized author of this revision — so the History view shows a name ("who changed it"),
+    # not the raw editor_id UUID. Populated from the `editor` relationship when present.
+    editor_username: Optional[str] = None
     title: str
     content_json: Any
     content_html: str
@@ -72,6 +75,14 @@ class DocumentRevisionResponse(BaseModel):
     class Config:
         from_attributes = True
 
+    @model_validator(mode="wrap")
+    @classmethod
+    def _populate_editor_username(cls, values, handler):
+        obj = handler(values)
+        if hasattr(values, "editor") and values.editor is not None:
+            obj.editor_username = values.editor.username
+        return obj
+
 
 class DocumentRevisionSummaryResponse(BaseModel):
     """Lightweight revision info for history listings (no content)."""
@@ -79,6 +90,9 @@ class DocumentRevisionSummaryResponse(BaseModel):
     document_id: uuid.UUID
     revision_number: int
     editor_id: uuid.UUID
+    # Denormalized author of this revision (see DocumentRevisionResponse.editor_username) — the
+    # History timeline labels each version with the person who made it, not a UUID.
+    editor_username: Optional[str] = None
     title: str
     summary: Optional[str] = None
     created_at: datetime
@@ -87,6 +101,14 @@ class DocumentRevisionSummaryResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _populate_editor_username(cls, values, handler):
+        obj = handler(values)
+        if hasattr(values, "editor") and values.editor is not None:
+            obj.editor_username = values.editor.username
+        return obj
 
 
 # ── Document schemas ───────────────────────────────────────────────────────
@@ -277,6 +299,41 @@ class DocumentListResponse(BaseModel):
     """Schema for paginated document list."""
     documents: List[DocumentResponse]
     total: int
+
+
+class DocumentReviewerRef(BaseModel):
+    """A reviewer on a document + their review state (for the Documents listing filters)."""
+    username: str
+    status: str   # ReviewStatus: pending | approved | changes_requested
+
+
+class DocumentListingRow(BaseModel):
+    """One row of the enriched workspace Documents listing (Ramanaos Redesign).
+
+    Denormalized for the browse UI: owner, product, comment count, reviewers and a single
+    derived `status` are joined in server-side so the table/cards render without N+1 fetches.
+    Kept separate from DocumentResponse so the shared doc schema (and its many consumers)
+    stays untouched."""
+    id: uuid.UUID
+    title: str
+    updated_at: datetime
+    # Derived display status: draft | in_review | approved | indexed
+    status: str
+    category_name: Optional[str] = None
+    category_slug: Optional[str] = None
+    product_id: Optional[uuid.UUID] = None
+    product_name: Optional[str] = None
+    owner_username: Optional[str] = None
+    owner_avatar_url: Optional[str] = None
+    comment_count: int = 0
+    reviewers: List[DocumentReviewerRef] = []
+
+
+class DocumentListingResponse(BaseModel):
+    """Enriched Documents listing + counts for the header ("N documents · M waiting on your review")."""
+    documents: List[DocumentListingRow]
+    total: int
+    waiting_on_me: int = 0
 
 
 class DocumentRevertRequest(BaseModel):

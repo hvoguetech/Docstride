@@ -42,7 +42,8 @@ function railSection(pathname: string): RailSection {
  * too would double the chat rail. */
 function panelSection(pathname: string): RailSection {
   if (pathname === '/products' || /^\/workspaces\/[^/]+\/products\/?$/.test(pathname)) return 'products';
-  if (pathname === '/documents' || /^\/workspaces\/[^/]+\/docs(\/[^/]+)?\/?$/.test(pathname)) return 'documents';
+  // Documents intentionally excluded: the Documents page now carries its own filter bar
+  // (search · product · reviewer · sort), which supersedes the context panel's library/scope list.
   if (pathname.startsWith('/inbox') || pathname.startsWith('/reviews')) return 'inbox';
   return null;
 }

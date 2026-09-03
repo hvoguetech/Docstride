@@ -2,7 +2,6 @@
 
 import { useState, useEffect } from 'react';
 import { useParams } from 'next/navigation';
-import Link from 'next/link';
 import { apiFetch, useApi } from '@/lib/use-api';
 import { useCurrentUser } from '@/lib/use-current-user';
 import { TeamsSection } from './teams-section';
@@ -25,6 +24,7 @@ import {
   DialogDescription,
 } from '@/components/ui/dialog';
 import { InvitationsSection } from './invitations-section';
+import { SettingsHeader } from '@/components/settings/settings-header';
 import {
   Users,
   UserPlus,
@@ -33,7 +33,6 @@ import {
   ShieldCheck,
   Pencil,
   Eye,
-  ArrowLeft,
   Bot,
   KeyRound,
   Copy,
@@ -186,24 +185,11 @@ export default function TeamPage() {
   const canManage = myRole === 'owner' || myRole === 'admin';
 
   return (
-    <div className="container mx-auto px-4 py-8 max-w-6xl space-y-6">
-      {/* Header */}
-      <div>
-        <Button variant="ghost" size="sm" className="mb-2 -ml-2" asChild>
-          <Link href={`/workspaces/${slug}`}>
-            <ArrowLeft className="h-4 w-4 mr-1" /> Back to workspace
-          </Link>
-        </Button>
-        <div className="flex items-center gap-3">
-          <Users className="h-7 w-7 text-primary" />
-          <div>
-            <h1 className="t-h1">Team</h1>
-            <p className="text-sm text-muted-foreground">
-              Manage who can access <span className="font-medium">{slug}</span> and what they can do.
-            </p>
-          </div>
-        </div>
-      </div>
+    <div className="space-y-6">
+      <SettingsHeader
+        title="Team"
+        description={<>Manage who can access <span className="font-medium">{slug}</span> and what they can do.</>}
+      />
 
       {/* Role legend */}
       <div className="grid gap-3 sm:grid-cols-3">
@@ -221,18 +207,19 @@ export default function TeamPage() {
         })}
       </div>
 
-      {/* Actions sidebar + members list, side by side to use the width */}
-      <div className="grid gap-6 lg:grid-cols-3">
-        <div className="space-y-6 lg:col-span-1">
-      {/* Add member */}
+      {/* Members — add a member and the roster live in one container. */}
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
-            <UserPlus className="h-4 w-4" /> Add a member
-          </CardTitle>
+          <div className="flex items-center justify-between">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Users className="h-4 w-4" /> Members
+            </CardTitle>
+            <Badge variant="secondary">{list.length}</Badge>
+          </div>
           <CardDescription>Add an existing user by username or email and assign a role.</CardDescription>
         </CardHeader>
-        <CardContent>
+        <CardContent className="space-y-4">
+          {/* Add a member */}
           <div className="flex flex-col sm:flex-row gap-2">
             <Input
               placeholder="username or email"
@@ -254,42 +241,10 @@ export default function TeamPage() {
               </SelectContent>
             </Select>
             <Button onClick={handleAdd} disabled={adding || !newUsername.trim()}>
-              {adding ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Add'}
+              {adding ? <Loader2 className="h-4 w-4 animate-spin" /> : <><UserPlus className="h-4 w-4 mr-1" /> Add</>}
             </Button>
           </div>
-          {actionError && <p className="text-sm text-red-600 mt-3">{actionError}</p>}
-        </CardContent>
-      </Card>
-
-      {/* Agents */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
-            <Bot className="h-4 w-4" /> Agents
-          </CardTitle>
-          <CardDescription>Create a dedicated agent identity with its own API key.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <Button variant="outline" className="w-full" onClick={() => setShowCreateAgent(true)}>
-            <Bot className="h-4 w-4 mr-1" /> Create agent
-          </Button>
-        </CardContent>
-      </Card>
-        </div>
-
-        {/* Members — main column */}
-        <div className="lg:col-span-2">
-      {/* Members list */}
-      <Card>
-        <CardHeader>
-          <div className="flex items-center justify-between">
-            <CardTitle className="flex items-center gap-2 text-base">
-              <Users className="h-4 w-4" /> Members
-            </CardTitle>
-            <Badge variant="secondary">{list.length}</Badge>
-          </div>
-        </CardHeader>
-        <CardContent>
+          {actionError && <p className="text-sm text-red-600">{actionError}</p>}
           {loading ? (
             <div className="py-10 flex justify-center">
               <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
@@ -301,7 +256,7 @@ export default function TeamPage() {
               No members yet. Add someone above to get started.
             </p>
           ) : (
-            <div className="divide-y divide-border">
+            <div className="divide-y divide-border border-t border-border">
               {list.map((m) => {
                 const isSelf = currentUser?.username === m.username;
                 const isAgent = m.user_type === 'agent';
@@ -371,8 +326,25 @@ export default function TeamPage() {
           )}
         </CardContent>
       </Card>
-        </div>
-      </div>
+
+      {/* Agents — a separate card. Note this creates an agent *identity* (a workspace member with
+          its own API key that appears in the roster above), which is distinct from the
+          "Agents & skills" section that configures what agents do (roles / tools / skills). */}
+      <Card>
+        <CardContent className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <div className="flex items-center gap-2 text-sm font-medium">
+              <Bot className="h-4 w-4" /> Agents
+            </div>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Create a dedicated agent identity with its own API key — it joins this workspace as a member above.
+            </p>
+          </div>
+          <Button variant="outline" className="shrink-0" onClick={() => setShowCreateAgent(true)}>
+            <Bot className="h-4 w-4 mr-1" /> Create agent
+          </Button>
+        </CardContent>
+      </Card>
 
       {/* Invite by email + Teams (workspace member groups, atlas #404) */}
       <InvitationsSection slug={slug} canManage={canManage} />

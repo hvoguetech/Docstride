@@ -56,10 +56,10 @@ interface NavItem {
 
 const navigation: NavItem[] = [
   {
-    title: 'Builder',
+    title: 'Ask',
     href: '/builder',
     icon: Sparkles,
-    description: 'Chat → spec, plan, and preview in one workspace'
+    description: 'Chat with Ramanaos — ask anything, or draft a document'
   },
   {
     title: 'Products',
