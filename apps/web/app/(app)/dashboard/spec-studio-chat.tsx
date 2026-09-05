@@ -1475,10 +1475,16 @@ export function SpecStudioChat({
           placeholder={specSelected
             ? 'Describe a change or addition to this spec (type @ to add a reference), or a new spec — then Send…'
             : 'e.g. A Slack integration that posts an alert to a channel when a run fails…  (type @ to reference a doc)'}
-          rows={3}
+          // Start compact (one row, grows to max-h-40) in the Builder so the empty-state input is the
+          // same size as the in-chat composer; the dashboard card keeps its taller 3-row box.
+          rows={layout === 'panel' ? 1 : 3}
           disabled={busy}
           onKeyDown={onComposerKeyDown}
           onBlur={() => requestAnimationFrame(closeMention)}
+          // In the Builder (panel) the composer lives inside a white card (see footer) so the field is
+          // transparent — identical chrome to the in-chat composer. The dashboard card keeps the default.
+          className={cn(layout === 'panel' &&
+            'max-h-40 min-h-[44px] resize-none border-0 bg-transparent px-0 py-0 shadow-none focus-visible:ring-0 focus-visible:ring-offset-0')}
         />
         {mention.open && mentionMatches.length > 0 && (
           <div className="absolute left-0 right-0 bottom-full z-50 mb-1 max-h-56 overflow-y-auto rounded-md border bg-popover p-1 shadow-lg">
@@ -1793,33 +1799,29 @@ export function SpecStudioChat({
         )}
         <div className="flex-1 space-y-4 overflow-y-auto p-4">
           {showIntro && (
-            currentTemplate && currentTemplate.sections?.length ? (
-              <div className="mx-auto max-w-md space-y-3 py-4">
-                <div className="flex items-center gap-2.5">
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[hsl(var(--copper))] to-[hsl(var(--terracotta))] text-white shadow">
-                    <Sparkles className="h-5 w-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <h2 className="text-sm font-semibold">New {currentTemplate.name}</h2>
-                    <p className="text-xs text-muted-foreground">Describe your idea below — it'll be drafted with this structure:</p>
-                  </div>
-                </div>
-                <div className="rounded-lg border bg-muted/20 p-3">
-                  <TemplateOutline sections={currentTemplate.sections} />
-                </div>
+            // The design's chat-first Ask empty state: a clean centered welcome. When a spec
+            // template is active, its structure is available in a collapsible preview rather than
+            // dominating the pane.
+            <div className="mx-auto flex h-full max-w-md flex-col items-center justify-center px-6 py-10 text-center">
+              <div className="mb-3.5 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-[hsl(var(--copper))] to-[hsl(var(--terracotta))] text-white shadow-lg shadow-[hsl(var(--copper))]/20">
+                <Sparkles className="h-7 w-7" />
               </div>
-            ) : (
-              <div className="flex h-full flex-col items-center justify-center px-6 text-center">
-                <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-[hsl(var(--copper))] to-[hsl(var(--terracotta))] text-white shadow-lg shadow-[hsl(var(--copper))]/20">
-                  <Sparkles className="h-7 w-7" />
-                </div>
-                <h2 className="text-base font-semibold">Start with a spec</h2>
-                <p className="mt-1 max-w-sm text-sm text-muted-foreground">
-                  Describe an idea to draft a spec, upload one, or resume an existing spec —
-                  then watch the orchestrator take it from there.
-                </p>
-              </div>
-            )
+              <h2 className="text-lg font-semibold tracking-tight">What do you want to work on today?</h2>
+              <p className="mt-1.5 max-w-sm text-sm text-muted-foreground">
+                Describe an idea to draft a spec, upload one, or resume an existing spec —
+                then watch the orchestrator take it from there.
+              </p>
+              {currentTemplate && currentTemplate.sections?.length ? (
+                <details className="mt-5 w-full text-left">
+                  <summary className="cursor-pointer list-none text-xs font-medium text-muted-foreground hover:text-foreground">
+                    New {currentTemplate.name} — preview the structure
+                  </summary>
+                  <div className="mt-2 rounded-lg border bg-muted/20 p-3">
+                    <TemplateOutline sections={currentTemplate.sections} />
+                  </div>
+                </details>
+              ) : null}
+            </div>
           )}
           {sessionNode}
           {refineCard}
@@ -1838,9 +1840,13 @@ export function SpecStudioChat({
           {children}
           {uploadTypeDialog}
         </div>
-        <div className="shrink-0 space-y-2 border-t bg-background/80 p-3 backdrop-blur supports-[backdrop-filter]:bg-background/60">
+        <div className="shrink-0 space-y-2 border-t border-border bg-card p-3">
           {pickerRow}
-          {composer}
+          {/* White, rounded composer — identical chrome to the in-chat (SessionChat) composer, so the
+              input looks the same whether or not a chat is open. */}
+          <div className="space-y-2 rounded-[24px] border border-border bg-card px-4 pb-2.5 pt-3 shadow-panel">
+            {composer}
+          </div>
           {errorNode}
         </div>
       </div>

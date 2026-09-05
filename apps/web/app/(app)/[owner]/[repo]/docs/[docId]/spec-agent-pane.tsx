@@ -53,10 +53,12 @@ function lineDiff(a0: string, b0: string): DLine[] {
  * applies — accountability preserved.
  */
 export function SpecAgentPane({
-  owner, repo, docId, currentContent, isLocked, onApplied,
+  owner, repo, docId, currentContent, isLocked, onApplied, seedReference,
 }: {
   owner: string; repo: string; docId: string;
   currentContent: string; isLocked: boolean; onApplied: () => void;
+  // "Add to chat" from the document: a selected quote to drop into the composer as a reference.
+  seedReference?: { text: string; nonce: number } | null;
 }) {
   const base = `/repos/${owner}/${repo}/documents/${docId}`;
   const [messages, setMessages] = useState<Msg[]>([]);
@@ -68,6 +70,18 @@ export function SpecAgentPane({
   const [draftInfo, setDraftInfo] = useState<{ num?: number; liveNum?: number } | null>(null);
   const [draftActing, setDraftActing] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+
+  // "Add to chat": drop the selected doc text into the composer as a blockquote reference, then focus.
+  const lastSeedNonce = useRef<number | null>(null);
+  useEffect(() => {
+    if (!seedReference || seedReference.nonce === lastSeedNonce.current) return;
+    lastSeedNonce.current = seedReference.nonce;
+    const quoted = seedReference.text.trim().replace(/\n+/g, ' ');
+    if (!quoted) return;
+    setInput((d) => (d.trim() ? d.replace(/\s*$/, '') + '\n\n' : '') + `> ${quoted}\n\n`);
+    setTimeout(() => composerRef.current?.focus(), 0);
+  }, [seedReference]);
 
   useEffect(() => {
     apiFetch<{ checked: boolean; missing?: string[] }>(`${base}/structure-lint`)
@@ -332,6 +346,7 @@ export function SpecAgentPane({
       <div className="border-t p-2 shrink-0">
         <div className="flex items-end gap-1.5">
           <Textarea
+            ref={composerRef}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send(); } }}

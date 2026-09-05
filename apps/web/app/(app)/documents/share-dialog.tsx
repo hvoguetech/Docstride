@@ -8,7 +8,8 @@ import { MemberCombobox } from './member-combobox';
 import {
   Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog';
-import { Loader2, X, Globe, Users2 } from 'lucide-react';
+import { RequestReviewDialog } from '@/components/documents/request-review-dialog';
+import { Loader2, X, Globe, Users2, UserCheck } from 'lucide-react';
 
 // Per-doc / per-folder sharing in the Documents hub (atlas #437) — the workspace mirror of the
 // repo share dialogs (#259/#402). Grant a person, team, or everyone-in-the-workspace viewer/editor
@@ -29,6 +30,7 @@ export function WorkspaceShareDialog(
   const [teamRole, setTeamRole] = useState('viewer');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [reviewOpen, setReviewOpen] = useState(false);
 
   const base = target
     ? `/workspaces/${slug}/${target.kind === 'folder' ? 'folders' : 'documents'}/${target.id}/shares`
@@ -71,6 +73,7 @@ export function WorkspaceShareDialog(
   const kindLabel = target?.kind === 'folder' ? 'folder' : 'document';
 
   return (
+    <>
     <Dialog open={!!target} onOpenChange={(o) => { if (!o) onClose(); }}>
       <DialogContent>
         <DialogHeader>
@@ -175,8 +178,31 @@ export function WorkspaceShareDialog(
               })
             )}
           </div>
+
+          {/* Request review — documents only. Kicks off the review from within the share flow. */}
+          {target?.kind === 'document' && (
+            <div className="flex items-center justify-between gap-2 border-t pt-3">
+              <div className="min-w-0">
+                <Label className="text-xs text-muted-foreground">Review</Label>
+                <p className="text-xs text-muted-foreground">Ask people to review — or request with no one and you’re the only approver.</p>
+              </div>
+              <Button variant="outline" size="sm" className="shrink-0 gap-1.5" onClick={() => setReviewOpen(true)}>
+                <UserCheck className="h-4 w-4" /> Request review
+              </Button>
+            </div>
+          )}
         </div>
       </DialogContent>
     </Dialog>
+    {target?.kind === 'document' && (
+      <RequestReviewDialog
+        slug={slug}
+        docId={target.id}
+        open={reviewOpen}
+        onClose={() => setReviewOpen(false)}
+        preselect={shares.filter((s) => (s.kind === 'user' || s.kind === undefined) && s.username).map((s) => s.username!)}
+      />
+    )}
+    </>
   );
 }

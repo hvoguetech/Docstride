@@ -17,9 +17,10 @@ import {
   DialogDescription,
   DialogFooter,
 } from '@/components/ui/dialog';
-import { FileStack, Pencil, RotateCcw, Loader2, Plus, Trash2 } from 'lucide-react';
+import { Pencil, RotateCcw, Loader2, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { StructureFormEditor } from './structure-form-editor';
+import { SettingsHeader } from '@/components/settings/settings-header';
 
 interface Section {
   key: string;
@@ -297,25 +298,22 @@ export default function DocumentTemplatesPage() {
   };
 
   return (
-    <div className="container mx-auto px-4 py-6 space-y-6">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <h1 className="t-h1 flex items-center gap-2">
-            <FileStack className="h-6 w-6" />
-            Document Types
-          </h1>
-          <p className="text-sm text-muted-foreground mt-1">
-            Each type = a name, a retrieval bucket, and a required structure (what the structure
-            linter checks). Types you create here appear in New Document. Built-ins use the platform
-            default until you customize them. <code>##</code> = section, <code>###</code> = subsection;
-            annotate a heading with <code>&lt;!-- optional, ears, ac, min_items:2 --&gt;</code> to set
-            per-section rules (enforced by the linter).
-          </p>
-        </div>
-        <Button onClick={() => { setNewMode('form'); setShowNew(true); }} className="shrink-0">
-          <Plus className="h-4 w-4 mr-1" /> New Document Type
-        </Button>
-      </div>
+    <div className="space-y-6">
+      <SettingsHeader
+        title="Document Types"
+        description={<>
+          Each type = a name, a retrieval bucket, and a required structure (what the structure
+          linter checks). Types you create here appear in New Document. Built-ins use the platform
+          default until you customize them. <code>##</code> = section, <code>###</code> = subsection;
+          annotate a heading with <code>&lt;!-- optional, ears, ac, min_items:2 --&gt;</code> to set
+          per-section rules (enforced by the linter).
+        </>}
+        action={
+          <Button onClick={() => { setNewMode('form'); setShowNew(true); }}>
+            <Plus className="h-4 w-4 mr-1" /> New Document Type
+          </Button>
+        }
+      />
 
       {wfData && (
         <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 p-3 text-sm">

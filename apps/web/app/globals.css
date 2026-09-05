@@ -230,3 +230,34 @@
   .tbl tr.row:hover { @apply bg-muted; }
   .tbl-dense td { height: 36px; }
 }
+
+/* ── Redesign shell (Ramanaos redesign) ──────────────────────────────────────
+   The full-height left rail follows the theme: a light surface in light mode (the
+   design's "railWideLight") and a dark surface in dark mode ("railWideDark"). It
+   reads the same semantic tokens as the rest of the app. */
+@layer components {
+  /* Full-height nav rail (238px wide ↔ 60px narrow). */
+  .rail { @apply border-r border-border bg-card text-foreground; }
+  .rail-item { @apply flex items-center rounded-[10px] border-none bg-transparent text-left text-muted-foreground transition-colors; }
+  .rail-item:hover { @apply bg-muted text-foreground; }
+  .rail-item.active { @apply bg-accent text-primary; }
+  .rail-item.active .rail-ico { @apply text-primary; }
+
+  /* Contextual side panel (272px) — theme-aware via tokens. */
+  .ctx-panel { @apply flex min-h-0 flex-col border-r border-border bg-card; }
+  .ctx-label { @apply text-[10.5px] font-semibold uppercase tracking-[.07em] text-muted-foreground; }
+  .ctx-item { @apply flex w-full items-center gap-2 rounded-[9px] border-none bg-transparent px-2.5 py-[7px] text-left text-[13px] text-foreground/80 transition-colors; }
+  .ctx-item:hover { @apply bg-muted; }
+  .ctx-item.active { @apply bg-accent font-semibold text-primary; }
+
+  /* Health / status pills used across Products & Documents (semantic tokens). */
+  .health { @apply inline-flex items-center gap-1.5 h-5 px-2 rounded-full text-[10.5px] font-bold uppercase tracking-wide; }
+  .health .dot { @apply w-[5px] h-[5px] rounded-full; }
+  .health-ok   { @apply bg-success/10 text-success; }        .health-ok .dot   { @apply bg-success; }
+  .health-warn { @apply bg-warning/10 text-warning; }        .health-warn .dot { @apply bg-warning; }
+  .health-new  { @apply bg-muted text-muted-foreground; }    .health-new .dot  { @apply bg-muted-foreground; }
+
+  /* Overlapping presence avatar stack. */
+  .presence { @apply flex items-center; }
+  .presence > * + * { margin-left: -6px; }
+}

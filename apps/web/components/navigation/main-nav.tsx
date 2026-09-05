@@ -56,10 +56,10 @@ interface NavItem {
 
 const navigation: NavItem[] = [
   {
-    title: 'Builder',
+    title: 'Ask',
     href: '/builder',
     icon: Sparkles,
-    description: 'Chat → spec, plan, and preview in one workspace'
+    description: 'Chat with Ramanaos — ask anything, or draft a document'
   },
   {
     title: 'Products',
@@ -428,7 +428,7 @@ export function RepoNav({ owner, repo }: { owner: string; repo: string }) {
   return (
     <nav
       className={cn(
-        'sticky top-16 h-[calc(100vh-4rem)] shrink-0 py-2 transition-[width] duration-200 ease-out',
+        'sticky top-0 h-screen shrink-0 py-2 transition-[width] duration-200 ease-out',
         width,
       )}
     >
@@ -604,7 +604,7 @@ export function AppNav() {
     <>
     <nav
       className={cn(
-        'sticky top-16 h-[calc(100vh-4rem)] shrink-0 py-2 transition-[width] duration-200 ease-out',
+        'sticky top-0 h-screen shrink-0 py-2 transition-[width] duration-200 ease-out',
         width,
       )}
     >

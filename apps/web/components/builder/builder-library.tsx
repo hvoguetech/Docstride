@@ -19,7 +19,7 @@ import {
 import {
   SlidersHorizontal, Search, Plus, MessageSquare, FileText, ScrollText,
   ArrowUpDown, Rows, Check, MoreHorizontal, Pencil, Trash2, Folder as FolderIcon, Link2, Sparkles,
-  ListFilter, Boxes, Eye,
+  Boxes,
 } from 'lucide-react';
 import { WorkspaceSearchDialog } from './workspace-search-dialog';
 
@@ -87,26 +87,20 @@ export function BuilderLibrary({
     return next;
   });
 
+  // Ask's rail lists CHATS only — documents live in the Documents surface (the design keeps Ask
+  // chat-first). `specs` is still accepted so selecting/opening a spec from elsewhere works.
   const items = useMemo<Item[]>(() => {
-    const chats: Item[] = sessions.map((s) => ({
+    let all: Item[] = sessions.map((s) => ({
       kind: 'chat', id: s.id, title: s.title || 'New chat', updated_at: s.updated_at,
       active: activeSessionId === s.id, folder: s.folder ?? null, product: s.product ?? null,
     }));
-    const docs: Item[] = (specs || []).map((s) => ({
-      kind: 'doc', id: s.id, title: s.title || 'Untitled', updated_at: s.updated_at,
-      active: activeSpecId === s.id, folder: s.category?.name ?? null, product: s.product ?? null,
-      hidden: !!s.scaffold_generated,   // product-scaffold docs (README/CLAUDE/AGENTS/…) — hidden unless "Show hidden"
-    }));
-    let all = [...chats, ...docs];
-    if (!view.showHidden) all = all.filter((i) => !i.hidden);   // hide scaffold docs by default
-    if (view.filter !== 'all') all = all.filter((i) => i.kind === view.filter);
     const q = query.trim().toLowerCase();
     if (q) all = all.filter((i) => i.title.toLowerCase().includes(q) || (i.product?.name || '').toLowerCase().includes(q));
     all.sort((a, b) => view.sort === 'name'
       ? a.title.localeCompare(b.title)
       : (new Date(b.updated_at || 0).getTime() - new Date(a.updated_at || 0).getTime()));
     return all;
-  }, [sessions, specs, view.sort, view.filter, view.showHidden, query, activeSessionId, activeSpecId]);
+  }, [sessions, view.sort, query, activeSessionId]);
 
   const groupName = (i: Item): string => {
     if (view.groupBy === 'product') return i.product?.name || NO_PRODUCT;
@@ -146,7 +140,7 @@ export function BuilderLibrary({
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search chats & docs"
+            placeholder="Search chats"
             className="w-full rounded-md border bg-transparent py-1 pl-7 pr-2 text-xs outline-none focus:ring-1 focus:ring-ring"
           />
         </div>
@@ -157,18 +151,6 @@ export function BuilderLibrary({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-56">
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger className="gap-2"><ListFilter className="h-4 w-4" /> Filter
-                <span className="ml-auto text-xs text-muted-foreground">{FILTER_LABEL[view.filter]}</span>
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent>
-                {(['all', 'chat', 'doc'] as Filter[]).map((f) => (
-                  <DropdownMenuItem key={f} onClick={() => setV({ filter: f })} className="gap-2">
-                    {FILTER_LABEL[f]}{view.filter === f && <Check className="ml-auto h-3.5 w-3.5" />}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
             <DropdownMenuSub>
               <DropdownMenuSubTrigger className="gap-2"><Rows className="h-4 w-4" /> Group by
                 <span className="ml-auto text-xs text-muted-foreground">{GROUP_LABEL[view.groupBy]}</span>
@@ -198,12 +180,6 @@ export function BuilderLibrary({
               <Rows className="h-4 w-4" /> Compact view
               <span className={`ml-auto inline-flex h-4 w-7 items-center rounded-full px-0.5 transition-colors ${view.compact ? 'bg-primary' : 'bg-muted'}`}>
                 <span className={`h-3 w-3 rounded-full bg-white shadow transition-transform ${view.compact ? 'translate-x-3' : ''}`} />
-              </span>
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={(e) => e.preventDefault()} onClick={() => setV({ showHidden: !view.showHidden })} className="gap-2">
-              <Eye className="h-4 w-4" /> Show hidden
-              <span className={`ml-auto inline-flex h-4 w-7 items-center rounded-full px-0.5 transition-colors ${view.showHidden ? 'bg-primary' : 'bg-muted'}`}>
-                <span className={`h-3 w-3 rounded-full bg-white shadow transition-transform ${view.showHidden ? 'translate-x-3' : ''}`} />
               </span>
             </DropdownMenuItem>
           </DropdownMenuContent>

@@ -27,6 +27,9 @@ class ProductResponse(BaseModel):
     description: Optional[str] = None
     project_count: int = 0        # bound repositories
     spec_count: int = 0           # documents homed on this product
+    # Bound repositories (detail view only) — [{id, name, owner}], so the product view can show the
+    # "owns these repos" chips instead of just a count. Owner is the repo owner's username (owner/name).
+    projects: Optional[list[dict]] = None
     created_at: Optional[str] = None
     # The workspace Documents folder named after the product — where onboarding/product uploads land (#662).
     folder_id: Optional[str] = None

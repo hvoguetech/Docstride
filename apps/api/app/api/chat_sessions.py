@@ -201,7 +201,10 @@ async def list_chat_sessions(
     # Batch-resolve product names so the rail can group chats by product (atlas #675 follow-up) — one
     # query for all the sessions' product_ids instead of N.
     pids = {s.product_id for s in sessions if getattr(s, "product_id", None)}
-    pnames = {p.id: p.name for p in db.query(Product.id, Product.name).filter(Product.id.in_(pids)).all()} if pids else {}
+    pnames = {}
+    if pids:
+        from ..models.product import Product  # local import (mirrors create_chat_session) — Product
+        pnames = {p.id: p.name for p in db.query(Product.id, Product.name).filter(Product.id.in_(pids)).all()}
     out = []
     for s in sessions:
         last = (

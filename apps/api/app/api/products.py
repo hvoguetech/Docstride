@@ -114,9 +114,19 @@ def _effective_business_profile(db: Session, p: Product) -> Optional[dict]:
 def _serialize(db: Session, p: Product, *, detail: bool = False) -> ProductResponse:
     project_count = db.query(func.count(Repository.id)).filter(Repository.product_id == p.id).scalar() or 0
     spec_count = db.query(func.count(Document.id)).filter(Document.product_id == p.id).scalar() or 0
+    # Named bound-repo list for the product view's "owns these repos" chips (detail only). The list
+    # view keeps just the count — projects stays None there to avoid an extra join per card.
+    projects = None
+    if detail:
+        rows = (db.query(Repository.id, Repository.name, User.username)
+                .join(User, Repository.owner_id == User.id)
+                .filter(Repository.product_id == p.id)
+                .order_by(Repository.name).all())
+        projects = [{"id": str(rid), "name": name, "owner": owner} for (rid, name, owner) in rows]
     return ProductResponse(
         id=str(p.id), name=p.name, slug=p.slug, description=p.description,
         project_count=int(project_count), spec_count=int(spec_count),
+        projects=projects,
         created_at=str(p.created_at) if p.created_at else None,
         folder_id=str(p.folder_id) if p.folder_id else None,   # product Documents folder (#662)
         default_spec_category=getattr(p, "default_spec_category", None),

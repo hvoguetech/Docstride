@@ -145,7 +145,7 @@ export default function MigrationConsolePage() {
     || deployMut.error || goLiveMut.error || rollbackMut.error) as Error | undefined;
 
   return (
-    <div className="flex h-[calc(100vh-4rem)] flex-col">
+    <div className="flex h-screen flex-col">
       <div className="flex items-center gap-3 border-b px-4 py-3">
         <Link href={`/${owner}/${repo}/migrate`} className="text-muted-foreground hover:text-foreground">
           <ArrowLeft className="h-4 w-4" />

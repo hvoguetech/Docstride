@@ -2,7 +2,10 @@ version: '3.8'
 
 services:
   postgres:
-    image: postgres:16-alpine
+    # pgvector/pgvector:pg16 = postgres 16 + pgvector extension (plus the standard
+    # contrib extensions: ltree, uuid-ossp, pg_trgm). The plain postgres:16-alpine image
+    # lacks pgvector, which the Alembic migrations require (CREATE EXTENSION vector).
+    image: pgvector/pgvector:pg16
     container_name: gh-projects-postgres
     restart: unless-stopped
     environment:

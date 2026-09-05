@@ -99,7 +99,7 @@ export function AssistantShell({
     // resize handle lives in the gutter between them. py-2 gives the top/bottom canvas gutter
     // (matches the rails); repo tabs already scroll inside the content column, so behavior is
     // unchanged — this is styling only.
-    <main className="flex h-[calc(100vh-4rem)] min-w-0 flex-1 overflow-hidden py-2">
+    <main className="flex h-screen min-w-0 flex-1 overflow-hidden py-2">
       <div className="panel min-w-0 flex-1 overflow-y-auto">
         <div className="container mx-auto px-4 py-6">{children}</div>
       </div>

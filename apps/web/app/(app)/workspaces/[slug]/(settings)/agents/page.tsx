@@ -31,6 +31,7 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
 } from '@/components/ui/dialog';
 import { Bot, Plus, Pencil, Trash2, Loader2, Power, X, ShieldCheck, Eye, Key, Copy, Check, Webhook, GitBranch } from 'lucide-react';
+import { SettingsHeader } from '@/components/settings/settings-header';
 import { CommandOverridesPanel } from './command-overrides-panel';
 import { ApprovalWorkflowsPanel } from './approval-workflows-panel';
 import { toast } from 'sonner';
@@ -120,15 +121,15 @@ export default function AgentsPage() {
     a.role_key && a.role_key !== CUSTOM ? (roleByKey[a.role_key]?.capabilities ?? []) : (a.tool_policy ?? []);
 
   return (
-    <div className="container mx-auto max-w-5xl px-4 py-8">
-      <h1 className="flex items-center gap-2 t-h1">
-        <Bot className="h-6 w-6 text-primary" /> Agents
-      </h1>
-      <p className="mt-1 text-sm text-muted-foreground">
-        Create agents and give each a role. A role governs the agent&apos;s capabilities — the ros
-        tools it may call. Closing, approving, and waiving are always human, so no agent can do
-        them whatever role you assign.
-      </p>
+    <div>
+      <SettingsHeader
+        title="Agents"
+        description={<>
+          Create agents and give each a role. A role governs the agent&apos;s capabilities — the ros
+          tools it may call. Closing, approving, and waiving are always human, so no agent can do
+          them whatever role you assign.
+        </>}
+      />
 
       <Tabs defaultValue="agents" className="mt-6">
         <TabsList>

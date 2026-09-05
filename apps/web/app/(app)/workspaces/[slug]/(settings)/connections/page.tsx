@@ -24,6 +24,7 @@ import {
 } from '@/components/ui/dialog';
 import { Plug, Loader2, Search, ExternalLink, Trash2, CheckCircle2, Sparkles, Bot, Play } from 'lucide-react';
 import { toast } from 'sonner';
+import { SettingsHeader } from '@/components/settings/settings-header';
 
 interface AuthField { name: string; label: string; type: string; required: boolean; secret: boolean }
 interface Connector {
@@ -137,13 +138,11 @@ export default function ConnectionsPage() {
   };
 
   return (
-    <div className="container mx-auto max-w-5xl px-4 py-8 space-y-6">
-      <div>
-        <h1 className="flex items-center gap-2 t-h1"><Plug className="h-6 w-6 text-primary" /> Connections</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Connect external apps so your agents and pipelines can act on them. Connections are scoped to this workspace.
-        </p>
-      </div>
+    <div className="space-y-6">
+      <SettingsHeader
+        title="Connections"
+        description="Connect external apps so your agents and pipelines can act on them. Connections are scoped to this workspace."
+      />
 
       {isLoading ? (
         <div className="flex items-center gap-2 text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Loading connectors…</div>

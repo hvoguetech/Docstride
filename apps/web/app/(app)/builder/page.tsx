@@ -14,45 +14,18 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { apiFetch } from '@/lib/use-api';
 import { useCurrentUser } from '@/lib/use-current-user';
-import { cn } from '@/lib/utils';
 import { SpecStudioChat } from '../dashboard/spec-studio-chat';
-import { BuilderResume } from './builder-resume';
-import { BuilderDecisions } from './builder-decisions';
-import { BuilderRuns } from './builder-runs';
-import { BuilderContext } from './builder-context';
-import { BuilderSpec } from './builder-spec';
-import { SpecActions } from './spec-actions';
 import { SpecQuestionsPanel } from '../[owner]/[repo]/docs/[docId]/spec-questions-panel';
 import { ImportRepoDialog } from '@/components/builder/import-repo-dialog';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { GenerateAppPane } from '@/components/preview/generate-app-pane';
-import { SpecPreviewPane } from '@/components/preview/spec-preview-pane';
-import { Tabs, TabsContent } from '@/components/ui/tabs';
-import { Button } from '@/components/ui/button';
-import {
-  DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem,
-  DropdownMenuLabel, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent,
-} from '@/components/ui/dropdown-menu';
-import {
-  Sparkles, Plus, LayoutGrid, PenTool, ClipboardCheck, Monitor, Activity, ArrowRight,
-  ScrollText, Github, Search, ChevronDown, ExternalLink, Network, FileText, MessageSquare,
-  Loader2, SlidersHorizontal, Pencil, Trash2, Zap, Radar, X, Check, History,
-} from 'lucide-react';
 import { toast } from 'sonner';
 import { SessionChat } from '@/components/builder/session-chat';
 import { BuilderLibrary } from '@/components/builder/builder-library';
-import { BuilderChanges, BuilderChangesDigest, OpenQuestionsPanel } from './builder-changes';
-import { BuilderImpact } from './builder-impact';
-import { DocumentPropertiesPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/document-properties-panel';
-import { AcAttributionPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/ac-attribution-panel';
-import { DocumentGovernancePanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/document-governance-panel';
-import { ApprovalStageBadge } from '@/components/approvals/approval-stage-badge';
-import { ApprovalJourney } from '@/components/approvals/approval-journey';
-import { SpecParticipantsPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/spec-participants-panel';
+import { OpenQuestionsPanel } from './builder-changes';
 
 interface Repo {
   id?: string;
@@ -106,40 +79,6 @@ const READINESS_LABEL: Record<string, string> = {
   draft: 'Draft', in_review: 'In review', agent_ready: 'Approved',
 };
 
-type Tone = 'neutral' | 'copper' | 'amber' | 'green';
-
-const TONE_CLS: Record<Tone, string> = {
-  neutral: 'bg-muted text-muted-foreground',
-  copper: 'bg-[hsl(var(--copper-soft))] text-[hsl(var(--copper))] ring-1 ring-inset ring-[hsl(var(--copper-border))]',
-  amber: 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-200',
-  green: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200',
-};
-
-// Primary tabs (always visible) + the secondary set tucked under a "More" menu. Keep the always-on
-// bar to the two core artifacts (Spec, Plan); Context / Decisions / Governance / Preview / Design
-// live under "More" so the canvas header reads clean instead of a wall of pills.
-const PRIMARY_TABS = [
-  { v: 'spec', label: 'Spec', icon: FileText },
-  { v: 'plan', label: 'Plan', icon: LayoutGrid },
-  { v: 'readiness', label: 'Readiness', icon: Radar },
-] as const;
-const MORE_TABS = [
-  { v: 'context', label: 'Context', icon: Network },
-  { v: 'decisions', label: 'Decisions', icon: ScrollText },
-  { v: 'details', label: 'Governance', icon: SlidersHorizontal },
-  { v: 'history', label: 'History', icon: History },
-  { v: 'preview', label: 'Preview', icon: Monitor },
-  { v: 'design', label: 'Design', icon: PenTool },
-  { v: 'runs', label: 'Runs', icon: Activity },
-  { v: 'test', label: 'Test Report', icon: ClipboardCheck },
-] as const;
-// Tabs hidden from the Builder bar — agent-execution internals that add confusion to the spec/app
-// builder flow (the assurance/agent-run direction is PAUSED, not removed). The tabs + their
-// TabsContent stay defined below so restoring one is just deleting it from this set; the run event
-// timeline is still reachable at /{owner}/{repo}/runs via the repo nav. Empty set → nothing hidden.
-const HIDDEN_TABS = new Set<string>(['runs', 'test', 'plan']);
-const VISIBLE_PRIMARY = PRIMARY_TABS.filter((t) => !HIDDEN_TABS.has(t.v));
-const VISIBLE_MORE = MORE_TABS.filter((t) => !HIDDEN_TABS.has(t.v));
 
 export default function BuilderPage() {
   const router = useRouter();
@@ -158,88 +97,16 @@ export default function BuilderPage() {
   const [presetPrompt, setPresetPrompt] = useState('');      // …and seeds the "/spec <type> — " command line
   // The active workspace (drives the repo-less "draft without a project" path — #401 Phase 2b).
   const [workspaceSlug, setWorkspaceSlug] = useState<string>('');
-  const [workspaces, setWorkspaces] = useState<{ slug: string; name?: string; owner_id?: string }[]>([]);
   const { user } = useCurrentUser();
   // The Builder's single "active spec" — set by a completed generate/upload OR by picking a spec
   // in the Plan tab. The middle questions, the Plan tab, and the Decisions tab all track it.
   // Repo-bound → {owner, repo, docId}; a repo-less (workspace-level) spec → {slug, docId} (no owner/repo).
   const [activeDoc, setActiveDoc] = useState<{ owner?: string; repo?: string; slug?: string; docId: string } | null>(null);
   // Right-pane tab focus.
-  const [activeTab, setActiveTab] = useState('spec');
-  // Secondary ("More") tabs the user has opened — they persist as pills in the canvas header instead of
-  // collapsing back into the More menu, and accumulate as you open more. Kept in localStorage so the set
-  // survives reloads. Opening = add + focus; the × on a pill closes it.
-  const [openedMore, setOpenedMore] = useState<string[]>([]);
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem('builder:openedTabs');
-      const arr = raw ? JSON.parse(raw) : null;
-      if (Array.isArray(arr)) setOpenedMore(arr.filter((v: string) => VISIBLE_MORE.some((t) => t.v === v)));
-    } catch { /* ignore bad/absent storage */ }
-  }, []);
-  useEffect(() => {
-    try { localStorage.setItem('builder:openedTabs', JSON.stringify(openedMore)); } catch { /* ignore */ }
-  }, [openedMore]);
-  const openMoreTab = (v: string) => {
-    setOpenedMore((prev) => (prev.includes(v) ? prev : [...prev, v]));
-    setActiveTab(v);
-  };
-  const closeMoreTab = (v: string) => {
-    setOpenedMore((prev) => prev.filter((x) => x !== v));
-    setActiveTab((cur) => (cur === v ? 'spec' : cur));
-  };
-
-  // User-draggable, persisted order for the artifact-canvas tab pills (UI-only, localStorage —
-  // no backend). A pill not present in the saved order falls back to its default position.
-  type PillDef = { v: string; label: string; icon: React.ComponentType<{ className?: string }> };
-  const [tabOrder, setTabOrder] = useState<string[]>([]);
-  const [dragTab, setDragTab] = useState<string | null>(null);
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem('builder:tabOrder');
-      const arr = raw ? JSON.parse(raw) : null;
-      if (Array.isArray(arr)) setTabOrder(arr.filter((v: unknown): v is string => typeof v === 'string'));
-    } catch { /* ignore bad/absent storage */ }
-  }, []);
-  useEffect(() => {
-    try { localStorage.setItem('builder:tabOrder', JSON.stringify(tabOrder)); } catch { /* ignore */ }
-  }, [tabOrder]);
-  // The pills currently shown = always-on primary tabs + any opened "More" tabs, sorted by the saved order.
-  const visiblePills: PillDef[] = [
-    ...VISIBLE_PRIMARY,
-    ...(openedMore.map((v) => VISIBLE_MORE.find((t) => t.v === v)).filter(Boolean) as PillDef[]),
-  ];
-  const orderedPills = [...visiblePills].sort((a, b) => {
-    const ra = tabOrder.indexOf(a.v), rb = tabOrder.indexOf(b.v);
-    const ka = ra === -1 ? 1000 + visiblePills.findIndex((t) => t.v === a.v) : ra;
-    const kb = rb === -1 ? 1000 + visiblePills.findIndex((t) => t.v === b.v) : rb;
-    return ka - kb;
-  });
-  const onDropTab = (toV: string) => {
-    const from = dragTab;
-    setDragTab(null);
-    if (!from || from === toV) return;
-    const cur = orderedPills.map((t) => t.v);
-    const fi = cur.indexOf(from), ti = cur.indexOf(toV);
-    if (fi === -1 || ti === -1) return;
-    const next = [...cur];
-    next.splice(fi, 1);
-    next.splice(ti, 0, from);
-    setTabOrder(next);
-  };
-  // Bumped when the chat asks to plan (/plan command or the "plan" intent) → the Plan tab auto-runs
-  // the planner instead of just opening (atlas #525 follow-up).
-  const [planNonce, setPlanNonce] = useState(0);
-  const [aiReviewNonce, setAiReviewNonce] = useState(0);  // /aireview command → open the AI-review panel
   // Every spec across the user's projects — powers the category-grouped spec switcher.
   const [allSpecs, setAllSpecs] = useState<BuilderSpecRow[]>([]);
   // Bumped when a chat slash-command (/refine) edits the active spec → refetch the Spec tab.
   const [specRefreshTick, setSpecRefreshTick] = useState(0);
-  const [previewTick, setPreviewTick] = useState(0);   // bump → SpecPreviewPane refetches after /preview
-  // Line-comment "Annotate" mode for the Spec tab — lifted here so the SpecActions toolbar hosts the
-  // toggle while BuilderSpec renders the view (BuilderSpec still auto-opens it when the doc has comments).
-  const [specAnnotate, setSpecAnnotate] = useState(false);
-  const [specSearch, setSpecSearch] = useState('');
 
   // Chat sessions (atlas #527) — pre-spec conversations that live in the Builder. Only the
   // NOT-yet-promoted ones (no document_id) are "chats"; promoted ones appear as specs above.
@@ -292,7 +159,6 @@ export default function BuilderPage() {
   const onSpecCreated = (info: { owner: string; repo: string; docId: string }) => {
     setActiveDoc(info);
     setActiveRepo(`${info.owner}/${info.repo}`);
-    setActiveTab('spec'); // land on the Spec tab (where the action toolbar lives)
     loadSpecs(); // pick up the freshly-created spec in the switcher
   };
 
@@ -303,7 +169,6 @@ export default function BuilderPage() {
     setActiveSessionId(null);
     setActiveRepo('');
     setActiveDoc({ slug: info.slug, docId: info.docId });
-    setActiveTab('spec');
     loadSpecs();
   };
 
@@ -338,7 +203,6 @@ export default function BuilderPage() {
       setActiveRepo('');
       setActiveDoc({ slug: workspaceSlug, docId });
     }
-    setActiveTab('spec');   // land on the spec so a promoted chat's doc is visible right away
   };
 
   // Rail row actions — rename / delete / promote-to-spec, so a chat is manageable in place.
@@ -397,7 +261,6 @@ export default function BuilderPage() {
   const handleSessionPromoted = (docId: string) => {
     setActiveSessionId(null);
     loadSessions(workspaceSlug);
-    setActiveTab('spec');
     const qs = workspaceSlug ? `?workspace=${encodeURIComponent(workspaceSlug)}` : '';
     apiFetch<{ specs: BuilderSpecRow[] }>(`/builder/specs${qs}`)
       .then((r) => {
@@ -425,7 +288,6 @@ export default function BuilderPage() {
     loadSpecs();
     setActiveRepo('');                              // repo-less: use the workspace Spec render
     setActiveDoc({ slug: workspaceSlug, docId });   // show it in the Spec tab (wsActive path)
-    setActiveTab('spec');
     // The spec drafts in a BACKGROUND run (promote) that doesn't stream into this chat, so the Spec
     // tab's one-shot read lands before the draft does → it looks "still empty". Poll-refresh it until
     // the content lands (bounded ~90s; each tick just bumps refreshTick → BuilderSpec refetches).
@@ -446,7 +308,6 @@ export default function BuilderPage() {
         const res = await apiFetch<{ workspaces: { slug: string; name?: string; owner_id?: string }[] }>('/workspaces');
         const arr = Array.isArray(res?.workspaces) ? res.workspaces : [];
         if (cancelled || !arr.length) return;
-        setWorkspaces(arr);
         const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
         const wsParam = params?.get('ws');  // "Open in Builder" from a workspace doc (atlas #446)
         const saved = typeof window !== 'undefined' ? localStorage.getItem('settings.workspaceSlug') : null;
@@ -507,7 +368,6 @@ export default function BuilderPage() {
             if (cancelled) return;
             setActiveRepo(`${linkOwner}/${linkRepo}`);
             setActiveDoc({ owner: linkOwner, repo: linkRepo, docId: linkDoc });
-            setActiveTab('spec');
           } else if (linkWs && linkDoc) {
             // "Open in Builder" from a WORKSPACE (repo-less) doc: /builder?ws=&doc= (atlas #446). Bind
             // it as a workspace-level spec so the Spec tab renders it and the studio treats it as the
@@ -516,7 +376,6 @@ export default function BuilderPage() {
             if (cancelled) return;
             setActiveRepo('');
             setActiveDoc({ slug: linkWs, docId: linkDoc });
-            setActiveTab('spec');
           } else {
             const first = list.find((r) => r.owner?.username);
             if (first && !wantsWorkspaceNew) setActiveRepo(`${first.owner!.username}/${first.name}`);
@@ -587,14 +446,20 @@ export default function BuilderPage() {
   }, [owner, repo, repos]);
 
   const repoBase = owner && repo ? `/${owner}/${repo}` : null;
-  // A repo-less (workspace-level) active spec — rendered in-canvas via the workspace doc route.
+  // A repo-less (workspace-level) active spec, resolved to {slug, docId}.
   const wsActive = activeDoc && !activeDoc.owner && activeDoc.slug
     ? { slug: activeDoc.slug, docId: activeDoc.docId } : null;
-  // The active spec's id: the repo-bound doc when it belongs to the focused project (drives Plan +
-  // Decisions), else the repo-less workspace doc (drives the Spec tab).
+  // The active spec's id: the repo-bound doc when it belongs to the focused project, else the
+  // repo-less workspace doc.
   const activeDocId =
     (activeDoc && activeDoc.owner === owner && activeDoc.repo === repo ? activeDoc.docId : '')
     || (wsActive?.docId ?? '');
+
+  // Open the active spec in the single Document editor — its post-approval tabs (Spec / Readiness /
+  // Context / Runs / Plan / Decisions / Preview / Details / Approvals) replace the old in-Ask canvas.
+  const openActiveInEditor = () => {
+    if (activeDocId && workspaceSlug) router.push(`/workspaces/${workspaceSlug}/docs/${activeDocId}`);
+  };
 
   // Scan repos (atlas #502): load the active spec's attached list; keep the locally-built list for a
   // not-yet-created draft (project-less), which rides the workspace-generate call.
@@ -626,15 +491,8 @@ export default function BuilderPage() {
     setScanRepos((cur) => { const next = cur.filter((r) => r.github_url !== url); persistScanRepos(next); return next; });
   };
 
-  // The active spec's row (from the cross-project list) → names + statuses the top bar.
+  // The active spec's row (from the cross-project list) → its title seeds the composer's spec chip.
   const activeSpecRow = allSpecs.find((s) => s.id === activeDocId) || null;
-  const status: { label: string; tone: Tone } = !activeDocId
-    ? { label: 'New spec', tone: 'neutral' }
-    : activeSpecRow?.readiness === 'agent_ready'
-      ? { label: 'Approved', tone: 'green' }
-      : activeSpecRow?.readiness === 'in_review'
-        ? { label: 'In review', tone: 'amber' }
-        : { label: activeSpecRow ? 'Draft' : 'Active spec', tone: 'copper' };
 
   // Pick a spec anywhere → bind both the active doc and its project (and leave session mode).
   const pickSpec = (s: BuilderSpecRow) => {
@@ -647,70 +505,15 @@ export default function BuilderPage() {
       setActiveRepo('');
       setActiveDoc({ slug: workspaceSlug, docId: s.id });
     }
-    setActiveTab('spec');  // selecting a spec → show the spec first
   };
 
 
 
   return (
-    <div className="builder-scope flex h-[calc(100vh-4rem)] flex-col gap-2 overflow-hidden bg-background p-2">
-      {/* ── Top: context bar ────────────────────────────────────────────────── */}
-      <header className="flex h-14 shrink-0 items-center gap-3 rounded-xl border border-border bg-gradient-to-r from-[hsl(var(--copper-soft))] via-background to-background px-4 shadow-panel">
-        <div className="flex items-center gap-2">
-          <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-[hsl(var(--copper))] to-[hsl(var(--terracotta))] text-white shadow-sm">
-            <Sparkles className="h-4 w-4" />
-          </span>
-          <span className="bg-gradient-to-r from-[hsl(var(--copper))] to-[hsl(var(--terracotta))] bg-clip-text text-base font-semibold text-transparent">
-            Builder
-          </span>
-        </div>
-
-        {/* Spec selection lives in the composer's + menu (+ ▸ Specs); the active spec/chat shows in
-            the right pane, so no top-bar breadcrumb here. */}
-
-        {/* Status + Open spec */}
-        <div className="ml-auto flex items-center gap-2">
-          {workspaces.length > 1 && (
-            <select
-              value={workspaceSlug}
-              onChange={(e) => {
-                const s = e.target.value;
-                if (typeof window !== 'undefined') localStorage.setItem('settings.workspaceSlug', s);
-                setWorkspaceSlug(s);
-              }}
-              title="Workspace for project-less specs (its AI key is used)"
-              className="h-8 rounded-md border bg-background px-2 text-xs"
-              aria-label="Workspace"
-            >
-              {workspaces.map((w) => <option key={w.slug} value={w.slug}>{w.name || w.slug}</option>)}
-            </select>
-          )}
-          {/* Active spec's document type — so the selected type is always visible on the top bar. */}
-          {activeDocId && !activeSessionId && activeSpecRow?.category?.name && (
-            <span className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium text-muted-foreground">
-              <FileText className="h-3 w-3 text-[hsl(var(--copper))]" />
-              {activeSpecRow.category.name}
-            </span>
-          )}
-          <span className={cn('inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium', TONE_CLS[status.tone])}>
-            <span className="h-1.5 w-1.5 rounded-full bg-current opacity-70" />
-            {status.label}
-          </span>
-          {/* At-a-glance approval-workflow stage (atlas #681) — renders only when a run exists. */}
-          {activeDocId && !activeSessionId && workspaceSlug && (
-            <ApprovalStageBadge slug={workspaceSlug} docId={activeDocId} />
-          )}
-          {/* The "…" menu (Plan issues / Release from spec) is gone — planning is the /plan command,
-              and a release is created from the repo's Releases page. */}
-          {activeDocId && repoBase && (
-            <Button asChild size="sm" variant="outline" className="h-8 gap-1.5">
-              <Link href={`${repoBase}/docs/${activeDocId}`}>
-                Open spec <ExternalLink className="h-3.5 w-3.5" />
-              </Link>
-            </Button>
-          )}
-        </div>
-      </header>
+    <div className="builder-scope flex h-screen flex-col gap-2 overflow-hidden bg-background p-2">
+      {/* No top "Ask" title bar — the left nav already labels this view, the workspace switcher lives in
+          the sidebar, and the active spec's status / "Open" live in the right Spec pane. Dropping it
+          keeps Ask chat-first and gives the panes the full height. */}
 
       {/* Import a GitHub repo as a project (leverages the workspace's GitHub App) → bind it here. */}
       <ImportRepoDialog
@@ -750,7 +553,7 @@ export default function BuilderPage() {
       )}
 
       {/* ── Panes ───────────────────────────────────────────────────────────── */}
-      <div className="flex min-h-0 flex-1 gap-2 overflow-hidden">
+      <div className="relative flex min-h-0 flex-1 gap-2 overflow-hidden">
         {/* Left: Chats rail (atlas #527) — all pre-spec chat sessions, first-class + resumable. Keeps
             chat unified with the Builder (no separate /chat tab) while making sessions visible instead
             of buried in the switcher dropdown. Workspace-scoped, so shown only with a workspace. */}
@@ -763,7 +566,7 @@ export default function BuilderPage() {
             activeSessionId={activeSessionId}
             onSelectSpec={(id) => { const s = allSpecs.find((x) => x.id === id); if (s) pickSpec(s); }}
             onSelectChat={pickSession}
-            onSelectDoc={(id) => { setActiveSessionId(null); setActiveDoc({ slug: workspaceSlug, docId: id }); setActiveTab('spec'); }}
+            onSelectDoc={(id) => { setActiveSessionId(null); setActiveDoc({ slug: workspaceSlug, docId: id }); }}
             onNewChat={newChat}
             onRenameChat={renameSession}
             onDeleteChat={deleteSession}
@@ -789,10 +592,13 @@ export default function BuilderPage() {
               onPromoted={handleSpecDrafted}
               onSpecEdited={() => { setSpecRefreshTick((t) => t + 1); loadSpecs(); }}
               onForked={(newId) => { setActiveDoc(null); setActiveRepo(''); setActiveSessionId(newId); loadSessions(workspaceSlug); }}
-              onOpenSpec={(docId) => { setActiveRepo(''); setActiveDoc({ slug: workspaceSlug, docId }); setActiveTab('spec'); }}
+              // Opening a document leaves Ask for the single Document editor (never an in-Ask editor).
+              onOpenSpec={(docId) => router.push(`/workspaces/${workspaceSlug}/docs/${docId}`)}
               onImportRepo={() => setImportOpen(true)}
               onGenerateApp={() => { setGenPrompt(''); setGenOpen(true); }}
-              onPreview={() => { setActiveTab('preview'); setPreviewTick((t) => t + 1); }}
+              // Artifacts (Spec/Preview/Plan/…) now live in the single Document editor, not an in-Ask
+              // canvas — so these open the doc there instead of switching a right-pane tab.
+              onPreview={() => openActiveInEditor()}
               onNewSpec={(cat) => { setActiveSessionId(null); setActiveDoc(null); setActiveRepo(''); setPresetCategory(cat.slug); }}
               onNewBlankSpec={() => { setActiveSessionId(null); setActiveDoc(null); setActiveRepo(''); setPresetCategory(''); }}
               specs={allSpecs}
@@ -822,9 +628,10 @@ export default function BuilderPage() {
             onClearActiveSpec={() => setActiveDoc(null)}
             onNewBlankSpec={() => { setActiveSessionId(null); setActiveDoc(null); setActiveRepo(''); setPresetCategory(''); }}
             onSpecEdited={() => { setSpecRefreshTick((t) => t + 1); loadSpecs(); }}
-            onOpenPlan={() => { setActiveTab('plan'); setPlanNonce((n) => n + 1); }}
-            onOpenAiReview={() => { setActiveTab('spec'); setAiReviewNonce((n) => n + 1); }}
-            onPreview={() => { setActiveTab('preview'); setPreviewTick((t) => t + 1); }}
+            // Plan / AI-review / Preview live in the Document editor now (no in-Ask canvas) — open there.
+            onOpenPlan={() => openActiveInEditor()}
+            onOpenAiReview={() => openActiveInEditor()}
+            onPreview={() => openActiveInEditor()}
             presetCategory={presetCategory}
             presetPrompt={presetPrompt}
           >
@@ -841,284 +648,7 @@ export default function BuilderPage() {
           )}
         </div>
 
-        {/* Right: artifact canvas */}
-        <div className="panel hidden w-[42%] max-w-[720px] shrink-0 flex-col overflow-hidden lg:flex">
-          <Tabs value={activeTab} onValueChange={setActiveTab} className="flex h-full flex-col">
-            <div className="flex items-center gap-1 border-b px-2 py-2">
-              {/* Primary + opened "More" tabs in one draggable, persisted order. Each opened "More"
-                  pill is closable with its ×; drag any pill to reorder (saved to localStorage). */}
-              {orderedPills.map((t) => {
-                const isMore = MORE_TABS.some((x) => x.v === t.v);
-                return (
-                  <TabPill
-                    key={t.v}
-                    active={activeTab === t.v}
-                    onClick={() => setActiveTab(t.v)}
-                    icon={t.icon}
-                    onClose={isMore ? () => closeMoreTab(t.v) : undefined}
-                    draggable
-                    dragging={dragTab === t.v}
-                    onDragStart={() => setDragTab(t.v)}
-                    onDragOver={(e) => e.preventDefault()}
-                    onDrop={() => onDropTab(t.v)}
-                  >
-                    {t.label}
-                  </TabPill>
-                );
-              })}
-              {VISIBLE_MORE.length > 0 && (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <button
-                    className={cn(
-                      'ml-auto inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
-                      'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
-                    )}
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    More
-                    <ChevronDown className="h-3.5 w-3.5 opacity-70" />
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  {VISIBLE_MORE.map((t) => (
-                    <DropdownMenuItem key={t.v} onClick={() => openMoreTab(t.v)} className="gap-2">
-                      <t.icon className="h-4 w-4" /> {t.label}
-                      {openedMore.includes(t.v) && <Check className="ml-auto h-3.5 w-3.5 opacity-60" />}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
-              )}
-            </div>
-
-            <div className="min-h-0 flex-1 overflow-y-auto p-4">
-              <TabsContent value="spec" className="mt-0">
-                {owner && repo ? (
-                  <>
-                    {/* Contextual action toolbar — Review ▾ (readiness + comments), AI review, History, Annotate, Share. */}
-                    {activeDocId && <SpecActions owner={owner} repo={repo} docId={activeDocId} annotate={specAnnotate} onAnnotateChange={setSpecAnnotate} openAiReviewSignal={aiReviewNonce} />}
-                    <BuilderSpec owner={owner} repo={repo} docId={activeDocId || undefined} refreshTick={specRefreshTick} annotate={specAnnotate} onAnnotateChange={setSpecAnnotate}
-                      onDraftChanged={() => { setSpecRefreshTick((t) => t + 1); loadSpecs(); }} />
-                  </>
-                ) : wsActive ? (
-                  // Repo-less (workspace-level) spec — specs are repo-independent, so it gets the same
-                  // Review/Comment/History/Share toolbar via the workspace-scoped doc routes (the
-                  // repo-only readiness/request-review/AI-review items degrade inside SpecActions).
-                  <>
-                    <SpecActions slug={wsActive.slug} docId={wsActive.docId} annotate={specAnnotate} onAnnotateChange={setSpecAnnotate} />
-                    <BuilderSpec slug={wsActive.slug} docId={wsActive.docId} refreshTick={specRefreshTick} annotate={specAnnotate} onAnnotateChange={setSpecAnnotate}
-                    onDraftChanged={() => { setSpecRefreshTick((t) => t + 1); loadSpecs(); }}
-                    onEditInChat={() => {
-                      // "Edit this version in chat" from History: focus the chat attached to this spec
-                      // (so the next message edits the just-reverted head), and refresh the Spec tab.
-                      const sess = sessions.find((s) => s.document_id === wsActive.docId);
-                      if (sess) setActiveSessionId(sess.id);
-                      setSpecRefreshTick((t) => t + 1);
-                      loadSpecs();
-                    }} />
-                  </>
-                ) : (
-                  <EmptyState icon={FileText} title="Spec" blurb="Generate or pick a spec to read it here." />
-                )}
-              </TabsContent>
-
-              <TabsContent value="plan" className="mt-0">
-                {owner && repo ? (
-                  <BuilderResume
-                    owner={owner}
-                    repo={repo}
-                    docId={activeDocId}
-                    autoPlanSignal={planNonce}
-                    onSelectSpec={(id) => setActiveDoc(id ? { owner, repo, docId: id } : null)}
-                  />
-                ) : (
-                  <EmptyState
-                    icon={LayoutGrid}
-                    title="Start from an idea"
-                    blurb="Describe what you want to build in the chat to draft a spec — no project needed. Attach or pick a project on the left for a code-grounded spec, or to resume one of its specs."
-                  />
-                )}
-              </TabsContent>
-
-              <TabsContent value="context" className="mt-0 h-full">
-                {owner && repo ? (
-                  <BuilderContext owner={owner} repo={repo} docId={activeDocId || undefined} />
-                ) : (
-                  <EmptyState icon={Network} title="Context" blurb="Once a spec is active — draft one in the chat, or pick a project's spec — ask questions grounded in it, or trace a #123, commit, or file path back to the spec it came from." />
-                )}
-              </TabsContent>
-
-              <TabsContent value="runs" className="mt-0">
-                <BuilderRuns owner={owner} repo={repo} docId={activeDocId || undefined} />
-              </TabsContent>
-
-              <TabsContent value="decisions" className="mt-0">
-                <BuilderDecisions owner={owner} repo={repo} docId={activeDocId || null} />
-              </TabsContent>
-
-              {/* Readiness = merged Changes + Impact (atlas #629): the full readiness workspace (coverage,
-                  assumptions, open questions, capture-a-change) + the graph blast-radius/referenced-terms.
-                  BuilderImpact runs graphOnly so it adds only its unique graph bits, no duplication. */}
-              <TabsContent value="readiness" className="mt-0">
-                {activeDocId && workspaceSlug ? (
-                  <div className="space-y-6">
-                    <BuilderChanges slug={workspaceSlug} docId={activeDocId} />
-                    <BuilderImpact slug={workspaceSlug} docId={activeDocId} owner={owner} repo={repo} graphOnly />
-                  </div>
-                ) : workspaceSlug ? (
-                  <BuilderChangesDigest
-                    slug={workspaceSlug}
-                    onOpenSpec={(docId) => { setActiveSessionId(null); setActiveDoc({ slug: workspaceSlug, docId }); }}
-                  />
-                ) : (
-                  <p className="py-8 text-center text-sm text-muted-foreground">Select a workspace.</p>
-                )}
-              </TabsContent>
-
-              <TabsContent value="preview" className="mt-0 h-full">
-                {activeDocId ? (
-                  <SpecPreviewPane docId={activeDocId} refreshSignal={previewTick} />
-                ) : (
-                  <EmptyState
-                    icon={Monitor}
-                    title="Preview"
-                    blurb="Open a spec, then run /preview in the chat to render an HTML prototype of it here."
-                  />
-                )}
-              </TabsContent>
-
-              <TabsContent value="details" className="mt-0">
-                {owner && repo && activeDocId ? (
-                  <div className="space-y-3">
-                    <SpecParticipantsPanel owner={owner} repo={repo} docId={activeDocId} />
-                    <DocumentPropertiesPanel owner={owner} repo={repo} docId={activeDocId} />
-                    <AcAttributionPanel owner={owner} repo={repo} docId={activeDocId} />
-                    <DocumentGovernancePanel owner={owner} repo={repo} docId={activeDocId} />
-                  </div>
-                ) : (
-                  <EmptyState icon={SlidersHorizontal} title="Governance" blurb="Pick or draft a spec to manage its properties, AC attribution, and retention / legal hold here." />
-                )}
-              </TabsContent>
-
-              <TabsContent value="history" className="mt-0">
-                {activeDocId && workspaceSlug ? (
-                  <ApprovalJourney slug={workspaceSlug} docId={activeDocId} />
-                ) : (
-                  <EmptyState icon={History} title="History" blurb="Pick or draft a spec to see its approval journey — every stage decision, question, answer, and the final approval, with who did it and when." />
-                )}
-              </TabsContent>
-
-              <TabsContent value="design" className="mt-0">
-                <EmptyState
-                  icon={PenTool}
-                  title="Design"
-                  blurb="Design artifacts and mockups for the active spec will render here (Figma integration is a later phase)."
-                />
-              </TabsContent>
-
-              <TabsContent value="test" className="mt-0">
-                <EmptyState
-                  icon={ClipboardCheck}
-                  title="Test Report"
-                  blurb="The coding agent's end-to-end test report artifact — with the Verified badge once a human attests. (The live run list is in the Runs tab.)"
-                />
-              </TabsContent>
-            </div>
-          </Tabs>
-        </div>
       </div>
-    </div>
-  );
-}
-
-function TabPill({
-  active,
-  onClick,
-  onClose,
-  icon: Icon,
-  children,
-  draggable,
-  dragging,
-  onDragStart,
-  onDragOver,
-  onDrop,
-}: {
-  active: boolean;
-  onClick: () => void;
-  onClose?: () => void;
-  icon: React.ComponentType<{ className?: string }>;
-  children: React.ReactNode;
-  draggable?: boolean;
-  dragging?: boolean;
-  onDragStart?: React.DragEventHandler<HTMLSpanElement>;
-  onDragOver?: React.DragEventHandler<HTMLSpanElement>;
-  onDrop?: React.DragEventHandler<HTMLSpanElement>;
-}) {
-  return (
-    <span
-      draggable={draggable}
-      onDragStart={onDragStart}
-      onDragOver={onDragOver}
-      onDrop={onDrop}
-      className={cn(
-        'inline-flex items-center rounded-lg text-xs font-medium transition-colors',
-        draggable && 'cursor-grab active:cursor-grabbing',
-        dragging && 'opacity-50',
-        active
-          ? 'bg-[hsl(var(--copper))] text-white shadow-sm'
-          : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
-      )}
-    >
-      <button onClick={onClick} className={cn('inline-flex items-center gap-1.5 py-1.5 pl-2.5', onClose ? 'pr-1' : 'pr-2.5')}>
-        <Icon className="h-3.5 w-3.5" /> {children}
-      </button>
-      {onClose && (
-        <button
-          type="button"
-          aria-label="Close tab"
-          onClick={(e) => { e.stopPropagation(); onClose(); }}
-          className={cn('mr-1 rounded p-0.5 opacity-60 hover:opacity-100', active ? 'hover:bg-white/20' : 'hover:bg-accent-foreground/10')}
-        >
-          <X className="h-3 w-3" />
-        </button>
-      )}
-    </span>
-  );
-}
-
-function EmptyState({
-  icon: Icon,
-  title,
-  blurb,
-  links = [],
-}: {
-  icon: React.ComponentType<{ className?: string }>;
-  title: string;
-  blurb: string;
-  links?: { href: string; label: string; icon: React.ComponentType<{ className?: string }> }[];
-}) {
-  return (
-    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-[hsl(var(--copper-border))] bg-[hsl(var(--copper-soft))]/40 px-6 py-12 text-center">
-      <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-background text-[hsl(var(--copper))] shadow-sm">
-        <Icon className="h-6 w-6" />
-      </div>
-      <div className="text-sm font-semibold">{title}</div>
-      <p className="mt-1 max-w-xs text-xs text-muted-foreground">{blurb}</p>
-      {links.length > 0 && (
-        <div className="mt-4 flex flex-wrap justify-center gap-2">
-          {links.map((l) => (
-            <Link
-              key={l.href}
-              href={l.href}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[hsl(var(--copper-border))] bg-background px-2.5 py-1.5 text-xs font-medium text-[hsl(var(--copper))] hover:bg-[hsl(var(--copper-soft))]"
-            >
-              <l.icon className="h-3.5 w-3.5" /> {l.label}
-              <ArrowRight className="h-3 w-3 opacity-60" />
-            </Link>
-          ))}
-        </div>
-      )}
     </div>
   );
 }

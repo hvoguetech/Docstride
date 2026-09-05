@@ -15,6 +15,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Loader2, Lock, PenLine } from 'lucide-react';
 import { ApprovalStageBadge } from '@/components/approvals/approval-stage-badge';
+import { ApprovalJourney } from '@/components/approvals/approval-journey';
 import { RepoDocSurface } from '@/app/(app)/[owner]/[repo]/docs/[docId]/repo-doc-surface';
 import { SpecParticipantsPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/spec-participants-panel';
 
@@ -78,35 +79,51 @@ export function WorkspaceDocReader({ slug, docId }: { slug: string; docId: strin
   const md = doc.current_revision?.content_text?.trim();
   const html = doc.current_revision?.content_html?.trim();
   const readiness = doc.readiness ? (READINESS_LABEL[doc.readiness] ?? doc.readiness) : null;
+  const readinessPill = doc.readiness === 'agent_ready' ? 'pill-ok'
+    : doc.readiness === 'in_review' ? 'pill-warn' : 'pill-muted';
 
   return (
-    <div className="max-w-3xl">
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <h1 className="t-h1">{doc.title || 'Untitled spec'}</h1>
-        {readiness && <Badge variant="secondary">{readiness}</Badge>}
-        {doc.is_locked && <Badge variant="outline" className="gap-1"><Lock className="h-3 w-3" /> Locked</Badge>}
-        {doc.scaffold_generated && <Badge variant="outline" title="Seeded by the product scaffold — safe-regen never overwrites your edits">Generated</Badge>}
-        {/* At-a-glance approval-workflow stage (atlas #681) — renders only when a run exists. */}
-        <ApprovalStageBadge slug={slug} docId={docId} />
-        {/* Open this spec in the Builder to refine it via chat (atlas #446). */}
-        <Button asChild size="sm" variant="outline" className="ml-auto h-8 gap-1.5">
-          <Link href={`/builder?ws=${slug}&doc=${docId}`}><PenLine className="h-3.5 w-3.5" /> Open in Builder</Link>
-        </Button>
+    <div className="flex h-full min-h-0">
+      {/* Document body — a card on the canvas (the design's isDoc). */}
+      <div className="min-w-0 flex-1 overflow-y-auto px-6 py-8">
+        <div className="mx-auto max-w-[760px]">
+          <div className="mb-4 flex flex-wrap items-center gap-2">
+            {readiness && <span className={`pill ${readinessPill}`}><span className="dot" />{readiness}</span>}
+            {doc.is_locked && <Badge variant="outline" className="gap-1"><Lock className="h-3 w-3" /> Locked</Badge>}
+            {doc.scaffold_generated && <Badge variant="outline" title="Seeded by the product scaffold — safe-regen never overwrites your edits">Generated</Badge>}
+            {/* At-a-glance approval-workflow stage (atlas #681) — renders only when a run exists. */}
+            <ApprovalStageBadge slug={slug} docId={docId} />
+            {/* Open this spec in the Builder to refine it via chat (atlas #446). */}
+            <Button asChild size="sm" variant="outline" className="ml-auto h-8 gap-1.5">
+              <Link href={`/builder?ws=${slug}&doc=${docId}`}><PenLine className="h-3.5 w-3.5" /> Open in Builder</Link>
+            </Button>
+          </div>
+          <div className="rounded-[16px] border border-border bg-card p-10 shadow-panel">
+            <h1 className="mb-5 text-[28px] font-semibold leading-tight tracking-tight">{doc.title || 'Untitled spec'}</h1>
+            {md ? (
+              <article className="prose prose-sm max-w-none dark:prose-invert"
+                dangerouslySetInnerHTML={{ __html: renderMarkdown(md) }} />
+            ) : html ? (
+              <article className="prose prose-sm max-w-none dark:prose-invert" dangerouslySetInnerHTML={{ __html: html }} />
+            ) : (
+              <p className="py-12 text-sm text-muted-foreground">
+                This spec has no content yet. It’s still being drafted — check back once the run completes.
+              </p>
+            )}
+          </div>
+        </div>
       </div>
-      {md ? (
-        <article className="prose prose-sm max-w-none dark:prose-invert"
-          dangerouslySetInnerHTML={{ __html: renderMarkdown(md) }} />
-      ) : html ? (
-        <article className="prose prose-sm max-w-none dark:prose-invert" dangerouslySetInnerHTML={{ __html: html }} />
-      ) : (
-        <p className="py-12 text-sm text-muted-foreground">
-          This spec has no content yet. It’s still being drafted — check back once the run completes.
-        </p>
-      )}
 
-      <div className="mt-8">
-        <SpecParticipantsPanel slug={slug} docId={docId} title={doc.title} />
-      </div>
+      {/* Right rail — approval journey (reviewers/timeline) + participants (the design's doc side panel). */}
+      <aside className="w-[352px] shrink-0 overflow-y-auto border-l border-border bg-card">
+        <div className="space-y-3 p-3">
+          <div>
+            <div className="mb-2 px-1 text-[10.5px] font-semibold uppercase tracking-[.07em] text-muted-foreground">Approval</div>
+            <ApprovalJourney slug={slug} docId={docId} />
+          </div>
+          <SpecParticipantsPanel slug={slug} docId={docId} title={doc.title} />
+        </div>
+      </aside>
     </div>
   );
 }

@@ -17,7 +17,8 @@ import { useParams, useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/use-api';
 import { toast } from 'sonner';
-import { ShieldCheck, Inbox, CheckCircle2, BookOpen, Network, Loader2, SlidersHorizontal, RefreshCw } from 'lucide-react';
+import { Inbox, CheckCircle2, BookOpen, Network, Loader2, SlidersHorizontal, RefreshCw } from 'lucide-react';
+import { SettingsHeader } from '@/components/settings/settings-header';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogTrigger } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
@@ -75,14 +76,11 @@ export default function WorkspaceGovernancePage() {
   );
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6 p-4">
-      <div>
-        <h1 className="flex items-center gap-2 t-h1"><ShieldCheck className="h-6 w-6" /> Governance</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Agents propose and surface options; humans decide. Approve proposals, review decisions, and
-          keep the workspace glossary &amp; knowledge graph clean.
-        </p>
-      </div>
+    <div className="space-y-6">
+      <SettingsHeader
+        title="Governance"
+        description="Agents propose and surface options; humans decide. Approve pending proposals, review the decisions made, and manage the workspace glossary."
+      />
 
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
