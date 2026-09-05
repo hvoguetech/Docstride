@@ -250,6 +250,113 @@ async def dedup_last(
     return _last_scan(db, repository.workspace_id, "dedup")
 
 
+def _resolve_shared_docs(db: Session, namespace: str, a: str, b: str, limit: int = 50) -> list[dict]:
+    """The docs mentioning BOTH dedup terms, resolved to real Atlas documents (atlas #684). Calls
+    graph-svc for the doc NODE ids, strips the ``<namespace>:`` prefix to the document UUID, and joins
+    titles from Postgres. Best-effort: unresolvable/foreign nodes are dropped."""
+    from ..models.document import Document
+    res = _call("/dedup/shared-docs", {"namespace": namespace, "a": a, "b": b, "limit": limit})
+    prefix = f"{namespace}:"
+    ids: list[str] = []
+    for d in (res.get("docs") or []):
+        nid = d.get("id") or ""
+        ids.append(nid[len(prefix):] if nid.startswith(prefix) else nid)
+    if not ids:
+        return []
+    import uuid as _uuid
+    valid = []
+    for i in ids:
+        try:
+            valid.append(_uuid.UUID(i))
+        except (ValueError, TypeError):
+            continue
+    if not valid:
+        return []
+    rows = db.query(Document.id, Document.title).filter(Document.id.in_(valid)).all()
+    return [{"document_id": str(r[0]), "title": r[1]} for r in rows]
+
+
+def _doc_titles_for(db: Session, namespace: str, namespaced_ids: list[str]) -> dict:
+    """Resolve namespaced doc node ids (``<ns>:<uuid>``) → {namespaced_id: (document_id, title)} via
+    Postgres, for linking source docs (atlas #685). Best-effort — unresolvable ids are omitted."""
+    import uuid as _uuid
+    from ..models.document import Document
+    prefix = f"{namespace}:"
+    by_uuid: dict = {}
+    for nid in namespaced_ids:
+        raw = nid[len(prefix):] if nid.startswith(prefix) else nid
+        try:
+            by_uuid[_uuid.UUID(raw)] = nid
+        except (ValueError, TypeError):
+            continue
+    if not by_uuid:
+        return {}
+    rows = db.query(Document.id, Document.title).filter(Document.id.in_(list(by_uuid.keys()))).all()
+    return {by_uuid[r[0]]: (str(r[0]), r[1]) for r in rows}
+
+
+def _enrich_conflict_docs(db: Session, namespace: str, result: dict) -> dict:
+    """Stamp each conflict definition's ``doc`` (a namespaced node id) with ``document_id`` + ``doc_title``
+    so the panel can link to the source doc (atlas #685). Mutates + returns ``result``."""
+    if not isinstance(result, dict):
+        return result
+    conflicts = result.get("conflicts") or []
+    ids = {d.get("doc") for c in conflicts for d in (c.get("definitions") or []) if d.get("doc")}
+    titles = _doc_titles_for(db, namespace, list(ids)) if ids else {}
+    for c in conflicts:
+        for d in (c.get("definitions") or []):
+            hit = titles.get(d.get("doc"))
+            if hit:
+                d["document_id"], d["doc_title"] = hit
+    return result
+
+
+@router.get("/dedup/shared-docs")
+async def dedup_shared_docs(
+    owner: str, repo: str, a: str, b: str, limit: int = 50,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The documents that mention BOTH terms of a dedup pair — the evidence behind the merge (atlas
+    #684). ``a``/``b`` are the two term node ids from the suggestion."""
+    repository = _repo(owner, repo, db, current_user)
+    _require_graph()
+    return {"docs": _resolve_shared_docs(db, _ns(repository), a, b, limit=limit)}
+
+
+def _resolve_term_docs(db: Session, namespace: str, term_id: str, limit: int = 200) -> list[dict]:
+    """The docs mentioning a single term, resolved to real Atlas documents (atlas #693). Same shape as
+    _resolve_shared_docs: strips the ``<namespace>:`` prefix off doc node ids → document titles."""
+    from ..models.document import Document
+    import uuid as _uuid
+    res = _call("/term-docs", {"namespace": namespace, "term_id": term_id, "limit": limit})
+    prefix = f"{namespace}:"
+    valid = []
+    for d in (res.get("docs") or []):
+        nid = d.get("id") or ""
+        raw = nid[len(prefix):] if nid.startswith(prefix) else nid
+        try:
+            valid.append(_uuid.UUID(raw))
+        except (ValueError, TypeError):
+            continue
+    if not valid:
+        return []
+    rows = db.query(Document.id, Document.title).filter(Document.id.in_(valid)).all()
+    return [{"document_id": str(r[0]), "title": r[1]} for r in rows]
+
+
+@router.get("/terms/mention-docs")
+async def term_mention_docs(
+    owner: str, repo: str, term_id: str, limit: int = 200,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The documents a glossary term appears in — so the All-terms list can show which docs (atlas #693)."""
+    repository = _repo(owner, repo, db, current_user)
+    _require_graph()
+    return {"docs": _resolve_term_docs(db, _ns(repository), term_id, limit=limit)}
+
+
 class DedupMergeBody(BaseModel):
     from_id: str
     into_id: str
@@ -350,6 +457,7 @@ async def conflicts(
     result = _call_post("/conflict/suggest",
                         {"namespace": _ns(repository), "documents": docs, "min_docs": md,
                          "limit": limit, "resolved": resolved, **_conflict_body(policy)})
+    result = _enrich_conflict_docs(db, _ns(repository), result)  # link source docs (atlas #685)
     _store_scan(db, repository.workspace_id, "conflicts", result, {"min_docs": md, "limit": limit},
                 current_user.id)
     return result
@@ -1170,6 +1278,30 @@ async def ws_dedup_last(
     return _last_scan(db, workspace.id, "dedup")
 
 
+@ws_router.get("/dedup/shared-docs")
+async def ws_dedup_shared_docs(
+    slug: str, a: str, b: str, limit: int = 50,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The documents mentioning BOTH terms of a dedup pair — the merge evidence (atlas #684)."""
+    workspace = _workspace(slug, db, current_user)
+    _require_graph()
+    return {"docs": _resolve_shared_docs(db, _ns_ws(workspace), a, b, limit=limit)}
+
+
+@ws_router.get("/terms/mention-docs")
+async def ws_term_mention_docs(
+    slug: str, term_id: str, limit: int = 200,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The documents a glossary term appears in (atlas #693) — repo-less-friendly twin."""
+    workspace = _workspace(slug, db, current_user)
+    _require_graph()
+    return {"docs": _resolve_term_docs(db, _ns_ws(workspace), term_id, limit=limit)}
+
+
 @ws_router.post("/dedup/merge", status_code=201)
 async def ws_dedup_merge(
     slug: str, body: DedupMergeBody,
@@ -1249,6 +1381,7 @@ async def ws_conflicts(
     result = _call_post("/conflict/suggest",
                         {"namespace": _ns_ws(workspace), "documents": docs, "min_docs": md,
                          "limit": limit, "resolved": resolved, **_conflict_body(policy)})
+    result = _enrich_conflict_docs(db, _ns_ws(workspace), result)  # link source docs (atlas #685)
     _store_scan(db, workspace.id, "conflicts", result, {"min_docs": md, "limit": limit},
                 current_user.id)
     return result
@@ -1334,6 +1467,13 @@ class PolicyUpdateBody(BaseModel):
     min_docs: int | None = None
     band_high: float | None = None
     conflict_confidence_floor: float | None = None
+    # Glossary-grounded generation knobs (atlas #687).
+    glossary_grounding: str | None = None
+    glossary_scope: str | None = None
+    glossary_binding: str | None = None
+    glossary_include_aliases: bool | None = None
+    glossary_autocheck: bool | None = None
+    glossary_autopropose: bool | None = None
     reason: str = ""
     reset_to_default: bool = False    # null every knob → revert this scope to the inherited defaults
 
@@ -1383,15 +1523,18 @@ async def ws_graph_config_update(
 
     from ..models.graph_quality_config import (
         GraphQualityConfig, GraphQualityConfigAudit, GRAPH_QUALITY_FIELDS, GRAPH_QUALITY_BOUNDS,
-        GRAPH_QUALITY_DEFAULTS, _coerce,
+        GRAPH_QUALITY_ENUMS, GRAPH_QUALITY_DEFAULTS, _coerce,
     )
 
-    # Validate every supplied knob against its bounds before touching the row.
+    # Validate every supplied knob against its bounds (numeric) or allowed values (enum) before touching.
     supplied = {f: getattr(body, f) for f in GRAPH_QUALITY_FIELDS if getattr(body, f) is not None}
     for f, v in supplied.items():
         lo, hi = GRAPH_QUALITY_BOUNDS.get(f, (None, None))
         if lo is not None and not (lo <= v <= hi):
             raise HTTPException(status_code=422, detail=f"{f} must be between {lo} and {hi}")
+        allowed = GRAPH_QUALITY_ENUMS.get(f)
+        if allowed is not None and v not in allowed:
+            raise HTTPException(status_code=422, detail=f"{f} must be one of {list(allowed)}")
 
     row = db.query(GraphQualityConfig).filter(GraphQualityConfig.workspace_id == workspace.id).first()
     if row is None:

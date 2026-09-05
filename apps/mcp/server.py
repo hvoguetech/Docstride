@@ -1181,6 +1181,53 @@ def create_document(
 
 
 @mcp.tool()
+def request_document_review(doc_id: str, reviewer_usernames: str,
+                            owner: str = "", repo: str = "") -> Any:
+    """Route a document into specific people's review queues (the handoff step). ``reviewer_usernames``
+    is a comma-separated list of workspace usernames — each gets a pending review of this document (it
+    appears in their Reviews queue). Use this to hand a document to the right reviewer(s). Requires write
+    access to the doc; the review decision itself stays human. Returns {status, reviewers}."""
+    o, r = _repo(owner, repo)
+    names = [u.strip().lstrip("@") for u in (reviewer_usernames or "").split(",") if u.strip()]
+    if not names:
+        raise ValueError("reviewer_usernames is required — comma-separated workspace usernames")
+    return _request("POST", f"/repos/{o}/{r}/documents/{doc_id}/request-review",
+                    json={"reviewer_usernames": names})
+
+
+@mcp.tool()
+def list_review_queue(status: str = "pending") -> Any:
+    """List the documents in the CALLING identity's review queue — every document routed to them for
+    review, across all repos. ``status`` filters by pending | approved | changes_requested (default
+    pending). Returns each review's document (id, title), owning owner/repo, who requested it, when, the
+    reviewed revision, and open-comment count. (Scoped to whoever the API key/agent authenticates as.)"""
+    params = {"status": status} if status else None
+    return _request("GET", "/reviews", params=params)
+
+
+@mcp.tool()
+def list_document_reviewers(doc_id: str, owner: str = "", repo: str = "") -> Any:
+    """Show who a document is currently routed to for review + each reviewer's decision (pending /
+    approved / changes_requested), plus the document's rolled-up review_status. Use to see the state of a
+    handoff before re-routing."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/documents/{doc_id}/reviews")
+
+
+@mcp.tool()
+def submit_document_review(doc_id: str, decision: str, body: str = "",
+                           owner: str = "", repo: str = "") -> Any:
+    """Record the calling reviewer's decision on a document routed to them. ``decision`` is 'approved' or
+    'changes_requested'; ``body`` is an optional note. Only a routed (pending) reviewer may act, on their
+    own review. When all reviewers approve, the document's review_status rolls up to approved."""
+    o, r = _repo(owner, repo)
+    if decision not in ("approved", "changes_requested"):
+        raise ValueError("decision must be 'approved' or 'changes_requested'")
+    return _request("POST", f"/repos/{o}/{r}/documents/{doc_id}/reviews",
+                    json={"status": decision, "body": body or None})
+
+
+@mcp.tool()
 def update_document(doc_id: str, content: str, summary: str = "",
                     owner: str = "", repo: str = "") -> Any:
     """Replace a spec/document's BODY with new content (creates a new revision).

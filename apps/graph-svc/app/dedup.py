@@ -30,6 +30,13 @@ def _tokens(s: str) -> List[str]:
     return [t for t in re.sub(r"[^a-z0-9]+", " ", (s or "").lower()).split() if t]
 
 
+def _norm_label(s: str) -> str:
+    """Aggressive normalize for the identical-label guard: lower + drop all non-alphanumeric. So
+    'MCP'=='MCP' and 'human-gated'=='human gated' collapse, but 'Credit Card' != 'Credit Cards' and
+    'idempotency key' != 'idempotency keys' stay distinct (real singular/plural pairs)."""
+    return re.sub(r"[^a-z0-9]+", "", (s or "").lower())
+
+
 def _acronym(tokens: List[str]) -> str:
     return "".join(t[0] for t in tokens if t and t not in _STOP)
 
@@ -78,7 +85,15 @@ def candidate_pairs(terms: List[tuple], jaccard: float = 0.5, acronym: bool = Tr
             if contained or jac >= jaccard:
                 cands.add(frozenset((a, b)))
 
-    return [tuple(p) for p in cands][:_MAX_CANDIDATES]
+    # Drop identical-label pairs — two distinct nodes with the SAME label are a duplicate-node artifact
+    # (e.g. stale/pre-reconcile data), not a useful human review ("MCP → MCP" carries no decision). A
+    # real singular/plural or acronym pair has different normalized labels and is kept (atlas #683).
+    out: List[Tuple[str, str]] = []
+    for p in cands:
+        a, b = tuple(p)
+        if _norm_label(lab[a][0]) != _norm_label(lab[b][0]):
+            out.append((a, b))
+    return out[:_MAX_CANDIDATES]
 
 
 _ADJ_SYSTEM = (

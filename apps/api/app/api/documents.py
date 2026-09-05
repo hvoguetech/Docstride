@@ -5659,6 +5659,38 @@ def _locate_section(content: str, title: str):
     return None
 
 
+@router.post("/{doc_id}/glossary-check")
+async def glossary_check_document(
+    owner: str, repo: str, doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Check this document against the authored glossary (atlas #688) — flag coined synonyms + terms
+    used in contradiction of their definition, filing each as an open question on the doc. Returns the
+    findings + how many new questions were filed."""
+    from ..services import glossary_check
+    repository, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
+    ws_id = getattr(document, "workspace_id", None) or getattr(repository, "workspace_id", None)
+    findings = glossary_check.check_document(db, document, ws_id)
+    filed = glossary_check.file_findings(db, document, findings)
+    return {"findings": findings, "filed": filed}
+
+
+@router.post("/{doc_id}/glossary-propose-terms")
+async def glossary_propose_terms(
+    owner: str, repo: str, doc_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Propose glossary definitions for domain terms this doc introduces that aren't defined yet (atlas
+    #689) — creates 'suggested' definitions a human verifies in the Glossary. Returns the proposals."""
+    from ..services import glossary_authoring
+    repository, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
+    ws_id = getattr(document, "workspace_id", None) or getattr(repository, "workspace_id", None)
+    proposed = glossary_authoring.propose_terms(db, document, ws_id, actor_id=current_user.id)
+    return {"proposed": proposed, "count": len(proposed)}
+
+
 @router.post("/{doc_id}/sections/refine")
 async def refine_section(
     owner: str, repo: str, doc_id: str,
@@ -5701,6 +5733,13 @@ async def refine_section(
     )
     user = (f"Document: {document.title}\n\nInstruction: {body.instruction}\n\n"
             f"Section to rewrite:\n\"\"\"\n{block}\n\"\"\"")
+    # Authored glossary grounding (atlas #687) — relevant to this section + the instruction. Fail-open.
+    from ..services import glossary_grounding
+    _gloss = glossary_grounding.build_block(
+        db, workspace_id=getattr(document, "workspace_id", None), scope_text=f"{body.instruction}\n\n{block}",
+        repository=repository)
+    if _gloss:
+        user = f"{_gloss}\n\n{user}"
     new_block = (call_llm(system, user, model=creds.model, api_key=creds.api_key) or "").strip()
     if not new_block:
         raise HTTPException(status_code=502, detail="The writer returned no content for that section.")

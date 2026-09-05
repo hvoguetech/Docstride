@@ -183,6 +183,13 @@ def refine_body(db: Session, document: Document, repository: Optional[Repository
     refs_block = _reference_context(db, reference_document_ids)
     if refs_block:
         user = f"{refs_block}\n\n{user}"
+    # Authored glossary grounding (atlas #687) — canonical terminology relevant to the current doc + the
+    # requested change, so a refine keeps the vocabulary coherent (repo + repo-less). Fail-open.
+    from . import glossary_grounding
+    _gloss = glossary_grounding.build_block(
+        db, workspace_id=ws_id, scope_text=f"{instruction}\n\n{content}", repository=repository)
+    if _gloss:
+        user = f"{_gloss}\n\n{user}"
     revised = _strip_fence(call_llm(system, user, model=creds.model, api_key=creds.api_key,
                                     stage="spec_writer", workspace_slug=workspace_slug))
     if not revised:

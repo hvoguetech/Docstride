@@ -38,3 +38,19 @@ def test_jaccard_threshold_controls_recall():
     terms = [("t:ua", "user account", 2), ("t:up", "user profile", 3)]
     assert not _has(candidate_pairs(terms), "t:ua", "t:up")             # 0.33 < 0.5 default → dropped
     assert _has(candidate_pairs(terms, jaccard=0.3), "t:ua", "t:up")    # relaxed recall → candidate
+
+
+def test_identical_label_pairs_are_dropped():
+    """Two distinct nodes with the SAME label (a duplicate-node artifact) never surface as a review
+    candidate — 'MCP → MCP' carries no decision (atlas #683)."""
+    terms = [("t:mcp1", "MCP", 2), ("t:mcp2", "MCP", 3),                  # identical → dropped
+             ("t:hg1", "human-gated", 1), ("t:hg2", "human gated", 1)]    # punct-only diff → dropped
+    assert not _has(candidate_pairs(terms), "t:mcp1", "t:mcp2")
+    assert not _has(candidate_pairs(terms), "t:hg1", "t:hg2")
+
+
+def test_singular_plural_pairs_still_kept():
+    """A real singular/plural pair has DIFFERENT normalized labels → still a candidate (the guard must
+    not over-filter)."""
+    terms = [("t:ck", "Credit Card", 2), ("t:cks", "Credit Cards", 3)]
+    assert _has(candidate_pairs(terms), "t:ck", "t:cks")

@@ -17,17 +17,17 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiFetch } from '@/lib/use-api';
 import { toast } from 'sonner';
-import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card';
+import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
-import { Loader2, GitMerge, AlertTriangle, Combine, ArrowRight, Trash2, CheckCircle2, BookOpen, Link2, Pencil, ListTree, Ban, Search, RotateCcw, EyeOff } from 'lucide-react';
+import { Loader2, GitMerge, AlertTriangle, Combine, ArrowRight, Trash2, CheckCircle2, BookOpen, Link2, Pencil, ListTree, Ban, Search, RotateCcw, EyeOff, Plus, Sparkles } from 'lucide-react';
 
 interface RepoOpt { id: string; name: string; owner?: { username: string } | null }
 interface TermRef { id: string; label: string; docs: number }
 interface DedupPair { a: TermRef; b: TermRef; canonical: string; confidence: number; band?: string; shared_docs: number }
 interface ConflictItem { term_id: string; label: string; confidence: number; band?: string; summary?: string;
-  definitions: { doc: string; snippet: string }[] }
+  definitions: { doc: string; snippet: string; document_id?: string; doc_title?: string }[] }
 interface Alias { alias_term_id: string; canonical_term_id: string; alias_label: string; canonical_label: string;
   reason?: string | null; created_at?: string | null }
 interface Resolution { term_id: string; label: string; canonical_definition: string;
@@ -70,10 +70,16 @@ function agoLabel(iso: string | null | undefined): string {
 
 type LastRun = { ran_at: string | null; ran_by_username: string | null };
 
+type SubTab = 'terms' | 'cleanup' | 'activity';
+
 export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
   // Workspace-first (atlas #644): every glossary op addresses the workspace directly — no repo selector.
   const wsBase = wsSlug ? `/workspaces/${wsSlug}/graph` : null;
   const base = wsBase;
+  // Sub-navigation so the 7 sections aren't one scrolling wall (atlas #692): Terms (author + browse),
+  // Cleanup (duplicates + conflicts), Activity (applied merges / resolved / removed).
+  const [sub, setSub] = useState<SubTab>('terms');
+  const [showDefForm, setShowDefForm] = useState(false);
 
   // Applied merges — cheap (Postgres), auto-load.
   const [aliases, setAliases] = useState<Alias[] | null>(null);
@@ -91,6 +97,21 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
   const [dupeBusy, setDupeBusy] = useState(false);
   const [proposing, setProposing] = useState<string | null>(null);
   const [proposed, setProposed] = useState<Set<string>>(new Set());
+  // Lazily-fetched "which docs mention both terms" evidence, per pair key (atlas #684).
+  const [sharedDocs, setSharedDocs] = useState<Record<string, { document_id: string; title: string }[]>>({});
+  const [sharedBusy, setSharedBusy] = useState<string | null>(null);
+  const toggleSharedDocs = async (p: DedupPair) => {
+    if (!base) return;
+    const key = `${p.a.id}|${p.b.id}`;
+    if (sharedDocs[key]) { setSharedDocs((m) => { const n = { ...m }; delete n[key]; return n; }); return; }  // collapse
+    setSharedBusy(key);
+    try {
+      const r = await apiFetch<{ docs: { document_id: string; title: string }[] }>(
+        `${base}/dedup/shared-docs?a=${encodeURIComponent(p.a.id)}&b=${encodeURIComponent(p.b.id)}`);
+      setSharedDocs((m) => ({ ...m, [key]: r.docs || [] }));
+    } catch (e: any) { toast.error(e?.message || 'Could not load shared docs'); }
+    finally { setSharedBusy(null); }
+  };
   const scanDupes = async () => {
     if (!base) return;
     setDupeBusy(true);
@@ -251,6 +272,21 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
   }, [wsBase]);
   useEffect(() => { loadAllTerms(); }, [loadAllTerms]);
 
+  // Which docs a term appears in — lazily fetched per term_id, click to expand (atlas #693).
+  const [termDocs, setTermDocs] = useState<Record<string, { document_id: string; title: string }[]>>({});
+  const [termDocsBusy, setTermDocsBusy] = useState<string | null>(null);
+  const toggleTermDocs = async (t: AllTerm) => {
+    if (!wsBase) return;
+    if (termDocs[t.term_id]) { setTermDocs((m) => { const n = { ...m }; delete n[t.term_id]; return n; }); return; }
+    setTermDocsBusy(t.term_id);
+    try {
+      const r = await apiFetch<{ docs: { document_id: string; title: string }[] }>(
+        `${wsBase}/terms/mention-docs?term_id=${encodeURIComponent(t.term_id)}`);
+      setTermDocs((m) => ({ ...m, [t.term_id]: r.docs || [] }));
+    } catch (e: any) { toast.error(e?.message || 'Could not load documents'); }
+    finally { setTermDocsBusy(null); }
+  };
+
   const [blocked, setBlocked] = useState<Blocked[] | null>(null);
   const loadBlocked = useCallback(async () => {
     if (!wsBase) { setBlocked(null); return; }
@@ -289,46 +325,58 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
   const filteredTerms = (allTerms ?? []).filter(
     (t) => !termQuery.trim() || t.label.toLowerCase().includes(termQuery.trim().toLowerCase()));
 
+  if (!wsBase) return null;
+  const cleanupCount = (dupes?.length ?? 0) + (conflicts?.length ?? 0);
+  const activityCount = (aliases?.length ?? 0) + (resolutions?.length ?? 0) + (blocked?.length ?? 0);
+  const countChip = (n: number) => n > 0
+    ? <span className="ml-1 rounded-full bg-muted px-1.5 text-[10px] tabular-nums text-muted-foreground">{n}</span> : null;
+
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2"><Combine className="h-5 w-5" /> Glossary quality</CardTitle>
-        <CardDescription>
-          Find near-duplicate glossary terms (e.g. OMS ↔ Order Management System) and terms defined
-          differently across documents. Detection is AI-assisted — a human approves every merge; nothing
-          is changed automatically.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-5">
-        {wsSlug && (
-          <p className="text-[11px] text-muted-foreground">
-            Proposed merges &amp; conflict resolutions are approved in{' '}
-            <a href={`/workspaces/${wsSlug}/governance`} className="text-primary hover:underline">Governance</a>.
-          </p>
-        )}
-        {/* Definitions — workspace-scoped authoring (atlas #642); available even with no repo tools. */}
-        {wsBase && (
+    <div className="space-y-3">
+      {wsSlug && (
+        <p className="text-[11px] text-muted-foreground">
+          Detection is AI-assisted; a human approves every change in{' '}
+          <a href={`/workspaces/${wsSlug}/governance`} className="text-primary hover:underline">Governance → Proposals</a>.
+        </p>
+      )}
+      <Tabs value={sub} onValueChange={(v) => setSub(v as SubTab)}>
+        <TabsList>
+          <TabsTrigger value="terms" className="gap-1.5"><BookOpen className="h-4 w-4" /> Terms{countChip(allTerms?.length ?? 0)}</TabsTrigger>
+          <TabsTrigger value="cleanup" className="gap-1.5"><Sparkles className="h-4 w-4" /> Cleanup{countChip(cleanupCount)}</TabsTrigger>
+          <TabsTrigger value="activity" className="gap-1.5"><CheckCircle2 className="h-4 w-4" /> Activity{countChip(activityCount)}</TabsTrigger>
+        </TabsList>
+
+        {/* ── TERMS: author definitions + browse/remove the whole glossary ── */}
+        <TabsContent value="terms" className="mt-4 space-y-5">
           <section className="space-y-2">
-            <h4 className="flex items-center gap-1.5 text-sm font-medium"><BookOpen className="h-4 w-4" /> Definitions</h4>
+            <div className="flex items-center justify-between">
+              <h4 className="flex items-center gap-1.5 text-sm font-medium"><BookOpen className="h-4 w-4" /> Definitions</h4>
+              <Button size="sm" variant="outline" className="gap-1" onClick={() => setShowDefForm((v) => !v)}>
+                <Plus className="h-3.5 w-3.5" /> Add definition
+              </Button>
+            </div>
             <p className="text-[11px] text-muted-foreground">
               Write a term&apos;s canonical meaning once; reference it in any PRD with{' '}
               <code className="rounded bg-muted px-1">[[term]]</code> — it renders with the definition on hover.
             </p>
-            <div className="space-y-1.5 rounded-md border p-2">
-              <Input value={defLabel} onChange={(e) => setDefLabel(e.target.value)}
-                placeholder="Term (e.g. OMS)" className="h-8 text-sm" />
-              <Textarea value={defBody} onChange={(e) => setDefBody(e.target.value)} rows={2}
-                className="text-xs" placeholder="Definition…" />
-              <div className="flex justify-end">
-                <Button size="sm" disabled={savingDef || !defLabel.trim() || !defBody.trim()} onClick={saveDef}>
-                  {savingDef && <Loader2 className="mr-1 h-4 w-4 animate-spin" />} Save definition
-                </Button>
+            {showDefForm && (
+              <div className="space-y-1.5 rounded-md border p-2">
+                <Input value={defLabel} onChange={(e) => setDefLabel(e.target.value)}
+                  placeholder="Term (e.g. OMS)" className="h-8 text-sm" />
+                <Textarea value={defBody} onChange={(e) => setDefBody(e.target.value)} rows={2}
+                  className="text-xs" placeholder="Definition…" />
+                <div className="flex justify-end gap-2">
+                  <Button size="sm" variant="ghost" onClick={() => { setShowDefForm(false); setDefLabel(''); setDefBody(''); }}>Cancel</Button>
+                  <Button size="sm" disabled={savingDef || !defLabel.trim() || !defBody.trim()} onClick={saveDef}>
+                    {savingDef && <Loader2 className="mr-1 h-4 w-4 animate-spin" />} Save definition
+                  </Button>
+                </div>
               </div>
-            </div>
+            )}
             {defs === null ? (
               <p className="text-xs text-muted-foreground">Loading…</p>
             ) : defs.length === 0 ? (
-              <p className="text-xs text-muted-foreground">No definitions yet — write one above.</p>
+              <p className="text-xs text-muted-foreground">No definitions yet — add one above.</p>
             ) : (
               <ul className="space-y-1.5">
                 {defs.map((d) => (
@@ -337,7 +385,7 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
                       <span className="font-medium">{d.label}</span>
                       <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium uppercase ${STATUS_CLS[d.status] || STATUS_CLS.suggested}`}>{d.status}</span>
                       <div className="ml-auto flex items-center gap-1">
-                        <Button size="sm" variant="ghost" title="Edit" onClick={() => { setDefLabel(d.label); setDefBody(d.definition); }}><Pencil className="h-4 w-4" /></Button>
+                        <Button size="sm" variant="ghost" title="Edit" onClick={() => { setShowDefForm(true); setDefLabel(d.label); setDefBody(d.definition); }}><Pencil className="h-4 w-4" /></Button>
                         <Button size="sm" variant="ghost" title="Backlinks" onClick={() => toggleBacklinks(d)}><Link2 className="h-4 w-4" /></Button>
                         <Button size="sm" variant="ghost" className="text-red-600 hover:text-red-700" title="Delete" onClick={() => deleteDef(d)}><Trash2 className="h-4 w-4" /></Button>
                       </div>
@@ -345,8 +393,19 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
                     <p className="text-xs text-muted-foreground">{d.definition}</p>
                     {backlinksFor === d.term_id && (
                       <div className="rounded-md bg-muted/40 p-2 text-[11px] text-muted-foreground">
-                        {backlinks.length === 0 ? 'Not referenced by any doc yet.'
-                          : <>Referenced in: {backlinks.map((b) => b.title).join(', ')}</>}
+                        {backlinks.length === 0 ? 'Not referenced by any doc yet.' : (
+                          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                            <span>Referenced in:</span>
+                            {backlinks.map((b, i) => (
+                              <span key={b.id}>
+                                {wsSlug ? (
+                                  <a href={`/workspaces/${wsSlug}/docs/${b.id}`} className="text-muted-foreground hover:text-foreground hover:underline">{b.title || 'Untitled'}</a>
+                                ) : (b.title || 'Untitled')}
+                                {i < backlinks.length - 1 ? ',' : ''}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     )}
                   </li>
@@ -354,10 +413,7 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
               </ul>
             )}
           </section>
-        )}
 
-        {/* All terms — browse the whole glossary (extracted ∪ authored) + remove for good (atlas #664). */}
-        {wsBase && (
           <section className="space-y-2">
             <div className="flex items-center justify-between">
               <h4 className="flex items-center gap-1.5 text-sm font-medium"><ListTree className="h-4 w-4" /> All terms</h4>
@@ -378,12 +434,20 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
             ) : filteredTerms.length === 0 ? (
               <p className="text-xs text-muted-foreground">{termQuery ? 'No terms match.' : 'No terms in the glossary yet.'}</p>
             ) : (
-              <ul className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
+              <ul className="max-h-96 space-y-1.5 overflow-y-auto pr-1">
                 {filteredTerms.map((t) => (
                   <li key={t.term_id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
                     <span className="font-medium">{t.label}</span>
                     <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium uppercase ${STATUS_CLS[t.status] || STATUS_CLS.extracted}`}>{t.status}</span>
-                    {t.doc_count > 0 && <span className="text-[11px] text-muted-foreground">{t.doc_count} doc{t.doc_count === 1 ? '' : 's'}</span>}
+                    {t.doc_count > 0 ? (
+                      <button type="button" onClick={() => toggleTermDocs(t)}
+                        className="inline-flex items-center gap-1 text-[11px] text-muted-foreground underline decoration-dotted underline-offset-2 hover:text-foreground">
+                        {termDocsBusy === t.term_id && <Loader2 className="h-3 w-3 animate-spin" />}
+                        {t.doc_count} doc{t.doc_count === 1 ? '' : 's'}
+                      </button>
+                    ) : (
+                      <span className="text-[11px] text-muted-foreground">not in any doc</span>
+                    )}
                     <div className="ml-auto flex items-center gap-1">
                       {removing === t.term_id && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />}
                       <Button size="sm" variant="ghost" disabled={removing === t.term_id}
@@ -398,15 +462,34 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
                         <Trash2 className="mr-1 h-4 w-4" /> Delete
                       </Button>
                     </div>
+                    {/* The documents this term appears in — on click (atlas #693). */}
+                    {termDocs[t.term_id] && (
+                      <div className="w-full border-t pt-1.5">
+                        {termDocs[t.term_id].length === 0 ? (
+                          <p className="text-[11px] text-muted-foreground">No linkable documents.</p>
+                        ) : (
+                          <ul className="space-y-0.5">
+                            {termDocs[t.term_id].map((d) => (
+                              <li key={d.document_id} className="text-[11px]">
+                                <a href={`/workspaces/${wsSlug}/docs/${d.document_id}`}
+                                  className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground hover:underline">
+                                  <BookOpen className="h-3 w-3" /> {d.title || 'Untitled'}
+                                </a>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )}
                   </li>
                 ))}
               </ul>
             )}
           </section>
-        )}
+        </TabsContent>
 
-        {wsBase && (
-          <>
+        {/* ── CLEANUP: AI-found duplicates + conflicting definitions ── */}
+        <TabsContent value="cleanup" className="mt-4 space-y-5">
             {/* Duplicate terms */}
             <section className="space-y-2">
               <div className="flex items-center justify-between">
@@ -434,12 +517,39 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
                         <ArrowRight className="h-3.5 w-3.5 text-muted-foreground" />
                         <span className="font-medium">{p.canonical}</span>
                         <BandChip band={p.band} confidence={p.confidence} />
-                        <span className="text-[11px] text-muted-foreground">{p.shared_docs} shared doc{p.shared_docs === 1 ? '' : 's'}</span>
+                        {p.shared_docs > 0 ? (
+                          <button type="button" onClick={() => toggleSharedDocs(p)}
+                            className="inline-flex items-center gap-1 text-[11px] text-muted-foreground underline decoration-dotted underline-offset-2 hover:text-foreground">
+                            {sharedBusy === key && <Loader2 className="h-3 w-3 animate-spin" />}
+                            {p.shared_docs} shared doc{p.shared_docs === 1 ? '' : 's'}
+                          </button>
+                        ) : (
+                          <span className="text-[11px] text-muted-foreground">0 shared docs</span>
+                        )}
                         <Button size="sm" variant={done ? 'ghost' : 'outline'} className="ml-auto"
                           disabled={done || proposing === key} onClick={() => proposeMerge(p)}>
                           {proposing === key && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
                           {done ? 'Proposed' : 'Propose merge'}
                         </Button>
+                        {/* The docs that mention both terms — the evidence, on click (atlas #684). */}
+                        {sharedDocs[key] && (
+                          <div className="w-full border-t pt-1.5">
+                            {sharedDocs[key].length === 0 ? (
+                              <p className="text-[11px] text-muted-foreground">No linkable documents.</p>
+                            ) : (
+                              <ul className="space-y-0.5">
+                                {sharedDocs[key].map((d) => (
+                                  <li key={d.document_id} className="text-[11px]">
+                                    <a href={`/workspaces/${wsSlug}/docs/${d.document_id}`}
+                                      className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground hover:underline">
+                                      <BookOpen className="h-3 w-3" /> {d.title || 'Untitled'}
+                                    </a>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                        )}
                       </li>
                     );
                   })}
@@ -483,7 +593,17 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
                         {open && (
                           <div className="space-y-2 rounded-md bg-muted/40 p-2">
                             <p className="text-[10px] uppercase tracking-wide text-muted-foreground">How each doc defines it</p>
-                            {c.definitions.map((d, i) => <p key={i} className="text-[11px] text-muted-foreground">• {d.snippet}</p>)}
+                            {c.definitions.map((d, i) => (
+                              <div key={i} className="text-[11px]">
+                                {d.document_id && wsSlug && (
+                                  <a href={`/workspaces/${wsSlug}/docs/${d.document_id}`}
+                                    className="inline-flex items-center gap-1 font-medium text-muted-foreground hover:text-foreground hover:underline">
+                                    <BookOpen className="h-3 w-3" /> {d.doc_title || 'Untitled'}
+                                  </a>
+                                )}
+                                <p className="text-muted-foreground">{d.document_id ? '' : '• '}{d.snippet}</p>
+                              </div>
+                            ))}
                             <Textarea value={defText} onChange={(e) => setDefText(e.target.value)} rows={2}
                               className="text-xs" placeholder="Declare the authoritative definition for this term…" />
                             <div className="flex justify-end">
@@ -499,7 +619,10 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
                 </ul>
               )}
             </section>
+        </TabsContent>
 
+        {/* ── ACTIVITY: what's been done — applied merges / resolved / removed (records + undo) ── */}
+        <TabsContent value="activity" className="mt-4 space-y-5">
             {/* Applied merges */}
             <section className="space-y-2">
               <h4 className="flex items-center gap-1.5 text-sm font-medium"><Combine className="h-4 w-4" /> Applied merges</h4>
@@ -576,9 +699,8 @@ export function GlossaryQualityPanel({ wsSlug }: { wsSlug?: string }) {
                 </ul>
               )}
             </section>
-          </>
-        )}
-      </CardContent>
-    </Card>
+        </TabsContent>
+      </Tabs>
+    </div>
   );
 }

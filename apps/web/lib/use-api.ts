@@ -59,7 +59,10 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
 
   const data = await res.json();
   if (!res.ok) {
-    throw new Error(data.detail || `API Error ${res.status}`);
+    // Attach the HTTP status so callers can branch (e.g. show an "owner-only" note on 403).
+    const err = new Error(data.detail || `API Error ${res.status}`);
+    (err as Error & { status?: number }).status = res.status;
+    throw err;
   }
   return data as T;
 }

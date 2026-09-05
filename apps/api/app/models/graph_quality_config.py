@@ -37,6 +37,20 @@ GRAPH_QUALITY_DEFAULTS: dict = {
     "min_docs": 2,                      # evidence floor — a term must span this many docs to be a candidate
     "band_high": 0.85,                  # scoring.py HIGH — ≥ this confidence bands as "high"
     "conflict_confidence_floor": 0.8,   # conflict.py _MIN_CONFIDENCE — conflict sensitivity
+    # Glossary-grounded generation (atlas #686/#687) — how the authored glossary shapes doc generation:
+    "glossary_grounding": "relevant",   # off | relevant (only terms in the doc/brief) | all (up to a cap)
+    "glossary_scope": "verified_else_all",  # verified_only | verified_else_all | all — which definitions ground
+    "glossary_binding": "hard",         # soft (prefer these terms) | hard (MUST use them, flag conflicts)
+    "glossary_include_aliases": True,   # also inject canonical forms (use 'Order Management System', not 'OMS')
+    "glossary_autocheck": True,         # after generate/refine, flag glossary conflicts as open questions (#688)
+    "glossary_autopropose": False,      # after generate, propose definitions for novel terms (#689) — opt-in
+}
+
+# Allowed values for the string-enum knobs (validated at the API layer).
+GRAPH_QUALITY_ENUMS: dict = {
+    "glossary_grounding": ("off", "relevant", "all"),
+    "glossary_scope": ("verified_only", "verified_else_all", "all"),
+    "glossary_binding": ("soft", "hard"),
 }
 
 # Editable knobs (the keys clients may set / the resolver understands). Kept explicit so the API can
@@ -76,6 +90,13 @@ class GraphQualityConfig(Base):
     min_docs = Column(Integer, nullable=True)
     band_high = Column(Numeric(3, 2), nullable=True)
     conflict_confidence_floor = Column(Numeric(3, 2), nullable=True)
+    # Glossary-grounded generation knobs (atlas #687) — NULL ⇒ inherit.
+    glossary_grounding = Column(String(20), nullable=True)
+    glossary_scope = Column(String(20), nullable=True)
+    glossary_binding = Column(String(10), nullable=True)
+    glossary_include_aliases = Column(Boolean, nullable=True)
+    glossary_autocheck = Column(Boolean, nullable=True)
+    glossary_autopropose = Column(Boolean, nullable=True)
 
     updated_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
@@ -121,13 +142,16 @@ class GraphQualityConfigAudit(Base):
 
 
 def _coerce(field: str, value):
-    """Numeric knobs come back as Decimal from the DB — normalise to float/int/bool for JSON + graph-svc."""
+    """Numeric knobs come back as Decimal from the DB — normalise to float/int/bool/str for JSON + graph-svc."""
     if value is None:
         return None
-    if field in ("dedup_acronym_blocking", "dedup_containment_blocking"):
+    if field in ("dedup_acronym_blocking", "dedup_containment_blocking", "glossary_include_aliases",
+                 "glossary_autocheck", "glossary_autopropose"):
         return bool(value)
     if field == "min_docs":
         return int(value)
+    if field in GRAPH_QUALITY_ENUMS:
+        return str(value)
     return float(value)
 
 
