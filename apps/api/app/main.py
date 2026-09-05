@@ -129,6 +129,10 @@ from .api.releases import router as releases_router
 from .api.projects import router as projects_router
 from .api.documents import router as documents_router
 from .api.document_annotations import router as document_annotations_router
+from .api.document_enhancements import (
+    repo_router as document_enhancements_repo_router,
+    ws_router as document_enhancements_ws_router,
+)
 from .api.chat_sessions import router as chat_sessions_router
 from .api.document_fields import router as document_fields_router
 from .api.folders import router as folders_router
@@ -229,6 +233,8 @@ app.include_router(releases_router, prefix=f"{settings.API_V1_STR}/repos/{{owner
 app.include_router(projects_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/projects", tags=["projects"])
 app.include_router(documents_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/documents", tags=["documents"])
 app.include_router(document_annotations_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/documents", tags=["document-annotations"])
+app.include_router(document_enhancements_repo_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/documents", tags=["document-enhancements"])
+app.include_router(document_enhancements_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}", tags=["document-enhancements"])
 app.include_router(notes_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/notes", tags=["notes"])
 app.include_router(folders_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/folders", tags=["folders"])
 app.include_router(automations_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/automations", tags=["automations"])

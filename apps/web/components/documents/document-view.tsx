@@ -48,6 +48,7 @@ import { WorkspaceShareDialog } from '@/app/(app)/documents/share-dialog';
 import { RequestReviewDialog } from './request-review-dialog';
 import { DocOutlineRail, type OutlineItem, parseSections } from '@/components/documents/doc-outline-rail';
 import { DocumentReadingSurface } from '@/components/documents/document-reading-surface';
+import { EnhancementsPanel } from '@/components/documents/enhancements-panel';
 import { MentionTextarea } from '@/components/mention-textarea';
 import { MarkdownText } from '@/components/markdown-text';
 import { relativeTime as when } from '@/lib/relative-time';
@@ -55,7 +56,7 @@ import {
   ChevronRight, Sparkles, MessageSquare, Loader2, Lock, ShieldCheck, Ban, SmilePlus,
   ArrowRight, Radar, Network, Activity, CheckCircle2, Share2, Check, Clock, UserCheck,
   History, ArrowLeft, FileText, GitCommitHorizontal,
-  LayoutGrid, ScrollText, Monitor, SlidersHorizontal,
+  LayoutGrid, ScrollText, Monitor, SlidersHorizontal, GitPullRequestArrow,
 } from 'lucide-react';
 
 interface Revision { id?: string; revision_number?: number; content_html?: string; content_text?: string }
@@ -87,7 +88,7 @@ const QUICK_EMOJIS = ['👍', '👎', '🎉', '❤️', '🚀', '👀', '😄', 
 
 // The post-approval rail tabs. Pre-approval the rail is always the AI chat (no tabs). The workspace
 // tabs (plan…approvals) migrated from the Builder Canvas so the editor is the single home for them.
-type Tab = 'ai' | 'readiness' | 'context' | 'runs' | 'plan' | 'decisions' | 'preview' | 'details' | 'approvals';
+type Tab = 'ai' | 'readiness' | 'enhancements' | 'context' | 'runs' | 'plan' | 'decisions' | 'preview' | 'details' | 'approvals';
 
 // Deterministic avatar tint from a username (each person gets a stable, distinct chip color).
 const AVATAR_COLORS = ['#4F46E5', '#0F766E', '#7C3AED', '#B45309', '#BE123C', '#2563EB', '#047857'];
@@ -273,6 +274,7 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
             <div className="flex shrink-0 gap-0.5 overflow-x-auto border-b border-border p-2">
               <RailTab active={activeTab === 'ai'} onClick={() => setTab('ai')} icon={Sparkles}>AI chat</RailTab>
               <RailTab active={activeTab === 'readiness'} onClick={() => setTab('readiness')} icon={Radar}>Readiness</RailTab>
+              <RailTab active={activeTab === 'enhancements'} onClick={() => setTab('enhancements')} icon={GitPullRequestArrow}>Enhancements</RailTab>
               <RailTab active={activeTab === 'context'} onClick={() => setTab('context')} icon={Network}>Context</RailTab>
               <RailTab active={activeTab === 'runs'} onClick={() => setTab('runs')} icon={Activity}>Runs</RailTab>
               <RailTab active={activeTab === 'plan'} onClick={() => setTab('plan')} icon={LayoutGrid}>Plan</RailTab>
@@ -294,6 +296,11 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
           ) : (
             <div className="min-h-0 flex-1 overflow-y-auto p-3">
               {activeTab === 'readiness' && <ReadinessRail slug={slug} docId={docId} revNum={revNum} />}
+              {/* Change requests against the master copy, and the master's own provenance. The document
+                  body must refetch when one is merged — accepting writes a new current revision. */}
+              {activeTab === 'enhancements' && (
+                <EnhancementsPanel slug={slug} docId={docId} canDecide={canEdit} onMasterChanged={refetch} />
+              )}
               {activeTab === 'context' && (repoBound
                 ? <BuilderContext owner={doc.owner!} repo={doc.repo!} docId={docId} />
                 : <RailEmpty icon={Network} text="No grounding sources are recorded for this document." />)}

@@ -774,6 +774,103 @@ class DocumentAnnotation(Base):
         return f"<DocumentAnnotation(id={self.id}, document_id={self.document_id}, status={self.status})>"
 
 
+# ── Enhancements / change requests (atlas #110) ───────────────────────────────
+# Statuses of a proposal against the master copy. It stays `open` until a human decides:
+# accepting splices it into the master (one new revision), rejecting/withdrawing leaves the
+# master untouched. Never deleted — the trail of what was asked for and refused is the point.
+ENHANCEMENT_STATUSES = ("open", "accepted", "rejected", "withdrawn")
+
+
+class DocumentEnhancement(Base):
+    """A proposed change to a document, filed AGAINST the master copy instead of forking a version.
+
+    A spec already versions (DocumentRevision). What it could not express was a *proposal*: someone
+    asking for a specific change, with a reason, before the master moves. That is this row.
+
+    The document itself stays the one true master (``documents.current_revision_id``) — an enhancement
+    never forks it. What the enhancement carries is ``proposed_text``: markdown for the section(s) it
+    wants the master to say. At create/update time the API classifies it against the master (see
+    ``services.doc_enhancements.detect_impact``) and stores the verdict here:
+
+      * ``kind='additive'``  — every section it proposes is new; the master gains text, loses none.
+      * ``kind='modifying'`` — it rewrites (or removes) sections the master ALREADY has. This is the
+        case the issue cares about: it is flagged, and the per-section before/after lives in ``impact``.
+
+    ``impacted_keys`` is the flat list of section keys it touches — the join that lets the master copy
+    render "this section came from E-3" (``master_provenance``). ``base_revision_number`` pins what the
+    author was looking at, so a proposal that has since been overtaken can be flagged as drifted rather
+    than silently overwriting someone else's edit.
+
+    On accept the API applies the proposal to the master and records ``applied_revision_number`` — so
+    every part of the master traces back to the enhancement that authored it."""
+
+    __tablename__ = "document_enhancements"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    document_id = Column(
+        UUID(as_uuid=True), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True,
+    )
+    # Per-document sequential ref ('E-1', 'E-2', …) — the human handle used in review + in the master's
+    # provenance links. Assigned once, never renumbered.
+    number = Column(Integer, nullable=False)
+    title = Column(String(255), nullable=False)
+    # The "why" — rationale for the change request. Free text; never merged into the master.
+    body = Column(Text, nullable=True)
+    # The "what" — markdown of the section(s) the master should carry, as the author wrote it. Merged
+    # into the master verbatim on accept (after heading normalization, see normalize_proposal).
+    proposed_text = Column(Text, nullable=False, server_default="")
+    # The existing master section this proposal targets, when the author picked one (a section key).
+    # NULL = the proposal is self-describing (its own headings) or is a brand-new section.
+    target_section_key = Column(String(255), nullable=True)
+    # Section keys the author asks to DROP from the master. Always counts as 'modifying'.
+    removed_sections = Column(JSONB, nullable=True)
+
+    status = Column(String(16), nullable=False, default="open", server_default="open", index=True)
+    # Detected verdict: additive | modifying | no_change. Recomputed whenever the proposal or the
+    # master changes; persisted so lists can filter/badge without re-diffing every row.
+    kind = Column(String(16), nullable=True, index=True)
+    # Snapshot of the per-section diff at the last computation:
+    # [{key, heading, level, status, master_excerpt, proposed_excerpt}].
+    impact = Column(JSONB, nullable=True)
+    # Flat list of the section keys this enhancement changes — the provenance join key.
+    impacted_keys = Column(JSONB, nullable=True)
+
+    # What the author was proposing against (drift detection) …
+    base_revision_id = Column(
+        UUID(as_uuid=True), ForeignKey("document_revisions.id", ondelete="SET NULL"), nullable=True)
+    base_revision_number = Column(Integer, nullable=True)
+    # … and the master revision that accepting it produced.
+    applied_revision_id = Column(
+        UUID(as_uuid=True), ForeignKey("document_revisions.id", ondelete="SET NULL"), nullable=True)
+    applied_revision_number = Column(Integer, nullable=True)
+
+    author_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False, index=True)
+    decided_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
+    decided_at = Column(DateTime(timezone=True), nullable=True)
+    decision_note = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    # passive_deletes → the DB's ondelete=CASCADE clears these when the document goes, rather than the
+    # ORM trying to NULL the NOT-NULL document_id.
+    document = relationship("Document", backref=backref("enhancements", passive_deletes=True))
+    author = relationship("User", foreign_keys=[author_id])
+    decided_by = relationship("User", foreign_keys=[decided_by_id])
+
+    __table_args__ = (
+        UniqueConstraint("document_id", "number", name="uq_document_enhancement_number"),
+    )
+
+    @property
+    def ref(self) -> str:
+        """Stable human reference ('E-4') — what the master's provenance links cite."""
+        return f"E-{self.number}"
+
+    def __repr__(self) -> str:
+        return (f"<DocumentEnhancement(id={self.id}, document_id={self.document_id}, "
+                f"ref={self.ref}, status={self.status}, kind={self.kind})>")
+
 class ACCategory(str, enum.Enum):
     functional = "functional"
     performance = "performance"
