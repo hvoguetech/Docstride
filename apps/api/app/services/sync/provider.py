@@ -56,6 +56,22 @@ class WebhookEvent:
     raw: dict = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class WebhookRouting:
+    """The identity the engine needs to route an inbound payload to the right workspace +
+    project mapping BEFORE it can build ``FieldMaps`` and fully parse the event.
+
+    Extracted from the raw payload without any per-repo maps (there's a chicken-and-egg:
+    you need the mapping to reverse-map status, but you need these ids to FIND the mapping).
+    ``org_id`` → the ``WorkspaceLinearConnection`` (workspace); ``external_project_id`` →
+    the ``ProjectSyncMapping`` (repo + field maps)."""
+    org_id: Optional[str] = None
+    external_project_id: Optional[str] = None
+    external_id: Optional[str] = None
+    entity_type: str = "issue"          # SYNC_ENTITY_TYPES
+    action: str = "updated"             # created | updated | removed
+
+
 class SyncProvider(ABC):
     """Contract for a two-way external-tracker connector."""
 
@@ -105,3 +121,16 @@ class SyncProvider(ABC):
     @abstractmethod
     def parse_webhook(self, maps: FieldMaps, payload: dict) -> Optional[WebhookEvent]:
         """Normalize a verified webhook payload into a ``WebhookEvent`` (or None to ignore)."""
+
+    # ── concrete helpers (default no-op so existing/foundation providers keep working;
+    #    a real connector overrides the ones it needs) ─────────────────────────────────
+    def route_webhook(self, payload: dict) -> Optional["WebhookRouting"]:
+        """Map-free extraction of routing identity from a raw payload. The engine calls this
+        first (to find the workspace + mapping), then calls ``parse_webhook`` with the maps.
+        Default returns ``None`` (unroutable)."""
+        return None
+
+    def validate_connection(self, conn: object) -> tuple[Optional[str], Optional[str]]:
+        """Probe the connection and return ``(external_org_id, external_org_name)`` — used by
+        the connect endpoint to confirm a token works and capture the org. Default: no-op."""
+        return (None, None)

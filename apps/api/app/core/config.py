@@ -191,6 +191,12 @@ class Settings(BaseSettings):
     # Event-driven refresh (atlas #622): on doc/issue/decision changes, enqueue an async, debounced
     # per-workspace reindex so the graph stays fresh. OFF by default — flip on only after Semantica
     # ops-scaling (single-worker blocks on sync LLM). Structural-only on events; terms via the periodic worker.
+    # External-tracker 2-way sync (atlas #412). OFF by default — flip on per environment once a
+    # workspace has connected Linear + configured a ProjectSyncMapping. When on, issue mutations
+    # enqueue an async push (push_issue fast-skips repos with no mapping, so blanket enqueue is cheap).
+    TRACKER_SYNC_ENABLED: bool = False
+    # Platform-level HMAC secret Linear signs inbound webhooks with (Linear-Signature header).
+    LINEAR_WEBHOOK_SECRET: Optional[str] = None
     SEMANTICA_AUTO_REINDEX_ENABLED: bool = False
     # Periodic full reindex (incl. LLM terms) of all workspaces — graph freshness backstop (#628).
     SEMANTICA_RECONCILE_INTERVAL_SECS: int = 21600  # 6h
