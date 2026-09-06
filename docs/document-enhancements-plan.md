@@ -38,6 +38,34 @@ point at as authoritative.
   sections it rewrites, it is flagged `is_stale` and accepting is refused (409) until `force: true` — a
   stale proposal must not silently clobber someone else's edit.
 
+## Who may do what
+
+Several sessions — people and agents alike — work the same document at once, so the rules are
+asymmetric on purpose. Filing is cheap and safe (it changes nothing); merging is not.
+
+| action | who |
+|---|---|
+| file / edit / withdraw a proposal | its author — **agents included** |
+| reject | anyone with **edit** rights on the document |
+| accept | a **human** with **edit** rights, **who did not file it** — unless it is purely additive, or they own the document |
+
+The reasoning behind each:
+
+- **Agents propose, humans decide.** An agent may file, edit and withdraw its own proposals, but
+  `accept` calls `_require_human` — the same accountability gate `approve_spec` uses. An agent can
+  never be the principal that moves the master.
+- **Edit rights, not read rights, to merge.** Both mount points now gate `accept`/`reject` on write
+  access — the repo path through `doc_access.ensure_doc_write` (the same helper the other 16 repo
+  document write endpoints use), the workspace path through `_ws_doc_or_403(need_edit=True)`. A
+  read-only share grantee can read and propose, never merge.
+- **No self-merging a rewrite.** If you filed it and it rewrites existing text, someone else has to
+  accept it. Purely additive proposals are exempt (they take nothing away, and blocking them would
+  stall the common case), and so is the document's owner on their own document — otherwise a
+  single-author document could never take a rewrite at all. The check runs against a **fresh**
+  classification, so an additive proposal that has since become a rewrite cannot be self-merged.
+- **Nobody edits someone else's proposal.** `PATCH` is author-only, so an approver always decides on
+  exactly what its author wrote. Disagree with a proposal? Reject it.
+
 ## Deliberate boundaries
 
 * **A locked master refuses the merge (423).** Approval freezes a spec on purpose; unlocking is a
@@ -47,7 +75,10 @@ point at as authoritative.
   master, and is not reported as a dangling link.
 * **The working draft is ignored.** An enhancement is filed against what the document authoritatively
   says today (`current_revision_id`), never against an in-flight draft.
-* **Acceptance is a human act.** Nothing auto-merges.
+* **Acceptance is a human act.** Nothing auto-merges, and no agent can merge.
+* **Not yet wired:** `accept` takes a single approver. If you want N approvers per document, the
+  existing `DocumentSignoff` machinery is the place to hook it, and `readiness` already gates the
+  spec lifecycle separately.
 
 ## Surfaces
 
@@ -68,9 +99,9 @@ GET    /enhancements[?status=open,accepted,…]   list, newest first, each with 
 POST   /enhancements                            file one (master untouched)
 POST   /enhancements/preview                    dry-run classification — no row created
 GET    /enhancements/{id}                       one, with fresh impact + drift
-PATCH  /enhancements/{id}                       edit while open (re-classifies + re-bases)
-POST   /enhancements/{id}/accept                merge into the master as one new revision
-POST   /enhancements/{id}/reject                close it; master untouched
+PATCH  /enhancements/{id}                       edit while open, author-only (re-classifies + re-bases)
+POST   /enhancements/{id}/accept                merge into the master (human + edit rights, not the author)
+POST   /enhancements/{id}/reject                close it; master untouched (edit rights)
 POST   /enhancements/{id}/withdraw              author-only; master untouched
 GET    /master                                  the master copy + per-section enhancement links
 ```

@@ -299,7 +299,8 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
               {/* Change requests against the master copy, and the master's own provenance. The document
                   body must refetch when one is merged — accepting writes a new current revision. */}
               {activeTab === 'enhancements' && (
-                <EnhancementsPanel slug={slug} docId={docId} canDecide={canEdit} onMasterChanged={refetch} />
+                <EnhancementsPanel slug={slug} docId={docId} canDecide={canEdit}
+                                   meUsername={meName} onMasterChanged={refetch} />
               )}
               {activeTab === 'context' && (repoBound
                 ? <BuilderContext owner={doc.owner!} repo={doc.repo!} docId={docId} />

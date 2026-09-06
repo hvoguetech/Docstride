@@ -307,3 +307,136 @@ def test_enhancements_of_another_document_are_not_visible(client, owner, repo, d
     e = client.post(_url(owner, repo, doc), json={"title": "A", "proposed_text": "## A\nx"}).json()
     assert client.get(_url(owner, repo, other)).json() == []
     assert client.get(_url(owner, repo, other, f"/{e['id']}")).status_code == 404
+
+
+# ── who may merge into the master (governance guards) ────────────────────────
+#
+# Several sessions — people and agents — work the same document at once, so filing is deliberately
+# cheap and merging deliberately is not. These cover the asymmetry.
+
+
+@pytest.fixture()
+def grant(db, doc):
+    """Give a user a viewer/editor share on the document (the non-repo-member path into edit rights)."""
+    from app.models.document_share import DocumentShare
+
+    def _grant(user, role: str):
+        db.add(DocumentShare(document_id=doc.id, user_id=user.id, role=role))
+        db.flush()
+        return user
+
+    return _grant
+
+
+def _revision_count(db, doc) -> int:
+    return db.query(DocumentRevision).filter(DocumentRevision.document_id == doc.id).count()
+
+
+def test_an_agent_may_file_an_enhancement(client, owner, repo, doc, agent_user):
+    """Agents are collaborators — they propose freely, because proposing changes nothing."""
+    client.set_user(agent_user)
+    r = client.post(_url(owner, repo, doc), json={
+        "title": "Idempotency keys", "proposed_text": "Every charge takes an idempotency key."})
+    assert r.status_code == 201, r.text
+    assert r.json()["author_username"] == agent_user.username
+
+
+def test_an_agent_may_not_merge_into_the_master(client, owner, repo, doc, agent_user, grant, db):
+    """The accountability gate. The agent is deliberately given EDIT rights here — otherwise it would
+    be turned away by the access gate and this would prove nothing about being an agent."""
+    grant(agent_user, "editor")
+    e = client.post(_url(owner, repo, doc), json={
+        "title": "Fraud", "proposed_text": "## Fraud checks\nScreen."}).json()
+    client.set_user(agent_user)
+    r = client.post(_url(owner, repo, doc, f"/{e['id']}/accept"))
+    assert r.status_code == 403
+    assert "human" in r.json()["detail"].lower()
+    assert _revision_count(db, doc) == 1          # master untouched
+
+
+def test_a_read_only_grantee_cannot_merge(client, owner, repo, doc, make_user, grant, db):
+    """Gap this closes: read access used to be enough to accept on the repo-scoped path."""
+    viewer = grant(make_user(), "viewer")
+    e = client.post(_url(owner, repo, doc), json={
+        "title": "Fraud", "proposed_text": "## Fraud checks\nScreen."}).json()
+    client.set_user(viewer)
+    assert client.get(_url(owner, repo, doc)).status_code == 200      # can still read + propose
+    r = client.post(_url(owner, repo, doc, f"/{e['id']}/accept"))
+    assert r.status_code == 403
+    assert _revision_count(db, doc) == 1
+
+
+def test_an_editor_cannot_accept_their_own_rewrite_of_existing_text(
+    client, owner, repo, doc, make_user, grant, db,
+):
+    editor = grant(make_user(), "editor")
+    client.set_user(editor)
+    e = client.post(_url(owner, repo, doc), json={
+        "title": "Wallets", "proposed_text": "Wallets too.", "target_section": "overview"}).json()
+    assert e["kind"] == "modifying"
+    r = client.post(_url(owner, repo, doc, f"/{e['id']}/accept"))
+    assert r.status_code == 403
+    assert "you filed it" in r.json()["detail"]
+    assert _revision_count(db, doc) == 1
+
+    # …but someone else with edit rights can land it. Here, the document's owner.
+    client.set_user(owner)
+    assert client.post(_url(owner, repo, doc, f"/{e['id']}/accept")).status_code == 200
+    assert _revision_count(db, doc) == 2
+
+
+def test_an_editor_may_self_accept_a_purely_additive_proposal(client, owner, repo, doc, make_user, grant):
+    """Additive proposals take nothing away, so blocking self-accept would only stall the common case."""
+    editor = grant(make_user(), "editor")
+    client.set_user(editor)
+    e = client.post(_url(owner, repo, doc), json={
+        "title": "Fraud checks", "proposed_text": "Screen every charge."}).json()
+    assert e["kind"] == "additive"
+    assert client.post(_url(owner, repo, doc, f"/{e['id']}/accept")).status_code == 200
+
+
+def test_the_document_owner_may_self_accept_their_own_rewrite(client, owner, repo, doc, db):
+    """On their own document the owner is the final authority — otherwise a single-author document
+    could never take a rewrite at all."""
+    e = client.post(_url(owner, repo, doc), json={
+        "title": "Wallets", "proposed_text": "Wallets too.", "target_section": "overview"}).json()
+    assert e["kind"] == "modifying"
+    assert client.post(_url(owner, repo, doc, f"/{e['id']}/accept")).status_code == 200
+    assert _revision_count(db, doc) == 2
+
+
+def test_self_approval_is_judged_on_the_current_master_not_the_stored_verdict(
+    client, owner, repo, doc, make_user, grant,
+):
+    """An additive proposal can become a rewrite if the master grows that section meanwhile. The guard
+    re-classifies at accept time so that path can't be used to self-merge a rewrite."""
+    editor = grant(make_user(), "editor")
+    client.set_user(editor)
+    e = client.post(_url(owner, repo, doc), json={
+        "title": "Fraud checks", "proposed_text": "Screen every charge."}).json()
+    assert e["kind"] == "additive"
+
+    # The owner lands the same section first — the pending proposal now collides with it.
+    client.set_user(owner)
+    other = client.post(_url(owner, repo, doc), json={
+        "title": "Fraud checks", "proposed_text": "Manual review only."}).json()
+    assert client.post(_url(owner, repo, doc, f"/{other['id']}/accept")).status_code == 200
+
+    client.set_user(editor)
+    r = client.post(_url(owner, repo, doc, f"/{e['id']}/accept"), json={"force": True})
+    assert r.status_code == 403
+    assert "you filed it" in r.json()["detail"]
+
+
+def test_only_the_author_may_edit_a_pending_proposal(client, owner, repo, doc, make_user, grant):
+    """Nobody rewrites someone else's proposal — an approver must decide on what its author wrote."""
+    editor = grant(make_user(), "editor")
+    e = client.post(_url(owner, repo, doc), json={
+        "title": "Mine", "proposed_text": "## Fraud checks\nScreen."}).json()
+    client.set_user(editor)
+    r = client.patch(_url(owner, repo, doc, f"/{e['id']}"), json={
+        "proposed_text": "## Fraud checks\nSomething the author never wrote."})
+    assert r.status_code == 403
+    assert "author" in r.json()["detail"].lower()
+    # Rejecting it is the legitimate move instead.
+    assert client.post(_url(owner, repo, doc, f"/{e['id']}/reject")).status_code == 200

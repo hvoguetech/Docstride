@@ -145,12 +145,14 @@ function SectionImpact({ s }: { s: ImpactSection }) {
 }
 
 export function EnhancementsPanel({
-  slug, docId, canDecide = true, onMasterChanged,
+  slug, docId, canDecide = true, meUsername, onMasterChanged,
 }: {
   slug: string;
   docId: string;
   /** Whether this viewer may accept/reject. The API is the real gate; this only hides dead buttons. */
   canDecide?: boolean;
+  /** The viewer's username — only its author may withdraw or edit a proposal. */
+  meUsername?: string | null;
   /** Called after the master copy moves, so the document body can refetch. */
   onMasterChanged?: () => void;
 }) {
@@ -214,6 +216,7 @@ export function EnhancementsPanel({
         base={base}
         enhancement={selected}
         canDecide={canDecide}
+        meUsername={meUsername}
         onBack={() => { setSelected(null); setView('list'); }}
         onChanged={async (masterMoved) => {
           await load();
@@ -481,11 +484,12 @@ function NewEnhancementForm({
 // ── one enhancement ─────────────────────────────────────────────────────────
 
 function EnhancementDetail({
-  base, enhancement, canDecide, onBack, onChanged,
+  base, enhancement, canDecide, meUsername, onBack, onChanged,
 }: {
   base: string;
   enhancement: Enhancement;
   canDecide: boolean;
+  meUsername?: string | null;
   onBack: () => void;
   /** ``masterMoved`` is true only when the document body actually changed (an accept). */
   onChanged: (masterMoved: boolean) => void | Promise<void>;
@@ -493,6 +497,11 @@ function EnhancementDetail({
   const [busy, setBusy] = useState<string | null>(null);
   const e = enhancement;
   const url = `${base}/enhancements/${e.id}`;
+  // Only the author may withdraw. And nobody self-merges a rewrite of existing text unless they own
+  // the document — which the client can't know, so this warns rather than disables and lets the API
+  // (the real gate) decide.
+  const mine = !!meUsername && e.author_username === meUsername;
+  const selfMergeRisk = mine && e.kind === 'modifying';
 
   const act = async (action: 'accept' | 'reject' | 'withdraw', body: object = {}) => {
     setBusy(action);
@@ -588,16 +597,24 @@ function EnhancementDetail({
               </Button>
             </>
           )}
-          <Button size="sm" variant="ghost" className="h-7 gap-1.5 text-muted-foreground" disabled={!!busy}
-                  onClick={() => act('withdraw')}>
-            {busy === 'withdraw' ? <Loader2 className="h-3 w-3 animate-spin" /> : <Trash2 className="h-3 w-3" />}
-            Withdraw
-          </Button>
+          {mine && (
+            <Button size="sm" variant="ghost" className="h-7 gap-1.5 text-muted-foreground" disabled={!!busy}
+                    onClick={() => act('withdraw')}>
+              {busy === 'withdraw' ? <Loader2 className="h-3 w-3 animate-spin" /> : <Trash2 className="h-3 w-3" />}
+              Withdraw
+            </Button>
+          )}
         </div>
       )}
       {e.status === 'open' && e.kind === 'no_change' && (
         <p className="text-[11px] text-muted-foreground">
           This proposes exactly what the master already says — there is nothing to merge.
+        </p>
+      )}
+      {e.status === 'open' && selfMergeRisk && (
+        <p className="text-[11px] leading-[16px] text-muted-foreground">
+          You filed this and it rewrites existing sections — unless you own the document, someone
+          else with edit access has to accept it.
         </p>
       )}
     </div>

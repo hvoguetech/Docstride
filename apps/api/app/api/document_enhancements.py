@@ -18,6 +18,19 @@ Accepting an enhancement splices it into the master and writes exactly ONE new m
 with the enhancement's ref. ``GET …/master`` then renders the master section by section with the
 enhancements that authored each one — the master copy carrying links to its enhancements.
 
+Who may do what
+---------------
+Several sessions — people and agents alike — can work the same document at once, so the rules are
+asymmetric on purpose. Filing is cheap and safe; merging is not:
+
+  file / edit / withdraw   the author of the proposal (agents included)
+  reject                   anyone with EDIT rights on the document
+  accept                   a HUMAN with EDIT rights, who did not write it — unless it is purely
+                           additive, or they own the document
+
+Filing never touches the master, so any number of parallel proposals is harmless. ``accept`` is the
+only path that moves the document, and it is the one carrying every guard.
+
 Mounted twice, because a document can be repo-bound or workspace-level:
 
   ``/repos/{owner}/{repo}/documents/{doc_id}/enhancements``   (repo_router)
@@ -36,8 +49,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from ..core import doc_access
 from ..core.database import get_db
-from ..middleware.auth import get_current_user
+from ..middleware.auth import get_current_user_or_api_key
 from ..models.document import (
     Document, DocumentEnhancement, DocumentRevision, ENHANCEMENT_STATUSES,
 )
@@ -151,15 +165,19 @@ class MasterCopyResponse(BaseModel):
 # ── access gates ──────────────────────────────────────────────────────────────
 
 
-def _repo_doc(owner: str, repo: str, doc_id: str, db: Session, current_user: User) -> Document:
-    """Repo-scoped gate: repo access + the doc must live in that repo. (Imported lazily — ``documents``
-    is a heavy module and importing it at module scope would make the router graph circular.)"""
-    from .documents import get_repository_or_404
-    repository = get_repository_or_404(owner, repo, db, current_user)
-    doc = db.query(Document).filter(
-        Document.id == doc_id, Document.repository_id == repository.id).first()
-    if not doc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+def _repo_doc(owner: str, repo: str, doc_id: str, db: Session, current_user: User,
+              *, need_edit: bool = False) -> Document:
+    """Repo-scoped gate, mirroring how every other repo document endpoint resolves access:
+    ``_resolve_doc_for_read`` for reads (repo member, a reviewer on the doc, or a viewer/editor
+    share grantee) and ``doc_access.ensure_doc_write`` on top for writes, which is what turns a
+    read-only share grantee away from the merge button.
+
+    (Imported lazily — ``documents`` is a heavy module and importing it at module scope would make
+    the router graph circular.)"""
+    from .documents import _resolve_doc_for_read
+    repository, doc = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
+    if need_edit:
+        doc_access.ensure_doc_write(db, repository, doc, current_user)
     return doc
 
 
@@ -168,6 +186,44 @@ def _ws_doc(slug: str, doc_id: str, db: Session, current_user: User, *, need_edi
     from .workspace_scoped import _ws_doc_or_403
     _workspace, doc = _ws_doc_or_403(slug, doc_id, db, current_user, need_edit=need_edit)
     return doc
+
+
+def _require_author(eh: DocumentEnhancement, current_user: User, verb: str) -> None:
+    """A pending proposal belongs to whoever wrote it. Anyone else with edit rights can reject it —
+    but nobody may silently rewrite someone else's proposal, which would let an approved-looking
+    change carry content its author never proposed."""
+    if eh.author_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail=f"Only the author of {eh.ref} can {verb} it.")
+
+
+def _require_human(current_user: User) -> None:
+    """Merging into the master copy is an accountability act. Agents propose; humans decide.
+    Mirrors ``documents._require_human`` on the spec-approval gate."""
+    if getattr(current_user, "user_type", "human") == "agent":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Accountability action: only a human can accept an enhancement into the master copy",
+        )
+
+
+def _guard_self_approval(document: Document, eh: DocumentEnhancement, current_user: User,
+                         kind: str) -> None:
+    """Nobody merges their own rewrite of existing text without a second pair of eyes.
+
+    Purely additive proposals are exempt (they take nothing away, and blocking them would stall
+    the common case), and so is the document's owner — on their own document they are the final
+    authority, which is what keeps a single-author document workable."""
+    if eh.author_id != current_user.id:
+        return
+    if kind != de.KIND_MODIFYING:
+        return
+    if document.author_id == current_user.id:
+        return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=(f"{eh.ref} rewrites existing sections and you filed it — someone else with edit "
+                "access, or the document owner, has to accept it."))
 
 
 # ── helpers ───────────────────────────────────────────────────────────────────
@@ -354,12 +410,14 @@ def _current_revision_number(db: Session, document: Document) -> Optional[int]:
 
 
 def _update_enhancement(
-    db: Session, document: Document, eh: DocumentEnhancement, data: EnhancementUpdate,
+    db: Session, document: Document, eh: DocumentEnhancement, current_user: User,
+    data: EnhancementUpdate,
 ) -> EnhancementResponse:
     if eh.status != _OPEN:
         raise HTTPException(
             status_code=409,
             detail=f"{eh.ref} is {eh.status} — a decided enhancement is a record and cannot be edited.")
+    _require_author(eh, current_user, "edit")
     master = _master_text(db, document)
     patch = data.model_dump(exclude_unset=True)
     if "title" in patch and patch["title"]:
@@ -400,11 +458,18 @@ def _accept_enhancement(
     """Splice the proposal into the master and write ONE new master revision.
 
     The master copy is the thing being protected here, so this is the only path that lets an enhancement
-    change it — and it refuses in three cases: the document is locked (frozen after approval; unlock is
-    a deliberate, logged act), the proposal is a no-op, or the master has drifted under the sections it
-    rewrites (pass ``force`` once you've looked)."""
+    change it, and every guard on that path lives in one place. It refuses when:
+
+      * the caller is an agent — agents propose, humans decide (``_require_human``);
+      * the caller filed it themselves and it rewrites existing text (``_guard_self_approval``);
+      * the document is locked — frozen after approval; unlocking is a deliberate, logged act;
+      * the proposal is a no-op;
+      * the master drifted under the sections it rewrites (pass ``force`` once you have looked).
+
+    Edit rights are enforced a layer up, by the route's access gate."""
     if eh.status != _OPEN:
         raise HTTPException(status_code=409, detail=f"{eh.ref} is already {eh.status}.")
+    _require_human(current_user)
     if getattr(document, "is_locked", False):
         raise HTTPException(
             status_code=423,
@@ -420,6 +485,9 @@ def _accept_enhancement(
         raise HTTPException(
             status_code=409,
             detail=f"{eh.ref} proposes nothing the master doesn't already say — reject or edit it.")
+    # Checked against the FRESH classification, not the stored one: an author cannot file something
+    # additive, wait for the master to move under it, and self-accept what is now a rewrite.
+    _guard_self_approval(document, eh, current_user, result["kind"])
 
     if not body.force and eh.base_revision_id and eh.base_revision_id != document.current_revision_id:
         drifted = de.drifted_keys(_rev_text(db, eh.base_revision_id), master, result["modified_keys"])
@@ -544,7 +612,7 @@ async def list_repo_enhancements(
     owner: str, repo: str, doc_id: str,
     status_filter: Optional[str] = Query(None, alias="status",
                                          description="Comma-separated: open, accepted, rejected, withdrawn"),
-    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Enhancements filed against this document, newest first, each with its detected impact."""
     return _list_enhancements(db, _repo_doc(owner, repo, doc_id, db, current_user), status_filter)
@@ -554,7 +622,7 @@ async def list_repo_enhancements(
                   status_code=status.HTTP_201_CREATED)
 async def create_repo_enhancement(
     owner: str, repo: str, doc_id: str, data: EnhancementCreate,
-    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key),
 ):
     """File a change request against the master copy. The master is untouched — the response says
     whether this rewrites existing sections (``touches_existing``) and exactly which ones."""
@@ -564,7 +632,7 @@ async def create_repo_enhancement(
 @repo_router.post("/{doc_id}/enhancements/preview", response_model=ImpactPreviewResponse)
 async def preview_repo_enhancement(
     owner: str, repo: str, doc_id: str, data: EnhancementCreate,
-    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Dry-run: classify a draft proposal against the master without filing it (live editor feedback)."""
     return _preview_impact(db, _repo_doc(owner, repo, doc_id, db, current_user), data)
@@ -573,7 +641,7 @@ async def preview_repo_enhancement(
 @repo_router.get("/{doc_id}/enhancements/{enhancement_id}", response_model=EnhancementResponse)
 async def get_repo_enhancement(
     owner: str, repo: str, doc_id: str, enhancement_id: str,
-    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key),
 ):
     document = _repo_doc(owner, repo, doc_id, db, current_user)
     return _serialize(db, document, _get_or_404(db, document, enhancement_id))
@@ -582,19 +650,20 @@ async def get_repo_enhancement(
 @repo_router.patch("/{doc_id}/enhancements/{enhancement_id}", response_model=EnhancementResponse)
 async def update_repo_enhancement(
     owner: str, repo: str, doc_id: str, enhancement_id: str, data: EnhancementUpdate,
-    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key),
 ):
     document = _repo_doc(owner, repo, doc_id, db, current_user)
-    return _update_enhancement(db, document, _get_or_404(db, document, enhancement_id), data)
+    return _update_enhancement(db, document, _get_or_404(db, document, enhancement_id),
+                               current_user, data)
 
 
 @repo_router.post("/{doc_id}/enhancements/{enhancement_id}/accept", response_model=EnhancementResponse)
 async def accept_repo_enhancement(
     owner: str, repo: str, doc_id: str, enhancement_id: str, body: Optional[DecisionRequest] = None,
-    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Merge the enhancement into the master copy as one new revision, linked back to this enhancement."""
-    document = _repo_doc(owner, repo, doc_id, db, current_user)
+    document = _repo_doc(owner, repo, doc_id, db, current_user, need_edit=True)
     return _accept_enhancement(db, document, _get_or_404(db, document, enhancement_id),
                                current_user, body or DecisionRequest())
 
@@ -602,9 +671,9 @@ async def accept_repo_enhancement(
 @repo_router.post("/{doc_id}/enhancements/{enhancement_id}/reject", response_model=EnhancementResponse)
 async def reject_repo_enhancement(
     owner: str, repo: str, doc_id: str, enhancement_id: str, body: Optional[DecisionRequest] = None,
-    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key),
 ):
-    document = _repo_doc(owner, repo, doc_id, db, current_user)
+    document = _repo_doc(owner, repo, doc_id, db, current_user, need_edit=True)
     return _decide_enhancement(db, document, _get_or_404(db, document, enhancement_id),
                                current_user, body or DecisionRequest(), "rejected")
 
@@ -612,19 +681,18 @@ async def reject_repo_enhancement(
 @repo_router.post("/{doc_id}/enhancements/{enhancement_id}/withdraw", response_model=EnhancementResponse)
 async def withdraw_repo_enhancement(
     owner: str, repo: str, doc_id: str, enhancement_id: str, body: Optional[DecisionRequest] = None,
-    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key),
 ):
     document = _repo_doc(owner, repo, doc_id, db, current_user)
     eh = _get_or_404(db, document, enhancement_id)
-    if eh.author_id != current_user.id:
-        raise HTTPException(status_code=403, detail="Only the author can withdraw an enhancement.")
+    _require_author(eh, current_user, "withdraw")
     return _decide_enhancement(db, document, eh, current_user, body or DecisionRequest(), "withdrawn")
 
 
 @repo_router.get("/{doc_id}/master", response_model=MasterCopyResponse)
 async def repo_master_copy(
     owner: str, repo: str, doc_id: str,
-    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key),
 ):
     """The one true master copy, section by section, with the enhancements that authored each section."""
     return _master_copy(db, _repo_doc(owner, repo, doc_id, db, current_user))
@@ -637,7 +705,7 @@ async def repo_master_copy(
 async def list_ws_enhancements(
     slug: str, doc_id: str,
     status_filter: Optional[str] = Query(None, alias="status"),
-    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key),
 ):
     return _list_enhancements(db, _ws_doc(slug, doc_id, db, current_user), status_filter)
 
@@ -646,7 +714,7 @@ async def list_ws_enhancements(
                 status_code=status.HTTP_201_CREATED)
 async def create_ws_enhancement(
     slug: str, doc_id: str, data: EnhancementCreate,
-    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key),
 ):
     return _create_enhancement(db, _ws_doc(slug, doc_id, db, current_user), current_user, data)
 
@@ -654,7 +722,7 @@ async def create_ws_enhancement(
 @ws_router.post("/documents/{doc_id}/enhancements/preview", response_model=ImpactPreviewResponse)
 async def preview_ws_enhancement(
     slug: str, doc_id: str, data: EnhancementCreate,
-    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key),
 ):
     return _preview_impact(db, _ws_doc(slug, doc_id, db, current_user), data)
 
@@ -662,7 +730,7 @@ async def preview_ws_enhancement(
 @ws_router.get("/documents/{doc_id}/enhancements/{enhancement_id}", response_model=EnhancementResponse)
 async def get_ws_enhancement(
     slug: str, doc_id: str, enhancement_id: str,
-    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key),
 ):
     document = _ws_doc(slug, doc_id, db, current_user)
     return _serialize(db, document, _get_or_404(db, document, enhancement_id))
@@ -671,17 +739,18 @@ async def get_ws_enhancement(
 @ws_router.patch("/documents/{doc_id}/enhancements/{enhancement_id}", response_model=EnhancementResponse)
 async def update_ws_enhancement(
     slug: str, doc_id: str, enhancement_id: str, data: EnhancementUpdate,
-    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key),
 ):
     document = _ws_doc(slug, doc_id, db, current_user)
-    return _update_enhancement(db, document, _get_or_404(db, document, enhancement_id), data)
+    return _update_enhancement(db, document, _get_or_404(db, document, enhancement_id),
+                               current_user, data)
 
 
 @ws_router.post("/documents/{doc_id}/enhancements/{enhancement_id}/accept",
                 response_model=EnhancementResponse)
 async def accept_ws_enhancement(
     slug: str, doc_id: str, enhancement_id: str, body: Optional[DecisionRequest] = None,
-    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key),
 ):
     document = _ws_doc(slug, doc_id, db, current_user, need_edit=True)
     return _accept_enhancement(db, document, _get_or_404(db, document, enhancement_id),
@@ -692,7 +761,7 @@ async def accept_ws_enhancement(
                 response_model=EnhancementResponse)
 async def reject_ws_enhancement(
     slug: str, doc_id: str, enhancement_id: str, body: Optional[DecisionRequest] = None,
-    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key),
 ):
     document = _ws_doc(slug, doc_id, db, current_user, need_edit=True)
     return _decide_enhancement(db, document, _get_or_404(db, document, enhancement_id),
@@ -703,18 +772,17 @@ async def reject_ws_enhancement(
                 response_model=EnhancementResponse)
 async def withdraw_ws_enhancement(
     slug: str, doc_id: str, enhancement_id: str, body: Optional[DecisionRequest] = None,
-    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key),
 ):
     document = _ws_doc(slug, doc_id, db, current_user)
     eh = _get_or_404(db, document, enhancement_id)
-    if eh.author_id != current_user.id:
-        raise HTTPException(status_code=403, detail="Only the author can withdraw an enhancement.")
+    _require_author(eh, current_user, "withdraw")
     return _decide_enhancement(db, document, eh, current_user, body or DecisionRequest(), "withdrawn")
 
 
 @ws_router.get("/documents/{doc_id}/master", response_model=MasterCopyResponse)
 async def ws_master_copy(
     slug: str, doc_id: str,
-    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key),
 ):
     return _master_copy(db, _ws_doc(slug, doc_id, db, current_user))
