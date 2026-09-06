@@ -22,10 +22,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from ..core.access import ensure_repo_access
 from ..core.config import settings
 from ..core.crypto import encrypt_secret
 from ..core.database import get_db
-from ..middleware.auth import get_current_user
+from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.issue import Issue
 from ..models.repository import Repository
 from ..models.sync_integration import (
@@ -45,6 +46,7 @@ logger = logging.getLogger(__name__)
 
 ws_router = APIRouter()
 webhook_router = APIRouter()
+repo_router = APIRouter()   # /repos/{owner}/{repo}/sync — the repo-bound doc surfaces (spec-questions panel)
 
 
 # ── helpers ─────────────────────────────────────────────────────────────────────────────
@@ -258,6 +260,29 @@ async def delete_mapping(slug: str, mapping_id: str, db: Session = Depends(get_d
     return {"deleted": True}
 
 
+@ws_router.post("/questions/{question_id}/push")
+async def push_question(slug: str, question_id: str, provider: str = "linear",
+                        db: Session = Depends(get_db),
+                        current_user: User = Depends(get_current_user)):
+    """Mirror one open spec question into the external tracker so it can be answered there
+    (atlas #695). Member-allowed — it's a spec-authoring action, not a governance-config act;
+    the answer flows back over the webhook and is recorded as the decision."""
+    workspace = _workspace(slug, db, current_user)          # 403s non-members
+    from ..services.sync import question_sync
+    from ..models.document import Document, SpecQuestion
+    q = db.query(SpecQuestion).filter(SpecQuestion.id == question_id).first()
+    if not q:
+        raise HTTPException(status_code=404, detail="Question not found")
+    doc = db.query(Document).filter(Document.id == q.document_id).first()
+    if not doc or getattr(doc, "workspace_id", None) != workspace.id:
+        raise HTTPException(status_code=404, detail="Question not in this workspace")
+    result = question_sync.push_question(db, question_id, provider)
+    if result.get("status") == "skipped" and result.get("reason") == "no_mapping":
+        raise HTTPException(status_code=400,
+                            detail="No tracker mapping for this doc's repo/workspace — configure one first")
+    return result
+
+
 @ws_router.post("/push/{repo_id}/{number}")
 async def manual_push(slug: str, repo_id: str, number: int, provider: str = "linear",
                       db: Session = Depends(get_db),
@@ -271,6 +296,34 @@ async def manual_push(slug: str, repo_id: str, number: int, provider: str = "lin
     if not issue:
         raise HTTPException(status_code=404, detail="Issue not found")
     return engine.push_issue(db, issue.id, provider)
+
+
+# ── repo-scoped: push an open question from the repo doc's spec-questions panel ────────────
+@repo_router.post("/questions/{question_id}/push")
+async def repo_push_question(owner: str, repo: str, question_id: str, provider: str = "linear",
+                             db: Session = Depends(get_db),
+                             current_user: User = Depends(get_current_user)):
+    """Repo-bound twin of the workspace push (atlas #695) — the spec-questions panel is repo-scoped.
+    Mirror one open spec question into the tracker so it can be answered there."""
+    repository = (db.query(Repository).join(User, Repository.owner_id == User.id)
+                  .filter(User.username == owner, Repository.name == repo).first())
+    if not repository:
+        raise HTTPException(status_code=404, detail="Repository not found")
+    ensure_repo_access(repository, current_user, db)
+
+    from ..models.document import Document, SpecQuestion
+    from ..services.sync import question_sync
+    q = db.query(SpecQuestion).filter(SpecQuestion.id == question_id).first()
+    if not q:
+        raise HTTPException(status_code=404, detail="Question not found")
+    doc = db.query(Document).filter(Document.id == q.document_id).first()
+    if not doc or getattr(doc, "repository_id", None) != repository.id:
+        raise HTTPException(status_code=404, detail="Question not in this repository")
+    result = question_sync.push_question(db, question_id, provider)
+    if result.get("status") == "skipped" and result.get("reason") == "no_mapping":
+        raise HTTPException(status_code=400,
+                            detail="No tracker mapping for this repo — connect Linear + map this repo first")
+    return result
 
 
 # ── inbound webhook (PUBLIC) ──────────────────────────────────────────────────────────────
@@ -324,6 +377,12 @@ async def linear_webhook(request: Request, db: Session = Depends(get_db)):
     if not event:
         return {"status": "ignored", "reason": "unsupported_event"}
     try:
+        # An open-question round-trip (atlas #695) takes precedence: if this event targets a
+        # question-linked tracker issue, record the answer. Otherwise it's a plain issue sync.
+        from ..services.sync import question_sync
+        handled = question_sync.handle_webhook(db, "linear", event)
+        if handled is not None:
+            return handled
         return engine.apply_webhook_event(db, workspace_id, "linear", event, mapping=mapping)
     except Exception as exc:
         logger.warning("linear webhook apply failed: %s", exc)

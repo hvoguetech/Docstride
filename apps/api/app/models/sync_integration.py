@@ -38,8 +38,10 @@ from ..core.database import Base
 #    ISSUE_STATUSES in issue.py: comparisons are lowercase and Enum persists the
 #    uppercase member NAME). ──────────────────────────────────────────────────────
 SYNC_PROVIDERS = ("linear", "jira")
-# The two atlas entities that map to an external counterpart.
-SYNC_ENTITY_TYPES = ("issue", "comment")
+# The atlas entities that map to an external counterpart. ``spec_question`` (atlas #695 plugin
+# slice) mirrors an open spec question INTO a tracker issue so it can be answered there; the
+# answer flows back over the webhook. ``entity_id`` then points at ``spec_questions.id``.
+SYNC_ENTITY_TYPES = ("issue", "comment", "spec_question")
 # Which side last wrote the value now stored on the atlas row (drives echo suppression).
 SYNC_ORIGINS = ("atlas", "external")
 # Direction of the most recent successful sync of a link.

@@ -19,7 +19,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { HelpCircle, Loader2, Sparkles, Check } from 'lucide-react';
+import { HelpCircle, Loader2, Sparkles, Check, Send } from 'lucide-react';
 import { toast } from 'sonner';
 import { lineDiff } from '@/lib/line-diff';
 
@@ -51,6 +51,7 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
   const [questions, setQuestions] = useState<Question[]>([]);
   const [loading, setLoading] = useState(true);
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [sendingId, setSendingId] = useState<string | null>(null);   // pushing a question to the tracker
   const [refining, setRefining] = useState(false);       // generating the proposed revision (preview)
   const [applying, setApplying] = useState(false);       // committing the accepted revision
   // The previewed refine awaiting accept/reject (atlas #446 flow): proposed vs current spec body.
@@ -80,6 +81,24 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
       toast.error(e?.message || 'Failed to save answer');
     } finally {
       setSavingId(null);
+    }
+  };
+
+  // Send an open question to the connected tracker (Linear) so the responsible person can answer it
+  // there; their reply flows back over the webhook and is recorded as the decision (atlas #695).
+  const sendToTracker = async (q: Question) => {
+    setSendingId(q.id);
+    try {
+      const res = await apiFetch<{ status: string; external_url?: string }>(
+        `/repos/${owner}/${repo}/sync/questions/${q.id}/push`, { method: 'POST' });
+      toast.success(
+        res.status === 'exists' ? 'Already sent to Linear.' : 'Sent to Linear.',
+        res.external_url ? { action: { label: 'Open', onClick: () => window.open(res.external_url, '_blank') } } : undefined,
+      );
+    } catch (e: any) {
+      toast.error(e?.message || 'Could not send to the tracker');
+    } finally {
+      setSendingId(null);
     }
   };
 
@@ -192,8 +211,10 @@ export function SpecQuestionsPanel({ owner, repo, docId }: { owner: string; repo
             key={q.id}
             q={q}
             saving={savingId === q.id}
+            sending={sendingId === q.id}
             onSave={(answer) => saveAnswer(q, answer)}
             onDismiss={() => dismiss(q)}
+            onSendToTracker={() => sendToTracker(q)}
           />
         ))}
 
@@ -241,12 +262,14 @@ const MULTI_SEP = ' | ';
 // Single-select saves on click; multi-select and free text save explicitly. Falls back to a plain
 // textarea when the drafting agent supplied no options.
 function QuestionItem({
-  q, saving, onSave, onDismiss,
+  q, saving, sending, onSave, onDismiss, onSendToTracker,
 }: {
   q: Question;
   saving: boolean;
+  sending: boolean;
   onSave: (answer: string) => void;
   onDismiss: () => void;
+  onSendToTracker: () => void;
 }) {
   const options = q.options || [];
   const hasOptions = options.length > 0;
@@ -334,6 +357,15 @@ function QuestionItem({
 
       <div className="flex items-center justify-end">
         <div className="flex items-center gap-1">
+          <Button
+            size="sm" variant="ghost"
+            className="mr-auto h-6 gap-1 px-2 text-xs text-muted-foreground"
+            onClick={onSendToTracker} disabled={sending || saving}
+            title="Send this question to Linear so someone can answer it there — their reply comes back as the decision"
+          >
+            {sending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+            Send to Linear
+          </Button>
           <Button
             size="sm" variant="ghost"
             className="h-6 px-2 text-xs text-muted-foreground"

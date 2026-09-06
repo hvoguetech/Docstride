@@ -187,7 +187,11 @@ from .api.beads_api import router as beads_router
 from .api.reviews import router as reviews_router
 from .api.context import router as context_router
 from .api.graph import router as graph_router, ws_router as graph_ws_router
-from .api.sync import ws_router as sync_ws_router, webhook_router as sync_webhook_router
+from .api.sync import (
+    ws_router as sync_ws_router,
+    webhook_router as sync_webhook_router,
+    repo_router as sync_repo_router,
+)
 from .api.runs import router as runs_router
 from .api.run_analysis import router as run_analysis_router
 from .api.proposals import router as proposals_router
@@ -291,6 +295,7 @@ app.include_router(graph_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{
 # PUBLIC (HMAC-verified) inbound webhook. Importing .api.sync also registers the outbound
 # issue-event → push trigger on the event bus.
 app.include_router(sync_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/sync", tags=["sync"])
+app.include_router(sync_repo_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/sync", tags=["sync"])
 app.include_router(sync_webhook_router, prefix=f"{settings.API_V1_STR}/sync/webhook", tags=["sync"])
 app.include_router(rework_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/rework", tags=["rework"])
 # run_analysis is a SECOND router on the /runs prefix (nhi.10 deep-debugging). It is
