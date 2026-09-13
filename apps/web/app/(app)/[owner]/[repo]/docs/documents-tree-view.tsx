@@ -85,6 +85,18 @@ interface DocumentsTreeViewProps {
   onDeleteDoc?: (id: string, name: string) => void;
   onMoveDoc?: (id: string, destFolderId: string | null) => void;
   onReparseDoc?: (id: string, title: string, parser?: string) => void;   // re-run async parse (#650/#652)
+  // CREATE inside a folder from a readOnly scope. `folderId` is null for the Root row, so the
+  // workspace sidebar can create a doc / drop an upload at the library root as well as in a folder.
+  onNewDoc?: (folderId: string | null) => void;
+  onUploadTo?: (folderId: string | null) => void;
+  // External FILE management for readOnly scopes — the workspace scope has its own file endpoints
+  // (PATCH/DELETE /workspaces/{slug}/files/{id}), so the built-in repo calls can't be used. When
+  // these are provided, a file row gets a "…" menu in readOnly mode too (Open/Download always).
+  onRenameFile?: (id: string, current: string) => void;
+  onMoveFile?: (id: string, destFolderId: string | null) => void;
+  onDeleteFile?: (id: string, name: string) => void;
+  // Root row click in readOnly mode (clears the right pane / deselects). Without it, Root is inert.
+  onSelectRoot?: () => void;
 }
 
 type MoveTarget = { kind: 'document' | 'file' | 'folder' | 'folder-merge'; id: string; name: string; folderId: string | null };
@@ -123,6 +135,12 @@ interface TreeActions {
   onDeleteDoc?: (id: string, name: string) => void;
   onMoveDoc?: (id: string, destFolderId: string | null) => void;
   onReparseDoc?: (id: string, title: string, parser?: string) => void;
+  onNewDoc?: (folderId: string | null) => void;
+  onUploadTo?: (folderId: string | null) => void;
+  onRenameFile?: (id: string, current: string) => void;
+  onMoveFile?: (id: string, destFolderId: string | null) => void;
+  onDeleteFile?: (id: string, name: string) => void;
+  onSelectRoot?: () => void;
   busy: string | null;
   openFolder: (id: string) => void;
   newDoc: (folderId: string) => void;
@@ -187,8 +205,11 @@ function FolderNodeComponent({
   const hasChildren = folder.children.length > 0;
   const folderDocs = documents.filter((d) => d.folderId === folder.id);
   const folderFiles = files.filter((f) => f.folderId === folder.id);
-  const hasContent = hasChildren || folderDocs.length > 0;
+  const hasContent = hasChildren || folderDocs.length > 0 || folderFiles.length > 0;
   const isActive = activeFolderId === folder.id;
+  // readOnly scopes get a "…" menu as soon as ANY management callback is wired (create included).
+  const hasRoMenu = a.readOnly && !!(a.onNewDoc || a.onUploadTo || a.onNewSubfolder || a.onRenameFolder
+    || a.onDeleteFolder || a.onMoveFolder || a.onMergeFolder || a.onShareFolder || a.onFolderGraph);
 
   return (
     <div>
@@ -237,7 +258,7 @@ function FolderNodeComponent({
 
         {/* readOnly (workspace) mode gets its own "…" menu when management callbacks are wired,
             so we don't show the standalone Share button then — it lives inside the menu instead. */}
-        {a.onShareFolder && !(a.readOnly && (a.onNewSubfolder || a.onRenameFolder || a.onDeleteFolder)) && (
+        {a.onShareFolder && !hasRoMenu && (
           <Button
             variant="ghost" size="sm"
             className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0"
@@ -248,7 +269,7 @@ function FolderNodeComponent({
           </Button>
         )}
 
-        {a.readOnly && (a.onNewSubfolder || a.onRenameFolder || a.onDeleteFolder || a.onMoveFolder || a.onMergeFolder || a.onShareFolder) && (
+        {hasRoMenu && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="sm" className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0">
@@ -256,11 +277,24 @@ function FolderNodeComponent({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
+            {a.onNewDoc && (
+              <DropdownMenuItem onClick={() => a.onNewDoc!(folder.id)}>
+                <FilePlus className="h-4 w-4 mr-2" /> New Document
+              </DropdownMenuItem>
+            )}
+            {a.onUploadTo && (
+              <DropdownMenuItem onClick={() => a.onUploadTo!(folder.id)}>
+                <Upload className="h-4 w-4 mr-2" /> Upload File
+              </DropdownMenuItem>
+            )}
             {a.onNewSubfolder && (
               <DropdownMenuItem onClick={() => a.onNewSubfolder!(folder.id)}>
                 <FolderPlus className="h-4 w-4 mr-2" /> New Subfolder
               </DropdownMenuItem>
             )}
+            {(a.onNewDoc || a.onUploadTo || a.onNewSubfolder)
+              && (a.onRenameFolder || a.onMoveFolder || a.onMergeFolder || a.onShareFolder || a.onFolderGraph)
+              && <DropdownMenuSeparator />}
             {a.onRenameFolder && (
               <DropdownMenuItem onClick={() => a.onRenameFolder!(folder.id, folder.name)}>
                 <Edit className="h-4 w-4 mr-2" /> Rename
@@ -356,6 +390,9 @@ function FolderNodeComponent({
           ))}
           {folderDocs.map((doc) => (
             <DocRow key={doc.id} doc={doc} owner={owner} repo={repo} level={level + 1} activeDocId={activeDocId} />
+          ))}
+          {folderFiles.map((file) => (
+            <FileRow key={file.id} file={file} level={level + 1} />
           ))}
         </div>
       )}
@@ -493,6 +530,64 @@ function DocRow({ doc, owner, repo, level, activeDocId }: {
   );
 }
 
+// The library root. Not a real folder (it has no id), but it IS a drop-in destination for new
+// documents, folders and uploads — so it carries the same "…" menu as a folder row, minus the
+// rename / move / merge / delete items that need an id. Present in BOTH modes.
+function RootRow({ href, isActive, expanded, onToggle, hasChildren }: {
+  href: string; isActive: boolean; expanded: boolean; onToggle: () => void; hasChildren: boolean;
+}) {
+  const a = useTreeActions();
+  const newDoc = a.readOnly ? (a.onNewDoc ? () => a.onNewDoc!(null) : null) : () => a.newDoc('');
+  const upload = a.readOnly ? (a.onUploadTo ? () => a.onUploadTo!(null) : null) : () => a.uploadTo(null);
+  const newFolder = a.readOnly ? (a.onNewSubfolder ? () => a.onNewSubfolder!('') : null) : () => a.newSubfolder('');
+  const hasMenu = !!(newDoc || upload || newFolder);
+
+  return (
+    <div
+      className={`flex items-center space-x-1 py-1 px-1 rounded-md text-sm font-medium group transition-colors ${
+        isActive ? 'bg-accent text-accent-foreground' : 'hover:bg-muted/50'
+      }`}
+    >
+      {/* Chevron so Root reads as the container of everything below it (its children render nested). */}
+      <button className="flex items-center justify-center h-5 w-5 rounded hover:bg-muted shrink-0"
+        onClick={(e) => { e.stopPropagation(); onToggle(); }} title={expanded ? 'Collapse' : 'Expand'}>
+        {hasChildren ? (
+          expanded ? <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+                   : <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
+        ) : <span className="w-3.5" />}
+      </button>
+      {expanded ? <FolderOpen className="h-4 w-4 text-primary shrink-0" />
+                : <Folder className="h-4 w-4 text-primary shrink-0" />}
+      {a.readOnly ? (
+        <button type="button" className="flex-1 truncate text-left" onClick={() => a.onSelectRoot?.()}>Root</button>
+      ) : (
+        <Link href={href} className="flex-1 truncate">Root</Link>
+      )}
+      {hasMenu && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="sm" className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0"
+              title="Root actions" onClick={(e) => e.stopPropagation()}>
+              {a.busy === 'root' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <MoreHorizontal className="h-3.5 w-3.5" />}
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {newDoc && (
+              <DropdownMenuItem onClick={newDoc}><FilePlus className="h-4 w-4 mr-2" /> New Document</DropdownMenuItem>
+            )}
+            {upload && (
+              <DropdownMenuItem onClick={upload}><Upload className="h-4 w-4 mr-2" /> Upload File</DropdownMenuItem>
+            )}
+            {newFolder && (
+              <DropdownMenuItem onClick={newFolder}><FolderPlus className="h-4 w-4 mr-2" /> New Folder</DropdownMenuItem>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+    </div>
+  );
+}
+
 function FileRow({ file, level }: { file: FileItem; level: number }) {
   const a = useTreeActions();
   return (
@@ -511,6 +606,45 @@ function FileRow({ file, level }: { file: FileItem; level: number }) {
         {file.name}
       </button>
       <Badge variant="outline" className="text-[9px] px-1 py-0 shrink-0 text-muted-foreground border-muted-foreground/30" title="Uploaded attachment (not a spec)">File</Badge>
+      {/* readOnly (workspace) scope: Open / Download always work off the scoped download base; the
+          mutating items appear only for the callbacks the scope actually wired. */}
+      {a.readOnly && (
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="ghost" size="sm" className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0"
+            title="File actions" onClick={(e) => e.stopPropagation()}>
+            {a.busy === file.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <MoreHorizontal className="h-3.5 w-3.5" />}
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem onClick={() => a.openFile(file)}>
+            <Eye className="h-4 w-4 mr-2" /> Open
+          </DropdownMenuItem>
+          <DropdownMenuItem onClick={() => a.downloadFile(file)}>
+            <Download className="h-4 w-4 mr-2" /> Download
+          </DropdownMenuItem>
+          {(a.onRenameFile || a.onMoveFile) && <DropdownMenuSeparator />}
+          {a.onRenameFile && (
+            <DropdownMenuItem onClick={() => a.onRenameFile!(file.id, file.name)}>
+              <Edit className="h-4 w-4 mr-2" /> Rename
+            </DropdownMenuItem>
+          )}
+          {a.onMoveFile && (
+            <DropdownMenuItem onClick={() => a.startMove({ kind: 'file', id: file.id, name: file.name, folderId: file.folderId })}>
+              <Folder className="h-4 w-4 mr-2" /> Move
+            </DropdownMenuItem>
+          )}
+          {a.onDeleteFile && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem className="text-red-600" onClick={() => a.onDeleteFile!(file.id, file.name)}>
+                <Trash2 className="h-4 w-4 mr-2" /> Delete
+              </DropdownMenuItem>
+            </>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      )}
       {!a.readOnly && (
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
@@ -675,12 +809,14 @@ export function DocumentsTreeView({
   linkBase, readOnly = false, fileDownloadBase, onSelectDoc, onShareDoc, onShareFolder, onFolderGraph,
   onNewSubfolder, onRenameFolder, onDeleteFolder, onMoveFolder, onMergeFolder,
   onRenameDoc, onDeleteDoc, onMoveDoc, onReparseDoc,
+  onNewDoc, onUploadTo, onRenameFile, onMoveFile, onDeleteFile, onSelectRoot,
 }: DocumentsTreeViewProps) {
   const docsBase = linkBase ?? `/${owner}/${repo}/docs`;
   const dlBase = fileDownloadBase ?? `/repos/${owner}/${repo}/folders/files`;
   const router = useRouter();
   const queryClient = useQueryClient();
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set());
+  const [rootExpanded, setRootExpanded] = useState(true);   // Root starts open so its contents show
   const [busy, setBusy] = useState<string | null>(null);
   const [moveTarget, setMoveTarget] = useState<MoveTarget | null>(null);
   const [sharingFolder, setSharingFolder] = useState<{ id: string; name: string } | null>(null);
@@ -777,6 +913,7 @@ export function DocumentsTreeView({
     linkBase: docsBase, readOnly, onSelectDoc, onShareDoc, onShareFolder, onFolderGraph,
     onNewSubfolder, onRenameFolder, onDeleteFolder, onMoveFolder, onMergeFolder,
     onRenameDoc, onDeleteDoc, onMoveDoc, onReparseDoc,
+    onNewDoc, onUploadTo, onRenameFile, onMoveFile, onDeleteFile, onSelectRoot,
     selectMode, selectedDocs, toggleDoc,
     openFolder: (id) => router.push(`/${owner}/${repo}/docs?folder=${id}`),
     newDoc: (folderId) => router.push(folderId ? `/${owner}/${repo}/docs?folder=${folderId}&new=document` : `/${owner}/${repo}/docs?new=document`),
@@ -933,6 +1070,10 @@ export function DocumentsTreeView({
       onMoveFolder(t.id, destFolderId);
       return;
     }
+    if (readOnly && t.kind === 'file' && onMoveFile) {
+      onMoveFile(t.id, destFolderId);
+      return;
+    }
     if (t.kind === 'folder-merge') {
       if (!destFolderId) return;  // merge needs a target folder (Root is disabled for merge)
       if (!window.confirm(`Merge "${t.name}" into the selected folder? Its contents move there and "${t.name}" is deleted.`)) return;
@@ -1041,43 +1182,41 @@ export function DocumentsTreeView({
           {selectMode ? 'Select specs to include' : 'Documents'}
         </div>
         <div className="space-y-0.5">
-          <Link
+          <RootRow
             href={docsBase}
-            className={`flex items-center space-x-1 py-1 px-1 rounded-md text-sm font-medium transition-colors ${
-              !activeFolderId && !activeDocId ? 'bg-accent text-accent-foreground' : 'hover:bg-muted/50'
-            }`}
-          >
-            <Folder className="h-4 w-4 text-primary" />
-            <span>Root</span>
-          </Link>
+            isActive={!activeFolderId && !activeDocId}
+            expanded={rootExpanded}
+            onToggle={() => setRootExpanded((v) => !v)}
+            hasChildren={folders.length > 0 || rootDocs.length > 0 || rootFiles.length > 0}
+          />
 
-          {folders.map((folder) => (
-            <FolderNodeComponent
-              key={folder.id} folder={folder} documents={documents} files={files}
-              owner={owner} repo={repo} level={0}
-              expandedFolders={expandedFolders} onToggle={handleToggle}
-              activeFolderId={activeFolderId} activeDocId={activeDocId}
-            />
-          ))}
+          {/* Root's contents, indented under it with a guide line so they visibly live INSIDE Root. */}
+          {rootExpanded && (
+            <div className="ml-3 space-y-0.5 border-l border-border/70 pl-1">
+              {folders.map((folder) => (
+                <FolderNodeComponent
+                  key={folder.id} folder={folder} documents={documents} files={files}
+                  owner={owner} repo={repo} level={0}
+                  expandedFolders={expandedFolders} onToggle={handleToggle}
+                  activeFolderId={activeFolderId} activeDocId={activeDocId}
+                />
+              ))}
 
-          {rootDocs.map((doc) => (
-            <DocRow key={doc.id} doc={doc} owner={owner} repo={repo} level={0} activeDocId={activeDocId} />
-          ))}
-        </div>
+              {rootDocs.map((doc) => (
+                <DocRow key={doc.id} doc={doc} owner={owner} repo={repo} level={0} activeDocId={activeDocId} />
+              ))}
 
-        {/* Attachments — uploaded files, kept separate from the spec documents above. */}
-        {files.length > 0 && (
-          <div className="pt-2">
-            <div className="px-1 mb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
-              Attachments ({files.length})
-            </div>
-            <div className="space-y-0.5">
-              {files.map((file) => (
+              {/* Files at the library root nest here too (folder files render under their folder). */}
+              {rootFiles.map((file) => (
                 <FileRow key={file.id} file={file} level={0} />
               ))}
+
+              {folders.length === 0 && rootDocs.length === 0 && rootFiles.length === 0 && (
+                <div className="px-2 py-1.5 text-[11.5px] text-muted-foreground/70">Empty — nothing at the root yet.</div>
+              )}
             </div>
-          </div>
-        )}
+          )}
+        </div>
 
         {!readOnly && (
         <div className="space-y-1 pt-3 border-t">

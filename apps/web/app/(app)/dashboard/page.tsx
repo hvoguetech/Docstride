@@ -1,177 +1,220 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { tasksQuery } from '@/lib/tasks-api';
-import { apiFetch } from '@/lib/use-api';
-import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
-import { Skeleton } from '@/components/ui/skeleton';
-import {
-  FileText,
-  Package,
-  Bot,
-  CheckCircle,
-  AlertCircle,
-  Clock,
-  FolderPlus,
-  Sparkles,
-  ArrowRight,
-} from 'lucide-react';
+/**
+ * Dashboard — the workspace home (and the post-login landing). Reachable from the rail's Workspace
+ * section (above Documents). It resolves the active workspace itself (remembered → owned → first),
+ * like /documents does, so its href can stay workspace-agnostic.
+ *
+ * Content is workspace-scoped: the workspace's Products (open one → its Overview) and its most
+ * recent Documents. Product creation is intentionally NOT offered here — a new product is always
+ * created through the product switcher in the rail (→ /onboarding), so there's one canonical flow.
+ * The "How it works" explainer only shows while the workspace is still being set up (no products
+ * or no documents yet); once both exist it steps aside for the real overview.
+ */
+
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { useQuery } from '@tanstack/react-query';
+import { apiFetch } from '@/lib/use-api';
+import { useCurrentUser } from '@/lib/use-current-user';
+import { relativeTime } from '@/lib/relative-time';
+import { Card } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
+import { FileText, Boxes, ArrowRight, Sparkles, Package } from 'lucide-react';
 import { HowItWorksFlow } from './how-it-works-flow';
 
-interface DashboardData {
-  stats: { total: number; open: number; in_progress: number; closed: number; blocked: number; epics: number; releases: number };
-  recent_activity: any[];
-  specs: any[];
-  releases: any[];
-}
+const ACTIVE_WS_KEY = 'settings.workspaceSlug';
 
-interface Repo {
-  id?: string;
-  name: string;
-  description?: string | null;
-  visibility?: string;
-  updated_at?: string;
-  workspace_id?: string | null;
-  owner?: { username: string } | null;
-}
+interface Ws { slug: string; name?: string; owner_id?: string }
+interface Product { id: string; name: string; slug?: string; description?: string | null; updated_at?: string }
+interface DocRow { id: string; title: string; updated_at: string; status: string; product_name?: string | null }
+interface ListingResponse { documents: DocRow[]; total: number }
 
-interface ReposResponse {
-  repositories: Repo[];
-  total: number;
+const STATUS_PILL: Record<string, { label: string; badge: string }> = {
+  draft:     { label: 'Draft',     badge: 'pill-muted' },
+  in_review: { label: 'In review', badge: 'pill-warn' },
+  approved:  { label: 'Approved',  badge: 'pill-ok' },
+  indexed:   { label: 'Indexed',   badge: 'pill-info' },
+};
+const statusPill = (s: string) => STATUS_PILL[s] ?? STATUS_PILL.draft;
+
+function initials(name?: string | null) {
+  if (!name) return '?';
+  const parts = name.trim().split(/[\s._-]+/).filter(Boolean);
+  return ((parts[0]?.[0] ?? '') + (parts[1]?.[0] ?? '')).toUpperCase() || name[0].toUpperCase();
 }
 
 export default function DashboardPage() {
-  const [data, setData] = useState<DashboardData | null>(null);
-  const [loading, setLoading] = useState(true);
-  // The dashboard is scoped to the signed-in user's first repository (resolved at
-  // runtime) — never a hardcoded alice/demo-project. null repo = user has no repos.
-  const [repoRef, setRepoRef] = useState<{ owner: string; repo: string } | null>(null);
-  const [noRepos, setNoRepos] = useState(false);
+  const { user } = useCurrentUser();
+  const [slug, setSlug] = useState<string | null>(null);
+
+  // Resolve the active workspace the same way the shell/documents do: remembered → owned → first.
+  const { data: wsData } = useQuery<{ workspaces: Ws[] }>({
+    queryKey: ['dash-workspaces'],
+    queryFn: () => apiFetch('/workspaces'),
+    retry: false,
+  });
+  const workspaces = useMemo(() => wsData?.workspaces ?? [], [wsData]);
 
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const reposRes = await apiFetch<ReposResponse>('/repos');
-        const repos = reposRes.repositories || [];
-        const first = repos.find((r) => r.owner?.username);
-        if (!first) {
-          if (!cancelled) { setNoRepos(true); setLoading(false); }
-          return;
-        }
-        const owner = first.owner!.username;
-        if (!cancelled) setRepoRef({ owner, repo: first.name });
-        const dash = await tasksQuery<DashboardData>(owner, first.name, '/dashboard');
-        if (!cancelled) setData(dash);
-      } catch {
-        // Repo has no Tasks/Dolt data yet, or the call failed — fall through to the
-        // "could not load" state below (the repo links still work).
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, []);
+    if (!workspaces.length || slug) return;
+    let saved = '';
+    try { saved = localStorage.getItem(ACTIVE_WS_KEY) || ''; } catch { /* ignore */ }
+    const owned = user?.id ? workspaces.find((w) => w.owner_id === user.id) : undefined;
+    const pick = workspaces.find((w) => w.slug === saved) || owned || workspaces[0];
+    if (pick) setSlug(pick.slug);
+  }, [workspaces, user?.id, slug]);
 
-  const base = repoRef ? `/${repoRef.owner}/${repoRef.repo}` : '';
+  const { data: products, isLoading: pLoading } = useQuery<Product[]>({
+    queryKey: ['dash-products', slug],
+    queryFn: () => apiFetch(`/workspaces/${slug}/products`),
+    enabled: !!slug,
+    retry: false,
+  });
+  // scope=workspace → only workspace-level documents (product_id IS NULL). A product's own docs are
+  // private to that product (they surface on the product's Specs/Knowledge tabs), not on the
+  // workspace dashboard, unless/until they're shared up to the workspace.
+  const { data: listing, isLoading: dLoading } = useQuery<ListingResponse>({
+    queryKey: ['dash-docs', slug],
+    queryFn: () => apiFetch(`/workspaces/${slug}/documents/listing?scope=workspace`),
+    enabled: !!slug,
+    retry: false,
+  });
+
+  const wsName = workspaces.find((w) => w.slug === slug)?.name || slug || 'Workspace';
+  const productList = products ?? [];
+  const docs = useMemo(() => (listing?.documents ?? []).slice(0, 6), [listing]);
+  const loading = !slug || pLoading || dLoading;
+
+  // Signed in but no workspace at all — the shell routes here to /onboarding, but guard anyway.
+  if (wsData && workspaces.length === 0) {
+    return (
+      <div className="container mx-auto px-4 py-16 text-center">
+        <span className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/10 text-primary"><Sparkles className="h-6 w-6" /></span>
+        <h3 className="text-lg font-semibold">Set up your workspace</h3>
+        <p className="mx-auto mt-1 max-w-sm text-muted-foreground">Create a workspace to start writing specs, standards and research.</p>
+        <Button className="mt-4" asChild><Link href="/onboarding">Get started <ArrowRight className="h-4 w-4" /></Link></Button>
+      </div>
+    );
+  }
+
+  // The explainer only helps while the workspace is still empty-ish (per the design: show when
+  // there are no documents, or no products at all). Once both exist, the overview stands alone.
+  const showHowItWorks = !loading && (productList.length === 0 || docs.length === 0);
 
   return (
     <div className="container mx-auto px-4 py-8">
-      <div className="mb-8">
-        <h1 className="t-display">Dashboard</h1>
-        <p className="text-muted-foreground">Spec-driven development — powered by Tasks</p>
+      <div className="mb-8 flex flex-wrap items-end justify-between gap-3">
+        <div className="min-w-0">
+          {loading ? <Skeleton className="h-7 w-40" /> : <h1 className="t-display truncate">{wsName}</h1>}
+          <p className="mt-0.5 text-muted-foreground">Your workspace at a glance — products and recent documents.</p>
+        </div>
+        <Button variant="outline" className="shrink-0 gap-1.5" asChild>
+          <Link href={slug ? `/workspaces/${slug}/docs` : '/documents'}>Open Documents <ArrowRight className="h-4 w-4" /></Link>
+        </Button>
       </div>
 
-      <div className="grid gap-8 lg:grid-cols-[300px_1fr]">
-        <aside className="lg:sticky lg:top-6 lg:self-start">
-          <HowItWorksFlow base={base} />
-        </aside>
-        <div className="space-y-8 min-w-0">
-      {!loading && (
-        <Card className="flex flex-col gap-4 border-primary/20 bg-primary/5 p-5 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 text-base font-semibold">
-              <Sparkles className="h-4 w-4 text-primary" /> Start building
-            </div>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Turn an idea into a spec, plan, and live preview — in one conversational workspace.
-            </p>
-          </div>
-          <Button asChild className="shrink-0 gap-1.5">
-            <Link href="/builder">Open Builder <ArrowRight className="h-4 w-4" /></Link>
-          </Button>
-        </Card>
-      )}
-      {loading ? (
-        <>
-          <Skeleton className="h-8 w-48" />
-          <div className="grid gap-4 md:grid-cols-5">
-            {Array.from({ length: 5 }).map((_, i) => (
-              <Skeleton key={i} className="h-24" />
-            ))}
-          </div>
-          <div className="grid gap-6 lg:grid-cols-2">
-            {Array.from({ length: 2 }).map((_, i) => (
-              <Skeleton key={i} className="h-64" />
-            ))}
-          </div>
-        </>
-      ) : noRepos ? (
-        <div className="text-center py-16">
-          <FolderPlus className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
-          <h3 className="text-lg font-semibold">No projects yet</h3>
-          <p className="text-muted-foreground mt-1 max-w-sm mx-auto">
-            Create your first project to start tracking specs, releases, and agent work.
-          </p>
-          <Button className="mt-4" asChild>
-            <Link href="/repositories/new">Create Project</Link>
-          </Button>
-        </div>
-      ) : data ? (
-        <>
-          {/* Stats from Tasks */}
-          <div className="grid gap-4 md:grid-cols-5">
-            <Card className="p-4">
-              <div className="flex items-center gap-2 text-sm text-muted-foreground"><FileText className="h-4 w-4" /> Specs</div>
-              <p className="text-2xl font-bold mt-1">{data.stats?.epics ?? 0}</p>
-            </Card>
-            <Card className="p-4">
-              <div className="flex items-center gap-2 text-sm text-muted-foreground"><AlertCircle className="h-4 w-4" /> Open</div>
-              <p className="text-2xl font-bold mt-1">{data.stats?.open ?? 0}</p>
-            </Card>
-            <Card className="p-4">
-              <div className="flex items-center gap-2 text-sm text-muted-foreground"><Clock className="h-4 w-4" /> In Progress</div>
-              <p className="text-2xl font-bold mt-1 text-blue-600">{data.stats?.in_progress ?? 0}</p>
-            </Card>
-            <Card className="p-4">
-              <div className="flex items-center gap-2 text-sm text-muted-foreground"><CheckCircle className="h-4 w-4" /> Closed</div>
-              <p className="text-2xl font-bold mt-1 text-green-600">{data.stats?.closed ?? 0}</p>
-            </Card>
-            <Card className="p-4">
-              <div className="flex items-center gap-2 text-sm text-muted-foreground"><Package className="h-4 w-4" /> Releases</div>
-              <p className="text-2xl font-bold mt-1">{data.stats?.releases ?? 0}</p>
-            </Card>
-          </div>
+      <div className={showHowItWorks ? 'grid gap-8 lg:grid-cols-[300px_1fr]' : ''}>
+        {showHowItWorks && (
+          <aside className="lg:sticky lg:top-6 lg:self-start">
+            <HowItWorksFlow />
+          </aside>
+        )}
 
-        </>
-      ) : (
-        <div className="text-center py-12">
-          <Bot className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
-          <h3 className="text-lg font-semibold">Could not load Tasks data</h3>
-          <p className="text-muted-foreground mt-1">
-            {repoRef
-              ? `Tasks isn't initialized for ${repoRef.owner}/${repoRef.repo} yet.`
-              : 'Make sure the backend is running.'}
-          </p>
-          {repoRef && (
-            <Button variant="outline" className="mt-4" asChild>
-              <Link href={`${base}`}>Open {repoRef.repo}</Link>
-            </Button>
-          )}
-        </div>
-      )}
+        <div className="min-w-0 space-y-10">
+          {/* ── Products ─────────────────────────────────────────────── */}
+          <section>
+            <div className="mb-3 flex items-center gap-2">
+              <Boxes className="h-4 w-4 text-muted-foreground" />
+              <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">Products</h2>
+            </div>
+            {loading ? (
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {Array.from({ length: 3 }).map((_, i) => <Skeleton key={i} className="h-24" />)}
+              </div>
+            ) : productList.length === 0 ? (
+              <Card className="flex flex-col items-start gap-1 p-5">
+                <p className="text-sm font-medium">No products yet</p>
+                <p className="text-sm text-muted-foreground">
+                  Add one from the product switcher at the top of the sidebar — it walks you through setup.
+                </p>
+              </Card>
+            ) : (
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {productList.map((p) => (
+                  <Link
+                    key={p.id}
+                    href={`/workspaces/${slug}/products/${p.id}`}
+                    className="group flex flex-col gap-2 rounded-xl border border-border bg-card p-4 transition-colors hover:border-primary/40 hover:bg-muted/30"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-[11px] font-bold text-primary">
+                        {initials(p.name)}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-sm font-semibold">{p.name}</span>
+                      <ArrowRight className="h-4 w-4 -translate-x-1 text-muted-foreground opacity-0 transition-all group-hover:translate-x-0 group-hover:opacity-100" />
+                    </div>
+                    {p.description && <p className="line-clamp-2 text-xs text-muted-foreground">{p.description}</p>}
+                    {p.updated_at && <p className="mt-auto text-[11px] text-muted-foreground" title={relativeTime(p.updated_at).abs}>Updated {relativeTime(p.updated_at).rel}</p>}
+                  </Link>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* ── Recent documents ─────────────────────────────────────── */}
+          <section>
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <FileText className="h-4 w-4 text-muted-foreground" />
+                <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">Recent documents</h2>
+              </div>
+              {!loading && docs.length > 0 && (
+                <Link href={slug ? `/workspaces/${slug}/docs` : '/documents'} className="text-xs font-medium text-primary hover:underline">
+                  View all
+                </Link>
+              )}
+            </div>
+            {loading ? (
+              <div className="space-y-2">
+                {Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-12" />)}
+              </div>
+            ) : docs.length === 0 ? (
+              <Card className="flex flex-col items-start gap-1 p-5">
+                <p className="text-sm font-medium">No documents yet</p>
+                <p className="text-sm text-muted-foreground">
+                  Write specs, standards and research in Documents — each with its own AI assistant.
+                </p>
+                <Button size="sm" className="mt-3 gap-1.5" asChild>
+                  <Link href={slug ? `/workspaces/${slug}/docs` : '/documents'}>Open Documents <ArrowRight className="h-4 w-4" /></Link>
+                </Button>
+              </Card>
+            ) : (
+              <Card className="divide-y divide-border overflow-hidden p-0">
+                {docs.map((d) => {
+                  const sp = statusPill(d.status);
+                  return (
+                    <Link
+                      key={d.id}
+                      href={`/workspaces/${slug}/docs/${d.id}`}
+                      className="flex items-center gap-3 px-4 py-3 transition-colors hover:bg-muted/40"
+                    >
+                      <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
+                      <span className="min-w-0 flex-1 truncate text-sm font-medium">{d.title || 'Untitled'}</span>
+                      {d.product_name && (
+                        <span className="hidden items-center gap-1 text-xs text-muted-foreground sm:inline-flex">
+                          <Package className="h-3 w-3" /> {d.product_name}
+                        </span>
+                      )}
+                      <span className={`pill ${sp.badge} shrink-0`}>{sp.label}</span>
+                      <span className="hidden w-20 shrink-0 text-right text-[11px] text-muted-foreground md:block" title={relativeTime(d.updated_at).abs}>{relativeTime(d.updated_at).rel}</span>
+                    </Link>
+                  );
+                })}
+              </Card>
+            )}
+          </section>
         </div>
       </div>
     </div>

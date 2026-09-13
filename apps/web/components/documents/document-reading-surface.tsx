@@ -18,6 +18,8 @@
 import { useMemo, useRef, useState } from 'react';
 import { useApi, apiFetch } from '@/lib/use-api';
 import { renderMarkdown } from '@/lib/render-markdown';
+import { useMermaidHydration } from './use-mermaid-hydration';
+import { MentionTextarea } from '@/components/mention-textarea';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { relativeTime as when } from '@/lib/relative-time';
@@ -76,6 +78,10 @@ export function DocumentReadingSurface({
 
   // Build the body: markdown split into segments, with a suggestion card replacing its anchored line(s).
   const segments = useMemo(() => buildSegments(md, suggestions, threads), [md, suggestions, threads]);
+
+  // Upgrade any ```mermaid placeholders in the rendered body to diagrams (self-heals across re-renders
+  // and re-renders on a light/dark toggle).
+  useMermaidHydration(bodyRef);
 
   const activeTop = thread ? comments.find((c) => c.id === thread.topId) ?? null : null;
 
@@ -169,7 +175,7 @@ export function DocumentReadingSurface({
       {composer && (
         <>
           <div className="fixed inset-0 z-40" onMouseDown={() => { setComposer(null); window.getSelection()?.removeAllRanges(); }} />
-          <Composer top={composer.top} left={composer.left} quote={composer.quote}
+          <Composer top={composer.top} left={composer.left} quote={composer.quote} slug={slug}
             onCancel={() => { setComposer(null); window.getSelection()?.removeAllRanges(); }}
             onSubmit={(body) => addComment(body, composer.quote)} />
         </>
@@ -201,20 +207,24 @@ function injectHeadingIds(html: string, used: Set<string>): string {
   });
 }
 
-// Small speech-bubble icon (lucide message-square) + count, injected inline so the highlight carries a
-// real comment marker rather than an emoji. Lives inside the <mark> so a click still opens the thread.
-const CMT_ICON = '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
-
+// Wrap a commented span in a highlight. Just the highlight — no inline icon or count badge (the badge
+// was noisy); the mark still carries `data-thread`, so clicking the highlighted text opens its thread.
+// A multi-line anchor (a selection that spanned several blocks) highlights each of its lines, all
+// pointing at the same thread — mirroring the editor's CommentHighlights so both surfaces agree.
 function annotate(html: string, threads: Thread[]): string {
   let out = html;
   for (const t of threads) {
     if (!t.anchor) continue;
-    const needle = esc(t.anchor);
-    const idx = out.indexOf(needle);
-    if (idx === -1) continue;
-    const badge = `<span class="doc-cmt-badge">${CMT_ICON}${t.count}</span>`;
-    const mark = `<mark class="doc-cmt${t.resolved ? ' doc-cmt--resolved' : ''}" data-thread="${t.topId}" data-count="${t.count}">${needle}${badge}</mark>`;
-    out = out.slice(0, idx) + mark + out.slice(idx + needle.length);
+    const parts = t.anchor.includes('\n')
+      ? t.anchor.split('\n').map((s) => s.trim()).filter((s) => s.length >= 2)
+      : [t.anchor];
+    for (const part of parts) {
+      const needle = esc(part);
+      const idx = out.indexOf(needle);
+      if (idx === -1) continue;
+      const mark = `<mark class="doc-cmt${t.resolved ? ' doc-cmt--resolved' : ''}" data-thread="${t.topId}" data-count="${t.count}">${needle}</mark>`;
+      out = out.slice(0, idx) + mark + out.slice(idx + needle.length);
+    }
   }
   return out;
 }
@@ -289,7 +299,7 @@ function SuggestionCard({ s, canEdit, onApprove, onReject }: { s: Suggestion; ca
 }
 
 // —— composer + thread ————————————————————————————————————————————————————
-function Composer({ top, left, quote, onCancel, onSubmit }: { top: number; left: number; quote: string; onCancel: () => void; onSubmit: (b: string) => void }) {
+function Composer({ top, left, quote, slug, onCancel, onSubmit }: { top: number; left: number; quote: string; slug: string; onCancel: () => void; onSubmit: (b: string) => void }) {
   const [body, setBody] = useState('');
   const [busy, setBusy] = useState(false);
   const clampedLeft = Math.min(Math.max(left, 150), (typeof window !== 'undefined' ? window.innerWidth : 1200) - 150);
@@ -298,7 +308,8 @@ function Composer({ top, left, quote, onCancel, onSubmit }: { top: number; left:
     <div className="fixed z-50 w-[280px] -translate-x-1/2 rounded-xl border border-border bg-popover p-3 shadow-xl"
       style={{ top: top + 8, left: clampedLeft }} onMouseDown={(e) => e.stopPropagation()}>
       <div className="mb-2 rounded-md border-l-2 border-warning bg-warning/10 px-2 py-1 text-[11.5px] italic text-muted-foreground line-clamp-2">“{quote}”</div>
-      <textarea autoFocus rows={3} value={body} onChange={(e) => setBody(e.target.value)} placeholder="Add a comment…"
+      {/* @mention people/issues/docs while composing (same typeahead the Comments rail uses). */}
+      <MentionTextarea slug={slug} autoFocus rows={3} value={body} onChange={(e) => setBody(e.target.value)} placeholder="Add a comment… @ to mention"
         className="w-full resize-none rounded-md border border-border bg-background px-2.5 py-2 text-[13px] outline-none focus:border-primary"
         onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) submit(); }} />
       <div className="mt-2 flex justify-end gap-2">
@@ -362,11 +373,6 @@ function CmtStyles() {
         -webkit-box-decoration-break: clone; box-decoration-break: clone; transition: background .12s ease; }
       mark.doc-cmt:hover { background: hsl(var(--warning) / 0.4); }
       mark.doc-cmt--resolved { background: hsl(var(--muted)); color: hsl(var(--muted-foreground)); }
-      .doc-cmt-badge { display: inline-flex; align-items: center; gap: 3px; margin-left: 6px; padding: 0 6px;
-        height: 17px; border-radius: 999px; background: hsl(var(--card)); color: hsl(var(--muted-foreground));
-        border: 1px solid hsl(var(--border)); font-family: var(--font-geist-sans), system-ui, sans-serif;
-        font-size: 10.5px; font-weight: 600; line-height: 1; vertical-align: middle; white-space: nowrap; user-select: none; }
-      .doc-cmt-badge svg { flex-shrink: 0; opacity: .8; }
     `}</style>
   );
 }

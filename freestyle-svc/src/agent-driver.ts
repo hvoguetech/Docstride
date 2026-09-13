@@ -57,7 +57,9 @@ async def run(cfg: dict) -> dict:
     frames = []
     captured = {}
 
-    @tool("emit_spec", "Return the FINAL spec as markdown — use when WRITING or EDITING the spec.",
+    @tool("emit_spec", "Return the FINAL spec as markdown — use when WRITING or EDITING the spec. "
+          "The document editor renders GitHub-flavored markdown, so the spec may include mermaid "
+          "diagrams (a mermaid code fence), tables and > [!TIP] callouts where they make it clearer.",
           {"markdown": str})
     async def emit_spec(args):
         captured["spec"] = args.get("markdown", "")

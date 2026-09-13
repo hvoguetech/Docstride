@@ -30,6 +30,8 @@ class FolderResponse(BaseModel):
     # independent of any project (docs decoupling, atlas #421/#423).
     repository_id: Optional[uuid.UUID] = None
     workspace_id: Optional[uuid.UUID] = None
+    # Product ownership (pivot): NULL = workspace documentation folder; set = a product's knowledge.
+    product_id: Optional[uuid.UUID] = None
     parent_id: Optional[uuid.UUID] = None
     name: str
     path: Optional[str] = None
@@ -52,6 +54,7 @@ class DocumentRevisionCreate(BaseModel):
     summary: Optional[str] = Field(None, max_length=500)
     section_title: Optional[str] = Field(None, description="Section-scoped apply: which section to splice")
     section_content: Optional[str] = Field(None, description="Section-scoped apply: the section's new markdown (incl. heading)")
+    base_revision_number: Optional[int] = Field(None, ge=0)
     draft: bool = Field(False, description="Stage into the working DRAFT (the draft head), leaving the "
                         "live/current version untouched until published — instead of going live now.")
 
@@ -61,6 +64,7 @@ class DocumentRevisionResponse(BaseModel):
     id: uuid.UUID
     document_id: uuid.UUID
     revision_number: int
+    base_revision_number: Optional[int] = None
     editor_id: uuid.UUID
     # Denormalized author of this revision — so the History view shows a name ("who changed it"),
     # not the raw editor_id UUID. Populated from the `editor` relationship when present.
@@ -89,6 +93,7 @@ class DocumentRevisionSummaryResponse(BaseModel):
     id: uuid.UUID
     document_id: uuid.UUID
     revision_number: int
+    base_revision_number: Optional[int] = None
     editor_id: uuid.UUID
     # Denormalized author of this revision (see DocumentRevisionResponse.editor_username) — the
     # History timeline labels each version with the person who made it, not a UUID.
@@ -117,6 +122,7 @@ class DocumentCreate(BaseModel):
     """Schema for document creation (includes first revision body)."""
     title: str = Field(..., min_length=1, max_length=255)
     folder_id: Optional[uuid.UUID] = None
+    product_id: Optional[uuid.UUID] = None   # home the new doc on a Product (its specs), atlas #654
     repository_id: Optional[uuid.UUID] = None
     workspace_id: Optional[uuid.UUID] = None
     content_json: Any = Field(default_factory=lambda: {"type": "doc", "content": []}, description="TipTap/ProseMirror JSON content")
@@ -327,6 +333,10 @@ class DocumentListingRow(BaseModel):
     owner_avatar_url: Optional[str] = None
     comment_count: int = 0
     reviewers: List[DocumentReviewerRef] = []
+    # Async-parse state for an UPLOADED doc (parsing|ready|failed), or None for an AUTHORED doc. Lets
+    # the browse UI tell an authored spec from uploaded knowledge (atlas #654 — product Specs list only
+    # authored docs; uploaded reference is the read-only Knowledge base).
+    parse_status: Optional[str] = None
 
 
 class DocumentListingResponse(BaseModel):

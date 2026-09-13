@@ -9,14 +9,14 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Search, Sparkles, Boxes, FileText, Inbox as InboxIcon, Settings, CornerDownLeft } from 'lucide-react';
+import { Search, Sparkles, FileText, Inbox as InboxIcon, Settings, CornerDownLeft } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 interface Cmd { label: string; hint: string; href: string; Icon: typeof Search }
 
+// Primary workspace-level surfaces. Products aren't listed here — the app is "in" one product at a
+// time via the rail switcher, and there's no products listing page to jump to anymore.
 const COMMANDS: Cmd[] = [
-  { label: 'Ask', hint: 'Start or continue a chat', href: '/builder', Icon: Sparkles },
-  { label: 'Products', hint: 'Browse products', href: '/products', Icon: Boxes },
   { label: 'Documents', hint: 'Open the library', href: '/documents', Icon: FileText },
   { label: 'Inbox', hint: 'Mentions & reviews', href: '/inbox', Icon: InboxIcon },
   { label: 'Settings', hint: 'Preferences & workspace', href: '/settings', Icon: Settings },

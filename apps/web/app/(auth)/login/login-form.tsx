@@ -63,7 +63,7 @@ export function LoginForm() {
         // Return the user to where the auth guard intercepted them, if it's a safe
         // internal path; otherwise land on the app root.
         const next = searchParams.get('next');
-        const dest = next && next.startsWith('/') && !next.startsWith('//') ? next : '/builder';
+        const dest = next && next.startsWith('/') && !next.startsWith('//') ? next : '/dashboard';
         router.push(dest);
         router.refresh();
       } catch (err) {

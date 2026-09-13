@@ -43,6 +43,27 @@ class ProductResponse(BaseModel):
     # (own override → workspace default). {website, summary}. (#656)
     business_profile: Optional[dict] = None
     effective_business_profile: Optional[dict] = None
+    # The requesting user's effective role on THIS product: 'admin' (workspace owner/admin — full
+    # access), 'product_admin', 'member', or None. Lets the UI gate product membership management.
+    my_role: Optional[str] = None
+
+
+class ProductMemberResponse(BaseModel):
+    username: str
+    email: Optional[str] = None
+    role: str                       # 'product_admin' | 'member'
+    is_workspace_admin: bool = False  # workspace owner/admin — implicit full access, not removable here
+
+
+class ProductMemberCreate(BaseModel):
+    # Add an EXISTING workspace member to this product. Accept username or email (the box takes either).
+    username: Optional[str] = None
+    email: Optional[str] = None
+    role: str = "member"            # 'product_admin' | 'member'
+
+
+class ProductMemberUpdate(BaseModel):
+    role: str                       # 'product_admin' | 'member'
 
 
 class OnboardRequest(BaseModel):

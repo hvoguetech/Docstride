@@ -1,0 +1,83 @@
+.knowledge, .document, .delivery { min-width: 0; margin: 0; }
+.knowledge { padding: 8px 0 5px 20px; }
+.knowledge > figcaption { display: flex; align-items: center; gap: 11px; font-size: 17px; padding-bottom: 24px; border-bottom: 1px solid #dce0eb; color: #343b4b; }
+.knowledge > figcaption > svg { color: #4f46e5; flex-shrink: 0; }
+.scope { color: #737a8a; font-size: 13px; }
+.sources { position: relative; list-style: none; padding: 0; margin: 29px 0 0 9px; }
+.sources::before { content: ''; position: absolute; top: 5px; bottom: 30px; left: 0; border-left: 1px solid #cdd2e5; }
+.sources li { display: flex; gap: 22px; position: relative; margin-bottom: 28px; }
+.sources li:last-child { margin-bottom: 0; }
+.sourceDot { flex: 0 0 7px; height: 7px; margin-left: -3px; margin-top: 7px; background: #f6f7fb; border: 1px solid #7779be; border-radius: 50%; }
+.sources strong { font-size: 16px; font-weight: 500; }
+.sources p { font-size: 13px; line-height: 1.8; color: #656d7d; margin: 5px 0 0; }
+.knowledgeResult { display: flex; align-items: center; gap: 12px; margin: 30px 0 0 0; padding-top: 23px; border-top: 1px solid #dce0eb; color: #666d7e; font-size: 12px; }
+.knowledgeResult > svg { color: #4f46e5; }
+.knowledgeResult strong { color: #4338ca; font-weight: 500; }
+.document { padding: 30px 35px 26px; border-left: 2px solid #e1e4ef; background: linear-gradient(90deg, #fafbfe 0%, #fff 75%); }
+.document > figcaption { display: flex; align-items: center; gap: 9px; font-size: 12px; color: #697285; }
+.document > figcaption > svg { color: #4f46e5; }
+.document > figcaption > span { font-size: 10px; margin-left: auto; }
+.document > h3 { font-size: 38px; font-weight: 500; line-height: 1.15; letter-spacing: -1.4px; margin: 32px 0 17px; }
+.document > p { font-size: 15px; line-height: 1.8; color: #626a7c; margin: 0; max-width: 325px; }
+.document > h4 { font-size: 13px; font-weight: 550; margin: 31px 0 17px; }
+.document > ul { list-style: none; padding: 0; margin: 0; }
+.document > ul > li { display: flex; align-items: center; gap: 10px; font-size: 13px; color: #596276; line-height: 1.7; margin-bottom: 11px; }
+.document > ul > li > svg { color: #4f46e5; flex-shrink: 0; }
+.documentFeedback { display: flex; align-items: center; gap: 10px; margin-top: 30px; border-top: 1px solid #e5e7ef; padding-top: 17px; color: #626b7f; font-size: 11px; }
+.documentFeedback svg { color: #4f46e5; }
+.delivery { padding-left: 20px; }
+.delivery > figcaption { font-size: 13px; color: #656d7c; margin-bottom: 27px; }
+.linkedWork { position: relative; list-style: none; padding: 0; margin: 0; }
+.linkedWork::before { content: ''; position: absolute; top: 24px; bottom: 46px; left: 12px; border-left: 1px solid #cfd4e6; }
+.linkedWork > li { position: relative; display: flex; gap: 20px; align-items: center; padding: 19px 0 24px; }
+.linkedWork > li:last-child { padding-bottom: 0; }
+.workIcon { align-self: flex-start; display: grid; place-items: center; background: #fff; color: #4f46e5; width: 25px; height: 35px; flex-shrink: 0; margin-top: 2px; }
+.linkedWork > li > div { min-width: 0; }
+.workKind { display: block; font-size: 12px; color: #687285; margin-bottom: 7px; }
+.linkedWork h3 { font-size: 17px; font-weight: 500; line-height: 1.4; letter-spacing: -.3px; margin: 0; }
+.reference { margin-left: auto; padding-left: 10px; color: #687285; font-family: var(--font-geist-mono), monospace; font-size: 11px; white-space: nowrap; }
+@media(max-width:1120px) {
+  .knowledge,.delivery { padding-left: 0; }
+  .knowledge > figcaption { font-size: 15px; }
+  .sources li { gap: 18px; }
+  .sources strong { font-size: 15px; }
+  .sources p { font-size: 12px; }
+  .document { padding-left: 27px; padding-right: 15px; }
+  .document > h3 { font-size: 34px; }
+  .document > p { font-size: 14px; }
+  .document > figcaption > span { display: none; }
+  .linkedWork > li { gap: 15px; }
+  .linkedWork h3 { font-size: 15px; }
+  .reference { font-size: 10px; padding-left: 3px; }
+}
+@media(max-width:740px) {
+  .knowledge,.document,.delivery { width: 100%; max-width: 570px; }
+  .knowledge { padding-top: 5px; }
+  .sources p { font-size: 13px; }
+  .document { padding-left: 30px; padding-right: 30px; }
+  .document > h3 { font-size: 38px; }
+  .document > figcaption > span { display: inline; }
+  .document > p { font-size: 15px; }
+  .linkedWork h3 { font-size: 17px; }
+  .linkedWork > li { gap: 20px; }
+}
+@media(max-width:480px) {
+  .knowledge > figcaption { font-size: 14px; }
+  .scope { font-size: 12px; }
+  .sources { margin-top: 25px; }
+  .sources strong { font-size: 15px; }
+  .sources p { font-size: 12px; }
+  .knowledgeResult { font-size: 11px; gap: 8px; }
+  .document { padding: 20px 15px 20px 20px; }
+  .document > figcaption { font-size: 11px; }
+  .document > figcaption > span { display: none; }
+  .document > h3 { font-size: 33px; margin-top: 27px; }
+  .document > p { font-size: 14px; }
+  .document > ul > li { font-size: 12px; }
+  .documentFeedback { font-size: 10px; gap: 7px; }
+  .delivery > figcaption { font-size: 12px; margin-bottom: 18px; }
+  .linkedWork > li { gap: 14px; padding-top: 17px; padding-bottom: 21px; }
+  .linkedWork h3 { font-size: 14px; }
+  .workKind { font-size: 11px; }
+  .reference { font-size: 9px; }
+}

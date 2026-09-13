@@ -1,0 +1,334 @@
+.figure {
+  width: 100%;
+  max-width: 520px;
+  margin: 0;
+  color: #17191f;
+  font-family: var(--font-geist-sans), Arial, sans-serif;
+}
+
+.caption {
+  margin: 0 0 22px 38px;
+  color: #666b78;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.flow {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.flow > li {
+  position: relative;
+  padding-left: 38px;
+}
+
+.node {
+  position: absolute;
+  z-index: 1;
+  top: 4px;
+  left: 0;
+  width: 24px;
+  height: 24px;
+  color: #4f46e5;
+  background: #fff;
+}
+
+.requirement {
+  padding-right: 65px;
+  padding-bottom: 34px;
+}
+
+.requirement > .node {
+  top: 12px;
+}
+
+.document {
+  padding: 14px 0 19px;
+  border-top: 1px solid #dfe2e9;
+  border-bottom: 1px solid #dfe2e9;
+}
+
+.documentHeading {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 16px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.documentType {
+  color: #666b78;
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.requirementText {
+  max-width: 340px;
+  margin: 18px 0 0;
+  font-size: 24px;
+  font-weight: 450;
+  line-height: 1.4;
+  letter-spacing: -0.65px;
+}
+
+.highlight {
+  background-image: linear-gradient(#ecebff, #ecebff);
+  background-position: 0 96%;
+  background-repeat: no-repeat;
+  background-size: 100% 43%;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.connection {
+  position: absolute;
+  left: 12px;
+  top: 34px;
+  width: 44px;
+  height: calc(100% - 19px);
+  overflow: visible;
+  pointer-events: none;
+}
+
+.connection path {
+  stroke-width: 1.25px;
+  vector-effect: non-scaling-stroke;
+}
+
+.track {
+  stroke: #e0dffa;
+}
+
+.progress {
+  stroke: #7770e7;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+}
+
+.firstConnection {
+  top: 43px;
+  height: calc(100% - 28px);
+}
+
+.review {
+  margin-left: 44px;
+  padding-right: 20px;
+  padding-bottom: 34px;
+}
+
+.reviewer {
+  margin: 2px 0 9px;
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.65;
+}
+
+.reviewer span {
+  color: #666b78;
+  font-weight: 400;
+}
+
+.decision {
+  max-width: 270px;
+  margin: 0;
+  color: #434856;
+  font-size: 16px;
+  line-height: 1.6;
+  letter-spacing: -0.15px;
+}
+
+.check {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+}
+
+.pullRequest {
+  margin-left: 88px;
+}
+
+.pullRequest > .node {
+  top: 1px;
+}
+
+.prLabel {
+  margin: 0 0 10px;
+  color: #4f46e5;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.6;
+}
+
+.prTitle {
+  max-width: 310px;
+  margin: 0;
+  font-size: 23px;
+  font-weight: 450;
+  letter-spacing: -0.6px;
+  line-height: 1.35;
+}
+
+.controls {
+  display: flex;
+  justify-content: flex-end;
+  min-height: 42px;
+  margin-top: 20px;
+}
+
+.replay {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  margin: 0;
+  padding: 5px 0 5px 10px;
+  border: 0;
+  background: transparent;
+  color: #666b78;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition: color 160ms;
+}
+
+.replay:hover {
+  color: #4f46e5;
+}
+
+.replay:focus-visible {
+  outline: 2px solid #4f46e5;
+  outline-offset: 4px;
+}
+
+.playing .highlight {
+  animation: highlightRequirement 1s 100ms both;
+}
+
+.playing .firstConnection .progress {
+  animation: drawConnection 850ms 850ms both;
+}
+
+.playing .check {
+  animation: drawConnection 450ms 1700ms both;
+}
+
+.playing .decision {
+  animation: approveRequirement 900ms 1700ms both;
+}
+
+.playing .secondConnection .progress {
+  animation: drawConnection 750ms 2450ms both;
+}
+
+.playing .prLabel,
+.playing .pullRequestIcon {
+  animation: linkPullRequest 700ms 3200ms both;
+}
+
+@keyframes highlightRequirement {
+  from {
+    background-size: 0% 43%;
+  }
+  to {
+    background-size: 100% 43%;
+  }
+}
+
+@keyframes drawConnection {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes approveRequirement {
+  0% {
+    color: #666b78;
+  }
+  45% {
+    color: #4f46e5;
+  }
+  100% {
+    color: #434856;
+  }
+}
+
+@keyframes linkPullRequest {
+  from {
+    color: #9095a2;
+  }
+  to {
+    color: #4f46e5;
+  }
+}
+
+@media (max-width: 600px) {
+  .figure {
+    max-width: 460px;
+  }
+
+  .requirement {
+    padding-right: 25px;
+  }
+
+  .requirementText {
+    font-size: 23px;
+  }
+
+  .review {
+    padding-right: 0;
+  }
+
+  .prTitle {
+    font-size: 21px;
+  }
+}
+
+@media (max-width: 380px) {
+  .requirement {
+    padding-right: 0;
+  }
+
+  .documentHeading {
+    gap: 10px;
+    font-size: 12px;
+  }
+
+  .requirementText {
+    font-size: 21px;
+  }
+
+  .review {
+    margin-left: 32px;
+  }
+
+  .pullRequest {
+    margin-left: 64px;
+  }
+
+  .connection {
+    width: 32px;
+  }
+
+  .decision {
+    font-size: 15px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .figure *,
+  .figure *::before,
+  .figure *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .replay {
+    display: none;
+  }
+}

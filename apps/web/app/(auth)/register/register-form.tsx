@@ -30,7 +30,7 @@ export function RegisterForm() {
       const result = await registerAction(formData);
 
       if (result.success) {
-        router.push('/builder');
+        router.push('/dashboard');
         router.refresh();
       } else {
         setError(result.error || 'Registration failed');

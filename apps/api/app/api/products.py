@@ -23,8 +23,12 @@ from ..models.workspace import Workspace
 from ..models.product import Product
 from ..models.repository import Repository
 from ..models.document import Document, DocumentRevision, Folder
-from ..rbac.enforcer import get_user_roles
-from ..schemas.product import ProductCreate, ProductUpdate, ProductResponse, OnboardRequest
+from ..models.product_member import ProductMember, PRODUCT_MEMBER_ROLES
+from ..rbac.enforcer import get_user_roles, can_manage_members
+from ..schemas.product import (
+    ProductCreate, ProductUpdate, ProductResponse, OnboardRequest,
+    ProductMemberResponse, ProductMemberCreate, ProductMemberUpdate,
+)
 from ..services import product_onboard
 from .members import get_workspace_or_404, _require_member_admin
 
@@ -68,6 +72,9 @@ def _ensure_product_folder(db: Session, ws: Workspace, product: Product) -> Opti
                 fga.set_folder_workspace(folder.id, ws.slug, parent_id=None)
             except Exception:
                 logger.warning("FGA folder registration failed for product folder %s", folder.id, exc_info=True)
+        # Tag the root folder as this product's (pivot: per-product Knowledge). Descendants inherit
+        # product_id on create, so the whole subtree is a first-class product knowledge base.
+        folder.product_id = product.id
         product.folder_id = folder.id
         return str(folder.id)
     except Exception:
@@ -81,6 +88,38 @@ def _require_ws_member(ws: Workspace, current_user: User) -> None:
         return
     if not get_user_roles(current_user.username, ws.slug):
         raise HTTPException(403, "Access denied")
+
+
+def _is_ws_admin(ws: Workspace, user: User) -> bool:
+    """Workspace owner or admin — implicit full access to every product in the workspace."""
+    return ws.owner_id == user.id or can_manage_members(user.username, ws.slug)
+
+
+def _product_role(db: Session, ws: Workspace, product: Product, user: User) -> Optional[str]:
+    """The user's EFFECTIVE role on this product: 'admin' (workspace owner/admin — full access),
+    else their ProductMember role ('product_admin' | 'member'), else None (no access)."""
+    if _is_ws_admin(ws, user):
+        return "admin"
+    row = (db.query(ProductMember)
+           .filter(ProductMember.product_id == product.id, ProductMember.user_id == user.id)
+           .first())
+    return row.role if row else None
+
+
+def _require_product_member(db: Session, ws: Workspace, product: Product, user: User) -> str:
+    """Read/work access to a product: workspace admin, or an explicit product member."""
+    role = _product_role(db, ws, product, user)
+    if role is None:
+        raise HTTPException(403, "You don't have access to this product")
+    return role
+
+
+def _require_product_admin(db: Session, ws: Workspace, product: Product, user: User) -> str:
+    """Manage a product's membership/settings: workspace admin, or a product_admin."""
+    role = _product_role(db, ws, product, user)
+    if role not in ("admin", "product_admin"):
+        raise HTTPException(403, "Only a product admin can manage this product")
+    return role
 
 
 def _slugify(name: str) -> str:
@@ -111,7 +150,8 @@ def _effective_business_profile(db: Session, p: Product) -> Optional[dict]:
     return ws.business_profile if ws else None
 
 
-def _serialize(db: Session, p: Product, *, detail: bool = False) -> ProductResponse:
+def _serialize(db: Session, p: Product, *, detail: bool = False,
+               viewer: Optional[User] = None, ws: Optional[Workspace] = None) -> ProductResponse:
     project_count = db.query(func.count(Repository.id)).filter(Repository.product_id == p.id).scalar() or 0
     spec_count = db.query(func.count(Document.id)).filter(Document.product_id == p.id).scalar() or 0
     # Named bound-repo list for the product view's "owns these repos" chips (detail only). The list
@@ -137,6 +177,7 @@ def _serialize(db: Session, p: Product, *, detail: bool = False) -> ProductRespo
         model_confirmed_at=(str(p.model_confirmed_at) if (detail and p.model_confirmed_at) else None),
         business_profile=(p.business_profile if detail else None),
         effective_business_profile=(_effective_business_profile(db, p) if detail else None),
+        my_role=(_product_role(db, ws, p, viewer) if (viewer is not None and ws is not None) else None),
     )
 
 
@@ -153,7 +194,12 @@ async def list_products(
 ):
     ws = get_workspace_or_404(slug, db)
     _require_ws_member(ws, current_user)
-    products = db.query(Product).filter(Product.workspace_id == ws.id).order_by(Product.name).all()
+    q = db.query(Product).filter(Product.workspace_id == ws.id)
+    if not _is_ws_admin(ws, current_user):
+        # Plain workspace members see ONLY the products they've been granted (pivot: per-product access).
+        q = (q.join(ProductMember, ProductMember.product_id == Product.id)
+              .filter(ProductMember.user_id == current_user.id))
+    products = q.order_by(Product.name).all()
     return [_serialize(db, p) for p in products]
 
 
@@ -163,7 +209,9 @@ async def create_product(
     db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
 ):
     ws = get_workspace_or_404(slug, db)
-    _require_member_admin(ws, current_user)
+    # Any workspace member can create a product (pivot decision) — the creator becomes its first
+    # product_admin (seeded below). Product management (members/settings) stays gated to that role.
+    _require_ws_member(ws, current_user)
     name = (data.name or "").strip()
     if not name:
         raise HTTPException(400, "Product name is required")
@@ -181,9 +229,12 @@ async def create_product(
         if root is not None:
             from ..services.product_scaffold import scaffold_product
             scaffold_product(db, ws, product, root, current_user)
+    # Seed the creator as this product's first admin (pivot: per-product access control).
+    db.add(ProductMember(product_id=product.id, user_id=current_user.id,
+                         role="product_admin", granted_by=current_user.id))
     db.commit()
     db.refresh(product)
-    return _serialize(db, product, detail=True)
+    return _serialize(db, product, detail=True, viewer=current_user, ws=ws)
 
 
 @router.get("/{product_id}", response_model=ProductResponse)
@@ -192,8 +243,9 @@ async def get_product(
     db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
 ):
     ws = get_workspace_or_404(slug, db)
-    _require_ws_member(ws, current_user)
-    return _serialize(db, _product_or_404(db, ws, product_id), detail=True)
+    p = _product_or_404(db, ws, product_id)
+    _require_product_member(db, ws, p, current_user)
+    return _serialize(db, p, detail=True, viewer=current_user, ws=ws)
 
 
 @router.patch("/{product_id}", response_model=ProductResponse)
@@ -465,3 +517,130 @@ def refine_model_draft(
     db.commit()
     db.refresh(p)
     return _serialize(db, p, detail=True)
+
+
+# ── Product membership (pivot: two-level access control) ──────────────────────────────────────────
+# A product admin grants EXISTING workspace members access to a product; a plain member sees only the
+# products they belong to. Workspace owner/admins have implicit full access. Mirrors the per-project
+# grant flow in members.py.
+
+def _user_by_username_or_404(db: Session, username: str) -> User:
+    u = db.query(User).filter(User.username == username).first()
+    if not u:
+        raise HTTPException(404, f"User '{username}' not found")
+    return u
+
+
+def _member_row(db: Session, ws: Workspace, target: User) -> ProductMemberResponse:
+    return ProductMemberResponse(
+        username=target.username, email=getattr(target, "email", None),
+        role="product_admin" if _is_ws_admin(ws, target) else "member",
+        is_workspace_admin=_is_ws_admin(ws, target),
+    )
+
+
+@router.get("/{product_id}/members", response_model=List[ProductMemberResponse])
+async def list_product_members(
+    slug: str, product_id: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Roster of a product's members. Any product member may view it."""
+    ws = get_workspace_or_404(slug, db)
+    p = _product_or_404(db, ws, product_id)
+    _require_product_member(db, ws, p, current_user)
+    rows = (db.query(ProductMember, User)
+            .join(User, ProductMember.user_id == User.id)
+            .filter(ProductMember.product_id == p.id).all())
+    out: list[ProductMemberResponse] = []
+    seen: set[str] = set()
+    for pm, u in rows:
+        seen.add(u.username)
+        out.append(ProductMemberResponse(
+            username=u.username, email=getattr(u, "email", None), role=pm.role,
+            is_workspace_admin=_is_ws_admin(ws, u)))
+    # The workspace owner always has implicit access — surface them even without an explicit row.
+    owner = db.query(User).filter(User.id == ws.owner_id).first()
+    if owner and owner.username not in seen:
+        out.append(ProductMemberResponse(
+            username=owner.username, email=getattr(owner, "email", None),
+            role="product_admin", is_workspace_admin=True))
+    out.sort(key=lambda m: (not m.is_workspace_admin, m.role != "product_admin", m.username.lower()))
+    return out
+
+
+@router.post("/{product_id}/members", response_model=ProductMemberResponse, status_code=201)
+async def add_product_member(
+    slug: str, product_id: str, data: ProductMemberCreate,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Grant an EXISTING workspace member access to this product (product admins only)."""
+    ws = get_workspace_or_404(slug, db)
+    p = _product_or_404(db, ws, product_id)
+    _require_product_admin(db, ws, p, current_user)
+    role = data.role if data.role in PRODUCT_MEMBER_ROLES else "member"
+
+    # Resolve the target user — email or username (the box takes either).
+    target: Optional[User] = None
+    ident = (data.email or data.username or "").strip()
+    if not ident:
+        raise HTTPException(400, "A username or email is required")
+    if "@" in ident:
+        target = db.query(User).filter(func.lower(User.email) == ident.lower()).first()
+    if target is None:
+        target = db.query(User).filter(User.username == ident).first()
+    if target is None:
+        raise HTTPException(404, "No such user — they must already be a member of this workspace")
+
+    # Product admins can only add people who are ALREADY in the workspace (they can't invite new users).
+    if not (ws.owner_id == target.id or get_user_roles(target.username, ws.slug)):
+        raise HTTPException(
+            400, f"{target.username} isn't a member of this workspace yet — add them to the workspace first")
+
+    row = (db.query(ProductMember)
+           .filter(ProductMember.product_id == p.id, ProductMember.user_id == target.id).first())
+    if row:
+        row.role = role
+    else:
+        db.add(ProductMember(product_id=p.id, user_id=target.id, role=role, granted_by=current_user.id))
+    db.commit()
+    return ProductMemberResponse(
+        username=target.username, email=getattr(target, "email", None), role=role,
+        is_workspace_admin=_is_ws_admin(ws, target))
+
+
+@router.patch("/{product_id}/members/{username}", response_model=ProductMemberResponse)
+async def update_product_member(
+    slug: str, product_id: str, username: str, data: ProductMemberUpdate,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Change a product member's role (product admins only)."""
+    ws = get_workspace_or_404(slug, db)
+    p = _product_or_404(db, ws, product_id)
+    _require_product_admin(db, ws, p, current_user)
+    role = data.role if data.role in PRODUCT_MEMBER_ROLES else "member"
+    target = _user_by_username_or_404(db, username)
+    row = (db.query(ProductMember)
+           .filter(ProductMember.product_id == p.id, ProductMember.user_id == target.id).first())
+    if not row:
+        raise HTTPException(404, "That user isn't a member of this product")
+    row.role = role
+    db.commit()
+    return ProductMemberResponse(
+        username=target.username, email=getattr(target, "email", None), role=role,
+        is_workspace_admin=_is_ws_admin(ws, target))
+
+
+@router.delete("/{product_id}/members/{username}")
+async def remove_product_member(
+    slug: str, product_id: str, username: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Revoke a member's access to this product (product admins only)."""
+    ws = get_workspace_or_404(slug, db)
+    p = _product_or_404(db, ws, product_id)
+    _require_product_admin(db, ws, p, current_user)
+    target = _user_by_username_or_404(db, username)
+    (db.query(ProductMember)
+     .filter(ProductMember.product_id == p.id, ProductMember.user_id == target.id).delete())
+    db.commit()
+    return {"status": "removed", "username": username}

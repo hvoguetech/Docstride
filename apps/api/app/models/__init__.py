@@ -47,6 +47,7 @@ from .graph_quality_config import (
 )
 from .change_event import ChangeEvent, CHANGE_STATUSES
 from .product import Product
+from .product_member import ProductMember, PRODUCT_MEMBER_ROLES
 from .assumption import Assumption, ASSUMPTION_STATUSES
 from .spec_dependency import SpecDependency, NODE_TYPES, DEPENDENCY_KINDS
 from .command import (
@@ -75,6 +76,7 @@ from .spec_pipeline_graph import SpecPipelineGraph
 from .document_template import DocumentTemplate, TEMPLATE_SCOPES
 from .ai_stage import AIStageConfig, AIStageOverride
 from .workflow_setting import WorkflowSetting, WORKFLOW_SETTING_SCOPES
+from .type_set_membership import TypeSetMembership
 from .invitation import Invitation, INVITATION_STATUSES
 from .tech_stack import TechStackProfile
 from .repository_github_link import RepositoryGitHubLink
@@ -231,6 +233,8 @@ __all__ = [
     "resolve_graph_quality_policy",
     "ChangeEvent",
     "Product",
+    "ProductMember",
+    "PRODUCT_MEMBER_ROLES",
     "Assumption",
     "SpecDependency",
     "DECISION_SOURCES",
@@ -245,6 +249,7 @@ __all__ = [
     "PROMPT_SCOPES",
     "DocumentCategory",
     "BUILTIN_CATEGORIES",
+    "TypeSetMembership",
     "Skill",
     "render_skill_md",
     "AgentDefinition",

@@ -1,0 +1,146 @@
+.review {
+  width: 100%;
+  color: #fff;
+}
+
+.caption {
+  margin: 0 0 23px;
+  color: #dbeafe;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.tabs {
+  display: flex;
+  align-items: center;
+  gap: 26px;
+  border-bottom: 1px solid rgb(255 255 255 / 25%);
+}
+
+.tab {
+  position: relative;
+  padding: 0 0 13px;
+  border: 0;
+  background: transparent;
+  color: #dbeafe;
+  cursor: pointer;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+  transition: color 160ms ease;
+}
+
+.tab::after {
+  position: absolute;
+  right: 0;
+  bottom: -1px;
+  left: 0;
+  height: 2px;
+  background: #fff;
+  content: "";
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.tab:hover,
+.tab[aria-selected="true"] {
+  color: #fff;
+}
+
+.tab[aria-selected="true"]::after {
+  opacity: 1;
+}
+
+.tab:focus-visible,
+.panel:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 6px;
+}
+
+.requirement {
+  display: grid;
+  min-height: 150px;
+  align-items: start;
+  padding-top: 27px;
+}
+
+.panel {
+  min-width: 0;
+}
+
+.excerpt {
+  max-width: 480px;
+  margin: 0;
+  font-size: clamp(27px, 2.6vw, 36px);
+  font-weight: 450;
+  letter-spacing: -0.045em;
+  line-height: 1.28;
+  text-wrap: pretty;
+}
+
+.changed {
+  text-decoration-line: underline;
+  text-decoration-color: rgb(255 255 255 / 55%);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 7px;
+}
+
+.revisedExcerpt .changed {
+  animation: emphasize-change 260ms ease-out both;
+}
+
+.feedback {
+  max-width: 405px;
+  margin-top: 9px;
+}
+
+.reviewer {
+  margin: 0 0 7px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.feedback blockquote {
+  margin: 0;
+  color: #dbeafe;
+  font-size: 16px;
+  line-height: 1.65;
+}
+
+@keyframes emphasize-change {
+  from {
+    background-color: rgb(255 255 255 / 23%);
+  }
+
+  to {
+    background-color: transparent;
+  }
+}
+
+@media (max-width: 600px) {
+  .caption {
+    margin-bottom: 18px;
+  }
+
+  .requirement {
+    min-height: 145px;
+    padding-top: 25px;
+  }
+
+  .excerpt {
+    max-width: 380px;
+    font-size: 30px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tab,
+  .tab::after {
+    transition: none;
+  }
+
+  .revisedExcerpt .changed {
+    animation: none;
+  }
+}

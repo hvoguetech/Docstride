@@ -9,8 +9,10 @@
  *     • Right rail = the document's AI chat, and nothing else (SpecAgentPane for repo-bound specs, the
  *       inline workspace chat for repo-less ones). No tabs.
  *     • Header = the people it's shared with (avatars, with a comment badge + an approved tick), the
- *       version pill, the Ask sparkle, and Share. Sharing / access / participants live in the Share
- *       dialog; approval status + Approve / Request changes live in the avatar popover.
+ *       version pill, History, Edit / Done, and Share. Sharing / access / participants live in the
+ *       Share dialog; approval status + Approve / Request changes live in the avatar popover. The
+ *       Assistant ⟷ Comments rail toggle is NOT here — it sits in the edit toolbar above the doc,
+ *       only while editing (reading view renders comments inline instead).
  *
  *   AFTER everyone approves (readiness agent_ready / locked):
  *     • The rail gains tabs — AI (first) · Readiness · Context · Runs — the post-approval workspace.
@@ -22,7 +24,7 @@
  * capability-gated off the participants resolver so the UI never offers an action the API rejects.
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useApi, apiFetch } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
@@ -31,6 +33,7 @@ import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { SpecAgentPane } from '@/app/(app)/[owner]/[repo]/docs/[docId]/spec-agent-pane';
 import { SessionChat } from '@/components/builder/session-chat';
+import { ChatHistoryPopover } from '@/components/builder/chat-history-popover';
 import { BuilderContext } from '@/app/(app)/builder/builder-context';
 import { BuilderRuns } from '@/app/(app)/builder/builder-runs';
 // Post-approval workspace panels — migrated from the Builder's Canvas so the single document editor
@@ -48,6 +51,8 @@ import { WorkspaceShareDialog } from '@/app/(app)/documents/share-dialog';
 import { RequestReviewDialog } from './request-review-dialog';
 import { DocOutlineRail, type OutlineItem, parseSections } from '@/components/documents/doc-outline-rail';
 import { DocumentReadingSurface } from '@/components/documents/document-reading-surface';
+import { RichDocumentEditor } from '@/components/documents/editor/rich-document-editor';
+import { renderMarkdown } from '@/lib/render-markdown';
 import { EnhancementsPanel } from '@/components/documents/enhancements-panel';
 import { MentionTextarea } from '@/components/mention-textarea';
 import { MarkdownText } from '@/components/markdown-text';
@@ -55,21 +60,53 @@ import { relativeTime as when } from '@/lib/relative-time';
 import {
   ChevronRight, Sparkles, MessageSquare, Loader2, Lock, ShieldCheck, Ban, SmilePlus,
   ArrowRight, Radar, Network, Activity, CheckCircle2, Share2, Check, Clock, UserCheck,
-  History, ArrowLeft, FileText, GitCommitHorizontal,
+  History, ArrowLeft, FileText, GitCommitHorizontal, BookOpen,
   LayoutGrid, ScrollText, Monitor, SlidersHorizontal, GitPullRequestArrow,
+  X, ChevronDown, Eye,
 } from 'lucide-react';
 
-interface Revision { id?: string; revision_number?: number; content_html?: string; content_text?: string }
+interface Revision { id?: string; revision_number?: number; base_revision_number?: number | null; content_html?: string; content_text?: string }
 interface WorkspaceDoc {
   id: string; title: string; readiness?: string | null; is_locked?: boolean;
   scaffold_generated?: boolean;
+  parse_status?: string | null;   // set = an UPLOADED knowledge doc (read-only reference); null = authored
   owner?: string | null; repo?: string | null;
   folder_name?: string | null; product?: { id: string; name: string } | null;
   current_revision?: Revision | null;
+  draft_revision?: Revision | null;
 }
 
 const READINESS_LABEL: Record<string, string> = { agent_ready: 'Approved', in_review: 'In review', draft: 'Draft' };
 const readinessPill = (r?: string | null) => (r === 'agent_ready' ? 'pill-ok' : r === 'in_review' ? 'pill-warn' : 'pill-muted');
+
+// Whether the document body can be directly block-edited. Editors (edit/approve caps) may edit while
+// the doc is OPEN — not once every requested reviewer has approved (or the readiness gate marked it
+// agent-ready / locked), not on an UPLOADED knowledge doc (parse_status set — read-only reference by
+// design), and only when there's markdown to round-trip (or the doc is genuinely empty). This is the
+// SINGLE source of truth shared by the render (canEditDirect) and the "open straight into edit mode"
+// effect, so the two can never disagree about whether the editor should be shown.
+type ReviewLite = { reviewer_username: string; status: string };
+function canEditDocDirectly(
+  doc: {
+    current_revision?: { content_text?: string | null; content_html?: string | null } | null;
+    readiness?: string | null; is_locked?: boolean | null; parse_status?: string | null;
+  } | null | undefined,
+  reviews: unknown,
+  myCaps: string[],
+): boolean {
+  if (!doc) return false;
+  const md = doc.current_revision?.content_text?.trim();
+  const html = doc.current_revision?.content_html?.trim();
+  const isUploadedKnowledge = !!doc.parse_status;
+  const list: ReviewLite[] = Array.isArray(reviews) ? (reviews as ReviewLite[]) : [];
+  const latest = new Map<string, string>();
+  for (const rv of list) if (rv && !latest.has(rv.reviewer_username)) latest.set(rv.reviewer_username, rv.status);
+  const names = [...latest.keys()];
+  const allApproved = names.length > 0 && names.every((n) => latest.get(n) === 'approved');
+  const approved = allApproved || doc.readiness === 'agent_ready' || !!doc.is_locked;
+  const canEdit = myCaps.includes('edit') || myCaps.includes('approve');
+  return canEdit && !approved && !doc.is_locked && !isUploadedKnowledge && (!!md || !html);
+}
 
 // Aggregated emoji reactions, keyed by emoji (matches the comments API's _reactions_map).
 type Reactions = Record<string, { count: number; mine: boolean }>;
@@ -77,6 +114,7 @@ interface DocComment {
   id: string; parent_comment_id: string | null; body: string;
   author_username?: string; resolved?: boolean; anchor_text?: string | null;
   line_start?: number | null; line_end?: number | null;
+  revision_number?: number | null;   // the version this comment belongs to (set on create)
   created_at?: string; reactions?: Reactions;
 }
 interface Participant { user_id: string; username: string; type: string; role: string | null; source: string }
@@ -112,21 +150,129 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
     useApi<Review[]>(`/workspaces/${slug}/documents/${docId}/reviews`);
   const [tab, setTab] = useState<Tab>('ai');
   const [shareOpen, setShareOpen] = useState(false);
+  // Right rail: the AI assistant, or the Comments panel. The toggle lives in the edit toolbar above
+  // the document and only appears while editing — in reading view comments render inline ON the doc,
+  // so the rail there is always the assistant. Keeps the top bar from piling every control together.
+  const [rail, setRail] = useState<'ai' | 'comments'>('ai');
+  // The live markdown while editing (updated on every keystroke), so the section mini-map tracks the
+  // draft — not the last-published revision — as you add / rename headings mid-edit.
+  const [liveMd, setLiveMd] = useState<string | null>(null);
+  const [viewingRev, setViewingRev] = useState<number | null>(null);
   // "Add to chat" from a text selection → seed the doc's AI chat composer with the quote as a reference.
   const [chatSeed, setChatSeed] = useState<{ text: string; nonce: number } | null>(null);
   // The document mini-map: one dash per section (parsed from the markdown headings), a
   // references/sources heading flagged as the accent-coloured citations marker, and an amber activity
   // dot on any section that carries an unresolved comment. The reading surface injects matching ids.
   const scrollRef = useRef<HTMLDivElement>(null);
-  const { data: allComments } = useApi<DocComment[]>(`/workspaces/${slug}/documents/${docId}/comments`);
+  // One shared fetch of the document's comments feeds EVERYTHING that draws them — the inline
+  // highlights in the editor, the section mini-map dots, and the Comments rail — so a single refetch
+  // after any mutation keeps them all in step (no more "refresh to see it"). Handlers below all route
+  // through `refetchComments`.
+  const { data: allComments, refetch: refetchComments } = useApi<DocComment[]>(`/workspaces/${slug}/documents/${docId}/comments`);
+  const commentList = useMemo(() => (Array.isArray(allComments) ? allComments : []), [allComments]);
+  // Comments belong to the version they were made on (their `revision_number`). The rail, the inline
+  // highlights, the mini-map dots and the count all show ONLY the CURRENT version's threads — a comment
+  // with no version recorded (legacy) is treated as unversioned and always shown. A thread's visibility
+  // is decided by its ROOT comment, so replies always travel with their thread.
+  const currentRevNumber = viewingRev ?? doc?.current_revision?.revision_number ?? null;
+  const visibleComments = useMemo(() => {
+    if (currentRevNumber == null) return commentList;
+    const byId = new Map(commentList.map((x) => [x.id, x] as const));
+    return commentList.filter((c) => {
+      let root: DocComment | undefined = c;
+      while (root && root.parent_comment_id) root = byId.get(root.parent_comment_id);
+      if (!root) return false;
+      return (root.revision_number ?? currentRevNumber) === currentRevNumber;
+    });
+  }, [commentList, currentRevNumber]);
+  // Unresolved top-level threads (current version) — the badge on the Comments rail toggle.
+  const openCommentCount = useMemo(
+    () => visibleComments.filter((c) => !c.parent_comment_id && !c.resolved).length,
+    [visibleComments],
+  );
   const outline: OutlineItem[] = useMemo(() => {
-    const md = (doc?.current_revision?.content_text || '').trim();
-    const cs = Array.isArray(allComments) ? allComments : [];
-    return parseSections(md).map((s) => ({
+    // While editing, parse the LIVE draft so the mini-map matches what's on screen; otherwise the
+    // published revision. The editor decorates its own headings with matching ids (HeadingOutlineIds).
+    const md = ((liveMd ?? doc?.current_revision?.content_text) || '').trim();
+    const cs = visibleComments;   // current-version threads only
+    const sections = parseSections(md);
+    // Text before the first heading belongs to no section, so a comment anchored up there (e.g. an
+    // intro paragraph under the title) wouldn't light any dash. Fold it into the first dash.
+    const firstHeading = md.search(/^#{1,2}\s+/m);
+    const intro = firstHeading > 0 ? md.slice(0, firstHeading) : '';
+    return sections.map((s, i) => ({
       id: s.id, label: s.label, kind: s.kind,
-      hasActivity: cs.some((c) => !c.resolved && c.anchor_text && s.text.includes(c.anchor_text)),
+      hasActivity: cs.some((c) => !c.resolved && c.anchor_text
+        && (s.text.includes(c.anchor_text) || (i === 0 && !!intro && intro.includes(c.anchor_text)))),
     }));
-  }, [doc?.current_revision?.content_text, allComments]);
+  }, [liveMd, doc?.current_revision?.content_text, visibleComments]);
+
+  // Anchored comments, painted as inline highlights in the editor (edit mode) — the same signal the
+  // reading surface draws with <mark class="doc-cmt">. Top-level threads only; replies inherit the
+  // parent's anchor, so highlighting them again would just stack on the same span.
+  const commentAnchors = useMemo(
+    () => visibleComments
+      .filter((c) => !c.parent_comment_id && c.anchor_text)
+      .map((c) => ({ id: c.id, anchor_text: c.anchor_text as string, resolved: !!c.resolved })),
+    [visibleComments],
+  );
+
+  // ── comment cross-linking (document ⟷ Comments rail) ──────────────────────────
+  // `focused` = the thread the user last pointed at, and from WHICH side. Setting it reveals the thread
+  // on the OTHER side: a rail click scrolls the document to its highlight; a document click scrolls the
+  // rail to its card (and switches to its open/resolved tab). `source` keeps a document click from
+  // scrolling the document out from under the just-opened popover. `threadPopover` is that in-document
+  // thread bubble shown when a highlight is clicked.
+  const [focused, setFocused] = useState<{ id: string; nonce: number; source: 'doc' | 'rail' } | null>(null);
+  const [threadPopover, setThreadPopover] = useState<{ id: string; rect: DOMRect } | null>(null);
+  const commentsBase = `/workspaces/${slug}/documents/${docId}`;
+
+  // All comment writes route through the ONE shared refetch, so the highlights, the mini-map and the
+  // rail all update at once (issue: "comments don't reflect until refresh").
+  const toggleResolveComment = useCallback(async (id: string) => {
+    try { await apiFetch(`${commentsBase}/comments/${id}/resolve`, { method: 'PATCH' }); refetchComments(); }
+    catch (e) { toast.error(e instanceof Error ? e.message : 'Failed to update comment'); }
+  }, [commentsBase, refetchComments]);
+  const reactComment = useCallback(async (id: string, emoji: string) => {
+    try { await apiFetch(`${commentsBase}/comments/${id}/reactions`, { method: 'POST', body: JSON.stringify({ emoji }) }); refetchComments(); }
+    catch (e) { toast.error(e instanceof Error ? e.message : 'Failed to react'); }
+  }, [commentsBase, refetchComments]);
+  const replyComment = useCallback(async (parentId: string, body: string) => {
+    try { await apiFetch(`${commentsBase}/comments`, { method: 'POST', body: JSON.stringify({ body, parent_comment_id: parentId }) }); refetchComments(); }
+    catch (e) { toast.error(e instanceof Error ? e.message : 'Failed to reply'); throw e; }   // keep composer open on failure
+  }, [commentsBase, refetchComments]);
+  const addTopLevelComment = useCallback(async (body: string) => {
+    try { await apiFetch(`${commentsBase}/comments`, { method: 'POST', body: JSON.stringify({ body, revision_number: currentRevNumber }) }); refetchComments(); toast.success('Comment added'); }
+    catch (e) { toast.error(e instanceof Error ? e.message : 'Failed to add comment'); throw e; }
+  }, [commentsBase, refetchComments, currentRevNumber]);
+
+  // Flash a thread's highlight in the document body, optionally scrolling it into view. Queried inside
+  // the doc scroll container, so it targets the editor highlight (a <span data-thread>) / read <mark>.
+  const flashDocThread = useCallback((id: string, scroll: boolean) => {
+    if (typeof document === 'undefined') return;
+    // A short timeout (not requestAnimationFrame) so it still fires when the tab is backgrounded /
+    // not painting, and after any pending re-render has flushed the highlight into the DOM.
+    window.setTimeout(() => {
+      const el = scrollRef.current?.querySelector<HTMLElement>(`[data-thread="${id}"]`);
+      if (!el) return;
+      if (scroll) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      el.classList.add('doc-cmt--flash');
+      window.setTimeout(() => el.classList.remove('doc-cmt--flash'), 1300);
+    }, 0);
+  }, []);
+  // Only scroll the document when the reveal came FROM the rail; a document click already has it in view
+  // (and scrolling would slide it away from the popover we just anchored to it).
+  useEffect(() => { if (focused) flashDocThread(focused.id, focused.source === 'rail'); }, [focused, flashDocThread]);
+
+  // From the rail: clicking a comment reveals where it lives in the document.
+  const focusFromRail = useCallback((topId: string) => { setFocused({ id: topId, nonce: Date.now(), source: 'rail' }); }, []);
+  // From the document: clicking a highlight pops its thread open right there AND reveals it in the rail.
+  const onDocCommentClick = useCallback((id: string, rect: DOMRect) => {
+    setRail('comments');
+    setThreadPopover({ id, rect });
+    setFocused({ id, nonce: Date.now(), source: 'doc' });
+  }, []);
+
   const myCaps = participants?.me?.capabilities ?? [];
   const meName = participants?.me?.username ?? null;
   const canApprove = myCaps.includes('approve');       // human editor who can govern + doc in review
@@ -136,7 +282,231 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
   const canRequestReview = myCaps.includes('request_review') || myCaps.includes('edit') || myCaps.includes('manage_sharing');
   const onApprovalChanged = () => { refetchParticipants(); refetchReviews(); refetch(); };
 
-  if (loading) {
+  // — Direct editing (documentation.ai-style block editor). Autosave stages a working DRAFT (so we
+  //   never mint a revision per keystroke); "Done" publishes it live (which refreshes the KB/agents),
+  //   "Discard" drops the draft. Repo-bound specs write through the repo revision/publish endpoints;
+  //   repo-less workspace docs through their workspace twins — same contract either way. —
+  const [editing, setEditing] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const publishingRef = useRef(false);
+  const [editorGeneration, setEditorGeneration] = useState(0);
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [hasUnpublished, setHasUnpublished] = useState(false);   // a draft is auto-saved but not yet published as a version
+  const [pubOpen, setPubOpen] = useState(false);                 // the "Publish as version N?" confirm popover
+  const [historyOpen, setHistoryOpen] = useState(false);         // History popover — the CHANGES made in each version (read-only diffs)
+  const [versionOpen, setVersionOpen] = useState(false);         // Version pill popover — the version list (pick a past version to OPEN/preview)
+  // Previewing a PAST version: its content is shown in the editor without minting anything. `viewingRev`
+  // is the version number being previewed (null = on the live version); `viewingMd` is its content, fed
+  // to the editor until the reader Publishes (adopts it as the next version) or goes back to current.
+  const [viewingMd, setViewingMd] = useState<string | null>(null);
+  // A ref twin so the publish/discard callbacks (defined above the early returns) can read the preview.
+  const viewingRef = useRef<{ num: number; md: string } | null>(null);
+  // Current revision number, in a ref so callbacks defined above the early returns can read it.
+  const revNumRef = useRef<number | null>(null);
+  revNumRef.current = doc?.current_revision?.revision_number ?? null;
+  // The live published markdown — so onEditorChange can tell a real edit from the editor's on-mount
+  // normalization pass (which re-emits identical content) and not stage an empty draft for it.
+  const publishedMdRef = useRef('');
+  publishedMdRef.current = (doc?.current_revision?.content_text ?? '').trim();
+  const draftMdRef = useRef<string | null>(null);
+  const hasDraftRef = useRef(false);
+  // The latest markdown in the editor (edits and the opened-version content alike), so Publish adopts
+  // exactly what's on screen when publishing a previewed version — not the version's original text.
+  const editorMdRef = useRef<string | null>(null);
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveQueue = useRef<Promise<unknown>>(Promise.resolve());
+
+  const editBasePath = useCallback(
+    () => (doc?.owner && doc?.repo
+      ? `/repos/${doc.owner}/${doc.repo}/documents/${docId}`
+      : `/workspaces/${slug}/documents/${docId}`),
+    [doc?.owner, doc?.repo, slug, docId],
+  );
+
+  const saveDraft = useCallback((mdText: string) => {
+    const baseNumber = viewingRef.current?.num ?? revNumRef.current ?? 0;
+    setSaveState('saving');
+    const pendingSave = saveQueue.current.catch(() => undefined).then(async () => {
+      await apiFetch(`${editBasePath()}/revisions`, {
+        method: 'POST',
+        body: JSON.stringify({
+          content_text: mdText,
+          content_html: renderMarkdown(mdText),
+          content_json: { type: 'doc', format: 'markdown', source: mdText },
+          summary: 'Edited in the document editor',
+          draft: true,
+          base_revision_number: baseNumber,
+        }),
+      });
+      hasDraftRef.current = true;
+      setHasUnpublished(renderMarkdown(editorMdRef.current ?? mdText) !== renderMarkdown(publishedMdRef.current));
+      setSaveState(editorMdRef.current === mdText ? 'saved' : 'saving');
+    });
+    saveQueue.current = pendingSave;
+    return pendingSave.catch((error) => { setSaveState('error'); throw error; });
+  }, [editBasePath]);
+
+  const onEditorChange = useCallback((mdText: string) => {
+    setLiveMd(mdText);
+    editorMdRef.current = mdText;
+    // Content identical to the published version isn't an edit — don't stage a draft or light up
+    // Publish until something changed. Compare through `normalizeMd` so the editor's on-mount
+    // re-serialization (trailing whitespace, callout marker reflow) doesn't read as a change and stage
+    // a phantom draft the user never typed.
+    if (renderMarkdown(mdText) === renderMarkdown(publishedMdRef.current)) {
+      draftMdRef.current = mdText;
+      setHasUnpublished(false);
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+      // Persist undo-to-original too, so reopening cannot resurrect an older autosave.
+      saveTimer.current = setTimeout(() => { void saveDraft(mdText).catch(() => {}); }, 600);
+      return;
+    }
+    draftMdRef.current = mdText;
+    setHasUnpublished(true);
+    setSaveState('saving');
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(() => { void saveDraft(mdText).catch(() => {}); }, 600);
+  }, [saveDraft]);
+
+  // Publish the auto-saved draft as the NEXT numbered version, then keep editing on top of it (the doc
+  // editor has no read-only mode — the user stays in the editor; reading lives in the listing/preview).
+  // Auto-save handles persistence on the current version; this is the explicit "mint a version" action.
+  const publishVersion = useCallback(async () => {
+    if (publishingRef.current) return;
+    publishingRef.current = true; setPublishing(true);
+    setPubOpen(false);
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    try {
+      // What to publish: when previewing a past version, exactly what's on screen (the version, plus
+      // any edits made to it); otherwise the staged edits. Either way, Publish is the ONLY place that
+      // opening a version can mint one.
+      const pending = editorMdRef.current ?? draftMdRef.current ?? publishedMdRef.current;
+      const wasPreviewing = viewingRef.current != null;
+      // Adopting a version whose content is only cosmetically different from live (or an unchanged
+      // preview) shouldn't mint a no-op version — drop the preview / any staged draft and stop.
+      if (revNumRef.current !== 0 && renderMarkdown(pending) === renderMarkdown(publishedMdRef.current)) {
+        await saveQueue.current;
+        if (hasDraftRef.current) await apiFetch(`${editBasePath()}/draft`, { method: 'DELETE' });
+        hasDraftRef.current = false; draftMdRef.current = null;
+        viewingRef.current = null; setViewingRev(null); setViewingMd(null);
+        setHasUnpublished(false); setSaveState('idle');
+        if (pending != null) toast(wasPreviewing ? 'That version matches the current one — nothing to publish.' : 'No changes to publish.');
+        refetch();
+        return;
+      }
+      await saveDraft(pending);
+      if (!hasDraftRef.current) return;   // nothing new to publish
+      const published = await apiFetch<Revision>(`${editBasePath()}/publish`, { method: 'POST', body: JSON.stringify({}) });
+      toast.success(`Published version ${published.revision_number}`);
+      publishedMdRef.current = pending;
+      hasDraftRef.current = false; draftMdRef.current = null;
+      viewingRef.current = null; setViewingRev(null); setViewingMd(null);   // the preview is now the live version
+      setHasUnpublished(false); setSaveState('idle');
+      await refetch();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not publish this version');
+      setSaveState('error');
+    } finally {
+      publishingRef.current = false; setPublishing(false);
+    }
+  }, [saveDraft, editBasePath, refetch]);
+
+  // "Comment" from the EDITOR's bubble menu. Same endpoint and shape the read surface uses, plus
+  // `revision_number` so a later reader can tell an outdated anchor from one that never matched.
+  // The editor only offers the button when the selection exists verbatim in the published markdown,
+  // so the anchor resolves once the draft is published.
+  const addAnchoredComment = useCallback(async (anchor: string, body: string) => {
+    try {
+      await apiFetch(`/workspaces/${slug}/documents/${docId}/comments`, {
+        method: 'POST',
+        body: JSON.stringify({ body, anchor_text: anchor, revision_number: viewingRef.current?.num ?? revNumRef.current ?? null }),
+      });
+      refetchComments();   // paint the new highlight + list it immediately (no refresh needed)
+      toast.success('Comment added to the document');
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Failed to add comment');
+    }
+  }, [slug, docId, refetchComments]);
+
+  // OPEN a past version to view it — WITHOUT minting anything. We load its content into the editor as an
+  // unpublished preview: if the reader just looks, nothing is created; if they edit and Publish (or hit
+  // Publish to adopt it as-is), THAT publish mints the next version. This replaces the old immediate
+  // `/revert`, which created a version the moment you clicked — so "switch just to look" now costs
+  // nothing. Any half-written draft is dropped first so it can't bleed into the version being opened.
+  const openVersion = useCallback(async (rev: { id: string; revision_number: number }) => {
+    if (hasUnpublished) { toast('Publish or discard your draft before opening another version.'); return; }
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    try {
+      await saveQueue.current;
+      // Pull the chosen revision's markdown (workspace-scoped fetch — the twin History uses; works for
+      // repo-bound docs too). No `/revert`, no server write: the version is only shown, not adopted.
+      const r = await apiFetch<{ content_text?: string }>(`/workspaces/${slug}/documents/${docId}/revisions/${rev.id}`);
+      const text = (r.content_text ?? '').trim();
+      hasDraftRef.current = false; draftMdRef.current = null; editorMdRef.current = text; setHasUnpublished(false); setSaveState('idle');
+      viewingRef.current = { num: rev.revision_number, md: text };
+      setViewingRev(rev.revision_number);
+      setViewingMd(text);
+      setLiveMd(text);            // keep the outline / comment layer in step with what's shown
+      setEditorGeneration((n) => n + 1);
+      setEditing(true);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not open that version');
+    }
+  }, [editBasePath, slug, docId, hasUnpublished]);
+
+  const discardEditing = useCallback(async () => {
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    try {
+      await saveQueue.current.catch(() => undefined);
+      if (hasDraftRef.current) await apiFetch(`${editBasePath()}/draft`, { method: 'DELETE' });
+    } catch { toast.error('Could not discard the draft. Your edits are still here.'); return; }
+    hasDraftRef.current = false; draftMdRef.current = null;
+    viewingRef.current = null; setViewingRev(null); setViewingMd(null);   // leave any version preview → back to the live version
+    editorMdRef.current = publishedMdRef.current;
+    setEditorGeneration((n) => n + 1);
+    setLiveMd(null); setSaveState('idle'); setHasUnpublished(false); refetch();
+  }, [editBasePath, refetch]);
+
+  // Open straight into edit mode (documentation.ai-style) — no separate "Edit" click. Enters editing
+  // once the doc is loaded AND directly editable (same gate as the render, via the shared helper);
+  // read-only docs (approved / locked / uploaded knowledge / no edit right) stay in reading view. The
+  // ref makes it one-shot per document, so pressing Done isn't immediately undone.
+  const autoEnteredRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (autoEnteredRef.current === docId) return;
+    if (!doc || !canEditDocDirectly(doc, reviews, myCaps)) return;
+    autoEnteredRef.current = docId;
+    setSaveState('idle');
+    const draft = doc.draft_revision;
+    const text = draft?.content_text ?? doc.current_revision?.content_text ?? '';
+    editorMdRef.current = text;
+    setLiveMd(text);
+    if (draft) {
+      hasDraftRef.current = true; draftMdRef.current = text;
+      setHasUnpublished(renderMarkdown(text) !== renderMarkdown(publishedMdRef.current));
+      setSaveState('saved');
+      setViewingMd(text);
+      if (draft.base_revision_number != null && draft.base_revision_number !== doc.current_revision?.revision_number) {
+        viewingRef.current = { num: draft.base_revision_number, md: text };
+        setViewingRev(draft.base_revision_number);
+      }
+    }
+    setEditing(true);
+  }, [doc, docId, reviews, myCaps]);
+  // Safety net: never leave the editor open on a doc that turns out to be read-only (e.g. reviews load
+  // and reveal it's approved after we optimistically entered edit).
+  useEffect(() => {
+    if (editing && doc && !canEditDocDirectly(doc, reviews, myCaps)) setEditing(false);
+  }, [editing, doc, reviews, myCaps]);
+
+  useEffect(() => () => {
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current);
+      if (draftMdRef.current != null && !publishingRef.current) void saveDraft(draftMdRef.current).catch(() => {});
+    }
+  }, [saveDraft]);
+
+  if (loading && !doc) {
     return <div className="flex h-full items-center justify-center bg-background"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>;
   }
   if (error || !doc) {
@@ -146,7 +516,11 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
   const md = doc.current_revision?.content_text?.trim();
   const html = doc.current_revision?.content_html?.trim();
   const readiness = doc.readiness ? (READINESS_LABEL[doc.readiness] ?? doc.readiness) : null;
-  const revNum = doc.current_revision?.revision_number;
+  const revNum = doc.current_revision?.revision_number ?? 0;
+  const isPreviewing = viewingRev != null;   // showing a PAST version (not the live one) in the editor
+  // What the editor shows: the live revision normally; the previewed version's content while previewing
+  // (until the reader edits + Publishes, or goes back to the current version).
+  const editorValue = viewingMd ?? (md || '');
   const repoBound = !!(doc.owner && doc.repo);
   const productName = doc.product?.name;
   const folder = doc.folder_name;
@@ -161,6 +535,100 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
   const approved = allApproved || doc.readiness === 'agent_ready' || !!doc.is_locked;
   // Pre-approval the rail is always the AI chat; post-approval the tab picker takes over.
   const activeTab: Tab = approved ? tab : 'ai';
+  // Direct block-editing is offered to editors while the doc is still open (not approved/locked).
+  // Once approved & locked the body is read-only and change flows through suggestions/enhancements.
+  // The block editor round-trips MARKDOWN. A legacy revision that only has stored HTML has no
+  // markdown to load, so opening the editor on it would show a blank page and the autosave would
+  // publish that emptiness over the document. Offer Edit only when there IS markdown (or the doc is
+  // genuinely empty and we're starting from scratch).
+  // An UPLOADED knowledge doc (parse_status set) is read-only reference material — the parsed source
+  // file is the source of truth, and the Knowledge base is kept read-only by design (atlas #654). So
+  // no inline editing on it, regardless of the caller's edit capability.
+  const isUploadedKnowledge = !!doc.parse_status;
+  const canEditDirect = canEditDocDirectly(doc, reviews, myCaps);   // shared gate (mirrors `approved` above)
+
+  // Status pills (readiness + lock). Rendered in the fixed edit toolbar while editing, and inline in
+  // the document body while reading — identical markup either place.
+  const statusPills = (
+    <>
+      {readiness && <span className={`pill ${readinessPill(doc.readiness)}`}><span className="dot" />{readiness}</span>}
+      {doc.is_locked && <span className="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-[11px] text-muted-foreground"><Lock className="h-3 w-3" /> Locked</span>}
+      {isUploadedKnowledge && <span className="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-[11px] text-muted-foreground"><BookOpen className="h-3 w-3" /> Knowledge · read-only</span>}
+    </>
+  );
+
+  // The Assistant ⟷ Comments rail toggle. Lives in the fixed edit toolbar (edit mode only), so it
+  // stays pinned while the document scrolls and leaves room for more editing controls beside it.
+  const railToggle = (
+    <div className="inline-flex h-8 items-center rounded-[9px] border border-border bg-card p-0.5 shadow-sm" role="tablist" aria-label="Right panel">
+      <button type="button" role="tab" aria-selected={rail === 'ai'} title="Writing assistant"
+        onClick={() => setRail('ai')}
+        className={cn('inline-flex h-7 items-center gap-1.5 rounded-[6px] px-2.5 text-[12px] font-medium transition-colors',
+          rail === 'ai' ? 'bg-accent text-accent-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground')}>
+        <Sparkles className="h-3.5 w-3.5" /> Assistant
+      </button>
+      <button type="button" role="tab" aria-selected={rail === 'comments'} title="Comments"
+        onClick={() => setRail('comments')}
+        className={cn('inline-flex h-7 items-center gap-1.5 rounded-[6px] px-2.5 text-[12px] font-medium transition-colors',
+          rail === 'comments' ? 'bg-accent text-accent-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground')}>
+        <MessageSquare className="h-3.5 w-3.5" /> Comments
+        {openCommentCount > 0 && (
+          <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-warning/20 px-1 text-[10px] font-bold tabular-nums text-warning"
+            title={`${openCommentCount} unresolved comment${openCommentCount === 1 ? '' : 's'}`}>
+            {openCommentCount}
+          </span>
+        )}
+      </button>
+    </div>
+  );
+
+  // Auto-save status — belongs to THIS document, so it rides in the doc's edit toolbar (only shown
+  // while editing) rather than the global top bar.
+  const saveIndicator = (
+    <span className="min-w-[52px] text-right text-[11.5px] text-muted-foreground" aria-live="polite">
+      {saveState === 'saving' ? 'Saving…' : saveState === 'saved' ? 'Saved' : saveState === 'error' ? 'Save failed' : ''}
+    </span>
+  );
+
+  // The version pill (top bar, both modes) opens the version list — the published snapshots (one per
+  // Publish); pick a past one to OPEN it (preview it in the editor). Opening never mints a version; only
+  // Publishing does. This is NOT History: it's "which version am I on / open another version".
+  const versionPill = revNum != null ? (
+    <Popover open={versionOpen} onOpenChange={setVersionOpen}>
+      <PopoverTrigger asChild>
+        <button type="button" title={isPreviewing ? `Previewing v${viewingRev} — open another version` : 'Open a version'}
+          className={cn('inline-flex h-8 items-center gap-1.5 rounded-[9px] border px-2.5 text-[12px] transition-colors hover:brightness-[0.97]',
+            isPreviewing ? 'border-warning/50 bg-warning/10' : approved ? 'border-success/40 bg-success/10' : 'border-border bg-card hover:bg-muted')}>
+          {isPreviewing ? <Eye className="h-3 w-3 text-warning" /> : approved && <Lock className="h-3 w-3 text-success" />}
+          <span className="font-mono font-semibold">v{isPreviewing ? viewingRev : revNum}</span>
+          <span className={isPreviewing ? 'text-warning' : approved ? 'text-success' : 'text-muted-foreground'}>{isPreviewing ? 'viewing' : approved ? 'approved' : (readiness ?? 'draft')}</span>
+          <ChevronDown className="h-3 w-3 opacity-50" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="end" sideOffset={6} className="w-[320px] p-0">
+        <VersionSwitcher slug={slug} docId={docId} currentRev={revNum} viewingRev={viewingRev} canOpen={canEditDirect && !hasUnpublished && !publishing}
+          onOpen={(rev) => { void openVersion(rev).then(() => setVersionOpen(false)); }}
+          onBackToCurrent={() => { void discardEditing(); setVersionOpen(false); }} />
+      </PopoverContent>
+    </Popover>
+  ) : null;
+
+  // History — the CHANGES made in each version (who / when / why + the line diff). Read-only: switching
+  // versions lives on the version pill, not here. Document state, so while editing it rides in the doc's
+  // edit toolbar (beside the rail toggle); in read mode (no toolbar) it stays in the top bar.
+  const historyControl = revNum > 0 ? (
+    <Popover open={historyOpen} onOpenChange={setHistoryOpen}>
+      <PopoverTrigger asChild>
+        <Button variant="outline" size="sm" className="h-8 gap-1.5 px-2.5" title="What changed in each version">
+          <History className="h-3.5 w-3.5" /> History
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" sideOffset={6} className="w-[560px] max-w-[calc(100vw-2rem)] p-0">
+        <DocumentHistory slug={slug} docId={docId} viewingRev={viewingRev}
+          workingDraft={hasUnpublished ? { text: liveMd ?? '', base: viewingRev ?? revNum } : null} />
+      </PopoverContent>
+    </Popover>
+  ) : null;
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
@@ -179,31 +647,42 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
             canApprove={canApprove} canRequestReview={canRequestReview} approved={approved} revNum={revNum}
             onApprovalChanged={onApprovalChanged}
           />
-          {/* Version pill — draft while in review, approved+lock once locked (the design's v{n}). */}
-          {revNum != null && (
-            <span className={cn('inline-flex h-8 items-center gap-1.5 rounded-[9px] border px-2.5 text-[12px]',
-              approved ? 'border-success/40 bg-success/10' : 'border-border bg-card')}>
-              {approved && <Lock className="h-3 w-3 text-success" />}
-              <span className="font-mono font-semibold">v{revNum}</span>
-              <span className={approved ? 'text-success' : 'text-muted-foreground'}>{approved ? 'approved' : (readiness ?? 'draft')}</span>
-            </span>
+          {/* Version pill stays in the top bar in both modes. History rides alongside it ONLY while
+              reading (a read-only doc has no edit toolbar); while editing, History moves down into the
+              doc's own toolbar — see `historyControl` rendered there. */}
+          {versionPill}
+          {!editing && historyControl}
+          {/* Publish / Discard — the commit actions for this draft. Auto-save stages a working draft on
+              the current version; Publish mints the next numbered version and keeps you editing. The live
+              "Saving…/Saved" status moved into the edit toolbar (it's document state, not an action). */}
+          {editing && (
+            <>
+              {hasUnpublished && (
+                <Button variant="ghost" size="sm" className="h-8 px-2.5" disabled={publishing} onClick={discardEditing}>Discard</Button>
+              )}
+              <Popover open={pubOpen} onOpenChange={setPubOpen}>
+                <PopoverTrigger asChild>
+                  <Button size="sm" className="h-8 px-3" disabled={publishing || (!hasUnpublished && !isPreviewing && revNum > 0)}
+                    title={(hasUnpublished || isPreviewing || revNum === 0) ? undefined : 'No new changes to publish'}>
+                    Publish
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent align="end" sideOffset={6} className="w-[280px] p-3.5">
+                  <p className="text-[13px] font-semibold text-foreground">Publish as version {(revNum ?? 0) + 1}?</p>
+                  <p className="mt-1 text-[12px] leading-[17px] text-muted-foreground">
+                    {isPreviewing
+                      ? `Creates version ${(revNum ?? 0) + 1} from version ${viewingRev}${hasUnpublished ? ' with your edits' : ''} and makes it the current version.`
+                      : `Creates version ${(revNum ?? 0) + 1} from your current draft. You'll keep editing — new changes auto-save as a draft on it.`}
+                  </p>
+                  <div className="mt-3 flex justify-end gap-2">
+                    <Button variant="ghost" size="sm" className="h-7 px-2.5" onClick={() => setPubOpen(false)}>Cancel</Button>
+                    <Button size="sm" className="h-7 px-3" disabled={publishing} onClick={publishVersion}>Publish v{(revNum ?? 0) + 1}</Button>
+                  </div>
+                </PopoverContent>
+              </Popover>
+            </>
           )}
-          {/* Version history — beside the version pill. A popover timeline of every revision: who
-              changed it, when, why (the revision summary — incl. comment/suggestion-driven edits),
-              and the line-level diff of what changed in each version. */}
-          {revNum != null && (
-            <Popover>
-              <PopoverTrigger asChild>
-                <Button variant="outline" size="sm" className="h-8 gap-1.5 px-2.5" title="Version history">
-                  <History className="h-3.5 w-3.5" /> History
-                </Button>
-              </PopoverTrigger>
-              <PopoverContent align="end" sideOffset={6} className="w-[560px] max-w-[calc(100vw-2rem)] p-0">
-                <DocumentHistory slug={slug} docId={docId} />
-              </PopoverContent>
-            </Popover>
-          )}
-          <Button size="sm" className="h-8 gap-1.5 px-3" onClick={() => setShareOpen(true)}>
+          <Button size="sm" variant={editing ? 'outline' : 'default'} className="h-8 gap-1.5 px-3" onClick={() => setShareOpen(true)}>
             <Share2 className="h-3.5 w-3.5" /> Share
           </Button>
         </div>
@@ -216,14 +695,57 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
       />
 
       <div className="flex min-h-0 flex-1">
-        {/* Document body — a card on the canvas, with comments rendered on the document itself. */}
-        <div ref={scrollRef} className="min-w-0 flex-1 overflow-y-auto px-6 py-8">
+        {/* Document side — a fixed edit toolbar pinned above the scrolling document canvas. */}
+        <div className="flex min-w-0 flex-1 flex-col">
+          {/* Fixed edit toolbar — stays put while the doc scrolls (it's a sibling ABOVE the scroll
+              container, not inside it), so it never scrolls away; edit mode only. Its inner row
+              mirrors the body column (52px outline gutter) so the toggle lines up with the card, and
+              there's room to add more editing controls beside it later. */}
+          {editing && (
+            <div className="shrink-0 border-b border-border bg-background px-6 py-2.5">
+              <div className="mx-auto flex max-w-[860px] items-center gap-4">
+                <div className="hidden shrink-0 sm:block" style={{ width: 52 }} />
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  {statusPills}
+                  {/* Auto-save status + History — document state, grouped in the doc's own toolbar (the
+                      version pill stays up in the top bar). */}
+                  <div className="ml-auto flex items-center gap-2">
+                    {saveIndicator}
+                    {historyControl}
+                    {railToggle}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+          {/* Document body — a card on the canvas, with comments rendered on the document itself. */}
+          <div ref={scrollRef} className="min-w-0 flex-1 overflow-y-auto px-6 py-8">
           <div className="mx-auto flex max-w-[860px] gap-4">
             {/* Section + citations mini-map (hidden on narrow viewports), vertically centred in the viewport. */}
             <div className="hidden shrink-0 sm:block" style={{ width: 52 }}>
               <div className="sticky top-1/2 -translate-y-1/2"><DocOutlineRail containerRef={scrollRef} items={outline} /></div>
             </div>
             <div className="min-w-0 flex-1">
+            {/* Previewing a past version — you're looking at it, nothing's been changed. Edit + Publish
+                to adopt it as a new version, or go back to the current one. */}
+            {isPreviewing && (
+              <div className="mb-4 flex items-center gap-3 rounded-[13px] border border-warning/40 bg-warning/10 px-4 py-3">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-warning/20 text-warning"><Eye className="h-4 w-4" /></span>
+                <div className="min-w-0 flex-1">
+                  <p className="text-[13px] font-semibold leading-[18px] text-foreground">
+                    You&apos;re viewing version {viewingRev}{revNum != null ? ` — not the current version (v${revNum})` : ''}
+                  </p>
+                  <p className="text-[12px] leading-[17px] text-muted-foreground">
+                    Nothing has changed. Edit and Publish to save it as a new version, or go back to the current one.
+                  </p>
+                </div>
+                <Button variant="outline" size="sm"
+                  className="h-8 shrink-0 gap-1.5 border-warning/50 bg-card px-3 text-foreground hover:bg-warning/10"
+                  onClick={() => void discardEditing()}>
+                  <ArrowLeft className="h-3.5 w-3.5" /> Back to current{revNum != null ? ` (v${revNum})` : ''}
+                </Button>
+              </div>
+            )}
             {approved && (
               <div className="mb-4 flex items-center gap-3 rounded-[13px] border border-success/30 bg-success/10 px-4 py-3">
                 <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-success text-white"><CheckCircle2 className="h-3.5 w-3.5" /></span>
@@ -236,15 +758,30 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
                 </button>
               </div>
             )}
-            <div className="mb-4 flex flex-wrap items-center gap-2">
-              {readiness && <span className={`pill ${readinessPill(doc.readiness)}`}><span className="dot" />{readiness}</span>}
-              {doc.is_locked && <span className="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-[11px] text-muted-foreground"><Lock className="h-3 w-3" /> Locked</span>}
-            </div>
+            {/* Status pills inline in the body while reading; when editing they move up into the
+                fixed toolbar (alongside the rail toggle), so they don't render here. */}
+            {!editing && (readiness || doc.is_locked) && (
+              <div className="mb-4 flex flex-wrap items-center gap-2">{statusPills}</div>
+            )}
             <div className="rounded-[16px] border border-border bg-card p-10 shadow-panel">
-              <h1 className="mb-5 text-[28px] font-semibold leading-tight tracking-tight">{doc.title || 'Untitled'}</h1>
-              {/* The document body — comments render inline ON the doc, a pending change from a person
-                  shows as an Approve/Reject diff card, and selecting text offers Add comment / Add to chat. */}
-              {md ? (
+              <EditableTitle title={doc.title || 'Untitled'} editBasePath={editBasePath()}
+                canEdit={canEditDirect} onRenamed={refetch} />
+              {/* Editing → the documentation.ai-style block editor (click anywhere, "/" for blocks, a
+                  bubble menu on selection, a "+" handle per line). Reading → comments render inline ON
+                  the doc, a pending change shows as an Approve/Reject diff card, and selecting text
+                  offers Add comment / Add to chat. Both keep the content as markdown, so agents keep working. */}
+              {editing ? (
+                <RichDocumentEditor
+                  key={`${docId}:${editorGeneration}`}
+                  value={editorValue} editable={!publishing} autofocus onChange={onEditorChange}
+                  slug={slug}
+                  canComment={canComment}
+                  comments={commentAnchors}
+                  onCommentClick={onDocCommentClick}
+                  onAddComment={addAnchoredComment}
+                  onAddToChat={(quote) => { setTab('ai'); setChatSeed({ text: quote, nonce: Date.now() }); }}
+                />
+              ) : md ? (
                 <DocumentReadingSurface
                   slug={slug} docId={docId} md={md}
                   canComment={canComment} canEdit={canEdit} readOnly={approved}
@@ -253,11 +790,15 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
                 />
               ) : html ? (
                 <article className="prose prose-sm max-w-none dark:prose-invert" dangerouslySetInnerHTML={{ __html: html }} />
+              ) : canEditDirect ? (
+                <button type="button" onClick={() => setEditing(true)} className="w-full py-10 text-left text-sm text-muted-foreground hover:text-foreground">
+                  This document is empty. Click to start writing, or press <kbd className="rounded border border-border bg-muted px-1">/</kbd> for blocks.
+                </button>
               ) : (
                 <p className="py-10 text-sm text-muted-foreground">This document has no content yet.</p>
               )}
             </div>
-            {!approved && canComment && (
+            {!approved && canComment && !editing && (
               <p className="mt-3 flex items-center gap-1.5 px-1 text-[12px] text-muted-foreground">
                 <MessageSquare className="h-3.5 w-3.5" /> Highlight any text to add a comment or send it to chat.
               </p>
@@ -265,9 +806,35 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
             </div>
           </div>
         </div>
+        </div>
 
-        {/* Right rail — AI chat pre-approval; a tabbed workspace once locked. */}
+        {/* Right rail — while editing, Comments when toggled from the edit toolbar; otherwise the AI
+            chat (pre-approval) / tabbed workspace (once locked). In reading view comments render
+            inline on the doc, so the rail there is always the assistant. */}
         <aside className="flex w-[352px] shrink-0 flex-col overflow-hidden border-l border-border bg-card">
+          {editing && rail === 'comments' ? (
+            <>
+              <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-3.5">
+                <MessageSquare className="h-4 w-4 text-muted-foreground" />
+                <span className="text-[13px] font-semibold">Comments</span>
+                {openCommentCount > 0 && (
+                  <span className="ml-1 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-warning/20 px-1 text-[10px] font-bold tabular-nums text-warning">{openCommentCount}</span>
+                )}
+                {/* Comments are scoped to the version you're on (they belong to their own version). */}
+                {revNum != null && (
+                  <span className="ml-auto font-mono text-[11px] text-muted-foreground" title="Comments belong to this version">on v{revNum}</span>
+                )}
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto p-3">
+                <CommentsList slug={slug} canComment={canComment}
+                  comments={visibleComments}
+                  onReply={replyComment} onReact={reactComment}
+                  onToggleResolve={toggleResolveComment} onAddTopLevel={addTopLevelComment}
+                  focus={focused} onFocusComment={focusFromRail} />
+              </div>
+            </>
+          ) : (
+          <>
           {approved && (
             // Horizontally-scrollable tab strip — the post-approval workspace, now the single home for
             // every artifact tab the Builder Canvas used to carry.
@@ -333,8 +900,27 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
               {activeTab === 'approvals' && <ApprovalJourney slug={slug} docId={docId} />}
             </div>
           )}
+          </>
+          )}
         </aside>
       </div>
+
+      {/* In-document thread bubble — pops open when a comment highlight is clicked (issue: the popout
+          stopped showing in the editor). Anchored to the highlight's screen rect; reuses the shared
+          comment handlers so a reply/resolve here updates the rail + highlights at once. */}
+      {threadPopover && (() => {
+        const top = visibleComments.find((c) => c.id === threadPopover.id);
+        if (!top) return null;
+        return (
+          <ThreadPopover
+            rect={threadPopover.rect} top={top}
+            childrenOf={(id) => visibleComments.filter((c) => c.parent_comment_id === id)}
+            slug={slug} canComment={canComment}
+            onClose={() => setThreadPopover(null)}
+            onReply={replyComment} onReact={reactComment} onToggleResolve={toggleResolveComment}
+          />
+        );
+      })()}
     </div>
   );
 }
@@ -558,10 +1144,13 @@ function WorkspaceDocChat({ slug, docId, onApplied, seedReference }: {
     return () => { cancelled = true; };
   }, [slug, docId]);
 
+  // New doc-bound chat (bound to THIS document so its edits land on this spec). Used by both the
+  // empty-state button and the History popover's "New chat".
   const start = async () => {
     setStarting(true);
     try {
-      const s = await apiFetch<{ id: string }>(`/workspaces/${slug}/chat-sessions`, { method: 'POST', body: '{}' });
+      const s = await apiFetch<{ id: string }>(`/workspaces/${slug}/chat-sessions`,
+        { method: 'POST', body: JSON.stringify({ document_id: docId }) });
       setSessionId(s.id);
     } catch { toast.error('Could not start a chat for this document'); }
     finally { setStarting(false); }
@@ -577,7 +1166,21 @@ function WorkspaceDocChat({ slug, docId, onApplied, seedReference }: {
     return <div className="flex flex-1 items-center justify-center"><Loader2 className="h-4 w-4 animate-spin text-muted-foreground" /></div>;
   }
   if (sessionId) {
-    return <SessionChat slug={slug} sessionId={sessionId} boundDocId={docId} onSpecEdited={onApplied} seedReference={seedReference} />;
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        {/* History — switch between this document's chats or start a new one (top-right). */}
+        <div className="flex h-9 shrink-0 items-center justify-end border-b border-border px-2">
+          <ChatHistoryPopover slug={slug} scopeDocId={docId} activeSessionId={sessionId}
+            onSelect={setSessionId} onNew={start} busy={starting} />
+        </div>
+        <div className="relative min-h-0 flex-1">
+          <div className="absolute inset-0 flex flex-col overflow-hidden">
+            <SessionChat key={sessionId} slug={slug} sessionId={sessionId} boundDocId={docId}
+              onSpecEdited={onApplied} seedReference={seedReference} />
+          </div>
+        </div>
+      </div>
+    );
   }
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
@@ -725,51 +1328,193 @@ function ReadinessRow({ color, label, value }: { color: string; label: string; v
 // top-level comments with nested replies (via parent_comment_id); each comment supports reply,
 // resolve/reopen, and emoji reactions, plus a bottom composer for a new top-level comment. All writes
 // reuse the exact endpoints line-comments-view uses; after each mutation we refetch the list.
-function CommentsList({ slug, docId, canComment }: { slug: string; docId: string; canComment: boolean }) {
-  const base = `/workspaces/${slug}/documents/${docId}`;
-  const { data, refetch } = useApi<DocComment[]>(`${base}/comments`);
-  const all = Array.isArray(data) ? data : [];
-  const top = all.filter((c) => !c.parent_comment_id);
-  const childrenOf = (id: string) => all.filter((c) => c.parent_comment_id === id);
+// The document title, editable in place. Click to turn the <h1> into an input; Enter / blur saves via
+// PATCH (repo- or workspace-scoped, same base the editor uses for revisions), Escape cancels. Read-only
+// viewers get a plain heading. Renaming here also updates the breadcrumb + tree on the next refetch.
+function EditableTitle({ title, editBasePath, canEdit, onRenamed }: {
+  title: string; editBasePath: string; canEdit: boolean; onRenamed: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [val, setVal] = useState(title);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (!editing) setVal(title); }, [title, editing]);
 
-  const toggleResolve = async (id: string) => {
-    try { await apiFetch(`${base}/comments/${id}/resolve`, { method: 'PATCH' }); refetch(); }
-    catch (e: any) { toast.error(e?.message || 'Failed to update comment'); }
+  const save = async () => {
+    const next = val.trim();
+    setEditing(false);
+    if (!next || next === title) { setVal(title); return; }
+    setBusy(true);
+    try {
+      await apiFetch(editBasePath, { method: 'PATCH', body: JSON.stringify({ title: next }) });
+      onRenamed();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Failed to rename document');
+      setVal(title);
+    } finally { setBusy(false); }
   };
-  const react = async (id: string, emoji: string) => {
-    try { await apiFetch(`${base}/comments/${id}/reactions`, { method: 'POST', body: JSON.stringify({ emoji }) }); refetch(); }
-    catch (e: any) { toast.error(e?.message || 'Failed to react'); }
-  };
-  const reply = async (parentId: string, body: string) => {
-    try { await apiFetch(`${base}/comments`, { method: 'POST', body: JSON.stringify({ body, parent_comment_id: parentId }) }); refetch(); }
-    catch (e: any) { toast.error(e?.message || 'Failed to reply'); throw e; }   // keep the composer open on failure
-  };
-  const addTopLevel = async (body: string) => {
-    try { await apiFetch(`${base}/comments`, { method: 'POST', body: JSON.stringify({ body }) }); refetch(); toast.success('Comment added'); }
-    catch (e: any) { toast.error(e?.message || 'Failed to add comment'); throw e; }
-  };
+
+  if (!canEdit) {
+    return <h1 className="mb-5 text-[28px] font-semibold leading-tight tracking-tight">{title}</h1>;
+  }
+  if (editing) {
+    return (
+      <input
+        autoFocus value={val} disabled={busy}
+        onChange={(e) => setVal(e.target.value)}
+        onBlur={save}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') { e.preventDefault(); void save(); }
+          if (e.key === 'Escape') { setVal(title); setEditing(false); }
+        }}
+        aria-label="Document title"
+        className="mb-5 w-full rounded border-b border-primary/50 bg-transparent text-[28px] font-semibold leading-tight tracking-tight outline-none focus:border-primary"
+      />
+    );
+  }
+  return (
+    <h1
+      onClick={() => setEditing(true)}
+      title="Click to rename"
+      className="mb-5 cursor-text rounded text-[28px] font-semibold leading-tight tracking-tight transition-colors hover:text-foreground/75"
+    >
+      {title}
+    </h1>
+  );
+}
+
+// A controlled view over the document's comments (the ONE shared list from DocumentView) — no fetch of
+// its own, so it never drifts from the highlights. `focus` (a thread pointed at from its document
+// highlight) switches to the tab holding it and scrolls its card into view + flashes it; clicking a
+// card's anchor calls `onFocusComment` to reveal it back in the document.
+function CommentsList({
+  slug, canComment, comments, onReply, onReact, onToggleResolve, onAddTopLevel, focus, onFocusComment,
+}: {
+  slug: string; canComment: boolean;
+  comments: DocComment[];
+  onReply: (parentId: string, body: string) => Promise<void>;
+  onReact: (id: string, emoji: string) => void;
+  onToggleResolve: (id: string) => void;
+  onAddTopLevel: (body: string) => Promise<void>;
+  focus: { id: string; nonce: number } | null;
+  onFocusComment: (topId: string) => void;
+}) {
+  const all = comments;
+  const top = all.filter((c) => !c.parent_comment_id);
+  const open = top.filter((c) => !c.resolved);
+  const resolved = top.filter((c) => c.resolved);
+  const childrenOf = (id: string) => all.filter((c) => c.parent_comment_id === id);
+  const [tab, setTab] = useState<'open' | 'resolved'>('open');
+  const listRef = useRef<HTMLDivElement>(null);
+  const handledNonce = useRef<number | null>(null);
+
+  // Reveal the focused thread: flip to its tab (auto-switch open ⟷ resolved), then scroll + flash it.
+  // Guard on the focus nonce so an unrelated refetch (e.g. after a reply) doesn't re-flash the card.
+  useEffect(() => {
+    if (!focus || handledNonce.current === focus.nonce) return;
+    const c = all.find((x) => x.id === focus.id);
+    if (!c) return;   // data not loaded yet — try again when `all` updates
+    handledNonce.current = focus.nonce;
+    setTab(c.resolved ? 'resolved' : 'open');
+    const t = window.setTimeout(() => {
+      const el = listRef.current?.querySelector<HTMLElement>(`[data-comment-id="${focus.id}"]`);
+      if (!el) return;
+      el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      el.classList.add('rail-cmt--flash');
+      window.setTimeout(() => el.classList.remove('rail-cmt--flash'), 1300);
+    }, 40);
+    return () => window.clearTimeout(t);
+  }, [focus, all]);
+
+  const shown = tab === 'open' ? open : resolved;
 
   return (
-    <div className="space-y-2.5">
-      {top.length === 0 && <p className="px-1 py-2 text-[12px] text-muted-foreground">No comments yet.</p>}
-      {top.map((c) => (
+    <div className="space-y-2.5" ref={listRef}>
+      <style>{`.rail-cmt--flash{animation:rail-cmt-flash 1.3s ease;border-radius:10px}@keyframes rail-cmt-flash{0%,100%{box-shadow:0 0 0 0 hsl(var(--warning)/0)}25%{box-shadow:0 0 0 2px hsl(var(--warning)/0.6)}70%{box-shadow:0 0 0 2px hsl(var(--warning)/0.35)}}`}</style>
+      {/* Comments · Resolved tabs — resolving a thread moves it to the Resolved tab (reopen brings it back). */}
+      <div className="flex items-center gap-1 rounded-[9px] bg-muted/60 p-0.5">
+        {([['open', 'Comments', open.length], ['resolved', 'Resolved', resolved.length]] as const).map(([key, label, n]) => (
+          <button key={key} type="button" onClick={() => setTab(key)}
+            className={cn('flex flex-1 items-center justify-center gap-1.5 rounded-[6px] px-2 py-1 text-[12px] font-medium transition-colors',
+              tab === key ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground')}>
+            {label}
+            <span className={cn('rounded-full px-1.5 text-[10.5px] tabular-nums', tab === key ? 'bg-muted text-muted-foreground' : 'text-muted-foreground/70')}>{n}</span>
+          </button>
+        ))}
+      </div>
+
+      {shown.length === 0 && (
+        <p className="px-1 py-6 text-center text-[12px] text-muted-foreground">
+          {tab === 'open' ? 'No open comments.' : 'Nothing resolved yet.'}
+        </p>
+      )}
+      {shown.map((c) => (
         <CommentThread key={c.id} c={c} childrenOf={childrenOf} slug={slug} canComment={canComment}
-          onReply={reply} onReact={react} onToggleResolve={toggleResolve} />
+          onReply={onReply} onReact={onReact} onToggleResolve={onToggleResolve}
+          onFocus={c.anchor_text ? () => onFocusComment(c.id) : undefined} />
       ))}
-      {canComment && <TopLevelComposer slug={slug} onSubmit={addTopLevel} />}
+
+      {/* New comments are always "open", so the composer lives on the Comments tab. */}
+      {canComment && tab === 'open' && <TopLevelComposer slug={slug} onSubmit={onAddTopLevel} />}
     </div>
+  );
+}
+
+// The in-document thread bubble shown when a comment highlight is clicked. Anchored below the highlight's
+// screen rect; reuses CommentThread (reply / resolve / react) with the shared handlers, so acting here
+// updates the rail and highlights too.
+function ThreadPopover({
+  rect, top, childrenOf, slug, canComment, onClose, onReply, onReact, onToggleResolve,
+}: {
+  rect: DOMRect; top: DocComment; childrenOf: (id: string) => DocComment[];
+  slug: string; canComment: boolean; onClose: () => void;
+  onReply: (parentId: string, body: string) => Promise<void>;
+  onReact: (id: string, emoji: string) => void;
+  onToggleResolve: (id: string) => void;
+}) {
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const left = Math.min(Math.max(rect.left, 12), vw - 360);
+  // Bound the popover to whatever room the highlight leaves — below it by default, flipped above when
+  // there's more room there — and let its body scroll inside that. Without a real height cap a long
+  // thread ran off the bottom of the screen with no way to reach it (issue: "unable to scroll").
+  const margin = 16;
+  const spaceBelow = vh - (rect.bottom + 8) - margin;
+  const spaceAbove = rect.top - 8 - margin;
+  const placeAbove = spaceBelow < 240 && spaceAbove > spaceBelow;
+  const maxHeight = Math.max(200, placeAbove ? spaceAbove : spaceBelow);
+  return (
+    <>
+      <div className="fixed inset-0 z-40" onMouseDown={onClose} />
+      <div className="fixed z-50 flex w-[340px] flex-col rounded-xl border border-border bg-popover shadow-xl"
+        style={{ left, maxHeight, ...(placeAbove ? { bottom: vh - rect.top + 8 } : { top: rect.bottom + 8 }) }}
+        onMouseDown={(e) => e.stopPropagation()}>
+        <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
+          <MessageSquare className="h-3.5 w-3.5 text-muted-foreground" />
+          <span className="flex-1 text-[12px] font-semibold">Comment</span>
+          <button onClick={onClose} className="text-muted-foreground hover:text-foreground" aria-label="Close">
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2.5">
+          <CommentThread c={top} childrenOf={childrenOf} slug={slug} canComment={canComment}
+            onReply={onReply} onReact={onReact} onToggleResolve={onToggleResolve} />
+        </div>
+      </div>
+    </>
   );
 }
 
 // A single comment card + its nested replies + an inline reply composer. Recurses so replies-to-replies
 // nest (arbitrary depth), mirroring line-comments-view's CommentCard in a compact card styling.
 function CommentThread({
-  c, childrenOf, depth = 0, slug, canComment, onReply, onReact, onToggleResolve,
+  c, childrenOf, depth = 0, slug, canComment, onReply, onReact, onToggleResolve, onFocus,
 }: {
   c: DocComment; childrenOf: (id: string) => DocComment[]; depth?: number; slug: string; canComment: boolean;
   onReply: (parentId: string, body: string) => Promise<void>;
   onReact: (id: string, emoji: string) => void;
   onToggleResolve: (id: string) => void;
+  /** Reveal this thread's anchor in the document (only wired at depth 0 for anchored threads). */
+  onFocus?: () => void;
 }) {
   const [replyOpen, setReplyOpen] = useState(false);
   const [draft, setDraft] = useState('');
@@ -783,8 +1528,10 @@ function CommentThread({
   };
 
   return (
-    <div className={cn(depth > 0 && 'mt-2 border-l border-border pl-3')}>
-      <div className={cn('rounded-[10px] border border-border bg-card p-2.5', c.resolved && 'opacity-60')}>
+    <div className={cn(depth > 0 && 'mt-2 border-l-2 border-border pl-3')} {...(depth === 0 ? { 'data-comment-id': c.id } : {})}>
+      <div className={cn('rounded-[10px] p-2.5',
+        depth === 0 ? 'border border-border bg-card' : 'bg-muted/50',   // replies: borderless + tinted, so the tree reads
+        c.resolved && 'opacity-60')}>
         <div className="mb-1 flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
           <span className="flex h-5 w-5 items-center justify-center rounded-full text-[8.5px] font-semibold text-white" style={{ background: avatarColor(c.author_username || '?') }}>
             {initials(c.author_username)}
@@ -798,7 +1545,14 @@ function CommentThread({
             </button>
           )}
         </div>
-        {c.anchor_text && <div className="mb-1 rounded bg-warning/10 px-1.5 py-0.5 text-[11px] text-warning">“{c.anchor_text}”</div>}
+        {c.anchor_text && (onFocus ? (
+          <button type="button" onClick={onFocus} title="Jump to this text in the document"
+            className="mb-1 block w-full truncate rounded bg-warning/10 px-1.5 py-0.5 text-left text-[11px] text-warning hover:bg-warning/20">
+            “{c.anchor_text}”
+          </button>
+        ) : (
+          <div className="mb-1 rounded bg-warning/10 px-1.5 py-0.5 text-[11px] text-warning">“{c.anchor_text}”</div>
+        ))}
         <MarkdownText content={c.body} className="text-[12.5px] leading-[18px]" />
         <RailReactions reactions={c.reactions || {}} onReact={(e) => onReact(c.id, e)} readOnly={!canComment} />
 
@@ -904,6 +1658,7 @@ function TopLevelComposer({ slug, onSubmit }: { slug: string; onSubmit: (body: s
 interface HistoryRevision {
   id: string;
   revision_number: number;
+  base_revision_number?: number | null;
   editor_id: string;
   editor_username?: string | null;
   summary?: string | null;
@@ -914,6 +1669,17 @@ interface HistoryRevision {
 interface DocWithRevisions {
   current_revision?: { id?: string; revision_number?: number; content_text?: string } | null;
   revisions?: HistoryRevision[];
+}
+
+// Cosmetic markdown differences that the TipTap round-trip introduces are NOT real edits: trailing
+// whitespace, the inline-vs-block callout marker (`> [!TIP] x` becomes `> [!TIP]` / `> x` after a
+// round-trip), CRLFs, and runs of blank lines. We fold these out (a) before deciding "did this
+// actually change?" — so merely opening a document in the editor doesn't stage a phantom draft from
+// the serializer re-emitting the body — and (b) before diffing in History, so "Changes" shows what a
+// person changed, not serializer noise. It never touches what's stored; only how we compare/diff.
+function normalizeMd(md: string | null | undefined): string {
+  // Code whitespace and Markdown hard breaks are meaningful history.
+  return (md ?? '').replace(/\r\n?/g, '\n').trim();
 }
 
 // Minimal LCS line diff → rows tagged same / add / del (old = previous version, new = this version).
@@ -968,9 +1734,91 @@ function HistoryAuthor({ rev, className }: { rev: HistoryRevision; className?: s
   );
 }
 
-function DocumentHistory({ slug, docId }: { slug: string; docId: string }) {
+// ── Version list ──────────────────────────────────────────────────────────────
+// Opened from the version pill. The list of PUBLISHED snapshots (one per Publish); pick a past version
+// to OPEN it — load it into the editor to view (and optionally edit). Opening mints NOTHING; only
+// Publishing a change does. Deliberately separate from History (which shows what CHANGED in each
+// version): this is pure "which version am I on / open another".
+function VersionSwitcher({ slug, docId, currentRev, viewingRev, canOpen, onOpen, onBackToCurrent }: {
+  slug: string; docId: string; currentRev?: number; viewingRev?: number | null; canOpen: boolean;
+  onOpen: (rev: { id: string; revision_number: number }) => void;
+  onBackToCurrent: () => void;
+}) {
+  // While previewing a PAST version, the live version's row becomes a "switch back" action instead of a
+  // static badge — so the current version is reachable from the list, not a dead end.
+  const previewing = viewingRev != null;
   const { data, loading, error } = useApi<DocWithRevisions>(`/workspaces/${slug}/documents/${docId}`);
-  const revisions = useMemo(() => data?.revisions ?? [], [data]);
+  // Published versions only. The autosaved DRAFT (unpublished working copy on top of the current
+  // version) isn't a real version — it becomes the current version when you Publish, and History
+  // already records what changed. So it's never listed as its own "vN · Draft" row.
+  const versions = useMemo(() => (data?.revisions ?? []).filter((r) => !r.is_draft), [data]);
+  return (
+    <div className="flex max-h-[70vh] flex-col text-sm">
+      <div className="flex items-center gap-2 border-b border-border px-3.5 py-2.5">
+        <GitCommitHorizontal className="h-3.5 w-3.5 text-muted-foreground" />
+        <span className="text-[12.5px] font-semibold">Versions</span>
+        {!loading && <span className="ml-auto text-[11px] text-muted-foreground">{versions.length} version{versions.length === 1 ? '' : 's'}</span>}
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+        {loading ? (
+          <div className="flex justify-center py-8"><Loader2 className="h-4 w-4 animate-spin text-muted-foreground" /></div>
+        ) : error ? (
+          <div className="px-3.5 py-6 text-center text-[12px] text-destructive">Couldn&apos;t load versions.</div>
+        ) : versions.length === 0 ? (
+          <div className="px-3.5 py-6 text-center text-[12px] text-muted-foreground">No versions yet.</div>
+        ) : (
+          versions.map((rev) => {
+            const openable = canOpen && !rev.is_live;   // (drafts are already filtered out)
+            const isViewing = viewingRev != null && rev.revision_number === viewingRev;
+            return (
+              <div key={rev.id} className={cn('flex items-center gap-2.5 rounded-md px-2 py-1.5 hover:bg-accent/50', isViewing && 'bg-warning/10')}>
+                <span className={cn('flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-mono text-[11px] font-bold',
+                  rev.is_live ? 'bg-success/15 text-success' : isViewing ? 'bg-warning/20 text-warning' : 'bg-muted')}>{rev.revision_number}</span>
+                <div className="min-w-0 flex-1">
+                  <div className={cn('truncate text-[12.5px] font-medium', rev.is_live && 'text-success')}>{rev.summary || `Version ${rev.revision_number}`}</div>
+                  <HistoryAuthor rev={rev} />
+                </div>
+                {rev.is_live ? (
+                  previewing ? (
+                    <button type="button" onClick={onBackToCurrent}
+                      title={`Switch to the current version (v${rev.revision_number})`}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-success/40 bg-success/5 px-2 py-1 text-[11px] font-semibold text-success hover:bg-success/15">
+                      <ArrowLeft className="h-3 w-3" /> Switch to current
+                    </button>
+                  ) : (
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded bg-success/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-success"><Check className="h-3 w-3" strokeWidth={3} /> Current</span>
+                  )
+                ) : isViewing ? (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded bg-warning/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-warning"><Eye className="h-3 w-3" /> Viewing</span>
+                ) : openable ? (
+                  <button type="button" onClick={() => onOpen({ id: rev.id, revision_number: rev.revision_number })}
+                    title={`Open version ${rev.revision_number}`}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-[11px] font-medium text-primary hover:bg-primary/10">
+                    <Eye className="h-3 w-3" /> Open
+                  </button>
+                ) : null}
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}
+
+function DocumentHistory({ slug, docId, canRestore = false, onRestore, workingDraft, viewingRev }: {
+  slug: string; docId: string; canRestore?: boolean; onRestore?: (revisionNumber: number) => void;
+  workingDraft?: { text: string; base: number } | null;
+  viewingRev?: number | null;
+}) {
+  const { data, loading, error } = useApi<DocWithRevisions>(`/workspaces/${slug}/documents/${docId}`);
+  const revisions = useMemo(() => {
+    const saved = (data?.revisions ?? []).filter((r) => !r.is_draft);
+    if (!workingDraft) return saved;
+    return [{ id: 'working-draft', revision_number: Math.max(0, ...saved.map((r) => r.revision_number)) + 1,
+      base_revision_number: workingDraft.base, editor_id: '', editor_username: 'You',
+      summary: 'Unpublished changes', created_at: new Date().toISOString(), is_draft: true }, ...saved];
+  }, [data, workingDraft?.text, workingDraft?.base]);
   const currentId = data?.current_revision?.id;
   const currentText = data?.current_revision?.content_text || '';
   const base = `/workspaces/${slug}/documents/${docId}`;
@@ -982,13 +1830,28 @@ function DocumentHistory({ slug, docId }: { slug: string; docId: string }) {
   const [prevText, setPrevText] = useState<string>('');
   const [busy, setBusy] = useState(false);
 
+  // History opens straight to the CURRENT version's changes ("what changed in this version"); the
+  // "All versions" back-link steps out to browse each earlier version's changes. One-shot per mount
+  // (the popover remounts on reopen, so it always lands on the current version again).
+  const autoPickedRef = useRef(false);
+  useEffect(() => {
+    if (autoPickedRef.current || revisions.length === 0) return;
+    const current = revisions.find((r) => r.is_draft)
+      ?? revisions.find((r) => r.revision_number === viewingRev)
+      ?? revisions.find((r) => r.is_live)
+      ?? [...revisions].sort((a, b) => b.revision_number - a.revision_number)[0];
+    if (current) { autoPickedRef.current = true; setSelected(current); setMode('diff'); }
+  }, [revisions]);
+
   // The revision immediately before the selected one (by number) — the diff's base ("what changed").
-  const prevOf = (rev: HistoryRevision): HistoryRevision | null =>
-    revisions
-      .filter((r) => r.revision_number < rev.revision_number)
+  const prevOf = (rev: HistoryRevision): HistoryRevision | null => {
+    if (rev.base_revision_number != null) return revisions.find((r) => !r.is_draft && r.revision_number === rev.base_revision_number) ?? null;
+    return revisions.filter((r) => !r.is_draft && r.revision_number < rev.revision_number)
       .sort((a, b) => b.revision_number - a.revision_number)[0] ?? null;
+  };
 
   const fetchText = async (rev: HistoryRevision): Promise<string> => {
+    if (rev.id === 'working-draft') return workingDraft?.text ?? '';
     if (rev.id === currentId) return currentText;
     const hit = cache.current.get(rev.id);
     if (hit != null) return hit;
@@ -1009,7 +1872,7 @@ function DocumentHistory({ slug, docId }: { slug: string; docId: string }) {
       .finally(() => { if (!cancelled) setBusy(false); });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected?.id]);
+  }, [selected?.id, workingDraft?.text]);
 
   return (
     <div className="flex max-h-[70vh] flex-col text-sm">
@@ -1043,17 +1906,20 @@ function DocumentHistory({ slug, docId }: { slug: string; docId: string }) {
           <HistoryDetail
             rev={selected} prev={prevOf(selected)} mode={mode} setMode={setMode}
             busy={busy} selText={selText} prevText={prevText}
+            canRestore={canRestore} onRestore={onRestore}
           />
         ) : (
           <ul className="divide-y divide-border">
             {revisions.map((rev) => {
               const feedback = isFeedbackDriven(rev.summary);
+              // A concrete past version (not the live one, not a working draft) can be switched to.
+              const canSwitch = canRestore && !!onRestore && !rev.is_live && !rev.is_draft;
               return (
-                <li key={rev.id}>
+                <li key={rev.id} className="flex items-stretch hover:bg-accent/60">
                   <button
                     type="button"
                     onClick={() => { setSelected(rev); setMode('diff'); }}
-                    className="flex w-full items-start gap-3 px-3.5 py-2.5 text-left hover:bg-accent/60"
+                    className="flex min-w-0 flex-1 items-start gap-3 px-3.5 py-2.5 text-left"
                   >
                     <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-muted font-mono text-[11px] font-bold">
                       {rev.revision_number}
@@ -1079,6 +1945,13 @@ function DocumentHistory({ slug, docId }: { slug: string; docId: string }) {
                     </span>
                     <ChevronRight className="mt-1.5 h-3.5 w-3.5 shrink-0 text-muted-foreground/60" />
                   </button>
+                  {canSwitch && (
+                    <button type="button" onClick={() => onRestore?.(rev.revision_number)}
+                      title={`Open version ${rev.revision_number}`}
+                      className="flex shrink-0 items-center gap-1 border-l border-border px-2.5 text-[11px] font-medium text-primary hover:bg-primary/10">
+                      <Eye className="h-3 w-3" /> Open
+                    </button>
+                  )}
                 </li>
               );
             })}
@@ -1090,19 +1963,24 @@ function DocumentHistory({ slug, docId }: { slug: string; docId: string }) {
 }
 
 function HistoryDetail({
-  rev, prev, mode, setMode, busy, selText, prevText,
+  rev, prev, mode, setMode, busy, selText, prevText, canRestore = false, onRestore,
 }: {
   rev: HistoryRevision; prev: HistoryRevision | null;
   mode: 'diff' | 'full'; setMode: (m: 'diff' | 'full') => void;
   busy: boolean; selText: string | null; prevText: string;
+  canRestore?: boolean; onRestore?: (revisionNumber: number) => void;
 }) {
+  // Diff the NORMALIZED text so cosmetic round-trip noise (trailing whitespace, callout marker
+  // reflow) doesn't show up as changes — "Changes" then reflects what a person actually edited. The
+  // "Full text" view below still shows the stored content verbatim.
   const rows = useMemo(
-    () => (selText == null ? [] : lineDiff(prevText, selText)),
+    () => (selText == null ? [] : lineDiff(normalizeMd(prevText), normalizeMd(selText))),
     [prevText, selText],
   );
   const added = rows.filter((r) => r.t === 'add').length;
   const removed = rows.filter((r) => r.t === 'del').length;
   const feedback = isFeedbackDriven(rev.summary);
+  const canSwitch = canRestore && !!onRestore && !rev.is_live && !rev.is_draft;
 
   return (
     <div className="flex flex-col">
@@ -1114,6 +1992,13 @@ function HistoryDetail({
           </span>
           {rev.is_live && <span className="rounded bg-success/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-success">Current</span>}
           {rev.is_draft && <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-warning">Draft</span>}
+          {canSwitch && (
+            <button type="button" onClick={() => onRestore?.(rev.revision_number)}
+              title={`Open version ${rev.revision_number}`}
+              className="inline-flex items-center gap-1 rounded-md bg-primary px-2 py-1 text-[11px] font-semibold text-primary-foreground hover:opacity-90">
+              <Eye className="h-3 w-3" /> Open this version
+            </button>
+          )}
           <HistoryAuthor rev={rev} className="ml-auto" />
         </div>
         <div className="rounded-[9px] bg-muted/50 px-2.5 py-2">

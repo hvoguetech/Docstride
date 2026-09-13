@@ -11,7 +11,7 @@ import { usePathname } from 'next/navigation';
 import { apiFetch } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
 import {
-  User, Building2, Users, ShieldCheck, FileText, Bot, Plug, Cpu, Compass,
+  User, Building2, Users, ShieldCheck, Bot, Plug, Cpu, Compass,
 } from 'lucide-react';
 
 type Item = { label: string; href?: string; Icon: React.ComponentType<{ className?: string }>; exact?: boolean; matchBare?: boolean };
@@ -44,7 +44,6 @@ export function SettingsSidebar({ slug: slugProp }: { slug?: string }) {
     { label: 'General', href: `${settingsHref}/general`, Icon: Building2 },
     { label: 'Team', href: ws('team'), Icon: Users },
     { label: 'Roles', href: ws('roles'), Icon: ShieldCheck },
-    { label: 'Document types', href: ws('document-templates'), Icon: FileText },
     { label: 'Agents & skills', href: ws('agents'), Icon: Bot },
     { label: 'Connections', href: ws('connections'), Icon: Plug },
     { label: 'AI models', href: ws('ai-settings'), Icon: Cpu },

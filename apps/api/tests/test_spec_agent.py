@@ -49,3 +49,44 @@ def test_endpoint(client, owner, repo, make_spec_doc, db, monkeypatch):
                     json={"messages": [{"role": "user", "content": "improve it"}]})
     assert r.status_code == 200, r.text
     assert r.json()["proposed_content"] == "NEW"
+
+
+# ── nested-fence extraction (_split_proposal): a spec with ```mermaid / ```code fences must NOT be
+#    truncated at the first inner fence. The FOUR-backtick wrapper keeps balanced inner fences in the
+#    body; the extractor closes on the LAST fence line whose run is >= the opener's. ──────────────────
+
+def test_split_proposal_preserves_nested_mermaid():
+    body = ("# Payments Spec\n\n## Flow\n```mermaid\ngraph TD\n  A[Cart] --> B[Checkout]\n```\n\n"
+            "## Acceptance Criteria\n- Works")
+    reply, proposed = spec_agent._split_proposal("Here's the revised spec.\n\n````proposed-spec\n" + body + "\n````")
+    assert proposed == body                         # nothing after the diagram is dropped
+    assert "```mermaid" in proposed                 # the diagram fence survives
+    assert "## Acceptance Criteria" in proposed
+    assert reply == "Here's the revised spec." and "proposed-spec" not in reply
+
+
+def test_split_proposal_preserves_nested_code_and_trailing_section():
+    body = '## Config\n```json\n{"a": 1}\n```\n\n## Notes\nDone.'
+    _reply, proposed = spec_agent._split_proposal("````proposed-spec\n" + body + "\n````")
+    assert proposed == body and "## Notes" in proposed
+
+
+def test_split_proposal_legacy_three_backtick_wrapper():
+    # Back-compat: a bare 3-backtick wrapper with no inner fences still round-trips.
+    reply, proposed = spec_agent._split_proposal("ok\n```proposed-spec\n## Goal\nDo X.\n```")
+    assert proposed == "## Goal\nDo X." and reply == "ok"
+
+
+def test_split_proposal_unclosed_wrapper_captures_to_end():
+    # A wrapper the model never closed (e.g. token limit) captures its head rather than nothing.
+    reply, proposed = spec_agent._split_proposal("here\n````proposed-spec\n## Goal\nDo X.")
+    assert proposed == "## Goal\nDo X." and reply == "here"
+
+
+def test_chat_preserves_mermaid_in_proposal(db, make_spec_doc, monkeypatch):
+    body = "# Spec\n\n## Flow\n```mermaid\ngraph TD\n  A --> B\n```\n\n## AC\n- ok"
+    raw = "Revised.\n\n````proposed-spec\n" + body + "\n````"
+    monkeypatch.setattr(spec_agent, "call_llm", lambda *a, **k: raw)
+    out = spec_agent.chat(db, _doc(db, make_spec_doc), [{"role": "user", "content": "add a flow diagram"}])
+    assert out["proposed_content"] == body
+    assert "```mermaid" in out["proposed_content"] and "## AC" in out["proposed_content"]

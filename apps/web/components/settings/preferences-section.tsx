@@ -15,13 +15,13 @@ export function PreferencesSection() {
   const { palette, setPalette } = usePalette();
   const [mounted, setMounted] = useState(false);
   const [density, setDensity] = useState('comfortable');
-  const [home, setHome] = useState('/builder');
+  const [home, setHome] = useState('/dashboard');
   const [canvasMode, setCanvasMode] = useState('split');
   useEffect(() => {
     setMounted(true);
     try {
       setDensity(localStorage.getItem('settings.density') || 'comfortable');
-      setHome(localStorage.getItem('settings.home') || '/builder');
+      setHome(localStorage.getItem('settings.home') || '/dashboard');
       setCanvasMode(localStorage.getItem('settings.canvasMode') || 'split');
     } catch { /* ignore */ }
   }, []);
@@ -84,8 +84,7 @@ export function PreferencesSection() {
           <div className="flex-1"><div className="text-[13px] font-medium">Home screen</div><div className="mt-px text-[12px] text-muted-foreground">Where the logo takes you.</div></div>
           <select value={home} onChange={(e) => remember('settings.home', e.target.value, setHome)}
             className="h-[34px] min-w-[170px] rounded-[9px] border border-border bg-card px-2.5 text-[13px]">
-            <option value="/builder">Ask</option>
-            <option value="/products">Products</option>
+            <option value="/dashboard">Dashboard</option>
             <option value="/documents">Documents</option>
             <option value="/inbox">Inbox</option>
           </select>

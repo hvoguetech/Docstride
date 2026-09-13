@@ -22,6 +22,7 @@ def _p(key: str, label: str, rule: str) -> dict:
 WORKFLOWS: dict[str, dict] = {
     "gstack": {
         "slug": "gstack", "name": "gstack", "methodology": "gstack",
+        "description": "Design-first. Long-form design docs with acceptance criteria baked in.",
         "phases": [
             _p("think", "Think", "spec_linked"),
             _p("plan", "Plan", "acs_defined"),
@@ -37,6 +38,7 @@ WORKFLOWS: dict[str, dict] = {
     },
     "spec-kit": {
         "slug": "spec-kit", "name": "Spec Kit", "methodology": "spec-kit",
+        "description": "Spec Kit format. Separate spec, plan, and tasks documents.",
         "phases": [
             _p("specify", "Specify", "spec_linked"),
             _p("plan", "Plan", "acs_defined"),
@@ -51,6 +53,7 @@ WORKFLOWS: dict[str, dict] = {
     },
     "kiro": {
         "slug": "kiro", "name": "Kiro", "methodology": "kiro",
+        "description": "Spec-first. Short requirement specs, one behaviour per document.",
         "phases": [
             _p("requirements", "Requirements", "spec_linked"),
             _p("design", "Design", "acs_defined"),
@@ -64,6 +67,7 @@ WORKFLOWS: dict[str, dict] = {
     },
     "atlas-native": {
         "slug": "atlas-native", "name": "Atlas (native)", "methodology": "native",
+        "description": "Ramanaos native. Minimal sections, strongest agent retrieval.",
         "phases": [
             _p("spec", "Spec", "spec_linked"),
             _p("plan", "Plan", "acs_defined"),
@@ -92,9 +96,11 @@ def available() -> list[dict]:
 
 
 def workflows_full() -> list[dict]:
-    """``[{slug, name, templates}]`` — lets the UI map a template category → the methodologies
-    whose template set includes it (Document Templates grouping)."""
-    return [{"slug": w["slug"], "name": w["name"], "templates": w.get("templates", {})}
+    """``[{slug, name, description, templates}]`` — lets the UI map a template category → the
+    methodologies whose template set includes it (Document Templates grouping), and show each
+    set's one-line description (Types "Change set" picker)."""
+    return [{"slug": w["slug"], "name": w["name"], "description": w.get("description", ""),
+             "templates": w.get("templates", {})}
             for w in WORKFLOWS.values()]
 
 

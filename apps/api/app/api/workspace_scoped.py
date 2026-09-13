@@ -31,6 +31,7 @@ from ..models.file import FileAsset, FileVersion
 from ..models.document_share import DocumentShare, SHARE_ROLES
 from ..services.object_store import blob_store, make_key
 from ..services.event_bus import event_bus
+from ..services.document_versions import lock_document, source_number, prepare_publish
 from ..schemas.document import (
     DocumentCreate,
     DocumentResponse,
@@ -475,6 +476,7 @@ async def create_workspace_milestone(
 async def list_workspace_documents(
     slug: str,
     include_archived: bool = Query(False, description="Include superseded/deprecated documents"),
+    scope: Optional[str] = Query(None, description="'workspace' → only workspace-level docs (not owned by a product)"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -489,6 +491,9 @@ async def list_workspace_documents(
     workspace, is_member, is_manager = _ws_access(slug, db, current_user)
 
     query = db.query(Document).filter(Document.workspace_id == workspace.id)
+    if scope == "workspace":
+        # Workspace documentation only — exclude docs owned by a product (their Knowledge/Specs).
+        query = query.filter(Document.product_id.is_(None))
     if not include_archived:
         query = query.filter(Document.context_status == ContextStatus.active)
     docs = query.order_by(Document.updated_at.desc()).all()
@@ -536,6 +541,7 @@ def _derive_doc_status(doc: Document, has_pending_review: bool) -> str:
 async def list_workspace_documents_enriched(
     slug: str,
     include_archived: bool = Query(False, description="Include superseded/deprecated documents"),
+    scope: Optional[str] = Query(None, description="'workspace' → only workspace-level docs (not owned by a product)"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -550,6 +556,9 @@ async def list_workspace_documents_enriched(
     workspace, is_member, is_manager = _ws_access(slug, db, current_user)
 
     query = db.query(Document).filter(Document.workspace_id == workspace.id)
+    if scope == "workspace":
+        # Workspace documentation only — exclude docs owned by a product (their Knowledge/Specs).
+        query = query.filter(Document.product_id.is_(None))
     if not include_archived:
         query = query.filter(Document.context_status == ContextStatus.active)
     docs = query.order_by(Document.updated_at.desc()).all()
@@ -631,9 +640,44 @@ async def list_workspace_documents_enriched(
             owner_avatar_url=owner_avatar,
             comment_count=comment_counts.get(d.id, 0),
             reviewers=reviewers_by_doc.get(d.id, []),
+            parse_status=d.parse_status,   # None = authored spec; set = uploaded knowledge (atlas #654)
         ))
 
     return DocumentListingResponse(documents=rows, total=len(rows), waiting_on_me=waiting_on_me)
+
+
+def _seed_content_from_sections(sections: list[dict]) -> tuple[dict, str, str]:
+    """Build the first revision's body from a document type's structure — so a New-Document author
+    opens a doc that STARTS WITH the type's headings (+ author guidance), matching the Types "Starts
+    with" preview. Returns (content_json, content_html, content_text). Standard TipTap nodes only
+    (heading / paragraph / text), so it renders in the editor and the read surface alike."""
+    import html as _html
+    content: list[dict] = []
+    html_parts: list[str] = []
+    text_parts: list[str] = []
+
+    def emit(nodes: list[dict], level: int) -> None:
+        for s in nodes:
+            title = (s.get("title") or "").strip()
+            if not title:
+                continue
+            lvl = min(max(level, 1), 6)
+            content.append({"type": "heading", "attrs": {"level": lvl},
+                            "content": [{"type": "text", "text": title}]})
+            html_parts.append(f"<h{lvl}>{_html.escape(title)}</h{lvl}>")
+            text_parts.append(f"{'#' * lvl} {title}")
+            hint = (s.get("hint") or "").strip()
+            if hint:
+                content.append({"type": "paragraph", "content": [{"type": "text", "text": hint}]})
+                html_parts.append(f"<p>{_html.escape(hint)}</p>")
+                text_parts.append(hint)
+            else:
+                content.append({"type": "paragraph"})
+            if s.get("children"):
+                emit(s["children"], level + 1)
+
+    emit(sections, 2)
+    return {"type": "doc", "content": content}, "".join(html_parts), "\n\n".join(text_parts)
 
 
 @router.post("/documents", response_model=DocumentResponse, status_code=status.HTTP_201_CREATED)
@@ -658,46 +702,95 @@ async def create_workspace_document(
     if not may_create:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
-    # A folder, if given, must be a workspace-level folder in THIS workspace.
-    if data.folder_id is not None:
+    # Homing on a Product (atlas #654): the new doc becomes one of that product's specs
+    # (documents.product_id) and — unless another folder was named — lands in the product's own
+    # Documents folder, so it also shows in the product's Knowledge tree.
+    product_id = None
+    folder_id = data.folder_id
+    if data.product_id is not None:
+        product = db.query(Product).filter(
+            Product.id == data.product_id, Product.workspace_id == workspace.id,
+        ).first()
+        if not product:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                                detail="Product not found in this workspace")
+        product_id = product.id
+        if folder_id is None:
+            from .products import _ensure_product_folder
+            fid = _ensure_product_folder(db, workspace, product)
+            folder_id = uuid.UUID(fid) if fid else None
+
+    # A folder, if given (or derived from the product), must be a workspace-level folder in THIS workspace.
+    if folder_id is not None:
         folder = db.query(Folder).filter(
-            Folder.id == data.folder_id, Folder.workspace_id == workspace.id,
+            Folder.id == folder_id, Folder.workspace_id == workspace.id,
         ).first()
         if not folder:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
                                 detail="Folder not found in this workspace")
 
+    # Editorial TYPE (category) + retrieval bucket. New Document picks a type from the active set;
+    # honoring it here mirrors the repo endpoint so the workspace path is not a second-class citizen.
+    from ..services import document_categories, context_taxonomy, document_template
+    try:
+        category = document_categories.resolve(
+            db, workspace.id, category=data.category, category_id=data.category_id)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    try:
+        if data.context_type:
+            ctype = context_taxonomy.coerce_type(data.context_type)
+        elif category is not None:
+            ctype = category.default_context_type
+        else:
+            ctype = context_taxonomy.coerce_type("durable_knowledge")
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+    # Seed the body from the type's structure when the caller sent an empty doc and a type is known,
+    # so the document opens with exactly the sections the type declares ("Starts with …").
+    content_json = data.content_json or {"type": "doc", "content": []}
+    content_html = data.content_html or ""
+    content_text = data.content_text or ""
+    body_is_empty = (not content_json.get("content")) and not content_html.strip() and not content_text.strip()
+    if category is not None and body_is_empty:
+        _slug_used, _sections = document_template.resolve_sections(db, category.slug, workspace=workspace)
+        if _sections:
+            content_json, content_html, content_text = _seed_content_from_sections(_sections)
+
     document = Document(
         title=data.title,
         workspace_id=workspace.id,
         repository_id=None,
+        product_id=product_id,
         author_id=current_user.id,
-        folder_id=data.folder_id,
+        folder_id=folder_id,
+        context_type=ctype,
+        category_id=category.id if category else None,
     )
     db.add(document)
     db.flush()
 
     try:  # FGA: author + folder placement AND the workspace home edge. No-op while off.
-        fga.set_document_placement(document.id, current_user.username, folder_id=data.folder_id)
+        fga.set_document_placement(document.id, current_user.username, folder_id=folder_id)
         fga.set_document_workspace(document.id, workspace.slug)
     except Exception:
         pass
 
-    # Create first revision if content provided
-    if data.content_json is not None:
-        revision = DocumentRevision(
-            document_id=document.id,
-            revision_number=1,
-            editor_id=current_user.id,
-            title=data.title,
-            content_json=data.content_json,
-            content_html=data.content_html,
-            content_text=data.content_text,
-            summary=data.summary or "Initial revision",
-        )
-        db.add(revision)
-        db.flush()
-        document.current_revision_id = revision.id
+    # Every authored document has an initial v0, including empty documents.
+    revision = DocumentRevision(
+        document_id=document.id,
+        revision_number=0,
+        editor_id=current_user.id,
+        title=data.title,
+        content_json=content_json,
+        content_html=content_html,
+        content_text=content_text,
+        summary=data.summary or "Initial revision",
+    )
+    db.add(revision)
+    db.flush()
+    document.current_revision_id = revision.id
 
     db.commit()
     db.refresh(document)
@@ -1363,6 +1456,7 @@ async def publish_workspace_draft(
     An optional ``summary`` in the body records the human's rationale for this version and becomes the
     published revision's summary (the "why", shown in Version history)."""
     _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user, need_edit=True)
+    document = lock_document(db, document)
     if getattr(document, "is_locked", False):
         raise HTTPException(status_code=423,
                             detail="Document is locked — unlock it first to make changes.")
@@ -1376,6 +1470,7 @@ async def publish_workspace_draft(
         db.commit()
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Draft revision not found.")
 
+    prepare_publish(db, document, draft)
     rationale = ((body.summary if body else None) or "").strip()
     if rationale:  # the human's "why" becomes this version's summary, replacing the AI-worded one
         draft.summary = rationale[:500]
@@ -1400,6 +1495,99 @@ async def publish_workspace_draft(
     return DocumentRevisionResponse.model_validate(draft)
 
 
+class WorkspaceRevisionCreate(BaseModel):
+    """A direct human edit from the block editor (documentation.ai-style WYSIWYG). ``draft=True`` stages
+    into the single working draft (overwritten in place) so autosave never mints a revision per
+    keystroke — Publish then promotes it. A live save (default) creates the new current revision. Mirrors
+    the repo ``DocumentRevisionCreate`` contract, minus the section-splice fields (whole-doc edits here)."""
+    title: Optional[str] = None
+    content_text: Optional[str] = None
+    content_html: Optional[str] = None
+    content_json: Optional[dict] = None
+    summary: Optional[str] = Field(None, max_length=500)
+    draft: bool = False
+    base_revision_number: Optional[int] = Field(None, ge=0)
+
+
+@router.post("/documents/{doc_id}/revisions", response_model=DocumentRevisionResponse,
+             status_code=status.HTTP_201_CREATED)
+async def create_workspace_revision(
+    slug: str, doc_id: str, rev_data: WorkspaceRevisionCreate,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Create a revision for a workspace (repo-less) document from a direct human edit — the repo-less
+    twin of the repo ``POST /documents/{doc_id}/revisions``. Editor access required; 423 when the doc is
+    locked. ``draft=True`` overwrites the single working draft (autosave) without touching the live
+    version or the KB; a live save creates the new current revision and refreshes retrieval + readiness
+    so the content an agent reads stays in lock-step with what the human wrote."""
+    _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user, need_edit=True)
+    document = lock_document(db, document)
+    base_number = source_number(db, document, rev_data.base_revision_number)
+    if getattr(document, "is_locked", False):
+        raise HTTPException(status_code=423,
+                            detail="Document is locked — unlock it first to make changes.")
+
+    last = (db.query(DocumentRevision)
+            .filter(DocumentRevision.document_id == document.id)
+            .order_by(DocumentRevision.revision_number.desc()).first())
+    next_num = (last.revision_number if last else 0) + 1
+    summary = (rev_data.summary or "").strip()[:500] or "Edited in the document editor"
+
+    # Draft mode: stage into the single working draft row (overwrite in place) — no live/KB change.
+    if rev_data.draft:
+        draft = (db.query(DocumentRevision)
+                 .filter(DocumentRevision.id == document.draft_revision_id).first()
+                 if document.draft_revision_id else None)
+        if draft is not None:
+            if rev_data.base_revision_number is not None:
+                draft.base_revision_number = base_number
+            draft.title = document.title
+            draft.content_json = rev_data.content_json
+            draft.content_html = rev_data.content_html
+            draft.content_text = rev_data.content_text
+            draft.summary = summary
+            draft.editor_id = current_user.id
+        else:
+            draft = DocumentRevision(
+                document_id=document.id, revision_number=next_num,
+                base_revision_number=base_number,
+                editor_id=current_user.id, title=document.title,
+                content_json=rev_data.content_json, content_html=rev_data.content_html,
+                content_text=rev_data.content_text, summary=summary,
+            )
+            db.add(draft); db.flush()
+            document.draft_revision_id = draft.id
+        db.commit(); db.refresh(draft)
+        return DocumentRevisionResponse.model_validate(draft)
+
+    # Live save: a new current revision. Rebuild retrieval chunks + re-run readiness (best-effort).
+    revision = DocumentRevision(
+        document_id=document.id, revision_number=next_num,
+        base_revision_number=base_number,
+        editor_id=current_user.id, title=document.title,
+        content_json=rev_data.content_json, content_html=rev_data.content_html,
+        content_text=rev_data.content_text, summary=summary,
+    )
+    db.add(revision); db.flush()
+    document.current_revision_id = revision.id
+    try:
+        from ..services import chunking
+        chunking.reindex_document(db, document)
+    except Exception:  # pragma: no cover
+        pass
+    db.commit(); db.refresh(revision)
+    try:
+        from .documents import (_schedule_spec_extraction, _schedule_spec_scoring,
+                                 _schedule_spec_structure, _schedule_doc_embedding)
+        _schedule_spec_extraction(document.id)
+        _schedule_spec_scoring(document.id)
+        _schedule_spec_structure(document.id)
+        _schedule_doc_embedding(document.id)
+    except Exception:  # pragma: no cover
+        pass
+    return DocumentRevisionResponse.model_validate(revision)
+
+
 @router.delete("/documents/{doc_id}/draft", status_code=status.HTTP_204_NO_CONTENT)
 async def discard_workspace_draft(
     slug: str, doc_id: str,
@@ -1408,6 +1596,7 @@ async def discard_workspace_draft(
     """Discard the working draft of a workspace spec: drop the staged revision, live version untouched.
     Idempotent — 204 even when there's no open draft."""
     _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user, need_edit=True)
+    document = lock_document(db, document)
     draft_id = document.draft_revision_id
     if draft_id:
         document.draft_revision_id = None
@@ -1944,19 +2133,20 @@ def _ws_folder_or_403(slug: str, folder_id: str, db: Session, current_user: User
 @router.get("/folders", response_model=list[FolderResponse])
 async def list_workspace_folders(
     slug: str,
+    scope: Optional[str] = Query(None, description="'workspace' → only workspace-level folders (not owned by a product)"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """List workspace-level folders the caller may see. Grant-based like documents: owner/admin
     see all; others see folders reachable via a grant (workspace doc-space grant / folder share /
-    workspace-public). FGA off → workspace members see all."""
+    workspace-public). FGA off → workspace members see all. ``scope=workspace`` returns only
+    workspace-level folders (product_id NULL) — a product's Knowledge folders are excluded."""
     from ..rbac import fga
     workspace, is_member, is_manager = _ws_access(slug, db, current_user)
-    folders = (
-        db.query(Folder)
-        .filter(Folder.workspace_id == workspace.id)
-        .order_by(Folder.path).all()
-    )
+    fq = db.query(Folder).filter(Folder.workspace_id == workspace.id)
+    if scope == "workspace":
+        fq = fq.filter(Folder.product_id.is_(None))
+    folders = fq.order_by(Folder.path).all()
     if fga.enabled():
         if not is_manager:
             visible = set(fga.list_objects(fga.user_ref(current_user.username), "viewer", "folder"))
@@ -1986,6 +2176,7 @@ async def create_workspace_folder(
     if not may_create:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
+    parent = None
     if data.parent_id is not None:
         parent = db.query(Folder).filter(
             Folder.id == data.parent_id, Folder.workspace_id == workspace.id).first()
@@ -2007,6 +2198,9 @@ async def create_workspace_folder(
         id=new_id,
         workspace_id=workspace.id,
         repository_id=None,
+        # Inherit product ownership from the parent (pivot: a folder created inside a product's
+        # Knowledge belongs to that product; a workspace-root folder stays workspace-level).
+        product_id=(parent.product_id if parent is not None else None),
         parent_id=data.parent_id,
         name=data.name,
         path=_ws_folder_path(db, workspace.id, data.parent_id, data.name, new_id),
@@ -2237,6 +2431,102 @@ async def download_workspace_file(
         io.BytesIO(data), media_type=version.mime_type,
         headers={"Content-Disposition": f'inline; filename="{asset.name}"'},
     )
+
+
+class WorkspaceFileUpdate(BaseModel):
+    """Rename and/or move a workspace file. Both fields optional; ``folder_id=None`` moves to root."""
+    name: Optional[str] = None
+    folder_id: Optional[str] = None
+
+
+def _ws_file_or_404(slug: str, file_id: str, db: Session, current_user: User, *, need_edit: bool = False):
+    """(workspace, asset) for a workspace-scoped file the caller may read (or edit). Edit follows the
+    same rule as the folder that holds it: manager always; else FGA editor on the folder, or plain
+    workspace membership when FGA is off / the file sits at the root."""
+    from ..rbac import fga
+    workspace, is_member, is_manager = _ws_access(slug, db, current_user)
+    asset = db.query(FileAsset).filter(
+        FileAsset.id == file_id, FileAsset.workspace_id == workspace.id,
+    ).first()
+    if not asset:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found")
+    if is_manager:
+        return workspace, asset
+    if fga.enabled() and asset.folder_id:
+        rel = "editor" if need_edit else "viewer"
+        if fga.check(fga.user_ref(current_user.username), rel, fga.folder(str(asset.folder_id))):
+            return workspace, asset
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    if is_member:
+        return workspace, asset
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+
+@router.patch("/files/{file_id}")
+async def update_workspace_file(
+    slug: str, file_id: str, data: WorkspaceFileUpdate,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Rename and/or move a workspace file asset (the tree's file "…" menu). Bytes are untouched —
+    only the asset's label and its folder placement change."""
+    workspace, asset = _ws_file_or_404(slug, file_id, db, current_user, need_edit=True)
+    fields = data.model_dump(exclude_unset=True)
+
+    new_name = (fields.get("name") or asset.name).strip() if "name" in fields else asset.name
+    if not new_name:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Name cannot be empty")
+    new_folder_id = fields.get("folder_id") if "folder_id" in fields else asset.folder_id
+
+    if "folder_id" in fields and new_folder_id is not None:
+        dest = db.query(Folder).filter(
+            Folder.id == new_folder_id, Folder.workspace_id == workspace.id).first()
+        if not dest:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                                detail="Destination folder not found in this workspace")
+
+    clash = db.query(FileAsset).filter(
+        FileAsset.workspace_id == workspace.id,
+        FileAsset.name == new_name,
+        FileAsset.id != asset.id,
+        (FileAsset.folder_id == new_folder_id) if new_folder_id else FileAsset.folder_id.is_(None),
+    ).first()
+    if clash:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="A file with this name already exists in that folder")
+
+    asset.name = new_name
+    asset.folder_id = new_folder_id
+    db.commit()
+    db.refresh(asset)
+    return _serialize_ws_file(asset)
+
+
+@router.delete("/files/{file_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_workspace_file(
+    slug: str, file_id: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Delete a workspace file asset and all its versions (blobs best-effort removed) — the workspace
+    twin of the repo-scoped ``DELETE /repos/{owner}/{repo}/folders/files/{id}``."""
+    _workspace, asset = _ws_file_or_404(slug, file_id, db, current_user, need_edit=True)
+    versions = db.query(FileVersion).filter(FileVersion.file_asset_id == asset.id).all()
+    for v in versions:
+        if not v.storage_key:
+            continue
+        try:
+            if os.path.isabs(v.storage_key) and os.path.exists(v.storage_key):
+                os.remove(v.storage_key)           # legacy local blob
+            else:
+                blob_store.delete(v.storage_key)   # object-store (S3) blob
+        except Exception:
+            pass  # best-effort blob cleanup; the DB rows are the source of truth
+    # Drop the asset's pointer first so the version rows can go, then delete them.
+    asset.current_version_id = None
+    db.flush()
+    for v in versions:
+        db.delete(v)
+    db.delete(asset)
+    db.commit()
 
 
 @router.patch("/folders/{folder_id}", response_model=FolderResponse)

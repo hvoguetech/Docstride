@@ -48,6 +48,8 @@ _ROUTER_GUIDANCE = (
     "- CHANGE the spec → call `emit_spec` with the FULL updated spec markdown.\n"
     "- PLAN the work → call `propose_plan` with the epic + user stories JSON.\n"
     "- ANSWER a question → reply in plain text and call NO proposal tool.\n"
+    "The document editor renders GitHub-flavored markdown: use ```mermaid diagrams, tables and "
+    "> [!TIP] callouts in the spec where they make it clearer.\n"
     "Ground yourself by reading the repo first. Do only what was asked; never mutate anything "
     "(you propose — a human applies)."
 )

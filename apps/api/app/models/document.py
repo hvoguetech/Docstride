@@ -91,6 +91,16 @@ class Folder(Base):
         nullable=True,
         index=True
     )
+    # Product ownership (pivot: per-product Knowledge). NULL = a workspace-level (documentation)
+    # folder; set = this folder belongs to a product's knowledge base. Inherited from the parent on
+    # create and set on the product-root folder, so a product's Knowledge is a first-class subtree
+    # rather than merely inferred by ancestry. SET NULL if the product is deleted.
+    product_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("products.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True
+    )
     parent_id = Column(
         UUID(as_uuid=True),
         ForeignKey("folders.id", ondelete="CASCADE"),
@@ -420,6 +430,10 @@ class DocumentRevision(Base):
     """Document revision model for immutable version history."""
 
     __tablename__ = "document_revisions"
+
+    # The snapshot this edit started from. Version numbers remain globally increasing
+    # even when a writer branches from an older published snapshot.
+    base_revision_number = Column(Integer, nullable=True)
 
     id = Column(
         UUID(as_uuid=True),

@@ -56,12 +56,6 @@ interface NavItem {
 
 const navigation: NavItem[] = [
   {
-    title: 'Ask',
-    href: '/builder',
-    icon: Sparkles,
-    description: 'Chat with Ramanaos — ask anything, or draft a document'
-  },
-  {
     title: 'Products',
     href: '/products',
     icon: Boxes,
@@ -543,7 +537,7 @@ export function AppNav() {
   // Primary rail = the few day-to-day surfaces. Everything else (workspace admin + occasional tools)
   // lives in the gear-triggered SettingsOverlay, grouped Personal · Workspace · More — so the rail
   // stays uncluttered. "Workspace" itself is the switcher, so it's dropped from the flat list.
-  const primaryHrefs = ['/builder', '/products', '/documents', '/inbox'];
+  const primaryHrefs = ['/products', '/documents', '/inbox'];
   // Products is workspace-scoped — point it straight at the active workspace's products (keeps the
   // rail highlight + skips the /products resolver hop). Falls back to the resolver route pre-load.
   const primary = navigation

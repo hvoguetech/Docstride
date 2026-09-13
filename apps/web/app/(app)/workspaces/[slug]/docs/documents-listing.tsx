@@ -24,6 +24,7 @@ import {
   Loader2, FileText, BookOpen, Compass, Search, ChevronDown, ArrowUpDown,
   MessageSquare, Check, X, UserCheck,
 } from 'lucide-react';
+import type { ProductDocsScope } from './docs-scope';
 
 interface Reviewer { username: string; status: string }
 interface DocRow {
@@ -39,6 +40,7 @@ interface DocRow {
   owner_avatar_url?: string | null;
   comment_count: number;
   reviewers: Reviewer[];
+  parse_status?: string | null;   // set = uploaded knowledge; null = authored spec (atlas #654)
 }
 interface ListingResponse { documents: DocRow[]; total: number; waiting_on_me: number }
 interface Product { id: string; name: string }
@@ -184,23 +186,26 @@ function DocPreviewCard({ state, data, onEnter, onLeave }: {
 }
 
 export function DocumentsListing({
-  slug, view, onOpen, onMeta,
+  slug, view, onOpen, onMeta, product,
 }: {
   slug: string;
   view: 'table' | 'cards';
   onOpen: (id: string) => void;
   onMeta?: (m: { total: number }) => void;
+  product?: ProductDocsScope;   // present → this product's specs only (atlas #654)
 }) {
-  const { data, loading } = useApi<ListingResponse>(`/workspaces/${slug}/documents/listing`);
+  // Workspace mode: workspace-level documentation only (`?scope=workspace` excludes product-owned
+  // docs). Product mode: the enriched listing filtered to THIS product's specs.
+  const isProduct = !!product;
+  const { data, loading } = useApi<ListingResponse>(
+    isProduct ? `/workspaces/${slug}/documents/listing` : `/workspaces/${slug}/documents/listing?scope=workspace`);
   const { user } = useCurrentUser();
   const me = user?.username ?? null;
 
-  const [products, setProducts] = useState<Product[]>([]);
   const [members, setMembers] = useState<Member[]>([]);
 
   // Filters
   const [q, setQ] = useState('');
-  const [productId, setProductId] = useState<string>('');          // '' = all products
   const [reviewer, setReviewer] = useState<string>('');            // '' = any reviewer
   const [sort, setSort] = useState<SortKey>('updated');
 
@@ -208,20 +213,22 @@ export function DocumentsListing({
 
   useEffect(() => {
     let cancelled = false;
-    apiFetch<Product[]>(`/workspaces/${slug}/products`)
-      .then((p) => { if (!cancelled) setProducts(Array.isArray(p) ? p : []); })
-      .catch(() => { if (!cancelled) setProducts([]); });
     apiFetch<Member[]>(`/workspaces/${slug}/members`)
       .then((m) => { if (!cancelled) setMembers(Array.isArray(m) ? m : []); })
       .catch(() => { if (!cancelled) setMembers([]); });
     return () => { cancelled = true; };
   }, [slug]);
 
-  useEffect(() => {
-    if (data && onMeta) onMeta({ total: data.total });
-  }, [data, onMeta]);
+  const docs = useMemo(() => {
+    const all = data?.documents ?? [];
+    // Product Specs = the product's AUTHORED docs only. Uploaded reference (parse_status set) is the
+    // read-only Knowledge base, shown on its own tab — not here (atlas #654).
+    return isProduct ? all.filter((d) => d.product_id === product!.productId && !d.parse_status) : all;
+  }, [data, isProduct, product]);
 
-  const docs = data?.documents ?? [];
+  useEffect(() => {
+    if (data && onMeta) onMeta({ total: isProduct ? docs.length : data.total });
+  }, [data, onMeta, isProduct, docs.length]);
 
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -230,7 +237,6 @@ export function DocumentsListing({
         const hay = `${d.title} ${d.category_name ?? ''}`.toLowerCase();
         if (!hay.includes(needle)) return false;
       }
-      if (productId && d.product_id !== productId) return false;
       if (reviewer && !d.reviewers.some((r) => r.username === reviewer)) return false;
       return true;
     });
@@ -239,10 +245,10 @@ export function DocumentsListing({
       return new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime();
     });
     return rows;
-  }, [docs, q, productId, reviewer, sort]);
+  }, [docs, q, reviewer, sort]);
 
-  const anyFilter = !!(q || productId || reviewer);
-  const clearFilters = () => { setQ(''); setProductId(''); setReviewer(''); };
+  const anyFilter = !!(q || reviewer);
+  const clearFilters = () => { setQ(''); setReviewer(''); };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-card">
@@ -256,23 +262,6 @@ export function DocumentsListing({
             placeholder="Search documents"
             className="h-8 w-[220px] pl-8 text-[13px]"
           />
-        </div>
-
-        {/* Product filter */}
-        <div className="relative">
-          <select
-            value={productId}
-            onChange={(e) => setProductId(e.target.value)}
-            aria-label="Filter by product"
-            className={cn(
-              'h-8 appearance-none rounded-md border bg-background pl-3 pr-7 text-[13px]',
-              productId ? 'border-primary/40 text-foreground' : 'text-muted-foreground',
-            )}
-          >
-            <option value="">All products</option>
-            {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-          </select>
-          <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
         </div>
 
         {/* Reviewer filter (searchable) */}

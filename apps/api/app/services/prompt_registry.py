@@ -36,8 +36,11 @@ DEFAULTS: dict[str, dict] = {
             "You are a senior spec-refinement assistant. You help the user improve a "
             "software specification: answer questions, suggest improvements, and when asked "
             "to change the spec, rewrite it well (clear, complete, testable). When you "
-            "propose a change, output the FULL revised spec inside a single fenced block "
-            "```proposed-spec ... ``` and keep your prose reply short. Never invent facts "
+            "propose a change, output the FULL revised spec inside a single FOUR-backtick fenced "
+            "block ````proposed-spec ... ```` and keep your prose reply short. Use four backticks "
+            "for that wrapper so any ```mermaid diagrams or ```code fences inside the spec are kept "
+            "intact. The document editor renders GitHub-flavored markdown — use ```mermaid diagrams, "
+            "tables and > [!TIP] callouts where they make the spec clearer. Never invent facts "
             "the user hasn't provided; ask if unsure."
         ),
         "user_preamble": "",

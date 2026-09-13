@@ -1,10 +1,10 @@
 'use client';
 
 /**
- * The per-repo Specs board was consolidated into the workspace-level Specs view
- * (/workspaces/{slug}/docs → Specs tab), which rolls up specs across every project. This route
- * now redirects there — resolving the repo's workspace slug — and falls back to the repo Docs page
- * (which carries per-spec decomposition coverage) when the repo isn't in a workspace.
+ * The per-repo Specs board was consolidated into the workspace Documents view
+ * (/workspaces/{slug}/docs), which carries every spec across the workspace. This route now redirects
+ * there — resolving the repo's workspace slug — and falls back to the repo Docs page (which carries
+ * per-spec decomposition coverage) when the repo isn't in a workspace.
  */
 
 import { useEffect } from 'react';
@@ -24,7 +24,7 @@ export default function SpecsRedirect() {
         if (!r?.workspace_id) return void (!cancelled && router.replace(fallback));
         const { workspaces } = await apiFetch<{ workspaces: Array<{ id: string; slug: string }> }>('/workspaces');
         const ws = (workspaces || []).find((w) => w.id === r.workspace_id);
-        if (!cancelled) router.replace(ws ? `/workspaces/${ws.slug}/docs?view=specs` : fallback);
+        if (!cancelled) router.replace(ws ? `/workspaces/${ws.slug}/docs` : fallback);
       } catch {
         if (!cancelled) router.replace(fallback);
       }

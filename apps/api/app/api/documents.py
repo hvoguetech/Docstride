@@ -856,7 +856,7 @@ async def create_document(
     # Create the first revision
     revision = DocumentRevision(
         document_id=document.id,
-        revision_number=1,
+        revision_number=0,
         editor_id=current_user.id,
         title=doc_data.title,
         content_json=doc_data.content_json,
@@ -964,6 +964,10 @@ async def get_document(
     # open draft so the Builder can badge them + show the draft banner.
     _live_id, _draft_id = document.current_revision_id, document.draft_revision_id
     resp.draft_revision_id = _draft_id
+    if _draft_id:
+        draft = db.query(DocumentRevision).filter(DocumentRevision.id == _draft_id).first()
+        if draft:
+            resp.draft_revision = DocumentRevisionResponse.model_validate(draft)
     resp.revisions = []
     for r in db.query(DocumentRevision).filter(
         DocumentRevision.document_id == document.id,
@@ -2252,6 +2256,10 @@ async def create_revision(
             detail=f"Document is locked by {locked_username}. Unlock it first to make changes.",
         )
 
+    from ..services.document_versions import lock_document, source_number
+    document = lock_document(db, document)
+    base_number = source_number(db, document, rev_data.base_revision_number)
+
     # Determine next revision number
     max_rev = db.query(func.max(DocumentRevision.revision_number)).filter(
         DocumentRevision.document_id == document.id,
@@ -2285,6 +2293,8 @@ async def create_revision(
                  .filter(DocumentRevision.id == document.draft_revision_id).first()
                  if document.draft_revision_id else None)
         if draft is not None:
+            if rev_data.base_revision_number is not None:
+                draft.base_revision_number = base_number
             draft.title = document.title
             draft.content_json = content_json
             draft.content_html = content_html
@@ -2294,6 +2304,7 @@ async def create_revision(
         else:
             draft = DocumentRevision(
                 document_id=document.id, revision_number=max_rev + 1,
+                base_revision_number=base_number,
                 editor_id=current_user.id, title=document.title,
                 content_json=content_json, content_html=content_html,
                 content_text=content_text, summary=summary,
@@ -2308,6 +2319,7 @@ async def create_revision(
     revision = DocumentRevision(
         document_id=document.id,
         revision_number=max_rev + 1,
+        base_revision_number=base_number,
         editor_id=current_user.id,
         title=document.title,
         content_json=content_json,
@@ -2374,6 +2386,8 @@ async def publish_draft(
     if not document:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
     doc_access.ensure_doc_write(db, repository, document, current_user)
+    from ..services.document_versions import lock_document, prepare_publish
+    document = lock_document(db, document)
     if document.is_locked:
         locked_username = document.locked_by.username if document.locked_by else "unknown"
         raise HTTPException(status_code=423,
@@ -2387,6 +2401,7 @@ async def publish_draft(
         db.commit()
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Draft revision not found.")
 
+    prepare_publish(db, document, draft)
     rationale = ((body.summary if body else None) or "").strip()
     if rationale:  # the human's "why" becomes this version's summary, replacing the AI-worded one
         draft.summary = rationale[:500]
@@ -2427,6 +2442,8 @@ async def discard_draft(
     if not document:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
     doc_access.ensure_doc_write(db, repository, document, current_user)
+    from ..services.document_versions import lock_document
+    document = lock_document(db, document)
     draft_id = document.draft_revision_id
     if draft_id:
         document.draft_revision_id = None

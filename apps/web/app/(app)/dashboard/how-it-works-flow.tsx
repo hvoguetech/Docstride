@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import Link from 'next/link';
 import {
   FileText,
   ShieldCheck,
@@ -9,7 +8,6 @@ import {
   CheckCircle2,
   Bot,
   CheckCircle,
-  ChevronRight,
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 
@@ -21,22 +19,18 @@ interface FlowStep {
   desc: string;
   actor: Actor;
   gate?: boolean; // a human release gate (the accountability points)
-  // Destination for the step. Repo-scoped steps take `base` (/{owner}/{repo});
-  // when the user has no repo yet, they fall back to the projects list.
-  href: (base: string) => string;
 }
 
-const repoPath = (base: string, sub: string) => (base ? `${base}${sub}` : '/repositories');
-
 // The canonical spec-driven flow: agents execute, humans release. The three `gate`
-// steps are the human-only release points (approve spec, accept plan, close).
+// steps are the human-only release points (approve spec, accept plan, close). This is a
+// static explainer — a getting-started overview, not navigation — so the steps don't link
+// anywhere (they described repo-scoped surfaces that no longer exist at the workspace level).
 const STEPS: FlowStep[] = [
   {
     icon: FileText,
     title: 'Create Spec',
     actor: 'You',
     desc: 'Write or upload a PRD — it’s auto-structured into sections and acceptance criteria.',
-    href: (base) => repoPath(base, '/docs'),
   },
   {
     icon: ShieldCheck,
@@ -44,14 +38,12 @@ const STEPS: FlowStep[] = [
     actor: 'You',
     gate: true,
     desc: 'Resolve advisor findings, then approve — the spec locks as an agent-ready contract.',
-    href: () => '/reviews',
   },
   {
     icon: ClipboardList,
     title: 'Generate Plan',
     actor: 'Agent',
     desc: 'A code-grounded planner asks clarifying questions and drafts the work.',
-    href: (base) => repoPath(base, '/runs'),
   },
   {
     icon: CheckCircle2,
@@ -59,14 +51,12 @@ const STEPS: FlowStep[] = [
     actor: 'You',
     gate: true,
     desc: 'Accept the plan — tasks are created and linked back to the spec.',
-    href: () => '/reviews',
   },
   {
     icon: Bot,
     title: 'Agent Builds',
     actor: 'Agent',
     desc: 'An agent claims a ready task and implements against the acceptance criteria.',
-    href: () => '/fleet',
   },
   {
     icon: CheckCircle,
@@ -74,11 +64,10 @@ const STEPS: FlowStep[] = [
     actor: 'You',
     gate: true,
     desc: 'Acceptance criteria are verified in CI — then you close the work.',
-    href: (base) => repoPath(base, '/issues'),
   },
 ];
 
-export function HowItWorksFlow({ base }: { base: string }) {
+export function HowItWorksFlow() {
   // A highlight that walks down the steps to animate the flow (paused for users who
   // prefer reduced motion).
   const [active, setActive] = useState(0);
@@ -113,10 +102,7 @@ export function HowItWorksFlow({ base }: { base: string }) {
                 className="animate-in fade-in slide-in-from-left-2 fill-mode-both"
                 style={{ animationDelay: `${i * 90}ms`, animationDuration: '500ms' }}
               >
-                <Link
-                  href={step.href(base)}
-                  className="group -mx-1.5 flex gap-3 rounded-md px-1.5 transition-colors hover:bg-muted/40"
-                >
+                <div className="-mx-1.5 flex gap-3 rounded-md px-1.5">
                   {/* icon + connector rail */}
                   <div className="flex flex-col items-center">
                     <span
@@ -156,11 +142,10 @@ export function HowItWorksFlow({ base }: { base: string }) {
                       >
                         {step.actor === 'You' ? (step.gate ? 'You · gate' : 'You') : 'Agent'}
                       </span>
-                      <ChevronRight className="ml-auto h-3.5 w-3.5 -translate-x-1 text-muted-foreground opacity-0 transition-all group-hover:translate-x-0 group-hover:opacity-100" />
                     </div>
                     <p className="mt-0.5 text-xs text-muted-foreground">{step.desc}</p>
                   </div>
-                </Link>
+                </div>
               </li>
             );
           })}

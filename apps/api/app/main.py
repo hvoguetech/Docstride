@@ -138,6 +138,7 @@ from .api.document_fields import router as document_fields_router
 from .api.folders import router as folders_router
 from .api.automations import router as automations_router
 from .api.assistant import router as assistant_router
+from .api.assistant_ws import router as assistant_ws_router
 from .api.mentions import router as mentions_router
 from .api.workspaces import router as workspaces_router
 from .api.workspace_scoped import router as workspace_scoped_router
@@ -160,6 +161,7 @@ from .api.invitations import router as invitations_router, accept_router as invi
 from .api.prompts import prompts_repo_router, prompts_ws_router
 from .api.document_categories import categories_repo_router, categories_ws_router
 from .api.document_templates import templates_ws_router
+from .api.type_sets import type_sets_ws_router
 from .api.skills import skills_repo_router, skills_ws_router
 from .api.agents import agents_ws_router, agents_repo_router
 from .api.commands import commands_ws_router, agent_transport_router, command_hooks_router
@@ -244,6 +246,7 @@ app.include_router(notes_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/
 app.include_router(folders_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/folders", tags=["folders"])
 app.include_router(automations_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/automations", tags=["automations"])
 app.include_router(assistant_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/assistant", tags=["assistant"])
+app.include_router(assistant_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/assistant", tags=["assistant"])
 app.include_router(mentions_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/mentions", tags=["mentions"])
 app.include_router(linked_prs_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues/{{number}}/prs", tags=["linked-prs"])
 app.include_router(linked_commits_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues/{{number}}/commits", tags=["linked-commits"])
@@ -258,6 +261,7 @@ app.include_router(prompts_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/
 app.include_router(categories_repo_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/document-categories", tags=["document-categories"])
 app.include_router(categories_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/document-categories", tags=["document-categories"])
 app.include_router(templates_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/document-templates", tags=["document-templates"])
+app.include_router(type_sets_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/type-sets", tags=["type-sets"])
 app.include_router(skills_repo_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/skills", tags=["skills"])
 app.include_router(skills_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/skills", tags=["skills"])
 app.include_router(agents_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/agents", tags=["agents"])

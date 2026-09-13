@@ -261,3 +261,116 @@
   .presence { @apply flex items-center; }
   .presence > * + * { margin-left: -6px; }
 }
+
+/* Typewriter caret — trails the rotating hero text on onboarding (a thin bar in the
+   current text color that blinks). Paused under prefers-reduced-motion by the component. */
+@keyframes tw-caret { 0%, 49% { opacity: 1 } 50%, 100% { opacity: 0 } }
+.tw-caret { animation: tw-caret 1.05s step-end infinite; }
+
+/* Document callouts (admonitions). Shared by the block editor and the read/preview surface so a
+   callout reads identically whether you're editing it or viewing it. Themed off tokens; the type
+   comes from the data-callout attribute (note | info | tip | success | warning | danger). */
+.doc-callout { position: relative; border: 1px solid hsl(var(--border)); border-left-width: 3px; border-radius: 12px; padding: 0.7rem 0.9rem 0.75rem; margin: 0.9rem 0; background: hsl(var(--muted) / 0.4); }
+.doc-callout::before { content: attr(data-callout); display: block; text-transform: uppercase; letter-spacing: 0.04em; font-size: 10.5px; font-weight: 700; margin-bottom: 0.25rem; color: hsl(var(--muted-foreground)); }
+.doc-callout > :first-child { margin-top: 0; }
+.doc-callout > :last-child { margin-bottom: 0; }
+.doc-callout[data-callout="info"] { border-left-color: hsl(var(--primary)); background: hsl(var(--primary) / 0.06); }
+.doc-callout[data-callout="info"]::before { color: hsl(var(--primary)); }
+.doc-callout[data-callout="tip"], .doc-callout[data-callout="success"] { border-left-color: hsl(var(--success)); background: hsl(var(--success) / 0.08); }
+.doc-callout[data-callout="tip"]::before, .doc-callout[data-callout="success"]::before { color: hsl(var(--success)); }
+.doc-callout[data-callout="warning"] { border-left-color: hsl(var(--warning)); background: hsl(var(--warning) / 0.09); }
+.doc-callout[data-callout="warning"]::before { color: hsl(var(--warning)); }
+.doc-callout[data-callout="danger"] { border-left-color: hsl(var(--destructive)); background: hsl(var(--destructive) / 0.07); }
+.doc-callout[data-callout="danger"]::before { color: hsl(var(--destructive)); }
+
+/* — mermaid diagrams — shared by the read/preview surface (.doc-mermaid, hydrated by
+     useMermaidHydration) and the block editor's node view (.doc-mermaid-nv). Both show the diagram as a
+     bordered card with the SVG centred; themed off tokens so light/dark both work. The editor card's
+     own chrome (toolbar, selected ring) lives in editor-styles.tsx. */
+.doc-mermaid { margin: 0.9rem 0; border: 1px solid hsl(var(--border)); border-radius: 12px; background: hsl(var(--card)); padding: 0.85rem; overflow-x: auto; }
+.doc-mermaid-svg { display: flex; justify-content: center; }
+.doc-mermaid-svg svg { max-width: 100%; height: auto; }
+/* The React <MermaidDiagram> root (editor node view + dialog preview). */
+.doc-mermaid-render .doc-mermaid-svg { display: flex; justify-content: center; }
+.doc-mermaid-render .doc-mermaid-svg svg { max-width: 100%; height: auto; }
+/* Standalone card for the popup editor's live preview. */
+.doc-mermaid-dialog-preview { border: 1px solid hsl(var(--border)); border-radius: 10px; background: hsl(var(--card)); padding: 0.85rem; }
+
+/* empty / loading / error states (used on both surfaces) */
+.doc-mermaid-empty, .doc-mermaid-loading { display: flex; align-items: center; justify-content: center; min-height: 72px; width: 100%; font-size: 13px; color: hsl(var(--muted-foreground)); }
+.doc-mermaid-empty { border: 1px dashed hsl(var(--border)); border-radius: 10px; background: none; padding: 1rem; }
+button.doc-mermaid-empty { cursor: pointer; transition: background .12s, color .12s; }
+button.doc-mermaid-empty:hover { background: hsl(var(--muted) / 0.5); color: hsl(var(--foreground)); }
+.doc-mermaid-error { font-size: 12.5px; color: hsl(var(--destructive)); }
+.doc-mermaid-error-title { font-weight: 600; }
+.doc-mermaid-error-msg { margin-top: 2px; font-family: var(--font-geist-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 12px; opacity: 0.9; }
+.doc-mermaid-error-src { margin-top: 7px; padding: 0.5rem 0.6rem; white-space: pre-wrap; font-size: 11.5px; color: hsl(var(--muted-foreground)); background: hsl(var(--muted)); border-radius: 8px; overflow-x: auto; }
+.doc-mermaid-errnote { margin-top: 7px; text-align: center; font-size: 11.5px; color: hsl(var(--destructive)); }
+/* ═══════════════════════════════════════════════════════════════════════════
+   Nav rail icon micro-animations
+   Drives the hand-authored icons in components/shell/nav-rail-icons.tsx. Each
+   plays a small, meaning-bearing motion when its enclosing `.nav-row` (the rail
+   Link/button) is hovered. Pure CSS — no JS, no library — and fully disabled
+   under prefers-reduced-motion. Icons inherit the row's currentColor.
+   ═══════════════════════════════════════════════════════════════════════════ */
+.nav-anim { overflow: visible; }               /* don't clip a lifted/rotated icon */
+.nav-anim * { transform-box: fill-box; }       /* transforms relative to each part */
+
+/* Dashboard — the house hops up, its roof pops ("arrive home"). */
+.nav-anim .na-home { transition: transform .4s cubic-bezier(.34,1.56,.64,1); }
+.nav-row:hover .na-home { transform: translateY(-2px); }
+.nav-row:hover .na-roof { animation: na-home-pop .5s ease; }
+@keyframes na-home-pop { 0% { transform: translateY(0); } 40% { transform: translateY(-1.5px); } 100% { transform: translateY(0); } }
+
+/* Inbox — a letter drops into the tray, then sinks in and fades. */
+.na-drop { opacity: 0; transform: translateY(-7px); }
+.nav-row:hover .na-drop { animation: na-inbox-drop .6s ease; }
+@keyframes na-inbox-drop {
+  0%   { opacity: 0; transform: translateY(-7px); }
+  45%  { opacity: 1; transform: translateY(0); }
+  70%  { opacity: 1; transform: translateY(0); }
+  100% { opacity: 0; transform: translateY(3px); }
+}
+
+/* Documents — the page lifts and tilts, its dog-ear corner flicks. */
+.nav-anim .na-file { transition: transform .35s cubic-bezier(.34,1.56,.64,1); }
+.nav-row:hover .na-file { transform: translateY(-1.5px) rotate(-4deg); }
+.nav-row:hover .na-fold { animation: na-fold-flick .5s ease; }
+@keyframes na-fold-flick { 0%,100% { transform: none; } 50% { transform: translate(1px,-1px) scale(1.08); } }
+
+/* Types — the two lower blocks slide up into the template (staggered). */
+.nav-row:hover .na-bl { animation: na-tmpl-in .5s cubic-bezier(.34,1.56,.64,1); }
+.nav-row:hover .na-br { animation: na-tmpl-in .5s .07s cubic-bezier(.34,1.56,.64,1) both; }
+@keyframes na-tmpl-in { 0% { transform: translateY(4px); opacity: .2; } 100% { transform: none; opacity: 1; } }
+
+/* Overview — the four tiles pop in one-by-one. */
+.nav-anim .na-grid rect { transform-origin: center; }
+.nav-row:hover .na-g1 { animation: na-tile-pop .45s cubic-bezier(.34,1.56,.64,1) both; }
+.nav-row:hover .na-g2 { animation: na-tile-pop .45s .06s cubic-bezier(.34,1.56,.64,1) both; }
+.nav-row:hover .na-g3 { animation: na-tile-pop .45s .12s cubic-bezier(.34,1.56,.64,1) both; }
+.nav-row:hover .na-g4 { animation: na-tile-pop .45s .18s cubic-bezier(.34,1.56,.64,1) both; }
+@keyframes na-tile-pop { 0% { transform: scale(.2); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }
+
+/* Specs — the scroll's two text lines write themselves in. */
+.na-line { stroke-dasharray: 8; stroke-dashoffset: 0; }
+.nav-row:hover .na-line1 { animation: na-draw .5s ease; }
+.nav-row:hover .na-line2 { animation: na-draw .5s .12s ease both; }
+@keyframes na-draw { from { stroke-dashoffset: 8; } to { stroke-dashoffset: 0; } }
+
+/* Knowledge — the right page turns across the spine. */
+.na-page { transform-origin: 0% 50%; }
+.nav-row:hover .na-page { animation: na-page-turn .7s cubic-bezier(.4,0,.2,1); }
+@keyframes na-page-turn { 0% { transform: scaleX(1); } 50% { transform: scaleX(-.9); } 100% { transform: scaleX(1); } }
+
+/* Activity — the pulse line draws itself. */
+.na-pulse { stroke-dasharray: 60; stroke-dashoffset: 0; }
+.nav-row:hover .na-pulse { animation: na-pulse-draw .8s cubic-bezier(.65,0,.35,1); }
+@keyframes na-pulse-draw { from { stroke-dashoffset: 60; } to { stroke-dashoffset: 0; } }
+
+/* Settings — the gear spins. */
+.nav-anim.na-gear { transition: transform .6s cubic-bezier(.34,1.4,.5,1); transform-origin: center; }
+.nav-row:hover .na-gear { transform: rotate(120deg); }
+
+@media (prefers-reduced-motion: reduce) {
+  .nav-anim, .nav-anim * { transition: none !important; animation: none !important; transform: none !important; }
+}

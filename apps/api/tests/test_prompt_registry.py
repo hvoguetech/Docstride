@@ -103,7 +103,7 @@ def _doc_with_content(db, make_spec_doc):
 
 def test_score_stamps_code_scope_by_default(db, make_spec_doc, monkeypatch):
     _enable(monkeypatch)
-    monkeypatch.setattr(spec_scoring, "call_llm", lambda system, user, model=None, api_key=None: _canned())
+    monkeypatch.setattr(spec_scoring, "call_llm", lambda system, user, model=None, api_key=None, **_: _canned())
     doc = _doc_with_content(db, make_spec_doc)
     spec_scoring.score_document(db, doc)
     rows = db.query(SpecQualityScore).filter(SpecQualityScore.document_id == doc.id).all()
@@ -114,7 +114,7 @@ def test_score_stamps_repository_scope_after_override(db, repo, make_spec_doc, m
     _enable(monkeypatch)
     captured = {}
 
-    def fake_llm(system, user, model=None, api_key=None):
+    def fake_llm(system, user, model=None, api_key=None, **_):
         captured["system"] = system
         return _canned()
 

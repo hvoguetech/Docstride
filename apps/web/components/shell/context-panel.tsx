@@ -83,7 +83,7 @@ function ProductsPanel({ slug }: { slug: string }) {
       <div className="flex shrink-0 items-center justify-between px-4 pb-2 pt-0.5">
         <span className="ctx-label">Products</span>
         {slug && (
-          <Link href={`/workspaces/${slug}/products/new`} title="New product"
+          <Link href="/onboarding?product=1" title="New product"
             className="flex h-6 w-6 items-center justify-center rounded-[7px] border border-border bg-card">
             <Plus className="h-[13px] w-[13px] text-muted-foreground" />
           </Link>

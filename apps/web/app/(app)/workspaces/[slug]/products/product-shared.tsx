@@ -30,6 +30,9 @@ export interface Product {
   project_count?: number; spec_count?: number;
   projects?: RepoRef[] | null;           // bound repos (detail) → the "owns these repos" chips
   model?: PModel | null; model_draft?: PModel | null; model_confirmed_at?: string | null;
+  // The requesting user's effective role on this product: 'admin' (workspace owner/admin),
+  // 'product_admin', 'member', or null. Gates product membership management in Settings.
+  my_role?: string | null;
 }
 
 export interface Reviewer { username: string; status: string }
@@ -250,6 +253,35 @@ export function SpecListRow({ slug, spec, first }: { slug: string; spec: SpecRow
       <Avatar name={spec.owner_username} avatar={spec.owner_avatar_url} size={24} />
       <span className="w-[62px] shrink-0 text-right text-[11.5px] text-muted-foreground" title={t.abs}>{t.rel}</span>
     </Link>
+  );
+}
+
+// Recent activity, derived from the product's specs (review requests · approvals · edits).
+// Shared by the Overview and Activity tabs.
+export function ActivityList({ specs, limit }: { specs: SpecRow[]; limit?: number }) {
+  const items = specs.slice(0, limit ?? specs.length);
+  if (!items.length) return <div className="py-3 text-center text-[12.5px] text-muted-foreground">No activity yet.</div>;
+  return (
+    <div className="flex flex-col gap-3.5">
+      {items.map((s) => {
+        const t = relativeTime(s.updated_at);
+        const who = s.owner_username || 'Someone';
+        let verb: React.ReactNode = <>updated</>;
+        if (s.status === 'approved') verb = <>approved</>;
+        else if (s.status === 'in_review') verb = <>requested review on</>;
+        else if (s.status === 'indexed') verb = <>indexed</>;
+        return (
+          <div key={s.id} className="flex gap-2.5">
+            <Avatar name={s.owner_username} avatar={s.owner_avatar_url} size={24} />
+            <div className="min-w-0 flex-1 text-[12.5px] leading-[18px] text-foreground/80">
+              <span className="font-semibold">{who}</span> {verb} <span className="font-medium">{s.title || 'a spec'}</span>
+              {s.comment_count > 0 && <span className="text-muted-foreground"> · {s.comment_count} comment{s.comment_count === 1 ? '' : 's'}</span>}
+              <span className="mt-0.5 block text-[11.5px] text-muted-foreground" title={t.abs}>{t.rel}</span>
+            </div>
+          </div>
+        );
+      })}
+    </div>
   );
 }
 

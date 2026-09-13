@@ -1,9 +1,10 @@
 """Spec Agent — conversational spec assistant (Spec Workspace Phase 3).
 
 Reads the current spec + the conversation and replies. When the user asks to change the
-spec, the model returns the FULL revised spec inside a ```proposed-spec fenced block; we
-split that out as `proposed_content` so the UI can show a diff and let a HUMAN apply it
-(propose → human applies → new revision). The agent never writes the doc itself —
+spec, the model returns the FULL revised spec inside a FOUR-backtick ````proposed-spec fenced
+block (four backticks so nested ```mermaid diagrams / ```code fences inside the spec don't
+close the wrapper); we split that out as `proposed_content` so the UI can show a diff and let a
+HUMAN apply it (propose → human applies → new revision). The agent never writes the doc itself —
 accountability stays with the human (it just proposes).
 
 Reuses the per-workspace Anthropic key + the prompt registry, like the other spec stages.
@@ -26,7 +27,12 @@ from .llm import call_llm
 logger = logging.getLogger(__name__)
 
 PROMPT_KEY = "spec.agent"
-_BLOCK_RE = re.compile(r"```proposed-spec\s*\n(.*?)\n```", re.DOTALL)
+# The proposal is wrapped in a fence of THREE-OR-MORE backticks tagged `proposed-spec` (the prompt
+# asks for FOUR). We match the opener's backtick run, then close on the LAST bare fence line whose run
+# is at least as long — so nested ```mermaid / ```code fences inside the spec live in the body instead
+# of truncating it (the old fixed-3-backtick, first-close regex cut the spec at the first inner fence).
+_OPEN_RE = re.compile(r"(`{3,})proposed-spec[^\n]*\n", re.IGNORECASE)
+_FENCE_LINE_RE = re.compile(r"(?m)^[ \t]*(`{3,})[ \t]*\r?$")
 
 # Bare "#N" issue references in the user's message (repo-scoped; see _gather_references).
 _ISSUE_REF = re.compile(r"#(\d+)")
@@ -103,13 +109,29 @@ def _gather_references(db, repository, latest_user: str, explicit_refs) -> tuple
 
 
 def _split_proposal(raw: str) -> tuple[str, Optional[str]]:
-    """Pull the ```proposed-spec block out; return (reply_without_block, proposed_or_None)."""
-    m = _BLOCK_RE.search(raw or "")
+    """Pull the ````proposed-spec block out; return (reply_without_block, proposed_or_None).
+
+    The wrapper fence may be 3+ backticks (the prompt asks for FOUR). We take the LAST closing fence
+    whose backtick run is >= the opener's, so balanced inner fences (```mermaid, ```json, …) stay in
+    the captured body instead of ending it early. An opener with no closer captures to end-of-text
+    (best-effort), so a spec truncated by the token limit still round-trips its head."""
+    text = raw or ""
+    m = _OPEN_RE.search(text)
     if not m:
-        return (raw or "").strip(), None
-    proposed = m.group(1).strip()
-    reply = (raw[: m.start()] + raw[m.end():]).strip()
-    return (reply or "I've drafted a revised version — review the proposed changes."), proposed
+        return text.strip(), None
+    open_ticks = len(m.group(1))
+    body_start = m.end()
+    closer = None
+    for fm in _FENCE_LINE_RE.finditer(text, body_start):
+        if len(fm.group(1)) >= open_ticks:
+            closer = fm
+    if closer is None:
+        proposed = text[body_start:].strip()
+        reply = text[: m.start()].strip()
+    else:
+        proposed = text[body_start:closer.start()].strip()
+        reply = (text[: m.start()] + text[closer.end():]).strip()
+    return (reply or "I've drafted a revised version — review the proposed changes."), (proposed or None)
 
 
 def chat(db: Session, document: Document, messages: list[dict], model: Optional[str] = None,
@@ -155,8 +177,12 @@ def chat(db: Session, document: Document, messages: list[dict], model: Optional[
         f"{referenced}\n"
         f"Conversation so far (reply to the latest USER turn):\n{transcript}\n\n"
         f"If the user is asking to change/improve/rewrite the spec, return the FULL revised "
-        f"spec markdown inside a fenced block exactly like:\n```proposed-spec\n<entire new spec>\n```\n"
-        f"Otherwise just answer conversationally with no fenced block."
+        f"spec markdown wrapped in a FOUR-backtick fence exactly like:\n````proposed-spec\n"
+        f"<entire new spec>\n````\n"
+        f"Use four backticks for THIS wrapper so any ```mermaid diagrams, ```code samples or other "
+        f"three-backtick fences inside the spec are preserved. The document editor renders "
+        f"GitHub-flavored markdown — use ```mermaid diagrams, tables and > [!TIP] callouts where they "
+        f"make the spec clearer.\nOtherwise just answer conversationally with no fenced block."
     )
     pre = (resolved.preamble or "").strip()
     raw = call_llm(resolved.system, f"{pre}\n\n{user}" if pre else user,
