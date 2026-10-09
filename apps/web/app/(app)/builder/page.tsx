@@ -13,7 +13,7 @@
  * copper/terracotta accent (see globals.css) — scoped so the rest of the app stays neutral.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { forwardRef, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { apiFetch } from '@/lib/use-api';
@@ -397,8 +397,6 @@ export default function BuilderPage() {
     specGroups[groupIndex.get(k)!].items.push(s);
   }
 
-  const moreActive = MORE_TABS.find((t) => t.v === activeTab) || null;
-
   return (
     <div className="builder-scope flex h-[calc(100vh-4rem)] flex-col overflow-hidden bg-background">
       {/* ── Top: context bar ────────────────────────────────────────────────── */}
@@ -686,36 +684,7 @@ export default function BuilderPage() {
         {/* Right: artifact canvas */}
         <div className="hidden w-[42%] max-w-[720px] shrink-0 flex-col overflow-hidden lg:flex">
           <Tabs value={activeTab} onValueChange={setActiveTab} className="flex h-full flex-col">
-            <div className="flex items-center gap-1 border-b px-2 py-2">
-              {PRIMARY_TABS.map((t) => (
-                <TabPill key={t.v} active={activeTab === t.v} onClick={() => setActiveTab(t.v)} icon={t.icon}>
-                  {t.label}
-                </TabPill>
-              ))}
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <button
-                    className={cn(
-                      'ml-auto inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
-                      moreActive
-                        ? 'bg-[hsl(var(--copper))] text-white shadow-sm'
-                        : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
-                    )}
-                  >
-                    {moreActive ? <moreActive.icon className="h-3.5 w-3.5" /> : null}
-                    {moreActive ? moreActive.label : 'More'}
-                    <ChevronDown className="h-3.5 w-3.5 opacity-70" />
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  {MORE_TABS.map((t) => (
-                    <DropdownMenuItem key={t.v} onClick={() => setActiveTab(t.v)} className="gap-2">
-                      <t.icon className="h-4 w-4" /> {t.label}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
+            <BuilderTabBar activeTab={activeTab} onSelect={setActiveTab} />
 
             <div className="min-h-0 flex-1 overflow-y-auto p-4">
               <TabsContent value="spec" className="mt-0">
@@ -792,6 +761,109 @@ export default function BuilderPage() {
   );
 }
 
+type BuilderTab = (typeof PRIMARY_TABS)[number] | (typeof MORE_TABS)[number];
+
+// Tab bar for the right-pane canvas. Primary tabs that don't fit the pane's width spill
+// into the "More" menu automatically (measured via a hidden copy of the row), so a narrow
+// pane never clips a tab.
+function BuilderTabBar({ activeTab, onSelect }: { activeTab: string; onSelect: (v: string) => void }) {
+  const barRef = useRef<HTMLDivElement>(null);
+  const measureRef = useRef<HTMLDivElement>(null);
+  const [visibleCount, setVisibleCount] = useState<number>(PRIMARY_TABS.length);
+
+  useLayoutEffect(() => {
+    const bar = barRef.current;
+    const measure = measureRef.current;
+    if (!bar || !measure) return;
+    const GAP = 4; // gap-1
+    const recompute = () => {
+      const style = getComputedStyle(bar);
+      const avail = bar.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      const nodes = Array.from(measure.children) as HTMLElement[];
+      const tabWidths = nodes.slice(0, PRIMARY_TABS.length).map((n) => n.offsetWidth);
+      const moreWidth = nodes[PRIMARY_TABS.length]?.offsetWidth ?? 0;
+      // "More" is always shown (it holds MORE_TABS), so reserve room for it up front.
+      let used = moreWidth;
+      let count = 0;
+      for (const w of tabWidths) {
+        if (used + GAP + w > avail) break;
+        used += GAP + w;
+        count++;
+      }
+      setVisibleCount(count);
+    };
+    recompute();
+    const ro = new ResizeObserver(recompute);
+    ro.observe(bar);
+    return () => ro.disconnect();
+  }, []);
+
+  const visibleTabs = PRIMARY_TABS.slice(0, visibleCount);
+  const overflowTabs: readonly BuilderTab[] = [...PRIMARY_TABS.slice(visibleCount), ...MORE_TABS];
+  const moreActive = overflowTabs.find((t) => t.v === activeTab) || null;
+  // Size the measured "More" for its widest possible label so a selection never re-overflows.
+  const widestLabel = [...PRIMARY_TABS, ...MORE_TABS].reduce((a, t) => (t.label.length > a.label.length ? t : a));
+
+  return (
+    <div ref={barRef} className="relative flex items-center gap-1 overflow-hidden border-b px-2 py-2">
+      {/* Hidden measuring row: every primary tab + a worst-case "More" trigger. */}
+      <div
+        ref={measureRef}
+        aria-hidden
+        className="pointer-events-none invisible absolute left-0 top-0 flex items-center gap-1"
+      >
+        {PRIMARY_TABS.map((t) => (
+          <TabPill key={t.v} active={false} onClick={() => {}} icon={t.icon}>
+            {t.label}
+          </TabPill>
+        ))}
+        <MoreTrigger active={widestLabel} />
+      </div>
+
+      {visibleTabs.map((t) => (
+        <TabPill key={t.v} active={activeTab === t.v} onClick={() => onSelect(t.v)} icon={t.icon}>
+          {t.label}
+        </TabPill>
+      ))}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <MoreTrigger active={moreActive} className="ml-auto" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {overflowTabs.map((t) => (
+            <DropdownMenuItem key={t.v} onClick={() => onSelect(t.v)} className="gap-2">
+              <t.icon className="h-4 w-4" /> {t.label}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  );
+}
+
+const MoreTrigger = forwardRef<
+  HTMLButtonElement,
+  { active: BuilderTab | null } & React.ButtonHTMLAttributes<HTMLButtonElement>
+>(function MoreTrigger({ active, className, ...props }, ref) {
+  return (
+    <button
+      ref={ref}
+      {...props}
+      className={cn(
+        'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
+        active
+          ? 'bg-[hsl(var(--copper))] text-white shadow-sm'
+          : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
+        className,
+      )}
+    >
+      {active ? <active.icon className="h-3.5 w-3.5" /> : null}
+      {active ? active.label : 'More'}
+      <ChevronDown className="h-3.5 w-3.5 opacity-70" />
+    </button>
+  );
+});
+
 function TabPill({
   active,
   onClick,
@@ -807,7 +879,7 @@ function TabPill({
     <button
       onClick={onClick}
       className={cn(
-        'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
+        'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
         active
           ? 'bg-[hsl(var(--copper))] text-white shadow-sm'
           : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',

@@ -1,6 +1,8 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: 'standalone',
+  // Hide the floating Next.js dev-tools "N" badge in development.
+  devIndicators: false,
   serverExternalPackages: [],
   images: {
     domains: ['localhost', '127.0.0.1'],

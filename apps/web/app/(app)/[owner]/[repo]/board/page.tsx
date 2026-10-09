@@ -214,7 +214,13 @@ export default function BoardPage() {
       )}
 
       {!loading && !error && project && (
-        <KanbanBoard project={project} user={user} owner={owner} repo={repo} />
+        <KanbanBoard
+          project={project}
+          user={user}
+          owner={owner}
+          repo={repo}
+          openHref={`/projects/${project.id}?owner=${owner}&repo=${repo}`}
+        />
       )}
     </div>
   );
