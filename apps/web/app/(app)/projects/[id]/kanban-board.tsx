@@ -53,6 +53,8 @@ import {
   GripVertical,
   BarChart3,
   Kanban,
+  ExternalLink,
+  CheckCircle2,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -112,6 +114,9 @@ interface KanbanBoardProps {
   // card's issue repository as a best-effort fallback.
   owner?: string;
   repo?: string;
+  // When set, the board is embedded in another page: render a compact one-line header
+  // (title + state) with an "Open" link to the standalone board instead of the full header.
+  openHref?: string;
 }
 
 // Backend response shapes (subset).
@@ -397,7 +402,7 @@ function DroppableColumn({
 
 // ---- Main board component ----
 
-export function KanbanBoard({ project, user, owner, repo }: KanbanBoardProps) {
+export function KanbanBoard({ project, user, owner, repo, openHref }: KanbanBoardProps) {
   const [columns, setColumns] = useState(project.columns);
   const [isAddingColumn, setIsAddingColumn] = useState(false);
   const [isAddingCard, setIsAddingCard] = useState<string | null>(null);
@@ -753,6 +758,46 @@ export function KanbanBoard({ project, user, owner, repo }: KanbanBoardProps) {
     <div className="h-screen flex flex-col">
       {/* Header */}
       <div className="border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
+        {openHref ? (
+          <div className="space-y-1 px-4 py-3">
+            <div className="flex items-center justify-between gap-4">
+              <h1 className="min-w-0 truncate text-xl font-bold">{project.title}</h1>
+              <div className="flex shrink-0 items-center gap-3">
+                <Button size="sm" asChild>
+                  <Link href={openHref}>
+                    <ExternalLink className="mr-1.5 h-4 w-4" />
+                    Open
+                  </Link>
+                </Button>
+                <div className="flex shrink-0 -space-x-1">
+                  {[project.owner, ...project.collaborators].slice(0, 4).map((collaborator, index) => (
+                    <Avatar key={index} className="h-8 w-8 border-2 border-background">
+                      <AvatarFallback className="text-xs">
+                        {collaborator.username.charAt(0).toUpperCase()}
+                      </AvatarFallback>
+                    </Avatar>
+                  ))}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-4">
+              <p className="min-w-0 flex-1 text-muted-foreground">{project.description}</p>
+              <div className="flex shrink-0 items-center gap-2.5 rounded-full border bg-muted/40 px-3 py-1 text-sm">
+                <CheckCircle2 className="h-4 w-4 text-primary" />
+                <span>
+                  <span className="font-semibold text-foreground">{doneCards}</span>
+                  <span className="text-muted-foreground"> / {totalCards} cards completed</span>
+                </span>
+                <div className="h-1.5 w-16 overflow-hidden rounded-full bg-muted">
+                  <div
+                    className="h-full rounded-full bg-primary transition-all"
+                    style={{ width: `${totalCards ? (doneCards / totalCards) * 100 : 0}%` }}
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : (
         <div className="container mx-auto px-4 py-4">
           <div className="flex items-center justify-between">
             <div className="space-y-1">
@@ -796,6 +841,7 @@ export function KanbanBoard({ project, user, owner, repo }: KanbanBoardProps) {
             </div>
           </div>
         </div>
+        )}
       </div>
 
       {/* Error banner */}
