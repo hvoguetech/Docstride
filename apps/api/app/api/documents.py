@@ -135,11 +135,20 @@ def _schedule_onyx_index(document_id) -> None:
     off the request path. Best-effort/fail-open: no broker or Onyx disabled → no-op."""
     if not settings.ONYX_AUTO_INDEX_DOCS:
         return
+
+    def _enqueue() -> None:
+        try:
+            from ..tasks.onyx_tasks import onyx_index_document
+            onyx_index_document.delay(str(document_id))
+        except Exception:
+            logger.debug("could not enqueue onyx index for document %s", document_id, exc_info=True)
+
+    # Publishing to the broker can block for many seconds while Celery retries an unreachable
+    # Redis (e.g. local dev without Redis), so enqueue from a worker thread instead of the request.
     try:
-        from ..tasks.onyx_tasks import onyx_index_document
-        onyx_index_document.delay(str(document_id))
-    except Exception:
-        logger.debug("could not enqueue onyx index for document %s", document_id, exc_info=True)
+        asyncio.get_running_loop().run_in_executor(None, _enqueue)
+    except RuntimeError:
+        _enqueue()
 
 
 def get_repository_or_404(owner: str, repo: str, db: Session, current_user: User) -> Repository:
