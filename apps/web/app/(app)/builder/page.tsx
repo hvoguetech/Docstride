@@ -25,6 +25,8 @@ import { BuilderDecisions } from './builder-decisions';
 import { BuilderRuns } from './builder-runs';
 import { BuilderContext } from './builder-context';
 import { BuilderSpec } from './builder-spec';
+import { BuilderDesign } from './builder-design';
+import { ARTIFACT_EDITORS_ENABLED } from '@/lib/editors/feature-flag';
 import { SpecQuestionsPanel } from '../[owner]/[repo]/docs/[docId]/spec-questions-panel';
 import { ImportRepoDialog } from '@/components/builder/import-repo-dialog';
 import { Tabs, TabsContent } from '@/components/ui/tabs';
@@ -739,11 +741,17 @@ export default function BuilderPage() {
               </TabsContent>
 
               <TabsContent value="design" className="mt-0">
-                <EmptyState
-                  icon={PenTool}
-                  title="Design"
-                  blurb="Design artifacts and mockups for the active spec will render here (Figma integration is a later phase)."
-                />
+                {ARTIFACT_EDITORS_ENABLED && owner && repo && activeDocId ? (
+                  <BuilderDesign owner={owner} repo={repo} docId={activeDocId} specTitle={activeSpecRow?.title} />
+                ) : (
+                  <EmptyState
+                    icon={PenTool}
+                    title="Design"
+                    blurb={ARTIFACT_EDITORS_ENABLED
+                      ? 'Pick or draft a project spec to add mockups, diagrams, data models and drawings linked to it.'
+                      : 'Design artifacts and mockups for the active spec will render here.'}
+                  />
+                )}
               </TabsContent>
 
               <TabsContent value="test" className="mt-0">

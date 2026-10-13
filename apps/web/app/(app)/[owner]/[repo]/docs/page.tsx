@@ -1,8 +1,12 @@
 'use client';
 import { formatDate } from '@/lib/format-date';
+import { KindPicker } from '@/components/artifacts/kind-picker';
+import { getEditor, isVisualKind } from '@/lib/editors/registry';
+import type { ArtifactKind } from '@/lib/editors/types';
+import { ARTIFACT_EDITORS_ENABLED } from '@/lib/editors/feature-flag';
 
-import { useRef, useState } from 'react';
-import { useParams, useRouter } from 'next/navigation';
+import { useEffect, useRef, useState } from 'react';
+import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { apiFetch, getToken, API_URL } from '@/lib/use-api';
 import { useApiQuery } from '@/lib/api-query';
 import { queryKeys } from '@/lib/query-keys';
@@ -77,6 +81,7 @@ interface ApiDocument {
   category_slug?: string | null;
   category_name?: string | null;
   is_template?: boolean;
+  artifact_kind?: string | null;
   current_revision?: {
     id: string;
     revision_number: number;
@@ -161,6 +166,7 @@ function mapApiDocument(d: ApiDocument): any {
     id: d.id,
     title: d.title,
     folderId: d.folder_id || null,
+    artifactKind: d.artifact_kind || 'markdown',
     contextType: d.context_type || 'durable_knowledge',
     contextStatus: d.context_status || 'active',
     categorySlug: d.category_slug || null,
@@ -298,21 +304,43 @@ export default function DocsPage() {
   // Optional file uploaded from within the New Document dialog (becomes the doc's content).
   const [newDocUpload, setNewDocUpload] = useState<{ name: string; content: string } | null>(null);
   const newDocFileRef = useRef<HTMLInputElement>(null);
+  // Typed artifacts: Document (markdown) or a visual kind (diagram / data model / mockup / drawing).
+  const [newDocKind, setNewDocKind] = useState<ArtifactKind>('markdown');
 
   const openNewDoc = () => {
     setNewDocTitle('Untitled Document');
     setNewDocCategory(activeSpecCat || 'none');
     setNewDocIsTemplate(false);
     setNewDocUpload(null);
+    setNewDocKind('markdown');
     setShowNewDoc(true);
   };
+  // The explorer's "New Document" link (from any doc page) lands here with ?new=document — open the
+  // dialog, then drop the param so closing the dialog doesn't reopen it.
+  const searchParams = useSearchParams();
+  const wantsNewDoc = searchParams?.get('new') === 'document';
+  const openedFromUrl = useRef(false);
+  useEffect(() => {
+    if (!wantsNewDoc || openedFromUrl.current) return;
+    openedFromUrl.current = true;
+    openNewDoc();
+    // Strip the param without a navigation (a router.replace here can land after the user has
+    // started filling the dialog and re-trigger this effect, resetting it).
+    window.history.replaceState(null, '', `/${owner}/${repo}/docs`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wantsNewDoc]);
+  // If the dialog opened before the methodology loaded, adopt its default type once it arrives.
+  useEffect(() => {
+    if (showNewDoc && activeSpecCat && newDocCategory === 'none') setNewDocCategory(activeSpecCat);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSpecCat]);
   const readNewDocFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
     if (!f) return;
     try {
       const content = await f.text();
       setNewDocUpload({ name: f.name, content });
-      const base = f.name.replace(/\.(md|markdown|mdx|txt)$/i, '');
+      const base = f.name.replace(/\.(md|markdown|mdx|txt|mmd|mermaid|prisma|html?|excalidraw|json)$/i, '');
       if (!newDocTitle.trim() || newDocTitle === 'Untitled Document') {
         setNewDocTitle(base || 'Untitled Document');
       }
@@ -322,6 +350,26 @@ export default function DocsPage() {
   };
   const submitNewDoc = async () => {
     setShowNewDoc(false);
+    if (isVisualKind(newDocKind)) {
+      // Visual artifact: the starter (or uploaded file) becomes the first revision's content_json.
+      const def = getEditor(newDocKind);
+      const title = newDocTitle.trim() || `Untitled ${def.label}`;
+      const content_json = newDocUpload ? def.fromUpload(newDocUpload.content) : def.empty();
+      if (creatingDoc) return;
+      setCreatingDoc(true);
+      try {
+        const result = await apiFetch<any>(`/repos/${owner}/${repo}/documents`, {
+          method: 'POST',
+          body: JSON.stringify({ title, artifact_kind: newDocKind, content_json }),
+        });
+        queryClient.invalidateQueries({ queryKey: queryKeys.docs.all(owner, repo) });
+        router.push(`/${owner}/${repo}/docs/${result.id}`);
+      } catch (err: any) {
+        toast.error(err?.message || 'Failed to create. Please try again.');
+        setCreatingDoc(false);
+      }
+      return;
+    }
     const cat = newDocCategory === 'none' ? undefined : newDocCategory;
     const title = newDocTitle.trim() || 'Untitled Document';
     let content = '';
@@ -450,6 +498,7 @@ export default function DocsPage() {
     id: d.id,
     title: d.title,
     folderId: d.folderId,
+    artifactKind: d.artifactKind,
   }));
   const treeFiles = documentsData.files.map((f) => ({
     id: f.id,
@@ -624,6 +673,12 @@ export default function DocsPage() {
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-4 py-2">
+              {ARTIFACT_EDITORS_ENABLED && (
+                <div className="space-y-1.5">
+                  <Label>Kind</Label>
+                  <KindPicker value={newDocKind} onChange={(k) => { setNewDocKind(k); setNewDocUpload(null); if (newDocFileRef.current) newDocFileRef.current.value = ''; }} />
+                </div>
+              )}
               <div className="space-y-1.5">
                 <Label htmlFor="new-doc-title">Title</Label>
                 <Input
@@ -633,6 +688,7 @@ export default function DocsPage() {
                   autoFocus
                 />
               </div>
+              {!isVisualKind(newDocKind) && (
               <div className="space-y-1.5">
                 <Label>Document type</Label>
                 <Select value={newDocCategory} onValueChange={setNewDocCategory}>
@@ -649,12 +705,13 @@ export default function DocsPage() {
                   </SelectContent>
                 </Select>
               </div>
+              )}
               <div className="space-y-1.5">
                 <Label>Upload a file (optional)</Label>
                 <input
                   ref={newDocFileRef}
                   type="file"
-                  accept=".md,.markdown,.mdx,.txt,text/markdown,text/plain"
+                  accept={isVisualKind(newDocKind) ? getEditor(newDocKind).uploadAccept : '.md,.markdown,.mdx,.txt,text/markdown,text/plain'}
                   onChange={readNewDocFile}
                   className="block w-full text-xs file:mr-2 file:rounded file:border file:bg-muted file:px-2 file:py-1 file:text-xs"
                 />
@@ -669,6 +726,10 @@ export default function DocsPage() {
                       clear
                     </button>
                   </p>
+                ) : isVisualKind(newDocKind) ? (
+                  <p className="text-[11px] text-muted-foreground">
+                    Leave empty to start from a sample; or upload a {getEditor(newDocKind).uploadAccept} file.
+                  </p>
                 ) : (
                   <p className="text-[11px] text-muted-foreground">
                     Leave empty to start from the type&rsquo;s structure; a .md/.txt file becomes this
@@ -676,6 +737,7 @@ export default function DocsPage() {
                   </p>
                 )}
               </div>
+              {!isVisualKind(newDocKind) && (
               <div className="flex items-center gap-2">
                 <Checkbox
                   id="new-doc-template"
@@ -686,6 +748,7 @@ export default function DocsPage() {
                   This is a reusable template
                 </Label>
               </div>
+              )}
             </div>
             <DialogFooter>
               <Button variant="outline" onClick={() => setShowNewDoc(false)} disabled={creatingDoc}>

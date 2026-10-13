@@ -7,6 +7,8 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import ReactMarkdown from 'react-markdown';
+import { mermaidMarkdownComponents } from '@/components/editors/mermaid/mermaid-block';
+import { ARTIFACT_EDITORS_ENABLED } from '@/lib/editors/feature-flag';
 import remarkGfm from 'remark-gfm';
 import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
@@ -310,7 +312,7 @@ export function BuilderSpec({ owner, repo, docId, refreshTick }: { owner: string
               </div>
               {viewingRev.content ? (
                 <div className={MD_CLASS}>
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{viewingRev.content}</ReactMarkdown>
+                  <ReactMarkdown remarkPlugins={[remarkGfm]} components={ARTIFACT_EDITORS_ENABLED ? mermaidMarkdownComponents : undefined}>{viewingRev.content}</ReactMarkdown>
                 </div>
               ) : (
                 <div className="text-sm text-muted-foreground">This revision has no content.</div>
@@ -338,7 +340,7 @@ export function BuilderSpec({ owner, repo, docId, refreshTick }: { owner: string
         </div>
       ) : body ? (
         <div className={MD_CLASS}>
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>{body}</ReactMarkdown>
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={ARTIFACT_EDITORS_ENABLED ? mermaidMarkdownComponents : undefined}>{body}</ReactMarkdown>
         </div>
       ) : (
         <div className="text-sm text-muted-foreground">

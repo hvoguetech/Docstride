@@ -14,6 +14,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { useMermaidHydration } from '@/components/editors/mermaid/hydrated-html';
 import { useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -124,6 +125,9 @@ export function DocAnnotationLayer({
   owner, repo, docId, html,
 }: { owner: string; repo: string; docId: string; html: string }) {
   const containerRef = useRef<HTMLDivElement>(null);
+  // ```mermaid blocks are drawn in shadow roots beside their (hidden) source, so the light-DOM
+  // text that annotations are anchored to is unchanged.
+  useMermaidHydration(containerRef, html);
   const anchorsRef = useRef<Map<string, Located>>(new Map());
   const reanchoredRef = useRef<Set<string>>(new Set());
   const router = useRouter();
