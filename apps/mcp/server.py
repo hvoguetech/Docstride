@@ -1027,6 +1027,138 @@ def update_document(doc_id: str, content: str, summary: str = "",
     })
 
 
+# ── Typed artifacts (mermaid / datamodel / mockup / excalidraw) ───────────────────────────
+
+_ARTIFACT_KINDS = ("mermaid", "datamodel", "mockup", "excalidraw")
+
+
+def _artifact_json(kind: str, content: str) -> dict:
+    """Map an agent-friendly string to the artifact's content_json.
+
+    mermaid → Mermaid source; datamodel → Prisma schema source; mockup → a full HTML page;
+    excalidraw → Excalidraw JSON (an object with ``elements`` or just the elements list).
+    """
+    import json as _json
+    if kind == "mermaid":
+        return {"source": content}
+    if kind == "datamodel":
+        return {"source": content, "layout": {}}
+    if kind == "mockup":
+        return {"html": content}
+    if kind == "excalidraw":
+        try:
+            parsed = _json.loads(content) if content else {"elements": []}
+        except ValueError as e:
+            raise ValueError(f"excalidraw content must be JSON: {e}") from e
+        if isinstance(parsed, list):
+            parsed = {"elements": parsed}
+        if not isinstance(parsed, dict):
+            raise ValueError("excalidraw content must be a JSON object or an elements list")
+        return {"elements": parsed.get("elements", []), "appState": parsed.get("appState", {}),
+                "files": parsed.get("files", {})}
+    raise ValueError(f"kind must be one of {', '.join(_ARTIFACT_KINDS)}")
+
+
+@mcp.tool()
+def create_artifact(kind: str, title: str, content: str = "", folder_id: str = "",
+                    spec_doc_id: str = "", owner: str = "", repo: str = "") -> Any:
+    """Create a visual artifact document: a Mermaid diagram, a data model, an HTML mockup, or an
+    Excalidraw drawing (kind = mermaid | datamodel | mockup | excalidraw).
+
+    `content` depends on kind: Mermaid source; a Prisma schema (``model User { ... }``); a full
+    HTML page for a mockup (rendered in a sandboxed frame — inline CSS/JS only); or Excalidraw
+    JSON ({"elements": [...]} or just the elements list). Leave it empty to start from a
+    starter template. `spec_doc_id` links the artifact to a spec so it shows in that spec's
+    Builder Design tab. Artifacts are not specs: no AC extraction or scoring runs on them.
+    Returns the created document (id, artifact_kind, current_revision)."""
+    o, r = _repo(owner, repo)
+    kind = (kind or "").strip().lower()
+    if kind not in _ARTIFACT_KINDS:
+        return {"error": f"kind must be one of {', '.join(_ARTIFACT_KINDS)}"}
+    payload: dict = {"title": title, "artifact_kind": kind}
+    if content:
+        try:
+            payload["content_json"] = _artifact_json(kind, content)
+        except ValueError as e:
+            return {"error": str(e)}
+    if folder_id:
+        payload["folder_id"] = folder_id
+    created = _request("POST", f"/repos/{o}/{r}/documents", json=payload)
+    if spec_doc_id and isinstance(created, dict) and created.get("id"):
+        _request("POST", f"/repos/{o}/{r}/documents/{spec_doc_id}/references/{created['id']}")
+    return created
+
+
+@mcp.tool()
+def update_artifact(doc_id: str, content: str, summary: str = "",
+                    owner: str = "", repo: str = "") -> Any:
+    """Save a new revision of a visual artifact (replaces its content). `content` uses the same
+    format as create_artifact for the document's kind — read it first with get_artifact, edit,
+    and send the whole thing back. Refused while the document is locked (409)."""
+    o, r = _repo(owner, repo)
+    doc = _request("GET", f"/repos/{o}/{r}/documents/{doc_id}")
+    if isinstance(doc, dict) and doc.get("error"):
+        return doc  # not found / no access — surface the API's reason
+    kind = (doc or {}).get("artifact_kind") if isinstance(doc, dict) else None
+    if kind not in _ARTIFACT_KINDS:
+        return {"error": "Not a visual artifact; use update_document for specs/markdown documents."}
+    try:
+        content_json = _artifact_json(kind, content)
+    except ValueError as e:
+        return {"error": str(e)}
+    if kind == "datamodel":  # keep the human-arranged layout unless the agent replaces it
+        prev = ((doc.get("current_revision") or {}).get("content_json") or {}).get("layout") or {}
+        content_json["layout"] = prev
+    return _request("POST", f"/repos/{o}/{r}/agent/documents/{doc_id}/artifact-revision", json={
+        "content_json": content_json, "summary": summary or None,
+    })
+
+
+@mcp.tool()
+def get_artifact(doc_id: str, owner: str = "", repo: str = "") -> Any:
+    """Read a visual artifact: its kind, title, revision number and content (Mermaid / Prisma
+    source, mockup HTML, or Excalidraw JSON)."""
+    import json as _json
+    o, r = _repo(owner, repo)
+    doc = _request("GET", f"/repos/{o}/{r}/documents/{doc_id}")
+    if not isinstance(doc, dict) or "id" not in doc:
+        return doc
+    rev = doc.get("current_revision") or {}
+    cj = rev.get("content_json") or {}
+    kind = doc.get("artifact_kind", "markdown")
+    if kind in ("mermaid", "datamodel"):
+        content = cj.get("source", "")
+    elif kind == "mockup":
+        content = cj.get("html", "")
+    elif kind == "excalidraw":
+        content = _json.dumps({"elements": cj.get("elements", [])})
+    else:
+        content = rev.get("content_text", "")
+    return {"id": doc["id"], "title": doc.get("title"), "artifact_kind": kind,
+            "revision_number": rev.get("revision_number"), "content": content,
+            "is_locked": doc.get("is_locked", False)}
+
+
+@mcp.tool()
+def list_artifacts(kind: str = "", spec_doc_id: str = "", owner: str = "", repo: str = "") -> Any:
+    """List visual artifacts in the repo (optionally one kind: mermaid | datamodel | mockup |
+    excalidraw). With `spec_doc_id`, list only artifacts linked to that spec."""
+    o, r = _repo(owner, repo)
+    kinds = kind.strip().lower() if kind else ",".join(_ARTIFACT_KINDS)
+    listed = _request("GET", f"/repos/{o}/{r}/documents", params={"kind": kinds})
+    if isinstance(listed, dict) and listed.get("error"):
+        return listed
+    docs = listed.get("documents", []) if isinstance(listed, dict) else []
+    if spec_doc_id:
+        refs = _request("GET", f"/repos/{o}/{r}/documents/{spec_doc_id}/references")
+        if isinstance(refs, dict) and refs.get("error"):
+            return refs
+        ref_ids = {d.get("id") for d in (refs if isinstance(refs, list) else (refs or {}).get("documents", []))}
+        docs = [d for d in docs if d.get("id") in ref_ids]
+    return [{"id": d["id"], "title": d.get("title"), "artifact_kind": d.get("artifact_kind"),
+             "updated_at": d.get("updated_at")} for d in docs]
+
+
 @mcp.tool()
 def list_folders(owner: str = "", repo: str = "") -> Any:
     """List the repo's document folders (id, name, parent_id, path). Use to see the folder
