@@ -107,6 +107,10 @@ class DocumentCreate(BaseModel):
     category: Optional[str] = Field(None, description="Category slug or name, e.g. 'architecture' / 'Product Spec'")
     category_id: Optional[uuid.UUID] = Field(None, description="Explicit category id (overrides 'category')")
     is_template: bool = Field(False, description="This doc is a reusable template/skeleton, not real content")
+    # Typed artifacts: markdown (default, the Tiptap spec/document) | mermaid | datamodel | mockup |
+    # excalidraw. Fixed at creation. Visual kinds store editor JSON in content_json (see
+    # app/core/artifact_kinds.py); omit content_json to start from the kind's starter content.
+    artifact_kind: Optional[str] = Field(None, description="markdown | mermaid | datamodel | mockup | excalidraw")
 
 
 class DocumentUpdate(BaseModel):
@@ -174,6 +178,8 @@ class DocumentResponse(BaseModel):
     category_slug: Optional[str] = None
     category_name: Optional[str] = None
     is_template: bool = False
+    # Typed artifacts: which editor opens this document (markdown = spec/document).
+    artifact_kind: str = "markdown"
     # What project context the writer grounded the last generation on (atlas #401): {specs, code, issues}.
     grounding: Optional[dict] = None
     # Custom metadata values (DMS governance): { field_key: value }.
