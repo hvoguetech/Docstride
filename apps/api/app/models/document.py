@@ -325,6 +325,16 @@ class Document(Base):
     # spec gate (readiness→agent_ready, engineer-owned); sign-off applies to ANY document type.
     signoff_status = Column(String(20), nullable=True)  # None | "pending" | "approved" | "rejected"
     signed_off_at = Column(DateTime(timezone=True), nullable=True)
+    # Typed artifacts: which editor opens this document and whether it is a spec. "markdown" is
+    # every existing (Tiptap) document; mermaid | datamodel | mockup | excalidraw are visual
+    # artifacts whose revisions store editor-native JSON (see app/core/artifact_kinds.py).
+    artifact_kind = Column(
+        String(32),
+        nullable=False,
+        server_default="markdown",
+        default="markdown",
+        index=True,
+    )
     # Orthogonal to category: this doc is a reusable template/skeleton, not real content.
     is_template = Column(
         Boolean,

@@ -15,7 +15,7 @@ import { WorkspaceShareDialog, type ShareTarget } from '@/app/(app)/documents/sh
 import { Loader2 } from 'lucide-react';
 
 interface WsFolder { id: string; name: string; parent_id: string | null; path?: string | null }
-interface WsDoc { id: string; title: string; folder_id: string | null }
+interface WsDoc { id: string; title: string; folder_id: string | null; artifact_kind?: string | null }
 interface FolderNode {
   id: string; name: string; path: string; parentId: string | null;
   documentCount: number; children: FolderNode[];
@@ -49,7 +49,7 @@ export function WorkspaceDocsSidebar({ slug, activeDocId, onSelectDoc, canManage
     ['ws-folders', slug], `/workspaces/${slug}/folders`);
 
   const documents = useMemo(
-    () => (docsResp?.documents ?? []).map((d) => ({ id: d.id, title: d.title, folderId: d.folder_id ?? null })),
+    () => (docsResp?.documents ?? []).map((d) => ({ id: d.id, title: d.title, folderId: d.folder_id ?? null, artifactKind: d.artifact_kind ?? 'markdown' })),
     [docsResp],
   );
   const tree = useMemo(() => buildTree(folders ?? [], docsResp?.documents ?? []), [folders, docsResp]);

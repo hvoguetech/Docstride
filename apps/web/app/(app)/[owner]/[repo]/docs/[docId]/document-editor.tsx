@@ -17,6 +17,7 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { MentionTextarea } from '@/components/mention-textarea';
 import { RichTextEditor } from '@/components/rich-text-editor';
+import { HydratedHtml } from '@/components/editors/mermaid/hydrated-html';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
@@ -211,9 +212,14 @@ function renderMarkdown(text: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
 
-  // Code blocks (```)
-  html = html.replace(/```(\w*)\n([\s\S]*?)```/g, (_match, _lang, code) => {
-    return `<pre class="bg-muted rounded-md p-4 overflow-x-auto my-4 text-sm"><code>${code.trim()}</code></pre>`;
+  // Code blocks (```) are lifted out before the inline/line rules below and restored at the end,
+  // so their contents are never turned into headings, lists, <p>s, links or emphasis. The language
+  // is kept as data-lang (```mermaid blocks are drawn as diagrams by useMermaidHydration).
+  const codeBlocks: string[] = [];
+  html = html.replace(/```(\w*)\n([\s\S]*?)```/g, (_match, lang, code) => {
+    const langAttr = lang ? ` data-lang="${lang}"` : '';
+    codeBlocks.push(`<pre${langAttr} class="bg-muted rounded-md p-4 overflow-x-auto my-4 text-sm"><code>${code.trim()}</code></pre>`);
+    return `<codeblock-${codeBlocks.length - 1}></codeblock-${codeBlocks.length - 1}>`;
   });
 
   // Headings
@@ -275,6 +281,9 @@ function renderMarkdown(text: string): string {
 
   // Remove empty paragraphs
   html = html.replace(/<p class="my-2 leading-relaxed"><\/p>/g, '');
+
+  // Restore the code blocks lifted out above.
+  html = html.replace(/<codeblock-(\d+)><\/codeblock-\1>/g, (_m, i) => codeBlocks[Number(i)] ?? '');
 
   return html;
 }
@@ -1842,11 +1851,9 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
                 {/* Preview pane */}
                 {showPreview && (
                   <div className="w-1/2 p-4 overflow-auto max-h-[700px]">
-                    <div
+                    <HydratedHtml
                       className="prose prose-sm dark:prose-invert max-w-none"
-                      dangerouslySetInnerHTML={{
-                        __html: renderMarkdown(content),
-                      }}
+                      html={renderMarkdown(content)}
                     />
                   </div>
                 )}
@@ -2399,9 +2406,9 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
                 ))}
               </pre>
             ) : viewRevContent ? (
-              <div
+              <HydratedHtml
                 className="prose prose-sm dark:prose-invert max-w-none"
-                dangerouslySetInnerHTML={{ __html: renderMarkdown(viewRevContent) }}
+                html={renderMarkdown(viewRevContent)}
               />
             ) : (
               <p className="text-sm text-muted-foreground italic">

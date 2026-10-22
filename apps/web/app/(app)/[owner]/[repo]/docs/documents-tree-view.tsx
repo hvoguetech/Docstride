@@ -1,5 +1,6 @@
 'use client';
 
+import { KindIcon } from '@/components/artifacts/kind-icon';
 import { useState, useRef, useEffect, createContext, useContext } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
@@ -33,7 +34,7 @@ const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000';
 // --- Types ---
 
 interface FileItem { id: string; name: string; mimeType: string; folderId: string | null; }
-interface DocumentItem { id: string; title: string; folderId: string | null; }
+interface DocumentItem { id: string; title: string; folderId: string | null; artifactKind?: string | null; }
 interface FolderNode {
   id: string; name: string; path: string; parentId: string | null;
   documentCount: number; children: FolderNode[];
@@ -270,7 +271,7 @@ function DocRow({ doc, owner, repo, level, activeDocId }: {
       ) : (
         <span className="w-5 shrink-0" />
       )}
-      <FileText className="h-4 w-4 text-primary shrink-0" />
+      <KindIcon kind={doc.artifactKind} className="h-4 w-4 text-primary shrink-0" />
       {a.selectMode ? (
         <button type="button" onClick={() => a.toggleDoc(doc.id)} className="flex-1 text-sm truncate text-left">
           {doc.title}

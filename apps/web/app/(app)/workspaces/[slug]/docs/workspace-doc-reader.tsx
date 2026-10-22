@@ -17,10 +17,16 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Loader2, Lock, FolderInput, PenLine } from 'lucide-react';
 import { RepoDocSurface } from '@/app/(app)/[owner]/[repo]/docs/[docId]/repo-doc-surface';
+import { ArtifactViewer } from '@/components/artifacts/artifact-viewer';
+import { KindIcon } from '@/components/artifacts/kind-icon';
+import { mermaidMarkdownComponents } from '@/components/editors/mermaid/mermaid-block';
+import { isVisualKind, kindLabel } from '@/lib/editors/registry';
+import { ARTIFACT_EDITORS_ENABLED } from '@/lib/editors/feature-flag';
 
-interface Revision { id: string; content_html?: string; content_text?: string }
+interface Revision { id: string; content_html?: string; content_text?: string; content_json?: unknown }
 interface WorkspaceDoc {
   id: string; title: string; readiness?: string | null; is_locked?: boolean;
+  artifact_kind?: string | null;
   // owner/repo are set for repo-bound docs (null for repo-less specs) — atlas #449.
   repository_id?: string | null; owner?: string | null; repo?: string | null;
   current_revision?: Revision | null;
@@ -110,6 +116,8 @@ export function WorkspaceDocReader({ slug, docId }: { slug: string; docId: strin
   const md = doc.current_revision?.content_text?.trim();
   const html = doc.current_revision?.content_html?.trim();
   const readiness = doc.readiness ? (READINESS_LABEL[doc.readiness] ?? doc.readiness) : null;
+  // Repo-less typed artifacts are read-only here (revisions are repo-scoped); attach to a project to edit.
+  const visualKind = ARTIFACT_EDITORS_ENABLED && isVisualKind(doc.artifact_kind) ? doc.artifact_kind : null;
 
   return (
     <div className="max-w-3xl">
@@ -117,14 +125,19 @@ export function WorkspaceDocReader({ slug, docId }: { slug: string; docId: strin
         <h1 className="text-2xl font-semibold tracking-tight">{doc.title || 'Untitled spec'}</h1>
         {readiness && <Badge variant="secondary">{readiness}</Badge>}
         {doc.is_locked && <Badge variant="outline" className="gap-1"><Lock className="h-3 w-3" /> Locked</Badge>}
+        {visualKind && <Badge variant="outline" className="gap-1"><KindIcon kind={visualKind} className="h-3 w-3" /> {kindLabel(visualKind)}</Badge>}
         {/* Open this spec in the Builder to refine it via chat (atlas #446). */}
-        <Button asChild size="sm" variant="outline" className="ml-auto h-8 gap-1.5">
+        {!visualKind && <Button asChild size="sm" variant="outline" className="ml-auto h-8 gap-1.5">
           <Link href={`/builder?ws=${slug}&doc=${docId}`}><PenLine className="h-3.5 w-3.5" /> Open in Builder</Link>
-        </Button>
+        </Button>}
       </div>
-      {md ? (
+      {visualKind ? (
+        <div className="h-[560px] overflow-hidden rounded-lg border">
+          <ArtifactViewer kind={visualKind} contentJson={doc.current_revision?.content_json} />
+        </div>
+      ) : md ? (
         <article className="prose prose-sm max-w-none dark:prose-invert">
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>{md}</ReactMarkdown>
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={ARTIFACT_EDITORS_ENABLED ? mermaidMarkdownComponents : undefined}>{md}</ReactMarkdown>
         </article>
       ) : html ? (
         <article className="prose prose-sm max-w-none dark:prose-invert" dangerouslySetInnerHTML={{ __html: html }} />
@@ -140,8 +153,9 @@ export function WorkspaceDocReader({ slug, docId }: { slug: string; docId: strin
             <FolderInput className="h-4 w-4 text-muted-foreground" /> Attach to a project
           </div>
           <p className="mt-1 text-xs text-muted-foreground">
-            This spec has no project yet. Attach it to a project to edit, refine, and break it into
-            work — it then appears on that project’s Spec Board.
+            {visualKind
+              ? 'This artifact has no project yet. Attach it to a project to edit it and keep version history.'
+              : 'This spec has no project yet. Attach it to a project to edit, refine, and break it into work — it then appears on that project’s Spec Board.'}
           </p>
           {projects.length === 0 ? (
             <p className="mt-3 text-xs text-muted-foreground">No projects in this workspace yet.</p>

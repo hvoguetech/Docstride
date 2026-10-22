@@ -28,6 +28,7 @@ from ..models.user import User
 from ..models.repository import Repository
 from ..models.document import Document, DocumentRevision, DocumentLockLog, Folder, DocumentReview, DocumentComment, SpecSection, AcceptanceCriterion, ACStatus, ContextType, ContextStatus, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, DocumentVerification, DocumentSignoff, SpecQuestion, next_ac_ref
 from ..services import context_taxonomy
+from ..core import artifact_kinds
 from ..services import document_categories
 from ..schemas.document import (
     DocumentCreate,
@@ -134,11 +135,20 @@ def _schedule_onyx_index(document_id) -> None:
     off the request path. Best-effort/fail-open: no broker or Onyx disabled → no-op."""
     if not settings.ONYX_AUTO_INDEX_DOCS:
         return
+
+    def _enqueue() -> None:
+        try:
+            from ..tasks.onyx_tasks import onyx_index_document
+            onyx_index_document.delay(str(document_id))
+        except Exception:
+            logger.debug("could not enqueue onyx index for document %s", document_id, exc_info=True)
+
+    # Publishing to the broker can block for many seconds while Celery retries an unreachable
+    # Redis (e.g. local dev without Redis), so enqueue from a worker thread instead of the request.
     try:
-        from ..tasks.onyx_tasks import onyx_index_document
-        onyx_index_document.delay(str(document_id))
-    except Exception:
-        logger.debug("could not enqueue onyx index for document %s", document_id, exc_info=True)
+        asyncio.get_running_loop().run_in_executor(None, _enqueue)
+    except RuntimeError:
+        _enqueue()
 
 
 def get_repository_or_404(owner: str, repo: str, db: Session, current_user: User) -> Repository:
@@ -197,6 +207,7 @@ async def list_documents(
     category: Optional[str] = Query(None, description="Filter by category slug or name"),
     is_template: Optional[bool] = Query(None, description="Filter to (or exclude) template documents"),
     include_archived: bool = Query(False, description="Include superseded/deprecated documents"),
+    kind: Optional[str] = Query(None, description="Filter by artifact kind: markdown|mermaid|datamodel|mockup|excalidraw (comma-separated allowed)"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),  # agents may read linked docs (repo-access still enforced)
 ):
@@ -236,6 +247,15 @@ async def list_documents(
     # Template filter
     if is_template is not None:
         query = query.filter(Document.is_template.is_(is_template))
+
+    # Typed-artifact filter (e.g. ?kind=mockup,mermaid for the Builder Design tab)
+    if kind:
+        try:
+            kinds = [artifact_kinds.coerce_kind(k) for k in kind.split(",") if k.strip()]
+        except artifact_kinds.ArtifactValidationError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        if kinds:
+            query = query.filter(Document.artifact_kind.in_(kinds))
 
     # Hide superseded/deprecated units by default
     if not include_archived:
@@ -315,7 +335,7 @@ async def specs_overview(
     repository = get_repository_or_404(owner, repo, db, current_user)
     docs = (
         db.query(Document)
-        .filter(Document.repository_id == repository.id,
+        .filter(Document.artifact_kind == "markdown", Document.repository_id == repository.id,
                 Document.context_status == ContextStatus.active)
         .order_by(Document.updated_at.desc())
         .all()
@@ -681,6 +701,21 @@ async def create_document(
     """Create a new document together with its first revision."""
     repository = get_repository_or_404(owner, repo, db, current_user)
 
+    # Typed artifacts: resolve + validate the kind and its first revision up front (422 on bad input).
+    try:
+        artifact_kind = artifact_kinds.coerce_kind(doc_data.artifact_kind)
+        first_json = doc_data.content_json
+        if artifact_kind != artifact_kinds.MARKDOWN and (
+            "content_json" not in doc_data.model_fields_set or not first_json
+        ):
+            first_json = artifact_kinds.empty_content(artifact_kind)
+        first_rev = artifact_kinds.normalize_revision(
+            artifact_kind, first_json, doc_data.content_html, doc_data.content_text
+        )
+    except artifact_kinds.ArtifactValidationError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    is_spec = artifact_kinds.is_spec_kind(artifact_kind)
+
     # Validate folder belongs to this repository (if provided)
     if doc_data.folder_id is not None:
         folder = db.query(Folder).filter(
@@ -708,6 +743,14 @@ async def create_document(
         else existing_q.filter(Document.folder_id == doc_data.folder_id)
     )
     existing = existing_q.first()
+    if existing is not None and (existing.artifact_kind or "markdown") != artifact_kind:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"A {existing.artifact_kind} document named '{doc_data.title}' already exists here; "
+                f"choose another title for this {artifact_kind}."
+            ),
+        )
     if existing is not None:
         if existing.is_locked:
             locked_username = existing.locked_by.username if existing.locked_by else "an agent"
@@ -726,9 +769,9 @@ async def create_document(
             revision_number=max_rev + 1,
             editor_id=current_user.id,
             title=existing.title,
-            content_json=doc_data.content_json,
-            content_html=doc_data.content_html,
-            content_text=doc_data.content_text,
+            content_json=first_rev.content_json,
+            content_html=first_rev.content_html,
+            content_text=first_rev.content_text,
             summary=doc_data.summary or f"Re-upload (revision {max_rev + 1})",
         )
         db.add(new_rev)
@@ -755,9 +798,10 @@ async def create_document(
         db.commit()
         db.refresh(existing)
         db.refresh(new_rev)
-        _schedule_spec_extraction(existing.id)
-        _schedule_spec_scoring(existing.id)
-        _schedule_spec_structure(existing.id)
+        if is_spec:
+            _schedule_spec_extraction(existing.id)
+            _schedule_spec_scoring(existing.id)
+            _schedule_spec_structure(existing.id)
         resp = DocumentDetailResponse.model_validate(existing)
         resp.current_revision = DocumentRevisionResponse.model_validate(new_rev)
         return resp
@@ -822,7 +866,8 @@ async def create_document(
         expires_at=expires_at,
         supersedes_id=doc_data.supersedes_id,
         category_id=category.id if category else None,
-        is_template=bool(doc_data.is_template),
+        is_template=bool(doc_data.is_template) and is_spec,
+        artifact_kind=artifact_kind,
     )
     db.add(document)
     db.flush()  # get document.id
@@ -854,9 +899,9 @@ async def create_document(
         revision_number=1,
         editor_id=current_user.id,
         title=doc_data.title,
-        content_json=doc_data.content_json,
-        content_html=doc_data.content_html,
-        content_text=doc_data.content_text,
+        content_json=first_rev.content_json,
+        content_html=first_rev.content_html,
+        content_text=first_rev.content_text,
         summary=doc_data.summary or "Initial revision",
     )
     db.add(revision)
@@ -869,16 +914,17 @@ async def create_document(
     db.refresh(document)
     db.refresh(revision)
 
-    _schedule_spec_extraction(document.id)  # draft AC + test specs for human review
-    _schedule_spec_scoring(document.id)     # advisory quality scores (non-blocking)
-    _schedule_spec_structure(document.id)   # required-structure coverage for the spec type
+    if is_spec:  # typed artifacts (diagrams, mockups, drawings) are not specs
+        _schedule_spec_extraction(document.id)  # draft AC + test specs for human review
+        _schedule_spec_scoring(document.id)     # advisory quality scores (non-blocking)
+        _schedule_spec_structure(document.id)   # required-structure coverage for the spec type
     _schedule_doc_embedding(document.id)    # pgvector-embed the new chunks for hybrid retrieval
     _schedule_onyx_index(document.id)        # index into the workspace KB (per-workspace project)
 
     # @mentions in the spec/document body (from the first revision's text).
     mentions.sync_mentions_safe(
         db, source_type="spec_body", source_id=document.id,
-        text=doc_data.content_text, author_id=current_user.id, repository=repository,
+        text=first_rev.content_text, author_id=current_user.id, repository=repository,
     )
 
     resp = DocumentDetailResponse.model_validate(document)
@@ -2162,6 +2208,9 @@ async def create_revision(
 
     # Section-scoped apply (atlas — Spec Agent §3): splice the one section into the current revision
     # server-side (single source of truth) so only that section changes; content_* may be omitted.
+    kind = document.artifact_kind or artifact_kinds.MARKDOWN
+    if rev_data.section_title and rev_data.section_content is not None and kind != artifact_kinds.MARKDOWN:
+        raise HTTPException(status_code=422, detail=f"Section edits apply to markdown specs, not {kind} artifacts")
     if rev_data.section_title and rev_data.section_content is not None:
         from ..services import doc_rules
         cur = db.query(DocumentRevision).filter(
@@ -2174,9 +2223,15 @@ async def create_revision(
         content_json = {"type": "doc", "format": "markdown", "source": spliced}
         summary = rev_data.summary or f'Applied Spec Agent change to "{rev_data.section_title}"'
     else:
-        content_text = rev_data.content_text
-        content_html = rev_data.content_html
-        content_json = rev_data.content_json
+        try:
+            normalized = artifact_kinds.normalize_revision(
+                kind, rev_data.content_json, rev_data.content_html, rev_data.content_text
+            )
+        except artifact_kinds.ArtifactValidationError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        content_text = normalized.content_text
+        content_html = normalized.content_html
+        content_json = normalized.content_json
         summary = rev_data.summary
 
     revision = DocumentRevision(

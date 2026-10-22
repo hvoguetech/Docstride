@@ -16,6 +16,7 @@ from ..models.project import Project, ProjectColumn, ProjectState
 from ..models.release import Release, ReleaseState
 from ..models.issue import Issue, IssueState, Milestone
 from ..models.document import Document, DocumentRevision, Folder, ContextStatus
+from ..core import artifact_kinds
 from ..models.document_share import DocumentShare, SHARE_ROLES
 from ..schemas.document import (
     DocumentCreate,
@@ -451,6 +452,7 @@ async def create_workspace_milestone(
 async def list_workspace_documents(
     slug: str,
     include_archived: bool = Query(False, description="Include superseded/deprecated documents"),
+    kind: Optional[str] = Query(None, description="Filter by artifact kind (comma-separated allowed)"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -467,6 +469,13 @@ async def list_workspace_documents(
     query = db.query(Document).filter(Document.workspace_id == workspace.id)
     if not include_archived:
         query = query.filter(Document.context_status == ContextStatus.active)
+    if kind:
+        try:
+            kinds = [artifact_kinds.coerce_kind(k) for k in kind.split(",") if k.strip()]
+        except artifact_kinds.ArtifactValidationError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        if kinds:
+            query = query.filter(Document.artifact_kind.in_(kinds))
     docs = query.order_by(Document.updated_at.desc()).all()
 
     if fga.enabled():
@@ -522,12 +531,27 @@ async def create_workspace_document(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
                                 detail="Folder not found in this workspace")
 
+    # Typed artifacts: validate kind + first revision (visual kinds always get a first revision).
+    try:
+        artifact_kind = artifact_kinds.coerce_kind(data.artifact_kind)
+        first_json = data.content_json
+        if artifact_kind != artifact_kinds.MARKDOWN and (
+            "content_json" not in data.model_fields_set or not first_json
+        ):
+            first_json = artifact_kinds.empty_content(artifact_kind)
+        first_rev = artifact_kinds.normalize_revision(
+            artifact_kind, first_json, data.content_html, data.content_text
+        )
+    except artifact_kinds.ArtifactValidationError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
     document = Document(
         title=data.title,
         workspace_id=workspace.id,
         repository_id=None,
         author_id=current_user.id,
         folder_id=data.folder_id,
+        artifact_kind=artifact_kind,
     )
     db.add(document)
     db.flush()
@@ -539,15 +563,15 @@ async def create_workspace_document(
         pass
 
     # Create first revision if content provided
-    if data.content_json is not None:
+    if first_rev.content_json is not None:
         revision = DocumentRevision(
             document_id=document.id,
             revision_number=1,
             editor_id=current_user.id,
             title=data.title,
-            content_json=data.content_json,
-            content_html=data.content_html,
-            content_text=data.content_text,
+            content_json=first_rev.content_json,
+            content_html=first_rev.content_html,
+            content_text=first_rev.content_text,
             summary=data.summary or "Initial revision",
         )
         db.add(revision)
@@ -679,7 +703,7 @@ async def workspace_specs(
     ws = get_workspace_or_404(slug, db, current_user)
     docs = (
         db.query(Document)
-        .filter(Document.workspace_id == ws.id,
+        .filter(Document.artifact_kind == "markdown", Document.workspace_id == ws.id,
                 Document.repository_id.is_(None),
                 Document.context_status == ContextStatus.active)
         .order_by(Document.updated_at.desc())

@@ -1171,6 +1171,11 @@ async def revise_spec_body(
         raise HTTPException(status_code=404, detail="Document not found")
 
     _ensure_may_edit_structure(document, current_user)
+    if (document.artifact_kind or "markdown") != "markdown":
+        raise HTTPException(
+            status_code=422,
+            detail=f"This document is a {document.artifact_kind} artifact; use update_artifact instead.",
+        )
 
     content_json = data.content_json or _text_to_doc_min(data.content_text)
     content_html = data.content_html or _text_to_html_min(data.content_text)
@@ -1225,6 +1230,79 @@ async def revise_spec_body(
     return {
         "id": str(revision.id),
         "document_id": str(document.id),
+        "revision_number": revision.revision_number,
+        "title": revision.title,
+    }
+
+
+class ArtifactRevisionRequest(BaseModel):
+    content_json: Any = Field(..., description="Editor JSON for the artifact's kind (see app/core/artifact_kinds.py)")
+    summary: Optional[str] = Field(None, max_length=500)
+
+
+@router.post("/documents/{doc_id}/artifact-revision", status_code=status.HTTP_201_CREATED)
+async def revise_artifact(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: ArtifactRevisionRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Agent-facing: save a new revision of a typed artifact (mermaid / datamodel / mockup /
+    excalidraw). The content is validated for the document's kind and size-capped; a locked
+    document is refused (409). Artifacts are not specs, so no AC extraction/scoring runs."""
+    from ..core import artifact_kinds
+    from ..services import chunking
+    from .documents import _schedule_onyx_index
+
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    document = db.query(Document).filter(
+        Document.id == doc_id,
+        Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+    kind = document.artifact_kind or artifact_kinds.MARKDOWN
+    if kind == artifact_kinds.MARKDOWN:
+        raise HTTPException(status_code=422, detail="This is a markdown spec; use update_document instead.")
+    if document.is_locked:
+        raise HTTPException(status_code=409, detail="Document is locked; revise it after it is unlocked.")
+    try:
+        normalized = artifact_kinds.normalize_revision(kind, data.content_json)
+    except artifact_kinds.ArtifactValidationError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+    max_rev = db.query(func.max(DocumentRevision.revision_number)).filter(
+        DocumentRevision.document_id == document.id,
+    ).scalar() or 0
+    revision = DocumentRevision(
+        document_id=document.id,
+        revision_number=max_rev + 1,
+        editor_id=current_user.id,
+        title=document.title,
+        content_json=normalized.content_json,
+        content_html=normalized.content_html,
+        content_text=normalized.content_text,
+        summary=data.summary or f"Updated {kind}",
+    )
+    db.add(revision)
+    db.flush()
+    document.current_revision_id = revision.id
+    chunking.reindex_document(db, document)
+    activity_log.record_event(
+        db, "document_revised", repository_id=repository.id,
+        actor=current_user.username, actor_id=current_user.id,
+        new_value=f"rev {revision.revision_number}",
+        comment=data.summary or f"{kind} artifact revised: {document.title}",
+    )
+    db.commit()
+    db.refresh(revision)
+    _schedule_onyx_index(document.id)
+    return {
+        "id": str(revision.id),
+        "document_id": str(document.id),
+        "artifact_kind": kind,
         "revision_number": revision.revision_number,
         "title": revision.title,
     }

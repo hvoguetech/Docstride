@@ -23,6 +23,9 @@ import { ShareDialog } from './share-dialog';
 import { PlanDialog } from './plan-dialog';
 import { SpecReferences } from './spec-references';
 import { SpecAgentPane } from './spec-agent-pane';
+import { ArtifactDocument } from '@/components/artifacts/artifact-document';
+import { isVisualKind } from '@/lib/editors/registry';
+import { ARTIFACT_EDITORS_ENABLED } from '@/lib/editors/feature-flag';
 import { Loader2, FileText, PanelLeftClose, PanelLeftOpen, Sparkles, Rocket, Target, MoreHorizontal, UserCog, Wand2 } from 'lucide-react';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu';
 
@@ -33,6 +36,7 @@ interface ApiRevision {
   title: string;
   content_text?: string;
   content?: string;
+  content_json?: unknown;
   summary: string;
   created_at: string;
 }
@@ -52,6 +56,7 @@ interface ApiDocument {
   review_status?: string | null;
   readiness?: string | null;
   workspace_id?: string | null;
+  artifact_kind?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -181,6 +186,9 @@ export default function DocumentPage() {
 
   // Real API data only — a missing/invalid doc shows a not-found state (no mock fallback).
   const document = apiDoc ? mapApiDocument(apiDoc, docId) : null;
+  // Typed artifacts: diagrams / data models / mockups / drawings open in their own editor and are
+  // not specs, so spec-only actions and panels are hidden for them.
+  const artifactKind = ARTIFACT_EDITORS_ENABLED && apiDoc && isVisualKind(apiDoc.artifact_kind) ? apiDoc.artifact_kind : null;
 
   const breadcrumbs = [
     { title: owner, href: `/${owner}` },
@@ -190,7 +198,7 @@ export default function DocumentPage() {
   ];
 
   return (
-    <div className="relative left-1/2 right-1/2 -ml-[50vw] -mr-[50vw] w-screen -mt-6 h-[calc(100vh-7rem)] flex bg-background overflow-hidden border-t">
+    <div className="relative ml-[calc(50%-50cqw)] w-[100cqw] -mt-6 h-[calc(100vh-7rem)] flex bg-background overflow-hidden border-t">
       {/* Left: explorer tree (collapsible). The tree's doc links navigate in-place. */}
       {sidebarOpen && (
         <>
@@ -227,6 +235,7 @@ export default function DocumentPage() {
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start">
+                  {!artifactKind && (<>
                   <DropdownMenuItem onClick={() => setPlanOpen(true)}>
                     <Sparkles className="h-4 w-4 mr-2" /> Plan issues…
                   </DropdownMenuItem>
@@ -238,6 +247,7 @@ export default function DocumentPage() {
                   <DropdownMenuItem onClick={createReleaseFromSpec} disabled={creatingRelease} title={releaseError || 'Create a release from this spec (attaches its section-linked issues)'}>
                     {creatingRelease ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Rocket className="h-4 w-4 mr-2" />} Release from spec
                   </DropdownMenuItem>
+                  </>)}
                   <DropdownMenuItem onClick={() => setTransferOpen(true)}>
                     <UserCog className="h-4 w-4 mr-2" /> Transfer owner
                   </DropdownMenuItem>
@@ -246,6 +256,7 @@ export default function DocumentPage() {
               <TransferOwnerDialog owner={owner} repo={repo} docId={docId} open={transferOpen} onOpenChange={setTransferOpen} showTrigger={false} />
               <PlanDialog owner={owner} repo={repo} docId={docId} open={planOpen} onOpenChange={setPlanOpen} onLocked={() => refetchDoc()} />
               <div className="flex-1" />
+              {!artifactKind && (<>
               <Button
                 variant={agentOpen ? 'secondary' : 'ghost'} size="sm" className="hidden lg:inline-flex h-8 shrink-0"
                 onClick={toggleAgent}
@@ -258,6 +269,7 @@ export default function DocumentPage() {
                   <Wand2 className="h-4 w-4 mr-1.5" /> Open in Builder
                 </Link>
               </Button>
+              </>)}
             </div>
           )}
         </div>
@@ -284,7 +296,26 @@ export default function DocumentPage() {
             </div>
           )}
 
-          {!loading && document && (
+          {!loading && document && artifactKind && apiDoc && (
+            <ArtifactDocument
+              key={apiDoc.current_revision?.id || 'new'}
+              owner={owner}
+              repo={repo}
+              docId={docId}
+              kind={artifactKind}
+              title={document.title}
+              currentRevision={apiDoc.current_revision ? {
+                id: apiDoc.current_revision.id,
+                revision_number: apiDoc.current_revision.revision_number,
+                content_json: apiDoc.current_revision.content_json,
+              } : null}
+              isLocked={!!document.isLocked}
+              lockedBy={document.lockedByUsername}
+              onSaved={() => { void refetchDoc(); queryClient.invalidateQueries({ queryKey: queryKeys.docs.all(owner, repo) }); }}
+            />
+          )}
+
+          {!loading && document && !artifactKind && (
             <>
               {/* Linked epics/issues + clarifying questions surface here (each self-hides when
                   empty) so they're visible without opening the on-demand Document Info panel. */}
@@ -311,7 +342,7 @@ export default function DocumentPage() {
       </div>
 
       {/* Right: Spec Agent — chat that proposes diffs you Apply as revisions (atlas — Spec Workspace) */}
-      {document && agentOpen && (
+      {document && agentOpen && !artifactKind && (
         <aside className="hidden lg:flex w-[380px] shrink-0 flex-col border-l bg-background overflow-hidden">
           <SpecAgentPane
             owner={owner}

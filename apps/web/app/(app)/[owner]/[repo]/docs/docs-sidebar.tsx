@@ -15,7 +15,7 @@ interface ApiFolder {
   id: string; name: string; path: string; parent_id: string | null;
   document_count?: number; children?: ApiFolder[];
 }
-interface ApiDoc { id: string; title: string; folder_id: string | null; }
+interface ApiDoc { id: string; title: string; folder_id: string | null; artifact_kind?: string | null; }
 interface ApiFile { id: string; name: string; mimeType?: string; folderId: string | null; }
 
 interface FolderNode {
@@ -50,7 +50,7 @@ export function DocsSidebar({ owner, repo, activeDocId }: { owner: string; repo:
 
   const treeFolders = (folders || []).map(mapFolder);
   const treeDocuments = ((docsResp && docsResp.documents) || []).map((d) => ({
-    id: d.id, title: d.title, folderId: d.folder_id ?? null,
+    id: d.id, title: d.title, folderId: d.folder_id ?? null, artifactKind: d.artifact_kind ?? 'markdown',
   }));
   const treeFiles = (files || []).map((f) => ({
     id: f.id, name: f.name, mimeType: f.mimeType || 'unknown', folderId: f.folderId ?? null,

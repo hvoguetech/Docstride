@@ -202,6 +202,9 @@ def run_for_document(document_id: str) -> dict:
         document = db.query(Document).filter(Document.id == document_id).first()
         if document is None:
             return {"skipped": True, "reason": "document not found"}
+        if (getattr(document, "artifact_kind", None) or "markdown") != "markdown":
+            # Typed artifacts (diagram / data model / mockup / drawing) are not specs.
+            return {"skipped": True, "reason": "not a spec (artifact_kind=%s)" % document.artifact_kind}
         summary = analyze_document(db, document)
         db.commit()
         return summary
