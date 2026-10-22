@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
 import { establishSessionAction } from '@/lib/server-actions/auth';
 
@@ -14,6 +15,7 @@ import { establishSessionAction } from '@/lib/server-actions/auth';
  */
 export default function AuthCallbackPage() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const [message, setMessage] = useState('Signing you in…');
 
   useEffect(() => {
@@ -23,6 +25,8 @@ export default function AuthCallbackPage() {
     const refresh = params.get('refresh_token');
 
     if (access) {
+      // New session: drop anything cached for a previous user (e.g. auth/me).
+      queryClient.clear();
       localStorage.setItem('authToken', access);
       if (refresh) localStorage.setItem('refreshToken', refresh);
       // Drop the token out of the URL/history before navigating on.

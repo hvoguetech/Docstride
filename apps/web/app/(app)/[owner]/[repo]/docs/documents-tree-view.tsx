@@ -9,6 +9,7 @@ import { apiFetch, getToken } from '@/lib/use-api';
 import { useCurrentUser } from '@/lib/use-current-user';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { IconTooltip } from '@/components/ui/icon-tooltip';
 import { FolderShareDialog } from './folder-share-dialog';
 import { DocumentImportTypeDialog } from './document-import-type-dialog';
 import { PdfAnnotator } from './pdf-annotator';
@@ -25,7 +26,7 @@ import {
 import {
   ChevronRight, ChevronDown, Folder, FolderOpen, FileText, File, Image, FileCode,
   FolderPlus, FilePlus, Upload, MoreHorizontal, Edit, Trash2, Loader2, Rocket, X,
-  Eye, Download, Share2, Highlighter,
+  Eye, Download, Share2, Highlighter, ChevronsUpDown, ChevronsDownUp,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -57,6 +58,13 @@ interface DocumentsTreeViewProps {
   // pass neither, so their tree is unchanged.
   onShareDoc?: (id: string, title: string) => void;
   onShareFolder?: (id: string, name: string) => void;
+  // Specs page layout: Expand all / Collapse all / New release from specs become icon buttons in the
+  // Explorer header, and the footer's New Document / New Folder / Upload File (already in the page
+  // header there) are hidden. Other callers (doc pages, workspace docs) keep the defaults.
+  headerIcons?: boolean;
+  hideFooterActions?: boolean;
+  // Folder names toggle open/closed instead of opening the folder view (Root still links there).
+  folderClickToggles?: boolean;
 }
 
 type MoveTarget = { kind: 'document' | 'file'; id: string; name: string; folderId: string | null };
@@ -66,6 +74,8 @@ type MoveTarget = { kind: 'document' | 'file'; id: string; name: string; folderI
 interface TreeActions {
   owner: string; repo: string;
   linkBase: string; readOnly: boolean;
+  // Clicking a folder's name just expands / collapses it (no navigation to the folder view).
+  folderClickToggles: boolean;
   onSelectDoc?: (id: string) => void;
   onShareDoc?: (id: string, title: string) => void;
   onShareFolder?: (id: string, name: string) => void;
@@ -144,23 +154,31 @@ function FolderNodeComponent({
         }`}
         style={{ paddingLeft: `${level * 16 + 4}px` }}
       >
-        <button
-          className="flex items-center justify-center h-5 w-5 rounded hover:bg-muted shrink-0"
-          onClick={(e) => { e.stopPropagation(); onToggle(folder.id); }}
-        >
-          {hasContent ? (
-            isExpanded ? <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
-                       : <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
-          ) : <span className="w-3.5" />}
-        </button>
+        {hasContent ? (
+          <IconTooltip label={isExpanded ? 'Collapse folder' : 'Expand folder'}>
+            <button
+              type="button"
+              className="flex items-center justify-center h-5 w-5 rounded hover:bg-muted shrink-0"
+              aria-label={isExpanded ? `Collapse ${folder.name}` : `Expand ${folder.name}`}
+              aria-expanded={isExpanded}
+              onClick={(e) => { e.stopPropagation(); onToggle(folder.id); }}
+            >
+              {isExpanded ? <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+                          : <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />}
+            </button>
+          </IconTooltip>
+        ) : (
+          <span className="h-5 w-5 shrink-0" />
+        )}
 
         {isExpanded ? <FolderOpen className="h-4 w-4 text-primary shrink-0" />
                     : <Folder className="h-4 w-4 text-primary shrink-0" />}
 
-        {a.readOnly ? (
+        {a.readOnly || a.folderClickToggles ? (
           <button
             type="button"
             className="flex-1 text-sm font-medium truncate text-left"
+            aria-expanded={isExpanded}
             onClick={() => onToggle(folder.id)}
           >
             {folder.name}
@@ -182,24 +200,28 @@ function FolderNodeComponent({
         )}
 
         {a.onShareFolder && (
-          <Button
-            variant="ghost" size="sm"
-            className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0"
-            title="Share folder"
-            onClick={(e) => { e.stopPropagation(); a.onShareFolder!(folder.id, folder.name); }}
-          >
-            <Share2 className="h-3.5 w-3.5" />
-          </Button>
+          <IconTooltip label="Share folder">
+            <Button
+              variant="ghost" size="sm"
+              className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0"
+              aria-label="Share folder"
+              onClick={(e) => { e.stopPropagation(); a.onShareFolder!(folder.id, folder.name); }}
+            >
+              <Share2 className="h-3.5 w-3.5" />
+            </Button>
+          </IconTooltip>
         )}
 
         {!a.readOnly && (
         <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="sm" className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0">
-              {a.busy === folder.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <MoreHorizontal className="h-3.5 w-3.5" />}
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
+          <IconTooltip label="Folder actions">
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="sm" className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0" aria-label={`Actions for ${folder.name}`}>
+                {a.busy === folder.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <MoreHorizontal className="h-3.5 w-3.5" />}
+              </Button>
+            </DropdownMenuTrigger>
+          </IconTooltip>
+          <DropdownMenuContent align="end" onCloseAutoFocus={(e) => e.preventDefault()}>
             <DropdownMenuItem onClick={() => a.openFolder(folder.id)}>
               <FolderOpen className="h-4 w-4 mr-2" /> Open Folder
             </DropdownMenuItem>
@@ -240,6 +262,11 @@ function FolderNodeComponent({
           {folderDocs.map((doc) => (
             <DocRow key={doc.id} doc={doc} owner={owner} repo={repo} level={level + 1} activeDocId={activeDocId} />
           ))}
+          {!hasContent && (
+            <div className="py-1 text-xs text-muted-foreground" style={{ paddingLeft: `${(level + 1) * 16 + 28}px` }}>
+              Empty folder
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -286,23 +313,27 @@ function DocRow({ doc, owner, repo, level, activeDocId }: {
         </Link>
       )}
       {a.onShareDoc && (
-        <Button
-          variant="ghost" size="sm"
-          className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0"
-          title="Share document"
-          onClick={(e) => { e.stopPropagation(); a.onShareDoc!(doc.id, doc.title); }}
-        >
-          <Share2 className="h-3.5 w-3.5" />
-        </Button>
+        <IconTooltip label="Share document">
+          <Button
+            variant="ghost" size="sm"
+            className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0"
+            aria-label="Share document"
+            onClick={(e) => { e.stopPropagation(); a.onShareDoc!(doc.id, doc.title); }}
+          >
+            <Share2 className="h-3.5 w-3.5" />
+          </Button>
+        </IconTooltip>
       )}
       {!a.readOnly && (
       <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button variant="ghost" size="sm" className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0">
-            {a.busy === doc.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <MoreHorizontal className="h-3.5 w-3.5" />}
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
+        <IconTooltip label="More actions">
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="sm" className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0" aria-label={`Actions for ${doc.title}`}>
+              {a.busy === doc.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <MoreHorizontal className="h-3.5 w-3.5" />}
+            </Button>
+          </DropdownMenuTrigger>
+        </IconTooltip>
+        <DropdownMenuContent align="end" onCloseAutoFocus={(e) => e.preventDefault()}>
           <DropdownMenuItem onClick={() => a.renameDoc(doc.id, doc.title)}>
             <Edit className="h-4 w-4 mr-2" /> Rename
           </DropdownMenuItem>
@@ -340,12 +371,14 @@ function FileRow({ file, level }: { file: FileItem; level: number }) {
       <Badge variant="outline" className="text-[9px] px-1 py-0 shrink-0 text-muted-foreground border-muted-foreground/30" title="Uploaded attachment (not a spec)">File</Badge>
       {!a.readOnly && (
       <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button variant="ghost" size="sm" className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0">
-            {a.busy === file.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <MoreHorizontal className="h-3.5 w-3.5" />}
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
+        <IconTooltip label="More actions">
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="sm" className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0" aria-label={`Actions for ${file.name}`}>
+              {a.busy === file.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <MoreHorizontal className="h-3.5 w-3.5" />}
+            </Button>
+          </DropdownMenuTrigger>
+        </IconTooltip>
+        <DropdownMenuContent align="end" onCloseAutoFocus={(e) => e.preventDefault()}>
           <DropdownMenuItem onClick={() => a.openFile(file)}>
             <Eye className="h-4 w-4 mr-2" /> Open
           </DropdownMenuItem>
@@ -499,6 +532,7 @@ export function FileViewerDialog({ file, owner, repo, onClose }: {
 export function DocumentsTreeView({
   folders, documents, files, owner, repo, activeFolderId, activeDocId,
   linkBase, readOnly = false, onSelectDoc, onShareDoc, onShareFolder,
+  headerIcons = false, hideFooterActions = false, folderClickToggles = false,
 }: DocumentsTreeViewProps) {
   const docsBase = linkBase ?? `/${owner}/${repo}/docs`;
   const router = useRouter();
@@ -597,7 +631,7 @@ export function DocumentsTreeView({
 
   const actions: TreeActions = {
     owner, repo, busy,
-    linkBase: docsBase, readOnly, onSelectDoc, onShareDoc, onShareFolder,
+    linkBase: docsBase, readOnly, folderClickToggles, onSelectDoc, onShareDoc, onShareFolder,
     selectMode, selectedDocs, toggleDoc,
     openFolder: (id) => router.push(`/${owner}/${repo}/docs?folder=${id}`),
     newDoc: (folderId) => router.push(folderId ? `/${owner}/${repo}/docs?folder=${folderId}&new=document` : `/${owner}/${repo}/docs?new=document`),
@@ -806,8 +840,35 @@ export function DocumentsTreeView({
                 )}
               </>
             )}
-            <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs" onClick={expandAll}>Expand</Button>
-            <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs" onClick={collapseAll}>Collapse</Button>
+            {headerIcons ? (
+              <>
+                <IconTooltip label="Expand all folders">
+                  <Button variant="ghost" size="sm" className="h-7 w-7 p-0 text-muted-foreground hover:text-foreground"
+                          onClick={expandAll} aria-label="Expand all folders">
+                    <ChevronsUpDown className="h-4 w-4" />
+                  </Button>
+                </IconTooltip>
+                <IconTooltip label="Collapse all folders">
+                  <Button variant="ghost" size="sm" className="h-7 w-7 p-0 text-muted-foreground hover:text-foreground"
+                          onClick={collapseAll} aria-label="Collapse all folders">
+                    <ChevronsDownUp className="h-4 w-4" />
+                  </Button>
+                </IconTooltip>
+                {!readOnly && !selectMode && (
+                  <IconTooltip label="New release from specs">
+                    <Button variant="ghost" size="sm" className="h-7 w-7 p-0 text-muted-foreground hover:text-foreground"
+                            onClick={() => setSelectMode(true)} aria-label="New release from specs">
+                      <Rocket className="h-4 w-4" />
+                    </Button>
+                  </IconTooltip>
+                )}
+              </>
+            ) : (
+              <>
+                <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs" onClick={expandAll}>Expand</Button>
+                <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs" onClick={collapseAll}>Collapse</Button>
+              </>
+            )}
           </div>
         </div>
 
@@ -820,11 +881,13 @@ export function DocumentsTreeView({
               {creatingRelease ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <Rocket className="h-3 w-3 mr-1" />}
               New release from specs{selectedDocs.size > 0 ? ` (${selectedDocs.size})` : ''}
             </Button>
-            <Button variant="ghost" size="sm" className="h-6 w-6 p-0" title="Cancel" onClick={exitSelect}>
-              <X className="h-3.5 w-3.5" />
-            </Button>
+            <IconTooltip label="Cancel selection">
+              <Button variant="ghost" size="sm" className="h-6 w-6 p-0" aria-label="Cancel selection" onClick={exitSelect}>
+                <X className="h-3.5 w-3.5" />
+              </Button>
+            </IconTooltip>
           </div>
-        ) : (
+        ) : headerIcons ? null : (
           <Button variant="ghost" size="sm" className="w-full justify-start h-7 text-xs text-muted-foreground"
                   onClick={() => setSelectMode(true)}>
             <Rocket className="h-3.5 w-3.5 mr-2" /> New release from specs
@@ -873,7 +936,7 @@ export function DocumentsTreeView({
           </div>
         )}
 
-        {!readOnly && (
+        {!readOnly && !hideFooterActions && (
         <div className="space-y-1 pt-3 border-t">
           <Button variant="ghost" size="sm" className="w-full justify-start h-7 text-xs text-muted-foreground"
                   onClick={() => actions.newDoc('')}>

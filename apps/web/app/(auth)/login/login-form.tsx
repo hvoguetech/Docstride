@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState, useTransition } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -23,6 +24,7 @@ export function LoginForm() {
   const [error, setError] = useState<string>('');
   const [isPending, startTransition] = useTransition();
   const router = useRouter();
+  const queryClient = useQueryClient();
   const searchParams = useSearchParams();
 
   useEffect(() => {
@@ -51,6 +53,9 @@ export function LoginForm() {
         }
 
         const data = await res.json();
+
+        // New session: drop anything cached for a previous user (e.g. auth/me).
+        queryClient.clear();
 
         // Store token in localStorage (for the Bearer apiFetch client) and bridge it
         // into the httpOnly session cookie (so server components show the real user).

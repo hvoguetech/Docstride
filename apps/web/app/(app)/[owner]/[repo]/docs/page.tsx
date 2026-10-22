@@ -11,7 +11,6 @@ import { apiFetch, getToken, API_URL } from '@/lib/use-api';
 import { useApiQuery } from '@/lib/api-query';
 import { queryKeys } from '@/lib/query-keys';
 import { useQueryClient } from '@tanstack/react-query';
-import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -35,8 +34,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { DocumentsTreeView } from './documents-tree-view';
+import { DocumentsTreeView, FileViewerDialog } from './documents-tree-view';
 import { DocsOverview } from './docs-overview';
+import { DocHeaderRow, DocWorkspace } from './[docId]/doc-workspace';
 import { WorkflowPicker } from './workflow-picker';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
@@ -56,9 +56,14 @@ import {
   FolderPlus,
   Upload,
   Search,
+  Paperclip,
+  Plus,
+  ChevronDown,
 } from 'lucide-react';
 import Link from 'next/link';
 import { toast } from 'sonner';
+import { cn } from '@/lib/utils';
+import { IconTooltip } from '@/components/ui/icon-tooltip';
 
 // --- Types ---
 
@@ -209,7 +214,10 @@ function formatRelativeDate(dateStr: string) {
   if (diffDays === 0) return 'Today';
   if (diffDays === 1) return 'Yesterday';
   if (diffDays < 7) return `${diffDays} days ago`;
-  if (diffDays < 30) return `${Math.floor(diffDays / 7)} weeks ago`;
+  if (diffDays < 30) {
+    const weeks = Math.floor(diffDays / 7);
+    return `${weeks} ${weeks === 1 ? 'week' : 'weeks'} ago`;
+  }
   return formatDate(date);
 }
 
@@ -257,6 +265,9 @@ async function uploadFileToFolder(
 
 // --- Page ---
 
+// Header tabs: Specs (tree + overview), Files (uploaded attachments), Folders.
+type DocsTab = 'specs' | 'files' | 'folders';
+
 export default function DocsPage() {
   const params = useParams<{ owner: string; repo: string }>();
   const owner = params.owner;
@@ -268,6 +279,10 @@ export default function DocsPage() {
   const [showNewFolder, setShowNewFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [creatingFolder, setCreatingFolder] = useState(false);
+  // Header tabs + search. The tab is mirrored in ?tab= so a reload or shared link keeps it.
+  const [tab, setTabState] = useState<DocsTab>('specs');
+  const [query, setQuery] = useState('');
+  const [viewFile, setViewFile] = useState<{ id: string; name: string; mimeType: string } | null>(null);
 
   const createDocWithContent = async (
     title: string,
@@ -319,6 +334,48 @@ export default function DocsPage() {
   // dialog, then drop the param so closing the dialog doesn't reopen it.
   const searchParams = useSearchParams();
   const wantsNewDoc = searchParams?.get('new') === 'document';
+  const tabParam = searchParams?.get('tab');
+  useEffect(() => {
+    if (tabParam === 'specs' || tabParam === 'files' || tabParam === 'folders') setTabState(tabParam);
+  }, [tabParam]);
+  // A spec opened IN PLACE — shown to the right of the Explorer instead of navigating to its page.
+  // Mirrored in ?doc= (pushState) so Back/Forward, reloads and shared links keep it open.
+  const docParam = searchParams?.get('doc') ?? null;
+  const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
+  // The doc header's explorer toggle hides the Explorer beside an open spec (more room to read).
+  const [explorerHidden, setExplorerHidden] = useState(false);
+  useEffect(() => {
+    setSelectedDocId(docParam);
+  }, [docParam]);
+  const openDoc = (id: string) => {
+    // Everything opens in place — specs and visual items (diagrams, data models, mockups, drawings).
+    setSelectedDocId(id);
+    setQuery('');
+    setTabState('specs');
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('doc', id);
+      url.searchParams.delete('tab');
+      if (url.search !== window.location.search) window.history.pushState(null, '', url.pathname + url.search);
+    } catch { /* ignore */ }
+  };
+  const closeDoc = () => {
+    setSelectedDocId(null);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('doc');
+      window.history.pushState(null, '', url.pathname + url.search);
+    } catch { /* ignore */ }
+  };
+  const setTab = (next: DocsTab) => {
+    setTabState(next);
+    try {
+      const url = new URL(window.location.href);
+      if (next === 'specs') url.searchParams.delete('tab');
+      else url.searchParams.set('tab', next);
+      window.history.replaceState(null, '', url.pathname + url.search);
+    } catch { /* ignore */ }
+  };
   const openedFromUrl = useRef(false);
   useEffect(() => {
     if (!wantsNewDoc || openedFromUrl.current) return;
@@ -474,11 +531,6 @@ export default function DocsPage() {
     })) : [],
   };
 
-  const breadcrumbs = [
-    { title: owner, href: `/${owner}` },
-    { title: repo, href: `/${owner}/${repo}` },
-    { title: 'Documents', isCurrentPage: true },
-  ];
 
   const totalDocuments = documentsData.documents.length;
   const totalFiles = documentsData.files.length;
@@ -507,30 +559,110 @@ export default function DocsPage() {
     folderId: f.folderId,
   }));
 
+  // Tab contents + search (title / name / path match, case-insensitive).
+  const q = query.trim().toLowerCase();
+  const folderList: { id: string; name: string; path: string; depth: number }[] = [];
+  // Readable path from folder names (the API's `path` is id-based for nested folders).
+  const walkFolders = (nodes: FolderData[], depth = 0, parent = '') =>
+    nodes.forEach((f) => {
+      const path = parent ? `${parent} / ${f.name}` : f.name;
+      folderList.push({ id: f.id, name: f.name, path, depth });
+      walkFolders(f.children, depth + 1, path);
+    });
+  walkFolders(documentsData.folders);
+  const folderPath = new Map(folderList.map((f) => [f.id, f.path]));
+  const docsPerFolder = new Map<string, number>();
+  documentsData.documents.forEach((d: any) => {
+    if (d.folderId) docsPerFolder.set(d.folderId, (docsPerFolder.get(d.folderId) ?? 0) + 1);
+  });
+  const matchingDocs = q ? documentsData.documents.filter((d: any) => d.title.toLowerCase().includes(q)) : [];
+  const visibleFiles = q ? documentsData.files.filter((f) => f.name.toLowerCase().includes(q)) : documentsData.files;
+  const visibleFolders = q
+    ? folderList.filter((f) => f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q))
+    : folderList;
+  const tabs = [
+    { key: 'specs' as const, label: 'Specs', icon: FileText, count: totalDocuments },
+    { key: 'files' as const, label: 'Files', icon: Paperclip, count: totalFiles },
+    { key: 'folders' as const, label: 'Folders', icon: Folder, count: totalFolders },
+  ];
+  // Diagrams, data models, mockups and drawings (everything that isn't a markdown spec).
+  const diagramCount = documentsData.documents.filter((d: any) => d.artifactKind && d.artifactKind !== 'markdown').length;
+  // Document type (category) per id, for the overview's Needs attention rows.
+  const docTypes: Record<string, string | null> = Object.fromEntries(
+    documentsData.documents.map((d: any) => [d.id, d.categoryName]),
+  );
+  // An item is showing in place (search results take over the right side while typing).
+  const docOpen = !!selectedDocId && !q;
+  const searchPlaceholder =
+    tab === 'files' ? 'Search files…' : tab === 'folders' ? 'Search folders…' : 'Search specs…';
+
   return (
     <div className="min-h-screen bg-background">
-      <div className="container mx-auto px-4 py-4">
-        <Breadcrumb items={breadcrumbs} />
-      </div>
 
-      <div className="container mx-auto px-4 py-6 space-y-6">
-        {/* Header */}
-        <div className="flex items-center justify-between">
-          <div>
-            <h1 className="text-2xl font-bold flex items-center space-x-2">
-              <FileText className="h-6 w-6" />
-              <span>Documents</span>
+      {/* No breadcrumb on this page: the title sits right under the app header (layout py-6 only).
+          px-0: the layout's container already pads the sides, so no second inset here. */}
+      <div className="container mx-auto px-0 pb-6 space-y-6">
+        {/* Header: title + the project's methodology card */}
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0">
+            <h1 className="flex items-center gap-2 text-2xl font-bold">
+              <FileText className="h-6 w-6 shrink-0 text-muted-foreground" />
+              <span>Specs</span>
             </h1>
-            <p className="text-sm text-muted-foreground mt-1">
-              Create and manage project documentation with full revision history
-            </p>
-            <p className="text-xs text-muted-foreground/70 mt-1">
-              <span className="font-medium">Documents</span> are editable, governed specs (revisions, acceptance criteria, readiness).{' '}
-              <span className="font-medium">Files</span> are uploaded attachments.
+            <p className="mt-1 text-sm text-muted-foreground">
+              Editable, governed specs with revisions, acceptance criteria and readiness.
             </p>
           </div>
-          <div className="flex items-center space-x-2">
-            {/* Single hidden input shared by both Upload File buttons */}
+          <WorkflowPicker owner={owner} repo={repo} onActive={setActiveSpecCat} />
+        </div>
+
+        {/* Tabs (Specs / Files / Folders) with search + create actions on the same bar */}
+        <div className="flex flex-wrap items-end gap-x-4 gap-y-2 border-b">
+          <div role="tablist" aria-label="Specs, files and folders" className="-mb-px flex items-center gap-1">
+            {tabs.map((t) => {
+              const Icon = t.icon;
+              const active = tab === t.key;
+              return (
+                <button
+                  key={t.key}
+                  type="button"
+                  role="tab"
+                  id={`docs-tab-${t.key}`}
+                  aria-selected={active}
+                  aria-controls="docs-tabpanel"
+                  // Clicking "Specs" again while an item is open goes back to the overview.
+                  onClick={() => (t.key === 'specs' && tab === 'specs' && selectedDocId ? closeDoc() : setTab(t.key))}
+                  className={cn(
+                    'inline-flex h-10 items-center gap-2 border-b-2 px-3 text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring',
+                    active
+                      ? 'border-primary font-medium text-foreground'
+                      : 'border-transparent text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  <Icon className="h-4 w-4" />
+                  {t.label}
+                  {!loading && (
+                    <span className="rounded-full bg-muted px-2 text-xs tabular-nums text-muted-foreground">
+                      {t.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          <div className="ml-auto flex flex-wrap items-center gap-2 pb-2">
+            <div className="relative w-64 lg:w-72">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={searchPlaceholder}
+                aria-label={searchPlaceholder}
+                className="h-8 pl-8"
+              />
+            </div>
+            {/* Single hidden input shared by every Upload entry point */}
             <input
               ref={fileInputRef}
               type="file"
@@ -538,25 +670,53 @@ export default function DocsPage() {
               className="hidden"
               onChange={handleFilesSelected}
             />
-            <Button variant="outline" size="sm" onClick={() => setShowNewFolder(true)}>
-              <FolderPlus className="h-4 w-4 mr-2" />
-              New Folder
-            </Button>
-            <WorkflowPicker owner={owner} repo={repo} onActive={setActiveSpecCat} />
             <Button
               variant="outline"
               size="sm"
+              className="h-8"
               onClick={() => fileInputRef.current?.click()}
               disabled={uploading}
-              title="Attach a binary file (image, PDF, …) — stored as an attachment. To bring in a spec, use New Document → Upload a file."
+              title="Attach a binary file (image, PDF, …) — stored as an attachment. To bring in a spec, use New spec → Upload a file."
             >
-              <Upload className="h-4 w-4 mr-2" />
-              {uploading ? 'Uploading...' : 'Upload file'}
+              <Upload className="mr-2 h-4 w-4" />
+              {uploading ? 'Uploading…' : 'Upload'}
             </Button>
-            <Button size="sm" onClick={openNewDoc} disabled={creatingDoc}>
-              <FilePlus className="h-4 w-4 mr-2" />
-              {creatingDoc ? 'Creating...' : 'New Document'}
-            </Button>
+            <div className="flex">
+              <Button size="sm" className="h-8 rounded-r-none" onClick={openNewDoc} disabled={creatingDoc}>
+                <Plus className="mr-1.5 h-4 w-4" />
+                {creatingDoc ? 'Creating…' : 'New spec'}
+              </Button>
+              {/* modal={false}: these items open dialogs / the file picker, which a modal menu would block */}
+              <DropdownMenu modal={false}>
+                <IconTooltip label="More ways to add">
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      size="sm"
+                      className="h-8 rounded-l-none border-l border-primary-foreground/25 px-2"
+                      aria-label="More ways to add"
+                      disabled={creatingDoc}
+                    >
+                      <ChevronDown className="h-4 w-4" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                </IconTooltip>
+                <DropdownMenuContent align="end" className="w-48" onCloseAutoFocus={(e) => e.preventDefault()}>
+                  <DropdownMenuItem onClick={openNewDoc}>
+                    <FilePlus className="mr-2 h-4 w-4" />
+                    New spec
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setShowNewFolder(true)}>
+                    <FolderPlus className="mr-2 h-4 w-4" />
+                    New folder
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={() => fileInputRef.current?.click()} disabled={uploading}>
+                    <Upload className="mr-2 h-4 w-4" />
+                    Upload file
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
           </div>
         </div>
 
@@ -611,62 +771,223 @@ export default function DocsPage() {
         )}
 
         {!loading && (
-          <>
-            {/* Search */}
-            <div className="flex items-center space-x-3">
-              <div className="relative flex-1 max-w-md">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground h-4 w-4" />
-                <Input
-                  placeholder="Search documents and files..."
-                  className="pl-9"
-                />
-              </div>
-              <div className="flex items-center space-x-4 text-sm text-muted-foreground">
-                <span className="flex items-center space-x-1">
-                  <FileText className="h-4 w-4" />
-                  <span>{totalDocuments} documents</span>
-                </span>
-                <span className="flex items-center space-x-1">
-                  <File className="h-4 w-4" />
-                  <span>{totalFiles} files</span>
-                </span>
-                <span className="flex items-center space-x-1">
-                  <Folder className="h-4 w-4" />
-                  <span>{totalFolders} folders</span>
-                </span>
-              </div>
-            </div>
+          // !mt-0: the panel starts right on the tab bar's rule, so the Explorer card can hang from it.
+          <div id="docs-tabpanel" role="tabpanel" aria-labelledby={`docs-tab-${tab}`} className="!mt-0">
+            {tab === 'specs' && (
+              /* Specs: folder tree + overview dashboard; a search swaps the dashboard for results */
+              /* With an item open, the Explorer and the item form one surface hanging from the tab
+                 bar's rule (no gap, one shared divider); the overview keeps its breathing room. */
+              <div className={cn('flex', docOpen ? 'gap-0' : 'gap-6')}>
+                {/* Explorer: no top border / top corners — its top edge is the tab bar's rule */}
+                <aside className={cn('w-64 shrink-0', docOpen && explorerHidden && 'hidden')}>
+                  <Card className={cn('rounded-t-none border-t-0', docOpen && 'rounded-br-none border-r-0')}>
+                    <CardContent className="p-3">
+                      <DocumentsTreeView
+                        folders={documentsData.folders}
+                        documents={treeDocuments}
+                        files={treeFiles}
+                        owner={owner}
+                        repo={repo}
+                        headerIcons
+                        hideFooterActions
+                        folderClickToggles
+                        activeDocId={selectedDocId}
+                        onSelectDoc={openDoc}
+                      />
+                    </CardContent>
+                  </Card>
+                </aside>
 
-            {/* Main layout: sidebar + content */}
-            <div className="flex gap-6">
-              {/* Sidebar: folder tree */}
-              <aside className="w-64 shrink-0">
-                <Card>
-                  <CardContent className="p-3">
-                    <DocumentsTreeView
-                      folders={documentsData.folders}
-                      documents={treeDocuments}
-                      files={treeFiles}
-                      owner={owner}
-                      repo={repo}
-                    />
-                  </CardContent>
+                <div className={cn('flex-1 min-w-0', docOpen ? 'pt-0' : 'pt-6')}>
+                  {q ? (
+                    <Card>
+                      <div className="flex items-center justify-between gap-3 border-b px-4 py-2.5 text-sm">
+                        <span className="font-medium">
+                          {matchingDocs.length} {matchingDocs.length === 1 ? 'spec matches' : 'specs match'} “{query.trim()}”
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setQuery('')}
+                          className="text-muted-foreground hover:text-foreground"
+                        >
+                          Clear
+                        </button>
+                      </div>
+                      {matchingDocs.length === 0 ? (
+                        <p className="px-4 py-10 text-center text-sm text-muted-foreground">
+                          No specs match your search.
+                        </p>
+                      ) : (
+                        <ul className="divide-y">
+                          {matchingDocs.map((d: any) => (
+                            <li key={d.id}>
+                              <button
+                                type="button"
+                                onClick={() => openDoc(d.id)}
+                                className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-muted/50"
+                              >
+                                <FileText className="h-4 w-4 shrink-0 text-primary" />
+                                <span className="min-w-0 flex-1">
+                                  <span className="block truncate text-sm font-medium">{d.title}</span>
+                                  <span className="block truncate text-xs text-muted-foreground">
+                                    {d.folderId ? folderPath.get(d.folderId) ?? 'Folder' : 'No folder'}
+                                  </span>
+                                </span>
+                                <span className="shrink-0 text-xs text-muted-foreground">
+                                  {formatRelativeDate(d.updatedAt)}
+                                </span>
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </Card>
+                  ) : selectedDocId ? (
+                    /* The item itself — same view as its own page (a spec's toolbar, panels, editor and
+                       Spec Agent, or a diagram / data model / mockup / drawing in its visual editor) */
+                    <div
+                      className={cn(
+                        'flex h-[calc(100vh-13.5rem)] min-h-[560px] overflow-hidden rounded-b-lg border border-t-0 bg-background',
+                        !explorerHidden && 'rounded-bl-none',
+                      )}
+                    >
+                      <DocWorkspace
+                        key={selectedDocId}
+                        owner={owner}
+                        repo={repo}
+                        docId={selectedDocId}
+                        inlineHeader
+                        panelDialogs
+                        compactMeta
+                        agentDefaultOpen={false}
+                        agentStorageKey="spec-agent-open-specs-page"
+                        header={
+                          <DocHeaderRow
+                            owner={owner}
+                            repo={repo}
+                            docId={selectedDocId}
+                            variant="title"
+                            className="px-3 py-0"
+                            explorerOpen={!explorerHidden}
+                            onToggleExplorer={() => setExplorerHidden((v) => !v)}
+                          />
+                        }
+                      />
+                    </div>
+                  ) : (
+                    <DocsOverview owner={owner} repo={repo} diagramCount={diagramCount} docTypes={docTypes} onOpenDoc={openDoc} />
+                  )}
+                </div>
+              </div>
+            )}
+
+            {tab === 'files' && (
+              <Card className="mt-6">
+                {visibleFiles.length === 0 ? (
+                  <div className="flex flex-col items-center gap-3 px-4 py-12 text-center">
+                    <Paperclip className="h-8 w-8 text-muted-foreground" />
+                    <p className="text-sm text-muted-foreground">
+                      {q ? 'No files match your search.' : 'No files yet. Upload images, PDFs or other attachments.'}
+                    </p>
+                    {!q && (
+                      <Button variant="outline" size="sm" onClick={() => fileInputRef.current?.click()} disabled={uploading}>
+                        <Upload className="mr-2 h-4 w-4" />
+                        Upload file
+                      </Button>
+                    )}
+                  </div>
+                ) : (
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="border-b text-left text-xs text-muted-foreground">
+                        <th className="px-4 py-2 font-medium">Name</th>
+                        <th className="px-4 py-2 font-medium">Type</th>
+                        <th className="px-4 py-2 font-medium">Size</th>
+                        <th className="px-4 py-2 font-medium">Folder</th>
+                        <th className="px-4 py-2 font-medium">Updated</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y">
+                      {visibleFiles.map((f) => (
+                        <tr key={f.id} className="hover:bg-muted/50">
+                          <td className="max-w-0 px-4 py-2.5">
+                            <button
+                              type="button"
+                              onClick={() => setViewFile({ id: f.id, name: f.name, mimeType: f.mimeType })}
+                              className="flex w-full min-w-0 items-center gap-2 text-left font-medium hover:underline"
+                            >
+                              {getFileTypeIcon(f.mimeType)}
+                              <span className="truncate">{f.name}</span>
+                            </button>
+                          </td>
+                          <td className="px-4 py-2.5 text-muted-foreground">{getFileTypeLabel(f.mimeType)}</td>
+                          <td className="px-4 py-2.5 tabular-nums text-muted-foreground">{formatFileSize(f.sizeBytes)}</td>
+                          <td className="px-4 py-2.5 text-muted-foreground">
+                            {f.folderId ? folderPath.get(f.folderId) ?? '—' : '—'}
+                          </td>
+                          <td className="px-4 py-2.5 text-muted-foreground">
+                            {f.updatedAt ? formatRelativeDate(f.updatedAt) : '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </Card>
+            )}
+
+            {tab === 'folders' && (
+              visibleFolders.length === 0 ? (
+                <Card className="mt-6">
+                  <div className="flex flex-col items-center gap-3 px-4 py-12 text-center">
+                    <Folder className="h-8 w-8 text-muted-foreground" />
+                    <p className="text-sm text-muted-foreground">
+                      {q ? 'No folders match your search.' : 'No folders yet.'}
+                    </p>
+                    {!q && (
+                      <Button variant="outline" size="sm" onClick={() => setShowNewFolder(true)}>
+                        <FolderPlus className="mr-2 h-4 w-4" />
+                        New folder
+                      </Button>
+                    )}
+                  </div>
                 </Card>
-              </aside>
-
-              {/* Content area: overview dashboard (browsing lives in the left tree) */}
-              <div className="flex-1 min-w-0">
-                <DocsOverview owner={owner} repo={repo} />
-              </div>
-            </div>
-          </>
+              ) : (
+                <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                  {visibleFolders.map((f) => {
+                    const n = docsPerFolder.get(f.id) ?? 0;
+                    return (
+                      <Link
+                        key={f.id}
+                        href={`/${owner}/${repo}/docs/folders/${f.id}`}
+                        className="flex items-center gap-3 rounded-lg border bg-card p-3 transition-colors hover:bg-muted/50"
+                      >
+                        <span className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-accent text-primary">
+                          <Folder className="h-4 w-4" />
+                        </span>
+                        <span className="min-w-0">
+                          <span className="block truncate text-sm font-medium">{f.name}</span>
+                          <span className="block truncate text-xs text-muted-foreground">
+                            {f.depth > 0 ? `${f.path} · ` : ''}
+                            {n} {n === 1 ? 'spec' : 'specs'}
+                          </span>
+                        </span>
+                      </Link>
+                    );
+                  })}
+                </div>
+              )
+            )}
+          </div>
         )}
+
+        <FileViewerDialog file={viewFile} owner={owner} repo={repo} onClose={() => setViewFile(null)} />
 
         {/* New Document Dialog (pick a category + template flag at create time) */}
         <Dialog open={showNewDoc} onOpenChange={setShowNewDoc}>
           <DialogContent>
             <DialogHeader>
-              <DialogTitle>New Document</DialogTitle>
+              <DialogTitle>New spec</DialogTitle>
               <DialogDescription>
                 Pick a document type (defaults to your active methodology), then start from its
                 structure or upload a .md/.txt file as the content.

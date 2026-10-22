@@ -1,13 +1,10 @@
 'use client';
 
-import { useState } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { useApiQuery } from '@/lib/api-query';
-import { Breadcrumb } from '@/components/navigation/breadcrumb';
-import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { Loader2, LayoutGrid, Table as TableIcon, Lock, FileText } from 'lucide-react';
+import { Loader2, Lock, FileText, LayoutGrid } from 'lucide-react';
 import { SpecRowActions } from './spec-row-actions';
 
 interface SpecRow {
@@ -70,7 +67,6 @@ function QualityBadge({ score }: { score: number | null }) {
 export default function SpecsPage() {
   const params = useParams<{ owner: string; repo: string }>();
   const { owner, repo } = params;
-  const [view, setView] = useState<'table' | 'board'>('table');
 
   const { data: specs, isLoading } = useApiQuery<SpecRow[]>(
     ['specs-overview', owner, repo],
@@ -79,34 +75,23 @@ export default function SpecsPage() {
 
   const rows = specs ?? [];
 
-  const breadcrumbs = [
-    { title: owner, href: `/${owner}` },
-    { title: repo, href: `/${owner}/${repo}` },
-    { title: 'Specs', isCurrentPage: true },
-  ];
-
   const docHref = (id: string) => `/${owner}/${repo}/docs/${id}`;
 
   return (
-    <div className="min-h-screen bg-background">
-      <div className="container mx-auto px-4 py-4">
-        <Breadcrumb items={breadcrumbs} />
-
-        <div className="flex items-center justify-between mt-4 mb-4">
-          <div>
-            <h1 className="text-xl font-semibold">Specs</h1>
-            <p className="text-sm text-muted-foreground">
+    <div className="bg-background">
+      {/* Same header sizes and spacing as the Specs page: no extra inset (the layout pads the sides
+          and top), 2xl title with an icon, sm subtitle 4px below, 24px down to the board. */}
+      <div className="container mx-auto px-0 pb-6 space-y-6">
+        <div className="flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <h1 className="flex items-center gap-2 text-2xl font-bold">
+              <LayoutGrid className="h-6 w-6 shrink-0 text-muted-foreground" />
+              <span>Specs Board</span>
+            </h1>
+            <p className="mt-1 truncate text-sm text-muted-foreground">
               {rows.length} spec{rows.length === 1 ? '' : 's'} · readiness, acceptance-criteria coverage &amp; quality.
               {' '}<span className="text-muted-foreground/70">Uploaded files and folders aren&apos;t shown here.</span>
             </p>
-          </div>
-          <div className="flex items-center gap-1">
-            <Button variant={view === 'table' ? 'secondary' : 'ghost'} size="sm" className="h-8" onClick={() => setView('table')}>
-              <TableIcon className="h-4 w-4 mr-1.5" /> Table
-            </Button>
-            <Button variant={view === 'board' ? 'secondary' : 'ghost'} size="sm" className="h-8" onClick={() => setView('board')}>
-              <LayoutGrid className="h-4 w-4 mr-1.5" /> Board
-            </Button>
           </div>
         </div>
 
@@ -121,62 +106,19 @@ export default function SpecsPage() {
             </div>
             <p className="text-sm text-muted-foreground">No specs yet. Create one from the Docs tab.</p>
           </div>
-        ) : view === 'table' ? (
-          <div className="rounded-lg border overflow-hidden">
-            <table className="w-full text-sm">
-              <thead className="bg-muted/50 text-xs text-muted-foreground">
-                <tr>
-                  <th className="text-left font-medium px-3 py-2">Spec</th>
-                  <th className="text-left font-medium px-3 py-2">Readiness</th>
-                  <th className="text-left font-medium px-3 py-2">AC coverage</th>
-                  <th className="text-left font-medium px-3 py-2">Enforced</th>
-                  <th className="text-left font-medium px-3 py-2">Quality</th>
-                  <th className="text-left font-medium px-3 py-2">Updated</th>
-                  <th className="px-3 py-2 w-8" aria-label="Actions"></th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((s) => {
-                  const cfg = readinessCfg(s.readiness);
-                  return (
-                    <tr key={s.id} className="border-t hover:bg-muted/30">
-                      <td className="px-3 py-2">
-                        <Link href={docHref(s.id)} className="flex items-center gap-1.5 hover:underline">
-                          {s.is_locked && <Lock className="h-3 w-3 text-amber-500 shrink-0" />}
-                          <span className="truncate">{s.title}</span>
-                        </Link>
-                      </td>
-                      <td className="px-3 py-2">
-                        <Badge variant="outline" className="text-[10px]" style={{ borderColor: cfg.color, color: cfg.color }}>
-                          {cfg.label}
-                        </Badge>
-                      </td>
-                      <td className="px-3 py-2"><ACBar met={s.ac_met} total={s.ac_total} /></td>
-                      <td className="px-3 py-2"><EnforcedBadge pct={s.pct_enforced} /></td>
-                      <td className="px-3 py-2"><QualityBadge score={s.quality_aggregate} /></td>
-                      <td className="px-3 py-2 text-xs text-muted-foreground">
-                        {s.updated_at ? new Date(s.updated_at).toLocaleDateString() : '—'}
-                      </td>
-                      <td className="px-3 py-2 text-right">
-                        <SpecRowActions owner={owner} repo={repo} spec={s} />
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
         ) : (
-          <div className="grid grid-flow-col auto-cols-[minmax(220px,1fr)] gap-3 overflow-x-auto pb-2">
+          /* Board only — the table view and the Table/Board switch were removed. The board fills the
+             rest of the window; each column scrolls on its own (scrollbar hidden) when its cards don't fit. */
+          <div className="grid h-[calc(100vh-14rem)] min-h-[320px] grid-flow-col auto-cols-[minmax(220px,1fr)] gap-3 overflow-x-auto pb-2">
             {READINESS.map((col) => {
               const items = rows.filter((s) => s.readiness === col.key);
               return (
-                <div key={col.key} className="rounded-lg border bg-muted/20">
+                <div key={col.key} className="flex min-h-0 flex-col rounded-lg border bg-muted/20">
                   <div className="flex items-center justify-between px-3 py-2 border-b">
                     <span className="text-xs font-semibold" style={{ color: col.color }}>{col.label}</span>
                     <span className="text-[10px] text-muted-foreground">{items.length}</span>
                   </div>
-                  <div className="p-2 space-y-2 min-h-[40px]">
+                  <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                     {items.map((s) => (
                       <div key={s.id} className="relative">
                         <Link href={docHref(s.id)}

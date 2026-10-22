@@ -3,7 +3,15 @@
 import { useEffect, useState } from 'react';
 import { apiFetch } from '@/lib/use-api';
 import { toast } from 'sonner';
-import { GitBranch, Loader2, Workflow } from 'lucide-react';
+import { Check, GitBranch, Loader2 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 
 // Active-workflow (methodology) picker for a repo (atlas #389). Persists via
 // PUT /repos/{owner}/{repo}/workflow — the choice drives the issue lifecycle rail (#384/#387)
@@ -82,33 +90,54 @@ export function WorkflowPicker({
     }
   };
 
-  if (!data) return null;
+  // Placeholder of the same size while loading, so the header doesn't jump.
+  if (!data) return <div className="h-[54px] w-72 animate-pulse rounded-lg border bg-card" aria-hidden />;
+
+  // Card in the Specs page header: the active methodology + its pipeline, with a Change menu.
   return (
     <div
-      className="flex items-center gap-1.5 text-xs text-muted-foreground"
+      className="flex items-center gap-3 rounded-lg border bg-card py-2 pl-3 pr-2"
       title="The project's active SDD methodology — drives the issue lifecycle rail and the default document type"
     >
-      {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <GitBranch className="h-3.5 w-3.5" />}
-      <span className="hidden sm:inline">Methodology</span>
-      <select
-        value={data.active}
-        onChange={(e) => change(e.target.value)}
-        disabled={saving}
-        className="rounded border bg-transparent px-1.5 py-1 text-xs"
-      >
-        {data.available.map((w) => (
-          <option key={w.slug} value={w.slug}>{w.name}</option>
-        ))}
-      </select>
-      {pipeline && (
-        <span
-          className="hidden md:inline-flex items-center gap-1 rounded border px-1.5 py-1 text-[11px]"
-          title={`Spec pipeline: ${pipeline.name}\nStages: ${pipeline.stages.map((s) => s.key).join(' → ')}`}
-        >
-          <Workflow className="h-3 w-3" />
-          {pipeline.stages.length}-stage pipeline
-        </span>
-      )}
+      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-md bg-accent text-primary">
+        {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <GitBranch className="h-4 w-4" />}
+      </span>
+      <div className="min-w-0">
+        <div className="text-xs text-muted-foreground">Methodology</div>
+        <div className="truncate text-sm font-medium">
+          {data.name}
+          {pipeline && (
+            <span
+              className="font-normal text-muted-foreground"
+              title={`Spec pipeline: ${pipeline.name}\nStages: ${pipeline.stages.map((s) => s.key).join(' → ')}`}
+            >
+              {' '}· {pipeline.stages.length}-stage pipeline
+            </span>
+          )}
+        </div>
+      </div>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="outline" size="sm" className="ml-2 h-8" disabled={saving}>
+            Change
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-56">
+          <DropdownMenuLabel className="text-[11px] uppercase tracking-wide text-muted-foreground">
+            Methodology
+          </DropdownMenuLabel>
+          {data.available.map((w) => (
+            <DropdownMenuItem
+              key={w.slug}
+              onClick={() => { if (w.slug !== data.active) change(w.slug); }}
+              className="justify-between gap-2"
+            >
+              <span className="truncate">{w.name}</span>
+              {w.slug === data.active && <Check className="h-4 w-4 shrink-0" />}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
   );
 }

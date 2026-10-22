@@ -8,6 +8,9 @@ import { apiFetch } from '@/lib/use-api';
 import { useCurrentUser } from '@/lib/use-current-user';
 import { cn } from '@/lib/utils';
 import { ProjectSwitcher } from '@/components/navigation/project-switcher';
+import { IconTooltip } from '@/components/ui/icon-tooltip';
+import { useApiQuery } from '@/lib/api-query';
+import { queryKeys } from '@/lib/query-keys';
 import {
   FolderOpen,
   GitBranch,
@@ -40,6 +43,8 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Plug,
+  MoreHorizontal,
+  ChevronUp,
 } from 'lucide-react';
 
 interface NavItem {
@@ -121,7 +126,7 @@ export function getRepoNavigation(owner: string, repo: string): NavItem[] {
       icon: FileText
     },
     {
-      title: 'Spec Board',
+      title: 'Specs Board',
       href: `/${owner}/${repo}/specs`,
       icon: LayoutGrid
     },
@@ -396,85 +401,239 @@ export function WorkspaceNav({ slug }: { slug: string }) {
 }
 
 const REPO_NAV_COLLAPSED_KEY = 'repo-nav-collapsed';
+const REPO_NAV_MORE_OPEN_KEY = 'repo-nav-more-open';
+
+// How the project rail groups getRepoNavigation()'s items, by route segment. Every item lands in
+// exactly one place: a labelled section, the collapsible "More" list, or the footer. Anything new
+// that isn't listed here falls into "More" so it can never silently disappear from the rail.
+const REPO_NAV_SECTIONS: { label: string; segments: string[] }[] = [
+  { label: 'Plan', segments: ['docs', 'specs', 'notes'] },
+  { label: 'Track', segments: ['issues', 'board', 'groups', 'releases'] },
+  { label: 'Automate', segments: ['agent', 'runs'] },
+];
+const REPO_NAV_MORE = ['directions', 'proposals', 'ci', 'rework', 'automations', 'prompts'];
+const REPO_NAV_FOOTER = ['settings'];
+// The footer's Settings is project-scoped; say so (workspace settings live in the app rail).
+const REPO_NAV_LABELS: Record<string, string> = { settings: 'Project settings' };
+
+type RepoRailItem = NavItem & { segment: string };
 
 // Vertical left rail with a clean expand/collapse toggle, remembered in localStorage:
-//   • open (default): full width (w-56), labels shown.
-//   • collapsed: icon-only (w-14), labels hidden — hover a row for its tooltip.
+//   • open (default): full width (w-48) — section labels (Plan / Track / Automate), item labels
+//     and live counts shown; "More" expands inline to the less-used pages.
+//   • collapsed: icon-only (w-14) — sections become thin dividers; hover a row for its tooltip.
 // Either way the rail STAYS put (no hover-peek) and its width pushes page content (the layout is a
 // flex row). Sits under the global h-16 top header (sticky top-16).
 export function RepoNav({ owner, repo }: { owner: string; repo: string }) {
   const pathname = usePathname();
-  const repoNav = getRepoNavigation(owner, repo);
+  const base = `/${owner}/${repo}`;
 
-  // Open by default; hydrate the saved preference after mount (SSR has no localStorage).
+  const all: RepoRailItem[] = getRepoNavigation(owner, repo).map((item) => ({
+    ...item,
+    segment: item.href.slice(base.length + 1),
+  }));
+  const bySegment = new Map(all.map((item) => [item.segment, item]));
+  const pick = (segments: string[]) =>
+    segments.flatMap((s) => {
+      const item = bySegment.get(s);
+      return item ? [item] : [];
+    });
+  const placed = new Set([
+    ...REPO_NAV_SECTIONS.flatMap((s) => s.segments),
+    ...REPO_NAV_MORE,
+    ...REPO_NAV_FOOTER,
+  ]);
+  const sections = REPO_NAV_SECTIONS.map((s) => ({ label: s.label, items: pick(s.segments) }));
+  const moreItems = [...pick(REPO_NAV_MORE), ...all.filter((i) => !placed.has(i.segment))];
+  const footerItems = pick(REPO_NAV_FOOTER);
+
+  const isActive = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
+  const moreActive = moreItems.some((i) => isActive(i.href));
+
+  // Live counts for the two busiest lists (hidden until loaded, or if a request fails). Specs
+  // reuses the Specs page's own query key, so on that page it costs no extra request and stays in
+  // sync after creates/deletes.
+  const { data: docsData } = useApiQuery<{ documents?: unknown[] }>(
+    queryKeys.docs.list(owner, repo),
+    `/repos/${owner}/${repo}/documents`,
+    { staleTime: 60_000 },
+  );
+  const { data: openIssues } = useApiQuery<{ total?: number }>(
+    ['issues', owner, repo, 'open-count'],
+    `/repos/${owner}/${repo}/issues?state=open&limit=1`,
+    { staleTime: 60_000, retry: false },
+  );
+  const counts: Record<string, number | undefined> = {
+    docs: docsData?.documents?.length,
+    issues: openIssues?.total,
+  };
+  const countTitles: Record<string, string> = { docs: 'specs', issues: 'open issues' };
+
+  // Open by default; hydrate the saved preferences after mount (SSR has no localStorage).
   const [collapsed, setCollapsed] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   useEffect(() => {
-    try { setCollapsed(window.localStorage.getItem(REPO_NAV_COLLAPSED_KEY) === '1'); } catch { /* ignore */ }
+    try {
+      setCollapsed(window.localStorage.getItem(REPO_NAV_COLLAPSED_KEY) === '1');
+      if (window.localStorage.getItem(REPO_NAV_MORE_OPEN_KEY) === '1') setMoreOpen(true);
+    } catch { /* ignore */ }
   }, []);
+  // Landing on one of the "More" pages opens the list so the active row is visible.
+  useEffect(() => {
+    if (moreActive) setMoreOpen(true);
+  }, [moreActive]);
   const toggleCollapsed = () =>
     setCollapsed((prev) => {
       const next = !prev;
       try { window.localStorage.setItem(REPO_NAV_COLLAPSED_KEY, next ? '1' : '0'); } catch { /* ignore */ }
       return next;
     });
+  const toggleMore = () =>
+    setMoreOpen((prev) => {
+      const next = !prev;
+      try { window.localStorage.setItem(REPO_NAV_MORE_OPEN_KEY, next ? '1' : '0'); } catch { /* ignore */ }
+      return next;
+    });
 
-  const width = collapsed ? 'w-14' : 'w-56';
+  const width = collapsed ? 'w-14' : 'w-48'; // 192px open (was 224px)
+
+  const rowClass = (active: boolean) =>
+    cn(
+      'flex h-8 w-full items-center gap-2.5 rounded-md px-3 text-left text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+      active
+        ? 'bg-accent font-medium text-foreground'
+        : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+    );
+
+  const renderItem = (item: RepoRailItem) => {
+    const Icon = item.icon;
+    const active = isActive(item.href);
+    const label = REPO_NAV_LABELS[item.segment] ?? item.title;
+    const count = counts[item.segment];
+    const link = (
+      <Link
+        key={item.href}
+        href={item.href}
+        aria-label={collapsed ? label : undefined}
+        aria-current={active ? 'page' : undefined}
+        className={rowClass(active)}
+      >
+        <Icon className={cn('h-4 w-4 shrink-0', active && 'text-primary')} />
+        {!collapsed && (
+          <>
+            <span className="min-w-0 flex-1 truncate">{label}</span>
+            {count != null && (
+              <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{count}</span>
+            )}
+          </>
+        )}
+      </Link>
+    );
+    // Labels are visible when open; when collapsed (icons only) the label shows as a tooltip.
+    return collapsed ? (
+      <IconTooltip
+        key={item.href}
+        side="right"
+        label={count != null ? `${label} · ${count} ${countTitles[item.segment] ?? ''}`.trim() : label}
+      >
+        {link}
+      </IconTooltip>
+    ) : (
+      link
+    );
+  };
+  const tipWhenCollapsed = (label: string, el: React.ReactElement) =>
+    collapsed ? <IconTooltip side="right" label={label}>{el}</IconTooltip> : el;
 
   // ONE in-flow flex child (no wrapper div, no absolute, no z-index): it reserves its width in the
   // layout's flex row, so changing the width PUSHES the content column (which is flex-1 min-w-0)
   // rather than overlaying it. Sticky keeps it visible while the page scrolls.
   return (
     <nav
+      aria-label="Project"
       className={cn(
         'sticky top-16 flex h-[calc(100vh-4rem)] shrink-0 flex-col overflow-hidden border-r bg-background transition-[width] duration-200 ease-out',
         width,
       )}
     >
-      {/* Repo header — a project switcher (dropdown) instead of static text */}
+      {/* Project switcher card (dropdown): initial, workspace, project name */}
       <ProjectSwitcher owner={owner} repo={repo} variant="rail" expanded={!collapsed} />
 
-      {/* Items */}
-      <div className="flex flex-1 flex-col gap-1 overflow-y-auto py-2">
-        {repoNav.map((item) => {
-          const Icon = item.icon;
-          const isActive = pathname === item.href ||
-            (item.href !== `/${owner}/${repo}` && pathname.startsWith(item.href));
+      {/* Sections */}
+      <div className="flex flex-1 flex-col overflow-y-auto overflow-x-hidden px-2 pb-2">
+        {sections.map((section, i) => (
+          <div key={section.label} role="group" aria-label={section.label} className="flex flex-col gap-0.5">
+            {collapsed ? (
+              i > 0 && <div className="mx-1 my-2 border-t" />
+            ) : (
+              <div
+                className={cn(
+                  'px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground',
+                  i === 0 ? 'pt-2' : 'pt-4',
+                )}
+              >
+                {section.label}
+              </div>
+            )}
+            {section.items.map(renderItem)}
+          </div>
+        ))}
 
-          return (
-            <Link
-              key={item.href}
-              href={item.href}
-              title={item.title}
-              className={cn(
-                "mx-2 flex items-center gap-3 rounded-md px-[0.625rem] py-2 text-sm font-medium transition-colors hover:bg-muted",
-                isActive ? "bg-muted text-primary" : "text-muted-foreground hover:text-foreground"
-              )}
+        {/* More — the less-used project pages, expandable inline */}
+        {moreItems.length > 0 && (
+          <div className="mt-0.5 flex flex-col gap-0.5">
+            {tipWhenCollapsed(moreOpen ? 'Show fewer' : `More (${moreItems.length})`, <button
+              type="button"
+              onClick={toggleMore}
+              aria-expanded={moreOpen}
+              aria-controls="repo-nav-more"
+              aria-label={moreOpen ? 'Show fewer' : `More (${moreItems.length})`}
+              className={rowClass(false)}
             >
-              <Icon className="h-5 w-5 shrink-0" />
-              {!collapsed && <span className="whitespace-nowrap">{item.title}</span>}
-            </Link>
-          );
-        })}
+              <MoreHorizontal className="h-4 w-4 shrink-0" />
+              {!collapsed && (
+                <>
+                  <span className="min-w-0 flex-1 truncate">More</span>
+                  {moreOpen ? (
+                    <ChevronUp className="h-3.5 w-3.5 shrink-0" />
+                  ) : (
+                    <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{moreItems.length}</span>
+                  )}
+                </>
+              )}
+            </button>)}
+            {moreOpen && (
+              <div
+                id="repo-nav-more"
+                className={cn('flex flex-col gap-0.5', !collapsed && 'ml-[1.25rem] border-l pl-1.5')}
+              >
+                {moreItems.map(renderItem)}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
-      {/* Expand / collapse toggle */}
-      <div className="shrink-0 border-t p-2">
-        <button
+      {/* Footer: project settings + expand / collapse toggle */}
+      <div className="flex shrink-0 flex-col gap-0.5 border-t p-2">
+        {footerItems.map(renderItem)}
+        {tipWhenCollapsed('Expand sidebar', <button
           type="button"
           onClick={toggleCollapsed}
-          title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           aria-pressed={!collapsed}
-          className="flex w-full items-center gap-3 rounded-md px-[0.625rem] py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          className={rowClass(false)}
         >
-          {collapsed ? <PanelLeftOpen className="h-5 w-5 shrink-0" /> : <PanelLeftClose className="h-5 w-5 shrink-0" />}
-          {!collapsed && <span className="whitespace-nowrap">Collapse</span>}
-        </button>
+          {collapsed ? <PanelLeftOpen className="h-4 w-4 shrink-0" /> : <PanelLeftClose className="h-4 w-4 shrink-0" />}
+          {!collapsed && <span className="truncate">Collapse</span>}
+        </button>)}
       </div>
     </nav>
   );
 }
 
-const APP_NAV_COLLAPSED_KEY = 'app-nav-collapsed';
+// v2: the rail is now collapsed by default; a fresh key so earlier "expanded" choices don't override it.
+const APP_NAV_COLLAPSED_KEY = 'app-nav-collapsed-v2';
 
 // Top-level app navigation as a vertical left rail (the sections that used to live in the
 // horizontal MainNav: Builder, Projects, Documents, …). Mirrors RepoNav exactly —
@@ -493,11 +652,18 @@ export function AppNav() {
   });
   const unread = mentionUnread?.count ?? 0;
 
-  // Open by default; hydrate the saved preference after mount (SSR has no localStorage).
-  const [collapsed, setCollapsed] = useState(false);
+  // Collapsed (icons only) by default; hydrate the saved preference after mount (SSR has no
+  // localStorage). Hovering an icon shows its name as a tooltip.
+  const [collapsed, setCollapsed] = useState(true);
   useEffect(() => {
-    try { setCollapsed(window.localStorage.getItem(APP_NAV_COLLAPSED_KEY) === '1'); } catch { /* ignore */ }
+    try {
+      const saved = window.localStorage.getItem(APP_NAV_COLLAPSED_KEY);
+      setCollapsed(saved === null ? true : saved === '1');
+    } catch { /* ignore */ }
   }, []);
+  // Icons-only rail: show each item's name as a tooltip (labels are visible when expanded).
+  const tip = (label: string, el: React.ReactElement, key?: string) =>
+    collapsed ? <IconTooltip key={key} side="right" label={label}>{el}</IconTooltip> : el;
   const toggleCollapsed = () =>
     setCollapsed((prev) => {
       const next = !prev;
@@ -572,10 +738,11 @@ export function AppNav() {
       </>
     );
     // The docs site is a separate app behind a rewrite — full navigation, no RSC transition.
+    const label = showBadge ? `${item.title} · ${unread} unread` : item.title;
     if (item.external) {
-      return <a key={item.href} href={item.href} title={item.title} className={className}>{inner}</a>;
+      return tip(label, <a key={item.href} href={item.href} aria-label={collapsed ? label : undefined} className={className}>{inner}</a>, item.href);
     }
-    return <Link key={item.href} href={item.href} title={item.title} className={className}>{inner}</Link>;
+    return tip(label, <Link key={item.href} href={item.href} aria-label={collapsed ? label : undefined} className={className}>{inner}</Link>, item.href);
   };
 
   return (
@@ -588,13 +755,15 @@ export function AppNav() {
       {/* Workspace switcher */}
       <div className="shrink-0 border-b p-2">
         {collapsed ? (
-          <Link
-            href={effectiveWs ? `/workspaces/${effectiveWs}` : '/workspaces'}
-            title={activeName || 'Workspace'}
-            className="flex items-center justify-center rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground"
-          >
-            <Building2 className="h-5 w-5 shrink-0" />
-          </Link>
+          tip(activeName || 'Workspace', (
+            <Link
+              href={effectiveWs ? `/workspaces/${effectiveWs}` : '/workspaces'}
+              aria-label={activeName || 'Workspace'}
+              className="flex items-center justify-center rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <Building2 className="h-5 w-5 shrink-0" />
+            </Link>
+          ))
         ) : (
           <div className="flex items-center gap-2 px-1">
             <Building2 className="h-5 w-5 shrink-0 text-muted-foreground" />
@@ -626,11 +795,11 @@ export function AppNav() {
           {wsAdmin.map((item) => {
             const Icon = item.icon;
             const isActive = pathname === item.href || pathname.startsWith(item.href);
-            return (
+            return tip(item.title, (
               <Link
                 key={item.href}
                 href={item.href}
-                title={item.title}
+                aria-label={collapsed ? item.title : undefined}
                 className={cn(
                   'mx-2 flex items-center gap-3 rounded-md px-[0.625rem] py-2 text-sm font-medium transition-colors hover:bg-muted',
                   isActive ? 'bg-muted text-primary' : 'text-muted-foreground hover:text-foreground',
@@ -639,7 +808,7 @@ export function AppNav() {
                 <Icon className="h-5 w-5 shrink-0" />
                 {!collapsed && <span className="whitespace-nowrap">{item.title}</span>}
               </Link>
-            );
+            ), item.href);
           })}
         </div>
 
@@ -655,16 +824,18 @@ export function AppNav() {
 
       {/* Expand / collapse toggle */}
       <div className="shrink-0 border-t p-2">
-        <button
-          type="button"
-          onClick={toggleCollapsed}
-          title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          aria-pressed={!collapsed}
-          className="flex w-full items-center gap-3 rounded-md px-[0.625rem] py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-        >
-          {collapsed ? <PanelLeftOpen className="h-5 w-5 shrink-0" /> : <PanelLeftClose className="h-5 w-5 shrink-0" />}
-          {!collapsed && <span className="whitespace-nowrap">Collapse</span>}
-        </button>
+        {tip('Expand sidebar', (
+          <button
+            type="button"
+            onClick={toggleCollapsed}
+            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-pressed={!collapsed}
+            className="flex w-full items-center gap-3 rounded-md px-[0.625rem] py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          >
+            {collapsed ? <PanelLeftOpen className="h-5 w-5 shrink-0" /> : <PanelLeftClose className="h-5 w-5 shrink-0" />}
+            {!collapsed && <span className="whitespace-nowrap">Collapse</span>}
+          </button>
+        ))}
       </div>
     </nav>
   );

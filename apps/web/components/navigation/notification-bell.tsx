@@ -1,9 +1,11 @@
 'use client';
 
 import { useState, useEffect, useRef } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bell, UserPlus, FilePlus, FileText, Lock, Rocket, X } from 'lucide-react';
 import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
+import { IconTooltip } from '@/components/ui/icon-tooltip';
 
 interface Notification {
   type: string;
@@ -20,30 +22,25 @@ const EVENT_ICONS: Record<string, React.ReactNode> = {
   release_shipped: <Rocket className="h-4 w-4 text-indigo-500 flex-shrink-0" />,
 };
 
+const NOTIFICATIONS_KEY = ['notifications'] as const;
+
 export function NotificationBell() {
-  const [notifications, setNotifications] = useState<Notification[]>([]);
+  const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
+  // Shared, deduped poll every 30s (notifications are optional — errors are swallowed).
+  const { data: notifications = [] } = useQuery<Notification[]>({
+    queryKey: NOTIFICATIONS_KEY,
+    queryFn: async () => {
+      const data = await apiFetch<Notification[]>('/notifications');
+      return Array.isArray(data) ? data : [];
+    },
+    refetchInterval: 30000,
+    retry: false,
+  });
+
   const unreadCount = notifications.filter((n) => !n.read).length;
-
-  // Fetch notifications on mount and periodically
-  useEffect(() => {
-    const fetchNotifications = async () => {
-      try {
-        const data = await apiFetch<Notification[]>('/notifications');
-        if (Array.isArray(data)) {
-          setNotifications(data);
-        }
-      } catch {
-        // Silently ignore — notifications are optional
-      }
-    };
-
-    fetchNotifications();
-    const interval = setInterval(fetchNotifications, 30000); // poll every 30s
-    return () => clearInterval(interval);
-  }, []);
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -61,7 +58,7 @@ export function NotificationBell() {
   const handleMarkRead = async (index: number) => {
     try {
       await apiFetch(`/notifications/${index}/read`, { method: 'POST' });
-      setNotifications((prev) =>
+      queryClient.setQueryData<Notification[]>(NOTIFICATIONS_KEY, (prev = []) =>
         prev.map((n, i) => (i === index ? { ...n, read: true } : n))
       );
     } catch {
@@ -102,10 +99,12 @@ export function NotificationBell() {
 
   return (
     <div className="relative" ref={dropdownRef}>
+      <IconTooltip label="Notifications" side="bottom">
       <Button
         variant="ghost"
         size="sm"
-        className="relative p-2"
+        className="relative h-9 w-9 p-0"
+        aria-label="Notifications"
         onClick={() => setOpen((prev) => !prev)}
       >
         <Bell className="h-5 w-5" />
@@ -115,6 +114,7 @@ export function NotificationBell() {
           </span>
         )}
       </Button>
+      </IconTooltip>
 
       {open && (
         <div className="absolute right-0 top-full mt-2 w-80 max-h-96 overflow-y-auto rounded-md border bg-popover text-popover-foreground shadow-lg z-50">

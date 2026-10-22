@@ -175,6 +175,9 @@ interface DocumentEditorProps {
   repo: string;
   user: User | null;
   fullWidth?: boolean;
+  // Compact header: version · last updated (left) and Review lines (right) in one small row under
+  // the title, instead of the status bar above it and the button row under the divider.
+  compactMeta?: boolean;
 }
 
 // --- Helpers ---
@@ -1010,7 +1013,7 @@ function lineDiff(oldText: string, newText: string): DiffLine[] {
 
 // --- Document Editor ---
 
-export function DocumentEditor({ document, owner, repo, user, fullWidth }: DocumentEditorProps) {
+export function DocumentEditor({ document, owner, repo, user, fullWidth, compactMeta = false }: DocumentEditorProps) {
   const [title, setTitle] = useState(document.currentRevision.title);
   const [content, setContent] = useState(document.currentRevision.contentText);
   const [isEditing, setIsEditing] = useState(false);
@@ -1490,6 +1493,168 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
     }
   };
 
+  // Title row (folder › title, Review ▾, ⋯) + the Spec readiness card. On top by default; with
+  // compactMeta it moves to the bottom of the document, after the content.
+  const topBar = (
+    <>
+    {/* Top bar */}
+    <div className="flex items-center justify-between">
+      <div className="flex items-center space-x-2 text-sm text-muted-foreground">
+        {document.folderName && (
+          <>
+            <Folder className="h-3.5 w-3.5" />
+            <span>{document.folderName}</span>
+            <ChevronRight className="h-3.5 w-3.5" />
+          </>
+        )}
+        <FileText className="h-3.5 w-3.5" />
+        <span className="text-foreground font-medium">{document.title}</span>
+      </div>
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {/* Manual editing removed (atlas #447): specs are read-only here — refine via the
+            Builder chat ("Open in Builder"), which shows a diff + Apply. Line comments stay. */}
+        {/* Send to Agents — visible when locked and has sections */}
+        {isLocked && specSections.length > 0 && !sentToAgents && (
+          <Button
+            size="sm"
+            variant="default"
+            className="bg-green-600 hover:bg-green-700"
+            disabled={sendingToAgents}
+            onClick={async () => {
+              setSendingToAgents(true);
+              try {
+                // Step 1: Sync sections to Beads
+                const syncResult = await apiFetch<any>(
+                  `/repos/${owner}/${repo}/tasks/sync-sections`,
+                  {
+                    method: 'POST',
+                    body: JSON.stringify({ document_id: document.id }),
+                  }
+                );
+
+                // Step 2: Generate issues from sections (links beads to our issues)
+                await apiFetch<any>(
+                  `/repos/${owner}/${repo}/documents/${document.id}/generate-issues`,
+                  { method: 'POST' }
+                );
+
+                setSentToAgents(true);
+                toast.success(
+                  `✅ Sent to agents!\n\n${syncResult.synced || 0} sections synced to Tasks.\nAgents can now pick up work via bd ready.`
+                );
+              } catch (err: any) {
+                toast.error(err instanceof Error ? err.message : 'Failed to send to agents');
+              } finally {
+                setSendingToAgents(false);
+              }
+            }}
+          >
+            {sendingToAgents ? (
+              <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />
+            ) : (
+              <Bot className="h-4 w-4 mr-1.5" />
+            )}
+            Send to Agents
+          </Button>
+        )}
+        {sentToAgents && (
+          <Badge className="bg-green-100 text-green-700 border-green-200">
+            <CheckCircle2 className="h-3 w-3 mr-1" />
+            Sent to Agents
+          </Badge>
+        )}
+        {isEditing && (
+          <Button
+            size="sm"
+            onClick={() => setShowSaveDialog(true)}
+            disabled={!isDirty || isSaving}
+          >
+            <Save className="h-4 w-4 mr-1.5" />
+            {isSaving ? 'Saving...' : 'Save'}
+            <kbd className="hidden sm:inline-flex ml-2 h-5 items-center rounded border bg-muted px-1.5 text-[10px] font-mono text-muted-foreground">
+              {typeof navigator !== 'undefined' && /Mac/.test(navigator.userAgent)
+                ? '\u2318S'
+                : 'Ctrl+S'}
+            </kbd>
+          </Button>
+        )}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="outline" size="sm" className={compactMeta ? 'h-7 px-2.5 text-xs' : undefined}>
+              <Users className={compactMeta ? 'h-3.5 w-3.5 mr-1.5' : 'h-4 w-4 mr-1.5'} />
+              Review
+              <ChevronDown className={compactMeta ? 'h-3.5 w-3.5 ml-1' : 'h-4 w-4 ml-1'} />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onClick={() => setShowRequestReviewDialog(true)}>
+              <Users className="h-4 w-4 mr-2" /> Request review
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => setShowSubmitReviewDialog(true)}>
+              <CheckCircle2 className="h-4 w-4 mr-2" /> Submit review
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => setShowAddCommentDialog(true)}>
+              <MessageSquare className="h-4 w-4 mr-2" /> Add comment
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={() => setShowReviewPanel((v) => !v)}>
+              {showReviewPanel ? <ChevronUp className="h-4 w-4 mr-2" /> : <ChevronDown className="h-4 w-4 mr-2" />}
+              {showReviewPanel ? 'Hide reviews' : `Show reviews${reviews.length > 0 ? ` (${reviews.length})` : ''}`}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="sm" className={compactMeta ? 'h-7 w-7 p-0' : 'h-9 w-9 p-0'}>
+              <MoreHorizontal className="h-4 w-4" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onClick={() => setShowSectionsPanel((v) => !v)}>
+              <Layers className="h-4 w-4 mr-2" /> Sections{specSections.length > 0 ? ` (${specSections.length})` : ''}
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => setShowInfo((v) => !v)}>
+              <Info className="h-4 w-4 mr-2" /> Info
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={() => setShowHistory(true)}>
+              <History className="h-4 w-4 mr-2" /> Version history
+            </DropdownMenuItem>
+            {!isLocked ? (
+              <DropdownMenuItem onClick={() => setShowLockDialog(true)}>
+                <Lock className="h-4 w-4 mr-2" /> Lock
+              </DropdownMenuItem>
+            ) : (
+              <DropdownMenuItem onClick={() => setShowUnlockDialog(true)}>
+                <Unlock className="h-4 w-4 mr-2" /> Unlock
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem onClick={handleToggleScope} disabled={scopeBusy}>
+              <Globe className="h-4 w-4 mr-2" /> {workspaceScoped ? 'Make repo-only' : 'Promote to workspace'}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+    </div>
+
+    {/* Spec readiness gate — badge, contextual transition actions,
+        and the human-accountability locked banner (agent_ready / in_progress). */}
+    <ReadinessControls
+      compact={compactMeta}
+      owner={owner}
+      repo={repo}
+      docId={document.id}
+      readiness={document.readiness}
+      isLocked={document.isLocked}
+      lockedByUsername={document.lockedByUsername}
+      lockReason={document.lockReason}
+      issueNumber={
+        specSections.find((s) => s.issue_number != null)?.issue_number ?? null
+      }
+    />
+    </>
+  );
+
   return (
     <div className={fullWidth ? 'w-full px-5 py-5' : 'container mx-auto px-4 py-6'}>
       <div className="flex gap-6">
@@ -1514,160 +1679,7 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
               </div>
             </div>
           )}
-          {/* Top bar */}
-          <div className="flex items-center justify-between">
-            <div className="flex items-center space-x-2 text-sm text-muted-foreground">
-              {document.folderName && (
-                <>
-                  <Folder className="h-3.5 w-3.5" />
-                  <span>{document.folderName}</span>
-                  <ChevronRight className="h-3.5 w-3.5" />
-                </>
-              )}
-              <FileText className="h-3.5 w-3.5" />
-              <span className="text-foreground font-medium">{document.title}</span>
-            </div>
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              {/* Manual editing removed (atlas #447): specs are read-only here — refine via the
-                  Builder chat ("Open in Builder"), which shows a diff + Apply. Line comments stay. */}
-              {/* Send to Agents — visible when locked and has sections */}
-              {isLocked && specSections.length > 0 && !sentToAgents && (
-                <Button
-                  size="sm"
-                  variant="default"
-                  className="bg-green-600 hover:bg-green-700"
-                  disabled={sendingToAgents}
-                  onClick={async () => {
-                    setSendingToAgents(true);
-                    try {
-                      // Step 1: Sync sections to Beads
-                      const syncResult = await apiFetch<any>(
-                        `/repos/${owner}/${repo}/tasks/sync-sections`,
-                        {
-                          method: 'POST',
-                          body: JSON.stringify({ document_id: document.id }),
-                        }
-                      );
-
-                      // Step 2: Generate issues from sections (links beads to our issues)
-                      await apiFetch<any>(
-                        `/repos/${owner}/${repo}/documents/${document.id}/generate-issues`,
-                        { method: 'POST' }
-                      );
-
-                      setSentToAgents(true);
-                      toast.success(
-                        `✅ Sent to agents!\n\n${syncResult.synced || 0} sections synced to Tasks.\nAgents can now pick up work via bd ready.`
-                      );
-                    } catch (err: any) {
-                      toast.error(err instanceof Error ? err.message : 'Failed to send to agents');
-                    } finally {
-                      setSendingToAgents(false);
-                    }
-                  }}
-                >
-                  {sendingToAgents ? (
-                    <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />
-                  ) : (
-                    <Bot className="h-4 w-4 mr-1.5" />
-                  )}
-                  Send to Agents
-                </Button>
-              )}
-              {sentToAgents && (
-                <Badge className="bg-green-100 text-green-700 border-green-200">
-                  <CheckCircle2 className="h-3 w-3 mr-1" />
-                  Sent to Agents
-                </Badge>
-              )}
-              {isEditing && (
-                <Button
-                  size="sm"
-                  onClick={() => setShowSaveDialog(true)}
-                  disabled={!isDirty || isSaving}
-                >
-                  <Save className="h-4 w-4 mr-1.5" />
-                  {isSaving ? 'Saving...' : 'Save'}
-                  <kbd className="hidden sm:inline-flex ml-2 h-5 items-center rounded border bg-muted px-1.5 text-[10px] font-mono text-muted-foreground">
-                    {typeof navigator !== 'undefined' && /Mac/.test(navigator.userAgent)
-                      ? '\u2318S'
-                      : 'Ctrl+S'}
-                  </kbd>
-                </Button>
-              )}
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button variant="outline" size="sm">
-                    <Users className="h-4 w-4 mr-1.5" />
-                    Review
-                    <ChevronDown className="h-4 w-4 ml-1" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem onClick={() => setShowRequestReviewDialog(true)}>
-                    <Users className="h-4 w-4 mr-2" /> Request review
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => setShowSubmitReviewDialog(true)}>
-                    <CheckCircle2 className="h-4 w-4 mr-2" /> Submit review
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => setShowAddCommentDialog(true)}>
-                    <MessageSquare className="h-4 w-4 mr-2" /> Add comment
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onClick={() => setShowReviewPanel((v) => !v)}>
-                    {showReviewPanel ? <ChevronUp className="h-4 w-4 mr-2" /> : <ChevronDown className="h-4 w-4 mr-2" />}
-                    {showReviewPanel ? 'Hide reviews' : `Show reviews${reviews.length > 0 ? ` (${reviews.length})` : ''}`}
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="sm" className="h-9 w-9 p-0">
-                    <MoreHorizontal className="h-4 w-4" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem onClick={() => setShowSectionsPanel((v) => !v)}>
-                    <Layers className="h-4 w-4 mr-2" /> Sections{specSections.length > 0 ? ` (${specSections.length})` : ''}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => setShowInfo((v) => !v)}>
-                    <Info className="h-4 w-4 mr-2" /> Info
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onClick={() => setShowHistory(true)}>
-                    <History className="h-4 w-4 mr-2" /> Version history
-                  </DropdownMenuItem>
-                  {!isLocked ? (
-                    <DropdownMenuItem onClick={() => setShowLockDialog(true)}>
-                      <Lock className="h-4 w-4 mr-2" /> Lock
-                    </DropdownMenuItem>
-                  ) : (
-                    <DropdownMenuItem onClick={() => setShowUnlockDialog(true)}>
-                      <Unlock className="h-4 w-4 mr-2" /> Unlock
-                    </DropdownMenuItem>
-                  )}
-                  <DropdownMenuItem onClick={handleToggleScope} disabled={scopeBusy}>
-                    <Globe className="h-4 w-4 mr-2" /> {workspaceScoped ? 'Make repo-only' : 'Promote to workspace'}
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
-          </div>
-
-          {/* Spec readiness gate — badge, contextual transition actions,
-              and the human-accountability locked banner (agent_ready / in_progress). */}
-          <ReadinessControls
-            owner={owner}
-            repo={repo}
-            docId={document.id}
-            readiness={document.readiness}
-            isLocked={document.isLocked}
-            lockedByUsername={document.lockedByUsername}
-            lockReason={document.lockReason}
-            issueNumber={
-              specSections.find((s) => s.issue_number != null)?.issue_number ?? null
-            }
-          />
+          {!compactMeta && topBar}
 
 
           {/* Lock banner */}
@@ -1751,7 +1763,8 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
             </div>
           )}
 
-          {/* Status bar */}
+          {/* Status bar (compactMeta moves it, smaller, under the title) */}
+          {!compactMeta && (
           <div className="flex items-center space-x-4 text-xs text-muted-foreground">
             <Badge variant="outline" className="text-[10px]">
               v{document.currentRevision.revisionNumber}
@@ -1770,6 +1783,7 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
               </span>
             )}
           </div>
+          )}
 
           {/* Title */}
           <div>
@@ -1785,6 +1799,30 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
               />
             ) : (
               <h1 className="text-3xl font-bold">{title}</h1>
+            )}
+            {compactMeta && (
+              <div className="mt-2 flex items-center gap-3 text-[11px] text-muted-foreground">
+                <Badge variant="outline" className="h-5 px-1.5 text-[10px]">
+                  v{document.currentRevision.revisionNumber}
+                </Badge>
+                {isDirty && <span className="font-medium text-amber-600">Unsaved changes</span>}
+                {lastSaved && !isDirty && (
+                  <span className="text-green-600">Last saved: {formatDateTime(lastSaved.toISOString())}</span>
+                )}
+                {!isDirty && !lastSaved && <span>Last updated: {formatDate(document.updatedAt)}</span>}
+                {!isEditing && (
+                  <Button
+                    variant={lineReview ? 'secondary' : 'outline'}
+                    size="sm"
+                    className="ml-auto h-7 px-2 text-xs"
+                    onClick={() => setLineReview((v) => !v)}
+                    title="Comment on specific lines (review)"
+                  >
+                    <MessageSquare className="h-3.5 w-3.5 mr-1.5" />
+                    {lineReview ? 'Exit line review' : 'Review lines'}
+                  </Button>
+                )}
+              </div>
             )}
           </div>
 
@@ -1862,6 +1900,7 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
           ) : (
             /* Read-only view */
             <div className="min-h-[400px]">
+              {!compactMeta && (
               <div className="mb-3 flex items-center justify-end">
                 <Button
                   variant={lineReview ? 'secondary' : 'outline'}
@@ -1873,6 +1912,7 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
                   {lineReview ? 'Exit line review' : 'Review lines'}
                 </Button>
               </div>
+              )}
               {lineReview ? (
                 <LineCommentsView
                   owner={owner}
@@ -1891,6 +1931,8 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth }: Docum
               )}
             </div>
           )}
+
+          {compactMeta && <div className="space-y-4 border-t pt-4">{topBar}</div>}
 
           {/* Review panel */}
           {showReviewPanel && (

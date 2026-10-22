@@ -1,10 +1,8 @@
 import Link from 'next/link';
 import { requireAuth } from '@/lib/auth';
 import { AppNav } from '@/components/navigation/main-nav';
-import { Avatar, AvatarFallback } from '@/components/ui/avatar';
-import { LogoutButton } from './logout-button';
 import { NotificationBell } from '@/components/navigation/notification-bell';
-import { ThemeToggle } from '@/components/theme-toggle';
+import { UserMenu } from '@/components/navigation/user-menu';
 
 export default async function AppLayout({
   children,
@@ -32,22 +30,10 @@ export default async function AppLayout({
             </span>
           </Link>
 
-          {/* User menu / global actions */}
-          <div className="ml-auto flex items-center space-x-4">
-            <ThemeToggle />
+          {/* Global actions: notifications, then the account menu (profile, appearance, sign out). */}
+          <div className="ml-auto flex items-center gap-2">
             <NotificationBell />
-            <div className="flex items-center space-x-3">
-              <Avatar className="h-8 w-8">
-                <AvatarFallback>
-                  {displayUser.username.charAt(0).toUpperCase()}
-                </AvatarFallback>
-              </Avatar>
-              <div className="hidden md:block">
-                <p className="text-sm font-medium">{displayUser.username}</p>
-                <p className="text-xs text-muted-foreground">{displayUser.email}</p>
-              </div>
-            </div>
-            <LogoutButton />
+            <UserMenu username={displayUser.username} email={displayUser.email} />
           </div>
         </div>
       </header>

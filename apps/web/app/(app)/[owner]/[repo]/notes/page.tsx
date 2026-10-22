@@ -7,7 +7,6 @@ import { apiFetch } from '@/lib/use-api';
 import { useApiQuery } from '@/lib/api-query';
 import { queryKeys } from '@/lib/query-keys';
 import { formatDate } from '@/lib/format-date';
-import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -107,38 +106,26 @@ export default function NotesPage() {
     }
   };
 
-  const breadcrumbs = [
-    { title: owner, href: `/${owner}` },
-    { title: repo, href: `/${owner}/${repo}` },
-    { title: 'Notes', isCurrentPage: true },
-  ];
-
   return (
-    <div className="min-h-screen bg-background">
-      <div className="container mx-auto px-4 py-4">
-        <Breadcrumb items={breadcrumbs} />
-      </div>
-
-      <div className="container mx-auto px-4 py-6 space-y-6">
+    <div className="bg-background">
+      {/* Same header as the Specs page: no path, no extra inset (the layout pads the sides and top),
+          2xl title with a muted icon, sm subtitle 4px below, 24px between sections. */}
+      <div className="container mx-auto px-0 pb-6 space-y-6">
         {/* Header */}
         <div className="flex items-start justify-between gap-4">
-          <div>
-            <h1 className="text-2xl font-bold flex items-center space-x-2">
-              <StickyNote className="h-6 w-6" />
+          <div className="min-w-0">
+            <h1 className="flex items-center gap-2 text-2xl font-bold">
+              <StickyNote className="h-6 w-6 shrink-0 text-muted-foreground" />
               <span>Notes</span>
             </h1>
-            <p className="text-sm text-muted-foreground mt-1">
+            <p className="mt-1 text-sm text-muted-foreground">
               Quick, personal notes — yours plus anything shared to the workspace. Captured from the
               terminal or written here. Notes are not part of agent context.
             </p>
           </div>
-          <Button onClick={() => setShowCreate(true)} disabled={creating}>
-            <Plus className="h-4 w-4 mr-2" />
-            New Note
-          </Button>
         </div>
 
-        {/* Filters */}
+        {/* Filters — the New Note button sits at the right end of this row. */}
         <div className="flex flex-wrap items-center gap-3">
           <div className="relative flex-1 min-w-[220px] max-w-md">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground h-4 w-4" />
@@ -175,6 +162,11 @@ export default function NotesPage() {
               Clear
             </Button>
           )}
+          {/* Same size as the Specs page's "New spec" button (sm, 32px tall). */}
+          <Button size="sm" className="ml-auto h-8" onClick={() => setShowCreate(true)} disabled={creating}>
+            <Plus className="mr-1.5 h-4 w-4" />
+            New Note
+          </Button>
         </div>
 
         {/* Error */}

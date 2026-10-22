@@ -9,7 +9,9 @@
 import { useEffect, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { useApi } from '@/lib/use-api';
+import { useQuery } from '@tanstack/react-query';
+import { apiFetch, useApi } from '@/lib/use-api';
+import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -27,6 +29,7 @@ interface Repo {
   id?: string;
   name: string;
   owner?: { username: string } | null;
+  workspace_id?: string | null;
 }
 
 export function ProjectSwitcher({
@@ -37,11 +40,11 @@ export function ProjectSwitcher({
 }: {
   owner: string;
   repo: string;
-  // 'button' — the pill in the Issues header. 'rail' — the header of the collapsible left project
-  // rail: icon-only when collapsed, name + chevron fade in as the rail expands on hover.
+  // 'button' — the pill in the Issues header. 'rail' — the card at the top of the left project
+  // rail: the project's initial only when the rail is collapsed; initial + workspace + project
+  // name + chevron when it's open.
   variant?: 'button' | 'rail';
-  // 'rail' only: when the rail is pinned open, keep the name + chevron always visible rather than
-  // gating them behind the rail's hover.
+  // 'rail' only: whether the rail is open (full width) or collapsed (icon-only).
   expanded?: boolean;
 }) {
   const router = useRouter();
@@ -50,6 +53,21 @@ export function ProjectSwitcher({
     () => (data?.repositories ?? []).filter((r) => r.owner?.username),
     [data],
   );
+
+  // Rail subtitle: the project's workspace name (personal projects show the owner). Same query
+  // key + fn as the app rail's workspace switcher, so the request is shared, not repeated.
+  const { data: wsData } = useQuery<{ workspaces: { id: string; slug: string; name?: string }[] }>({
+    queryKey: ['workspaces-nav'],
+    queryFn: () => apiFetch('/workspaces'),
+    retry: false,
+    enabled: variant === 'rail',
+  });
+  const current = repos.find((r) => r.owner?.username === owner && r.name === repo);
+  const workspaceName = current?.workspace_id
+    ? wsData?.workspaces?.find((w) => w.id === current.workspace_id)?.name
+    : undefined;
+  const context = workspaceName || owner;
+  const initial = (repo.charAt(0) || '?').toUpperCase();
 
   // Remember the active project so the top-nav "Projects" link returns here.
   useEffect(() => {
@@ -65,18 +83,24 @@ export function ProjectSwitcher({
 
   const trigger =
     variant === 'rail' ? (
-      // Fits the w-14 → w-56 rail: icon always shows; name + chevron reveal on the rail's hover
-      // (the parent <nav class="group">), matching the other rail items.
+      // Fits the w-14 → w-56 rail: the initial always shows; workspace, name + chevron when open.
       <button
         type="button"
-        title={`${repo} — switch project`}
-        className="flex h-14 w-full shrink-0 items-center gap-2 border-b px-[1.125rem] outline-none hover:bg-muted focus-visible:bg-muted"
+        title={`${context} / ${repo} — switch project`}
+        aria-label={`Switch project (current: ${repo})`}
+        className={cn(
+          'flex w-full items-center rounded-lg outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring',
+          expanded ? 'gap-2.5 border bg-card p-2 text-left' : 'justify-center py-1.5',
+        )}
       >
-        <FolderOpen className="h-5 w-5 shrink-0 text-muted-foreground" />
+        <span className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-accent text-xs font-bold text-primary">
+          {initial}
+        </span>
         {expanded && (
           <>
-            <span className="min-w-0 flex-1 truncate whitespace-nowrap text-left font-semibold">
-              {repo}
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[11px] leading-[14px] text-muted-foreground">{context}</span>
+              <span className="block truncate text-sm font-semibold leading-[18px]">{repo}</span>
             </span>
             <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
           </>
@@ -90,7 +114,7 @@ export function ProjectSwitcher({
       </Button>
     );
 
-  return (
+  const menu = (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="max-h-80 w-64 overflow-y-auto">
@@ -121,4 +145,6 @@ export function ProjectSwitcher({
       </DropdownMenuContent>
     </DropdownMenu>
   );
+
+  return variant === 'rail' ? <div className="shrink-0 p-2">{menu}</div> : menu;
 }
