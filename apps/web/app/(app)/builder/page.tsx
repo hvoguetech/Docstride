@@ -400,7 +400,7 @@ export default function BuilderPage() {
   }
 
   return (
-    <div className="builder-scope flex h-[calc(100vh-4rem)] flex-col overflow-hidden bg-background">
+    <div className="builder-scope flex h-[calc(100vh-3rem)] flex-col overflow-hidden bg-background">
       {/* ── Top: context bar ────────────────────────────────────────────────── */}
       <header className="flex h-14 shrink-0 items-center gap-3 border-b bg-gradient-to-r from-[hsl(var(--copper-soft))] via-background to-background px-4">
         <div className="flex items-center gap-2">

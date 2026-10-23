@@ -5,6 +5,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/use-api';
 import { queryKeys } from '@/lib/query-keys';
 import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import {
   Dialog,
@@ -116,6 +117,8 @@ interface ReadinessControlsProps {
   lockReason?: string | null;
   // Linked issue an agent is working — enables the agent "Report blocker" action.
   issueNumber?: number | null;
+  // Smaller card and buttons (Submit for review, Approve, …) — used where the doc view is compact.
+  compact?: boolean;
 }
 
 // --- Readiness gate controls (transitions + locked accountability banner) ---
@@ -128,6 +131,7 @@ export function ReadinessControls({
   lockedByUsername,
   lockReason,
   issueNumber,
+  compact = false,
 }: ReadinessControlsProps) {
   const r = normalizeReadiness(readiness);
   const queryClient = useQueryClient();
@@ -211,7 +215,12 @@ export function ReadinessControls({
   return (
     <div className="space-y-3">
       {/* Gate header: badge + contextual actions */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 px-4 py-3">
+      <div
+        className={cn(
+          'flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30',
+          compact ? 'px-3 py-2' : 'px-4 py-3',
+        )}
+      >
         <div className="flex items-center gap-2">
           <span className="text-xs font-medium text-muted-foreground">
             Spec readiness
@@ -219,7 +228,13 @@ export function ReadinessControls({
           <ReadinessBadge readiness={r} />
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div
+          className={cn(
+            'flex flex-wrap items-center gap-2',
+            // compact: shrink every action button (and its icon) in this row
+            compact && '[&_button]:h-7 [&_button]:px-2.5 [&_button]:text-xs [&_button_svg]:h-3.5 [&_button_svg]:w-3.5',
+          )}
+        >
           {/* draft -> submit for review (PM) */}
           {r === 'draft' && (
             <Button

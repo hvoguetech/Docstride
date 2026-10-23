@@ -6,6 +6,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useApiQuery } from '@/lib/api-query';
 import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
+import { IconTooltip } from '@/components/ui/icon-tooltip';
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -36,10 +37,13 @@ export function SpecReferences({
   owner,
   repo,
   docId,
+  iconOnly = false,
 }: {
   owner: string;
   repo: string;
   docId: string;
+  // Compact trigger (icon + tooltip; the count shows as a small badge) for tight headers.
+  iconOnly?: boolean;
 }) {
   const queryClient = useQueryClient();
   const refsKey = ['docs', 'references', owner, repo, docId];
@@ -101,16 +105,36 @@ export function SpecReferences({
   return (
     <>
       <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-8 shrink-0"
-            title="Open, add, or remove specs this document references"
-          >
-            <Link2 className="h-4 w-4 mr-1.5" /> References{refs.length ? ` (${refs.length})` : ''}
-          </Button>
-        </DropdownMenuTrigger>
+        {iconOnly ? (
+          <IconTooltip label={refs.length ? `References (${refs.length})` : 'References'}>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="relative h-8 w-8 shrink-0 p-0"
+                aria-label={refs.length ? `References (${refs.length})` : 'References'}
+              >
+                <Link2 className="h-4 w-4" />
+                {refs.length > 0 && (
+                  <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold leading-none text-primary-foreground">
+                    {refs.length}
+                  </span>
+                )}
+              </Button>
+            </DropdownMenuTrigger>
+          </IconTooltip>
+        ) : (
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-8 shrink-0"
+              title="Open, add, or remove specs this document references"
+            >
+              <Link2 className="h-4 w-4 mr-1.5" /> References{refs.length ? ` (${refs.length})` : ''}
+            </Button>
+          </DropdownMenuTrigger>
+        )}
         <DropdownMenuContent align="end" className="w-72">
           <DropdownMenuLabel>Referenced specs</DropdownMenuLabel>
           {refs.length === 0 && (

@@ -9,6 +9,7 @@ import {
   Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger,
 } from '@/components/ui/dialog';
 import { Share2, Loader2, X, Globe, Users2 } from 'lucide-react';
+import { IconTooltip } from '@/components/ui/icon-tooltip';
 
 // Per-document sharing (atlas #259, #402). Grant a PERSON, a TEAM, or EVERYONE (public)
 // viewer/editor access, independent of repo membership. Team/public grants live in the FGA
@@ -21,7 +22,17 @@ type Share = {
 };
 type Team = { id: string; name: string };
 
-export function ShareDialog({ owner, repo, docId }: { owner: string; repo: string; docId: string }) {
+export function ShareDialog({
+  owner,
+  repo,
+  docId,
+  iconOnly = false,
+}: {
+  owner: string;
+  repo: string;
+  docId: string;
+  iconOnly?: boolean; // compact trigger (icon + tooltip) for tight headers
+}) {
   const [open, setOpen] = useState(false);
   const [shares, setShares] = useState<Share[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
@@ -89,11 +100,21 @@ export function ShareDialog({ owner, repo, docId }: { owner: string; repo: strin
 
   return (
     <Dialog open={open} onOpenChange={(o) => { setOpen(o); if (!o) { setError(null); setUsername(''); setTeamId(''); } }}>
-      <DialogTrigger asChild>
-        <Button variant="ghost" size="sm" className="h-8 shrink-0" title="Share this document">
-          <Share2 className="h-4 w-4 mr-1.5" /> Share
-        </Button>
-      </DialogTrigger>
+      {iconOnly ? (
+        <IconTooltip label="Share">
+          <DialogTrigger asChild>
+            <Button variant="ghost" size="sm" className="h-8 w-8 shrink-0 p-0" aria-label="Share">
+              <Share2 className="h-4 w-4" />
+            </Button>
+          </DialogTrigger>
+        </IconTooltip>
+      ) : (
+        <DialogTrigger asChild>
+          <Button variant="ghost" size="sm" className="h-8 shrink-0" title="Share this document">
+            <Share2 className="h-4 w-4 mr-1.5" /> Share
+          </Button>
+        </DialogTrigger>
+      )}
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Share document</DialogTitle>

@@ -4,8 +4,10 @@ import { ReactNode, useEffect, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { Sparkles } from 'lucide-react';
 import { AssistantPane } from './assistant-pane';
+import { PageFrame } from '@/components/page/page-frame';
 
-const OPEN_KEY = 'atlas:assistantOpen';
+// v2: the pane now starts collapsed; a new key so the old auto-saved "open" value doesn't override that.
+const OPEN_KEY = 'atlas:assistantOpen-v2';
 const WIDTH_KEY = 'atlas:assistantWidth';
 const MIN_W = 300;
 const MAX_W = 720;
@@ -18,7 +20,7 @@ const SELF_MANAGED_TABS = new Set(['docs']);
 /**
  * Shared workspace shell for every repo tab: renders the page content in the main column and
  * a collapsible + drag-resizable Assistant pane on the right, with a show/hide toggle — the
- * same layout the docs workspace uses. Open state and width persist in localStorage.
+ * same layout the docs workspace uses. Collapsed by default; open state and width persist in localStorage.
  *
  * Mounted once in the repo layout, so all tabs get the pane without per-page edits. The docs
  * subtree opts out (it has its own shell); this shell then reproduces the original main column
@@ -38,7 +40,7 @@ export function AssistantShell({
   const tab = seg[2];
   const selfManaged = tab ? SELF_MANAGED_TABS.has(tab) : false;
 
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(false); // collapsed by default; the user's choice is remembered
   const [width, setWidth] = useState(DEFAULT_W);
   const [hydrated, setHydrated] = useState(false);
   const dragging = useRef(false);
@@ -87,16 +89,11 @@ export function AssistantShell({
 
   // Docs (and any self-managed tab): reproduce the original layout main column verbatim.
   if (selfManaged) {
-    return (
-      <main className="min-w-0 flex-1 [container-type:inline-size]">
-        {/* Size container: full-bleed pages (the doc editor) span exactly this column via 100cqw. */}
-        <div className="container mx-auto px-4 py-6">{children}</div>
-      </main>
-    );
+    return <PageFrame>{children}</PageFrame>;
   }
 
   return (
-    <main className="flex h-[calc(100vh-4rem)] min-w-0 flex-1 overflow-hidden">
+    <main className="flex h-[calc(100vh-3rem)] min-w-0 flex-1 overflow-hidden">
       <div className="min-w-0 flex-1 overflow-y-auto [container-type:inline-size]">
         <div className="container mx-auto px-4 py-6">{children}</div>
       </div>

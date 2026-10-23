@@ -65,11 +65,14 @@ export function AssistantPane({
   repo,
   pathname,
   onClose,
+  seed,
 }: {
   owner: string;
   repo: string;
   pathname: string;
   onClose: () => void;
+  /** Prefill the message box (e.g. from a suggestion chip); bump `n` to prefill again. */
+  seed?: { text: string; n: number };
 }) {
   const ctx = deriveAssistantContext(pathname, repo);
   const [messages, setMessages] = useState<Msg[]>([]);
@@ -90,6 +93,16 @@ export function AssistantPane({
   // New view → fresh conversation + refs.
   useEffect(() => { setMessages([]); setInput(''); setPendingRefs([]); }, [ctx.kind, ctx.ref, ctx.id]);
   useEffect(() => { scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight }); }, [messages, sending]);
+  // A suggestion picked elsewhere on the page lands in the message box, ready to send or edit.
+  useEffect(() => {
+    if (!seed) return;
+    setInput(seed.text);
+    requestAnimationFrame(() => {
+      const ta = taRef.current;
+      if (ta) { ta.focus({ preventScroll: true }); ta.setSelectionRange(seed.text.length, seed.text.length); }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [seed?.n]);
 
   const closePicker = () => { setPickerOpen(false); setPickerItems([]); hashStart.current = -1; };
 

@@ -9,6 +9,7 @@ import { apiFetch, getToken } from '@/lib/use-api';
 import { useCurrentUser } from '@/lib/use-current-user';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { IconTooltip } from '@/components/ui/icon-tooltip';
 import { FolderShareDialog } from './folder-share-dialog';
 import { DocumentImportTypeDialog } from './document-import-type-dialog';
 import { PdfAnnotator } from './pdf-annotator';
@@ -25,7 +26,7 @@ import {
 import {
   ChevronRight, ChevronDown, Folder, FolderOpen, FileText, File, Image, FileCode,
   FolderPlus, FilePlus, Upload, MoreHorizontal, Edit, Trash2, Loader2, Rocket, X,
-  Eye, Download, Share2, Highlighter,
+  Eye, Download, Share2, Highlighter, ChevronsUpDown, ChevronsDownUp,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -57,6 +58,13 @@ interface DocumentsTreeViewProps {
   // pass neither, so their tree is unchanged.
   onShareDoc?: (id: string, title: string) => void;
   onShareFolder?: (id: string, name: string) => void;
+  // Specs page layout: Expand all / Collapse all / New release from specs become icon buttons in the
+  // Explorer header, and the footer's New Document / New Folder / Upload File (already in the page
+  // header there) are hidden. Other callers (doc pages, workspace docs) keep the defaults.
+  headerIcons?: boolean;
+  hideFooterActions?: boolean;
+  // Folder names toggle open/closed instead of opening the folder view (Root still links there).
+  folderClickToggles?: boolean;
 }
 
 type MoveTarget = { kind: 'document' | 'file'; id: string; name: string; folderId: string | null };
@@ -66,6 +74,8 @@ type MoveTarget = { kind: 'document' | 'file'; id: string; name: string; folderI
 interface TreeActions {
   owner: string; repo: string;
   linkBase: string; readOnly: boolean;
+  // Clicking a folder's name just expands / collapses it (no navigation to the folder view).
+  folderClickToggles: boolean;
   onSelectDoc?: (id: string) => void;
   onShareDoc?: (id: string, title: string) => void;
   onShareFolder?: (id: string, name: string) => void;
@@ -144,23 +154,31 @@ function FolderNodeComponent({
         }`}
         style={{ paddingLeft: `${level * 16 + 4}px` }}
       >
-        <button
-          className="flex items-center justify-center h-5 w-5 rounded hover:bg-muted shrink-0"
-          onClick={(e) => { e.stopPropagation(); onToggle(folder.id); }}
-        >
-          {hasContent ? (
-            isExpanded ? <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
-                       : <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
-          ) : <span className="w-3.5" />}
-        </button>
+        {hasContent ? (
+          <IconTooltip label={isExpanded ? 'Collapse folder' : 'Expand folder'}>
+            <button
+              type="button"
+              className="flex items-center justify-center h-5 w-5 rounded hover:bg-muted shrink-0"
+              aria-label={isExpanded ? `Collapse ${folder.name}` : `Expand ${folder.name}`}
+              aria-expanded={isExpanded}
+              onClick={(e) => { e.stopPropagation(); onToggle(folder.id); }}
+            >
+              {isExpanded ? <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+                          : <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />}
+            </button>
+          </IconTooltip>
+        ) : (
+          <span className="h-5 w-5 shrink-0" />
+        )}
 
         {isExpanded ? <FolderOpen className="h-4 w-4 text-primary shrink-0" />
                     : <Folder className="h-4 w-4 text-primary shrink-0" />}
 
-        {a.readOnly ? (
+        {a.readOnly || a.folderClickToggles ? (
           <button
             type="button"
             className="flex-1 text-sm font-medium truncate text-left"
+            aria-expanded={isExpanded}
             onClick={() => onToggle(folder.id)}
           >
             {folder.name}
@@ -182,24 +200,28 @@ function FolderNodeComponent({
         )}
 
         {a.onShareFolder && (
-          <Button
-            variant="ghost" size="sm"
-            className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0"
-            title="Share folder"
-            onClick={(e) => { e.stopPropagation(); a.onShareFolder!(folder.id, folder.name); }}
-          >
-            <Share2 className="h-3.5 w-3.5" />
-          </Button>
+          <IconTooltip label="Share folder">
+            <Button
+              variant="ghost" size="sm"
+              className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0"
+              aria-label="Share folder"
+              onClick={(e) => { e.stopPropagation(); a.onShareFolder!(folder.id, folder.name); }}
+            >
+              <Share2 className="h-3.5 w-3.5" />
+            </Button>
+          </IconTooltip>
         )}
 
         {!a.readOnly && (
         <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="sm" className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0">
-              {a.busy === folder.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <MoreHorizontal className="h-3.5 w-3.5" />}
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
+          <IconTooltip label="Folder actions">
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="sm" className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0" aria-label={`Actions for ${folder.name}`}>
+                {a.busy === folder.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <MoreHorizontal className="h-3.5 w-3.5" />}
+              </Button>
+            </DropdownMenuTrigger>
+          </IconTooltip>
+          <DropdownMenuContent align="end" onCloseAutoFocus={(e) => e.preventDefault()}>
             <DropdownMenuItem onClick={() => a.openFolder(folder.id)}>
               <FolderOpen className="h-4 w-4 mr-2" /> Open Folder
             </DropdownMenuItem>
@@ -240,6 +262,11 @@ function FolderNodeComponent({
           {folderDocs.map((doc) => (
             <DocRow key={doc.id} doc={doc} owner={owner} repo={repo} level={level + 1} activeDocId={activeDocId} />
           ))}
+          {!hasContent && (
+            <div className="py-1 text-xs text-muted-foreground" style={{ paddingLeft: `${(level + 1) * 16 + 28}px` }}>
+              Empty folder
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -286,23 +313,27 @@ function DocRow({ doc, owner, repo, level, activeDocId }: {
         </Link>
       )}
       {a.onShareDoc && (
-        <Button
-          variant="ghost" size="sm"
-          className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0"
-          title="Share document"
-          onClick={(e) => { e.stopPropagation(); a.onShareDoc!(doc.id, doc.title); }}
-        >
-          <Share2 className="h-3.5 w-3.5" />
-        </Button>
+        <IconTooltip label="Share document">
+          <Button
+            variant="ghost" size="sm"
+            className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0"
+            aria-label="Share document"
+            onClick={(e) => { e.stopPropagation(); a.onShareDoc!(doc.id, doc.title); }}
+          >
+            <Share2 className="h-3.5 w-3.5" />
+          </Button>
+        </IconTooltip>
       )}
       {!a.readOnly && (
       <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button variant="ghost" size="sm" className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0">
-            {a.busy === doc.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <MoreHorizontal className="h-3.5 w-3.5" />}
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
+        <IconTooltip label="More actions">
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="sm" className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0" aria-label={`Actions for ${doc.title}`}>
+              {a.busy === doc.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <MoreHorizontal className="h-3.5 w-3.5" />}
+            </Button>
+          </DropdownMenuTrigger>
+        </IconTooltip>
+        <DropdownMenuContent align="end" onCloseAutoFocus={(e) => e.preventDefault()}>
           <DropdownMenuItem onClick={() => a.renameDoc(doc.id, doc.title)}>
             <Edit className="h-4 w-4 mr-2" /> Rename
           </DropdownMenuItem>
@@ -340,12 +371,14 @@ function FileRow({ file, level }: { file: FileItem; level: number }) {
       <Badge variant="outline" className="text-[9px] px-1 py-0 shrink-0 text-muted-foreground border-muted-foreground/30" title="Uploaded attachment (not a spec)">File</Badge>
       {!a.readOnly && (
       <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button variant="ghost" size="sm" className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0">
-            {a.busy === file.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <MoreHorizontal className="h-3.5 w-3.5" />}
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
+        <IconTooltip label="More actions">
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="sm" className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100 shrink-0" aria-label={`Actions for ${file.name}`}>
+              {a.busy === file.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <MoreHorizontal className="h-3.5 w-3.5" />}
+            </Button>
+          </DropdownMenuTrigger>
+        </IconTooltip>
+        <DropdownMenuContent align="end" onCloseAutoFocus={(e) => e.preventDefault()}>
           <DropdownMenuItem onClick={() => a.openFile(file)}>
             <Eye className="h-4 w-4 mr-2" /> Open
           </DropdownMenuItem>
@@ -391,21 +424,20 @@ function fileKind(file: { name: string; mimeType: string }) {
 // Fetches the bytes with the Authorization header (a browser <iframe>/<a> nav can't send
 // it), forcing ?inline=true so the API streams same-origin — no dependency on S3 CORS.
 
-export function FileViewerDialog({ file, owner, repo, onClose }: {
-  file: { id: string; name: string; mimeType: string } | null;
-  owner: string; repo: string; onClose: () => void;
-}) {
+type PreviewFile = { id: string; name: string; mimeType: string };
+
+/** Loads a project file's bytes (with the auth header) as an object URL, plus its text for text files. */
+function useFileBlob(file: PreviewFile | null, owner: string, repo: string) {
   const [url, setUrl] = useState<string | null>(null);
   const [text, setText] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [annotating, setAnnotating] = useState(false);
 
   useEffect(() => {
     if (!file) return;
     let objectUrl: string | null = null;
     let cancelled = false;
-    setLoading(true); setError(null); setUrl(null); setText(null); setAnnotating(false);
+    setLoading(true); setError(null); setUrl(null); setText(null);
     (async () => {
       try {
         const token = getToken();
@@ -430,9 +462,104 @@ export function FileViewerDialog({ file, owner, repo, onClose }: {
     return () => { cancelled = true; if (objectUrl) URL.revokeObjectURL(objectUrl); };
   }, [file, owner, repo]);
 
+  return { url, text, loading, error };
+}
+
+/** The preview itself: PDF (or its annotator), image, text, or a download prompt. */
+function FileBody({ file, owner, repo, url, text, loading, error, annotating }: {
+  file: PreviewFile | null; owner: string; repo: string;
+  url: string | null; text: string | null; loading: boolean; error: string | null; annotating: boolean;
+}) {
   const kind = file ? fileKind(file) : { isPdf: false, isImage: false, isText: false };
-  const isPdf = kind.isPdf;
-  const isImage = kind.isImage;
+  return (
+    <>
+      {loading && (
+        <div className="flex h-full items-center justify-center">
+          <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+        </div>
+      )}
+      {error && !loading && (
+        <div className="flex h-full items-center justify-center px-6 text-center text-sm text-destructive">{error}</div>
+      )}
+      {!loading && !error && url && (
+        kind.isPdf ? (
+          annotating && file ? (
+            <PdfAnnotator owner={owner} repo={repo} fileId={file.id} fileName={file.name} blobUrl={url} />
+          ) : (
+            <iframe src={url} title={file?.name} className="h-full w-full border-0" />
+          )
+        ) : kind.isImage ? (
+          <div className="flex h-full items-center justify-center p-4">
+            {/* object URL preview; next/image adds no value for a blob */}
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={url} alt={file?.name} className="max-h-full max-w-full object-contain" />
+          </div>
+        ) : text !== null ? (
+          <pre className="whitespace-pre-wrap break-words p-4 font-mono text-xs">{text}</pre>
+        ) : (
+          <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
+            <File className="h-10 w-10" />
+            <p>Preview isn&apos;t available for this file type.</p>
+            <Button size="sm" asChild><a href={url} download={file?.name}>Download {file?.name}</a></Button>
+          </div>
+        )
+      )}
+    </>
+  );
+}
+
+/**
+ * A project file shown inline (e.g. in an editor tab): a one-line bar — `header` on the left;
+ * Annotate (PDFs), Open in new tab and Download on the right — over the preview.
+ */
+export function FilePreview({ file, owner, repo, header }: {
+  file: PreviewFile; owner: string; repo: string; header?: React.ReactNode;
+}) {
+  const blob = useFileBlob(file, owner, repo);
+  const [annotating, setAnnotating] = useState(false);
+  const isPdf = fileKind(file).isPdf;
+  return (
+    <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+      <div className="flex shrink-0 items-center gap-2 border-b py-1.5 pr-3">
+        <div className="min-w-0 flex-1">{header}</div>
+        {blob.url && (
+          <div className="flex shrink-0 items-center gap-1">
+            {isPdf && (
+              <IconTooltip label={annotating ? 'Preview' : 'Annotate'}>
+                <Button variant={annotating ? 'secondary' : 'ghost'} size="sm" className="h-8 w-8 p-0" onClick={() => setAnnotating((v) => !v)} aria-label={annotating ? 'Preview' : 'Annotate'}>
+                  <Highlighter className="h-4 w-4" />
+                </Button>
+              </IconTooltip>
+            )}
+            <IconTooltip label="Open in new tab">
+              <Button variant="ghost" size="sm" className="h-8 w-8 p-0" asChild>
+                <a href={blob.url} target="_blank" rel="noopener noreferrer" aria-label="Open in new tab"><Eye className="h-4 w-4" /></a>
+              </Button>
+            </IconTooltip>
+            <IconTooltip label="Download">
+              <Button variant="ghost" size="sm" className="h-8 w-8 p-0" asChild>
+                <a href={blob.url} download={file.name} aria-label="Download"><Download className="h-4 w-4" /></a>
+              </Button>
+            </IconTooltip>
+          </div>
+        )}
+      </div>
+      <div className="min-h-0 flex-1 overflow-auto bg-muted/30">
+        <FileBody file={file} owner={owner} repo={repo} {...blob} annotating={annotating} />
+      </div>
+    </div>
+  );
+}
+
+export function FileViewerDialog({ file, owner, repo, onClose }: {
+  file: PreviewFile | null;
+  owner: string; repo: string; onClose: () => void;
+}) {
+  const { url, text, loading, error } = useFileBlob(file, owner, repo);
+  const [annotating, setAnnotating] = useState(false);
+  useEffect(() => { setAnnotating(false); }, [file]);
+
+  const isPdf = file ? fileKind(file).isPdf : false;
 
   return (
     <Dialog open={!!file} onOpenChange={(o) => { if (!o) onClose(); }}>
@@ -459,37 +586,7 @@ export function FileViewerDialog({ file, owner, repo, onClose }: {
           )}
         </DialogHeader>
         <div className="min-h-0 flex-1 overflow-auto bg-muted/30">
-          {loading && (
-            <div className="flex h-full items-center justify-center">
-              <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-            </div>
-          )}
-          {error && !loading && (
-            <div className="flex h-full items-center justify-center px-6 text-center text-sm text-destructive">{error}</div>
-          )}
-          {!loading && !error && url && (
-            isPdf ? (
-              annotating && file ? (
-                <PdfAnnotator owner={owner} repo={repo} fileId={file.id} fileName={file.name} blobUrl={url} />
-              ) : (
-                <iframe src={url} title={file?.name} className="h-full w-full border-0" />
-              )
-            ) : isImage ? (
-              <div className="flex h-full items-center justify-center p-4">
-                {/* object URL preview; next/image adds no value for a blob */}
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={url} alt={file?.name} className="max-h-full max-w-full object-contain" />
-              </div>
-            ) : text !== null ? (
-              <pre className="whitespace-pre-wrap break-words p-4 font-mono text-xs">{text}</pre>
-            ) : (
-              <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
-                <File className="h-10 w-10" />
-                <p>Preview isn&apos;t available for this file type.</p>
-                <Button size="sm" asChild><a href={url} download={file?.name}>Download {file?.name}</a></Button>
-              </div>
-            )
-          )}
+          <FileBody file={file} owner={owner} repo={repo} url={url} text={text} loading={loading} error={error} annotating={annotating} />
         </div>
       </DialogContent>
     </Dialog>
@@ -499,6 +596,7 @@ export function FileViewerDialog({ file, owner, repo, onClose }: {
 export function DocumentsTreeView({
   folders, documents, files, owner, repo, activeFolderId, activeDocId,
   linkBase, readOnly = false, onSelectDoc, onShareDoc, onShareFolder,
+  headerIcons = false, hideFooterActions = false, folderClickToggles = false,
 }: DocumentsTreeViewProps) {
   const docsBase = linkBase ?? `/${owner}/${repo}/docs`;
   const router = useRouter();
@@ -597,10 +695,11 @@ export function DocumentsTreeView({
 
   const actions: TreeActions = {
     owner, repo, busy,
-    linkBase: docsBase, readOnly, onSelectDoc, onShareDoc, onShareFolder,
+    linkBase: docsBase, readOnly, folderClickToggles, onSelectDoc, onShareDoc, onShareFolder,
     selectMode, selectedDocs, toggleDoc,
-    openFolder: (id) => router.push(`/${owner}/${repo}/docs?folder=${id}`),
-    newDoc: (folderId) => router.push(folderId ? `/${owner}/${repo}/docs?folder=${folderId}&new=document` : `/${owner}/${repo}/docs?new=document`),
+    // Stay on the page the tree is shown on (docsBase = linkBase, default the project's Specs page).
+    openFolder: (id) => router.push(`${docsBase}?folder=${id}`),
+    newDoc: (folderId) => router.push(folderId ? `${docsBase}?folder=${folderId}&new=document` : `${docsBase}?new=document`),
     uploadTo: (folderId) => { uploadFolderRef.current = folderId; fileInputRef.current?.click(); },
     newSubfolder: (parentId) => {
       const name = window.prompt('New subfolder name:')?.trim();
@@ -806,8 +905,35 @@ export function DocumentsTreeView({
                 )}
               </>
             )}
-            <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs" onClick={expandAll}>Expand</Button>
-            <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs" onClick={collapseAll}>Collapse</Button>
+            {headerIcons ? (
+              <>
+                <IconTooltip label="Expand all folders">
+                  <Button variant="ghost" size="sm" className="h-7 w-7 p-0 text-muted-foreground hover:text-foreground"
+                          onClick={expandAll} aria-label="Expand all folders">
+                    <ChevronsUpDown className="h-4 w-4" />
+                  </Button>
+                </IconTooltip>
+                <IconTooltip label="Collapse all folders">
+                  <Button variant="ghost" size="sm" className="h-7 w-7 p-0 text-muted-foreground hover:text-foreground"
+                          onClick={collapseAll} aria-label="Collapse all folders">
+                    <ChevronsDownUp className="h-4 w-4" />
+                  </Button>
+                </IconTooltip>
+                {!readOnly && !selectMode && (
+                  <IconTooltip label="New release from specs">
+                    <Button variant="ghost" size="sm" className="h-7 w-7 p-0 text-muted-foreground hover:text-foreground"
+                            onClick={() => setSelectMode(true)} aria-label="New release from specs">
+                      <Rocket className="h-4 w-4" />
+                    </Button>
+                  </IconTooltip>
+                )}
+              </>
+            ) : (
+              <>
+                <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs" onClick={expandAll}>Expand</Button>
+                <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs" onClick={collapseAll}>Collapse</Button>
+              </>
+            )}
           </div>
         </div>
 
@@ -820,11 +946,13 @@ export function DocumentsTreeView({
               {creatingRelease ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <Rocket className="h-3 w-3 mr-1" />}
               New release from specs{selectedDocs.size > 0 ? ` (${selectedDocs.size})` : ''}
             </Button>
-            <Button variant="ghost" size="sm" className="h-6 w-6 p-0" title="Cancel" onClick={exitSelect}>
-              <X className="h-3.5 w-3.5" />
-            </Button>
+            <IconTooltip label="Cancel selection">
+              <Button variant="ghost" size="sm" className="h-6 w-6 p-0" aria-label="Cancel selection" onClick={exitSelect}>
+                <X className="h-3.5 w-3.5" />
+              </Button>
+            </IconTooltip>
           </div>
-        ) : (
+        ) : headerIcons ? null : (
           <Button variant="ghost" size="sm" className="w-full justify-start h-7 text-xs text-muted-foreground"
                   onClick={() => setSelectMode(true)}>
             <Rocket className="h-3.5 w-3.5 mr-2" /> New release from specs
@@ -873,7 +1001,7 @@ export function DocumentsTreeView({
           </div>
         )}
 
-        {!readOnly && (
+        {!readOnly && !hideFooterActions && (
         <div className="space-y-1 pt-3 border-t">
           <Button variant="ghost" size="sm" className="w-full justify-start h-7 text-xs text-muted-foreground"
                   onClick={() => actions.newDoc('')}>

@@ -32,6 +32,12 @@
       "@/lib/*": [
         "./lib/*"
       ],
+      "@/config/*": [
+        "./config/*"
+      ],
+      "@/features/*": [
+        "./features/*"
+      ],
       "@/app/*": [
         "./app/*"
       ],

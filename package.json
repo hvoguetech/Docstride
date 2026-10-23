@@ -5,7 +5,8 @@
     "dev": "pnpm --parallel dev",
     "build": "pnpm --recursive build",
     "test": "pnpm --recursive test",
-    "clean": "pnpm --recursive clean"
+    "clean": "pnpm --recursive clean",
+    "analyze": "pnpm --filter @gh-projects-clone/web analyze"
   },
   "devDependencies": {
     "prettier": "^3.0.0",

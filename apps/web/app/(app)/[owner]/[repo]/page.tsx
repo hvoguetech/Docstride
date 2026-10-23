@@ -2,6 +2,7 @@
 
 import { useEffect } from 'react';
 import { useParams, useRouter } from 'next/navigation';
+import { ROUTES } from '@/lib/routes';
 
 export default function RepoPage() {
   const params = useParams();
@@ -9,9 +10,9 @@ export default function RepoPage() {
   const owner = params.owner as string;
   const repo = params.repo as string;
 
-  // Redirect to the Specs tab — the default landing view for a project.
+  // Opening a project lands on its Specs page in the Documents section.
   useEffect(() => {
-    router.replace(`/${owner}/${repo}/docs`);
+    router.replace(ROUTES.documentsProject(owner, repo));
   }, [owner, repo, router]);
 
   return null;
