@@ -36,7 +36,7 @@ export default function DocumentPage() {
   };
 
   return (
-    <div className="relative ml-[calc(50%-50cqw)] w-[100cqw] -mt-6 h-[calc(100vh-7rem)] flex bg-background overflow-hidden border-t">
+    <div className="relative ml-[calc(50%-50cqw)] w-[100cqw] -mt-6 h-[calc(100vh-6rem)] flex bg-background overflow-hidden border-t">
       {/* Left: explorer tree (collapsible). The tree's doc links navigate in-place. */}
       {sidebarOpen && (
         <>

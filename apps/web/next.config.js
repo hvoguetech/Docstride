@@ -21,4 +21,16 @@ const nextConfig = {
   // standalone docs app was retired; the user guide is now the single authoritative doc.)
 }
 
-module.exports = nextConfig
+// Bundle analysis: `pnpm analyze` sets ANALYZE=true and runs a webpack `next build`, writing
+// interactive treemaps to .next/analyze/ (client.html, nodejs.html, edge.html) and opening
+// them in the browser (set ANALYZE_OPEN=false to only write the files, e.g. in CI).
+// Required lazily so normal/production builds never need the devDependency installed.
+if (process.env.ANALYZE === 'true') {
+  const withBundleAnalyzer = require('@next/bundle-analyzer')({
+    enabled: true,
+    openAnalyzer: process.env.ANALYZE_OPEN !== 'false',
+  })
+  module.exports = withBundleAnalyzer(nextConfig)
+} else {
+  module.exports = nextConfig
+}

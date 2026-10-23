@@ -5,6 +5,8 @@ module.exports = {
     './pages/**/*.{ts,tsx}',
     './components/**/*.{ts,tsx}',
     './app/**/*.{ts,tsx}',
+    './features/**/*.{ts,tsx}',
+    './config/**/*.{ts,tsx}',
     './src/**/*.{ts,tsx}',
   ],
   theme: {

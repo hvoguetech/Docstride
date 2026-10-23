@@ -5,11 +5,18 @@
  * editor in the registry, keeps an editable draft, saves it as a new revision (same endpoint as
  * markdown documents), and offers version history with Revert, a text diff for source-based kinds
  * and a Before/After compare for mockups.
+ *
+ * `hideTitle` drops the name / kind / version bar so only the editor shows; Lock, History and Save
+ * then render into `actionsSlot` (an element in the caller's header) — or, without one, in a slim
+ * bar of their own.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { toast } from 'sonner';
 import { History, Loader2, Lock, Unlock, RotateCcw, Save, X, GitCompare } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { IconTooltip } from '@/components/ui/icon-tooltip';
+import { cn } from '@/lib/utils';
 import { apiFetch } from '@/lib/use-api';
 import { lineDiff } from '@/lib/line-diff';
 import { getEditor } from '@/lib/editors/registry';
@@ -21,7 +28,7 @@ interface RevisionSummary { id: string; revision_number: number; summary?: strin
 interface RevisionFull extends RevisionSummary { content_json: unknown }
 
 export function ArtifactDocument({
-  owner, repo, docId, kind, title, currentRevision, isLocked, lockedBy, onSaved,
+  owner, repo, docId, kind, title, currentRevision, isLocked, lockedBy, onSaved, hideTitle = false, actionsSlot = null,
 }: {
   owner: string;
   repo: string;
@@ -32,6 +39,8 @@ export function ArtifactDocument({
   isLocked: boolean;
   lockedBy?: string | null;
   onSaved: () => void;
+  hideTitle?: boolean;
+  actionsSlot?: HTMLElement | null;
 }) {
   const def = getEditor(kind);
   const theme = useThemeMode();
@@ -142,8 +151,50 @@ export function ArtifactDocument({
   const currentText = def.diffText(draft as any);
   const Icon = def.icon;
 
+  // Compact actions for the caller's header (hideTitle): icon buttons with tooltips + Save.
+  const compactActions = (
+    <div className="flex shrink-0 items-center gap-1">
+      {isLocked && (
+        <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-700 dark:text-amber-300" title={lockedBy ? `Locked by ${lockedBy} — read only` : 'Locked — read only'}>
+          <Lock className="h-3 w-3" /> Locked
+        </span>
+      )}
+      {dirty && <span className="px-1 text-xs text-muted-foreground">Unsaved changes</span>}
+      <IconTooltip label={isLocked ? 'Unlock so it can be edited again' : dirty ? 'Save your changes before locking' : 'Lock — make it read-only'}>
+        <Button variant="ghost" size="sm" className="h-8 w-8 p-0" onClick={toggleLock} disabled={locking || (!isLocked && dirty)} aria-label={isLocked ? 'Unlock' : 'Lock'}>
+          {locking ? <Loader2 className="h-4 w-4 animate-spin" /> : isLocked ? <Unlock className="h-4 w-4" /> : <Lock className="h-4 w-4" />}
+        </Button>
+      </IconTooltip>
+      <IconTooltip label="Version history">
+        <Button variant="ghost" size="sm" className="h-8 w-8 p-0" onClick={openHistory} aria-label="Version history">
+          <History className="h-4 w-4" />
+        </Button>
+      </IconTooltip>
+      <IconTooltip label={isLocked ? 'Locked — read only' : dirty ? 'Save (⌘/Ctrl+S)' : 'No changes to save'}>
+        {/* span: a disabled button gets no hover, so the tooltip hangs off this wrapper */}
+        <span className="inline-flex">
+          <Button
+            variant="ghost"
+            size="sm"
+            className={cn('h-8 w-8 p-0', dirty && !isLocked && 'text-primary hover:text-primary')}
+            onClick={save}
+            disabled={!dirty || saving || isLocked}
+            aria-label="Save"
+          >
+            {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+          </Button>
+        </span>
+      </IconTooltip>
+    </div>
+  );
+
   return (
     <div className="flex h-full min-h-0 flex-col">
+      {hideTitle ? (
+        actionsSlot
+          ? createPortal(compactActions, actionsSlot)
+          : <div className="flex justify-end border-b px-4 py-1.5">{compactActions}</div>
+      ) : (
       <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2">
         <Icon className="h-4 w-4 text-muted-foreground" />
         <span className="text-sm font-medium">{title}</span>
@@ -166,6 +217,7 @@ export function ArtifactDocument({
           {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />} Save
         </Button>
       </div>
+      )}
 
       <div className="relative flex min-h-0 flex-1">
         <div className="min-h-0 min-w-0 flex-1 overflow-auto p-4">

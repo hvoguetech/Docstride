@@ -1,38 +1,64 @@
 'use client';
 
 /**
- * Documents entry (atlas #445) — resolves the active workspace and redirects to its workspace-scoped
- * Documents view (/workspaces/{slug}/docs), so the URL always carries the workspace (shareable +
- * refresh-safe) and matches the two-pane tree/spec surface. The nav keeps one workspace-agnostic
- * `/documents` entry; this lands it on the right workspace (the remembered one, else the first).
- * The browse/organize/manage actions the old hub had now live on the destination (the explorer
- * toolbar), so nothing was lost.
+ * Documents entry (/documents) — the main sidebar's Documents link. Opens the same page a project
+ * opens on (/documents/{owner}/{repo}): the project last used in Documents, with its open tabs;
+ * else the last project visited; else the first project in the active workspace. With no projects
+ * at all it falls back to the workspace's own Documents (/workspaces/{slug}/docs).
  */
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { apiFetch } from '@/lib/use-api';
 import { Loader2 } from 'lucide-react';
+import { apiFetch } from '@/lib/use-api';
+import { ROUTES } from '@/lib/routes';
+import { DOCUMENTS_LAST_PROJECT_KEY } from '@/features/documents/keys';
+import { LAST_PROJECT_KEY } from '@/components/navigation/project-switcher';
 
 const ACTIVE_WS_KEY = 'settings.workspaceSlug';
+interface Repo { name: string; owner?: { username: string } | null; workspace_id?: string | null }
+interface Workspace { id: string; slug: string }
 
-export default function DocumentsRedirectPage() {
+const read = (key: string) => {
+  try { return window.localStorage.getItem(key) || ''; } catch { return ''; }
+};
+
+export default function DocumentsEntryPage() {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
+      const remembered = [read(DOCUMENTS_LAST_PROJECT_KEY), read(LAST_PROJECT_KEY)].filter(Boolean);
       try {
-        const r = await apiFetch<{ workspaces: { slug: string }[] }>('/workspaces');
-        const list = r?.workspaces ?? [];
-        const saved = typeof window !== 'undefined' ? localStorage.getItem(ACTIVE_WS_KEY) : null;
-        const chosen = list.find((w) => w.slug === saved) ?? list[0];
+        const [reposRes, wsRes] = await Promise.all([
+          apiFetch<{ repositories: Repo[] }>('/repos'),
+          apiFetch<{ workspaces: Workspace[] }>('/workspaces').catch(() => ({ workspaces: [] as Workspace[] })),
+        ]);
         if (cancelled) return;
-        if (chosen?.slug) router.replace(`/workspaces/${chosen.slug}/docs`);
-        else setError('You have no workspaces yet.');
+        const repos = (reposRes?.repositories ?? []).filter((r) => r.owner?.username);
+        const key = (r: Repo) => `${r.owner!.username}/${r.name}`;
+        const workspaces = wsRes?.workspaces ?? [];
+        const activeWs = workspaces.find((w) => w.slug === read(ACTIVE_WS_KEY)) ?? workspaces[0];
+
+        const pick =
+          remembered.map((k) => repos.find((r) => key(r) === k)).find(Boolean) ??
+          repos.find((r) => activeWs && r.workspace_id === activeWs.id) ??
+          repos[0];
+        if (pick) {
+          router.replace(ROUTES.documentsProject(pick.owner!.username, pick.name));
+        } else if (activeWs) {
+          router.replace(ROUTES.workspace.docs(activeWs.slug));
+        } else {
+          setError('You have no projects or workspaces yet.');
+        }
       } catch (e: unknown) {
-        if (!cancelled) setError((e as Error)?.message || 'Failed to load workspaces');
+        if (cancelled) return;
+        // Offline / API error: still reopen the remembered project if there is one.
+        const [owner, repo] = (remembered[0] || '').split('/');
+        if (owner && repo) router.replace(ROUTES.documentsProject(owner, repo));
+        else setError((e as Error)?.message || 'Failed to load your projects');
       }
     })();
     return () => { cancelled = true; };

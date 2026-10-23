@@ -1,6 +1,9 @@
 'use client';
 
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { createPortal } from 'react-dom';
+import { cn } from '@/lib/utils';
+import { IconTooltip } from '@/components/ui/icon-tooltip';
 import { apiFetch } from '@/lib/use-api';
 import { useApiQuery } from '@/lib/api-query';
 import { queryKeys } from '@/lib/query-keys';
@@ -178,6 +181,19 @@ interface DocumentEditorProps {
   // Compact header: version · last updated (left) and Review lines (right) in one small row under
   // the title, instead of the status bar above it and the button row under the divider.
   compactMeta?: boolean;
+  // Content only: no title / version / last-updated / Review lines block above the content (the
+  // Documents editor shows the name in its tab and header). The title field still appears while
+  // editing so the item can be renamed.
+  hideTitle?: boolean;
+  // Hide the spec details row (name, Review ▾, ⋯) and the Spec readiness card — for now the
+  // Documents editor shows only the content. Drop the prop to bring them back.
+  hideDetails?: boolean;
+  // Edit in place (the Documents editor): the spec opens straight in the rich-text editor
+  // (read-only only while locked), Save writes a revision at once (no summary dialog), and
+  // unsaved edits are kept as a local draft across tab switches / reloads. Preview, Lock, History
+  // and Save render into `actionsSlot` (an element in the caller's header).
+  directEdit?: boolean;
+  actionsSlot?: HTMLElement | null;
 }
 
 // --- Helpers ---
@@ -1013,10 +1029,12 @@ function lineDiff(oldText: string, newText: string): DiffLine[] {
 
 // --- Document Editor ---
 
-export function DocumentEditor({ document, owner, repo, user, fullWidth, compactMeta = false }: DocumentEditorProps) {
+export function DocumentEditor({ document, owner, repo, user, fullWidth, compactMeta = false, hideTitle = false, hideDetails = false, directEdit = false, actionsSlot = null }: DocumentEditorProps) {
   const [title, setTitle] = useState(document.currentRevision.title);
   const [content, setContent] = useState(document.currentRevision.contentText);
-  const [isEditing, setIsEditing] = useState(false);
+  const [isEditing, setIsEditing] = useState(directEdit && !(document.isLocked ?? false));
+  // directEdit: show the rendered view (diagrams etc.) instead of the editor, without leaving edit.
+  const [previewing, setPreviewing] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [lastSaved, setLastSaved] = useState<Date | null>(null);
@@ -1044,6 +1062,11 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth, compact
     setLockedByUsername(document.lockedByUsername ?? null);
     setLockReason(document.lockReason ?? null);
   }, [document.isLocked, document.lockedByUsername, document.lockReason]);
+
+  // directEdit: editable whenever it isn't locked.
+  useEffect(() => {
+    if (directEdit) setIsEditing(!isLocked);
+  }, [directEdit, isLocked]);
 
   // Deep-link: /docs/<id>?history=1 opens the version-history panel on load — used by the Spec
   // Board's row ⋯ menu ("Version history") to jump straight into a spec's revisions.
@@ -1168,14 +1191,50 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth, compact
     function handleKeyDown(e: KeyboardEvent) {
       if ((e.metaKey || e.ctrlKey) && e.key === 's') {
         e.preventDefault();
-        if (isEditing && isDirty) {
+        // directEdit saves straight away (see the effect after handleConfirmSave).
+        if (isEditing && isDirty && !directEdit) {
           setShowSaveDialog(true);
         }
       }
     }
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isEditing, isDirty]);
+  }, [isEditing, isDirty, directEdit]);
+
+  // directEdit: bring back an unsaved draft newer than the saved spec (left by switching tabs or
+  // reloading before saving), and write the draft straight away when the editor goes away.
+  const draftRef = useRef({ title, content, isDirty });
+  draftRef.current = { title, content, isDirty };
+  useEffect(() => {
+    if (!directEdit) return;
+    const key = `doc_${document.id}_draft`;
+    try {
+      const saved = JSON.parse(localStorage.getItem(key) || 'null');
+      const newer = saved?.timestamp && new Date(saved.timestamp).getTime() > new Date(document.updatedAt).getTime();
+      if (newer && typeof saved.content === 'string' && saved.content !== (document.currentRevision.contentText ?? '')) {
+        setContent(saved.content);
+        setIsDirty(true);
+      } else if (saved) {
+        localStorage.removeItem(key);
+      }
+    } catch { /* ignore */ }
+    return () => {
+      const d = draftRef.current;
+      if (!d.isDirty) return;
+      try {
+        localStorage.setItem(key, JSON.stringify({ title: d.title, content: d.content, timestamp: new Date().toISOString() }));
+      } catch { /* ignore */ }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [directEdit, document.id]);
+
+  // directEdit: warn before leaving the page with unsaved changes.
+  useEffect(() => {
+    if (!directEdit || !isDirty) return;
+    const onUnload = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', onUnload);
+    return () => window.removeEventListener('beforeunload', onUnload);
+  }, [directEdit, isDirty]);
 
   // Auto-save draft to localStorage
   useEffect(() => {
@@ -1307,6 +1366,20 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth, compact
       setIsSaving(false);
     }
   };
+
+  // directEdit: Cmd/Ctrl+S saves at once. A ref keeps the handler current without re-binding.
+  const quickSaveRef = useRef<() => void>(() => {});
+  quickSaveRef.current = () => {
+    if (isDirty && !isSaving && !isLocked) void handleConfirmSave();
+  };
+  useEffect(() => {
+    if (!directEdit) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); quickSaveRef.current(); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [directEdit]);
 
   // --- Revert ---
   const handleRevert = async (revision: DocumentRevision) => {
@@ -1679,7 +1752,7 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth, compact
               </div>
             </div>
           )}
-          {!compactMeta && topBar}
+          {!compactMeta && !hideDetails && topBar}
 
 
           {/* Lock banner */}
@@ -1785,7 +1858,8 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth, compact
           </div>
           )}
 
-          {/* Title */}
+          {/* Title (hidden with hideTitle, except while editing) */}
+          {(!hideTitle || (isEditing && !directEdit)) && (
           <div>
             {isEditing ? (
               <input
@@ -1825,11 +1899,29 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth, compact
               </div>
             )}
           </div>
+          )}
 
-          <Separator />
+          {(!hideTitle || (isEditing && !directEdit)) && <Separator />}
 
           {/* Editor / Preview */}
-          {isEditing ? (
+          {isEditing && directEdit && !previewing ? (
+            /* Edit in place: just the rich-text editor, its formatting bar pinned at the top and
+               flush with the pane (-mx/-mt undo the page padding; when something sits above it,
+               the parent's space-y margin wins over -mt). */
+            <RichTextEditor
+              value={content}
+              editable
+              stickyToolbar
+              preserveLineBreaks
+              contentClassName="rte-doc"
+              onChange={(md) => {
+                setContent(md);
+                setIsDirty(true);
+              }}
+              minHeight="min-h-[60vh]"
+              className="-mx-5 -mt-5"
+            />
+          ) : isEditing && !directEdit ? (
             <div className="space-y-0">
               {/* Toolbar (formatting now lives in the rich-text editor itself) */}
               <div className="flex items-center space-x-0.5 border rounded-t-lg px-2 py-1 bg-muted/30">
@@ -1932,7 +2024,7 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth, compact
             </div>
           )}
 
-          {compactMeta && <div className="space-y-4 border-t pt-4">{topBar}</div>}
+          {compactMeta && !hideDetails && <div className="space-y-4 border-t pt-4">{topBar}</div>}
 
           {/* Review panel */}
           {showReviewPanel && (
@@ -2249,6 +2341,56 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth, compact
         </aside>
         )}
       </div>
+
+      {/* directEdit: Preview / Lock / History / Save in the caller's header */}
+      {directEdit && actionsSlot && createPortal(
+        <div className="flex shrink-0 items-center gap-1">
+          {isLocked && (
+            <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-700 dark:text-amber-300" title={lockedByUsername ? `Locked by ${lockedByUsername} — read only` : 'Locked — read only'}>
+              <Lock className="h-3 w-3" /> Locked
+            </span>
+          )}
+          {isDirty && <span className="px-1 text-xs text-muted-foreground">Unsaved changes</span>}
+          {!isLocked && (
+            <IconTooltip label={previewing ? 'Back to editing' : 'Preview'}>
+              <Button variant="ghost" size="sm" className="h-8 w-8 p-0" onClick={() => setPreviewing((v) => !v)} aria-label={previewing ? 'Back to editing' : 'Preview'} aria-pressed={previewing}>
+                {previewing ? <Pencil className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </Button>
+            </IconTooltip>
+          )}
+          <IconTooltip label={isLocked ? 'Unlock so it can be edited again' : isDirty ? 'Save your changes before locking' : 'Lock — make it read-only'}>
+            <span className="inline-flex">
+              <Button
+                variant="ghost" size="sm" className="h-8 w-8 p-0"
+                onClick={() => (isLocked ? setShowUnlockDialog(true) : setShowLockDialog(true))}
+                disabled={!isLocked && isDirty}
+                aria-label={isLocked ? 'Unlock' : 'Lock'}
+              >
+                {isLocked ? <Unlock className="h-4 w-4" /> : <Lock className="h-4 w-4" />}
+              </Button>
+            </span>
+          </IconTooltip>
+          <IconTooltip label="Version history">
+            <Button variant="ghost" size="sm" className="h-8 w-8 p-0" onClick={() => setShowHistory(true)} aria-label="Version history">
+              <History className="h-4 w-4" />
+            </Button>
+          </IconTooltip>
+          <IconTooltip label={isLocked ? 'Locked — read only' : isDirty ? 'Save (⌘/Ctrl+S)' : 'No changes to save'}>
+            <span className="inline-flex">
+              <Button
+                variant="ghost" size="sm"
+                className={cn('h-8 w-8 p-0', isDirty && !isLocked && 'text-primary hover:text-primary')}
+                onClick={() => quickSaveRef.current()}
+                disabled={!isDirty || isSaving || isLocked}
+                aria-label="Save"
+              >
+                {isSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+              </Button>
+            </span>
+          </IconTooltip>
+        </div>,
+        actionsSlot,
+      )}
 
       {/* Import mode dialog — only when the doc already has content */}
       <Dialog

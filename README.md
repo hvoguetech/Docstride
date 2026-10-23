@@ -74,6 +74,32 @@ A comprehensive project management system inspired by GitHub's Issues and Projec
    - PostgreSQL on localhost:5432
    - MinIO on http://localhost:9000
 
+### Bundle analysis
+
+```bash
+pnpm analyze        # from the repo root (or apps/web)
+```
+
+Runs a production `next build` of `apps/web` with
+[`@next/bundle-analyzer`](https://www.npmjs.com/package/@next/bundle-analyzer) enabled and opens
+interactive treemaps in your browser: nested rectangles per chunk → package → module, with
+hover sizes, click-to-zoom, search, and a sidebar to toggle chunks and switch between
+**Stat / Parsed / Gzipped** sizes.
+
+There is one report per build target, written to `apps/web/.next/analyze/`. Switch between
+client and server bundles by switching between these reports (all three open automatically):
+
+| Report | Bundle |
+|---|---|
+| `client.html` | Browser JavaScript, what users download (usually the one to optimize) |
+| `nodejs.html` | Server bundle (Node.js runtime: server components, route handlers, SSR) |
+| `edge.html` | Edge runtime bundle (middleware) |
+
+- `ANALYZE_OPEN=false pnpm analyze` writes the reports without opening a browser (CI).
+- The analyzer only works with webpack builds; `next dev --turbopack` and Turbopack builds
+  produce no report.
+- Stop `next dev` first: `next build` writes to the same `.next/` directory.
+
 ## Project Structure
 
 ```

@@ -65,8 +65,8 @@ export function UserMenu({ username, email }: { username: string; email?: string
               open ? 'border-primary/70 ring-2 ring-primary/25' : 'border-border hover:border-primary/50',
             )}
           >
-            <Avatar className="h-9 w-9">
-              <AvatarFallback className="text-sm font-medium">{initial}</AvatarFallback>
+            <Avatar className="h-7 w-7">
+              <AvatarFallback className="text-xs font-medium">{initial}</AvatarFallback>
             </Avatar>
           </button>
         </DropdownMenuTrigger>

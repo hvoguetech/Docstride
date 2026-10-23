@@ -22,6 +22,7 @@ import {
   DropdownMenuLabel,
 } from '@/components/ui/dropdown-menu';
 import { FolderOpen, ChevronDown, Check, Plus, LayoutGrid } from 'lucide-react';
+import { ROUTES } from '@/lib/routes';
 
 export const LAST_PROJECT_KEY = 'last-project';
 
@@ -78,7 +79,9 @@ export function ProjectSwitcher({
 
   const go = (o: string, r: string) => {
     if (o === owner && r === repo) return;
-    router.push(`/${o}/${r}/issues`);
+    // From the sidebar, switching opens the project like everywhere else (its Specs page in
+    // Documents); the Issues page's own switcher keeps you on Issues.
+    router.push(variant === 'rail' ? ROUTES.documentsProject(o, r) : `/${o}/${r}/issues`);
   };
 
   const trigger =

@@ -25,7 +25,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Loader2, FileText, Lock, Unlock, AlertTriangle, Rocket, Check, X, Shapes, ArrowUpDown } from 'lucide-react';
 
-interface SpecRow {
+export interface SpecRow {
   id: string; title: string; readiness: string; is_locked: boolean;
   ac_met: number; ac_total: number; quality_aggregate: number | null; updated_at: string | null;
 }
@@ -77,6 +77,8 @@ export function DocsOverview({
   diagramCount = 0,
   docTypes = {},
   onOpenDoc,
+  rows: rowsProp,
+  releaseEnabled = true,
 }: {
   owner: string;
   repo: string;
@@ -84,10 +86,17 @@ export function DocsOverview({
   docTypes?: Record<string, string | null | undefined>;
   // When set, clicking a spec shows it in place (the Specs page) instead of navigating to its page.
   onOpenDoc?: (id: string) => void;
+  // Rows supplied by the caller instead of the project's specs-overview (the workspace Documents
+  // page, which has no single project). The project fetch is skipped when set.
+  rows?: SpecRow[];
+  // Hide "New release from specs" (releases belong to a project).
+  releaseEnabled?: boolean;
 }) {
   const router = useRouter();
-  const { data, isLoading } = useApiQuery<SpecRow[]>(
-    ['specs-overview', owner, repo], `/repos/${owner}/${repo}/documents/specs-overview`);
+  const { data: fetched, isLoading: fetching } = useApiQuery<SpecRow[]>(
+    ['specs-overview', owner, repo], rowsProp ? null : `/repos/${owner}/${repo}/documents/specs-overview`);
+  const data = rowsProp ?? fetched;
+  const isLoading = rowsProp ? false : fetching;
 
   // Multi-select → "New release from specs".
   const [selectMode, setSelectMode] = useState(false);
@@ -266,12 +275,14 @@ export function DocsOverview({
                 ))}
               </DropdownMenuContent>
             </DropdownMenu>
-            <IconTooltip label="New release from specs">
-              <Button variant="outline" size="sm" className="h-9 w-9 p-0" onClick={() => setSelectMode(true)}
-                      aria-label="New release from specs">
-                <Rocket className="h-4 w-4" />
-              </Button>
-            </IconTooltip>
+            {releaseEnabled && (
+              <IconTooltip label="New release from specs">
+                <Button variant="outline" size="sm" className="h-9 w-9 p-0" onClick={() => setSelectMode(true)}
+                        aria-label="New release from specs">
+                  <Rocket className="h-4 w-4" />
+                </Button>
+              </IconTooltip>
+            )}
           </div>
         )}
       </div>

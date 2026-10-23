@@ -4,6 +4,7 @@ import { ReactNode, useEffect, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { Sparkles } from 'lucide-react';
 import { AssistantPane } from './assistant-pane';
+import { PageFrame } from '@/components/page/page-frame';
 
 // v2: the pane now starts collapsed; a new key so the old auto-saved "open" value doesn't override that.
 const OPEN_KEY = 'atlas:assistantOpen-v2';
@@ -88,16 +89,11 @@ export function AssistantShell({
 
   // Docs (and any self-managed tab): reproduce the original layout main column verbatim.
   if (selfManaged) {
-    return (
-      <main className="min-w-0 flex-1 [container-type:inline-size]">
-        {/* Size container: full-bleed pages (the doc editor) span exactly this column via 100cqw. */}
-        <div className="container mx-auto px-4 py-6">{children}</div>
-      </main>
-    );
+    return <PageFrame>{children}</PageFrame>;
   }
 
   return (
-    <main className="flex h-[calc(100vh-4rem)] min-w-0 flex-1 overflow-hidden">
+    <main className="flex h-[calc(100vh-3rem)] min-w-0 flex-1 overflow-hidden">
       <div className="min-w-0 flex-1 overflow-y-auto [container-type:inline-size]">
         <div className="container mx-auto px-4 py-6">{children}</div>
       </div>

@@ -121,46 +121,6 @@ export default async function LandingPage() {
 
   return (
     <div className="min-h-screen bg-[#05050b] text-white antialiased">
-      {/* Nav */}
-      <header className="sticky top-0 z-50 border-b border-white/10 bg-[#05050b]/80 backdrop-blur">
-        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-6">
-          <div className="flex items-center gap-2">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-primary to-primary/70 text-sm font-bold">
-              R
-            </div>
-            <span className="font-semibold tracking-tight">Ramanaos</span>
-          </div>
-          <nav className="hidden items-center gap-8 text-sm text-white/70 md:flex">
-            <a href="#how" className="transition-colors hover:text-white">How it works</a>
-            <a href="#features" className="transition-colors hover:text-white">Platform</a>
-            <a href="#accountability" className="transition-colors hover:text-white">Accountability</a>
-            <a href="/user-guide.html" className="transition-colors hover:text-white">Docs</a>
-          </nav>
-          <div className="flex items-center gap-3 text-sm">
-            {user ? (
-              <Link
-                href="/builder"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-4 py-2 font-semibold text-slate-900 transition-colors hover:bg-accent"
-              >
-                Open app <ArrowRight className="h-4 w-4" />
-              </Link>
-            ) : (
-              <>
-                <Link href="/login" className="text-white/80 transition-colors hover:text-white">
-                  Sign in
-                </Link>
-                <Link
-                  href="/register"
-                  className="rounded-lg bg-white px-4 py-2 font-semibold text-slate-900 transition-colors hover:bg-accent"
-                >
-                  Start free
-                </Link>
-              </>
-            )}
-          </div>
-        </div>
-      </header>
-
       {/* Hero */}
       <section className="mx-auto max-w-6xl px-6 pt-10">
         <HeroPlayer />

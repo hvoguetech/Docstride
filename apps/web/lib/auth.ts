@@ -3,7 +3,7 @@
  */
 
 import { cookies } from 'next/headers';
-import { redirect } from 'next/navigation';
+import { redirect, unstable_rethrow } from 'next/navigation';
 
 export interface User {
   id: string;
@@ -36,6 +36,9 @@ export async function getCurrentUser(): Promise<User | null> {
       updatedAt: userData.updated_at
     };
   } catch (error) {
+    // Let Next's internal control-flow errors through (e.g. the dynamic-usage signal cookies()
+    // throws while `next build` probes a route for static rendering) instead of logging them.
+    unstable_rethrow(error);
     console.error('Failed to get current user:', error);
     return null;
   }

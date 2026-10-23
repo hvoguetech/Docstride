@@ -126,7 +126,7 @@ export default function SpecPipelineBuilderPage() {
   const stageCount = nodes.length;
 
   return (
-    <div className="flex h-[calc(100vh-8rem)] flex-col">
+    <div className="flex h-[calc(100vh-7rem)] flex-col">
       <div className="flex flex-wrap items-center gap-2 border-b px-4 py-3">
         <Button asChild variant="ghost" size="sm" className="gap-1.5">
           <Link href={`/workspaces/${slug}/pipelines`}><ChevronLeft className="h-4 w-4" /> Pipelines</Link>

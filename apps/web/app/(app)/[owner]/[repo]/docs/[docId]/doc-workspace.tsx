@@ -223,10 +223,15 @@ export function DocWorkspace({
   actionsClassName = 'px-4 pb-2 pl-12',
   agentClassName = 'w-[380px]',
   inlineHeader = false,
+  compactHeader = false,
   panelDialogs = false,
   compactMeta = false,
+  hideTitle = false,
+  hideDetails = false,
+  directEdit = false,
   agentDefaultOpen = true,
   agentStorageKey = 'spec-agent-open',
+  agentRail = true,
 }: {
   owner: string;
   repo: string;
@@ -238,6 +243,8 @@ export function DocWorkspace({
   // One-row header: `header` on the left, References / Share / More as icons (with tooltips) on the
   // right, then a Spec Agent show/hide icon; Open in Builder lives in the More menu. The doc page keeps the two-row layout (default).
   inlineHeader?: boolean;
+  // With inlineHeader: a lower row with smaller (28px) icon buttons and 14px icons.
+  compactHeader?: boolean;
   // Show the spec's content first; Properties, Retention & Legal Hold and AI review become buttons
   // (icon + name) below it, each opening its full section in a dialog. The other panels (linked
   // issues, coverage, AC attribution, questions — shown only when they have something) follow.
@@ -245,13 +252,28 @@ export function DocWorkspace({
   panelDialogs?: boolean;
   // Smaller version / last-updated / Review lines row under the spec title (see DocumentEditor).
   compactMeta?: boolean;
+  // Content only — no title / version / Review lines block above a spec (see DocumentEditor), and no
+  // name / kind / version bar above a visual item (its Lock / History / Save move into this header).
+  hideTitle?: boolean;
+  // Content only below it too: no spec details row / readiness card (see DocumentEditor), no
+  // Properties / Retention & Legal Hold / AI review buttons and no other spec panels. Hidden for
+  // now on the Documents editor; drop the prop to show them again.
+  hideDetails?: boolean;
+  // Specs open straight in the editor (see DocumentEditor directEdit); their Preview / Lock /
+  // History / Save go into this header. Needs inlineHeader.
+  directEdit?: boolean;
   // Spec Agent rail: open or closed until the user picks, then their choice is remembered under
   // `agentStorageKey` (the Specs page uses its own key, closed by default).
   agentDefaultOpen?: boolean;
   agentStorageKey?: string;
+  // false: no Spec Agent rail and no show/hide toggle for it (the Documents editor has its own
+  // assistant on the right instead).
+  agentRail?: boolean;
 }) {
   const router = useRouter();
   const [transferOpen, setTransferOpen] = useState(false);  // Transfer owner, opened from the More menu
+  // Where a visual item's Lock / History / Save go when its own title bar is hidden (hideTitle).
+  const [artifactActionsSlot, setArtifactActionsSlot] = useState<HTMLDivElement | null>(null);
   const [planOpen, setPlanOpen] = useState(false);          // Spec Planner dialog, opened from the More menu
   const [creatingRelease, setCreatingRelease] = useState(false);
   const [releaseError, setReleaseError] = useState<string | null>(null);
@@ -334,10 +356,18 @@ export function DocWorkspace({
         <div className="border-b shrink-0">
           {inlineHeader ? (
             /* One row: the caller's header (e.g. title) on the left, compact actions on the right */
-            <div className="flex items-center gap-2 py-1.5 pr-3">
+            <div className={cn('flex items-center gap-2 pr-3', compactHeader ? 'py-1' : 'py-1.5')}>
               <div className="min-w-0 flex-1">{header}</div>
               {document && (
-                <div className="flex shrink-0 items-center gap-1">
+                <div
+                  className={cn(
+                    'flex shrink-0 items-center gap-1',
+                    // Smaller icon buttons (References / Share / More, and a visual item's Lock /
+                    // History / Save) without threading a size prop through each of them.
+                    compactHeader && '[&_button]:h-7 [&_button]:w-7 [&_button_svg]:h-3.5 [&_button_svg]:w-3.5',
+                  )}
+                >
+                  {hideTitle && (artifactKind || directEdit) && <div ref={setArtifactActionsSlot} className="flex items-center" />}
                   <SpecReferences owner={owner} repo={repo} docId={docId} iconOnly />
                   <ShareDialog owner={owner} repo={repo} docId={docId} iconOnly />
                   <DropdownMenu>
@@ -376,7 +406,7 @@ export function DocWorkspace({
                     </DropdownMenuContent>
                   </DropdownMenu>
                   {/* Spec Agent rail toggle — mirrors the explorer toggle on the left */}
-                  {!artifactKind && (
+                  {!artifactKind && agentRail && (
                     <IconTooltip label={agentOpen ? 'Hide Spec Agent' : 'Show Spec Agent'}>
                       <Button
                         variant="ghost"
@@ -489,6 +519,8 @@ export function DocWorkspace({
               isLocked={!!document.isLocked}
               lockedBy={document.lockedByUsername}
               onSaved={() => { void refetchDoc(); queryClient.invalidateQueries({ queryKey: queryKeys.docs.all(owner, repo) }); }}
+              hideTitle={hideTitle}
+              actionsSlot={inlineHeader ? artifactActionsSlot : null}
             />
           )}
 
@@ -498,21 +530,26 @@ export function DocWorkspace({
                   review (each self-hides when empty): above the document on the doc page. With
                   `panelDialogs` (the Specs page) the document comes first and Properties, Retention &
                   Legal Hold and AI review become buttons below it that open each in a dialog. */}
-              {!panelDialogs && (
+              {!panelDialogs && !hideDetails && (
                 <div className="px-4 pt-3 space-y-3 empty:hidden">
                   {specPanels}
                 </div>
               )}
               <DocumentEditor
-                key={document.currentRevision.id}
+                // directEdit keeps the editor mounted across its own saves (cursor + scroll stay).
+                key={directEdit ? document.id : document.currentRevision.id}
                 document={document}
                 owner={owner}
                 repo={repo}
                 user={currentUser || null}
                 fullWidth
                 compactMeta={compactMeta}
+                hideTitle={hideTitle}
+                hideDetails={hideDetails}
+                directEdit={directEdit && inlineHeader}
+                actionsSlot={inlineHeader ? artifactActionsSlot : null}
               />
-              {panelDialogs && (
+              {panelDialogs && !hideDetails && (
                 <div className="px-4 pt-2 pb-6 space-y-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <PanelDialog label="Properties" icon={Tags}>
@@ -534,7 +571,7 @@ export function DocWorkspace({
       </div>
 
       {/* Right: Spec Agent — chat that proposes diffs you Apply as revisions (atlas — Spec Workspace) */}
-      {document && agentOpen && !artifactKind && (
+      {document && agentRail && agentOpen && !artifactKind && (
         <aside className={cn('hidden lg:flex shrink-0 flex-col border-l bg-background overflow-hidden', agentClassName)}>
           <SpecAgentPane
             owner={owner}

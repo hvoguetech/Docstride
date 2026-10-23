@@ -424,21 +424,20 @@ function fileKind(file: { name: string; mimeType: string }) {
 // Fetches the bytes with the Authorization header (a browser <iframe>/<a> nav can't send
 // it), forcing ?inline=true so the API streams same-origin — no dependency on S3 CORS.
 
-export function FileViewerDialog({ file, owner, repo, onClose }: {
-  file: { id: string; name: string; mimeType: string } | null;
-  owner: string; repo: string; onClose: () => void;
-}) {
+type PreviewFile = { id: string; name: string; mimeType: string };
+
+/** Loads a project file's bytes (with the auth header) as an object URL, plus its text for text files. */
+function useFileBlob(file: PreviewFile | null, owner: string, repo: string) {
   const [url, setUrl] = useState<string | null>(null);
   const [text, setText] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [annotating, setAnnotating] = useState(false);
 
   useEffect(() => {
     if (!file) return;
     let objectUrl: string | null = null;
     let cancelled = false;
-    setLoading(true); setError(null); setUrl(null); setText(null); setAnnotating(false);
+    setLoading(true); setError(null); setUrl(null); setText(null);
     (async () => {
       try {
         const token = getToken();
@@ -463,9 +462,104 @@ export function FileViewerDialog({ file, owner, repo, onClose }: {
     return () => { cancelled = true; if (objectUrl) URL.revokeObjectURL(objectUrl); };
   }, [file, owner, repo]);
 
+  return { url, text, loading, error };
+}
+
+/** The preview itself: PDF (or its annotator), image, text, or a download prompt. */
+function FileBody({ file, owner, repo, url, text, loading, error, annotating }: {
+  file: PreviewFile | null; owner: string; repo: string;
+  url: string | null; text: string | null; loading: boolean; error: string | null; annotating: boolean;
+}) {
   const kind = file ? fileKind(file) : { isPdf: false, isImage: false, isText: false };
-  const isPdf = kind.isPdf;
-  const isImage = kind.isImage;
+  return (
+    <>
+      {loading && (
+        <div className="flex h-full items-center justify-center">
+          <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+        </div>
+      )}
+      {error && !loading && (
+        <div className="flex h-full items-center justify-center px-6 text-center text-sm text-destructive">{error}</div>
+      )}
+      {!loading && !error && url && (
+        kind.isPdf ? (
+          annotating && file ? (
+            <PdfAnnotator owner={owner} repo={repo} fileId={file.id} fileName={file.name} blobUrl={url} />
+          ) : (
+            <iframe src={url} title={file?.name} className="h-full w-full border-0" />
+          )
+        ) : kind.isImage ? (
+          <div className="flex h-full items-center justify-center p-4">
+            {/* object URL preview; next/image adds no value for a blob */}
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={url} alt={file?.name} className="max-h-full max-w-full object-contain" />
+          </div>
+        ) : text !== null ? (
+          <pre className="whitespace-pre-wrap break-words p-4 font-mono text-xs">{text}</pre>
+        ) : (
+          <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
+            <File className="h-10 w-10" />
+            <p>Preview isn&apos;t available for this file type.</p>
+            <Button size="sm" asChild><a href={url} download={file?.name}>Download {file?.name}</a></Button>
+          </div>
+        )
+      )}
+    </>
+  );
+}
+
+/**
+ * A project file shown inline (e.g. in an editor tab): a one-line bar — `header` on the left;
+ * Annotate (PDFs), Open in new tab and Download on the right — over the preview.
+ */
+export function FilePreview({ file, owner, repo, header }: {
+  file: PreviewFile; owner: string; repo: string; header?: React.ReactNode;
+}) {
+  const blob = useFileBlob(file, owner, repo);
+  const [annotating, setAnnotating] = useState(false);
+  const isPdf = fileKind(file).isPdf;
+  return (
+    <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+      <div className="flex shrink-0 items-center gap-2 border-b py-1.5 pr-3">
+        <div className="min-w-0 flex-1">{header}</div>
+        {blob.url && (
+          <div className="flex shrink-0 items-center gap-1">
+            {isPdf && (
+              <IconTooltip label={annotating ? 'Preview' : 'Annotate'}>
+                <Button variant={annotating ? 'secondary' : 'ghost'} size="sm" className="h-8 w-8 p-0" onClick={() => setAnnotating((v) => !v)} aria-label={annotating ? 'Preview' : 'Annotate'}>
+                  <Highlighter className="h-4 w-4" />
+                </Button>
+              </IconTooltip>
+            )}
+            <IconTooltip label="Open in new tab">
+              <Button variant="ghost" size="sm" className="h-8 w-8 p-0" asChild>
+                <a href={blob.url} target="_blank" rel="noopener noreferrer" aria-label="Open in new tab"><Eye className="h-4 w-4" /></a>
+              </Button>
+            </IconTooltip>
+            <IconTooltip label="Download">
+              <Button variant="ghost" size="sm" className="h-8 w-8 p-0" asChild>
+                <a href={blob.url} download={file.name} aria-label="Download"><Download className="h-4 w-4" /></a>
+              </Button>
+            </IconTooltip>
+          </div>
+        )}
+      </div>
+      <div className="min-h-0 flex-1 overflow-auto bg-muted/30">
+        <FileBody file={file} owner={owner} repo={repo} {...blob} annotating={annotating} />
+      </div>
+    </div>
+  );
+}
+
+export function FileViewerDialog({ file, owner, repo, onClose }: {
+  file: PreviewFile | null;
+  owner: string; repo: string; onClose: () => void;
+}) {
+  const { url, text, loading, error } = useFileBlob(file, owner, repo);
+  const [annotating, setAnnotating] = useState(false);
+  useEffect(() => { setAnnotating(false); }, [file]);
+
+  const isPdf = file ? fileKind(file).isPdf : false;
 
   return (
     <Dialog open={!!file} onOpenChange={(o) => { if (!o) onClose(); }}>
@@ -492,37 +586,7 @@ export function FileViewerDialog({ file, owner, repo, onClose }: {
           )}
         </DialogHeader>
         <div className="min-h-0 flex-1 overflow-auto bg-muted/30">
-          {loading && (
-            <div className="flex h-full items-center justify-center">
-              <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-            </div>
-          )}
-          {error && !loading && (
-            <div className="flex h-full items-center justify-center px-6 text-center text-sm text-destructive">{error}</div>
-          )}
-          {!loading && !error && url && (
-            isPdf ? (
-              annotating && file ? (
-                <PdfAnnotator owner={owner} repo={repo} fileId={file.id} fileName={file.name} blobUrl={url} />
-              ) : (
-                <iframe src={url} title={file?.name} className="h-full w-full border-0" />
-              )
-            ) : isImage ? (
-              <div className="flex h-full items-center justify-center p-4">
-                {/* object URL preview; next/image adds no value for a blob */}
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={url} alt={file?.name} className="max-h-full max-w-full object-contain" />
-              </div>
-            ) : text !== null ? (
-              <pre className="whitespace-pre-wrap break-words p-4 font-mono text-xs">{text}</pre>
-            ) : (
-              <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
-                <File className="h-10 w-10" />
-                <p>Preview isn&apos;t available for this file type.</p>
-                <Button size="sm" asChild><a href={url} download={file?.name}>Download {file?.name}</a></Button>
-              </div>
-            )
-          )}
+          <FileBody file={file} owner={owner} repo={repo} url={url} text={text} loading={loading} error={error} annotating={annotating} />
         </div>
       </DialogContent>
     </Dialog>
@@ -633,8 +697,9 @@ export function DocumentsTreeView({
     owner, repo, busy,
     linkBase: docsBase, readOnly, folderClickToggles, onSelectDoc, onShareDoc, onShareFolder,
     selectMode, selectedDocs, toggleDoc,
-    openFolder: (id) => router.push(`/${owner}/${repo}/docs?folder=${id}`),
-    newDoc: (folderId) => router.push(folderId ? `/${owner}/${repo}/docs?folder=${folderId}&new=document` : `/${owner}/${repo}/docs?new=document`),
+    // Stay on the page the tree is shown on (docsBase = linkBase, default the project's Specs page).
+    openFolder: (id) => router.push(`${docsBase}?folder=${id}`),
+    newDoc: (folderId) => router.push(folderId ? `${docsBase}?folder=${folderId}&new=document` : `${docsBase}?new=document`),
     uploadTo: (folderId) => { uploadFolderRef.current = folderId; fileInputRef.current?.click(); },
     newSubfolder: (parentId) => {
       const name = window.prompt('New subfolder name:')?.trim();

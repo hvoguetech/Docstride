@@ -12,6 +12,7 @@ import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useApi } from '@/lib/use-api';
+import { ROUTES } from '@/lib/routes';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -109,7 +110,8 @@ export default function AllProjectsPage() {
               return (
                 <div
                   key={r.id}
-                  onClick={() => router.push(`/${r.owner!.username}/${r.name}`)}
+                  // Opening a project lands on its Specs page in the Documents section.
+                  onClick={() => router.push(ROUTES.documentsProject(r.owner!.username, r.name))}
                   className="group flex cursor-pointer items-start gap-3 rounded-xl border bg-card p-4 transition-shadow hover:shadow-md"
                 >
                   <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-sm font-semibold text-primary">

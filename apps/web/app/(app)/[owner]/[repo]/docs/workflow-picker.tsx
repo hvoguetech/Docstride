@@ -12,6 +12,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { InfoCard, InfoCardSkeleton } from '@/components/page/info-card';
 
 // Active-workflow (methodology) picker for a repo (atlas #389). Persists via
 // PUT /repos/{owner}/{repo}/workflow — the choice drives the issue lifecycle rail (#384/#387)
@@ -91,31 +92,16 @@ export function WorkflowPicker({
   };
 
   // Placeholder of the same size while loading, so the header doesn't jump.
-  if (!data) return <div className="h-[54px] w-72 animate-pulse rounded-lg border bg-card" aria-hidden />;
+  if (!data) return <InfoCardSkeleton />;
 
   // Card in the Specs page header: the active methodology + its pipeline, with a Change menu.
   return (
-    <div
-      className="flex items-center gap-3 rounded-lg border bg-card py-2 pl-3 pr-2"
+    <InfoCard
       title="The project's active SDD methodology — drives the issue lifecycle rail and the default document type"
-    >
-      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-md bg-accent text-primary">
-        {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <GitBranch className="h-4 w-4" />}
-      </span>
-      <div className="min-w-0">
-        <div className="text-xs text-muted-foreground">Methodology</div>
-        <div className="truncate text-sm font-medium">
-          {data.name}
-          {pipeline && (
-            <span
-              className="font-normal text-muted-foreground"
-              title={`Spec pipeline: ${pipeline.name}\nStages: ${pipeline.stages.map((s) => s.key).join(' → ')}`}
-            >
-              {' '}· {pipeline.stages.length}-stage pipeline
-            </span>
-          )}
-        </div>
-      </div>
+      icon={GitBranch}
+      iconSlot={saving ? <Loader2 className="h-4 w-4 animate-spin" /> : undefined}
+      label="Methodology"
+      action={
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button variant="outline" size="sm" className="ml-2 h-8" disabled={saving}>
@@ -138,6 +124,17 @@ export function WorkflowPicker({
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
-    </div>
+      }
+    >
+      {data.name}
+      {pipeline && (
+        <span
+          className="font-normal text-muted-foreground"
+          title={`Spec pipeline: ${pipeline.name}\nStages: ${pipeline.stages.map((s) => s.key).join(' → ')}`}
+        >
+          {' '}· {pipeline.stages.length}-stage pipeline
+        </span>
+      )}
+    </InfoCard>
   );
 }
