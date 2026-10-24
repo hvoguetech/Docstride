@@ -1,0 +1,7 @@
+# Keep host build output and dependencies out of the image build context. The image installs its
+# own node_modules in the deps stage; copying a local one over it (often a symlink in pnpm or
+# git-worktree setups) fails with "cannot replace to directory … node_modules with file".
+node_modules
+.next
+.env*.local
+*.tsbuildinfo
