@@ -26,6 +26,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { useApi, apiFetch } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
@@ -493,6 +494,27 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
     }
     setEditing(true);
   }, [doc, docId, reviews, myCaps]);
+
+  // Deep link to a specific version (`?v=N`) — e.g. an issue that refers to the version it was linked
+  // at. Editors land on that version as a preview (same as opening it from the version pill, so nothing
+  // is minted); everyone else stays on the latest and is told which version the link refers to.
+  const searchParams = useSearchParams();
+  const wantedRev = searchParams?.get('v');
+  const urlVersionRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!doc || wantedRev == null) return;
+    const key = `${docId}:${wantedRev}`;
+    if (urlVersionRef.current === key) return;
+    urlVersionRef.current = key;
+    const n = Number(wantedRev);
+    const current = doc.current_revision?.revision_number;
+    if (!Number.isInteger(n) || n === current) return;
+    const rev = (doc as { revisions?: { id: string; revision_number: number; is_draft?: boolean }[] }).revisions
+      ?.find((r) => r.revision_number === n && !r.is_draft);
+    if (!rev) { toast(`Version ${n} of this document wasn't found — showing the latest.`); return; }
+    if (canEditDocDirectly(doc, reviews, myCaps) && !hasUnpublished) void openVersion(rev);
+    else toast(`This link refers to v${n}; you're viewing the latest (v${current}).`);
+  }, [doc, wantedRev, docId, reviews, myCaps, hasUnpublished, openVersion]);
   // Safety net: never leave the editor open on a doc that turns out to be read-only (e.g. reviews load
   // and reveal it's approved after we optimistically entered edit).
   useEffect(() => {

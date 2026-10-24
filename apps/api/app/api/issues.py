@@ -22,7 +22,7 @@ from ..models.issue_dependency import IssueDependency
 from ..models.issue_carryover import IssueCarryover
 from ..models.group import Group
 from ..models.release import Release
-from ..models.document import Document, Folder
+from ..models.document import Document, DocumentRevision, Folder
 from ..models.reference import issue_document_table, issue_folder_table
 from ..schemas.document import DocumentResponse, IssueLinkedDocument, PrimarySpecResult
 from ..services.event_bus import event_bus
@@ -1489,7 +1489,34 @@ def _link_view(db: Session, issue, document, row) -> IssueLinkedDocument:
         and document.current_revision_id is not None
         and document.current_revision_id != row.linked_revision_id
     )
+    # Version pin (any link): which revision this issue refers to vs. the document's current one.
+    ids = [i for i in (row.linked_revision_id, document.current_revision_id) if i is not None]
+    numbers = dict(
+        db.query(DocumentRevision.id, DocumentRevision.revision_number)
+        .filter(DocumentRevision.id.in_(ids)).all()
+    ) if ids else {}
+    view.linked_revision_id = row.linked_revision_id
+    view.linked_revision_number = numbers.get(row.linked_revision_id)
+    view.current_revision_number = numbers.get(document.current_revision_id)
+    view.link_is_stale = bool(
+        row.linked_revision_id is not None
+        and document.current_revision_id is not None
+        and row.linked_revision_id != document.current_revision_id
+    )
     return view
+
+
+def _resolve_link_revision(db: Session, document, revision_number: Optional[int]):
+    """The revision id a link pins to: the given published revision number, else the current one."""
+    if revision_number is None:
+        return document.current_revision_id
+    rev = (db.query(DocumentRevision)
+           .filter(DocumentRevision.document_id == document.id,
+                   DocumentRevision.revision_number == revision_number).first())
+    if rev is None or (document.draft_revision_id is not None and rev.id == document.draft_revision_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail=f"Version {revision_number} of this document not found")
+    return rev.id
 
 
 @router.post("/{number}/documents/{document_id}", response_model=IssueLinkedDocument)
@@ -1499,6 +1526,7 @@ async def link_document_to_issue(
     number: int,
     document_id: str,
     primary: bool = False,
+    revision_number: Optional[int] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
@@ -1506,6 +1534,10 @@ async def link_document_to_issue(
 
     Pass ``primary=true`` to designate it the issue's PRIMARY spec — the one that drives the
     AC close-gate (atlas #355). Otherwise it's a secondary reference.
+
+    Links are VERSION-SPECIFIC: a new link pins the document's current revision, or
+    ``revision_number`` to pin a specific published version. Re-linking with ``revision_number``
+    re-pins an existing link (e.g. "update to latest").
     """
     # _get_issue_or_404 -> get_repository_or_404 already enforces ensure_repo_access.
     repository, issue = _get_issue_or_404(owner, repo, number, db, current_user)
@@ -1514,24 +1546,28 @@ async def link_document_to_issue(
     if not document:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
 
+    pin = _resolve_link_revision(db, document, revision_number)
+    link_where = and_(
+        issue_document_table.c.issue_id == issue.id,
+        issue_document_table.c.document_id == document.id,
+    )
     if primary:
         _designate_primary_spec(db, issue, document)
+        if revision_number is not None:
+            db.execute(issue_document_table.update().where(link_where).values(linked_revision_id=pin))
     else:
-        existing = db.execute(
-            issue_document_table.select().where(
-                and_(
-                    issue_document_table.c.issue_id == issue.id,
-                    issue_document_table.c.document_id == document.id,
-                )
-            )
-        ).first()
+        existing = db.execute(issue_document_table.select().where(link_where)).first()
         if not existing:
             db.execute(
                 issue_document_table.insert().values(
                     issue_id=issue.id,
                     document_id=document.id,
+                    linked_revision_id=pin,
                 )
             )
+        elif revision_number is not None or existing.linked_revision_id is None:
+            # Explicit re-pin, or upgrade an old unpinned link to a pinned one.
+            db.execute(issue_document_table.update().where(link_where).values(linked_revision_id=pin))
     db.commit()
 
     row = db.execute(

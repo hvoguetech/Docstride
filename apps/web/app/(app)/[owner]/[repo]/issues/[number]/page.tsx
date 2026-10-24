@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 
 import { useState, useEffect } from 'react';
 import { useParams } from 'next/navigation';
-import { apiFetch } from '@/lib/use-api';
+import { apiFetch, API_URL, getToken } from '@/lib/use-api';
 import { renderMarkdown } from '@/lib/markdown';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { AssetManager } from '@/components/artifacts/asset-manager';
@@ -199,6 +199,25 @@ interface IssueData {
 
 // ---------- Component ----------
 
+// Documents linked to an issue are VERSION-SPECIFIC: each link pins the revision it refers to.
+interface LinkedDocView {
+  id: string; title: string; isLocked?: boolean; lockedByUsername?: string | null;
+  linkedRevisionNumber: number | null;   // null = an older unpinned link (follows latest)
+  currentRevisionNumber: number | null;
+  linkIsStale: boolean;                  // a newer version than the pinned one exists
+}
+const toLinkedDoc = (d: any): LinkedDocView => ({
+  id: d.id,
+  title: d.title,
+  isLocked: d.is_locked,
+  lockedByUsername: d.locked_by_username,
+  linkedRevisionNumber: d.linked_revision_number ?? null,
+  currentRevisionNumber: d.current_revision_number ?? null,
+  linkIsStale: !!d.link_is_stale,
+});
+// File types the workspace upload converts into a real (versioned) document.
+const READABLE_UPLOAD_EXTS = ['.md', '.markdown', '.txt', '.html', '.htm', '.pdf', '.docx'];
+
 export default function IssuePage() {
   const params = useParams<{ owner: string; repo: string; number: string }>();
   const owner = params.owner;
@@ -283,20 +302,14 @@ export default function IssuePage() {
     apiFetch<any[]>(`/repos/${owner}/${repo}/issues/${issueNumber}/documents`)
       .then((data) => {
         if (cancelled) return;
-        setLinkedDocs(
-          (data || []).map((d) => ({
-            id: d.id,
-            title: d.title,
-            isLocked: d.is_locked,
-            lockedByUsername: d.locked_by_username,
-          }))
-        );
+        setLinkedDocs((data || []).map(toLinkedDoc));
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
   }, [owner, repo, issueNumber]);
+
 
   // Editable state — seeded empty and synced from apiIssue once it loads.
   const [issueState, setIssueState] = useState<IssueState>('open');
@@ -308,7 +321,41 @@ export default function IssuePage() {
   const [editBody, setEditBody] = useState(body);
   const [commentText, setCommentText] = useState('');
   const [commentAttachments, setCommentAttachments] = useState<UploadedAttachment[]>([]);
-  const [linkedDocs, setLinkedDocs] = useState<{ id: string; title: string; isLocked?: boolean; lockedByUsername?: string | null }[]>([]);
+  const [linkedDocs, setLinkedDocs] = useState<LinkedDocView[]>([]);
+  // Documents live at the workspace level: resolve this repo's workspace for the picker, uploads,
+  // version lists and links.
+  const [wsSlug, setWsSlug] = useState<string | null>(null);
+  // Published version numbers per linked document (newest first), for the version picker.
+  const [docVersions, setDocVersions] = useState<Record<string, number[]>>({});
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const r = await apiFetch<{ workspace_id?: string | null }>(`/repos/${owner}/${repo}`);
+        if (!r?.workspace_id) return;
+        const { workspaces } = await apiFetch<{ workspaces: { id: string; slug: string }[] }>('/workspaces');
+        const ws = (workspaces || []).find((w) => w.id === r.workspace_id);
+        if (!cancelled && ws) setWsSlug(ws.slug);
+      } catch { /* no workspace → repo-scoped fallbacks */ }
+    })();
+    return () => { cancelled = true; };
+  }, [owner, repo]);
+
+  // Load each linked doc's published versions once (for the version picker).
+  useEffect(() => {
+    if (!wsSlug) return;
+    for (const d of linkedDocs) {
+      if (docVersions[d.id]) continue;
+      apiFetch<{ revisions?: { revision_number: number; is_draft?: boolean }[] }>(`/workspaces/${wsSlug}/documents/${d.id}`)
+        .then((doc) => {
+          const nums = (doc?.revisions ?? []).filter((r) => !r.is_draft).map((r) => r.revision_number).sort((a, b) => b - a);
+          setDocVersions((prev) => ({ ...prev, [d.id]: nums }));
+        })
+        .catch(() => {});
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wsSlug, linkedDocs]);
   const [docError, setDocError] = useState<string | null>(null);
   const [unlinkingDocId, setUnlinkingDocId] = useState<string | null>(null);
   const [showDocDialog, setShowDocDialog] = useState(false);
@@ -694,22 +741,17 @@ export default function IssuePage() {
   // Refetch the issue's linked documents from the server
   const refetchLinkedDocs = async () => {
     const data = await apiFetch<any[]>(`/repos/${owner}/${repo}/issues/${issueNumber}/documents`);
-    setLinkedDocs(
-      (data || []).map((d) => ({
-        id: d.id,
-        title: d.title,
-        isLocked: d.is_locked,
-        lockedByUsername: d.locked_by_username,
-      }))
-    );
+    setLinkedDocs((data || []).map(toLinkedDoc));
   };
 
-  // Link an existing document: POST .../documents/{id}, then sync from server.
-  const linkDocument = async (documentId: string) => {
+  // Link an existing document: POST .../documents/{id}, then sync from server. A link pins the
+  // document's current version; pass a revision number to pin (or re-pin) a specific version.
+  const linkDocument = async (documentId: string, revisionNumber?: number | null) => {
     setDocError(null);
     setLinkingDocId(documentId);
     try {
-      await apiFetch(`/repos/${owner}/${repo}/issues/${issueNumber}/documents/${documentId}`, {
+      const q = revisionNumber != null ? `?revision_number=${revisionNumber}` : '';
+      await apiFetch(`/repos/${owner}/${repo}/issues/${issueNumber}/documents/${documentId}${q}`, {
         method: 'POST',
       });
       await refetchLinkedDocs();
@@ -1495,7 +1537,7 @@ export default function IssuePage() {
                     setShowDocDialog(true);
                     setLoadingDocs(true);
                     try {
-                      const data = await apiFetch<any>(`/repos/${owner}/${repo}/documents`);
+                      const data = await apiFetch<any>(wsSlug ? `/workspaces/${wsSlug}/documents` : `/repos/${owner}/${repo}/documents`);
                       setAvailableDocs(Array.isArray(data) ? data : data.documents || []);
                     } catch { setAvailableDocs([]); }
                     finally { setLoadingDocs(false); }
@@ -1507,9 +1549,12 @@ export default function IssuePage() {
               {linkedDocs.length > 0 ? (
                 <div className="space-y-1">
                   {linkedDocs.map((doc) => (
-                    <div key={doc.id} className="flex items-center gap-2 group">
+                    <div key={doc.id} className="group">
+                    <div className="flex items-center gap-2">
                       <Link
-                        href={`/${owner}/${repo}/docs/${doc.id}`}
+                        href={wsSlug
+                          ? `/workspaces/${wsSlug}/docs/${doc.id}${doc.linkedRevisionNumber != null ? `?v=${doc.linkedRevisionNumber}` : ''}`
+                          : `/${owner}/${repo}/docs/${doc.id}`}
                         className="flex items-center gap-2 text-sm hover:text-primary transition-colors min-w-0 flex-1"
                       >
                         <FileText className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
@@ -1536,6 +1581,40 @@ export default function IssuePage() {
                           <X className="h-3 w-3" />
                         )}
                       </button>
+                    </div>
+                    {/* Version pin — which version of the document this issue refers to. */}
+                    <div className="ml-5 mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                      {(docVersions[doc.id]?.length ?? 0) > 1 ? (
+                        <select
+                          aria-label={`Version of ${doc.title} this issue refers to`}
+                          value={doc.linkedRevisionNumber ?? ''}
+                          disabled={linkingDocId === doc.id}
+                          onChange={(e) => { if (e.target.value !== '') void linkDocument(doc.id, Number(e.target.value)); }}
+                          className="h-5 rounded border border-border bg-background px-1 text-[11px] text-foreground"
+                        >
+                          {doc.linkedRevisionNumber == null && <option value="">Latest</option>}
+                          {docVersions[doc.id].map((n) => (
+                            <option key={n} value={n}>v{n}{n === doc.currentRevisionNumber ? ' (latest)' : ''}</option>
+                          ))}
+                        </select>
+                      ) : (
+                        <span className="rounded bg-muted px-1 font-mono">
+                          {doc.linkedRevisionNumber != null ? `v${doc.linkedRevisionNumber}` : 'Latest'}
+                        </span>
+                      )}
+                      {doc.linkIsStale && doc.currentRevisionNumber != null && (
+                        <button
+                          type="button"
+                          disabled={linkingDocId === doc.id}
+                          title="Point this issue at the latest version"
+                          onClick={() => void linkDocument(doc.id, doc.currentRevisionNumber)}
+                          className="rounded px-1 text-amber-600 hover:bg-amber-500/10 disabled:opacity-50"
+                        >
+                          v{doc.currentRevisionNumber} available · Update
+                        </button>
+                      )}
+                      {linkingDocId === doc.id && <Loader2 className="h-3 w-3 animate-spin" />}
+                    </div>
                     </div>
                   ))}
                 </div>
@@ -1680,7 +1759,7 @@ export default function IssuePage() {
                   <>
                     <Upload className="h-6 w-6 text-muted-foreground mb-1" />
                     <p className="text-xs text-muted-foreground">Click to upload or drag and drop</p>
-                    <p className="text-[10px] text-muted-foreground">PDF, images, docs up to 50MB</p>
+                    <p className="text-[10px] text-muted-foreground">Markdown, HTML, PDF or Word — converted into a versioned document</p>
                   </>
                 )}
               </div>
@@ -1688,27 +1767,37 @@ export default function IssuePage() {
                 type="file"
                 className="hidden"
                 multiple
+                accept={READABLE_UPLOAD_EXTS.join(',')}
                 onChange={async (e) => {
                   const files = Array.from(e.target.files || []);
                   if (files.length === 0) return;
                   setDocError(null);
                   setUploading(true);
                   try {
+                    // Real upload: the workspace stores the original and converts it into a proper,
+                    // versioned document (parsed off the request path), which we then link here.
+                    if (!wsSlug) throw new Error('This project has no workspace — attach files under Artifacts instead.');
+                    const token = getToken();
+                    const auth: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+                    const skipped: string[] = [];
                     for (const file of files) {
-                      const doc = await apiFetch<any>(`/repos/${owner}/${repo}/documents`, {
-                        method: 'POST',
-                        body: JSON.stringify({
-                          title: file.name,
-                          content_json: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: `Uploaded file: ${file.name} (${(file.size / 1024).toFixed(1)} KB) — ${file.type || 'unknown type'}` }] }] },
-                          content_html: `<p>Uploaded file: ${file.name} (${(file.size / 1024).toFixed(1)} KB)</p>`,
-                          content_text: `Uploaded file: ${file.name}`,
-                          summary: `File upload: ${file.name}`,
-                        }),
-                      });
+                      const ext = file.name.includes('.') ? `.${file.name.split('.').pop()!.toLowerCase()}` : '';
+                      if (!READABLE_UPLOAD_EXTS.includes(ext)) { skipped.push(file.name); continue; }
+                      const fd = new FormData();
+                      fd.append('file', file);
+                      const r = await fetch(`${API_URL}/api/v1/workspaces/${wsSlug}/documents/from-upload`, { method: 'POST', headers: auth, body: fd });
+                      if (!r.ok) {
+                        const detail = await r.json().then((j) => j?.detail).catch(() => null);
+                        throw new Error(`Couldn't upload “${file.name}”${detail ? ` — ${detail}` : ''}`);
+                      }
+                      const doc = await r.json();
                       await apiFetch(`/repos/${owner}/${repo}/issues/${issueNumber}/documents/${doc.id}`, { method: 'POST' });
                       setUploadedFiles((prev) => [...prev, { name: file.name, id: doc.id }]);
                     }
                     await refetchLinkedDocs();
+                    if (skipped.length) {
+                      setDocError(`Not a readable document: ${skipped.join(', ')}. Attach images and other files under Artifacts instead.`);
+                    }
                   } catch (err: any) {
                     setDocError(err?.message || 'Failed to upload file');
                   } finally {

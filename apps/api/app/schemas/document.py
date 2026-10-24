@@ -261,6 +261,13 @@ class IssueLinkedDocument(DocumentResponse):
     is_primary: bool = False
     # True when the primary doc has been revised since it was made primary (link-level staleness).
     spec_is_stale: bool = False
+    # Version pin: the revision this link refers to (stamped when linked, re-pinnable). None = an
+    # older unpinned link, which follows the latest version.
+    linked_revision_id: Optional[uuid.UUID] = None
+    linked_revision_number: Optional[int] = None
+    current_revision_number: Optional[int] = None
+    # True when the document has a newer published version than the pinned one (any link, not just primary).
+    link_is_stale: bool = False
 
 
 class PrimarySpecResult(BaseModel):
