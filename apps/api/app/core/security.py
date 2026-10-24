@@ -1,5 +1,7 @@
 """Security utilities for authentication and authorization."""
 
+import hashlib
+import secrets
 from datetime import datetime, timedelta
 from typing import Any, Union, Optional
 import uuid
@@ -91,3 +93,34 @@ def create_token_pair(user_id: str) -> dict:
         "refresh_token": refresh_token,
         "token_type": "bearer"
     }
+
+
+# ── Agent API keys (gpc_…) ──────────────────────────────────────────────────
+# Keys are 32 random bytes, so a fast unsalted SHA-256 is enough (no dictionary to attack) and
+# keeps lookup an indexed equality match. Only the hash and a display hint are stored; the full
+# key is shown once at creation/rotation. ``User.api_key`` holds the hex digest (64 chars).
+
+API_KEY_PREFIX = "gpc_"
+
+
+def generate_api_key() -> str:
+    """Mint a new agent API key."""
+    return f"{API_KEY_PREFIX}{secrets.token_urlsafe(32)}"
+
+
+def hash_api_key(key: str) -> str:
+    """SHA-256 hex digest of an API key — the value stored in ``User.api_key``."""
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+
+def api_key_hint(key: Optional[str]) -> Optional[str]:
+    """Non-secret display hint for a key (never the full value)."""
+    if not key:
+        return None
+    return f"{API_KEY_PREFIX}…{key[-4:]}" if len(key) >= 4 else f"{API_KEY_PREFIX}…"
+
+
+def set_user_api_key(user: Any, key: Optional[str]) -> None:
+    """Store ``key`` on ``user`` as hash + hint (``None`` revokes)."""
+    user.api_key = hash_api_key(key) if key else None
+    user.api_key_hint = api_key_hint(key)

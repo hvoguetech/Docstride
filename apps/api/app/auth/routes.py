@@ -1,12 +1,11 @@
 """Authentication routes."""
 
-import secrets
-from typing import Optional
 
 from fastapi import APIRouter, Depends, Request, HTTPException, status
 from sqlalchemy.orm import Session
 
 from ..core.database import get_db
+from ..core.security import generate_api_key, set_user_api_key
 from ..middleware.auth import get_current_user
 from ..middleware.rate_limit import limiter, get_rate_limit_string
 from ..schemas.auth import (
@@ -78,14 +77,8 @@ async def logout(
 
 # ── Agent API key (for MCP / agent access) ──────────────────────────────────
 # User-scoped key (not repo-scoped) so it can be managed from Settings. Used by agents
-# as the X-API-Key header (and as GPM_API_KEY for the MCP server). Stored on User.api_key.
-
-
-def _key_hint(key: Optional[str]) -> Optional[str]:
-    """A non-secret display hint for an existing key (never the full value)."""
-    if not key:
-        return None
-    return f"gpc_…{key[-4:]}" if len(key) >= 4 else "gpc_…"
+# as the X-API-Key header (and as GPM_API_KEY for the MCP server). Stored hashed on User.api_key,
+# with a display hint on User.api_key_hint.
 
 
 @router.get("/api-key")
@@ -95,7 +88,7 @@ async def get_api_key_status(
     current_user = Depends(get_current_user),
 ):
     """Whether the current user has an agent API key, plus a masked hint. Never returns the key."""
-    return {"has_key": bool(current_user.api_key), "hint": _key_hint(current_user.api_key)}
+    return {"has_key": bool(current_user.api_key), "hint": current_user.api_key_hint}
 
 
 @router.post("/api-key")
@@ -107,10 +100,10 @@ async def generate_user_api_key(
 ):
     """Generate (or rotate) the current user's agent API key. The full key is returned ONCE —
     the UI must tell the user to copy it now, since only a masked hint is available afterwards."""
-    key = f"gpc_{secrets.token_urlsafe(32)}"
-    current_user.api_key = key
+    key = generate_api_key()
+    set_user_api_key(current_user, key)
     db.commit()
-    return {"api_key": key, "hint": _key_hint(key)}
+    return {"api_key": key, "hint": current_user.api_key_hint}
 
 
 @router.delete("/api-key")
@@ -121,6 +114,6 @@ async def revoke_user_api_key(
     current_user = Depends(get_current_user),
 ):
     """Revoke the current user's agent API key (existing agents/MCP using it stop working)."""
-    current_user.api_key = None
+    set_user_api_key(current_user, None)
     db.commit()
     return {"has_key": False, "hint": None}

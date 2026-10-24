@@ -68,12 +68,15 @@ class User(Base):
         nullable=True,
         index=True,
     )
+    # SHA-256 hex digest of the agent API key — never the key itself (see core.security).
     api_key = Column(
         String(64),
         nullable=True,
         unique=True,
         index=True
     )
+    # Non-secret display hint ("gpc_…abcd") — the full key is only shown once.
+    api_key_hint = Column(String(16), nullable=True)
     # Platform-level superadmin — gates the cross-workspace AI-config dashboard (epic #356).
     # Distinct from per-workspace RBAC roles; only a handful of platform operators.
     is_superadmin = Column(

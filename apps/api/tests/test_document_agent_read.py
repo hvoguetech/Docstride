@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.core.security import set_user_api_key
 from app.core.database import get_db
 from app.models.repository import Repository, RepositoryVisibility
 from app.models.document import Document, DocumentRevision
@@ -48,14 +49,14 @@ def _doc_with_content(db, repo, author, text):
 
 def test_agent_api_key_can_read_full_document(api_client, db, make_user):
     agent = make_user(user_type="agent")
-    agent.api_key = "gpc_doc_read_test_key"
+    set_user_api_key(agent, "gpc_doc_read_test_key")
     db.flush()
     repo = _repo_owned_by(db, agent)  # agent owns it → repo access granted
     doc = _doc_with_content(db, repo, agent, "FULL SPEC BODY: the widget must foo the bar.")
 
     resp = api_client.get(
         f"/api/v1/repos/{agent.username}/{repo.name}/documents/{doc.id}",
-        headers={"X-API-Key": agent.api_key},
+        headers={"X-API-Key": "gpc_doc_read_test_key"},
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()
@@ -64,7 +65,7 @@ def test_agent_api_key_can_read_full_document(api_client, db, make_user):
 
 def test_document_read_requires_auth(api_client, db, make_user):
     agent = make_user(user_type="agent")
-    agent.api_key = "gpc_doc_read_test_key2"
+    set_user_api_key(agent, "gpc_doc_read_test_key2")
     db.flush()
     repo = _repo_owned_by(db, agent)
     doc = _doc_with_content(db, repo, agent, "body")
@@ -77,28 +78,28 @@ def test_agent_cannot_read_document_in_inaccessible_repo(api_client, db, make_us
     # Agent with a key, but the repo belongs to someone else (no workspace/role).
     other = make_user(user_type="human")
     agent = make_user(user_type="agent")
-    agent.api_key = "gpc_doc_read_test_key3"
+    set_user_api_key(agent, "gpc_doc_read_test_key3")
     db.flush()
     foreign_repo = _repo_owned_by(db, other)
     doc = _doc_with_content(db, foreign_repo, other, "secret body")
 
     resp = api_client.get(
         f"/api/v1/repos/{other.username}/{foreign_repo.name}/documents/{doc.id}",
-        headers={"X-API-Key": agent.api_key},
+        headers={"X-API-Key": "gpc_doc_read_test_key3"},
     )
     assert resp.status_code == 403  # access still enforced
 
 
 def test_agent_api_key_can_list_documents(api_client, db, make_user):
     agent = make_user(user_type="agent")
-    agent.api_key = "gpc_doc_read_test_key4"
+    set_user_api_key(agent, "gpc_doc_read_test_key4")
     db.flush()
     repo = _repo_owned_by(db, agent)
     _doc_with_content(db, repo, agent, "body one")
 
     resp = api_client.get(
         f"/api/v1/repos/{agent.username}/{repo.name}/documents",
-        headers={"X-API-Key": agent.api_key},
+        headers={"X-API-Key": "gpc_doc_read_test_key4"},
     )
     assert resp.status_code == 200, resp.text
     assert any(d["title"] == "Linked PRD" for d in resp.json()["documents"])
