@@ -10,6 +10,10 @@ Two tiers of workspace role:
 All repo/project/issue/document access funnels through ``ensure_repo_access``,
 so the confinement is enforced in one place. List endpoints use
 ``accessible_repo_ids`` to hide projects a confined user can't open.
+
+A request authenticated with a project-scoped API key (see ``models/api_key.py``) carries
+``current_user.api_key_repository_id``; every helper here narrows to that one project on top
+of the role checks — a key scope can only restrict, never grant.
 """
 
 from fastapi import HTTPException, status
@@ -43,6 +47,19 @@ def _has_full_access(roles) -> bool:
     return any(r in FULL_ACCESS_ROLES for r in roles)
 
 
+def key_scope(user):
+    """The project id a scoped API key limits this request to, or ``None`` (unscoped)."""
+    return getattr(user, "api_key_repository_id", None)
+
+
+def _narrow(ids, user):
+    """Intersect a repo-id collection with the caller's key scope (no-op when unscoped)."""
+    scope = key_scope(user)
+    if scope is None:
+        return ids
+    return type(ids)(rid for rid in ids if rid == scope)
+
+
 def ensure_workspace_full_access(db: Session, workspace_id, current_user) -> Workspace:
     """Raise unless the user may place/own projects in this workspace — i.e. they own
     the workspace or hold a full-access role (owner/admin/agent) in it. Returns the
@@ -51,6 +68,11 @@ def ensure_workspace_full_access(db: Session, workspace_id, current_user) -> Wor
     ws = db.query(Workspace).filter(Workspace.id == workspace_id).first()
     if ws is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found")
+    if key_scope(current_user) is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="A project-scoped API key cannot act on the workspace",
+        )
     if ws.owner_id == current_user.id:
         return ws
     if fga.enabled():
@@ -82,6 +104,10 @@ def ensure_repo_access(repository, current_user, db: Session) -> None:
     """
     if repository is None:
         return
+    scope = key_scope(current_user)
+    if scope is not None and repository.id != scope:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="This API key is scoped to a different project")
     if repository.owner_id == current_user.id:
         return
 
@@ -127,6 +153,18 @@ def accessible_repo_ids(db: Session, workspace, current_user):
     Use in list endpoints to scope cross-repo results. Returning ``None`` lets
     callers skip filtering entirely for full-access users.
     """
+    ids = _accessible_repo_ids(db, workspace, current_user)
+    scope = key_scope(current_user)
+    if scope is None:
+        return ids
+    if ids is None:
+        in_ws = db.query(Repository.id).filter(
+            Repository.id == scope, Repository.workspace_id == workspace.id).first()
+        return [scope] if in_ws else []
+    return _narrow(list(ids), current_user)
+
+
+def _accessible_repo_ids(db: Session, workspace, current_user):
     if workspace.owner_id == current_user.id:
         return None
     if fga.enabled():
@@ -167,6 +205,11 @@ def accessible_repo_ids(db: Session, workspace, current_user):
 
 
 def accessible_repo_ids_for_user(db: Session, user) -> set:
+    """See ``_accessible_repo_ids_for_user``; narrowed to the caller's key scope."""
+    return _narrow(_accessible_repo_ids_for_user(db, user), user)
+
+
+def _accessible_repo_ids_for_user(db: Session, user) -> set:
     """All repository ids the user may see across EVERY workspace — repos they own plus
     repos in any workspace they hold a role in. User-global (not per-workspace); use for
     cross-workspace list/feed endpoints (mirrors fleet._accessible_repo_ids)."""
@@ -189,6 +232,11 @@ def accessible_repo_ids_for_user(db: Session, user) -> set:
 
 
 def listable_repo_ids_for_user(db: Session, user) -> set:
+    """See ``_listable_repo_ids_for_user``; narrowed to the caller's key scope."""
+    return _narrow(_listable_repo_ids_for_user(db, user), user)
+
+
+def _listable_repo_ids_for_user(db: Session, user) -> set:
     """Repo ids the user should SEE in the projects list across all workspaces — ROLE-AWARE, so
     the list never shows a project they'd be 403'd from opening (mirrors ensure_repo_access):
 

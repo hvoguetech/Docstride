@@ -34,6 +34,13 @@ pip install -r apps/mcp/requirements.txt
 Generate an agent API key (one-time): `POST /api/v1/repos/{owner}/{repo}/tasks/api-key`
 → a `gpc_...` token.
 
+For a dedicated agent user, a workspace owner/admin can instead mint **additional keys scoped to
+one project and/or with an expiry** — `POST /api/v1/workspaces/{slug}/members/agents/{username}/keys`
+with `{"name": "...", "project": "owner/name", "expires_in_days": 90}` (omit `project` for a
+workspace-wide key; `expires_in_days: null` for no expiry). A scoped key gets 403 on any other
+project and read-only access to its workspace. List with `GET …/keys`, revoke with
+`DELETE …/keys/{key_id}`. Keys are stored hashed, so the full value is only shown once.
+
 ## Configuration (env)
 
 | Var | Default | Notes |

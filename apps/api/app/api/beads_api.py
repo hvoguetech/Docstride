@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from datetime import datetime, timezone
 
 from ..core.database import get_db
-from ..core.security import generate_api_key, set_user_api_key
+from ..core.security import generate_api_key as new_api_key, set_user_api_key
 from ..core.access import ensure_repo_access
 from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
@@ -630,7 +630,10 @@ async def generate_api_key(
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Generate an API key for the current user (for agent access)."""
-    key = generate_api_key()
+    if getattr(current_user, "api_key_id", None) is not None:
+        # A scoped/expiring key must not be able to mint the user an unscoped, non-expiring one.
+        raise HTTPException(status_code=403, detail="Additional API keys cannot generate API keys")
+    key = new_api_key()
     set_user_api_key(current_user, key)
     db.commit()
     return {"api_key": key, "username": current_user.username}

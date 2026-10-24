@@ -1,6 +1,7 @@
 """SQLAlchemy models."""
 
 from .user import User
+from .api_key import ApiKey
 from .workspace import Workspace
 from .repository import Repository, RepositoryMember
 from .connected_repo import ConnectedRepo, SCAN_STATUSES, INDEX_STATUSES
@@ -123,6 +124,7 @@ _configure_group_relationships()
 
 __all__ = [
     "User",
+    "ApiKey",
     "Workspace",
     "Repository",
     "RepositoryMember",

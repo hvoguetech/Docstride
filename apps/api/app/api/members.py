@@ -7,18 +7,21 @@ API. Only the workspace owner or an admin may mutate membership.
 
 import re
 import secrets
+import uuid
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import List, Optional
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ..core.database import get_db
 from ..core.security import generate_api_key, hash_api_key, api_key_hint, set_user_api_key
-from ..core.access import FULL_ACCESS_ROLES
+from ..core.access import FULL_ACCESS_ROLES, ensure_repo_access
 from ..middleware.auth import get_current_user
 from ..models.user import User
+from ..models.api_key import ApiKey
 from ..models.workspace import Workspace
 from ..models.repository import Repository, RepositoryMember
 from ..rbac.enforcer import (
@@ -284,6 +287,16 @@ async def create_agent(
     )
 
 
+def _workspace_agent_or_404(ws: Workspace, username: str, db: Session) -> User:
+    """The agent user ``username``, provided it holds the agent role in ``ws``."""
+    agent = db.query(User).filter(User.username == username).first()
+    if not agent or agent.user_type != "agent":
+        raise HTTPException(404, f"Agent '{username}' not found")
+    if "agent" not in get_user_roles(username, ws.slug):
+        raise HTTPException(404, f"Agent '{username}' is not a member of this workspace")
+    return agent
+
+
 @router.post("/agents/{username}/rotate-key", response_model=AgentCreatedResponse)
 async def rotate_agent_key(
     slug: str,
@@ -298,12 +311,7 @@ async def rotate_agent_key(
     """
     ws = get_workspace_or_404(slug, db)
     _require_member_admin(ws, current_user)
-
-    agent = db.query(User).filter(User.username == username).first()
-    if not agent or agent.user_type != "agent":
-        raise HTTPException(404, f"Agent '{username}' not found")
-    if "agent" not in get_user_roles(username, slug):
-        raise HTTPException(404, f"Agent '{username}' is not a member of this workspace")
+    agent = _workspace_agent_or_404(ws, username, db)
 
     key = generate_api_key()
     set_user_api_key(agent, key)
@@ -320,6 +328,153 @@ async def rotate_agent_key(
         api_key=key,
         hint=api_key_hint(key),
     )
+
+
+# ── Scoped agent keys ─────────────────────────────────────────────────────────
+# Extra keys for an agent beyond its default one (see models/api_key.py): each can be limited to
+# one project of this workspace and given an expiry, so a single agent can be handed a key per
+# project/task and have it lapse or be revoked independently.
+
+
+class CreateAgentKeyRequest(BaseModel):
+    name: str
+    # "owner/name" of a project in this workspace; omit for a workspace-wide key.
+    project: Optional[str] = None
+    # Days until the key stops working; null for no expiry.
+    expires_in_days: Optional[int] = Field(default=90, ge=1, le=365)
+
+
+class AgentKeyResponse(BaseModel):
+    id: str
+    name: str
+    hint: str
+    project: Optional[str] = None
+    expires_at: Optional[datetime] = None
+    last_used_at: Optional[datetime] = None
+    revoked_at: Optional[datetime] = None
+    created_at: Optional[datetime] = None
+
+
+class AgentKeyCreatedResponse(AgentKeyResponse):
+    # Full secret — returned ONCE. Only the hint afterwards.
+    api_key: str
+
+
+def _project_label(db: Session, repository_id) -> Optional[str]:
+    if repository_id is None:
+        return None
+    row = (
+        db.query(User.username, Repository.name)
+        .join(Repository, Repository.owner_id == User.id)
+        .filter(Repository.id == repository_id)
+        .first()
+    )
+    return f"{row[0]}/{row[1]}" if row else None
+
+
+def _agent_key_response(db: Session, row: ApiKey) -> dict:
+    return dict(
+        id=str(row.id),
+        name=row.name,
+        hint=row.key_hint,
+        project=_project_label(db, row.repository_id),
+        expires_at=row.expires_at,
+        last_used_at=row.last_used_at,
+        revoked_at=row.revoked_at,
+        created_at=row.created_at,
+    )
+
+
+@router.post("/agents/{username}/keys", response_model=AgentKeyCreatedResponse)
+async def create_agent_key(
+    slug: str,
+    username: str,
+    data: CreateAgentKeyRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Mint an additional API key for an agent, optionally scoped to one project and time-boxed.
+
+    Owner/admin only, and the caller must themselves be able to open the project they scope to.
+    Returns the full key ONCE."""
+    ws = get_workspace_or_404(slug, db)
+    _require_member_admin(ws, current_user)
+    agent = _workspace_agent_or_404(ws, username, db)
+
+    name = (data.name or "").strip()
+    if not name:
+        raise HTTPException(400, "Key name is required")
+
+    repository_id = None
+    if data.project:
+        owner, _, repo_name = data.project.partition("/")
+        repository = (
+            db.query(Repository)
+            .join(User, Repository.owner_id == User.id)
+            .filter(User.username == owner, Repository.name == repo_name)
+            .first()
+        )
+        if repository is None or repository.workspace_id != ws.id:
+            raise HTTPException(404, f"Project '{data.project}' not found in this workspace")
+        ensure_repo_access(repository, current_user, db)
+        repository_id = repository.id
+
+    key = generate_api_key()
+    row = ApiKey(
+        user_id=agent.id,
+        name=name[:100],
+        key_hash=hash_api_key(key),
+        key_hint=api_key_hint(key),
+        repository_id=repository_id,
+        expires_at=(datetime.now(timezone.utc) + timedelta(days=data.expires_in_days)
+                    if data.expires_in_days else None),
+        created_by_id=current_user.id,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return AgentKeyCreatedResponse(**_agent_key_response(db, row), api_key=key)
+
+
+@router.get("/agents/{username}/keys", response_model=List[AgentKeyResponse])
+async def list_agent_keys(
+    slug: str,
+    username: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """An agent's additional keys (hints only, never the secret), newest first."""
+    ws = get_workspace_or_404(slug, db)
+    _require_member_admin(ws, current_user)
+    agent = _workspace_agent_or_404(ws, username, db)
+    rows = (
+        db.query(ApiKey)
+        .filter(ApiKey.user_id == agent.id)
+        .order_by(ApiKey.created_at.desc())
+        .all()
+    )
+    return [AgentKeyResponse(**_agent_key_response(db, r)) for r in rows]
+
+
+@router.delete("/agents/{username}/keys/{key_id}", response_model=AgentKeyResponse)
+async def revoke_agent_key(
+    slug: str,
+    username: str,
+    key_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Revoke one of an agent's additional keys. It stops working immediately; the row is kept."""
+    ws = get_workspace_or_404(slug, db)
+    _require_member_admin(ws, current_user)
+    agent = _workspace_agent_or_404(ws, username, db)
+    row = db.query(ApiKey).filter(ApiKey.id == key_id, ApiKey.user_id == agent.id).first()
+    if row is None:
+        raise HTTPException(404, "Key not found")
+    if row.revoked_at is None:
+        row.revoked_at = datetime.now(timezone.utc)
+        db.commit()
+    return AgentKeyResponse(**_agent_key_response(db, row))
 
 
 class MemberProjectResponse(BaseModel):
