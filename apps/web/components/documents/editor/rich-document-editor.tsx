@@ -31,6 +31,9 @@ import {
 import { Mermaid, insertMermaid, type MermaidEditRequest } from './mermaid-extension';
 import { MermaidEditorDialog, type MermaidDialogState } from '../mermaid-editor-dialog';
 import { DEFAULT_MERMAID_SOURCE } from '@/lib/mermaid';
+import { visualBlockExtensions, insertVisualBlock, nodeNameFor, type VisualBlockEditRequest } from './visual-block-extension';
+import { VisualBlockDialog, type VisualBlockDialogState } from '../visual-block-dialog';
+import { listBlocks } from '@/lib/editors/registry';
 import { cn } from '@/lib/utils';
 import { MentionTextarea } from '@/components/mention-textarea';
 import { EditorStyles } from './editor-styles';
@@ -98,6 +101,11 @@ const COMMANDS: Cmd[] = [
     run: (e) => e.chain().focus().toggleCodeBlock().run() },
   { id: 'mermaid', title: 'Diagram', hint: 'Flowchart, sequence, ERD, architecture…', keywords: 'diagram mermaid flowchart sequence architecture flow chart erd uml graph state gantt nodes journey', icon: Workflow, group: 'blocks',
     run: (e) => insertMermaid(e, DEFAULT_MERMAID_SOURCE) },
+  // Visual blocks (data model / mockup / drawing) — stored as ```datamodel / ```mockup / ```excalidraw fences.
+  ...listBlocks().map((b): Cmd => ({
+    id: `visual-${b.kind}`, title: b.label, hint: b.hint, keywords: b.keywords, icon: b.icon, group: 'blocks',
+    run: (e) => insertVisualBlock(e, b.kind),
+  })),
   { id: 'hr', title: 'Divider', hint: 'A horizontal rule', keywords: 'divider hr rule separator line', icon: Minus, group: 'blocks',
     run: (e) => e.chain().focus().setHorizontalRule().run() },
   { id: 'img', title: 'Image', hint: 'Embed by URL', keywords: 'image picture photo img', icon: ImageIcon, group: 'blocks',
@@ -189,6 +197,11 @@ export function RichDocumentEditor({
   // The Mermaid diagram editor popup. Opened from a diagram block's Edit button — the block calls
   // through a stable ref (the extension is built once, so it can't close over React state directly).
   const [mermaidDialog, setMermaidDialog] = useState<MermaidDialogState | null>(null);
+  // The visual block editor popup (data model / mockup / drawing), opened from a block's Edit button.
+  const [visualDialog, setVisualDialog] = useState<VisualBlockDialogState | null>(null);
+  const requestVisualEditRef = useRef<(req: VisualBlockEditRequest) => void>(() => {});
+  requestVisualEditRef.current = (req) =>
+    setVisualDialog({ kind: req.kind, initialSource: req.source, onSave: req.apply });
   const requestMermaidEditRef = useRef<(req: MermaidEditRequest) => void>(() => {});
   requestMermaidEditRef.current = (req) =>
     setMermaidDialog({ title: 'Edit diagram', initialSource: req.source, onSave: req.apply });
@@ -300,6 +313,7 @@ export function RichDocumentEditor({
       DocImage,
       Callout,
       Mermaid.configure({ onEdit: (req) => requestMermaidEditRef.current(req) }),
+      ...visualBlockExtensions((req) => requestVisualEditRef.current(req)),
       ...TABLE_EXTENSIONS,
       ...TASK_EXTENSIONS,
     ],
@@ -540,7 +554,7 @@ export function RichDocumentEditor({
 
       {/* Selection bubble menu — format + turn-into + link + comment/chat */}
       <BubbleMenu editor={editor} tippyOptions={{ duration: 120, maxWidth: 'none' }}
-        shouldShow={({ editor, from, to }) => editable && from !== to && !editor.isActive('codeBlock') && !editor.isActive('image') && !editor.isActive('mermaid')}>
+        shouldShow={({ editor, from, to }) => editable && from !== to && !editor.isActive('codeBlock') && !editor.isActive('image') && !editor.isActive('mermaid') && !listBlocks().some((b) => editor.isActive(nodeNameFor(b.kind)))}>
         <SelectionMenu
           editor={editor} slug={slug}
           onAddToChat={onAddToChat} onAddComment={onAddComment} canComment={canComment}
@@ -579,6 +593,7 @@ export function RichDocumentEditor({
 
       {/* Mermaid diagram editor — opened from a diagram block's Edit button */}
       <MermaidEditorDialog state={mermaidDialog} onClose={() => setMermaidDialog(null)} />
+      <VisualBlockDialog state={visualDialog} onClose={() => setVisualDialog(null)} />
       {imageDialog}
 
       <EditorContent editor={editor} />

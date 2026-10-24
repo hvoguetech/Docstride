@@ -19,6 +19,7 @@ import { useMemo, useRef, useState } from 'react';
 import { useApi, apiFetch } from '@/lib/use-api';
 import { renderMarkdown } from '@/lib/render-markdown';
 import { useMermaidHydration } from './use-mermaid-hydration';
+import { useVisualBlockHydration } from './use-visual-block-hydration';
 import { MentionTextarea } from '@/components/mention-textarea';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
@@ -82,6 +83,7 @@ export function DocumentReadingSurface({
   // Upgrade any ```mermaid placeholders in the rendered body to diagrams (self-heals across re-renders
   // and re-renders on a light/dark toggle).
   useMermaidHydration(bodyRef);
+  useVisualBlockHydration(bodyRef);   // ```datamodel / ```mockup / ```excalidraw blocks → their viewers
 
   const activeTop = thread ? comments.find((c) => c.id === thread.topId) ?? null : null;
 

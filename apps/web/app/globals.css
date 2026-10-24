@@ -288,6 +288,7 @@
      bordered card with the SVG centred; themed off tokens so light/dark both work. The editor card's
      own chrome (toolbar, selected ring) lives in editor-styles.tsx. */
 .doc-mermaid { margin: 0.9rem 0; border: 1px solid hsl(var(--border)); border-radius: 12px; background: hsl(var(--card)); padding: 0.85rem; overflow-x: auto; }
+.doc-visual { margin: 0.9rem 0; border: 1px solid hsl(var(--border)); border-radius: 12px; background: hsl(var(--card)); padding: 0.85rem; overflow: hidden; }
 .doc-mermaid-svg { display: flex; justify-content: center; }
 .doc-mermaid-svg svg { max-width: 100%; height: auto; }
 /* The React <MermaidDiagram> root (editor node view + dialog preview). */
