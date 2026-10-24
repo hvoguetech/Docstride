@@ -126,6 +126,9 @@ export function AppRail({
         ))}
         <DropdownMenuSeparator />
         <DropdownMenuItem asChild>
+          <Link href={activeWs ? `/workspaces/${activeWs}/products` : '/products'}><LayoutGrid className="mr-2 h-4 w-4" /> All products</Link>
+        </DropdownMenuItem>
+        <DropdownMenuItem asChild>
           <Link href="/onboarding?product=1"><Plus className="mr-2 h-4 w-4" /> New product</Link>
         </DropdownMenuItem>
       </DropdownMenuContent>
