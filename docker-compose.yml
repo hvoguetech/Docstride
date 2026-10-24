@@ -46,10 +46,32 @@ services:
     networks:
       - gh-projects-network
 
+  # One-shot schema provisioning (Alembic `upgrade head`), the local equivalent of the
+  # Railway preDeployCommand. The api image boots uvicorn directly, so without this a fresh
+  # postgres volume has no tables ("relation users does not exist"). Idempotent — a no-op
+  # when already at head. Set SEED_DEMO_DATA=true to also seed demo data once.
+  migrate:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+    image: gh-projects-api:local
+    container_name: gh-projects-migrate
+    command: ["python", "provision.py"]
+    restart: "no"
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/gh_projects_clone
+      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - gh-projects-network
+
   api:
     build:
       context: ./apps/api
       dockerfile: Dockerfile
+    image: gh-projects-api:local
     container_name: gh-projects-api
     restart: unless-stopped
     environment:
@@ -74,6 +96,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     volumes:
       # Mount the host's real beads Dolt DB so the app can read/sync beads
       # (container ships the dolt binary; its own /app/.beads is an empty image dir).
