@@ -22,6 +22,7 @@ import { RichTextEditor } from '@/components/rich-text-editor';
 import { IssueFoldersSection } from './issue-folders-section';
 import { IssueLinksSection } from './issue-links-section';
 import { LifecycleSection } from './lifecycle-section';
+import { WhatsChangedBanner } from './whats-changed-banner';
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -342,18 +343,27 @@ export default function IssuePage() {
     return () => { cancelled = true; };
   }, [owner, repo]);
 
-  // Load each linked doc's published versions once (for the version picker).
+  // A document's published version numbers (newest first), fetched once and cached — for the version
+  // pickers in the sidebar and the Attach dialog. Workspace docs list revisions with the document;
+  // repo docs fall back to the repo revisions endpoint.
+  const loadVersions = async (docId: string) => {
+    if (docVersions[docId]) return;
+    try {
+      let nums: number[];
+      if (wsSlug) {
+        const doc = await apiFetch<{ revisions?: { revision_number: number; is_draft?: boolean }[] }>(`/workspaces/${wsSlug}/documents/${docId}`);
+        nums = (doc?.revisions ?? []).filter((r) => !r.is_draft).map((r) => r.revision_number);
+      } else {
+        const revs = await apiFetch<{ revision_number: number }[]>(`/repos/${owner}/${repo}/documents/${docId}/revisions`);
+        nums = (revs ?? []).map((r) => r.revision_number);
+      }
+      setDocVersions((prev) => ({ ...prev, [docId]: [...new Set(nums)].sort((a, b) => b - a) }));
+    } catch { /* picker stays on its current value */ }
+  };
+  // Version chosen in the Attach dialog per document ('' = latest).
+  const [pickedVersion, setPickedVersion] = useState<Record<string, string>>({});
   useEffect(() => {
-    if (!wsSlug) return;
-    for (const d of linkedDocs) {
-      if (docVersions[d.id]) continue;
-      apiFetch<{ revisions?: { revision_number: number; is_draft?: boolean }[] }>(`/workspaces/${wsSlug}/documents/${d.id}`)
-        .then((doc) => {
-          const nums = (doc?.revisions ?? []).filter((r) => !r.is_draft).map((r) => r.revision_number).sort((a, b) => b - a);
-          setDocVersions((prev) => ({ ...prev, [d.id]: nums }));
-        })
-        .catch(() => {});
-    }
+    for (const d of linkedDocs) void loadVersions(d.id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wsSlug, linkedDocs]);
   const [docError, setDocError] = useState<string | null>(null);
@@ -474,6 +484,8 @@ export default function IssuePage() {
         run_cancelled: 'cancelled a run', run_requeued: 'requeued the issue',
         pr_linked: 'linked a pull request', commit_linked: 'linked a commit',
         artifact_added: 'attached an artifact',
+        doc_linked: 'linked a document', doc_unlinked: 'unlinked a document',
+        doc_version_changed: 'changed the document version',
       };
       const activityEvents: TimelineEvent[] = ((act && act.entries) || []).map((e: any, i: number) => {
         const base = LABELS[e.event_type] || String(e.event_type).replace(/_/g, ' ');
@@ -488,7 +500,8 @@ export default function IssuePage() {
           ? (String(e.comment || '').match(/\brun\s+([0-9a-f-]{36})\b/i)?.[1] || undefined)
           : undefined;
         let extra = '';
-        if (e.old_value && e.new_value) extra = `: ${e.old_value} → ${e.new_value}`;
+        if (e.event_type === 'doc_version_changed') extra = ` of ${e.comment || 'a document'}: ${e.old_value ?? '?'} → ${e.new_value ?? '?'}`;
+        else if (e.old_value && e.new_value) extra = `: ${e.old_value} → ${e.new_value}`;
         else if (e.new_value) extra = `: ${e.new_value}`;
         else if (e.comment) extra = ` — ${e.comment}`;
         // When we have a linkable run id, keep the summary to just the base label ("started
@@ -927,6 +940,14 @@ export default function IssuePage() {
               <span className="min-w-0">{fieldError}</span>
             </div>
           )}
+
+          {/* What changed since this viewer last looked (or the latest changes on a first visit). */}
+          <WhatsChangedBanner
+            storageKey={`${owner}/${repo}#${issueNumber}`}
+            events={timeline}
+            staleDocs={linkedDocs.filter((d) => d.linkIsStale)}
+            onUpdateDoc={(docId, n) => void linkDocument(docId, n)}
+          />
 
           <Separator />
         </div>
@@ -1584,7 +1605,7 @@ export default function IssuePage() {
                     </div>
                     {/* Version pin — which version of the document this issue refers to. */}
                     <div className="ml-5 mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                      {(docVersions[doc.id]?.length ?? 0) > 1 ? (
+                      {docVersions[doc.id]?.length ? (
                         <select
                           aria-label={`Version of ${doc.title} this issue refers to`}
                           value={doc.linkedRevisionNumber ?? ''}
@@ -1842,17 +1863,32 @@ export default function IssuePage() {
                     <span className="text-sm truncate">{doc.title}</span>
                   </div>
                   {alreadyLinked ? (
-                    <Badge variant="secondary" className="text-xs flex-shrink-0">Linked</Badge>
+                    <Badge variant="secondary" className="text-xs flex-shrink-0">
+                      Linked{(() => { const n = linkedDocs.find((d) => d.id === doc.id)?.linkedRevisionNumber; return n != null ? ` · v${n}` : ''; })()}
+                    </Badge>
                   ) : (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="flex-shrink-0 ml-2"
-                      disabled={linkingDocId === doc.id}
-                      onClick={() => linkDocument(doc.id)}
-                    >
-                      {linkingDocId === doc.id ? <Loader2 className="h-3 w-3 animate-spin" /> : 'Link'}
-                    </Button>
+                    <div className="ml-2 flex flex-shrink-0 items-center gap-1.5">
+                      {/* Which version this issue will refer to — latest by default. */}
+                      <select
+                        aria-label={`Version of ${doc.title} to link`}
+                        value={pickedVersion[doc.id] ?? ''}
+                        onFocus={() => void loadVersions(doc.id)}
+                        onMouseDown={() => void loadVersions(doc.id)}
+                        onChange={(e) => setPickedVersion((prev) => ({ ...prev, [doc.id]: e.target.value }))}
+                        className="h-8 rounded-md border border-border bg-background px-1.5 text-xs"
+                      >
+                        <option value="">Latest{docVersions[doc.id]?.length ? ` (v${docVersions[doc.id][0]})` : ''}</option>
+                        {(docVersions[doc.id] ?? []).map((n) => <option key={n} value={String(n)}>v{n}</option>)}
+                      </select>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={linkingDocId === doc.id}
+                        onClick={() => linkDocument(doc.id, pickedVersion[doc.id] ? Number(pickedVersion[doc.id]) : null)}
+                      >
+                        {linkingDocId === doc.id ? <Loader2 className="h-3 w-3 animate-spin" /> : 'Link'}
+                      </Button>
+                    </div>
                   )}
                 </div>
               );

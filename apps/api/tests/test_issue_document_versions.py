@@ -101,3 +101,28 @@ def test_legacy_unpinned_link_reports_no_pin(client, owner, repo, make_issue, ma
     assert item["linked_revision_number"] is None
     assert item["current_revision_number"] == 1
     assert item["link_is_stale"] is False
+
+
+def _events(db, issue):
+    from app.models.issue_event import IssueEvent
+    return [(e.event_type, e.payload or {}) for e in
+            db.query(IssueEvent).filter(IssueEvent.issue_id == issue.id).order_by(IssueEvent.created_at).all()]
+
+
+def test_link_repin_and_unlink_are_audited(client, owner, repo, make_issue, make_spec_doc, db):
+    """Document link changes land in the issue's activity log (the 'what changed' feed)."""
+    issue = make_issue()
+    doc = make_spec_doc()
+    base = _base(owner, repo, issue)
+    assert client.post(f"{base}/{doc.id}").status_code == 200
+    _bump(db, doc, 2)
+    assert client.post(f"{base}/{doc.id}?revision_number=2").status_code == 200
+    assert client.post(f"{base}/{doc.id}?revision_number=2").status_code == 200   # no-op: no event
+    assert client.delete(f"{base}/{doc.id}").status_code == 204
+
+    ev = _events(db, issue)
+    types = [t for t, _ in ev]
+    assert types == ["doc_linked", "doc_version_changed", "doc_unlinked"], ev
+    assert ev[0][1]["new_value"] == f"{doc.title} (v1)"
+    assert ev[1][1] == {"old_value": "v1", "new_value": "v2", "comment": doc.title}
+    assert ev[2][1]["old_value"] == doc.title

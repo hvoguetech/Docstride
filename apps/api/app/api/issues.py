@@ -1551,6 +1551,7 @@ async def link_document_to_issue(
         issue_document_table.c.issue_id == issue.id,
         issue_document_table.c.document_id == document.id,
     )
+    before = db.execute(issue_document_table.select().where(link_where)).first()
     if primary:
         _designate_primary_spec(db, issue, document)
         if revision_number is not None:
@@ -1568,6 +1569,24 @@ async def link_document_to_issue(
         elif revision_number is not None or existing.linked_revision_id is None:
             # Explicit re-pin, or upgrade an old unpinned link to a pinned one.
             db.execute(issue_document_table.update().where(link_where).values(linked_revision_id=pin))
+
+    # Audit trail: linking a document, or moving which version the issue refers to, is an issue change.
+    after = db.execute(issue_document_table.select().where(link_where)).first()
+    def _ver(rev_id):
+        if rev_id is None:
+            return None
+        n = db.query(DocumentRevision.revision_number).filter(DocumentRevision.id == rev_id).scalar()
+        return f"v{n}" if n is not None else None
+    if before is None:
+        label = f"{document.title} ({_ver(after.linked_revision_id)})" if _ver(after.linked_revision_id) else document.title
+        activity_log.record_event(db, "doc_linked", issue=issue, repository_id=repository.id,
+                                  actor=current_user.username, actor_id=current_user.id,
+                                  new_value=label)
+    elif before.linked_revision_id != after.linked_revision_id and before.linked_revision_id is not None:
+        activity_log.record_event(db, "doc_version_changed", issue=issue, repository_id=repository.id,
+                                  actor=current_user.username, actor_id=current_user.id,
+                                  old_value=_ver(before.linked_revision_id), new_value=_ver(after.linked_revision_id),
+                                  comment=document.title)
     db.commit()
 
     row = db.execute(
@@ -1656,6 +1675,15 @@ async def unlink_document_from_issue(
     # _get_issue_or_404 -> get_repository_or_404 already enforces ensure_repo_access.
     repository, issue = _get_issue_or_404(owner, repo, number, db, current_user)
 
+    linked = db.execute(issue_document_table.select().where(and_(
+        issue_document_table.c.issue_id == issue.id,
+        issue_document_table.c.document_id == document_id,
+    ))).first()
+    if linked is not None:
+        title = db.query(Document.title).filter(Document.id == document_id).scalar()
+        activity_log.record_event(db, "doc_unlinked", issue=issue, repository_id=repository.id,
+                                  actor=current_user.username, actor_id=current_user.id,
+                                  old_value=title or "a document")
     db.execute(
         issue_document_table.delete().where(
             and_(
